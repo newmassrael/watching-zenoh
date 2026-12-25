@@ -642,6 +642,82 @@ mod resident {
         /// The key the listener's subscriber hears and the peer puts on.
         const KEY: &str = "demo/arena/first-use";
 
+        /// The first subscriber a dialling session declares, told to its peer, touches no page of
+        /// the session's state the open did not write: what the state keeps of a row told lies
+        /// beside the words every declaration writes. The CONTROL is the state's words, of which
+        /// the declaration leaves more than the open did. Turned red by a told column of another
+        /// table laid before the entities' (`ToldRows`), whose rows none declared.
+        #[test]
+        fn a_first_subscriber_told_touches_no_page_of_the_state_of_its_own() {
+            use super::{words_of, written_pages};
+            static DIALS: Recorded = Recorded::new(true);
+            let listens = super::listening();
+            let batch_size = listens.batch_size;
+            let listener = open_with(listens);
+            let endpoint = crate::tests::listened(&listener)
+                .pop()
+                .expect("one port is bound");
+            SessionDrive::start_read_task(&*listener).expect("the read task starts");
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: super::WhatAmI::Peer,
+                    zid: config_zid(0xd3),
+                    max_faces: 0,
+                    batch_size,
+                    ..config
+                })
+                .dial(std::vec![endpoint]);
+            let policy = crate::engine::resolve_policy(&config);
+            let dialler = Engine::open_made_in(
+                host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+                host::Clock,
+                host::Entropy,
+                config,
+                policy,
+                OpenKeyIds::none(),
+                crate::arena::OpenStorage {
+                    memory: &DIALS,
+                    plan: crate::arena::PlanFrom::config(),
+                },
+            )
+            .expect("the session opens");
+            let state = crate::engine::image_layout::parts_of_the_image()
+                .into_iter()
+                .find(|part| part.level == "image" && part.name == "state")
+                .expect("the image holds the state");
+            let page = wz_host_sync::pages::page_bytes();
+            // The state's last page is the engine's first too, and no word of it is a table's.
+            let pages = || -> std::vec::Vec<usize> {
+                written_pages(&DIALS)
+                    .into_iter()
+                    .filter(|at| (state.from / page..state.to / page).contains(at))
+                    .collect()
+            };
+            let words = || {
+                let words = words_of(&DIALS);
+                words[state.from / 8..state.to / 8]
+                    .iter()
+                    .filter(|word| **word != 0)
+                    .count()
+            };
+            let (opened, held) = (pages(), words());
+            dialler
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+                    ),
+                )
+                .expect("the dialler declares the subscriber");
+            assert!(words() > held, "CONTROL: the state keeps the declaration");
+            assert_eq!(pages(), opened, "a page of the state written for it");
+            SessionDrive::close(&*dialler);
+            SessionDrive::close(&*listener);
+        }
+
         /// Put `payload` from `peer` until `heard` counts past `before`, at most until
         /// `within`: whether it was heard. A put made before the peer knows the subscriber is
         /// not sent, so the first is put again until one is heard.

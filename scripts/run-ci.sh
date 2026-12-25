@@ -6753,8 +6753,9 @@ layer_c0hb_host_bench_gates() {
     # (scripts/lib/opcount_lowered.py): the pending and the filing on fixture trees.
     _runci_leg opcount_lowered.selftest -- python3 scripts/lib/opcount_lowered.py --selftest
     # What main's landings owe in time and instructions, read after they landed (scripts/lib/perf_landings.py,
-    # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed and
-    # the sheriff over a made-up repository, and the committed register with every board's command. No run.
+    # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed, a
+    # reading of a made-up repository, the counts judged after each landing, and the committed register with
+    # every board's command. No run.
     _runci_leg perf_landings.selftest -- python3 scripts/lib/perf_landings.py --selftest >/dev/null
     _runci_leg perf_landings --after perf_landings.selftest -- python3 scripts/lib/perf_landings.py --check
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
