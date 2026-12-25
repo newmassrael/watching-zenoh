@@ -161,6 +161,32 @@ mod entries {
         len: u32,
     }
 
+    /// How much of a table is written, in one word: the rows held in its low byte and the end of
+    /// the text above it, which no build's bounds are past.
+    #[derive(Clone, Copy)]
+    struct Filled(u32);
+
+    const _: () =
+        assert!(caps::CONFIG_ENTRIES <= u8::MAX as usize && caps::CONFIG_TEXT_BYTES < 1 << 24);
+
+    impl Filled {
+        /// No row and no text.
+        const NONE: Self = Self(0);
+
+        /// The rows held and the end of the text their values lie in.
+        const fn of(held: usize, end: usize) -> Self {
+            Self(held as u32 | (end as u32) << 8)
+        }
+    }
+
+    /// The bit a table says a value of `key` was written by, one of a word's thirty-two. The keys of
+    /// zenoh-pico's config lie within thirty-two of one another, and the limits key a named policy
+    /// of wz's is read by (`0xC0`) differs from the mode's in none of its low five bits, so the
+    /// bits above are read too: no two of the keys an open asks a plain config share one.
+    const fn key_bit(key: u8) -> u32 {
+        1 << ((key ^ (key >> 3)) & 31)
+    }
+
     /// The values [`ConfigEntries::walk`] reads under `key`, from the row before `left` back: each
     /// whose key shares its bucket.
     #[derive(Clone)]
@@ -226,13 +252,15 @@ mod entries {
     /// an empty table holds no row and a copy writes what its source holds, so a value is read back
     /// as the text it was written as, with no second check of its bytes.
     ///
-    /// Laid in the order of its fields (`repr(C)`), the two counts first, the rows after them and
-    /// the text last: what a config's first values write lies together at its front, so a config
+    /// Laid in the order of its fields (`repr(C)`), the keys' word and the counts first, the rows
+    /// after them and the text last: what a config's first values write lies together at its front, so a config
     /// taken from a fresh slot holds the pages its values reach and no page of its far end.
     #[repr(C)]
     pub(crate) struct ConfigEntries {
-        held: usize,
-        end: usize,
+        /// The bit of every key a value was ever written under ([`key_bit`]): one not set says that
+        /// no row holds the key, and one set that a row may. None is taken back as a row goes.
+        keys: u32,
+        filled: Filled,
         /// The rows held, the first `held` of the rows, in the order their values were inserted
         /// last: a replaced key's row last, and each value pushed in the order it was pushed.
         rows: [MaybeUninit<Row>; caps::CONFIG_ENTRIES],
@@ -242,6 +270,9 @@ mod entries {
         text: UnsafeCell<[MaybeUninit<u8>; caps::CONFIG_TEXT_BYTES]>,
     }
 
+    // The word and the counts take no more than two counts of a 32-bit target.
+    const _: () = assert!(core::mem::offset_of!(ConfigEntries, rows) == 8);
+
     // SAFETY: the text is written only through `&mut self`, so a config shared between threads
     // reads it as plain bytes; the cell is there for the borrow the C side holds, not for writes
     // through `&self`.
@@ -250,10 +281,10 @@ mod entries {
     impl Default for ConfigEntries {
         fn default() -> Self {
             Self {
+                keys: 0,
+                filled: Filled::NONE,
                 rows: [const { MaybeUninit::uninit() }; caps::CONFIG_ENTRIES],
-                held: 0,
                 text: UnsafeCell::new([const { MaybeUninit::uninit() }; caps::CONFIG_TEXT_BYTES]),
-                end: 0,
             }
         }
     }
@@ -277,19 +308,19 @@ mod entries {
     ))]
     impl Drop for ConfigEntries {
         fn drop(&mut self) {
-            self.wipe(0, self.end);
+            self.wipe(0, self.end());
         }
     }
 
     impl ConfigEntries {
-        /// Writes an empty table at `at` in place: its two counts, and none of its rows or text,
+        /// Writes an empty table at `at` in place: that it holds no key, and none of its rows or text,
         /// which hold nothing until an insert writes them.
         ///
         /// # Safety
         /// `at` is a place for a `ConfigEntries` that holds none.
         pub(super) unsafe fn write_empty(at: *mut Self) {
-            addr_of_mut!((*at).held).write(0);
-            addr_of_mut!((*at).end).write(0);
+            addr_of_mut!((*at).keys).write(0);
+            addr_of_mut!((*at).filled).write(Filled::NONE);
         }
 
         /// Writes a copy of `self` at `at` in place: the rows and the text `self` holds, and
@@ -334,8 +365,8 @@ mod entries {
                 }
                 end
             };
-            addr_of_mut!((*at).held).write(rows.len());
-            addr_of_mut!((*at).end).write(end);
+            addr_of_mut!((*at).keys).write(self.keys);
+            addr_of_mut!((*at).filled).write(Filled::of(rows.len(), end));
         }
 
         /// Overwrites the `len` bytes of the text at `start`, which hold no value any more.
@@ -355,9 +386,19 @@ mod entries {
             }
         }
 
+        /// How many rows are held.
+        const fn held(&self) -> usize {
+            (self.filled.0 & 0xFF) as usize
+        }
+
+        /// Where the text the values held lie in ends.
+        const fn end(&self) -> usize {
+            (self.filled.0 >> 8) as usize
+        }
+
         /// The rows held.
         fn held_rows(&self) -> &[Row] {
-            let rows = self.rows.get(..self.held).unwrap_or(&[]);
+            let rows = self.rows.get(..self.held()).unwrap_or(&[]);
             // SAFETY: the rows before `held` are written (the invariant of the table), and a
             // `MaybeUninit<Row>` is laid out as a `Row`.
             unsafe { core::slice::from_raw_parts(rows.as_ptr().cast::<Row>(), rows.len()) }
@@ -371,27 +412,60 @@ mod entries {
 
         /// The text the values held lie in, dead text among it.
         fn written_text(&self) -> &[u8] {
-            let text = self.text_read().get(..self.end).unwrap_or(&[]);
+            let text = self.text_read().get(..self.end()).unwrap_or(&[]);
             // SAFETY: the bytes before `end` are written (the invariant of the table), and a
             // `MaybeUninit<u8>` is laid out as a `u8`.
             unsafe { core::slice::from_raw_parts(text.as_ptr().cast::<u8>(), text.len()) }
         }
 
+        /// Whether a row may hold `key`: `false` where none does.
+        #[inline(always)]
+        const fn may_hold(&self, key: u8) -> bool {
+            self.keys & key_bit(key) != 0
+        }
+
         /// The row `key` holds its last value in: the one lookup of a key, which its read, its walk
         /// and its insert all take.
         fn last_held(&self, key: u8) -> Option<usize> {
+            if !self.may_hold(key) {
+                return None;
+            }
             self.held_rows().iter().rposition(|row| row.key == key)
         }
 
-        /// Whether a value is held under any key of `keys`.
+        /// How many values [`Self::walk`] reads under `key`.
+        #[cfg(any(not(feature = "listen-set"), wz_open_ahead))]
+        pub(super) fn walked(&self, key: u8) -> usize {
+            let Some(at) = self.last_held(key) else {
+                return 0;
+            };
+            let of_bucket = |row: &&Row| (row.key ^ key) & BUCKET_MASK == 0;
+            self.held_rows()
+                .iter()
+                .take(at)
+                .filter(of_bucket)
+                .count()
+                .saturating_add(1)
+        }
+
+        /// Whether a value may be held under a key of `FIRST..=LAST`: `false` where none is, by one
+        /// read of the keys' word.
         #[cfg(any(
             feature = "transport-link-tls",
             feature = "transport-link-quic",
             feature = "tls-mbedtls",
             feature = "unstable-api"
         ))]
-        pub(crate) fn holds_any(&self, keys: core::ops::RangeInclusive<u8>) -> bool {
-            self.held_rows().iter().any(|row| keys.contains(&row.key))
+        pub(crate) fn may_hold_any<const FIRST: u8, const LAST: u8>(&self) -> bool {
+            let run = const {
+                let (mut run, mut key) = (key_bit(LAST), FIRST);
+                while key < LAST {
+                    run |= key_bit(key);
+                    key += 1;
+                }
+                run
+            };
+            self.keys & run != 0
         }
 
         /// The bytes `row` spans, its terminator last.
@@ -414,10 +488,19 @@ mod entries {
         /// pushed of a key whose values are pushed, as zenoh-pico's map hands the value it pushed
         /// last (`vendor/zenoh-pico/src/collections/list.c` @ `lst->_next = xs;`, which
         /// `_z_hashmap_get` finds first).
+        #[inline(always)]
+        pub(crate) fn get(&self, key: u8) -> Option<&str> {
+            if !self.may_hold(key) {
+                return None;
+            }
+            self.get_held(key)
+        }
+
+        /// [`Self::get`] of a key a row may hold.
         // Out of line: an open reads several keys, and each read inlined carried the search of
         // the rows and the read of a row's value of its own.
         #[inline(never)]
-        pub(crate) fn get(&self, key: u8) -> Option<&str> {
+        fn get_held(&self, key: u8) -> Option<&str> {
             self.row_value(self.held_rows().get(self.last_held(key)?)?)
         }
 
@@ -495,15 +578,15 @@ mod entries {
             };
             // The row the value takes: the last, the row it replaces taken out of those before.
             let last = match replaced {
-                Some(_) => self.held.saturating_sub(1),
-                None => self.held,
+                Some(_) => self.held().saturating_sub(1),
+                None => self.held(),
             };
             if last >= self.rows.len() {
                 return Z_ERR_CONFIG_FAILED_INSERT;
             }
             // The value goes past every value held: the place is none when the text after the last
             // value is short for it, and the insert is refused.
-            let start = self.end;
+            let start = self.end();
             let Some(place) = self
                 .text
                 .get_mut()
@@ -533,11 +616,8 @@ mod entries {
                 if let Some(&row) = self.held_rows().get(at) {
                     self.wipe(row.start as usize, row.len as usize);
                 }
-                if let Some(rows) = self
-                    .rows
-                    .get_mut(at..self.held)
-                    .filter(|rows| !rows.is_empty())
-                {
+                let held = self.held();
+                if let Some(rows) = self.rows.get_mut(at..held).filter(|rows| !rows.is_empty()) {
                     rows.rotate_left(1);
                 }
             }
@@ -549,8 +629,8 @@ mod entries {
                 });
             }
             // A row past the held ones was free unless the insert was refused above.
-            self.held = last.saturating_add(1);
-            self.end = start.saturating_add(need);
+            self.keys |= key_bit(key);
+            self.filled = Filled::of(last.saturating_add(1), start.saturating_add(need));
             Z_OK
         }
 
@@ -577,7 +657,7 @@ mod entries {
             // The keys written, by their number, decided before any row moves.
             let mut writes = KeyNumbers::default();
             let mut need = 0usize;
-            let mut rows = self.held;
+            let mut rows = self.held();
             for (at, (key, _)) in values.clone().enumerate() {
                 if values.clone().take(at).any(|(before, _)| before == key) {
                     continue;
@@ -596,14 +676,14 @@ mod entries {
                 writes.add(key);
             }
             let text_fits = self
-                .end
+                .end()
                 .checked_add(need)
                 .is_some_and(|end| end <= caps::CONFIG_TEXT_BYTES);
             if rows > self.rows.len() || !text_fits {
                 return Z_ERR_CONFIG_FAILED_INSERT;
             }
             // The text, past every value held, each value and its terminator in the order named.
-            let mut cursor = self.end;
+            let mut cursor = self.end();
             for (key, value) in values.clone() {
                 if !writes.has(key) {
                     continue;
@@ -626,13 +706,13 @@ mod entries {
                 cursor = cursor.saturating_add(len).saturating_add(1);
             }
             // A writer that wrote other pieces than it measured is refused before a row moves.
-            if self.end.checked_add(need) != Some(cursor) {
+            if self.end().checked_add(need) != Some(cursor) {
                 return self.refused_past_the_values(need);
             }
             // The rows: every row of a key written goes, the others keep their order, and each
             // key's values follow them, its first named held last.
             let mut kept = 0usize;
-            for at in 0..self.held {
+            for at in 0..self.held() {
                 let Some(&row) = self.held_rows().get(at) else {
                     break;
                 };
@@ -650,7 +730,7 @@ mod entries {
                 }
                 kept = kept.saturating_add(1);
             }
-            let (written_from, written_to) = (self.end, cursor);
+            let (written_from, written_to) = (self.end(), cursor);
             for (at, (key, _)) in values.clone().enumerate() {
                 if !writes.has(key) || values.clone().take(at).any(|(before, _)| before == key) {
                     continue;
@@ -677,9 +757,9 @@ mod entries {
                     start = start.saturating_add(len);
                 }
                 kept = kept.saturating_add(count);
+                self.keys |= key_bit(key);
             }
-            self.held = kept;
-            self.end = cursor;
+            self.filled = Filled::of(kept, cursor);
             Z_OK
         }
 
@@ -692,7 +772,7 @@ mod entries {
                 feature = "transport-link-quic",
                 feature = "tls-mbedtls"
             ))]
-            self.wipe(self.end, need);
+            self.wipe(self.end(), need);
             let _ = need;
             Z_ERR_CONFIG_FAILED_INSERT
         }
@@ -868,8 +948,8 @@ mod entries {
         #[test]
         fn the_counts_and_the_rows_lie_before_the_text() {
             use core::mem::{offset_of, size_of};
-            assert_eq!(offset_of!(ConfigEntries, held), 0);
-            assert!(offset_of!(ConfigEntries, end) < offset_of!(ConfigEntries, rows));
+            assert_eq!(offset_of!(ConfigEntries, keys), 0);
+            assert!(offset_of!(ConfigEntries, filled) < offset_of!(ConfigEntries, rows));
             assert!(offset_of!(ConfigEntries, rows) < offset_of!(ConfigEntries, text));
             let past_text = offset_of!(ConfigEntries, text) + caps::CONFIG_TEXT_BYTES;
             assert!(
@@ -1057,10 +1137,10 @@ mod entries {
         fn a_run_of_keys_is_held_where_any_of_it_is() {
             for (key, held) in [(4, false), (5, true), (6, true), (7, true), (8, false)] {
                 let mut entries = ConfigEntries::default();
-                assert!(!entries.holds_any(5..=7));
+                assert!(!entries.may_hold_any::<5, 7>());
                 assert_eq!(entries.insert(0, "far"), Z_OK);
                 assert_eq!(entries.insert(key, "value"), Z_OK);
-                assert_eq!(entries.holds_any(5..=7), held, "{key}");
+                assert_eq!(entries.may_hold_any::<5, 7>(), held, "{key}");
             }
         }
 
@@ -1131,7 +1211,7 @@ impl<'a> KeyValues<'a> {
     #[cfg(any(not(feature = "listen-set"), wz_open_ahead))]
     #[inline(never)]
     pub(crate) fn count(self) -> usize {
-        self.iter().count()
+        self.entries.walked(self.key)
     }
 
     /// Whether the key holds no value.
@@ -1980,6 +2060,50 @@ mod tests {
         assert!(connect.is_empty());
         assert_eq!(connect.iter().next(), None);
         assert_eq!(state.get(Z_CONFIG_CONNECT_KEY), None);
+    }
+
+    /// A key whose bit in the table's word another key set reads as none until it is held itself, and
+    /// each then reads its own value: the word says only that a row may hold a key. Turned red by a
+    /// read that takes the bit for the key (`ConfigEntries::last_held`).
+    #[test]
+    fn a_key_that_shares_a_held_keys_bit_is_none_until_it_is_held() {
+        const LIMITS: u8 = 0xC0;
+        for (held, other) in [
+            (LIMITS, Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY),
+            (Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY, LIMITS),
+        ] {
+            let mut entries = ConfigEntries::default();
+            assert_eq!(entries.insert(held, "held"), Z_OK);
+            assert_eq!(entries.get(other), None);
+            assert_eq!(entries.walk(other).count(), 0);
+            assert_eq!(entries.insert(other, "other"), Z_OK);
+            assert_eq!(entries.get(held), Some("held"));
+            assert_eq!(entries.get(other), Some("other"));
+        }
+    }
+
+    /// The count of a key's values is that of the walk the open reads them by, the values of other
+    /// keys of its bucket held before its last among them. Turned red by a count of the key's own
+    /// rows alone, or of the bucket's past the key's last.
+    #[cfg(any(not(feature = "listen-set"), wz_open_ahead))]
+    #[test]
+    fn the_count_of_a_keys_values_is_that_of_its_walk() {
+        let mut entries = ConfigEntries::default();
+        let connect = Z_CONFIG_CONNECT_KEY;
+        let same = |entries: &ConfigEntries, count: usize| {
+            assert_eq!(entries.walked(connect), count);
+            assert_eq!(entries.walk(connect).count(), count);
+        };
+        same(&entries, 0);
+        assert_eq!(entries.insert(Z_CONFIG_TLS_ENABLE_MTLS_KEY, "true"), Z_OK);
+        same(&entries, 0);
+        assert_eq!(entries.push(connect, "tcp/10.0.0.1:7447"), Z_OK);
+        same(&entries, 2);
+        assert_eq!(entries.insert(Z_CONFIG_MODE_KEY, "peer"), Z_OK);
+        assert_eq!(entries.push(connect, "tcp/10.0.0.2:7447"), Z_OK);
+        same(&entries, 3);
+        assert_eq!(entries.insert(Z_CONFIG_TLS_ENABLE_MTLS_KEY, "false"), Z_OK);
+        same(&entries, 2);
     }
 
     /// The listen key is read as the connect key is: a key of its bucket held before it is a second

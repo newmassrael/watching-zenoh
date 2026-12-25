@@ -2394,18 +2394,18 @@ fn open_persistence(
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
         };
-        const RUN: core::ops::RangeInclusive<u8> =
-            Z_CONFIG_CONNECT_TIMEOUT_KEY..=Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
+        const FIRST: u8 = Z_CONFIG_CONNECT_TIMEOUT_KEY;
+        const LAST: u8 = Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
         let keys = [
             Z_CONFIG_LISTEN_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY,
             Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY,
         ];
-        debug_assert!(keys.iter().all(|key| RUN.contains(key)));
-        // Most configs state none of the four, which follow one another: one walk of the rows
-        // tells it.
-        if cfg.entries.holds_any(RUN) {
+        debug_assert!(keys.iter().all(|key| (FIRST..=LAST).contains(key)));
+        // Most configs state none of the four, which follow one another: one read of the keys'
+        // word tells it.
+        if cfg.entries.may_hold_any::<FIRST, LAST>() {
             keys.map(|key| cfg.get(key))
         } else {
             [None; 4]
