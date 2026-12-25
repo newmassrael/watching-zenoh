@@ -536,7 +536,7 @@ fn population(corpus: &Corpus) -> Result<Population, String> {
 fn tracked_sources(corpus: &Corpus) -> Result<Vec<(String, String)>, String> {
     let prefix = format!("{SCOPE}/");
     let mut out = Vec::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&[format!("{prefix}**/*.py")]) {
         let path = file.path();
         if !path.starts_with(&prefix) || !path.ends_with(".py") {
             continue;

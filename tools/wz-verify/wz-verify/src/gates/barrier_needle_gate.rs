@@ -2029,8 +2029,7 @@ fn load_producers(
         .map_err(|e| format!("{PICO_ROOT}: {e}"))?
     {
         let files: Vec<&SourceFile> = pico
-            .files()
-            .iter()
+            .files_in(&["**/*.c", "**/*.h"])
             .filter(|f| f.path().ends_with(".c") || f.path().ends_with(".h"))
             .collect();
         let stripped = pico.par_map(&files, |f| f.text().map(|t| strip_comments(t, false)));
@@ -2059,10 +2058,9 @@ struct Loaded<'c> {
 }
 
 fn load_tree(corpus: &Corpus) -> Result<Loaded<'_>, String> {
-    let files = corpus.files();
     let outside_target = |p: &str| !p.contains("/target/");
-    let rust_files: Vec<&SourceFile> = files
-        .iter()
+    let rust_files: Vec<&SourceFile> = corpus
+        .files_in(&["crates/**/*.rs"])
         .filter(|f| {
             let p = f.path();
             p.starts_with("crates/") && p.ends_with(".rs") && outside_target(p)
@@ -2116,15 +2114,15 @@ fn load_tree(corpus: &Corpus) -> Result<Loaded<'_>, String> {
             srcs.push(Src::with_views(rust[k].path, Arc::clone(&rust[k].views)));
         }
     }
-    let c_paths: Vec<&SourceFile> = files
-        .iter()
+    let c_paths: Vec<&SourceFile> = corpus
+        .files_in(&C_EXT.map(|ext| format!("**/*{ext}")))
         .filter(|f| {
             let p = f.path();
             ends_with_c(p) && !p.starts_with("vendor/") && outside_target(p)
         })
         .collect();
-    let scripts: Vec<&SourceFile> = files
-        .iter()
+    let scripts: Vec<&SourceFile> = corpus
+        .files_in(&["scripts/**/*.sh"])
         .filter(|f| {
             let p = f.path();
             p.starts_with("scripts/") && p.ends_with(".sh") && outside_target(p)

@@ -379,7 +379,11 @@ impl Gate for QemuGuestClock {
         };
         let mut files = BTreeMap::new();
         let mut executable = BTreeSet::new();
-        for (path, entry) in corpus.entries() {
+        for (path, entry) in corpus.entries_in(&{
+            let mut globs = vec![".githooks/**".to_string()];
+            globs.extend(SUFFIXES.map(|suffix| format!("**/*{suffix}")));
+            globs
+        }) {
             if !in_population(path) {
                 continue;
             }

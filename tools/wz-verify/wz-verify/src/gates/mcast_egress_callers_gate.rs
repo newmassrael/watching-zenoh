@@ -402,8 +402,7 @@ fn audit(corpus: &Corpus) -> Result<Audit, String> {
     let packages = workspace_features(corpus)?;
 
     let mut paths: Vec<&str> = corpus
-        .files()
-        .iter()
+        .files_in(&["**/*.rs"])
         .map(|f| f.path())
         .filter(|p| p.ends_with(".rs"))
         .collect();
