@@ -49,5 +49,8 @@ wz = { path = "../wz", default-features = false, features = [
 wz-e2e-harness = { path = "../wz-e2e-harness" }
 log = "0.4"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

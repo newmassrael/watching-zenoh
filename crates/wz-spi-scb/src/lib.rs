@@ -34,6 +34,9 @@
 //! rules against a model of the board's side; nothing here has been on a block's
 //! clock.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use wz_runtime_core::SpiTransfer;
 
 /// The SCB's FIFO, in 8-bit entries, which is the most one exchange may carry: the

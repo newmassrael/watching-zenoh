@@ -24,6 +24,8 @@
 
 #![cfg(feature = "link-interfaces")]
 
+use wz_test_panics as _;
+
 use std::net::{IpAddr, Ipv4Addr};
 
 use wz_runtime_tokio::link_interfaces::{

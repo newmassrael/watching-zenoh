@@ -100,12 +100,6 @@ mod tests {
     /// The reader against the codec over `bytes`: the same view and the same end, or the same
     /// refusal.
     fn agree(bytes: &[u8], case: &dyn core::fmt::Debug) {
-        // The rule names no Put and no Del of a Request in a build without them, whose chains the
-        // reader judges as their documents say.
-        #[cfg(not(feature = "request-put-del"))]
-        if through_the_codec(bytes).is_ok_and(|read| read.2 == ExtAdmission::Unjudged) {
-            return;
-        }
         assert_reads_as_ruled(reading(bytes), ruled(bytes), case);
     }
 
@@ -164,14 +158,25 @@ mod tests {
 
     /// Over every shape, the reader reads what the codec reads and judges it as the rule judges the
     /// codec's view: the same view, the same end, the same verdict; and with another record behind
-    /// it, as a frame holds them, the same. Turned red by a reader that reads a field the codec
-    /// does not, or by a document that states another message's admission.
+    /// it, as a frame holds them, the same. A Put and a Del are refused by both, as an arm not
+    /// built, in a build without `request-put-del`, and read in one with it. Turned red by a reader
+    /// that reads a field the codec does not, by a document that states another message's
+    /// admission, or by an arm refused where it is built.
     #[test]
     fn every_shape_reads_as_the_codec_reads_it() {
         let behind = [0x1cu8, 3, 1, 0x01, 1, b'n'];
         let mut refused = 0usize;
+        let mut unbuilt = 0usize;
         for shape in shapes() {
-            let (_, length, verdict) = through_the_codec(&shape).expect("the codec reads it");
+            let (_, length, verdict) = match through_the_codec(&shape) {
+                Ok(read) => read,
+                Err(error) => {
+                    assert_eq!(error, CodecError::VariantArmNotBuilt, "{shape:02x?}");
+                    agree(&shape, &shape);
+                    unbuilt += 1;
+                    continue;
+                }
+            };
             assert_eq!(length, shape.len(), "{shape:02x?}");
             agree(&shape, &shape);
             match verdict.refusal() {
@@ -179,10 +184,7 @@ mod tests {
                     assert_eq!(reading(&shape).err(), Some(refusal), "{shape:02x?}");
                     refused += 1;
                 }
-                None => assert!(
-                    verdict == ExtAdmission::Unjudged || reading(&shape).is_ok(),
-                    "{shape:02x?}"
-                ),
+                None => assert!(reading(&shape).is_ok(), "{shape:02x?}"),
             }
             let frame = [&shape[..], &behind[..]].concat();
             agree(&frame, &frame);
@@ -197,6 +199,16 @@ mod tests {
             refused >= least,
             "the corpus holds chains the rule refuses: {refused}"
         );
+        let publications = bodies()
+            .iter()
+            .filter(|body| matches!(body[0] & 0x1f, 0x01 | 0x02))
+            .count();
+        let left_out = if cfg!(feature = "request-put-del") {
+            0
+        } else {
+            publications
+        };
+        assert_eq!(unbuilt, left_out, "the publications of the corpus alone");
     }
 
     /// A binding that held a Request read before is read into as it is, and reads each Request as

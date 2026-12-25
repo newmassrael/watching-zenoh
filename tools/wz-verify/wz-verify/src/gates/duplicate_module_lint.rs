@@ -127,7 +127,7 @@ fn lint(corpus: &Corpus, root_shown: &str, min_files: usize) -> Report {
     let mut report = Report::default();
     let mut failures = Vec::new();
     let mut scanned = 0;
-    for file in corpus.files() {
+    for file in corpus.files_in(&["**/*.rs"]) {
         let rel = file.path();
         if !rel.ends_with(".rs") || rel.split('/').any(|part| SKIP_PARTS.contains(&part)) {
             continue;

@@ -973,6 +973,24 @@ impl<K, const WORDS: usize> Default for ToldRows<K, WORDS> {
 unsafe impl<K, const WORDS: usize> ZeroEmpty for ToldRows<K, WORDS> {}
 
 impl<K, const WORDS: usize> ToldRows<K, WORDS> {
+    /// Take the row at `place` of `table` out of `gone`, the rows whose retraction is owed, and drop
+    /// what an entity's says, its slot's `debt`. The caller found the row's told set marked gone, and
+    /// holds it so no more.
+    // Cold: a retraction is dropped unpaid only where a slot serves another row first.
+    #[cold]
+    #[inline(never)]
+    fn let_go_of_debt(
+        gone: &mut RowPlaces,
+        debt: Option<&mut Option<Debt<K>>>,
+        table: ToldTable,
+        place: usize,
+    ) {
+        gone.mark(table, place, false);
+        if let Some(debt) = debt {
+            *debt = None;
+        }
+    }
+
     /// The told set of the row at `place` of `table`, written for `generation` from here on: a set of
     /// another generation is of a row whose slot was let go of, and names no face.
     fn entry<'r>(
@@ -985,23 +1003,25 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
     where
         K: 'r,
     {
-        let told = match table {
+        let (told, debt) = match table {
             ToldTable::Entities => {
                 let slot = rows.entity_mut(place)?;
-                if slot.told.generation != generation {
-                    slot.debt = None;
-                }
-                &mut slot.told
+                (&mut slot.told, Some(&mut slot.debt))
             }
-            ToldTable::Keyexprs => rows.keyexpr_mut(place)?,
-            ToldTable::Filters => &mut rows.filter_mut(place)?.told,
+            ToldTable::Keyexprs => (rows.keyexpr_mut(place)?, None),
+            ToldTable::Filters => (&mut rows.filter_mut(place)?.told, None),
         };
         if told.generation != generation {
-            *told = Told {
-                generation,
-                ..Told::NONE
-            };
-            self.gone.mark(table, place, false);
+            let stale = core::mem::replace(
+                told,
+                Told {
+                    generation,
+                    ..Told::NONE
+                },
+            );
+            if stale.went != 0 {
+                Self::let_go_of_debt(&mut self.gone, debt, table, place);
+            }
         }
         Some(&mut told.faces)
     }
@@ -2004,41 +2024,48 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         said: &mut Option<X>,
     ) -> Option<DeclaredRow> {
+        let (row, gone) = self.withdrawn_from(at).next()?;
+        *said = gone;
+        Some(row)
+    }
+
+    /// Each entity told to the face at `at` whose row stands and is told no more, with what its
+    /// retraction says ([`Self::first_withdrawn`]).
+    #[cfg(feature = "entity-change")]
+    fn withdrawn_from<'t, X: OwedAs<'t>>(
+        &'t self,
+        at: usize,
+    ) -> impl Iterator<Item = (DeclaredRow, Option<X>)> + 't {
         type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
-        let named = self.told.named();
-        for place in named.places_of(ToldTable::Entities) {
-            let generation = self.told.generation(self, ToldTable::Entities, place);
-            let faces = self.told.told(self, ToldTable::Entities, place, generation);
-            // A row that went is owed its retraction as such (`first_gone`).
-            if !<T<F, P> as ToldState<P::Key>>::has(&faces, at)
-                || self
-                    .told
-                    .gone(self, ToldTable::Entities, place, generation)
-                    .is_some()
-            {
-                continue;
-            }
-            let Some(handle) = RawHandle::at(place, generation) else {
-                continue;
-            };
-            let Some(row) = super::SubscriberHandle::from_bits(handle.to_bits())
-                .and_then(|row| self.subscriber(row))
-            else {
-                continue;
-            };
-            let kind = row.callback().kind();
-            if told_entity(kind, row.stated.origin.get(), untold_entity(row)) {
-                continue;
-            }
-            let table = DeclaredTable::of_listener(kind);
-            let named = DeclaredRow {
-                table,
-                row: handle.to_bits(),
-            };
-            *said = self.withdrawn_as(table, row);
-            return Some(named);
-        }
-        None
+        self.told
+            .named()
+            .places_of(ToldTable::Entities)
+            .filter_map(move |place| {
+                let generation = self.told.generation(self, ToldTable::Entities, place);
+                let faces = self.told.told(self, ToldTable::Entities, place, generation);
+                // A row that went is owed its retraction as such (`first_gone`).
+                if !<T<F, P> as ToldState<P::Key>>::has(&faces, at)
+                    || self
+                        .told
+                        .gone(self, ToldTable::Entities, place, generation)
+                        .is_some()
+                {
+                    return None;
+                }
+                let handle = RawHandle::at(place, generation)?;
+                let row = super::SubscriberHandle::from_bits(handle.to_bits())
+                    .and_then(|row| self.subscriber(row))?;
+                let kind = row.callback().kind();
+                if told_entity(kind, row.stated.origin.get(), untold_entity(row)) {
+                    return None;
+                }
+                let table = DeclaredTable::of_listener(kind);
+                let named = DeclaredRow {
+                    table,
+                    row: handle.to_bits(),
+                };
+                Some((named, self.withdrawn_as(table, row)))
+            })
     }
 
     /// What the retraction of the entity `row`, of `table`, which stands, tells a face.
@@ -2111,6 +2138,61 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 feature = "declare-token"
             )))]
             _ => None,
+        }
+    }
+
+    /// Hand `each` everything the peer of the face at `at` holds of the session, by the row it was
+    /// told: the retraction of each row that went and of each entity withdrawn, which the face is
+    /// owed still, then the declaration of each row that stands. What another speaker for the
+    /// session goes on from on that face, which owes its peer the first and is not to tell it the
+    /// second again.
+    pub fn each_told_to<'t, X: OwedAs<'t>>(
+        &'t self,
+        at: usize,
+        each: &mut dyn FnMut(DeclaredRow, X),
+    ) {
+        type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
+        let told = |table: ToldTable, place: usize, generation: u16| {
+            <T<F, P> as ToldState<P::Key>>::has(&self.told.told(table, place, generation), at)
+        };
+        for (table, place) in self.told.debts().places() {
+            let generation = self.told.generation(table, place);
+            let Some(gone) = self
+                .told
+                .gone(table, place, generation)
+                .filter(|_| told(table, place, generation))
+            else {
+                continue;
+            };
+            let Some(handle) = RawHandle::at(place, generation) else {
+                continue;
+            };
+            let row = DeclaredRow {
+                table: gone.table,
+                row: handle.to_bits(),
+            };
+            if let Some(gone) = Self::gone_as(gone) {
+                each(row, gone);
+            }
+        }
+        #[cfg(feature = "entity-change")]
+        for (row, gone) in self.withdrawn_from(at) {
+            if let Some(gone) = gone {
+                each(row, gone);
+            }
+        }
+        let mut from = 0;
+        let mut said = None;
+        while let Some(row) = self.next_declared(
+            &mut from,
+            |_| true,
+            Telling::AsMade,
+            |table, handle| told(table, handle.place(), handle.generation()),
+            &mut said,
+        ) {
+            if let Some(said) = said.take() {
+                each(row, said);
+            }
         }
     }
 

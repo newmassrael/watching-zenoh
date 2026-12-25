@@ -138,9 +138,30 @@ impl Stated {
         Self { statements, ..self }
     }
 
-    /// This, speaking `dialect` (`CoopConfig::spoken_in`).
-    pub(crate) fn spoken_in(self, dialect: wz_session_core::wire_dialect::WireDialect) -> Self {
-        self.with(|config| config.spoken_in(dialect))
+    /// This, speaking `dialect`.
+    #[cfg(any(
+        wz_initial_final,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "liveliness"
+    ))]
+    pub(crate) fn spoken_in(
+        self,
+        wire_dialect: wz_session_core::wire_dialect::WireDialect,
+    ) -> Self {
+        self.with(|config| CoopConfig {
+            wire_dialect,
+            ..config
+        })
+    }
+
+    /// This, its close telling the peer of each link where `tells` (`close-tells-peers`).
+    pub(crate) fn telling(self, tells: bool) -> Self {
+        self.with(|mut config| {
+            config.tx_queue.tells_its_end = tells;
+            config
+        })
     }
 
     /// The text of the endpoint `at` names: what a refusal of a session opened from this reads

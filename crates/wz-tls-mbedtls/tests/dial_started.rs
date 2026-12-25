@@ -14,6 +14,8 @@
 //! the handshake as the channel's error.
 #![cfg(feature = "vendored")]
 
+use wz_test_panics as _;
+
 mod common;
 #[path = "common/memory.rs"]
 mod memory;

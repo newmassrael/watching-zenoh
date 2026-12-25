@@ -26,6 +26,9 @@
 //! functions, and the emission is a trait a test can record. The live sink is
 //! the binary's, where the session runtime lives.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use wz_analyze::{Sample, Samples};
 
 // R311y702 ([REDACTED-REQ]) — the LIVE sink, behind the `live` feature.

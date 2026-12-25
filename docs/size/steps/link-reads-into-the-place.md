@@ -370,7 +370,7 @@ buffer is taken there first and read through as it is today; the buffer holds no
 cut batch; and what lies in a place is told by the row's mark (`StreamSocket::holds_unread`).
 
 The receive stays one body: a stream says whether it holds its input in places of its own
-(`StreamSocket::HOLDS_INPUT`, the feature `placed-reads`), and the loop asks it for the oldest
+(`StreamSocket::holds_its_input`, the feature `placed-reads`), and the loop asks it for the oldest
 (`hold_input`) where it would read into the buffer. A build with no such stream compiles none of it.
 
 ## 10. What the last commit gives back

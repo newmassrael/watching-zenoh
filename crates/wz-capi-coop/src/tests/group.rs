@@ -2020,18 +2020,16 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 
 /// A member whose session tells its peers nothing of a close leaves its group with no Close on
 /// it, as zenoh-pico's close of a group writes nothing, and one whose session tells them leaves it
-/// with one Close (CONTROL). Both speak zenoh-pico's dialect, whose queue tells nothing unless its
-/// ABI says so (`close-tells-peers`), so only the queue's tell differs between them. Turned red by a
+/// with one Close (CONTROL): only the queue's tell (`close-tells-peers`) differs between them. Turned
+/// red by a
 /// group's stop that writes its Close whatever the session's queue says (`GroupStep::begin`).
 #[cfg(not(feature = "tx-lend-only"))]
 #[test]
 fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
     use wz_session_core::wire_const::T_MID_CLOSE;
-    use wz_session_core::wire_dialect::WireDialect;
     for tells in [true, false] {
         let network = Arc::new(Network::default());
-        let mut config = member_config(1, GROUP).spoken_in(WireDialect::Pico);
-        config.tx_queue.tells_its_end = tells;
+        let config = member_config(1, GROUP).telling(tells);
         let member = open_member(&network, 1, config).expect("the member joins");
         SessionDrive::close(&*member);
         let closes = network
@@ -4358,11 +4356,11 @@ mod asked {
                 .reply_query(
                     held,
                     "demo/group/kept",
-                    &wz_session_core::query_sink::AnswerParts::keyed(
+                    &(&wz_session_core::query_sink::AnswerParts::keyed(
                         "demo/group/kept",
                         b"kept-answer",
-                    )
-                    .into(),
+                    ))
+                        .into(),
                     wz_session_core::query_sink::ReplyFrom::default(),
                 )
                 .expect("the kept query has a route and its own key");
