@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A lane read as one that worked when every leg of it had declined, once its legs ran side by side: the ledger prints a heading over what each leg wrote, a declined one too, and the reading of a lane's own output counted that heading as work. The heading is now set aside like the ledger's other words of a leg, in the reading and in the port that audits it.
+'''
+changes = '''
+- scripts/lib/lane_decline_read.py: the heading a ledger sets over what a leg wrote is no evidence of work; two cases, a declined leg and a worked one under a heading
+- tools/wz-verify/wz-verify/src/gates/lane_decline_read.rs: the same reading and the same two cases
+- tools/wz-verify/retired-scripts.tsv: the digest of the script after the change
+'''
+verification = '''
+- lane_decline_read.py --selftest: OK, 14 classification fixtures, exit 0
+- cargo test of wz-verify, filter lane_decline_read: 8 passed, 0 failed; clippy of wz-verify, all targets: exit 0
+- the static gates and the four gates of tools/wz-verify a lane runs: exit 0
+- the preflight of the tip onto main: exit 0
+'''
+carry = '''
+- the leg ledger's own selftest (runci_legs_runtime) was not run by the lane that made this; the gates' next turn after the landing judges it
+'''
