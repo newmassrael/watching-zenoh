@@ -158,6 +158,7 @@ pub fn execute(
     log(LogRecord {
         json: &first,
         octets: None,
+        unsent: None,
     });
     let ran = match over {
         _ if cancel.is_cancelled() => Err(None),
@@ -187,10 +188,11 @@ pub fn execute(
         .unwrap_or_else(PoisonError::into_inner);
     let until = ran.seen.stopped_at();
     let configuration = &case.test_case.configuration;
-    for (json, octets) in lines(&ran.result.records, until, configuration, &crossed) {
+    for (json, octets, unsent) in lines(&ran.result.records, until, configuration, &crossed) {
         log(LogRecord {
             json: &json,
             octets,
+            unsent,
         });
     }
 
@@ -291,6 +293,9 @@ fn blame(fault: &Fault, upper: Option<&str>, stopped: bool) -> Option<At> {
             Ended::Overlong { .. } => Some(At::Suite),
         },
         Fault::Unsent { port, why } => match why {
+            // A test case sends on a link the implementation dials once something has arrived on
+            // it, so it is the test system that had no link for the send.
+            Unsent::BeforeDial if !is_upper(port) => Some(At::Suite),
             Unsent::NotHeld
             | Unsent::Value(_)
             | Unsent::Octets(_)
@@ -465,7 +470,8 @@ mod tests {
         let closed = Ended::Closed(Closed::Reset);
         for (fault, stopped, expected) in [
             (on("link", refused()), true, None),
-            (on("link", Unsent::BeforeDial), true, None),
+            (on("link", Unsent::BeforeDial), true, Some(At::Suite)),
+            (on("ut", Unsent::BeforeDial), false, Some(At::UpperTester)),
             (on("link", Unsent::AfterClose), true, None),
             (ended("link", closed), true, None),
             (on("ut", refused()), false, Some(At::UpperTester)),

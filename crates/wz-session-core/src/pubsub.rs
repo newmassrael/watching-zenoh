@@ -115,9 +115,7 @@ use crate::id_map::{IdRead, PeerAliasRow, PeerAliases, PeerIds};
 use crate::key_gate::{Admitted, ClassId, EntityId, EntityKind, KeyGate, KeyId, PeerOp, Refused};
 #[cfg(feature = "key-set-closed")]
 use crate::keyexpr_match::keyexpr_intersects_text;
-use crate::keyexpr_match::{
-    keyexpr_intersects_asked, keyexpr_intersects_text_with, AskedKey, KeyFacts, MAX_KEYEXPR_CHUNKS,
-};
+use crate::keyexpr_match::{keyexpr_intersects_asked, AskedKey, KeyFacts, MAX_KEYEXPR_CHUNKS};
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -772,7 +770,7 @@ mod in_place;
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-pub use in_place::{KeptNaming, LentPush, NotKept};
+pub use in_place::LentPush;
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
@@ -2881,23 +2879,19 @@ impl<C, P: Storage> SubscriberRows
 /// hears the session is found, so a publisher with no subscriber in its own process, which asks
 /// this once per message, is answered without taking the key apart.
 pub(crate) fn any_local_match<R: SubscriberRowsView>(rows: &R, key: &str) -> bool {
-    let mut key_facts = None;
+    let mut key = AskedKey::new(key);
+    // On the fixed backing a keyexpr or a pattern deeper than the chunk bound matches nothing; the
+    // facts say so and the matcher applies the bound.
     rows.any_row(|row| {
-        if !row.origin.allows_local() {
-            return false;
-        }
-        let facts = *key_facts.get_or_insert_with(|| KeyFacts::of(key));
-        // On the fixed backing a keyexpr or a pattern deeper than the chunk bound matches
-        // nothing; the facts say so and the matcher applies the bound.
-        keyexpr_intersects_text_with(row.pattern, row.facts, key, facts)
+        row.origin.allows_local() && keyexpr_intersects_asked(row.pattern, row.facts, &mut key)
     })
 }
 
 /// [`any_local_match`] over every row, whatever origin it accepts.
 #[cfg(feature = "shared-application-half")]
 pub(crate) fn any_local_match_any_origin<R: SubscriberRowsView>(rows: &R, key: &str) -> bool {
-    let facts = KeyFacts::of(key);
-    rows.any_row(|row| keyexpr_intersects_text_with(row.pattern, row.facts, key, facts))
+    let mut key = AskedKey::new(key);
+    rows.any_row(|row| keyexpr_intersects_asked(row.pattern, row.facts, &mut key))
 }
 
 /// Deliver a key to the subscribers it matches, over a table's rows alone so that a caller

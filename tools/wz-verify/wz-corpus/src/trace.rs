@@ -57,6 +57,31 @@ pub enum Read {
     Outside(String),
 }
 
+impl Read {
+    /// Its kind's word and what it names, by which [`Read::of`] gives it back.
+    pub fn named(&self) -> (&'static str, &str) {
+        match self {
+            Read::Path(path) => ("path", path),
+            Read::Listing(dir) => ("listing", dir),
+            Read::Graph(dir) => ("graph", dir),
+            Read::Env(name) => ("env", name),
+            Read::Outside(what) => ("outside", what),
+        }
+    }
+
+    /// The read of the kind `kind` of what `name` names; None where there is no such kind.
+    pub fn of(kind: &str, name: String) -> Option<Read> {
+        Some(match kind {
+            "path" => Read::Path(name),
+            "listing" => Read::Listing(name),
+            "graph" => Read::Graph(name),
+            "env" => Read::Env(name),
+            "outside" => Read::Outside(name),
+            _ => return None,
+        })
+    }
+}
+
 impl fmt::Display for Read {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -366,6 +391,22 @@ mod tests {
         tracer.begin();
         assert_eq!(tracer.run(), 2);
         assert!(tracer.end().is_empty());
+    }
+
+    #[test]
+    fn a_read_is_given_back_by_its_name() {
+        let of: [fn(String) -> Read; 5] = [
+            Read::Path,
+            Read::Listing,
+            Read::Graph,
+            Read::Env,
+            Read::Outside,
+        ];
+        for read in of.map(|of| of("a".into())) {
+            let (kind, name) = read.named();
+            assert_eq!(Read::of(kind, name.to_string()).as_ref(), Some(&read));
+        }
+        assert_eq!(Read::of("no kind", "a".into()), None);
     }
 
     #[test]

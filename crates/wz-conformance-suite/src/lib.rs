@@ -26,6 +26,9 @@
 //! each cited source still says what the requirement claims is the upstream citation gate's
 //! (each source is an anchor it resolves at the pin), so this crate checks only the form.
 //!
+//! [`suite_revision()`] names the content of the suite's files, by which a verdict says which suite
+//! it is of.
+//!
 //! [`answer()`] reads a wz build's PICS from its conformance statement, the way the test system's
 //! first exchange with an upper tester will: the statement names capabilities, limits, policies
 //! and protocol facts, and `conformance/suite/answers/wz.toml` says which of them answers which
@@ -49,6 +52,7 @@ mod check;
 pub mod documents;
 pub mod names;
 pub mod programs;
+mod revision;
 mod selection;
 pub mod structure;
 pub mod tmp_codec;
@@ -64,6 +68,7 @@ pub use answer::{
     FACTS_PIN,
 };
 pub use check::{check, check_answers, check_cited_answers};
+pub use revision::suite_revision;
 pub use selection::Selection;
 
 /// The requirement files of the list, by their path under `conformance/suite/`.

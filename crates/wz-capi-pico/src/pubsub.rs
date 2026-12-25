@@ -2225,8 +2225,8 @@ pub(crate) struct LiveSettings {
 /// until it is let go ([`WriteFilter::filled`]).
 #[must_use]
 struct Filled<'h> {
-    /// The publisher's levels, read with what the body took of it.
-    levels: QosLevels,
+    /// The publisher's word, read with what the body took of it, whose levels the write rides by.
+    bits: PublisherBits,
     /// The retry of each of its writes, none for a publisher that retries none.
     #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
@@ -2256,7 +2256,7 @@ impl Filled<'_> {
         if let Some(body) = place.take() {
             body.lay_under(opts);
         }
-        self.levels.apply(opts);
+        self.bits.levels().apply(opts);
         #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
         {
             opts.admission_retry = opts.admission_retry.or(self.retry);
@@ -2383,20 +2383,16 @@ impl PublisherBits {
         records || timestamps
     }
 
-    /// How a write of the publisher these are read of rides: by what `stated` states over its
-    /// levels, `levels` where its body was read with some and else these bits', and as the plan does
-    /// where it states none and these say nothing more, no level read. A change of
-    /// its settings may store new levels before a write that carries more is sent, which then rides
-    /// by those its body was read with; `None` for one of a build whose writes state none, which is
-    /// sent with options.
-    fn own_levels(
-        self,
-        levels: Option<QosLevels>,
-        stated: Option<&WriteStatements>,
-    ) -> Option<OwnLevels> {
-        let levels = || levels.unwrap_or_else(|| self.levels());
-        match stated.map_or(OwnLevels::NONE, |stated| stated.own_levels(levels)) {
-            own if own.get().is_none() && self.says_more() => OwnLevels::by(levels()),
+    /// How a write of the publisher these are read of rides: by what `stated` states over the
+    /// levels of these, or of `read` where its body was read with that word, and as the plan does
+    /// where it states none and these say nothing more. The levels are handed on in the bits they
+    /// lie in, no level read out of them. A change of its settings may store new levels before a
+    /// write that carries more is sent, which then rides by those its body was read with; `None` for
+    /// one of a build whose writes state none, which is sent with options.
+    fn own_levels(self, read: Option<Self>, stated: Option<&WriteStatements>) -> Option<OwnLevels> {
+        let Self(bits) = read.unwrap_or(self);
+        match stated.map_or(OwnLevels::NONE, |stated| stated.own_levels(bits)) {
+            own if own.bits().is_none() && self.says_more() => OwnLevels::by(bits),
             own => Some(own),
         }
     }
@@ -2533,7 +2529,7 @@ impl WriteFilter {
             place.get_or_insert(const { WriteBody::of_kind(SampleKind::Put) }),
         )?;
         Ok(Filled {
-            levels: bits.levels(),
+            bits,
             #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
             retry: crate::publish_retry::retry_of(sends.retry),
             #[cfg(feature = "publisher-settings")]
@@ -2634,7 +2630,7 @@ impl WriteFilter {
         if let Some(facts) = self.facts(engine).filter(|_| bare) {
             let bits = PublisherBits(facts.word().load(Ordering::Relaxed));
             let kind = place.as_ref().map_or(SampleKind::Put, |body| body.kind);
-            let (mut levels, mut retries) = (None, false);
+            let (mut read, mut retries) = (None, false);
             if bits.fills(kind) {
                 // A write its filter holds back, for which no plan stands, is made no body.
                 let planned = engine.may_be_kept(self.id());
@@ -2652,9 +2648,9 @@ impl WriteFilter {
                     Ok(whole) => filled.insert(whole),
                     Err(code) => return refused(code),
                 };
-                (levels, retries) = (Some(whole.levels), whole.retries());
+                (read, retries) = (Some(whole.bits), whole.retries());
             }
-            let levels = bits.own_levels(levels, stated);
+            let levels = bits.own_levels(read, stated);
             if let Some(levels) = levels.filter(|_| !retries) {
                 own = Some((
                     facts,
@@ -5756,7 +5752,8 @@ enum BarePut {
     NotBare,
 }
 
-/// A bare put of `payload` on the publisher at `publisher`, one that brings nothing of its own, sent
+/// A bare put of `payload` on the publisher at `publisher`, one that brings nothing of its own but
+/// the levels `stated` lays over its publisher's, sent
 /// from the plan a take of its filter kept (`SessionApi::publish_kept`), before the write is made
 /// the family's ([`write_family`]) and in the door's own frame: the plan stands for every answer the
 /// family's judgements give such a put. The payload is read where the program holds it and spent
@@ -5768,6 +5765,7 @@ enum BarePut {
 unsafe fn bare_put(
     publisher: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
+    stated: Option<&WriteStatements>,
 ) -> BarePut {
     // SAFETY: the caller's.
     let Some(held) = (unsafe { held_payload(payload) }) else {
@@ -5778,13 +5776,15 @@ unsafe fn bare_put(
         on_plan(publisher, |engine, publisher, facts| {
             // What the publisher carries is read only once no plan of a put of a payload alone
             // stands: one of a publisher whose writes carry more never does.
-            let sent = match held.flat() {
-                Some(run) => engine.publish_kept(publisher.id(), run, facts),
-                None => put_pieces(engine, publisher.id(), held, facts),
+            let word = || facts.word().load(Ordering::Relaxed);
+            let sent = match (stated, held.flat()) {
+                (None, Some(run)) => engine.publish_kept(publisher.id(), run, facts),
+                (stated, _) => {
+                    let levels = stated.map_or(OwnLevels::NONE, |own| own.own_levels(word()));
+                    put_run(engine, publisher.id(), held, facts, levels)
+                }
             };
-            Some(sent.ok_or_else(|| {
-                PublisherBits(facts.word().load(Ordering::Relaxed)).fills(SampleKind::Put)
-            }))
+            Some(sent.ok_or_else(|| PublisherBits(word()).fills(SampleKind::Put)))
         })
     };
     match sent {
@@ -5794,25 +5794,53 @@ unsafe fn bare_put(
             // SAFETY: the caller's payload, let go of once: its bytes were read above and not
             // kept.
             unsafe { crate::bytes::z_bytes_drop(payload) };
-            BarePut::Sent(publish_code(sent))
+            BarePut::Sent(written(FilteredPut::Sent(sent), stated))
         }
         Some(Err(true)) => BarePut::NotBare,
         Some(Err(false)) | None => BarePut::NoPlan,
     }
 }
 
-/// [`bare_put`]'s send of a payload of several pieces, each read where it lies.
+/// [`bare_put`]'s send of a payload of several pieces, each read where it lies, or of one that
+/// rides by `levels` of its own.
 // Out of line: the walk of the pieces is no part of the frame a put of one piece goes through.
 #[inline(never)]
-fn put_pieces(
+fn put_run(
     engine: &crate::session::EngineHold,
     filter: wz_capi_port::FilterId,
     held: &ByteBuf,
     facts: &FilterFacts,
+    levels: OwnLevels,
 ) -> Option<Result<usize, FanoutError>> {
     ByteBuf::lend_run(Some(held), |run| {
-        engine.publish_kept_own(filter, run, facts, &KeptOwn::NONE)
+        engine.publish_kept_own(filter, run, facts, &KeptOwn::riding(levels))
     })
+}
+
+/// A write through a publisher's door, `stated` what a door of `crate::publication` states beside
+/// its options: a put of a payload alone, one that states no more than levels, is asked of the
+/// publisher's plan first ([`bare_put`]), and any other write, or one no plan stands for, is
+/// [`publisher_write`]'s.
+///
+/// # Safety
+/// As [`publisher_write`]'s.
+#[inline(always)]
+pub(crate) unsafe fn publisher_door(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+    mut write: WriteOf,
+    retry: DoorRetry,
+    stated: Option<&WriteStatements>,
+) -> ZResult {
+    let bare = write.kind == SampleKind::Put && write.options.is_null();
+    if bare && stated.is_none_or(WriteStatements::levels_alone) {
+        match bare_put(publisher, payload, stated) {
+            BarePut::Sent(answer) => return answer,
+            BarePut::NoPlan => write.asked = true,
+            BarePut::NotBare => {}
+        }
+    }
+    publisher_write(publisher, payload, write, retry, stated)
 }
 
 /// The payload a put moves in, read where the program holds it; `None` for a null place or one that
@@ -6239,15 +6267,8 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
-    let mut write = WriteOf::publisher_put(options);
-    if options.is_null() {
-        match bare_put(publisher, payload) {
-            BarePut::Sent(answer) => return answer,
-            BarePut::NoPlan => write.asked = true,
-            BarePut::NotBare => {}
-        }
-    }
-    publisher_write(publisher, payload, write, DoorRetry::NONE, None)
+    let write = WriteOf::publisher_put(options);
+    publisher_door(publisher, payload, write, DoorRetry::NONE, None)
 }
 
 crate::abi::retire_doors! {

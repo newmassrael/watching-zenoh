@@ -82,9 +82,7 @@ pub(crate) fn type_hash(set: &TypeSet, name: &str) -> Result<String, String> {
     }
     json.push_str("]}");
     let mut out = String::from(RIHS01_PREFIX);
-    for byte in crate::sha256::digest(json.as_bytes()) {
-        let _ = write!(out, "{byte:02x}");
-    }
+    wz_session_core::doc_out::hex_onto(&crate::sha256::digest(json.as_bytes()), &mut out);
     Ok(out)
 }
 

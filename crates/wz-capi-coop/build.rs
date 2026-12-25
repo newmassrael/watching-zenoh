@@ -260,6 +260,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_in_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
@@ -457,7 +458,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed={WALK_REPEATS}");
     let steps_free = !threads || face_places || send_lock;
     let walk_repeats = std::env::var(WALK_REPEATS).is_ok_and(|hands| hands == "1");
-    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && steps_free && walk_repeats {
+    let push_runs = pushes && set("CARGO_FEATURE_PUSH_RUNS") && steps_free && walk_repeats;
+    if push_runs {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the last take of its filter's kept it, with nothing of the session taken but
@@ -527,6 +529,13 @@ fn main() {
     let one_link = !threads && !takes_faces;
     if one_link {
         println!("cargo:rustc-cfg=wz_one_link");
+    }
+    // The peer of a link a session closes may be a session of the same thread, which reads and ends
+    // its stream only as the program steps it: the close leaves its links to the other sessions'
+    // reads (`wz_runtime_coop::reading_out`). Only a session that listens takes another of its
+    // program's as a peer over a stream.
+    if !threads && set("CARGO_FEATURE_LISTEN") {
+        println!("cargo:rustc-cfg=wz_reads_out_beside");
     }
     // Every send ends in the call that makes it, the read's own among them: one that may not be
     // dropped waits there for its link's room, as zenoh-pico's send waits in its socket's write
@@ -803,6 +812,7 @@ fn main() {
     // steps each face under the face's locks (`src/engine/leader_seat.rs`): the one-lock form
     // steps every face under the session's lock, so its reads wait for the seat as one reader's do.
     let mut pushes_apart = false;
+    let mut owners = false;
     if set("CARGO_FEATURE_CONCURRENT_READS") && !one_lock {
         println!("cargo:rustc-cfg=wz_leaders");
         // The threads of a read team past its first own faces, each waiting on its own in a
@@ -818,19 +828,20 @@ fn main() {
                 .any(|family| family == "unix" || family == "windows");
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads && host {
             println!("cargo:rustc-cfg=wz_owners");
+            owners = true;
         }
-        // A read team's threads hand a link's Pushes with nothing of the session held, over the
-        // subscribers' rows the tables publish (`src/engine/push/published.rs`): the team steps faces
-        // side by side on every message, where a lock taken for each Push makes a convoy. A
-        // program's read beside one read task meets the session's lock seldom, and its build
-        // keeps the one hand of a Push under the lock and no second copy of the lend.
-        if set("CARGO_FEATURE_READ_TEAM") && set("CARGO_FEATURE_PUSH") {
+        // A read team's threads hand the Pushes they know by their bytes with nothing of the session
+        // held, over the subscribers' rows the tables publish (`src/engine/push/published.rs`): the
+        // team steps faces side by side on every message, where a lock taken for each Push makes a
+        // convoy. A program's read beside one read task meets the session's lock seldom.
+        if set("CARGO_FEATURE_READ_TEAM") && push_runs {
             println!("cargo:rustc-cfg=wz_pushes_apart");
             pushes_apart = true;
         }
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
-    // answers owed, the periodic jobs, the queries waited for, the lists published and the plans.
+    // answers owed, the periodic jobs, the queries waited for, the lists published, the plans and the
+    // marks of the faces' owners.
     // Their rows lie apart from the fields the open writes where the session's block is the system's
     // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
     println!("cargo:rustc-check-cfg=cfg(wz_engine_tables)");
@@ -838,6 +849,7 @@ fn main() {
     let engine_tables = plans
         || pushes_apart
         || owes_answers
+        || owners
         || set("CARGO_FEATURE_TICKER")
         || set("CARGO_FEATURE_REPLAY_CACHE");
     if engine_tables {

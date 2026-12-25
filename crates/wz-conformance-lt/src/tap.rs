@@ -18,6 +18,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::fault::Fault;
+
 /// Which way octets crossed a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -86,6 +88,8 @@ pub struct Crossed {
     /// Where its octets are; none for a message no octets of a link carried: a value of an
     /// adapter control port, or a send that was not carried.
     pub octets: Option<TapSpan>,
+    /// What kept a send from being carried; none for a message that crossed.
+    pub unsent: Option<Fault>,
 }
 
 /// The messages that crossed the adapter, in the order they crossed, shared with the caller

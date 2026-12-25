@@ -2796,11 +2796,10 @@ layer_0_preflight_lints() {
         return 1
     fi
     # OWED: workspaces the index discovery reached for the first time and that
-    # were not rustfmt-clean then (measured file by file: 2 of 6, 13 of 51 and
-    # 2 of 3). Each is still checked, its failure printed and not counted, and
+    # were not rustfmt-clean then. Each is still checked, its failure printed and not counted, and
     # one that PASSES fails the lane until it is taken off this list, so the
     # list can only shrink. A name here that is no longer a workspace fails too.
-    local -a fmt_owed=(conformance/differential conformance/differential-shm oracles)
+    local -a fmt_owed=(oracles)
     # ONE FORMATTER for every workspace: the rustfmt of the product's pinned toolchain
     # (`rust-toolchain.toml` at the root, whose components carry it), named with `+` so a
     # workspace's own toolchain file does not choose it. Formatting is a property of the
@@ -20710,17 +20709,13 @@ layer_e_ap_demo_round_trip() {
     # whatever its siblings did, and skips only when a leg whose output it reads did not pass.
     _runci_legs_open E || return 1
     _e_build_wz_binaries() {
-        # R311y265 — build the DEFAULT wz-ap-demo rather than SKIPping when it is absent,
-        # the same rule E2 / E6 / E8 / Z now follow: SKIP on a FOREIGN binary (a machine may
-        # legitimately lack the zenoh-pico CLI), never on a wz binary we can just build.
-        # Layer A4 treats "this lane is in ci.yml" as evidence its proofs EXECUTED, so a
-        # hosted lane that can SKIP green on a missing wz binary would make the number lie.
-        # The workflow still builds the demo explicitly before this lane; that step is now a
-        # belt to this brace rather than the only thing standing between CI and a silent SKIP.
-        # With `engine-coop`, which keeps the tokio run the demo's default and adds
-        # `--coop-engine`: the sweep runs each leg's tokio form and its cooperative form on
-        # this one binary (docs/design/tokio-engine-exit.md, T9, demo-legs-coop).
-        (cd crates && cargo build -p wz-ap-demo --features engine-coop --quiet) || return 1
+        # The demo every test of the sweep that spawns one names (`wz_ap_demo_binary_with`), made
+        # here so that a build that fails is this leg's red and no test waits for a compiler. A
+        # wz binary we can build is never a reason to skip. With `engine-coop`, which keeps the
+        # tokio run the demo's default and adds `--coop-engine`: the sweep runs each leg's tokio
+        # form and its cooperative form on this one binary (docs/design/tokio-engine-exit.md, T9,
+        # demo-legs-coop).
+        WZ_FIXTURE_FEATURES=engine-coop _runci_fixture wz-ap-demo || return 1
         # R311y338 — the query-timeout e2e's peer is `wz-e2e-silent-peer`, the test
         # double whose only job is to never answer (its predecessor borrowed its
         # silence from R311y337's defect and inverted when that was fixed). Built
@@ -26129,11 +26124,12 @@ layer_e5_router_forward() {
     _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
-    _e5_cargo() {
-        (cd crates && cargo "$@")
+    # The build of the demo this lane's tests name (`wz_ap_demo_binary_with`).
+    _e5_demo() {
+        WZ_FIXTURE_FEATURES=routing-routes _runci_fixture wz-ap-demo
     }
     _runci_legs_open E5 || return 1
-    _runci_leg demo -- _e5_cargo build -p wz-ap-demo --features routing-routes --quiet
+    _runci_leg demo -- _e5_demo
     # The file's three ignored legs: the two Push forwards and the wz querier
     # reaching a wz queryable across the router (the query plane's leg that needs
     # no foreign oracle).
@@ -26147,7 +26143,7 @@ layer_e5_router_forward() {
     # the FOREIGN pico CLI, so SKIP green when it is absent (WZ_PICO_REQUIRE
     # escalates to FAIL, per the E/E2/E6/E8 rule); the self-contained wz<->wz
     # wz_router_forward leg above stays a hard gate. Rides the SAME routing-routes
-    # demo binary (built above), so no extra build. --test-threads=1 keeps the
+    # demo fixture (made above), so no extra build. --test-threads=1 keeps the
     # per-router pico spawns from contending.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put \
           || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub ]]; then
@@ -29727,6 +29723,9 @@ layer_e17_stats_registry_writes_upstreams_document() {
 # enters `crates/`'s dependency graph. They are HERE with E16 and E17, the other two that link
 # upstream's crates, and need the registry and nothing else.
 #
+# No lane of `crates/` lints them for the same reason, so the last legs here do, every target with
+# warnings denied, and Layer E19's package with them: one place answers for the five.
+#
 # R3683 -- THE SHARED-MEMORY TESTS NEED LOCKABLE MEMORY. `shm::Segment::map` `mlock`s every mapping it
 # makes, upstream's crate and wz's alike, and a reader opens the process's own metadata segment a
 # second time, so a test binary that builds buffers holds more than one copy of it locked. A hosted
@@ -29987,6 +29986,16 @@ layer_e18_zenoh_family_conformance() {
         cargo test --locked --manifest-path ../conformance/patch-scenario/Cargo.toml --no-fail-fast
     _runci_leg control-graph -- _runci_guarded_test "Layer E18 (the control graph)" \
         cargo test --locked --manifest-path ../conformance/patch-control/Cargo.toml --no-fail-fast
+    _runci_leg clippy-differential -- cargo clippy --locked \
+        --manifest-path ../conformance/differential/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-differential-shm -- cargo clippy --locked \
+        --manifest-path ../conformance/differential-shm/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-differential-coop -- cargo clippy --locked \
+        --manifest-path ../conformance/differential-coop/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-patched-graph -- cargo clippy --locked \
+        --manifest-path ../conformance/patch-scenario/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-control-graph -- cargo clippy --locked \
+        --manifest-path ../conformance/patch-control/Cargo.toml --all-targets --quiet -- -D warnings
     _runci_legs_close
 }
 
@@ -29995,8 +30004,8 @@ layer_e18_zenoh_family_conformance() {
 # The top crate built on the engine the router, the peers and the C libraries run on, its sessions
 # held to what upstream's hand each other. A lane of its own and not legs of Layer E18: each leg
 # runs in seconds, and beside the interop oracles they were judged once a night, so a landing that
-# broke the engine's outbound side stood on main until then. The postsubmit tier runs this one at
-# main's newest tip after each submission (`scripts/lib/postsubmit_forms.py`). It needs the registry
+# broke the engine's outbound side stood on main until then. bx judges this one after each landing that
+# moves what it reads (`scripts/lib/postsubmit_forms.py`, `LANES`). It needs the registry
 # and the host's loopback, which carries the group of `zenoh_group`.
 layer_e19_zenoh_on_the_cooperative_engine() {
     # Each leg is a part of its own (`runci_plan.LEG_PARTED`).

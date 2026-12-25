@@ -121,11 +121,11 @@ mod os_host {
     pub(crate) type QuicStream =
         wz_capi_coop::quic::QuicConnection<wz_runtime_posix::host::UdpSocket>;
 
-    /// `links`, and `quic/` links over the host's UDP sockets beside them, dialled and listened
-    /// on under `tls`.
+    /// `links`, and `quic/` links over the host's UDP sockets beside them, every one dialled and
+    /// listened on under `tls`: a `quic/` endpoint of this ABI states no material of its own.
     #[cfg(feature = "transport-link-quic")]
     pub(crate) fn with_quic<S>(links: S, tls: wz_capi_coop::quic::QuicTls) -> WithQuic<S> {
-        wz_capi_coop::quic::with_quic(links, (), tls)
+        wz_capi_coop::quic::with_quic(links, (), tls.into())
     }
 
     /// The host's datagram socket a `dtls/` link's session runs over.

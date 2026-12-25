@@ -470,6 +470,11 @@ enum Command {
     /// where [`Command::PushAttached`] is.
     #[cfg(wz_push_runs)]
     PushEach(&'static str, Vec<Said>),
+    /// Push on each key of `.0` in one batch window, so that one frame carries them all, the place
+    /// of each its payload: a key whole where its id is 0, and else the router's id with what follows
+    /// it. Sent where [`Command::PushAttached`] is.
+    #[cfg(wz_push_runs)]
+    PushNamed(Vec<(wz_session_core::wire_id::ExprId, Option<&'static str>)>),
     /// Push `.1` naming id `.0` in the RECEIVER's space, as a zenoh router does for a subscriber it
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
@@ -540,6 +545,7 @@ enum Command {
     /// Send the final of the initial declarations, as a peer does once it has declared what it
     /// held when the link came up.
     #[cfg(any(
+        all(feature = "push", feature = "listen"),
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
         feature = "declaration-sync-lose-link"
@@ -2314,6 +2320,24 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 }
                 let _ = self.actions.batch_stop();
             }
+            #[cfg(wz_push_runs)]
+            Command::PushNamed(keys) => {
+                use wz_session_core::push_build::{build_push_aliased, build_push_literal};
+                let _ = self.actions.batch_start();
+                for ((id, text), place) in keys.into_iter().zip(0u8..) {
+                    let push = match (id, text) {
+                        (0, Some(key)) => build_push_literal(key, &[place]),
+                        _ => build_push_aliased(id, text, &[place]),
+                    }
+                    .expect("a publication");
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Push(Box::new(push)),
+                        true,
+                        false,
+                    );
+                }
+                let _ = self.actions.batch_stop();
+            }
             #[cfg(feature = "push")]
             Command::PushReceiverAlias(id, value) => {
                 let _ =
@@ -2441,6 +2465,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 return false;
             }
             #[cfg(any(
+                all(feature = "push", feature = "listen"),
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event",
                 feature = "declaration-sync-lose-link"
@@ -3126,6 +3151,7 @@ pub(crate) fn client_config() -> Stated {
         namespace: None,
         gossip: None,
         node: None,
+        node_at_south: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,
@@ -7747,8 +7773,13 @@ mod declare_on_interest;
 mod dial_in_flight;
 // A step that dials waits for no connection, and the open sleeps for the one it waits for.
 mod redial_step;
+// When the answers an open waits for come.
+#[cfg(all(feature = "push", feature = "listen"))]
+mod open_answer;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
+// A session whose open returned before its links, which its steps open.
+mod returning_open;
 // What a session's open writes beside its state, and how the words of its life move.
 mod session_holders;
 // Two closes that wait for their session's threads, asked at once on two threads of the model
@@ -8191,6 +8222,10 @@ mod close_ports;
 // What a session's close tells the peer of each of its links.
 mod close_tells;
 // What a session's close writes of what its links hold, and how long it waits for their room.
+// Two sessions of one thread, each a peer of the other: what the close of the first leaves to the
+// reads of the second.
+#[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+mod close_beside;
 #[cfg(feature = "push")]
 mod close_drain;
 // The locators a listening session's ports are reached at.

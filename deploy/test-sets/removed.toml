@@ -992,6 +992,7 @@
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::static_listen_with_connect_is_refused_before_any_socket" = "a rule of the one-link open; wz-capi-pico files::listen_and_connect holds the two halves together"
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::the_zenoh_peer_default_retries" = "wz-capi-coop open_plan::tests::a_peers_endpoints_that_may_fail_are_dialled_behind_its_open proves it"
 "C1o :: wz-keyexpr-match|src/lib.rs|tests::the_matchers_measured_on_the_shapes_a_router_meets" = "a measurement, now tests::benches of the same crate"
+"C1o :: wz-keyexpr-match|src/lib.rs|tests::two_keys_with_their_facts_intersect_as_the_text_form_says" = "the match it held is gone; the one of an asked key is held to the two texts by an_asked_key_answers_as_the_two_facts_do_and_reads_itself_only_when_needed"
 "C1p :: wz-session-core|src/lib.rs|byte_cells::tests::a_heap_table_of_the_atomic_form_keeps_its_count_across_two_threads" = "under the model checker, as byte_cells::tests::schedules"
 "C1p :: wz-session-core|src/lib.rs|byte_cells::tests::an_atomic_table_takes_back_a_cell_given_back_on_another_thread" = "under the model checker, as byte_cells::tests::schedules"
 "C1p :: wz-session-core|src/lib.rs|byte_cells::tests::threads_that_claim_and_drop_at_once_never_share_a_cell" = "under the model checker, as byte_cells::tests::schedules"

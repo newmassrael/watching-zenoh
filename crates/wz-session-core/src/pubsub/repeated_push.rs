@@ -8,6 +8,11 @@
 //! QoS and every extension it carries; what they do not say, and whoever keeps one answers for, is
 //! what the peer names by an id, which its declarations alone change, and who hears the key.
 //!
+//! The key is the one of them a peer changes from a Push to the next: one that says all the others
+//! the same is the Push kept on another key ([`RepeatedPush::renamed_by`]), and takes its place once
+//! whoever keeps it told what the key is ([`RepeatedPush::rename`]). So a Push is kept from its bytes
+//! alone, before its key is told ([`RepeatedPush::learn`]).
+//!
 //! Whether it is a Put or a Del, its time, its encoding, its source, its attachment and its payload
 //! are each record's own to say, so a publisher that changes any of them is known all the same, and
 //! nothing of a body is kept. Two of them seldom change among the records of one frame: the body's
@@ -23,17 +28,16 @@ use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::encoding::EncodingView;
 use wz_codecs::ext_entry::ExtEntryView;
 use wz_codecs::timestamp::TimestampView;
-use wz_codecs::vle::zint_len;
 use wz_codecs::wire_const::{FLAG_Z_PUT_E, FLAG_Z_PUT_T, FLAG_Z_PUT_Z};
 
 use crate::bounded::{BoundedVec, Static};
-use crate::driver_loop::InPlaceRecord;
-use crate::ext_header::{body_eid, EXT_FLAG_Z};
+use crate::ext_header::{body_eid, network_eid, EXT_FLAG_Z};
 use crate::qos::Priority;
 use crate::reliability::Reliability;
-use crate::sample::{QosLevel, SourceRef};
+use crate::sample::{extract_qos_in, QosLevel, SourceRef};
 use crate::sample_kind::SampleKind;
 use crate::sink::SampleRef;
+use crate::wire_id::ExprId;
 use crate::wireexpr_resolve::ViewedParts;
 
 /// The most bytes kept of a Push: those up to its body's header, and its key where those do not hold
@@ -44,6 +48,11 @@ const KEPT_BYTES: usize = 88;
 /// says there is no other part of it, and its length, one byte each.
 const KEY_AT: u8 = 3;
 
+/// The flags of a Push's header that say how its key is named: that a text follows its id, and that the
+/// id is one its sender declared.
+const TEXT: u8 = 0x20;
+const SENDERS: u8 = 0x40;
+
 /// The header with no flag of the two bodies a Push carries, its message's id: a Put's and a Del's.
 const PUT: u8 = 0x01;
 const DEL: u8 = 0x02;
@@ -53,51 +62,9 @@ const DEL: u8 = 0x02;
 const TIME: u8 = FLAG_Z_PUT_T;
 const CHAIN: u8 = FLAG_Z_PUT_Z;
 
-/// Where the key a Push names ends in its bytes, as the read of the whole Push left it: what tells
-/// where the front goes on with no second read of the key.
-#[derive(Clone, Copy)]
-enum KeyEnd {
-    /// A key that says text ends with it: the low byte of the address behind the text. The Push's
-    /// own address taken from it is the place, as a header, an id, a length and a text of
-    /// [`KEPT_BYTES`] are fewer bytes than a byte counts.
-    Text(u8),
-    /// A key that is an id alone ends with that: how many bytes the id is, written shortest, behind
-    /// the header's one.
-    Id(u8),
-}
-
-impl KeyEnd {
-    /// Where the key of `parts` ends. `None` for a text of no byte, which has no place, and for one
-    /// longer than is kept.
-    #[inline(always)]
-    fn of(parts: &ViewedParts<'_>) -> Option<Self> {
-        match parts.suffix {
-            None => Some(Self::Id(zint_len(u64::from(parts.id)) as u8)),
-            Some(text) if text.is_empty() || text.len() > KEPT_BYTES => None,
-            Some(text) => Some(Self::Text(
-                text.as_bytes().as_ptr_range().end as usize as u8,
-            )),
-        }
-    }
-
-    /// How many bytes of `wire`, the Push the key was read off, lie up to there. `None` where its id
-    /// is written longer than it may be, whose end is not told.
-    #[inline(always)]
-    fn within(self, wire: &[u8]) -> Option<usize> {
-        match self {
-            Self::Text(end) => Some(usize::from(end.wrapping_sub(wire.as_ptr() as usize as u8))),
-            Self::Id(len) => {
-                let last = usize::from(len);
-                (*wire.get(last)? < 0x80).then_some(last.saturating_add(1))
-            }
-        }
-    }
-}
-
 /// A Push one link's frame carried, kept to be known again by its bytes: those up to its body's
-/// header, and what the sample it was handed as said that every Push that begins with them says the
-/// same. Kept in two steps, as its sample is made before its reader knows where its bytes end:
-/// [`Self::note`], then [`Self::keep`].
+/// header, and what they say of its sample. Its key is told apart, and again wherever what the peer
+/// names by it may have changed ([`Self::unname`]).
 pub struct RepeatedPush {
     /// The key and the front, one room for both: the front behind the key, or, of a Push that names
     /// its key whole, the front alone, the key among it.
@@ -106,21 +73,15 @@ pub struct RepeatedPush {
     /// where nothing is kept.
     front_at: u8,
     front_len: u8,
-    /// How long the key is: whole characters of one `str`, as it was noted.
+    /// How many bytes at the front's end lie behind the key's naming: the extensions.
+    behind_len: u8,
+    /// How long the key is: whole characters of one `str`, as it was told, and none until it is.
     key_len: u8,
-    /// Where the key ends of the Push noted, whose bytes are not kept yet; none where none is.
-    noted: Option<KeyEnd>,
     /// The channel and the priority of the frame, which its sample says of it.
     reliable: bool,
     priority: Priority,
-    /// What the Push noted said beside its key and its body, which every Push that begins with its
-    /// front says the same ([`says_no_more`]): the rest of its sample is empty.
-    reliability: Reliability,
+    /// The QoS among its extensions, all they say of a sample.
     qos: Option<QosLevel>,
-    #[cfg(feature = "pubsub-ts-stack")]
-    routed: bool,
-    #[cfg(feature = "link-peer")]
-    link_peer: Option<crate::session_zid::SessionZid>,
 }
 
 impl Default for RepeatedPush {
@@ -137,23 +98,24 @@ impl RepeatedPush {
             room: BoundedVec::new_static(),
             front_at: 0,
             front_len: 0,
+            behind_len: 0,
             key_len: 0,
-            noted: None,
             reliable: false,
             priority: Priority::DEFAULT,
-            reliability: Reliability::BestEffort,
             qos: None,
-            #[cfg(feature = "pubsub-ts-stack")]
-            routed: false,
-            #[cfg(feature = "link-peer")]
-            link_peer: None,
         }
     }
 
-    /// Keep nothing.
-    pub fn forget(&mut self) {
-        self.front_len = 0;
-        self.noted = None;
+    /// The key of the Push kept is not told any more: what the peer names by it may have changed.
+    #[inline(always)]
+    pub fn unname(&mut self) {
+        self.key_len = 0;
+    }
+
+    /// Whether a Push is kept, its key told or not.
+    #[inline(always)]
+    pub fn holds(&self) -> bool {
+        self.front_len != 0
     }
 
     /// The `len` bytes of the room from `at` on.
@@ -165,107 +127,116 @@ impl RepeatedPush {
             .unwrap_or_default()
     }
 
-    /// The key of the Push kept or noted.
+    /// The key of the Push kept, as it was told.
     #[inline(always)]
     fn key(&self) -> &str {
         let at = if self.front_at == 0 { KEY_AT } else { 0 };
-        // SAFETY: the bytes named are those of the one `str` [`Self::note`] wrote to the room's
-        // start, which the front lies behind, or bytes of a front that lies there itself, which
-        // [`Self::keep`] compared with all of them and found the same: whichever writes the room says
-        // where the front lies then, or names none of the key.
+        // SAFETY: the bytes named are those of the one `str` [`Self::rename`] wrote to the room's
+        // start, which the front lies behind, or bytes of a front that lies there itself, which it
+        // compared with all of them and found the same; or none, where no key is told.
         unsafe { core::str::from_utf8_unchecked(self.bytes_at(at, self.key_len)) }
     }
 
-    /// Keep the Push `record` lends in the place of the one kept, once its bytes are told
-    /// ([`Self::keep`]), `sample` what it is handed as: whether it may be, the one kept staying
-    /// where it may not. Only a Push that says nothing of itself but its key, its QoS, its time, its
-    /// encoding, its source, its attachment and its payload is kept, a link's, on a key its peer
-    /// names: one on an id of our own space is read against our own declarations.
-    pub fn note(&mut self, record: &InPlaceRecord<'_, '_>, sample: &SampleRef<'_>) -> bool {
-        self.noted = None;
-        // A Request's bytes are no Push's, whatever it publishes.
-        let Some(push) = record
-            .push_read()
-            .and_then(crate::network_message::Publication::push)
-        else {
+    /// Keep the Push `wire`, whole and read off a frame of `reliable` and `priority`, in the place of the
+    /// one kept, its key not told: whether it is kept. The one kept stands, its key with it, where this
+    /// is that one on some key, and where this may not be kept. Only a Push whose key its peer names is
+    /// kept, one on an id of our own space being read against our own declarations, that is read here
+    /// as a repeat of itself and begins with no more bytes than are kept.
+    // Out of line: its caller is the walk of a frame's records, whose frame lies under every callback a
+    // record reaches.
+    #[inline(never)]
+    pub fn learn(&mut self, wire: &[u8], reliable: bool, priority: Priority) -> bool {
+        if self.renamed_by(wire, reliable, priority).is_some() {
+            return true;
+        }
+        let Some((front, behind_len, qos)) = front_of(wire) else {
             return false;
         };
-        let key = ViewedParts::of(&push.view.keyexpr.body);
-        let peers = record.sender() == 0 && (key.senders || key.id == 0);
-        if !peers || sample.keyexpr.len() > KEPT_BYTES || !says_no_more(sample, push) {
+        let mut sample = SampleRef::new("", &[], SampleKind::Put, Reliability::BestEffort);
+        let repeats_itself = u8::try_from(front.len())
+            .ok()
+            .and_then(|len| FrameRepeat::of(len, wire, &mut sample))
+            .and_then(|frame| frame.behind(wire, &mut sample))
+            .is_some_and(<[u8]>::is_empty);
+        if !repeats_itself || !self.rename("", front) {
             return false;
         }
-        let Some(key_end) = KeyEnd::of(&key) else {
-            return false;
-        };
-        self.forget();
-        self.key_len = 0;
-        self.room.clear();
-        let Ok(key_len) = u8::try_from(sample.keyexpr.len()) else {
-            return false;
-        };
-        if self
-            .room
-            .extend_from_slice(sample.keyexpr.as_bytes())
-            .is_err()
-        {
-            return false;
-        }
-        self.key_len = key_len;
-        // Behind the key, so that it is read from the room's start.
-        self.front_at = key_len;
-        self.reliability = sample.reliability;
-        self.qos = sample.qos;
-        #[cfg(feature = "pubsub-ts-stack")]
-        {
-            self.routed = sample.routed;
-        }
-        #[cfg(feature = "link-peer")]
-        {
-            self.link_peer = sample.link_peer;
-        }
-        self.reliable = record.reliable();
-        self.priority = record.priority();
-        self.noted = Some(key_end);
+        self.behind_len = behind_len;
+        (self.reliable, self.priority, self.qos) = (reliable, priority, qos);
         true
     }
 
-    /// The Push noted ([`Self::note`]) is `wire`, whole and where its record was read: whether it is
-    /// kept. One that is not read here as a repeat of itself is not, nor one that begins with more
-    /// bytes than are kept.
-    // Out of line: it reads the bytes again, and its caller is the walk of a frame's records, whose
-    // frame lies under every callback a record reaches.
-    #[inline(never)]
-    pub fn keep(&mut self, wire: &[u8]) -> bool {
-        let Some(front) = self.noted.take().and_then(|key| front_of(wire, key)) else {
-            return false;
-        };
+    /// Nothing is kept.
+    fn clear(&mut self) {
+        self.key_len = 0;
+        self.front_len = 0;
+    }
+
+    /// The key the record at the front of `rest` names, on a frame of `reliable` and `priority`, and its
+    /// bytes up to its body's header, where it says what the Push kept says but the key: its header, but
+    /// for how the key is named, its extensions, and its frame. The Push kept is that Push once it is
+    /// told what the key is ([`Self::rename`]).
+    #[inline]
+    pub fn renamed_by<'f>(
+        &self,
+        rest: &'f [u8],
+        reliable: bool,
+        priority: Priority,
+    ) -> Option<(ViewedParts<'f>, &'f [u8])> {
+        const NAMING: u8 = TEXT | SENDERS;
+        let (&header, _) = rest.split_first()?;
+        let (&kept, _) = self.bytes_at(self.front_at, self.front_len).split_first()?;
+        if header & !NAMING != kept & !NAMING
+            || self.reliable != reliable
+            || self.priority != priority
+        {
+            return None;
+        }
+        let (key, behind) = naming_at(rest)?;
+        let extensions = self
+            .front_at
+            .wrapping_add(self.front_len)
+            .wrapping_sub(self.behind_len);
+        if !peer_names(&key) || !behind.starts_with(self.bytes_at(extensions, self.behind_len)) {
+            return None;
+        }
+        let named = rest.len().checked_sub(behind.len())?;
+        let front = rest.get(..named.checked_add(usize::from(self.behind_len))?)?;
+        Some((key, front))
+    }
+
+    /// The Push kept is on `key` from here, and begins with `front` ([`Self::renamed_by`]): whether the
+    /// room holds them, the one kept staying as it is where it does not.
+    #[inline]
+    pub fn rename(&mut self, key: &str, front: &[u8]) -> bool {
+        // The front lies behind the key, so that the key is read from the room's start, or alone where it
+        // holds the key.
         let holds_key = front
             .get(usize::from(KEY_AT)..)
-            .is_some_and(|behind| behind.starts_with(self.key().as_bytes()));
-        if holds_key {
-            self.room.clear();
-            self.front_at = 0;
+            .is_some_and(|behind| behind.starts_with(key.as_bytes()));
+        let beside = if holds_key { "" } else { key };
+        if beside.len().saturating_add(front.len()) > KEPT_BYTES {
+            return false;
         }
-        let kept = u8::try_from(front.len()).is_ok_and(|len| {
-            self.front_len = len;
-            self.room.extend_from_slice(front).is_ok()
-        }) && self
-            .first(wire, &mut self.sample())
-            .is_some_and(|(_, behind)| behind.is_empty());
-        if !kept {
-            // The room may hold no byte of the key now.
-            self.key_len = 0;
-            self.front_len = 0;
+        self.clear();
+        self.room.clear();
+        if self.room.extend_from_slice(beside.as_bytes()).is_err()
+            || self.room.extend_from_slice(front).is_err()
+        {
+            return false;
         }
-        kept
+        // None is cut: each is of no more bytes than the room.
+        self.front_at = beside.len() as u8;
+        self.front_len = front.len() as u8;
+        self.key_len = key.len() as u8;
+        true
     }
 
     /// Whether the record at the front of `rest`, on a frame of `reliable` and `priority`, repeats the
-    /// Push kept, whatever its body says.
+    /// Push kept, whatever its body says, on the key told of it.
     #[inline(always)]
     pub fn repeated_by(&self, rest: &[u8], reliable: bool, priority: Priority) -> bool {
-        self.front_len != 0
+        self.key_len != 0
             && self.reliable == reliable
             && self.priority == priority
             && rest.starts_with(self.bytes_at(self.front_at, self.front_len))
@@ -275,15 +246,13 @@ impl RepeatedPush {
     /// own ([`Self::first`]).
     #[inline(always)]
     pub fn sample(&self) -> SampleRef<'_> {
-        let mut sample = SampleRef::new(self.key(), &[], SampleKind::Put, self.reliability);
+        let reliability = Reliability::from_reliable_bool(self.reliable);
+        let mut sample = SampleRef::new(self.key(), &[], SampleKind::Put, reliability);
         sample.qos = self.qos;
+        // A message read off a link was routed to this node.
         #[cfg(feature = "pubsub-ts-stack")]
         {
-            sample.routed = self.routed;
-        }
-        #[cfg(feature = "link-peer")]
-        {
-            sample.link_peer = self.link_peer;
+            sample.routed = true;
         }
         sample
     }
@@ -408,20 +377,56 @@ impl<'f> FrameRepeat<'f> {
     }
 }
 
-/// The bytes whose length is at the front of `after`, and the bytes after them. A length of one
-/// byte or of two, below 16,384, is read here, and a longer one by the reader of any.
+/// The number at the front of `after`, and how many bytes it is written in. One of one byte or of two,
+/// below 16,384, is read here, and a longer one by the reader of any.
 #[inline(always)]
-fn payload_at(after: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (len, width) = match *after {
-        [short, ..] if short < 0x80 => (usize::from(short), 1),
-        [low, high, ..] if high < 0x80 => (usize::from(low & 0x7F) | (usize::from(high) << 7), 2),
+fn number_at(after: &[u8]) -> Option<(usize, usize)> {
+    match *after {
+        [short, ..] if short < 0x80 => Some((usize::from(short), 1)),
+        [low, high, ..] if high < 0x80 => {
+            Some((usize::from(low & 0x7F) | (usize::from(high) << 7), 2))
+        }
         _ => {
             core::hint::cold_path();
-            let (len, width) = crate::vle::read_vle_u64(after)?;
-            (usize::try_from(len).ok()?, width)
+            let (number, width) = crate::vle::read_vle_u64(after)?;
+            Some((usize::try_from(number).ok()?, width))
         }
-    };
+    }
+}
+
+/// The bytes whose length is at the front of `after`, and the bytes after them.
+#[inline(always)]
+fn payload_at(after: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (len, width) = number_at(after)?;
     after.get(width..)?.split_at_checked(len)
+}
+
+/// How the Push at the front of `wire` names its key, and the bytes behind that. `None` where it is cut
+/// or no reader takes it.
+#[inline(always)]
+fn naming_at(wire: &[u8]) -> Option<(ViewedParts<'_>, &[u8])> {
+    let (&header, after) = wire.split_first()?;
+    let (id, width) = number_at(after)?;
+    let mut behind = after.get(width..)?;
+    let mut suffix = None;
+    if header & TEXT != 0 {
+        let text;
+        (text, behind) = payload_at(behind)?;
+        suffix = Some(core::str::from_utf8(text).ok()?);
+    }
+    let key = ViewedParts {
+        id: ExprId::try_from(id).ok()?,
+        suffix,
+        senders: header & SENDERS != 0,
+    };
+    Some((key, behind))
+}
+
+/// Whether a link's peer alone says what `key` names: one on an id of our own space is read against our
+/// own declarations.
+#[inline(always)]
+fn peer_names(key: &ViewedParts<'_>) -> bool {
+    key.senders || key.id == 0
 }
 
 /// Whether a repeat is read after a body's header `header`: a Put's, or a Del's, which has no flag
@@ -577,43 +582,39 @@ fn encoding_of<'f>(said: &EncodingView<'f>) -> (u32, Option<&'f [u8]>) {
     )
 }
 
-/// The bytes of the Push `wire` up to its body's header: its own header, the key it names, which ends
-/// at `key`, and its extensions, read past by the reader of each.
-fn front_of(wire: &[u8], key: KeyEnd) -> Option<&[u8]> {
-    let (named, behind) = wire.split_at_checked(key.within(wire)?)?;
-    if named.first()? & EXT_FLAG_Z == 0 {
-        return Some(named);
+/// The bytes of the Push `wire` up to its body's header, its own header, the key it names and its
+/// extensions, how many of them the extensions are, and the QoS among those. `None` where its key is
+/// not its peer's to name, and where it carries a timestamp stack, which the delivering node adds to.
+fn front_of(wire: &[u8]) -> Option<(&[u8], u8, Option<QosLevel>)> {
+    let (key, behind) = naming_at(wire)?;
+    if !peer_names(&key) {
+        return None;
     }
-    let mut cursor = SceCursor::new(behind);
-    cursor
-        // A failed read answers zeros, so the walk of a cut chain ends.
-        .read_frame(|reader| while ExtEntryView::read(reader).header & EXT_FLAG_Z != 0 {})
-        .ok()?;
-    wire.get(..wire.len().checked_sub(cursor.remaining())?)
-}
-
-/// Whether `sample`, which `push` is handed as, says nothing beside its key, what a repeat reads
-/// ([`read_body`]) and what [`RepeatedPush`] keeps of it, where every Push that begins with its bytes
-/// says the same. Extensions its sample says nothing of are told here where there is neither a source
-/// nor an attachment among them, and beside one by the read of it as a repeat of itself
-/// ([`RepeatedPush::keep`]).
-fn says_no_more(sample: &SampleRef<'_>, push: &crate::network_message::PushRead<'_>) -> bool {
-    use crate::network_message::{Publication, PublicationBody};
-    let header = match Publication::Push(push).body() {
-        #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
-        PublicationBody::Put(put) => put.header,
-        #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-        PublicationBody::Del(del) => del.header,
-        PublicationBody::Other => return false,
-    };
-    let plain = header & CHAIN == 0 || sample.source_info.is_some() || sample.attachment.is_some();
-    #[cfg(feature = "pubsub-ts-stack")]
-    let plain = plain && sample.ts_stack.is_none();
-    #[cfg(feature = "alloc")]
-    let plain = plain && sample.payload_shared.is_none() && sample.frame.is_none();
-    #[cfg(feature = "sample-verdict")]
-    let plain = plain && sample.verdict.is_none();
-    plain
+    let mut body = behind.len();
+    let (mut qos, mut stacked) = (None, false);
+    if wire.first()? & EXT_FLAG_Z != 0 {
+        let mut cursor = SceCursor::new(behind);
+        cursor
+            .read_frame(|reader| loop {
+                let entry = ExtEntryView::read(reader);
+                match entry.header & !EXT_FLAG_Z {
+                    network_eid::QOS if cfg!(feature = "pubsub-qos") => {
+                        qos = extract_qos_in([&entry]);
+                    }
+                    network_eid::TS_STACK => stacked = true,
+                    _ => {}
+                }
+                // A failed read answers zeros, so the walk of a cut chain ends.
+                if entry.header & EXT_FLAG_Z == 0 {
+                    break;
+                }
+            })
+            .ok()?;
+        body = cursor.remaining();
+    }
+    let front = wire.get(..wire.len().checked_sub(body)?)?;
+    let extensions = u8::try_from(behind.len().checked_sub(body)?).ok()?;
+    (!stacked).then_some((front, extensions, qos))
 }
 
 // A Push is read back as a record only where a build reads Pushes (`RecordView::Push`).
@@ -655,16 +656,15 @@ mod tests {
         read
     }
 
-    /// Note the Push `wire` as it is handed on `key` with `payload`.
-    fn note(kept: &mut RepeatedPush, wire: &[u8], sample: &SampleRef<'_>) -> bool {
-        let push = read(wire);
-        let record = InPlaceRecord::of_frame(
-            crate::driver_loop::RecordView::Push(&push),
-            true,
-            7,
-            Priority::DataHigh,
-        );
-        kept.note(&record, sample)
+    /// Keep the Push `wire`, its key told to be `key`.
+    fn keep(kept: &mut RepeatedPush, wire: &[u8], key: &str) -> bool {
+        if !kept.learn(wire, true, Priority::DataHigh) {
+            return false;
+        }
+        let (_, front) = kept
+            .renamed_by(wire, true, Priority::DataHigh)
+            .expect("the Push kept");
+        kept.rename(key, front)
     }
 
     /// A frame's channel and priority, on which the Push kept may be repeated.
@@ -725,12 +725,12 @@ mod tests {
             read_at(&kept, &first, true, Priority::DataHigh).is_none(),
             "nothing is kept yet"
         );
-        assert!(note(&mut kept, &first, &plain(b"one")));
+        assert!(kept.learn(&first, true, Priority::DataHigh));
         assert!(
             read_at(&kept, &first, true, Priority::DataHigh).is_none(),
-            "its bytes are not told yet"
+            "its key is not told yet"
         );
-        assert!(kept.keep(&first));
+        assert!(keep(&mut kept, &first, "demo/a"));
 
         let long = [7u8; 300];
         for payload in [&b"one"[..], b"four", b"", &long[..127], &long[..128], &long] {
@@ -771,8 +771,12 @@ mod tests {
             read_at(&kept, &other, true, Priority::DataHigh).is_none(),
             "another key's"
         );
-        kept.forget();
+        kept.unname();
         assert!(read_at(&kept, &first, true, Priority::DataHigh).is_none());
+        assert!(
+            kept.renamed_by(&first, true, Priority::DataHigh).is_some(),
+            "all but its key stands"
+        );
     }
 
     /// The Push kept is asked of a frame once, and the records of the frame are then read one after
@@ -787,8 +791,7 @@ mod tests {
             "nothing kept"
         );
         let first = put(b"one");
-        assert!(note(&mut kept, &first, &plain(b"one")));
-        assert!(kept.keep(&first));
+        assert!(keep(&mut kept, &first, "demo/a"));
         assert!(
             kept.on_frame(false, Priority::DataHigh).is_none(),
             "another channel"
@@ -813,32 +816,52 @@ mod tests {
         assert!(next_of(&kept, frame, rest).is_none());
     }
 
-    /// A repeat is handed with what the Push kept said beside its key and its payload, its
-    /// reliability and its QoS, and nothing else of a sample. Red on a repeat that loses either, or
-    /// that carries a part of a sample the kept Push did not say.
+    /// A repeat is handed with what the Push kept said beside its key and its body: its frame's channel,
+    /// the QoS and nothing else of the extensions before its body, and nothing else of a sample. Red
+    /// on a repeat that loses either, or that takes another extension for the QoS.
     #[test]
     fn a_repeat_says_what_its_kept_push_said_beside_its_key() {
-        let first = put(b"one");
-        let mut kept = RepeatedPush::new();
-        let said = SampleRef {
-            qos: Some(crate::sample::QosLevel { raw: 0x15 }),
-            ..SampleRef::new("demo/q", b"one", SampleKind::Put, Reliability::BestEffort)
-        };
-        assert!(note(&mut kept, &first, &said));
-        assert!(kept.keep(&first));
-        let second = put(b"two");
-        let (sample, _) = kept
-            .on_frame(true, Priority::DataHigh)
-            .and_then(|frame| next_of(&kept, frame, &second))
-            .expect("the same Push");
-        assert_eq!(sample.keyexpr, "demo/q");
-        assert_eq!(sample.payload, b"two");
-        assert!(sample.kind == SampleKind::Put);
-        assert_eq!(sample.reliability, Reliability::BestEffort);
-        assert_eq!(sample.qos.map(|qos| qos.raw), Some(0x15));
-        assert!(sample.held.is_none() && sample.payload_cell.is_none());
-        assert!(sample.encoding.is_none() && sample.timestamp.is_none());
-        assert!(sample.attachment.is_none() && sample.source_info.is_none());
+        for reliable in [true, false] {
+            for (chain, qos) in [
+                (&[][..], None),
+                (&[0x21, 0x15], Some(0x15)),
+                (&[0xA1, 0x15, 0x4B, 2, PUT, PUT], Some(0x15)),
+                (&[0xCB, 1, 0x21, 0x21, 0x15], Some(0x15)),
+                (&[0x4B, 2, 0x21, 0x15], None),
+            ] {
+                let of = |payload| match chain {
+                    [] => put(payload),
+                    chain => extended(put(payload), payload.len() + 2, chain),
+                };
+                let mut kept = RepeatedPush::new();
+                let first = of(b"one");
+                assert!(
+                    kept.learn(&first, reliable, Priority::DataHigh),
+                    "{chain:x?}"
+                );
+                let (_, front) = kept
+                    .renamed_by(&first, reliable, Priority::DataHigh)
+                    .expect("the Push kept");
+                assert!(kept.rename("demo/q", front));
+                let second = of(b"two");
+                let (sample, _) = kept
+                    .on_frame(reliable, Priority::DataHigh)
+                    .and_then(|frame| next_of(&kept, frame, &second))
+                    .expect("the same Push");
+                assert_eq!(sample.keyexpr, "demo/q");
+                assert_eq!(sample.payload, b"two");
+                assert!(sample.kind == SampleKind::Put);
+                assert_eq!(
+                    sample.reliability,
+                    Reliability::from_reliable_bool(reliable)
+                );
+                let qos = qos.filter(|_| cfg!(feature = "pubsub-qos"));
+                assert_eq!(sample.qos.map(|qos| qos.raw), qos, "{chain:x?}");
+                assert!(sample.held.is_none() && sample.payload_cell.is_none());
+                assert!(sample.encoding.is_none() && sample.timestamp.is_none());
+                assert!(sample.attachment.is_none() && sample.source_info.is_none());
+            }
+        }
     }
 
     /// The bytes of a Put of `payload` on the peer's id 5 whose header says `flags`, with `said`
@@ -923,20 +946,10 @@ mod tests {
         }
     }
 
-    /// The Push `wire` kept as it is handed, saying what the read of the whole Push says.
-    fn kept_of(wire: &[u8], kind: SampleKind) -> Option<RepeatedPush> {
-        let push = read(wire);
-        let said = said_of(&push);
+    /// The Push `wire` kept.
+    fn kept_of(wire: &[u8]) -> Option<RepeatedPush> {
         let mut kept = RepeatedPush::new();
-        let sample = SampleRef {
-            kind,
-            timestamp: said.timestamp,
-            encoding: said.encoding,
-            source_info: said.source,
-            attachment: said.attachment,
-            ..plain(said.payload)
-        };
-        (note(&mut kept, wire, &sample) && kept.keep(wire)).then_some(kept)
+        keep(&mut kept, wire, "demo/a").then_some(kept)
     }
 
     /// Hold `sample` to what the read of the whole Push `wire` says.
@@ -945,14 +958,21 @@ mod tests {
         let whole = said_of(&whole);
         assert!(sample.kind == whole.kind, "{wire:x?}");
         assert_eq!(sample.payload, whole.payload, "{wire:x?}");
-        #[cfg(feature = "pubsub-timestamp")]
-        assert_eq!(sample.timestamp, whole.timestamp, "{wire:x?}");
-        #[cfg(feature = "pubsub-encoding")]
-        assert_eq!(sample.encoding, whole.encoding, "{wire:x?}");
-        #[cfg(feature = "pubsub-source-info")]
-        assert_eq!(sample.source_info, whole.source, "{wire:x?}");
-        #[cfg(feature = "pubsub-attachment")]
-        assert_eq!(sample.attachment, whole.attachment, "{wire:x?}");
+        // A part the build hands no sample is read past.
+        let time = whole
+            .timestamp
+            .filter(|_| cfg!(feature = "pubsub-timestamp"));
+        assert_eq!(sample.timestamp, time, "{wire:x?}");
+        let encoding = whole.encoding.filter(|_| cfg!(feature = "pubsub-encoding"));
+        assert_eq!(sample.encoding, encoding, "{wire:x?}");
+        let source = whole
+            .source
+            .filter(|_| cfg!(feature = "pubsub-source-info"));
+        assert_eq!(sample.source_info, source, "{wire:x?}");
+        let attachment = whole
+            .attachment
+            .filter(|_| cfg!(feature = "pubsub-attachment"));
+        assert_eq!(sample.attachment, attachment, "{wire:x?}");
     }
 
     /// Hold the record `wire`, which repeats the Push `kept` keeps, to the read of the whole Push:
@@ -996,7 +1016,7 @@ mod tests {
             ),
         ];
         for (flags, one, _) in &parts {
-            let kept = kept_of(&put_saying(*flags, one, b"one"), SampleKind::Put).expect("kept");
+            let kept = kept_of(&put_saying(*flags, one, b"one")).expect("kept");
             for (others, one, other) in &parts {
                 for (said, payload) in [(one, &b"one"[..]), (other, &[5; 200]), (other, b"")] {
                     assert_repeats_as_read(&kept, &put_saying(*others, said, payload));
@@ -1056,9 +1076,9 @@ mod tests {
         let first = put_saying(FLAG_Z_PUT_E, &[0x0D, 1, b's'], b"one");
         let second = put(b"two");
         let mut kept = RepeatedPush::new();
-        assert!(note(&mut kept, &first, &plain(b"one")) && kept.keep(&first));
+        assert!(keep(&mut kept, &first, "demo/a"));
         assert_repeats_as_read(&kept, &first);
-        assert!(note(&mut kept, &second, &plain(b"two")) && kept.keep(&second));
+        assert!(keep(&mut kept, &second, "demo/a"));
         assert!(kept.sample().encoding.is_none());
         assert_repeats_as_read(&kept, &second);
     }
@@ -1088,7 +1108,7 @@ mod tests {
         ] {
             let flags = flags | CHAIN;
             let first = put_saying(flags, &[one, entry(eid, b"att")].concat(), b"one");
-            let kept = kept_of(&first, SampleKind::Put).expect("kept");
+            let kept = kept_of(&first).expect("kept");
             assert_repeats_as_read(&kept, &first);
             for attached in [entry(eid, b""), entry(eid, b"another"), long.clone()] {
                 for payload in [&b"two"[..], b"", &[5; 200]] {
@@ -1123,14 +1143,14 @@ mod tests {
             ));
         }
         for (flags, one, _) in &parts {
-            let kept = kept_of(&del_saying(*flags, one), SampleKind::Del).expect("kept");
+            let kept = kept_of(&del_saying(*flags, one)).expect("kept");
             for (others, one, other) in &parts {
                 assert_repeats_as_read(&kept, &del_saying(*others, one));
                 assert_repeats_as_read(&kept, &del_saying(*others, other));
             }
             assert_repeats_as_read(&kept, &put(b"one"));
         }
-        let puts = kept_of(&put(b"one"), SampleKind::Put).expect("kept");
+        let puts = kept_of(&put(b"one")).expect("kept");
         for (flags, one, _) in &parts {
             assert_repeats_as_read(&puts, &del_saying(*flags, one));
         }
@@ -1162,7 +1182,7 @@ mod tests {
                 SampleKind::Del => del_saying(CHAIN, said),
             };
             let one = entry(eid, b"a");
-            let kept = kept_of(&wire(&one), kind).expect("kept");
+            let kept = kept_of(&wire(&one)).expect("kept");
             let frame = kept
                 .on_frame(true, Priority::DataHigh)
                 .expect("the frame it was kept on");
@@ -1251,7 +1271,7 @@ mod tests {
                         }
                     };
                     let first = wire(&[8; 4], NUMBERS[0], b"att", b"one");
-                    let kept = kept_of(&first, kind).expect("kept");
+                    let kept = kept_of(&first).expect("kept");
                     for zid in [&[8u8; 4][..], &[8, 8, 8, 9], &[7; 1], &[9; 16]] {
                         for number in NUMBERS {
                             assert_repeats_as_read(&kept, &wire(zid, number, b"", &[5; 200]));
@@ -1306,8 +1326,7 @@ mod tests {
             .collect();
         let bytes: Vec<u8> = turns.iter().copied().flatten().copied().collect();
         for first in &records {
-            let whole = read(first);
-            let kept = kept_of(first, said_of(&whole).kind).expect("kept");
+            let kept = kept_of(first).expect("kept");
             let mut sample = kept.sample();
             let (mut frame, mut rest) = kept.first(&bytes, &mut sample).expect("a repeat");
             assert_says(&sample, turns[0]);
@@ -1335,7 +1354,7 @@ mod tests {
         let header = put(b"one").len() - b"one".len() - 2;
         let mut refused = put(b"one");
         refused[header] = 0x03;
-        let kept = kept_of(&put(b"one"), SampleKind::Put).expect("kept");
+        let kept = kept_of(&put(b"one")).expect("kept");
         for before in [&put(b"one"), &encoded] {
             for (after, repeats) in [
                 (&put(b"two")[..], true),
@@ -1365,7 +1384,7 @@ mod tests {
     #[test]
     fn a_record_whose_source_the_walk_may_refuse_is_no_repeat() {
         let zid = [7u8; 4];
-        let kept = kept_of(&put(b"v"), SampleKind::Put).expect("kept");
+        let kept = kept_of(&put(b"v")).expect("kept");
         let frame = kept
             .on_frame(true, Priority::DataHigh)
             .expect("the frame it was kept on");
@@ -1399,9 +1418,10 @@ mod tests {
             source(&zid, &[2], true),
         ] {
             assert!(!repeats(&said), "{said:x?}");
-            let mut noted = RepeatedPush::new();
-            assert!(note(&mut noted, &put(b"v"), &plain(b"v")));
-            assert!(!noted.keep(&put_saying(CHAIN, &said, b"v")), "{said:x?}");
+            assert!(
+                kept_of(&put_saying(CHAIN, &said, b"v")).is_none(),
+                "{said:x?}"
+            );
         }
     }
 
@@ -1499,7 +1519,7 @@ mod tests {
                 [wire.as_slice(), chain, &behind].concat()
             };
             let first = with(chain, b"one");
-            let kept = kept_of(&first, SampleKind::Put).expect("kept");
+            let kept = kept_of(&first).expect("kept");
             assert_eq!(
                 usize::from(kept.front_len),
                 first.len() - b"one".len() - 2,
@@ -1533,13 +1553,9 @@ mod tests {
         let tail = |key: &str| {
             wire_of(crate::push_build::build_push_aliased(5, Some(key), b"one").expect("builds"))
         };
-        fn of(key: &str) -> SampleRef<'_> {
-            SampleRef::new(key, b"one", SampleKind::Put, Reliability::Reliable)
-        }
         let said = |key: &str, wire: &[u8], room: usize| {
             let mut kept = RepeatedPush::new();
-            assert!(note(&mut kept, wire, &of(key)), "{key}");
-            assert!(kept.keep(wire), "{key}");
+            assert!(keep(&mut kept, wire, key), "{key}");
             assert_eq!(kept.room.len(), room, "{key}");
             let frame = kept
                 .on_frame(true, Priority::DataHigh)
@@ -1560,8 +1576,7 @@ mod tests {
         let most = "k".repeat(KEPT_BYTES);
         let mut kept = RepeatedPush::new();
         for wire in [whole(&most), put(b"one")] {
-            assert!(note(&mut kept, &wire, &of(&most)));
-            assert!(!kept.keep(&wire), "past the room");
+            assert!(!keep(&mut kept, &wire, &most), "past the room");
             assert!(kept.on_frame(true, Priority::DataHigh).is_none());
             assert_eq!(kept.key(), "");
         }
@@ -1572,8 +1587,6 @@ mod tests {
     #[test]
     fn a_push_kept_takes_one_room_and_little_beside_it() {
         let beside = core::mem::size_of::<usize>() + 16;
-        #[cfg(feature = "link-peer")]
-        let beside = beside + core::mem::size_of::<Option<crate::session_zid::SessionZid>>();
         let kept = core::mem::size_of::<RepeatedPush>();
         assert!(
             kept <= (KEPT_BYTES + beside).next_multiple_of(core::mem::align_of::<RepeatedPush>()),
@@ -1593,7 +1606,7 @@ mod tests {
             (FLAG_Z_PUT_E, &[0x05, 0x81, 0x00, b's']),
         ] {
             let wire = put_saying(flags, said, b"v");
-            let kept = kept_of(&wire, SampleKind::Put).expect("kept");
+            let kept = kept_of(&wire).expect("kept");
             assert_repeats_as_read(&kept, &wire);
             let shortest: &[u8] = if flags == FLAG_Z_PUT_T {
                 &[5, 1, 9]
@@ -1605,50 +1618,43 @@ mod tests {
         }
     }
 
-    /// A Put that says more than a repeat reads is not kept, and leaves the one kept standing where
-    /// its sample or its header says so: one with an extension its sample says nothing of, and one
-    /// whose key is past what is kept. Nor is one whose attachment has another
-    /// extension beside it, nor bytes that are none of the Push noted. Red on a note that takes any
-    /// sample, and on one that puts the Push kept out before it is refused.
+    /// A Push that says more than a repeat reads is not kept, and leaves the one kept standing: one
+    /// whose body has an extension no reader of a sample knows, or another beside its attachment, one
+    /// that carries a timestamp stack, one that begins with more bytes than are kept, one cut and one
+    /// with bytes behind it. The CONTROL is the same Push that says none of them. Red on one learnt
+    /// before its body is read, and on one that puts the Push kept out before it is refused.
     #[test]
-    fn a_put_that_says_more_than_a_repeat_reads_is_not_kept() {
-        let wire = put(b"v");
-        let mut kept = RepeatedPush::new();
-        assert!(note(&mut kept, &wire, &plain(b"v")) && kept.keep(&wire));
-        // An extension no reader of a sample knows, which its sample says nothing of.
-        let extended = put_saying(CHAIN, &[0x0B], b"v");
-        assert!(!note(&mut kept, &extended, &plain(b"v")));
-        assert!(!kept.keep(&extended), "nothing is noted");
-        let key = "k".repeat(KEPT_BYTES + 1);
-        assert!(!note(
-            &mut kept,
-            &wire,
-            &SampleRef {
-                keyexpr: &key,
-                ..plain(b"v")
-            }
-        ));
-        assert!(
-            read_at(&kept, &wire, true, Priority::DataHigh).is_some(),
-            "the one kept stands"
-        );
-        // Its sample says the attachment alone, so its bytes say it.
+    fn a_push_that_says_more_than_a_repeat_reads_is_not_kept() {
+        let first = put(b"v");
+        let mut kept = kept_of(&first).expect("kept");
+        // Each says a QoS, so none is the one kept on some key.
+        let other = |body: Vec<u8>, chain: &[u8]| {
+            let behind = body.len() - put(b"").len() + 2;
+            extended(body, behind, chain)
+        };
+        const QOS: &[u8] = &[0x21, 0x05];
         let beside = [
             entry(body_eid::PUT_ATTACHMENT | EXT_FLAG_Z, b"a"),
             Vec::from([0x0B]),
         ];
-        let beside = put_saying(CHAIN, &beside.concat(), b"v");
-        let attached = SampleRef {
-            attachment: Some(b"a"),
-            ..plain(b"v")
-        };
-        assert!(note(&mut kept, &beside, &attached));
-        assert!(!kept.keep(&beside), "two extensions");
-        assert!(note(&mut kept, &wire, &plain(b"v")), "CONTROL: a plain Put");
-        assert!(!kept.keep(b"v"), "bytes that hold no Put's header");
-        assert!(!kept.keep(&wire), "the note is spent");
-        assert!(note(&mut kept, &wire, &plain(b"v")));
-        assert!(kept.keep(&wire));
+        let plain_put = other(put(b"v"), QOS);
+        let stack = crate::ext_header::network_eid::TS_STACK;
+        let long = [&[0xA1, 0x05, 0x4B, 90][..], &[7; 90]].concat();
+        for wire in [
+            other(put_saying(CHAIN, &[0x0B], b"v"), QOS),
+            other(put_saying(CHAIN, &beside.concat(), b"v"), QOS),
+            other(put(b"v"), &[0xA1, 0x05, stack, 1, 0]),
+            other(put(b"v"), &long),
+            Vec::from(&plain_put[..plain_put.len() - 1]),
+            [plain_put.as_slice(), b"v"].concat(),
+        ] {
+            assert!(!kept.learn(&wire, true, Priority::DataHigh), "{wire:x?}");
+            assert!(
+                read_at(&kept, &first, true, Priority::DataHigh).is_some(),
+                "the one kept stands: {wire:x?}"
+            );
+        }
+        assert!(kept.learn(&plain_put, true, Priority::DataHigh), "CONTROL");
     }
 
     /// A Push is known up to its body's header however its key is named: an id of one byte, one of two,
@@ -1681,7 +1687,7 @@ mod tests {
             // The QoS of the network's messages, one byte long.
             extended.splice(front..front, [0x21, 0x05]);
             for (wire, front) in [(&plain_push, front), (&extended, front + 2)] {
-                let kept = kept_of(wire, SampleKind::Put).expect("kept");
+                let kept = kept_of(wire).expect("kept");
                 assert_eq!(
                     kept.bytes_at(kept.front_at, kept.front_len),
                     &wire[..front],
@@ -1692,34 +1698,149 @@ mod tests {
         }
     }
 
-    /// A Push whose key's end is not told is not kept: an id alone written longer than it may be, a
-    /// text of no byte and one longer than is kept, whatever its sample's key. Red on an end taken for
-    /// the shortest id's where the wire's is another.
+    /// A Push whose id is written longer than it may be is known up to its body's header. Red on an end
+    /// of the key's naming told by the shortest id.
     #[test]
-    fn a_push_whose_keys_end_is_not_told_is_not_kept() {
+    fn a_push_is_known_by_its_own_writing_of_its_id() {
         let mut longer = put(b"v");
         assert_eq!(longer[1], 5, "the id");
         longer.splice(1..2, [0x85, 0x00]);
-        assert!(kept_of(&longer, SampleKind::Put).is_none(), "a longer id");
-        for len in [0, KEPT_BYTES + 1, 300] {
-            let text = "k".repeat(len);
-            let parts = ViewedParts {
-                id: 5,
-                suffix: Some(&text),
-                senders: true,
+        let kept = kept_of(&longer).expect("kept");
+        assert_eq!(usize::from(kept.front_len), longer.len() - 3);
+        assert_repeats_as_read(&kept, &longer);
+    }
+
+    /// `wire` with `chain` as its own extensions, where its body lies `body` bytes from its end.
+    fn extended(mut wire: Vec<u8>, body: usize, chain: &[u8]) -> Vec<u8> {
+        let front = wire.len() - body;
+        wire[0] |= EXT_FLAG_Z;
+        wire.splice(front..front, chain.iter().copied());
+        wire
+    }
+
+    /// The bytes of a Put of `v`, three of them its body, on the peer's id `id` with `text` behind it,
+    /// or on `text` alone.
+    fn named(id: ExprId, text: Option<&str>) -> Vec<u8> {
+        match (id, text) {
+            (0, Some(key)) => crate::push_build::build_push_literal(key, b"v"),
+            _ => crate::push_build::build_push_aliased(id, text, b"v"),
+        }
+        .expect("builds")
+        .try_as_borrowed()
+        .expect("a view")
+        .encode_to_vec()
+    }
+
+    /// A Push that says all but its key as the one kept says it names its key, however either is named
+    /// and whether they carry extensions, and once the Push kept is told what that key is it is that
+    /// Push: its record is a repeat on that key, and the one it was no longer is. Red on a key read
+    /// where the last one lay, on extensions left out of the front or left where the longer key's lay,
+    /// and on a key kept beside bytes that hold it.
+    #[test]
+    fn a_push_on_another_key_is_the_one_kept_under_that_key() {
+        let long = "k".repeat(70);
+        let keys = [
+            (0, Some("demo/b"), "demo/b"),
+            (5, None, "demo/five"),
+            (300, None, "demo/other"),
+            (300, Some("/a"), "demo/other/a"),
+            (0, Some(long.as_str()), long.as_str()),
+            (0, Some("d"), "d"),
+        ];
+        for chain in [&[][..], &[0x21, 0x05], &[0xA1, 0x15, 0x4B, 2, PUT, PUT]] {
+            let wire = |id, text| match chain {
+                [] => named(id, text),
+                chain => extended(named(id, text), 3, chain),
             };
-            assert!(KeyEnd::of(&parts).is_none(), "{len} bytes of text");
+            for (id, text, key) in keys {
+                for (next_id, next_text, next) in keys {
+                    let first = wire(id, text);
+                    let mut kept = RepeatedPush::new();
+                    assert!(keep(&mut kept, &first, key));
+                    let other = wire(next_id, next_text);
+                    let rest = [other.as_slice(), &first].concat();
+                    let (parts, front) = kept
+                        .renamed_by(&rest, true, Priority::DataHigh)
+                        .expect("the same but for the key");
+                    assert_eq!(parts.id, next_id);
+                    assert_eq!(parts.suffix, next_text);
+                    assert_eq!(front, &other[..other.len() - 3]);
+                    assert!(kept.rename(next, front));
+                    assert_repeats_as_read(&kept, &other);
+                    assert_eq!(kept.sample().keyexpr, next);
+                    let same = first == other;
+                    assert_eq!(kept.repeated_by(&first, true, Priority::DataHigh), same);
+                    let holds = if next_id == 0 { 0 } else { next.len() };
+                    assert_eq!(kept.room.len(), holds + front.len(), "its key once");
+                }
+            }
         }
     }
 
+    /// A Push that says another QoS than the one kept, or another extension, or one where that says
+    /// none or none where it does, on a frame of another channel or priority, is no other key of it:
+    /// nor is a record of another kind, one on an id of our own space, one cut in its front, or any
+    /// while nothing is kept. Red on any of them left out of the compare.
+    #[test]
+    fn a_push_that_says_more_than_another_key_is_not_the_one_kept() {
+        const QOS: &[u8] = &[0x21, 0x05];
+        let (plain_other, first) = (named(7, None), named(5, None));
+        let with = |chain: &[u8]| extended(plain_other.clone(), 3, chain);
+        let on = |kept: &RepeatedPush, wire: &[u8]| {
+            kept.renamed_by(wire, true, Priority::DataHigh).is_some()
+        };
+        assert!(!on(&RepeatedPush::new(), &plain_other), "nothing is kept");
+        let kept = kept_of(&first).expect("kept");
+        assert!(on(&kept, &plain_other), "CONTROL");
+        assert!(!on(&kept, &with(QOS)), "a QoS where none was said");
+        assert!(kept
+            .renamed_by(&plain_other, false, Priority::DataHigh)
+            .is_none());
+        assert!(kept
+            .renamed_by(&plain_other, true, Priority::Data)
+            .is_none());
+        for (at, flip) in [(0, SENDERS), (0, 0x01)] {
+            let mut wire = plain_other.clone();
+            wire[at] ^= flip;
+            assert!(!on(&kept, &wire), "{wire:x?}");
+        }
+        let kept = kept_of(&extended(first, 3, QOS)).expect("kept");
+        let other = with(QOS);
+        assert!(on(&kept, &other), "CONTROL");
+        assert!(!on(&kept, &plain_other), "no QoS where one was said");
+        assert!(!on(&kept, &with(&[0x21, 0x06])), "another QoS");
+        assert!(!on(&kept, &with(&[0xA1, 0x05, 0x0B])), "one more extension");
+        for cut in 0..other.len() - 3 {
+            assert!(!on(&kept, &other[..cut]), "cut at {cut}");
+        }
+    }
+
+    /// The Push kept stands where another's key is longer than is kept, and where the key fits and its
+    /// front behind it does not. Red on a room left half written.
+    #[test]
+    fn a_key_past_the_room_does_not_take_the_place_of_the_one_kept() {
+        let first = named(5, None);
+        let mut kept = kept_of(&first).expect("kept");
+        let other = named(7, None);
+        let front = &other[..other.len() - 3];
+        for past in [KEPT_BYTES + 1, KEPT_BYTES, KEPT_BYTES - front.len() + 1] {
+            assert!(!kept.rename(&"k".repeat(past), front), "{past}");
+            assert_repeats_as_read(&kept, &first);
+            assert_eq!(kept.sample().keyexpr, "demo/a");
+        }
+        assert!(
+            kept.rename(&"k".repeat(KEPT_BYTES - front.len()), front),
+            "CONTROL"
+        );
+    }
+
     /// A Push on an id of our own space is not kept: our own declarations name it, which no record
-    /// of the link's changes. Red on a note that keeps every id.
+    /// of the link's changes. Red on one that keeps every id.
     #[test]
     fn a_put_on_an_id_of_our_own_space_is_not_kept() {
         let mut own = put(b"v");
         // The M flag of the header names the sender's space; without it, ours.
         own[0] ^= 0x40;
-        let mut kept = RepeatedPush::new();
-        assert!(!note(&mut kept, &own, &plain(b"v")));
+        assert!(!RepeatedPush::new().learn(&own, true, Priority::DataHigh));
     }
 }

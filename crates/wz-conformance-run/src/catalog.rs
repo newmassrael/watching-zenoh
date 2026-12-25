@@ -571,35 +571,61 @@ pub(crate) mod tests {
                 "TP-OPEN-2",
                 "TP-EXT-1",
                 "TP-EXT-2",
+                "TP-BATCH-1",
                 "TP-BATCH-2",
+                "TP-KA-2",
+                "TP-KA-3",
+                "TP-CLOSE-1",
+                "TP-CLOSE-2",
+                "TP-CLOSE-3",
                 "TP-SN-1",
                 "TP-FRAG-1",
                 "TP-PUSH-1",
                 "TP-PUSH-2",
                 "TP-DECL-1",
                 "TP-DECL-2",
+                "TP-DECL-3",
+                "TP-DECL-4",
                 "TP-REQ-1",
                 "TP-REQ-2",
                 "TP-INT-1",
                 "TP-KE-1",
+                "TP-ROUTE-1",
+                "TP-ROUTE-2",
+                "TP-ROUTE-3",
             ]
         );
         for case in &listed {
-            assert_eq!(case.selected, Selected::Yes, "{case:?}");
-            let (configuration, end, locators) = match case.id.as_str() {
-                "TP-OPEN-2" | "TP-INT-1" => ("CF-UC-LT-DIALS", End::Dials, IUT_LOCATORS),
-                _ => ("CF-UC-IUT-DIALS", End::Accepts, LT_LOCATORS),
+            let one: &[&str] = &["link"];
+            let (configuration, links, end, locators) = match case.id.as_str() {
+                "TP-OPEN-2" | "TP-INT-1" => ("CF-UC-LT-DIALS", one, End::Dials, IUT_LOCATORS),
+                "TP-ROUTE-1" | "TP-ROUTE-2" | "TP-ROUTE-3" => {
+                    let two: &[&str] = &["lt1", "lt2"];
+                    ("CF-ROUTER-TWO", two, End::Dials, IUT_LOCATORS)
+                }
+                _ => ("CF-UC-IUT-DIALS", one, End::Accepts, LT_LOCATORS),
             };
             assert_eq!(case.configuration, configuration);
+            // A pico-family build routes for no one.
+            let unmet: Vec<&str> = match &case.selected {
+                Selected::Yes => Vec::new(),
+                Selected::No(unmet) => unmet.iter().map(|unmet| unmet.item.as_str()).collect(),
+            };
+            let expected: &[&str] = match configuration {
+                "CF-ROUTER-TWO" => &["T-ROLE-ROUTER"],
+                _ => &[],
+            };
+            assert_eq!(unmet, expected, "{case:?}");
             assert_eq!(case.guard, Duration::from_secs(60));
             assert!(case.upper_tester);
-            assert_eq!(
-                case.links,
-                [LinkEntry {
-                    name: "link".to_string(),
+            let links: Vec<LinkEntry> = links
+                .iter()
+                .map(|name| LinkEntry {
+                    name: name.to_string(),
                     end,
-                }]
-            );
+                })
+                .collect();
+            assert_eq!(case.links, links);
             assert_eq!(case.needs, [locators]);
         }
     }
