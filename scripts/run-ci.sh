@@ -19488,6 +19488,10 @@ layer_c2_cargo_clippy() {
     # it needs the target's standard library alone, which rust-toolchain.toml names.
     _runci_leg windows-serial-clippy -- \
         _c2_cargo clippy -p wz-runtime-posix --features serial --target x86_64-pc-windows-msvc --all-targets --quiet -- -D warnings
+    # The slot profile on Windows, which leaves out the completion port's users with the heap's waits:
+    # an item only they use stands unused in no other form.
+    _runci_leg windows-slot-clippy -- \
+        _c2_cargo clippy -p wz-runtime-posix --all-features --target x86_64-pc-windows-msvc --all-targets --quiet -- -D warnings
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings
