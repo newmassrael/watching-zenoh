@@ -43,7 +43,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report};
 use crate::text::py_str_list;
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -856,8 +856,14 @@ struct Judged {
     total: usize,
 }
 
-/// The findings, stale entries and unheld counts over the population.
-fn judge(corpus: &Corpus, paths: &[String], allowed: &[Allowed]) -> Judged {
+/// The findings over `paths`, and the stale entries and unheld counts of the rows that name a file
+/// `asked` holds of, as the site or as where the count is.
+fn judge(
+    corpus: &Corpus,
+    paths: &[String],
+    allowed: &[Allowed],
+    asked: &dyn Fn(&str) -> bool,
+) -> Judged {
     let mut judged = Judged::default();
     let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
     for path in paths {
@@ -899,11 +905,12 @@ fn judge(corpus: &Corpus, paths: &[String], allowed: &[Allowed]) -> Judged {
     }
     judged.stale = allowed
         .iter()
-        .filter(|(f, l, _, _)| !seen.contains(&(*f, *l)))
+        .filter(|(f, l, _, _)| asked(&source_path(f)) && !seen.contains(&(*f, *l)))
         .map(|(f, l, _, _)| format!("{f}: {l}"))
         .collect();
     judged.unheld = allowed
         .iter()
+        .filter(|(_, _, counted, _)| asked(&source_path(counted.file)))
         .filter_map(|(f, l, counted, _)| {
             unheld(corpus, counted).map(|why| format!("{f}: {l}: {why}"))
         })
@@ -923,6 +930,39 @@ fn population(corpus: &Corpus) -> Vec<String> {
                 || SRC_FILES.contains(p)
         })
         .map(str::to_string)
+        .collect()
+}
+
+/// The path of this file, whose rows every file of the population is held to.
+const OWN: &str = "tools/wz-verify/wz-verify/src/gates/discard_site_lint.rs";
+
+/// What `allowed` and the moved files say of each other: the removals of a moved file, the rows
+/// registered in one and the rows whose count is in one. Every file where this gate's rows moved.
+fn changed(corpus: &Corpus, moved: &Moved, allowed: &[Allowed]) -> Vec<Found> {
+    let all = moved.paths.contains(OWN);
+    let asked = |path: &str| all || moved.paths.contains(path);
+    let paths: Vec<String> = population(corpus)
+        .into_iter()
+        .filter(|p| asked(p))
+        .collect();
+    let judged = judge(corpus, &paths, allowed, &asked);
+    let gone = SRC_FILES
+        .iter()
+        .filter(|file| asked(file) && corpus.file(file).is_none())
+        .map(|file| format!("{file}: not readable, and the scan names it"));
+    judged
+        .findings
+        .into_iter()
+        .map(|f| format!("{f}: removed with nothing accounting for it"))
+        .chain(
+            judged
+                .stale
+                .into_iter()
+                .map(|s| format!("{s}: registered, and drops nothing")),
+        )
+        .chain(judged.unheld)
+        .chain(gone)
+        .map(Found::at_line)
         .collect()
 }
 
@@ -974,7 +1014,7 @@ impl Gate for DiscardSite {
             report.code = 2;
             return report;
         }
-        let judged = judge(corpus, &population(corpus), ALLOWED);
+        let judged = judge(corpus, &population(corpus), ALLOWED, &|_| true);
         let mut report = Report::default();
         if !judged.findings.is_empty() || !judged.stale.is_empty() || !judged.unheld.is_empty() {
             report.code = 1;
@@ -1010,6 +1050,18 @@ impl Gate for DiscardSite {
 
     fn selftest(&self, cx: &Context) -> Report {
         self.check(cx)
+    }
+
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        let asked = moved.paths.iter().any(|path| {
+            path == OWN
+                || SRC_FILES.contains(&path.as_str())
+                || SRCS.iter().any(|dir| path.starts_with(&format!("{dir}/")))
+                || ALLOWED
+                    .iter()
+                    .any(|(_, _, counted, _)| source_path(counted.file) == *path)
+        });
+        asked.then(|| Ok(changed(tree, moved, ALLOWED)))
     }
 
     fn main(&self, cx: &Context, _argv: &[String]) -> Report {
@@ -1206,7 +1258,7 @@ mod tests {
                 "counted nowhere",
             ),
         ];
-        let judged = judge(&corpus, &population(&corpus), &allowed);
+        let judged = judge(&corpus, &population(&corpus), &allowed, &|_| true);
         assert_eq!(judged.findings, ["wz-capture/a/b.rs:2: v.pop();"]);
         assert_eq!(
             judged.stale,
@@ -1232,5 +1284,47 @@ mod tests {
         sites.sort_unstable();
         sites.dedup();
         assert_eq!(sites.len(), ALLOWED.len(), "a site is registered once");
+    }
+
+    #[test]
+    fn discard_site_lint_answers_a_change_for_its_files_and_the_rows_that_name_them() {
+        let drops = "fn f() {\n    v.pop();\n}\n";
+        let tree = Corpus::in_memory([
+            ("crates/wz-capture/src/a.rs", drops),
+            ("crates/wz-capture/src/b.rs", drops),
+            ("crates/wz-capture/src/c.rs", "fn counts() {}\n"),
+        ]);
+        let counted = at("wz-capture/c.rs", "counts", "self.lost += 1");
+        let allowed: [Allowed; 2] = [
+            ("wz-capture/b.rs", "v.pop();", counted, "counted"),
+            (
+                "wz-capture/gone.rs",
+                "w.pop();",
+                at("wz-capture/a.rs", "f", "v.pop"),
+                "left",
+            ),
+        ];
+        let said = |paths: &[&str]| -> Vec<String> {
+            changed(&tree, &Moved::of(paths), &allowed)
+                .into_iter()
+                .map(|found| found.key)
+                .collect()
+        };
+        // Red if a file that did not move is answered for, or a line is part of the key.
+        assert_eq!(
+            said(&["crates/wz-capture/src/a.rs"]),
+            ["wz-capture/a.rs: v.pop();: removed with nothing accounting for it"]
+        );
+        // Red if a row outlives the file it names, or its count the function that made it.
+        assert_eq!(
+            said(&["crates/wz-capture/src/gone.rs"]),
+            ["wz-capture/gone.rs: w.pop();: registered, and drops nothing"]
+        );
+        assert_eq!(said(&["crates/wz-capture/src/c.rs"]).len(), 1);
+        assert_eq!(said(&["crates/wz-capture/src/b.rs"]), [""; 0]);
+        // The rows themselves moved: every file is asked.
+        assert_eq!(said(&[OWN]).len(), 3);
+        assert_eq!(said(&[SRC_FILES[0]]).len(), 1);
+        assert!(GATE.change(&tree, &Moved::of(&["docs/a.md"])).is_none());
     }
 }

@@ -26,12 +26,12 @@
 //!
 //! A package under `third-party/` is not read: its script is its upstream's text.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use syn::visit::{self, Visit};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5): any
 /// manifest of the tree, and the crates the build scripts call.
@@ -54,6 +54,8 @@ pub const SELFTEST_READS: Reads = Reads {
 const NAME: &str = "build-script-rerun-gate";
 /// Where the packages whose text is their upstream's are.
 const VENDORED: &str = "third-party/";
+/// The name of a package's manifest.
+const MANIFEST: &str = "Cargo.toml";
 /// What the lines that tell cargo what a script read start with.
 const DIRECTIVES: [&str; 2] = ["cargo:rerun-if-", "cargo::rerun-if-"];
 
@@ -362,7 +364,7 @@ fn packages(corpus: &Corpus, unread: &mut Vec<String>) -> Vec<(String, String, O
     let mut out = Vec::new();
     for path in corpus.entries().keys() {
         let Some(dir) = path
-            .strip_suffix("Cargo.toml")
+            .strip_suffix(MANIFEST)
             .filter(|dir| dir.is_empty() || dir.ends_with('/'))
         else {
             continue;
@@ -406,8 +408,17 @@ fn packages(corpus: &Corpus, unread: &mut Vec<String>) -> Vec<(String, String, O
     out
 }
 
-/// The gate over a tree.
-fn judge(corpus: &Corpus) -> Report {
+/// What the build scripts of a tree say.
+struct Judged {
+    scripts: usize,
+    /// The sources and manifests that cannot be read.
+    unread: Vec<String>,
+    findings: Vec<String>,
+}
+
+/// The build scripts of `corpus` that `asked` holds of, by the directory of their package, the
+/// script's path and its text.
+fn judged(corpus: &Corpus, asked: &dyn Fn(&Crates, &str, &str, &str) -> bool) -> Judged {
     let mut unread = Vec::new();
     let packages = packages(corpus, &mut unread);
     let mut crates = Crates {
@@ -421,10 +432,22 @@ fn judge(corpus: &Corpus) -> Report {
     };
     let mut findings = Vec::new();
     let mut scripts = 0;
-    for script in packages.iter().filter_map(|(_, _, script)| script.as_ref()) {
+    for (dir, script) in packages
+        .iter()
+        .filter_map(|(dir, _, script)| Some((dir, script.as_ref()?)))
+    {
+        let text = corpus.text(script);
+        if !asked(
+            &crates,
+            dir,
+            script,
+            text.as_ref().map_or("", |t| t.unwrap_or("")),
+        ) {
+            continue;
+        }
         scripts += 1;
         let mut own = Functions::default();
-        let read = match corpus.text(script) {
+        let read = match text {
             Ok(Some(text)) => own.read(text),
             Ok(None) => Err("its manifest names it, and the tree does not hold it".to_string()),
             Err(err) => Err(err.to_string()),
@@ -444,15 +467,81 @@ fn judge(corpus: &Corpus) -> Report {
             ));
         }
     }
+    Judged {
+        scripts,
+        unread: crates.unread,
+        findings,
+    }
+}
+
+/// Whether the reading of the script whose text is `text` can meet a moved path: one of a crate
+/// it names, or of one a source of those names. A crate is one the text spells, called or not.
+fn meets(crates: &Crates, text: &str, moved: &Moved) -> bool {
+    let mut met: BTreeSet<&str> = BTreeSet::new();
+    let mut texts = vec![text];
+    while let Some(text) = texts.pop() {
+        for (name, dir) in &crates.dirs {
+            if !text.contains(&format!("{name}::")) || !met.insert(name) {
+                continue;
+            }
+            let own = format!("{dir}/");
+            if moved.paths.iter().any(|path| path.starts_with(&own)) {
+                return true;
+            }
+            let src = format!("{dir}/src/");
+            texts.extend(
+                crates
+                    .corpus
+                    .under(&src)
+                    .iter()
+                    .filter(|path| path.ends_with(".rs"))
+                    .filter_map(|path| crates.corpus.text(path).ok().flatten()),
+            );
+        }
+    }
+    false
+}
+
+/// What the build scripts a moved path can reach say: a script's own, its package's manifest and
+/// the crates it calls.
+fn changed(corpus: &Corpus, moved: &Moved) -> Vec<Found> {
+    let judged = judged(corpus, &|crates, dir, script, text| {
+        let manifest = if dir.is_empty() {
+            MANIFEST.to_string()
+        } else {
+            format!("{dir}/{MANIFEST}")
+        };
+        moved.paths.contains(script)
+            || moved.paths.contains(&manifest)
+            || meets(crates, text, moved)
+    });
+    judged
+        .unread
+        .into_iter()
+        .chain(judged.findings)
+        .map(|text| Found {
+            key: text.clone(),
+            text,
+        })
+        .collect()
+}
+
+/// The gate over a tree.
+fn judge(corpus: &Corpus) -> Report {
+    let Judged {
+        scripts,
+        unread,
+        findings,
+    } = judged(corpus, &|_, _, _, _| true);
     if scripts == 0 {
         return Report::refused(format!(
             "{NAME}: FAIL — the tree holds no build script, so nothing was judged"
         ));
     }
     let mut report = Report::default();
-    if !crates.unread.is_empty() || !findings.is_empty() {
+    if !unread.is_empty() || !findings.is_empty() {
         report.err(format!("{NAME}: FAIL"));
-        for line in crates.unread.iter().chain(&findings) {
+        for line in unread.iter().chain(&findings) {
             report.err(format!("  {line}"));
         }
         if !findings.is_empty() {
@@ -676,6 +765,13 @@ impl Gate for BuildScriptRerunGate {
             }
         }
     }
+
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        let asked = moved.paths.iter().any(|path| {
+            !path.starts_with(VENDORED) && (path.ends_with(".rs") || path.ends_with(MANIFEST))
+        });
+        asked.then(|| Ok(changed(tree, moved)))
+    }
 }
 
 #[cfg(test)]
@@ -771,5 +867,42 @@ mod tests {
             assert_eq!(report.code, 1, "{says}");
             assert!(report.stderr.contains(says), "{}", report.stderr);
         }
+    }
+
+    #[test]
+    fn build_script_rerun_gate_answers_a_change_for_the_scripts_it_reaches() {
+        let quiet = "fn main() {}";
+        let calls = "fn main() { helper::emit(); }";
+        let package = |name: &str| format!("[package]\nname = \"{name}\"\n");
+        let tree = Corpus::in_memory([
+            ("a/Cargo.toml", package("a")),
+            ("a/build.rs", quiet.to_string()),
+            ("a/src/lib.rs", String::new()),
+            ("b/Cargo.toml", package("b")),
+            ("b/build.rs", calls.to_string()),
+            ("helper/Cargo.toml", package("helper")),
+            (
+                "helper/src/lib.rs",
+                "pub fn emit() { inner::told(); }".to_string(),
+            ),
+            ("inner/Cargo.toml", package("inner")),
+            ("inner/src/lib.rs", "pub fn told() {}".to_string()),
+        ]);
+        let said = |path: &str| -> Vec<String> {
+            GATE.change(&tree, &Moved::of(&[path]))
+                .unwrap()
+                .unwrap()
+                .into_iter()
+                .filter_map(|found| Some(found.text.split_once(": ")?.0.to_string()))
+                .collect()
+        };
+        // Red if a script no moved path reaches is answered for, or one is left out that moved,
+        // whose manifest did, or that calls, by another crate too, a crate that did.
+        assert_eq!(said("a/build.rs"), ["a/build.rs"]);
+        assert_eq!(said("a/Cargo.toml"), ["a/build.rs"]);
+        assert_eq!(said("a/src/lib.rs"), [""; 0]);
+        assert_eq!(said("helper/src/lib.rs"), ["b/build.rs"]);
+        assert_eq!(said("inner/src/lib.rs"), ["b/build.rs"]);
+        assert!(GATE.change(&tree, &Moved::of(&["docs/a.md"])).is_none());
     }
 }
