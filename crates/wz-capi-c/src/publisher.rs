@@ -2120,6 +2120,47 @@ mod engine_tests {
         matched_only_where_it_sends("router");
     }
 
+    /// A publisher of a closed session is matched by nothing, wherever it sent. Turned red by a
+    /// closed session's filter read as one that a subscriber matches.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    fn a_closed_sessions_publisher_is_matched_by_nothing() {
+        use crate::matching::{z_matching_status_t, z_publisher_get_matching_status};
+        use crate::session::{z_close, z_session_loan_mut};
+
+        for destination in [
+            ZC_LOCALITY_ANY,
+            ZC_LOCALITY_SESSION_LOCAL,
+            ZC_LOCALITY_REMOTE,
+        ] {
+            // SAFETY: a session and a publisher this test declares, loaned for each call and let
+            // go of once.
+            unsafe {
+                let mut session = open_as("peer");
+                let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+                assert_eq!(declare(&session, &mut publisher, destination), Z_OK);
+                assert_eq!(
+                    z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+                    Z_OK
+                );
+                let mut status = z_matching_status_t { matching: true };
+                assert_eq!(
+                    z_publisher_get_matching_status(z_publisher_loan(&publisher), &mut status),
+                    Z_OK
+                );
+                assert!(!status.matching, "destination {destination}");
+                let _ = z_undeclare_publisher(
+                    (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>(),
+                );
+                close(session);
+            }
+        }
+    }
+
     fn matched_only_where_it_sends(mode: &str) {
         use crate::matching::{z_matching_status_t, z_publisher_get_matching_status};
         use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};

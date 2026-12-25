@@ -24326,7 +24326,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub fn write_filter_active(&self, id: FilterId) -> bool {
         let Some(core) = self.live() else {
-            return false;
+            return true;
         };
         Self::filter_active_in(&core.0, id)
     }
