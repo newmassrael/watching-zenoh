@@ -156,7 +156,8 @@ impl Content {
 pub struct SourceFile {
     path: String,
     store: Arc<Store>,
-    blob: Option<ObjectId>,
+    /// The id its tree names, or the one its bytes hashed to when that was first asked.
+    blob: OnceLock<ObjectId>,
     content: OnceLock<Result<Content>>,
     stripped: OnceLock<String>,
     stripped_literals: OnceLock<String>,
@@ -168,7 +169,8 @@ pub struct SourceFile {
     json: OnceLock<Result<serde_json::Value>>,
     sha256: OnceLock<String>,
     tracer: Tracer,
-    /// The traced run that last read the file ([`Tracer::run`]), so a run records it once.
+    /// The traced run that last read the file ([`Tracer::run`]), so a run reading it again and again
+    /// records it once; two that read it in turn record it each time, which adds nothing.
     traced: AtomicU64,
 }
 
@@ -177,7 +179,7 @@ impl SourceFile {
         SourceFile {
             path,
             store,
-            blob,
+            blob: blob.map_or_else(OnceLock::new, OnceLock::from),
             tracer: tracer.clone(),
             traced: AtomicU64::new(0),
             content: OnceLock::new(),
@@ -211,7 +213,7 @@ impl SourceFile {
         self.content
             .get_or_init(|| {
                 self.store
-                    .load(&self.path, self.blob)
+                    .load(&self.path, self.blob.get().copied())
                     .map(Content::from_bytes)
             })
             .as_ref()
@@ -232,10 +234,11 @@ impl SourceFile {
     /// to.
     pub fn blob_id(&self) -> Result<ObjectId> {
         self.note();
-        match self.blob {
-            Some(blob) => Ok(blob),
-            None => Ok(ObjectId::of_blob(self.bytes()?)),
+        if let Some(blob) = self.blob.get() {
+            return Ok(*blob);
         }
+        let bytes = self.bytes()?;
+        Ok(*self.blob.get_or_init(|| ObjectId::of_blob(bytes)))
     }
 
     /// The text with comments, and with [`Literals::Blank`] literal bodies, blanked
@@ -1100,7 +1103,10 @@ impl Corpus {
                 continue;
             }
             if let Some(read) = cargo_read(subcommand, path) {
-                let blob = self.index.get(path).and_then(|&i| self.files[i].blob);
+                let blob = self
+                    .index
+                    .get(path)
+                    .and_then(|&i| self.files[i].blob.get().copied());
                 held.insert(path.as_str(), (read, blob));
             }
         }
