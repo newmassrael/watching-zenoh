@@ -612,6 +612,17 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # their flagged door. Two symbols; the memory rule does not move.
     "wz_dissect_live_field_values_asked": 74,
     "wz_dissect_live_row_facts_limited": 74,
+    # (ABI 75) -- a protobuf message built in steps: a schema read into a handle,
+    # a message planned from it around bytes the CALLER lends, and the plan written
+    # into the CALLER's buffer. Five symbols, and the memory rule moves with them:
+    # two kinds of handle outlive their call, each released by its own `_close`,
+    # and a plan keeps the lent pointers until then. A refusal is a `char*`
+    # released by `wz_dissect_string_free`.
+    "wz_dissect_proto_schema_open": 75,
+    "wz_dissect_proto_schema_close": 75,
+    "wz_dissect_proto_plan_make": 75,
+    "wz_dissect_proto_plan_close": 75,
+    "wz_dissect_proto_plan_write": 75,
     # R311y851 — the four analysis planes' door. Both halves moved together,
     # which is the whole of what this gate asks.
     "wz_dissect_pcap_census": 3,
