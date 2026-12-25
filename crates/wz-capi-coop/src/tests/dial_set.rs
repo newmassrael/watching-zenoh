@@ -974,9 +974,8 @@ fn a_stated_connect_timeout_is_where_the_whole_open_ends() {
 
 /// An open that holds each endpoint as a peer of its own ends whole at its stated connect timeout
 /// too: the endpoints dialled beside the first, one whose link is silent and one whose dial is,
-/// have what it left of it, and one still to dial
-/// when it is over is given no time. The CONTROL tries each once, the open's timeout each. Turned
-/// red by a face beside given one try past the timeout (`RetryPace::left`).
+/// have what it left of it. The CONTROL tries each once, both at one time for the open's timeout.
+/// Turned red by a face beside whose dials read the open's timeout alone.
 #[cfg(all(feature = "link-times", feature = "listen"))]
 #[test]
 fn the_faces_beside_an_opens_first_end_with_its_connect_timeout() {
@@ -985,7 +984,7 @@ fn the_faces_beside_an_opens_first_end_with_its_connect_timeout() {
     for (connect, over_ms) in [
         (OpenRetry::For { ms: 30 }, 30),
         (OpenRetry::For { ms: 70 }, 70),
-        (OpenRetry::Once, 100),
+        (OpenRetry::Once, 50),
     ] {
         let sim = Sim::new(0x5eed_d1b3);
         let _first = sim.stand_in(CatchAll::None);

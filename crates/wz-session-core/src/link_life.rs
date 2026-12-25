@@ -533,7 +533,7 @@ impl PaceRule {
 pub enum OpenRetry {
     /// Each endpoint is dialled once.
     Once,
-    /// Again until this many milliseconds after the open.
+    /// Again until this many milliseconds after the open, when a dial under way is given up too.
     For {
         /// The bound, in milliseconds.
         ms: u64,
@@ -4931,6 +4931,14 @@ mod tests {
         assert_eq!(link.phase(), LinkPhase::Closed);
     }
 
+    /// What the open of a link of `times` leaves a face added at `now_us`.
+    fn link_left(times: LinkTimes, now_us: u64) -> OpenRetry {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 1);
+        link.input(LinkInput::Open, 0);
+        link.retry_left(now_us)
+    }
+
     /// The time an open's retry has is its dials' too: a dial, or a handshake, still under way when
     /// it is over is given up there, the endpoints after it are not dialled and the session ends,
     /// though the open's timeout runs on, and a retry ended for a refusal leaves that time. The
@@ -4974,6 +4982,18 @@ mod tests {
         assert_eq!(link.input(LinkInput::DialRefused, 0).dial(), Some(1));
         link.input(LinkInput::DialPending, 0);
         assert_eq!(ends(link, 250 * MS).gives_up_dial(), Some(1));
+
+        // A face added once that time is over (`UnicastLink::retry_left`) has none of it.
+        let mut slot = MaybeUninit::uninit();
+        let added = UnicastLink::init_in(
+            &mut slot,
+            of(link_left(bounded, 250 * MS)),
+            LinkRole::Added { row: 0 },
+            1,
+        );
+        added.input(LinkInput::Open, 250 * MS);
+        added.input(LinkInput::DialPending, 250 * MS);
+        assert!(added.input(LinkInput::Tick, 250 * MS).removes());
 
         for open_retry in [OpenRetry::Once, OpenRetry::Endless] {
             let mut slot = MaybeUninit::uninit();
