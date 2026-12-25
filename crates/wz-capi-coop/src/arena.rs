@@ -3990,10 +3990,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if self.transport.rx_buffers == 0 {
             return None;
         }
-        Some((
-            self.head as usize + self.transport.rx_at.offset() + CELL_HEAD,
-            self.transport.rx_bytes(),
-        ))
+        let at = (self.head as usize)
+            .saturating_add(self.transport.rx_at.offset())
+            .saturating_add(CELL_HEAD);
+        Some((at, self.transport.rx_bytes()))
     }
 
     /// How far into the arena the first receive buffer and the first transmit slot lie.

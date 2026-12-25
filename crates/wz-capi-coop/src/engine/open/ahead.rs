@@ -74,7 +74,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .filter(|(_, bytes)| *bytes >= core::mem::size_of::<R>())
                     // SAFETY: the plan the block was taken by lays the buffer out that far into its
                     // arena.
-                    .map(|(at, _)| unsafe { block.byte_at(Self::arena_at() + at) }.cast())
+                    .map(|(at, _)| {
+                        unsafe { block.byte_at(Self::arena_at().saturating_add(at)) }.cast()
+                    })
             };
             // A link's buffers are its own, taken as it opens.
             #[cfg(not(wz_links_lent))]
