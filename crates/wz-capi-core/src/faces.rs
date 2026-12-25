@@ -2187,7 +2187,7 @@ impl RowCallbacks for CoreRows {
     type LivelinessPresence = wz_session_core::session_tables::Present;
     type FilterPresence = wz_session_core::session_tables::Present;
     type GetPresence = wz_session_core::session_tables::Present;
-    type Told<K> = wz_session_core::session_tables::told::Untold<K>;
+    type Told = wz_session_core::session_tables::told::Untold;
     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
     type Published<Row> = wz_session_core::session_tables::Unpublished;
 }

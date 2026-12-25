@@ -6596,10 +6596,9 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     // their calls, or of one face and one thread, tells each change as it is made and keeps
     // nothing (`replay::at_once`).
     #[cfg(wz_told_at_once)]
-    type Told<K> = wz_session_core::session_tables::told::Untold<K>;
+    type Told = wz_session_core::session_tables::told::Untold;
     #[cfg(not(wz_told_at_once))]
-    type Told<K> =
-        wz_session_core::session_tables::told::ToldRows<K, { crate::arena::FACE_SLOT_WORDS }>;
+    type Told = wz_session_core::session_tables::told::ToldRows<{ crate::arena::FACE_SLOT_WORDS }>;
     // A get's legs are a column of its row: a bit for each place of the face table.
     type GetLegs = registry::GetColumn;
     // Where several threads read the session's links, a Push of a link is handed with nothing of

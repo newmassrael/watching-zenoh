@@ -111,6 +111,7 @@ default = [
     "tx-fragment-credit",
     "tx-held-wait",
     "tx-kept-chain",
+    "told-rows",
     "multicast-locator-keys",
     "link-wire-reports",
     "tcp-mss-batch",
@@ -2100,6 +2101,19 @@ row-said-at = []
 # snapshot of the standing face says. Off by default, as a watcher of rows reads none of them:
 # named by the engine whose watchers are told snapshots.
 told-link-facts = []
+
+# `told-rows`: the rows of the session's tables keep which faces their peers were told each
+# declaration, in bytes their other fields leave, and a row that went stays in its slot until every
+# one of them took its retraction (`session_tables::told::ToldRows`). An engine whose every send ends
+# in its call keeps nothing of it, so a build that takes the crate without its defaults leaves it
+# out unless its links may owe a change of the declarations: the cooperative engine's `threads` and
+# `reader-never-waits` name it. On by default.
+told-rows = []
+
+# `told-group-faces`: a row's told set has a place for each group a session's task cells hold beside
+# its links, where `told-rows` keeps one; without it for one group, the session's transport. Named by
+# the cooperative engine's `multicast-beside-unicast`.
+told-group-faces = []
 
 # `declaration-sync-watch`: the no-progress watch of the peer's initial declarations
 # (`DECLARATION_SYNC_RX_NO_PROGRESS_MS` under a reacting `reliable-gap-reconnect`): the progress
