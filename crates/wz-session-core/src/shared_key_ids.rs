@@ -438,6 +438,15 @@ impl<'a> Placing<'a> {
         }
     }
 
+    /// Take the rows of `entries` entries at once, of no more than a session is let hold where its
+    /// program states no limit: a longer list, or a text that only seems to be one, takes the rest
+    /// as its entries are read.
+    fn make_room(&mut self, entries: usize) {
+        let entries = entries.min(caps::MAX_SHARED_KEY_IDS);
+        self.ids.entries.reserve_exact(entries);
+        self.ids.by_key.reserve_exact(entries);
+    }
+
     /// Put `entry`, whose key lies in the text, at its place. `None` for an entry with a fault:
     /// [`dictionary_faults`] names it.
     fn place(&mut self, entry: Entry) -> Option<()> {
@@ -484,7 +493,15 @@ impl<'a> Placing<'a> {
         at: usize,
         end: usize,
     ) -> Option<()> {
-        if self.list.is_some() {
+        if let Some(list) = self.list {
+            if self.ids.is_empty() {
+                // As many as the text ahead has of the first one.
+                self.make_room(
+                    list.len()
+                        .checked_div(end)
+                        .map_or(1, |more| more.saturating_add(1)),
+                );
+            }
             if let Some(entry) = key.plain().and_then(|key| {
                 Some(Entry {
                     at: u32::try_from(at).ok()?,
@@ -527,6 +544,7 @@ impl<'a> Placing<'a> {
             .zip(ahead.bytes())
             .take_while(|(live, stated)| live == stated)
             .count();
+        self.make_room(live.len());
         let mut end = None;
         for entry in live.entries.iter().filter(|entry| entry.end() <= alike) {
             self.place(*entry)?;
@@ -562,8 +580,12 @@ impl<'a> Placing<'a> {
             _ => self.keep_keys_alone()?,
         }
         self.ids.text.shrink_to_fit();
-        self.ids.entries.shrink_to_fit();
-        self.ids.by_key.shrink_to_fit();
+        // Rows taken for a few entries more than the list has are not worth a second block.
+        let spare = self.ids.entries.capacity().saturating_sub(self.ids.len());
+        if spare > self.ids.len() / 8 {
+            self.ids.entries.shrink_to_fit();
+            self.ids.by_key.shrink_to_fit();
+        }
         Some(self.ids)
     }
 }
@@ -603,6 +625,7 @@ impl KeyIds {
     /// generic, so it is compiled once however many kinds of source a build hands [`Self::new`].
     fn of_given(given: &[(usize, ExprId, &str)]) -> Option<Self> {
         let mut placing = Placing::new(None);
+        placing.make_room(given.len());
         for &(_, id, key) in given {
             placing.place_key(id, |text| {
                 text.push_str(key);
@@ -3603,6 +3626,30 @@ mod document_tests {
                     }
         });
         assert!(given_back);
+    }
+
+    /// A dictionary read of a document takes four blocks: its rows by id, their order by key, its
+    /// text and the block its holders count. One that is live takes none. Turned red by rows that
+    /// grow as they are read, or a key given a block of its own.
+    #[cfg(not(feature = "heap-tables-refused"))]
+    #[test]
+    fn a_dictionary_takes_four_blocks_and_one_that_is_live_none() {
+        let entries: Vec<String> = (100..124)
+            .map(|id| format!(r#"{{"id":{id},"key":"lab/rig/{id}"}}"#))
+            .collect();
+        let list = format!("[{}]", entries.join(","));
+        let document = format!("{list},links:[]}}}}}}");
+        let (read, weight) = crate::test_heap::weighed(|| beside(&document, None));
+        let live = read.expect("read").0.expect("entries");
+        assert_eq!(live.len(), 24);
+        assert_eq!(weight.blocks, 4, "{weight:?}");
+        assert_eq!(weight.given_back, 0, "{weight:?}");
+        let (again, weight) = crate::test_heap::weighed(|| beside(&document, Some(&live)));
+        assert!(Arc::ptr_eq(
+            &again.expect("read").0.expect("entries"),
+            &live
+        ));
+        assert_eq!(weight, crate::test_heap::Weight::default());
     }
 
     /// The member nests no deeper than the reader is let go: an entry is its third level, so a
