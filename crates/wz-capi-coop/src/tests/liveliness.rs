@@ -925,6 +925,8 @@ fn a_neighbour_that_takes_a_place_left_within_a_history_is_told_once() {
                 sim.turns_until("the neighbour's face", || {
                     listener.faces_up() == usize::from(n) + 1
                 });
+                // The neighbour's own side is up a turn later, and declares nothing before.
+                sim.turns_to_rest();
                 neighbour.send(Command::DeclareToken(9, key));
                 sim.turns_to_rest();
                 neighbours.push(neighbour);
@@ -975,6 +977,7 @@ fn a_neighbour_that_takes_a_place_left_within_a_history_is_told_once() {
                 });
                 let came = sim.tcp_stand_in_dialling(host(9), at, 0xd1, WhatAmI::Client);
                 sim.turns_until("another comes up", || session.faces_up() == HELD.len());
+                sim.turns_to_rest();
                 came.send(Command::DeclareToken(1, NEW));
                 sim.turns_to_rest();
                 let _ = go_on.send(());
