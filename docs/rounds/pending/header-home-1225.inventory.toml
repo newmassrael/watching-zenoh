@@ -1,0 +1,10 @@
+# The headers of wz's own C doors moved to another crate, their lines as they were.
+[[inventory_set]]
+id = "debt-multi-route-atomic-tx-meaning"
+reason_old = '''crates/wz-capi-core/include/zext/publication.h:440-468'''
+reason_new = '''crates/wz-capi-port/include/zext/publication.h:440-468'''
+
+[[inventory_set]]
+id = "debt-per-link-send-results-independent"
+reason_old = '''crates/wz-capi-core/include/zext/publication.h:272-277'''
+reason_new = '''crates/wz-capi-port/include/zext/publication.h:272-277'''
