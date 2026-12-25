@@ -268,6 +268,9 @@ pub mod session_tables;
 #[cfg(test)]
 mod built_tables;
 
+// A list of a few values that takes nothing of the heap while it is short.
+#[cfg(feature = "alloc")]
+pub mod few;
 // The write filters' verdicts and plain ways, a word a row, read by a put that finds its session
 // held with nothing of the session taken. Unconditional, like [`session_tables`]; its plain ways
 // are the `alloc` profile's, as a filter's row keeps one there alone.

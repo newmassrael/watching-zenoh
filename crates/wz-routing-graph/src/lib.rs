@@ -409,9 +409,7 @@ impl core::fmt::Display for Zid {
     /// that holds it, so it is rendered here from the same `le16` input, and a
     /// test in `wz-runtime-tokio` pins the two equal.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let id = u128::from_le_bytes(self.le16());
-        let s = format!("{id:02x}");
-        f.write_str(s.strip_prefix('0').unwrap_or(s.as_str()))
+        write!(f, "{:x}", u128::from_le_bytes(self.le16()))
     }
 }
 

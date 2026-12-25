@@ -120,9 +120,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// held (the module's own account says in what steps), called in the reader's seat, where alone
     /// a router is made. `None` where the session is closed: it is never stepped again and holds no
     /// face a router could route.
-    pub(super) fn make_node(&self, faces: &[&direct::DirectFace<L, C, Abi>]) -> Option<Became> {
+    pub(super) fn make_node(
+        &self,
+        faces: &direct::FewFaces<&direct::DirectFace<L, C, Abi>>,
+    ) -> Option<Became> {
         let zid = wz_routing_graph::Zid::from_slice(&wz_capi_port::SessionApi::zid(self));
-        let mut taken = Vec::new();
+        let mut taken = direct::FewFaces::default();
         let role;
         #[cfg(feature = "gossip")]
         let mut lists_told = 0;
@@ -140,7 +143,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 gossip.forget_lists();
                 lists_told = gossip.own_number();
             }
-            for &face in faces {
+            for &face in faces.iter() {
                 if Self::joins_a_face(face) || !Self::link_up(core, face) {
                     continue;
                 }
@@ -162,7 +165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let became = self.set_router(role, &taken)?;
         self.host_session_entities();
         if let Some(role) = self.router.get() {
-            for (_, handed) in &taken {
+            for (_, handed) in taken.iter() {
                 role.router.settle(handed.id, &handed.held);
             }
         }
@@ -190,8 +193,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn hand_faces_over(
         &self,
         role: &RouterRole<L, C, Abi>,
-        faces: &[&direct::DirectFace<L, C, Abi>],
-        taken: &mut Vec<TakenFace<'_, L, C, Abi>>,
+        faces: &direct::FewFaces<&direct::DirectFace<L, C, Abi>>,
+        taken: &mut direct::FewFaces<TakenFace<'_, L, C, Abi>>,
     ) {
         let router = &*role.router;
         self.advertise_ports(role);
@@ -211,7 +214,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face.routed().store(true, Ordering::Relaxed);
         }
         #[cfg(wz_face_joins)]
-        for &face in faces {
+        for &face in faces.iter() {
             if Self::joins_a_face(face) {
                 self.hold_joined_in_router(router, face);
             }
@@ -226,7 +229,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn set_router(
         &self,
         role: RouterRole<L, C, Abi>,
-        taken: &[TakenFace<'_, L, C, Abi>],
+        taken: &direct::FewFaces<TakenFace<'_, L, C, Abi>>,
     ) -> Option<Became> {
         let mut held = self.live()?;
         let core = &mut held.0;
@@ -245,7 +248,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "liveliness-to-self")]
             core.engine.config.liveliness_to_self.is_some(),
         );
-        for (face, _) in taken {
+        for (face, _) in taken.iter() {
             let at = face.row();
             if let Some(place) = core.faces.face_mut(at) {
                 place.row.peer.forget_said();
@@ -286,7 +289,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn move_gets(
         core: &mut EngineState<L, C, Abi>,
         role: &RouterRole<L, C, Abi>,
-        taken: &[TakenFace<'_, L, C, Abi>],
+        taken: &direct::FewFaces<TakenFace<'_, L, C, Abi>>,
     ) {
         let now_us = core.now_us();
         let out: Vec<(PendingGetHandle, u64, Vec<usize>)> = tables(&core.app)

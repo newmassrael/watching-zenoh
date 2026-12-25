@@ -43,6 +43,21 @@ fn the_newest_sessions_are_ordered_closed_and_the_oldest_are_kept() {
     assert_eq!(registry.total(), 2);
 }
 
+/// The registry is of the sessions held as it is first asked for, and of those that come up and leave
+/// from then on; asked for again it is the same. Turned red by a registry made empty, or made again.
+#[test]
+fn a_registry_asked_for_late_holds_the_sessions_that_were_there() {
+    let (fwd, _held) = router_holding(3);
+    let registry = fwd.shed_registry();
+    assert_eq!(registry.live(), 3);
+    let link = RoomLink::new(false);
+    fwd.register(FaceId(9), &client_over(&link, zid(0x40)));
+    fwd.deregister(FaceId(0));
+    fwd.deregister(FaceId(1));
+    assert_eq!(registry.live(), 2);
+    assert!(Arc::ptr_eq(&registry, &fwd.shed_registry()));
+}
+
 /// Asking again for the number already kept closes nothing: a session on its way out is not
 /// ordered out again, and the sessions that have not left the table yet are not counted as kept.
 #[test]
