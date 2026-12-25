@@ -5,8 +5,8 @@ use super::*;
 use crate::built_tables::{of_build, Built};
 use crate::locality::Locality;
 use crate::session_tables::{
-    kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, Plane, Present, TableRows, Unpublished,
-    Watching,
+    kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, KeyexprStage, Plane, Present, TableRows,
+    Unpublished, Watching,
 };
 
 /// Callbacks of tables that keep what each face was told: one word of faces.
@@ -1555,5 +1555,66 @@ fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_th
         tell_all(&mut tables, 0),
         told.map(Owed::Declared),
         "a face that came up is owed them in the same order"
+    );
+}
+
+/// A key's declaration held back until a later telling is moved to the wire by the next entity on
+/// it, once, whatever `declared-key-announce` says, and by the program's own hold of it where the
+/// session tells a key as it is declared alone; its next find reads that it waits. Tables that keep
+/// nothing of what a face was told hold none back, so where each is told as it is declared they
+/// answer every one as told. Turned red by a move that takes every declaration of an `at-declare`
+/// session for told (`SessionTables::holds_local`), or a program's hold that moves one with no entity
+/// on it (`SessionTables::tell_held_keyexpr`).
+#[test]
+fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
+    use crate::policy::{DeclaredKeyAnnounce, SessionPolicy};
+    let ruled = |announce| {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_declared_key_announce(announce)
+            .expect("the test build's domain holds every value");
+        policy
+    };
+    for announce in [
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyAnnounce::AtFirstEntity,
+    ] {
+        let mut tables: Tables = of_build();
+        tables.rule(&ruled(announce));
+        let at_declare = announce == DeclaredKeyAnnounce::AtDeclare;
+        let declared = tables.declare_keyexpr("demo/k").expect("a key");
+        assert_eq!(declared.told, at_declare, "{announce:?}: as it is made");
+        let key = declared.handle;
+        tables.untell_keyexprs(&[None, Some(key)]);
+        let stage = |tables: &Tables| tables.keyexpr(key).expect("the key's row").stage();
+        assert_eq!(stage(&tables), KeyexprStage::Local);
+        let again = tables.declare_keyexpr("demo/k").expect("a hold more");
+        assert_eq!((again.new, again.told), (false, false), "{announce:?}");
+        assert_eq!(
+            tables.tell_held_keyexpr(key),
+            at_declare.then_some(key),
+            "{announce:?}: the program's hold"
+        );
+        tables.untell_keyexprs(&[Some(key)]);
+        assert_eq!(
+            tables.tell_keyexpr(key),
+            Some(key),
+            "{announce:?}: an entity"
+        );
+        assert_eq!(tables.tell_keyexpr(key), None, "told once");
+        assert_eq!(tables.tell_held_keyexpr(key), None);
+        assert_eq!(stage(&tables), KeyexprStage::OnWire);
+    }
+
+    let mut none: SessionTables<NotKept, Built> = of_build();
+    none.rule(&ruled(DeclaredKeyAnnounce::AtDeclare));
+    let key = none.declare_keyexpr("demo/k").expect("a key").handle;
+    none.untell_keyexprs(&[Some(key)]);
+    assert_eq!(none.tell_keyexpr(key), None, "none is held back there");
+    none.rule(&ruled(DeclaredKeyAnnounce::AtFirstEntity));
+    assert_eq!(
+        none.tell_keyexpr(key),
+        Some(key),
+        "the first entity's to tell"
     );
 }

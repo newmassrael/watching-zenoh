@@ -15618,7 +15618,7 @@ fn a_declaration_held_back_names_no_key_until_its_first_entity_tells_it() {
     let key = tables.subscribers().get(sub.handle).unwrap().key();
     assert_eq!(tables.wire_of(key).mapping, declared.id);
     // A tell no peer took holds it back again.
-    tables.untell_keyexpr(declared.handle);
+    tables.untell_keyexprs(&[Some(declared.handle), None]);
     assert_eq!(stage_of(&tables, &declared), KeyexprStage::Local);
     assert!(tables.retract_keyexpr(declared.handle).is_none());
     assert_eq!(
