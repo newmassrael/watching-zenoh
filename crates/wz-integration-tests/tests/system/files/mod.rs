@@ -3,6 +3,7 @@
 
 mod bsd_af_tcpdump_adjudicator;
 mod conformance_answers_on_the_wire;
+mod conformance_cases_netns;
 mod conformance_upper_tester_on_pico;
 mod conformance_upper_tester_on_zenoh_c;
 mod ip_protocol_opinion_split;
@@ -12,6 +13,7 @@ mod pico_bytes_alias_twice_and_diff;
 mod pico_close_unread_twice_and_diff;
 mod pico_link_timeout_twice_and_diff;
 mod pico_node_lists_twice_and_diff;
+mod pico_open_answers_twice_and_diff;
 mod pico_option_defaults_twice_and_diff;
 mod pico_owned_gravestone_twice_and_diff;
 mod pico_query_target_twice_and_diff;

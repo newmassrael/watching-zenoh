@@ -87,9 +87,11 @@ pub trait QuicOpen {
         peer: DialPeer<'_>,
     ) -> Result<Self::Connection, LinkOpenError>;
 
-    /// Listen on `at` for `endpoint`, the text the session listens on (empty for a port no text
-    /// names), for connections that carry their frames as `carriage` says, offering its
-    /// protocols. [`LinkOpenError::AddressInUse`] when another socket holds the address;
+    /// Listen on `at` for connections that carry their frames as `carriage` says, offering its
+    /// protocols, for `endpoint`, the text the session listens on, empty for a port no text names:
+    /// the material the endpoint states of its own is its listener's, and where it places the socket
+    /// and marks its packets ([`crate::socket_place`]) the listener does.
+    /// [`LinkOpenError::AddressInUse`] when another socket holds the address;
     /// [`LinkOpenError::Unsupported`] when the host cannot listen (no identity to present).
     fn listen(
         &self,
@@ -534,9 +536,8 @@ where
         }
     }
 
-    // The host is handed the text its listener's material may be the endpoint's own by, and the
-    // stack beside the text its stream may be sized by; a QUIC endpoint's buffers are refused by
-    // its reader.
+    // The host's QUIC stack and the stack beside are each handed the text that states their
+    // socket's options and, for a QUIC listener, the material of its own.
     fn open_listener_for(
         &self,
         at: Locator,
@@ -556,6 +557,7 @@ where
         }))
     }
 
+    // A port no endpoint's text names.
     fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
         self.open_listener_for(at, "")
     }

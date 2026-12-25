@@ -308,7 +308,7 @@ from typing import Callable
 # The repository's reader of TOML for the floor interpreter, as round_descriptor.py reads it.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_tree import GitError, GitTree  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from wz_config import ZEXT_INCLUDE, read_decl_toml  # noqa: E402
 import capi_c_wz_door_header  # noqa: E402  the reader of wz_capi_c.h's declared functions
 import shipped_names  # noqa: E402  the names no package library may hold
 from upstream_citation_anchor_gate import UPSTREAM_ROOTS  # noqa: E402  the directories of zenoh's sources
@@ -444,7 +444,7 @@ _NOT_LITERAL = re.compile("'''|[\x00-\x08\x0b-\x1f\x7f\x85\U00002028\U00002029]"
 # The pico family's files.
 CATALOG = Path("deploy/wz-config.toml")
 ABI = "pico"
-REVISION_H = Path("crates/wz-capi-core/include/zext/revision.h")
+REVISION_H = Path(ZEXT_INCLUDE, "zext/revision.h")
 REVISION_RS = Path("crates/wz-capi-pico/src/revision_generated.rs")
 CAPABILITIES_RS = Path("crates/wz-capi-pico/src/capabilities_generated.rs")
 # The baselines' directory, which a filing writes through capi_abi_baseline_gate.py --write.
@@ -1151,8 +1151,8 @@ PICO = Family(
     render=lambda register: {REVISION_H: render_header(register),
                              REVISION_RS: render_revision_rs(register),
                              CAPABILITIES_RS: render_capabilities_rs(register)},
-    token_dirs=(Path("crates/wz-capi-core/include"), Path("crates/wz-capi-pico/src")),
-    headers=Path("crates/wz-capi-core/include"),
+    token_dirs=(Path(ZEXT_INCLUDE), Path("crates/wz-capi-pico/src")),
+    headers=Path(ZEXT_INCLUDE),
     thread_sources=CRATES,
     beside=((Path("crates/wz-capi-pico/examples/c"), ".c"), (Path("crates/wz-capi-pico/examples/c"), ".h")),
     baselines=BASELINES)
@@ -1834,7 +1834,7 @@ def landed_findings(names: list[str]) -> list[str]:
 # Selftest
 
 #: The header of the pico ABI a comment of the generated one sends a program to.
-PRESENT_H = Path("crates/wz-capi-core/include/zext/version.h")
+PRESENT_H = Path(ZEXT_INCLUDE, "zext/version.h")
 PRESENT_FIXTURE = {PRESENT_H: "int zext_capability_present(int capability);\n"}
 CATALOG_FIXTURE = "".join(
     f'[[capability]]\nid = "{name}"\nabis = {json.dumps(abis)}\n\n'
@@ -2628,7 +2628,7 @@ def word_arms(arm, base: dict) -> None:
     arm("check: a role of an engine two families share is one finding, and one a library may hold is none",
         len(checked[0]) == 1 and checked[0][0].startswith(engine) and checked[1] == [], checked)
 
-    lib, own = "crates/wz-capi-dissect/include/wz_dissect.h", "crates/wz-capi-core/include/zext_testing.h"
+    lib, own = "crates/wz-capi-dissect/include/wz_dissect.h", f"{ZEXT_INCLUDE}/zext_testing.h"
     told = "/* See wz_x.py,\n * wz_x.py and wz_dissect_wrap of wz_dissect.h. */ // --wz-mode\nint wz_capi_c_word;\n"
     texts = {header: C_HEADER_FIXTURE + told}
     for beside, words in (({}, ["wz_x.py", "wz_dissect_wrap", "wz_dissect.h", "--wz-mode"]),
@@ -2649,7 +2649,7 @@ def word_arms(arm, base: dict) -> None:
                                               "crates/wz-capi-pico/examples/c/periodic.c": "int main(void);\n"})
     arm("headers: one no package holds is not read, and an example the package holds may be named", found == [], found)
 
-    api, spi = "crates/wz-capi-core/include/zext/api.h", "crates/wz-capi-core/include/zext_spi.h"
+    api, spi = f"{ZEXT_INCLUDE}/zext/api.h", f"{ZEXT_INCLUDE}/zext_spi.h"
     arms = (BASELINES / "arm--target.json").as_posix()
     door, c_door = "crates/wz-capi-pico/src/door.rs", "crates/wz-capi-c/src/door.rs"
     known = {api: "int zext_hold(void);\nint zext_hold_options_default(void);\n", spi: "int zext_seam(void);\n",

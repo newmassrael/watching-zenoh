@@ -70,10 +70,11 @@ fn faces_up() -> Tables {
     tables
 }
 
-/// Mark the declaration `row` names owed to every face that came up, as the engine marks each
-/// declaration it makes.
-fn owe(tables: &mut Tables, row: DeclaredRow) {
-    tables.owe_declared(row);
+/// Mark the declaration `row` names owed to every face that came up, as the engine marks one none
+/// of their links took.
+fn owe<F: RowCallbacks, P: Storage>(tables: &mut SessionTables<F, P>, row: DeclaredRow) {
+    let up = tables.up_faces();
+    tables.owe_declared(row, &up);
 }
 
 fn subscribe(tables: &mut Tables, key: &str) -> Declared<kind::Subscriber> {
@@ -573,7 +574,8 @@ fn a_row_told_again_after_a_forget_is_let_go_by_the_next_forget() {
     let sub = subscribe(&mut tables, "demo/again");
     tell_all(&mut tables, 0);
     tables.forget_told(0);
-    tables.tell_again(sub_row(&sub));
+    tables.untell(sub_row(&sub));
+    owe(&mut tables, sub_row(&sub));
     tell_all(&mut tables, 0);
     retract(&mut tables, &sub);
     assert_eq!(
@@ -988,12 +990,16 @@ fn what_a_face_is_told_is_read_off_the_rows() {
 /// What a destination other than a face is told of a declaration (a group, an Interest's answer)
 /// is read off the row by the reader the walk of what a face is owed reads it by: for each row the
 /// walk hands, `declared_as` answers what the walk handed with it; an entity of the session's own
-/// traffic, which the walk passes over, and a row that went answer nothing. The CONTROL is the walk
-/// itself. Turned red by `declared_as` reading a row otherwise than `next_declared` reads it, or
+/// traffic, which the walk passes over, and a row that went answer nothing. A face told a row as it
+/// is made (`told_as`) is told what the walk hands of it, and nothing of a row the walk passes
+/// over, a filter that asks the groups alone among them. The CONTROL is the walk itself. Turned red
+/// by a row told in place that the walk passes over (`SessionTables::told_links`), by `declared_as` reading a row otherwise than `next_declared` reads it, or
 /// answering an entity told to no peer.
 #[test]
 #[cfg(feature = "declare-subscriber")]
 fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
+    use crate::session_tables::{FilterAsk, FilterNumber};
+
     let mut tables = faces_up();
     let key = declare_key(&mut tables, "demo/read");
     let sub = subscribe(&mut tables, "demo/read/a");
@@ -1006,6 +1012,29 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
             0,
         )
         .expect("a row");
+    let quiet = FilterAsk {
+        plane: Plane::Subscribers,
+        key: "demo/read/quiet",
+        count_local: false,
+        count_peers: true,
+        schema: None,
+        entity: 0,
+        word: 0,
+        timeout_ms: 0,
+        #[cfg(feature = "publish-statements")]
+        node: None,
+        #[cfg(feature = "alloc")]
+        plain: None,
+    };
+    let quiet = tables
+        .put_entity_filter(
+            quiet,
+            FilterNumber::Names,
+            KeyForm::default(),
+            RowLinks::ANY,
+        )
+        .expect("a filter that asks the groups alone")
+        .row;
     {
         let mut from = 0;
         let mut walked = std::vec::Vec::new();
@@ -1028,8 +1057,24 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
                 sub_row(&sub),
                 DeclaredRow::of(filter.handle)
             ],
-            "CONTROL: the walk passes over the entity of the session's own traffic"
+            "CONTROL: the walk passes over the entity of the session's own traffic and the filter \
+             that asks no peer"
         );
+        assert!(
+            matches!(
+                tables.declared_as::<Said<'_>>(quiet, Telling::AsMade),
+                Some(Said::Groups(..))
+            ),
+            "CONTROL: the groups are asked by it"
+        );
+        for row in rows.iter().copied().chain([sub_row(&own), quiet]) {
+            let handed = walked.iter().find(|(walked, _)| *walked == row);
+            assert_eq!(
+                tables.told_as::<Said<'_>>(row, LINK, Telling::AsMade),
+                handed.and_then(|(_, said)| *said),
+                "{row:?} told as it is made and by the walk"
+            );
+        }
         for (row, said) in &walked {
             assert!(said.is_some(), "CONTROL: {row:?} tells a face something");
             assert_eq!(
@@ -1178,7 +1223,7 @@ fn a_walk_writes_what_it_tells_into_the_writers_place() {
 /// A declaration held as told to some faces is owed to none of them until it is told again, and
 /// then to every face: what a liveliness subscriber's Interest asked after its declaration marks.
 /// The CONTROL is the face not in the set, owed it at once. Turned red by `tell_faces` leaving a
-/// face of the set owed, or `tell_again` leaving one told.
+/// face of the set owed, or `untell` leaving one told.
 #[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_declaration_held_told_is_owed_once_it_is_told_again() {
@@ -1190,16 +1235,42 @@ fn a_declaration_held_told_is_owed_once_it_is_told_again() {
     tables.tell_faces(row, faces);
     assert_eq!(owed_to(&tables, 0), None);
     assert!(owed_to(&tables, 1).is_some(), "CONTROL");
-    tables.tell_again(row);
+    tables.untell(row);
+    owe(&mut tables, row);
     assert!(tables.owes_face(0));
     assert!(owed_to(&tables, 0).is_some());
 }
 
+/// An operation's rows are kept in the order it declares them, as many as it has places for and one
+/// past them refused, which its caller then marks owed; once taken, the declaration it fails whole
+/// stays. CONTROL: no row before the first. Turned red by a row that takes the place of an earlier
+/// one, or one past the last kept (`MadeRows::push`), or by `MadeRows::take_rows` leaving one.
+#[test]
+fn an_operations_rows_are_kept_in_order_until_there_is_no_place_for_one() {
+    let row = |bits| DeclaredRow {
+        table: DeclaredTable::Subscribers,
+        row: core::num::NonZeroU32::new(bits).expect("a row"),
+    };
+    let mut made = MadeRows::<3>::NONE;
+    assert!(made.is_empty(), "CONTROL");
+    assert!((1..=3).all(|bits| made.push(row(bits))));
+    assert!(!made.push(row(4)), "no place is left");
+    assert_eq!(
+        [0, 1, 2, 3].map(|at| made.row(at)),
+        [Some(row(1)), Some(row(2)), Some(row(3)), None]
+    );
+    made.whole = Some(row(3));
+    made.take_rows();
+    assert!(made.is_empty());
+    assert_eq!(made.whole, Some(row(3)));
+}
+
 /// The faces marked owed are stepped through lowest first: a change of the declarations marks
-/// every face that came up and no other, a face found owed nothing is passed over, and a face marked alone is found again.
+/// the faces it was not taken by and no other, a face found owed nothing is passed over, and a face marked alone is found again.
 /// Tables that keep nothing of it mark none. CONTROL: the mark of every face names face 0 first.
-/// Turned red by a step that reads past a face it should name (`ToldRows::next_owing`), or by a
-/// mark of one face that marks nothing (`ToldRows::owe`).
+/// Turned red by a step that reads past a face it should name (`ToldRows::next_owing`), by a mark
+/// of one face that marks nothing (`ToldRows::owe`), or by a row one link did not take marked owed
+/// to the rest (`ToldRows::owe_faces`).
 #[test]
 fn the_faces_marked_owed_are_stepped_through_lowest_first() {
     let mut tables: Tables = of_build();
@@ -1210,7 +1281,7 @@ fn the_faces_marked_owed_are_stepped_through_lowest_first() {
             .handle,
     );
     assert_eq!(tables.next_owing_face(0), None, "a new table marks no face");
-    tables.owe_declared(row);
+    owe(&mut tables, row);
     assert_eq!(
         tables.next_owing_face(0),
         None,
@@ -1221,7 +1292,12 @@ fn the_faces_marked_owed_are_stepped_through_lowest_first() {
         tables.owes_nothing(at);
     }
     assert_eq!(tables.next_owing_face(0), None);
-    tables.owe_declared(row);
+    let mut one = FaceBits::<1>::NONE;
+    one.set(2);
+    tables.owe_declared(row, &one);
+    assert_eq!(tables.next_owing_face(0), Some(2), "one face's miss");
+    assert_eq!(tables.next_owing_face(3), None, "is owed to it alone");
+    owe(&mut tables, row);
     assert_eq!(tables.next_owing_face(0), Some(0), "CONTROL");
     tables.owes_nothing(0);
     tables.owes_nothing(1);
@@ -1241,7 +1317,7 @@ fn the_faces_marked_owed_are_stepped_through_lowest_first() {
             .expect("a row")
             .handle,
     );
-    untold.owe_declared(row);
+    owe(&mut untold, row);
     untold.owe_face(1);
     assert_eq!(
         untold.next_owing_face(0),
@@ -1281,55 +1357,6 @@ fn a_face_is_owed_the_rows_marked_owed_alone() {
             Owed::Declared(sub_row(&marked))
         ],
         "a forgotten face is owed every row that stands"
-    );
-}
-
-/// A write steps from the first row marked owed to the second and past none of the rows between:
-/// one that stands there with no mark is read by no walk, until a third row marked makes the span
-/// hold every row in it. The CONTROL is the second row, of a kind told after the row between.
-/// Turned red by `owed_from` answering the place it was asked from between the two, or by
-/// `owe_row` marking a third row with the span still read as its two ends.
-#[cfg(all(feature = "declare-subscriber", feature = "declare-token"))]
-#[test]
-fn a_write_steps_between_the_two_rows_a_declaration_marks() {
-    let mut tables = faces_up();
-    for at in 0..FACES {
-        tell_all(&mut tables, at);
-    }
-    // What one write is handed, read on from each row as `write_owed` reads it.
-    let write = |tables: &Tables| {
-        let mut from = 0;
-        core::iter::from_fn(|| {
-            tables.next_owed::<Said<'_>>(0, LINK, Telling::AsMade, &mut from, &mut None)
-        })
-        .collect::<std::vec::Vec<_>>()
-    };
-    let between = tables
-        .declare_subscriber("demo/step/between", Locality::Any, KeyForm::default(), 0)
-        .expect("a row");
-    let key = DeclaredRow::of(declare_key(&mut tables, "demo/step/key").handle);
-    let token = tables
-        .declare_token("demo/step/token", KeyForm::default())
-        .expect("a token");
-    let token = DeclaredRow::of(token.handle);
-    owe(&mut tables, token);
-    let [first, unmarked, last] =
-        [key, sub_row(&between), token].map(|row| Tables::told_place(row).expect("a told row"));
-    assert!(first < unmarked && unmarked < last, "CONTROL");
-    assert_eq!(tables.told.owed_from(0), Some(first));
-    assert_eq!(tables.told.owed_from(first + 1), Some(last));
-    assert_eq!(tables.told.owed_from(last + 1), None);
-    assert_eq!(
-        write(&tables),
-        [key, token].map(Owed::Declared),
-        "the row between is walked by none"
-    );
-    let third = sub_row(&subscribe(&mut tables, "demo/step/third"));
-    assert_eq!(tables.told.owed_from(first + 1), Some(first + 1));
-    assert_eq!(
-        write(&tables),
-        [key, sub_row(&between), third, token].map(Owed::Declared),
-        "a third row marked opens the span"
     );
 }
 

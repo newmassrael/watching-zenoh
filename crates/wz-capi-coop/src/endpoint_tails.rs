@@ -9,8 +9,9 @@
 //! (`commons/zenoh-config/src/connection_retry.rs` @ `if let Some(val) = config.get("exit_on_failure") {`),
 //! and each link reads the keys of its own kind as it is made
 //! (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`).
-//! The engine's locator reader reads of an IP scheme's `#` part a stream's socket buffers alone,
-//! which its dial or its listener applies (`wz_runtime_coop::stream_link::endpoint_buffers`), so
+//! The engine's locator reader reads of an IP scheme's `#` part the keys its dial or its listener
+//! applies alone, a stream's socket buffers (`wz_runtime_coop::stream_link::endpoint_buffers`) and
+//! where a link's socket is placed (`wz_runtime_coop::socket_place`) among them, so
 //! the open reads the rest of the config here and hands the engine the text with those pairs alone
 //! ([`engine_text`]): a key the open acts on is read into its phases, a key upstream acts on and
 //! this engine does not refuses the open by its name ([`uncarried_key`]), and a key no link of
@@ -37,9 +38,11 @@ enum Reads {
     LinkTimes,
     /// The kernel buffers of a stream link's socket, which the engine's locator reader reads.
     SocketBuffers,
-    /// Where a link's socket is bound and how its packets are marked.
+    /// Where a link's socket is bound and how its packets are marked, which the engine's locator
+    /// reader reads and its stack applies (`wz_runtime_coop::socket_place`) where the build places a
+    /// link's socket (`link-socket-place`).
     SocketPlace,
-    /// The interface a `udp/` link's socket is bound by, which the engine's locator reader reads
+    /// The interface a `udp/` link's socket is bound by whatever the build, which the engine's locator reader reads
     /// and its stack binds the socket by as the session's `udp-interface-bind` says
     /// (`wz_runtime_coop::udp_link::dial_socket`, `wz_runtime_coop::udp_link::listen_socket`).
     Interface,
@@ -63,8 +66,9 @@ impl Reads {
     /// where the build states links apart from the session, its waits and its link's times where
     /// the build states those, and a `tls/` or a `quic/` endpoint's own material, which the open
     /// lays over the session's (`crate::secure_material::endpoint_tls`), where the build has the
-    /// link, with its close at the peer's expiry where the build closes a link at it. Any key of a
-    /// build without its link is refused by its name.
+    /// link, with its close at the peer's expiry where the build closes a link at it, and where a
+    /// link's socket is bound and how it is marked where the build places it. Any key of a build
+    /// without its link is refused by its name.
     fn acted_on(self, scheme: &str) -> bool {
         match self {
             Self::Connection | Self::SocketBuffers | Self::Interface => true,
@@ -75,7 +79,8 @@ impl Reads {
                 secure_link(scheme)
                     && cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls")))
             }
-            Self::SocketPlace | Self::QuicTuning => false,
+            Self::SocketPlace => cfg!(feature = "link-socket-place"),
+            Self::QuicTuning => false,
         }
     }
 
@@ -85,6 +90,7 @@ impl Reads {
             self,
             Self::SocketBuffers | Self::Interface | Self::LinkBatch
         ) || (cfg!(feature = "link-times") && matches!(self, Self::Retry | Self::LinkTimes))
+            || (cfg!(feature = "link-socket-place") && matches!(self, Self::SocketPlace))
     }
 }
 
@@ -109,8 +115,8 @@ const STREAM: &[&str] = &["tcp", "tls"];
 /// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `let iface = config.get(BIND_INTERFACE);`,
 /// `io/zenoh-link-commons/src/quic/socket.rs` @ `dscp: parse_dscp(epconf)?,`).
 const BOUND: &[&str] = &["udp", "tcp", "tls", "quic", "quic-datagram"];
-/// The schemes of [`BOUND`] whose `iface` this engine does not bind a socket by: every one but
-/// `udp`.
+/// The schemes of [`BOUND`] whose `iface` this engine binds a socket by in a build that places a
+/// link's socket alone: every one but `udp`.
 const BOUND_BUT_UDP: &[&str] = &["tcp", "tls", "quic", "quic-datagram"];
 /// The schemes of a link sealed by TLS.
 const SECURE: &[&str] = &["tls", "quic", "quic-datagram"];
@@ -308,10 +314,6 @@ mod tests {
             )
         );
         assert_eq!(
-            engine_text("tcp/127.0.0.1:7447#iface=lo"),
-            "tcp/127.0.0.1:7447"
-        );
-        assert_eq!(
             engine_text("quic/127.0.0.1:7447?rel=0#initial_mtu=1300"),
             "quic/127.0.0.1:7447?rel=0"
         );
@@ -340,11 +342,10 @@ mod tests {
             assert_eq!(uncarried_key(carried), None, "CONTROL: {carried}");
         }
         for (endpoint, key) in [
-            ("tcp/127.0.0.1:7447#iface=lo", "iface"),
-            ("quic/127.0.0.1:7447#iface=lo", "iface"),
-            ("udp/127.0.0.1:7447#bind=127.0.0.1:0", "bind"),
-            ("udp/127.0.0.1:7447#iface=lo;bind=127.0.0.1:0", "bind"),
-            ("tcp/127.0.0.1:7447#so_rcvbuf=1;dscp=4;iface=lo", "dscp"),
+            (
+                "quic/127.0.0.1:7447#segmentation_offload=false",
+                "segmentation_offload",
+            ),
             ("quic/127.0.0.1:7447#initial_mtu=1300", "initial_mtu"),
         ] {
             assert_eq!(uncarried_key(endpoint), Some(key), "{endpoint}");
@@ -358,6 +359,52 @@ mod tests {
         ] {
             assert_eq!(uncarried_key(passed), None, "{passed}");
         }
+    }
+
+    /// Where a link's socket is placed is handed to the engine beside the stream's buffers, in the
+    /// order written, on every scheme whose upstream link reads it, in a build that places one; a
+    /// build that does not refuses the open by the key's name, the `iface` of a `udp/` endpoint
+    /// apart, which it binds. The CONTROL is a `ws/` endpoint's, which upstream's link passes over.
+    /// Turned red by a key handed to a reader that refuses it (`Reads::handed`), or one let through
+    /// a build that drops it (`Reads::acted_on`).
+    #[test]
+    fn where_a_socket_is_placed_is_handed_where_the_engine_places_it_and_named_where_not() {
+        let places = cfg!(feature = "link-socket-place");
+        for scheme in BOUND {
+            for (key, config) in [
+                ("iface", "iface=lo"),
+                ("bind", "bind=127.0.0.1:0"),
+                ("dscp", "dscp=0x10|8"),
+            ] {
+                let bare = alloc::format!("{scheme}/127.0.0.1:7447");
+                let endpoint = alloc::format!("{bare}#{config};exit_on_failure=true");
+                let carried = places || (*scheme, key) == ("udp", "iface");
+                assert_eq!(
+                    uncarried_key(&endpoint),
+                    (!carried).then_some(key),
+                    "{endpoint}"
+                );
+                let handed = alloc::format!("{bare}#{config}");
+                assert_eq!(
+                    engine_text(&endpoint),
+                    if carried { handed } else { bare },
+                    "{endpoint}"
+                );
+            }
+        }
+        assert_eq!(
+            engine_text("ws/127.0.0.1:7447#iface=lo;dscp=8"),
+            "ws/127.0.0.1:7447",
+            "CONTROL"
+        );
+        assert_eq!(
+            engine_text("tcp/127.0.0.1:7447#so_rcvbuf=1;dscp=4;iface=lo"),
+            if places {
+                "tcp/127.0.0.1:7447#so_rcvbuf=1;dscp=4;iface=lo"
+            } else {
+                "tcp/127.0.0.1:7447#so_rcvbuf=1"
+            }
+        );
     }
 
     /// The TLS keys of an endpoint of a link sealed by TLS are the material its own link is made of

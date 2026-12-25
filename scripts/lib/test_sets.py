@@ -1109,7 +1109,7 @@ def timed_report(records: pathlib.Path, layer: str, tier: str,
 
 #: The census whose count of jobs is derived: its layer, the tier its jobs run on (`hosted-$ImageOS`
 #: of the job's `runs-on: ubuntu-22.04`), the table of its legs and the crate rows it is weighed
-#: over (`census_weights` in nondefault-tests-gate.sh).
+#: over (`census_weights` in nondefault-tests-census.sh).
 CENSUS_LAYER = "C1cn"
 CENSUS_TIER = "hosted-ubuntu22"
 LEGS_TABLE = "scripts/lib/nondefault_test_legs.toml"
@@ -1144,7 +1144,7 @@ _SHARD_LIST = re.compile(r"^\s+shard:\s*(.*?)\s*$")
 
 def census_units(legs_text: str, weights_text: str, timed_rows: dict[str, str]
                  ) -> tuple[list[tuple[str, str, list[str]]], dict[str, int]]:
-    """The census's units and the weights a census job deals them by, as nondefault-tests-gate.sh
+    """The census's units and the weights a census job deals them by, as nondefault-tests-census.sh
     lists them (`census_units`) and weighs them (`census_weights`): a population a crate and a unit
     each set of one crate's legs that name one feature set, named by its first leg's index; each
     key's time on CENSUS_TIER, rounded up, before the crate rows. The crates are those the legs, the

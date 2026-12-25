@@ -43,8 +43,9 @@ use std::task::Waker;
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn_proto::{ClientConfig, ServerConfig, TransportConfig, VarInt};
 use wz_runtime_coop::quic_link::QuicOpen;
+use wz_runtime_coop::socket_place::SocketPlace;
 use wz_runtime_coop::stream_link::{DialPeer, WallClock};
-use wz_runtime_coop::udp_link::{bind_refused, DatagramSocket};
+use wz_runtime_coop::udp_link::{placed_socket, DatagramSocket};
 use wz_session_core::locator::{QuicCarriage, QuicStreamChoice};
 use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -126,7 +127,9 @@ impl<U: DatagramSocket + 'static, M: QuicMaterial> QuicOpen for QuicHost<U, M> {
         let tls = self.tls.of_dial(peer).ok_or(LinkOpenError::Unsupported)?;
         let client = tls.client().ok_or(LinkOpenError::Unsupported)?;
         let config = client_config(client, carriage)?;
-        let socket = U::bind(&self.net, unspecified(at)).map_err(bind_refused::<U>)?;
+        let place = SocketPlace::dialled(peer.endpoint(), at, U::resolve)?;
+        let from = place.local().unwrap_or_else(|| unspecified(at));
+        let socket = placed_socket::<U>(&self.net, from, &place)?;
         let name = server_name(at, peer);
         QuicConnection::dial(
             socket,
@@ -151,7 +154,8 @@ impl<U: DatagramSocket + 'static, M: QuicMaterial> QuicOpen for QuicHost<U, M> {
             .ok_or(LinkOpenError::Unsupported)?;
         let server = tls.server().ok_or(LinkOpenError::Unsupported)?;
         let config = server_config(server, carriage)?;
-        let socket = U::bind(&self.net, at).map_err(bind_refused::<U>)?;
+        let place = SocketPlace::listened(endpoint, U::resolve)?;
+        let socket = placed_socket::<U>(&self.net, at, &place)?;
         Ok(QuicListener::new(
             socket,
             config,
@@ -165,7 +169,8 @@ impl<U: DatagramSocket + 'static, M: QuicMaterial> QuicOpen for QuicHost<U, M> {
     }
 }
 
-/// The address a dial of `at` binds its socket to: any of its family's, at a port the host chooses.
+/// The address a dial of `at` whose endpoint names none binds its socket to: any of its family's,
+/// at a port the host chooses.
 fn unspecified(at: SocketAddr) -> SocketAddr {
     let any = match at {
         SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
