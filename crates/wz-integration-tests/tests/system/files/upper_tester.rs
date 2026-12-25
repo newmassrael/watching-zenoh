@@ -855,17 +855,20 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
     upper.settled(session);
 
     // One query of the node, answered as the rows say it, ended, and what the node had of it.
-    let mut queried = |answers: &dyn Fn(u64) -> [(&'static str, TmpRequest<Heap>); 2]| {
-        let replies = node
-            .session
-            .get("upper/query?x=1")
-            .payload("asked")
-            .timeout(NEVER)
-            .wait()
-            .expect("a get of the node");
+    type Answers<'a> = &'a dyn Fn(u64) -> [(&'static str, TmpRequest<Heap>); 2];
+    let mut queried = |payload: Option<&'static str>, answers: Answers| {
+        let get = node.session.get("upper/query?x=1").timeout(NEVER);
+        let get = match payload {
+            Some(payload) => get.payload(payload),
+            None => get,
+        };
+        let replies = get.wait().expect("a get of the node");
         let query = upper.query(queryable);
         assert_eq!(query.selector.as_str(), "upper/query?x=1");
-        assert_eq!(query.payload, Some(bytes(b"asked")));
+        assert_eq!(
+            query.payload,
+            payload.map(|payload| bytes(payload.as_bytes()))
+        );
         for (what, request) in answers(query.query) {
             rows.ask(upper, what, request);
         }
@@ -885,7 +888,7 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
         });
         had
     };
-    let replied = queried(&|query| {
+    let replied = queried(Some("asked"), &|query| {
         [
             (
                 "QUERY-REPLY keyexpr",
@@ -895,7 +898,7 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
         ]
     });
     assert_eq!(replied, ["upper/query 7"]);
-    let refused = queried(&|query| {
+    let refused = queried(None, &|query| {
         [
             (
                 "QUERY-REPLY is-error keyexpr",
