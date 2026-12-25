@@ -6,14 +6,17 @@
 # the landing: the question `.githooks/pre-commit` Check 15 asks, held here so its selftest
 # drives it.
 #
-# Six gates of tools/wz-verify answer it, each narrowed to what the commit moves
+# The gates of tools/wz-verify that answer it are each narrowed to what the commit moves
 # (`wz-verify change`): a Python selftest that reaches the host with no row
 # (python_selftest_layer_gate), a table of rows kept where its layer owns no fact
 # (fact_owner_gate), a new gate no lane runs (round_fed_gate_reach), a written-down
 # cargo command whose package or feature this workspace has not (prose_feature_gate), a
 # call in a shell script of a function nothing sourced with it defines
-# (shell_call_defined_gate), and a count of upstream citations off its budget
-# (upstream_citation_anchor_gate). On one day (2026-12-13) five landings broke the first; nothing
+# (shell_call_defined_gate), a count of upstream citations off its budget
+# (upstream_citation_anchor_gate), a module declared twice in one file (duplicate_module_lint), a
+# read of the checkout a program does not declare (runtime_read_gate), a build script with a way
+# that tells cargo nothing (build_script_rerun_gate), a removal nothing counts
+# (discard_site_lint), and a comment that says its own work is undone (self_report_lint). On one day (2026-12-13) five landings broke the first; nothing
 # asked it before the landing.
 #
 # Sourced, not run, but for `--selftest`. The shebang is for shellcheck.
