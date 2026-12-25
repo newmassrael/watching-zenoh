@@ -1242,6 +1242,8 @@ impl LinkData {
     /// `let res = tokio::time::timeout(timeout, async {`) and zenoh-pico states of its own
     /// (`vendor/zenoh-pico/docs/config.rst` @
     /// `Zenoh-Pico tries them until one succeeds or the configured timeout expires.`).
+    // Out of line: each report of a dial inlined it whole.
+    #[inline(never)]
     fn deadline_from(&self, now_us: u64) -> u64 {
         let session_us = if self.has_been_up {
             self.attempt_us()
@@ -1532,9 +1534,6 @@ impl UnicastLink {
     /// given its share of what is left of the open's time ([`Self::dial_addresses`]), or, where
     /// the handshake has a time of its own, the open's timeout again, as the first was. Nothing
     /// for a link with no dial under way.
-    // Out of line: no dial that its first address answers comes here.
-    #[cold]
-    #[inline(never)]
     pub fn dial_passed(&mut self, now_us: u64) {
         if self.dial_under_way() {
             if self.data.times.counts.is_from_dial() {
@@ -1980,10 +1979,10 @@ impl UnicastLink {
     }
 
     /// The event that takes the walk over the endpoints on to `row` at `now_us`, by `from`:
-    /// that endpoint dialled while there is one and the open's retry has time; past the last, before the link was ever up, a
-    /// wait of the open's retry while it lasts; then a wait counted from `now_us` when the
-    /// session dials again, and its end otherwise, or the life's rest where the session goes on
-    /// without it. A taken face walks nowhere: it goes; an added one goes once its retry is over.
+    /// that endpoint dialled while there is one and the open's retry has time; past the last,
+    /// before the link was ever up, a wait of the open's retry while it lasts; then a wait counted
+    /// from `now_us` when the session dials again, and its end otherwise, or the life's rest where
+    /// the session goes on without it. A taken face walks nowhere: it goes; an added one goes once its retry is over.
     // Out of line: `Self::walk_on` and a dial refused for its task each inlined the walk whole.
     #[inline(never)]
     fn walk(&mut self, row: usize, now_us: u64, from: &WalkEvents) -> UnicastLinkEvent {
@@ -2007,7 +2006,8 @@ impl UnicastLink {
         }
         // Past the time the open's retry has, an endpoint left has none.
         let spent = self.data.bounded && self.data.pace.is_past(now_us);
-        if row < self.walk_end() && !spent {
+        let row = if spent { usize::MAX } else { row };
+        if row < self.walk_end() {
             self.dial_row(row);
             return from.next;
         }
