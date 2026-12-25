@@ -252,10 +252,12 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
         if left == 0 {
             return WriteEnd::Spent;
         }
+        // What is owed next to it and goes in its frame, and where the walk stands past both.
+        let mut beside = None;
+        let mut past = from;
+        let mut pair = None;
         if KEY_BESIDE && ahead.is_none() && telling == Telling::AsMade && left > 1 {
-            let mut beside = None;
-            let mut past = from;
-            let next = match (&change, owed) {
+            pair = match (&change, owed) {
                 (Some(Change::Keyexpr(..)), _) => read
                     .next_owed(at, link, telling, &mut past, &mut beside)
                     .filter(|_| beside.as_ref().is_some_and(Change::goes_with_its_key)),
@@ -267,37 +269,41 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
                     .map(Owed::Retraction),
                 _ => None,
             };
-            let wrote = match (next, &change, &beside) {
+        }
+        // One call of the sink and one of the tables below, whether one change is handed or two: a
+        // second call of either keeps its body out of this one, a frame and its copies on every
+        // write.
+        let wrote = loop {
+            let (told, said, key) = match (pair, &change, &beside) {
+                (_, None | Some(Change::Unnamed), _) => break Wrote::Took,
                 // The key's declaration was read first, and its retraction last.
                 (Some(next @ Owed::Declared(_)), Some(key), Some(change)) => {
-                    sink(read, next, change, Some(key))
+                    (next, change, Some(key))
                 }
-                (Some(Owed::Retraction(_)), Some(change), Some(key)) => {
-                    sink(read, owed, change, Some(key))
-                }
-                _ => Wrote::Apart,
+                (Some(Owed::Retraction(_)), Some(change), Some(key)) => (owed, change, Some(key)),
+                (_, Some(change), _) => (owed, change, None),
             };
-            match (wrote, next) {
-                (Wrote::Took, Some(next)) => {
-                    tables.settle_owed(at, owed);
-                    tables.settle_owed(at, next);
-                    left = left.saturating_sub(2);
-                    from = past;
-                    continue;
-                }
-                (Wrote::NoRoom, _) => return WriteEnd::NoRoom,
-                (Wrote::Refused, _) => return WriteEnd::Refused,
-                (Wrote::Took, None) | (Wrote::Apart, _) => {}
+            let wrote = sink(read, told, said, key);
+            // Not in one frame: the first goes alone, and the walk comes to the other after it.
+            if key.is_none() || wrote != Wrote::Apart {
+                break wrote;
             }
-        }
-        let wrote = match &change {
-            Some(Change::Unnamed) | None => Wrote::Took,
-            Some(change) => sink(read, owed, change, None),
+            pair = None;
         };
         match wrote {
             Wrote::Took => {
-                tables.settle_owed(at, owed);
-                left = left.saturating_sub(1);
+                if pair.is_some() {
+                    from = past;
+                }
+                let mut told = owed;
+                loop {
+                    tables.settle_owed(at, told);
+                    left = left.saturating_sub(1);
+                    match pair.take() {
+                        Some(next) => told = next,
+                        None => break,
+                    }
+                }
             }
             Wrote::NoRoom => return WriteEnd::NoRoom,
             // A change handed alone is written or not.

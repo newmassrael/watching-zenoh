@@ -2773,7 +2773,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             };
             store.retain(
                 body,
-                numbered.then_some(&source),
+                numbered.then_some(source.view()),
                 &TimestampHint::new(100 + u64::from(sn), &ADVANCED_PUBLISHER_ZID).unwrap(),
             );
         }
@@ -2898,9 +2898,11 @@ fn a_session_built_without_the_push_refuses_each_publish_by_name() {
     let params = wz_session_core::publish_options::PlainPutParams {
         destination: Locality::Remote,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: wz_session_core::qos::Priority::DEFAULT,
+        send: wz_session_core::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: wz_session_core::qos::Priority::DEFAULT,
+        },
     };
     assert_eq!(
         SessionApi::put_plain_filtered(session, filter, b"v", &params),

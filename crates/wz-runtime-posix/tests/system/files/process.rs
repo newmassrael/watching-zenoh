@@ -47,9 +47,13 @@ fn entropy_fills_the_whole_buffer_and_differs_between_draws() {
     );
 }
 
+/// The date counts from the Unix epoch. Turned red by one that counts from another (Windows' own is
+/// 369 years before it) or from the host's start.
 #[test]
-fn the_wall_clock_is_after_2020() {
+fn the_wall_clock_is_a_date_of_this_century() {
     let now = Epoch.try_since_epoch().expect("a date");
-    assert!(now.secs > 1_577_836_800, "the host's date is after 2020");
+    // 2020-01-01 and 2100-01-01.
+    let century = 1_577_836_800..4_102_444_800;
+    assert!(century.contains(&now.secs), "{} s", now.secs);
     assert!(now.nanos < 1_000_000_000);
 }

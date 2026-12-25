@@ -880,12 +880,13 @@ engine's until it is rebuilt as `SlotObserverOf<HeapSinks>` over one `PeerTables
   each ends with one transport naming the other, and what each puts reaches the other. Two
   `z_open`s cannot be released at one moment to dial each other (an open that dials a port nothing
   listens on fails after one attempt, as pico's does), which is why the race is reached by a
-  restart. With the cooperative engine's rule shut off the test fails on a doubled transport; the
-  tokio engine's is not shut off in that way. The ABI cannot show whether the redial reached the new
-  node before the pause ended (a refused link leaves no event). It reads pico's
+  restart. The two dials are answered at every number of turns from each other within a handshake, each
+  message under way for one, so both ends judge the two links in each order there is. With the
+  cooperative engine's rule shut off the test fails, and so it does with a rule by which each end
+  keeps the link the other closes: a second dial shows the pair closed both. It reads pico's
   `Z_CONFIG_SESSION_ZID_KEY` (a UUID, its bytes in the order written, read as `_z_uuid_to_bytes`
   reads it; a text that is not one fails the open), so the test states the zids and the restarted
-  node's is lower on four rounds and higher on four, each engine deciding both ways, and the
+  node's is lower on half of the rounds and higher on half, each engine deciding both ways, and the
   refusal arm and the replace arm are not left to a draw. Not done: a cooperative node against a
   tokio peer that races it (the two keep different rules, and a race can close both links until the
   next redial).

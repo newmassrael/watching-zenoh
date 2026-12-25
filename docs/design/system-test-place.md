@@ -53,6 +53,8 @@ still no time:
   something the other side does: a connection that arrives, a line on a pipe the test holds, a
   message, a process's end, a thread's end. It reads no clock, sleeps nowhere and bounds no wait of
   its own.
+- **A wait that is the subject is held to its least length alone** (`stall::lasted_at_least`), which
+  no load changes; its rounding is judged on numbers, where the wait is handed to the system.
 - **"Nothing came" is read from what came after it**, never from a time in which nothing did: the
   test sends one more thing on the same ordered way and sees it arrive with nothing before it.
 - **A process is up when it does something only a process that is up does.** A stock zenohd dials a

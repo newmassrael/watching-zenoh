@@ -347,6 +347,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "critical-section"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
+
+[[package]]
 name = "crossbeam"
 version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -866,6 +872,8 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
+ "allocator-api2",
+ "equivalent",
  "foldhash 0.1.5",
 ]
 
@@ -1386,6 +1394,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lz4_flex"
+version = "0.11.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13591d77a9b6d941f7e6fcade7f9dfd9e801308752bde50c0a9bb5852778c22c"
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1587,6 +1601,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
 
 [[package]]
+name = "parking_lot"
+version = "0.12.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
+dependencies = [
+ "lock_api",
+ "parking_lot_core",
+]
+
+[[package]]
+name = "parking_lot_core"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "redox_syscall",
+ "smallvec",
+ "windows-link",
+]
+
+[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1780,6 +1817,9 @@ name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+dependencies = [
+ "critical-section",
+]
 
 [[package]]
 name = "portable-atomic-util"
@@ -1991,6 +2031,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "redox_syscall"
+version = "0.5.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
+dependencies = [
+ "bitflags 2.13.2",
+]
+
+[[package]]
 name = "redox_users"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2074,6 +2123,12 @@ dependencies = [
  "typeid",
  "unicode-ident",
 ]
+
+[[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "rsa"
@@ -2225,6 +2280,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-contract-observer"
+version = "0.1.0"
+
+[[package]]
 name = "sce-decimal"
 version = "0.1.0"
 
@@ -2248,6 +2307,21 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "sce-decimal",
+]
+
+[[package]]
+name = "sce-rust-runtime"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "heapless",
+ "log",
+ "portable-atomic",
+ "sce-contract-observer",
+ "sce-forge-runtime",
+ "sce-json-text",
+ "sce-portable-bytes",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2462,6 +2536,17 @@ name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest",
+]
+
+[[package]]
+name = "sha2"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
@@ -3513,6 +3598,94 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
+name = "wz-access-control"
+version = "0.1.0"
+dependencies = [
+ "wz-routing-graph",
+ "wz-session-core",
+]
+
+[[package]]
+name = "wz-admin"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "heapless",
+ "log",
+ "wz-runtime-core",
+ "wz-session-core",
+]
+
+[[package]]
+name = "wz-auth"
+version = "0.1.0"
+dependencies = [
+ "hmac",
+ "rand 0.8.8",
+ "rsa",
+ "sce-forge-runtime",
+ "sha3",
+ "wz-session-core",
+]
+
+[[package]]
+name = "wz-capi-coop"
+version = "0.1.0"
+dependencies = [
+ "portable-atomic",
+ "sce-forge-runtime",
+ "wz-admin",
+ "wz-auth",
+ "wz-capi-port",
+ "wz-heap",
+ "wz-host-net",
+ "wz-host-sync",
+ "wz-node-time",
+ "wz-open-plan",
+ "wz-own",
+ "wz-platform",
+ "wz-router-core",
+ "wz-routing-graph",
+ "wz-runtime-coop",
+ "wz-runtime-core",
+ "wz-runtime-posix",
+ "wz-session-control",
+ "wz-session-core",
+ "wz-session-mcu",
+]
+
+[[package]]
+name = "wz-capi-port"
+version = "0.1.0"
+dependencies = [
+ "wz-own",
+ "wz-platform",
+ "wz-session-core",
+]
+
+[[package]]
+name = "wz-codecs"
+version = "0.1.0"
+dependencies = [
+ "sce-forge-runtime",
+ "sce-portable-bytes",
+]
+
+[[package]]
+name = "wz-codegen-build"
+version = "0.1.0"
+
+[[package]]
+name = "wz-conformance-suite"
+version = "0.1.0"
+dependencies = [
+ "roxmltree",
+ "serde",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "wz-conformance-ut"
 version = "0.1.0"
 dependencies = [
@@ -3533,10 +3706,84 @@ version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "socket2 0.6.5",
+ "wz-conformance-suite",
  "wz-conformance-ut",
  "wz-conformance-ut-c",
  "wz-host-test-support",
- "zenoh",
+ "zenoh 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "wz-conformance-ut-zenoh-wz"
+version = "0.1.0"
+dependencies = [
+ "sce-forge-runtime",
+ "socket2 0.6.5",
+ "wz-conformance-suite",
+ "wz-conformance-ut",
+ "wz-conformance-ut-c",
+ "wz-host-test-support",
+ "zenoh 1.10.2",
+]
+
+[[package]]
+name = "wz-decl-build"
+version = "0.1.0"
+dependencies = [
+ "toml",
+]
+
+[[package]]
+name = "wz-dgram-dest"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wz-driver-tokio"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "wz-capi-port",
+]
+
+[[package]]
+name = "wz-ext-pubsub"
+version = "0.1.0"
+dependencies = [
+ "wz-capi-port",
+ "wz-heap",
+ "wz-host-sync",
+ "wz-node-time",
+ "wz-session-core",
+]
+
+[[package]]
+name = "wz-heap"
+version = "0.1.0"
+dependencies = [
+ "wz-runtime-core",
+]
+
+[[package]]
+name = "wz-host-net"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "log",
+ "socket2 0.6.5",
+ "windows-sys 0.61.2",
+ "wz-dgram-dest",
+]
+
+[[package]]
+name = "wz-host-sync"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3545,6 +3792,239 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "socket2 0.6.5",
+]
+
+[[package]]
+name = "wz-keyexpr-match"
+version = "0.1.0"
+dependencies = [
+ "sce-forge-runtime",
+ "sce-portable-bytes",
+]
+
+[[package]]
+name = "wz-link-cause"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wz-node-time"
+version = "0.1.0"
+dependencies = [
+ "wz-codecs",
+ "wz-host-sync",
+ "wz-session-core",
+]
+
+[[package]]
+name = "wz-open-plan"
+version = "0.1.0"
+dependencies = [
+ "num-bigint-dig",
+ "num-integer",
+ "num-traits",
+ "pkcs1",
+ "pkcs8",
+ "wz-access-control",
+ "wz-capi-port",
+ "wz-codecs",
+ "wz-node-time",
+ "wz-platform",
+ "wz-router-core",
+ "wz-routing-graph",
+ "wz-session-core",
+ "wz-tls-pem",
+ "zeroize",
+]
+
+[[package]]
+name = "wz-own"
+version = "0.1.0"
+dependencies = [
+ "portable-atomic",
+]
+
+[[package]]
+name = "wz-package-face"
+version = "0.1.0"
+
+[[package]]
+name = "wz-package-slot"
+version = "0.1.0"
+dependencies = [
+ "wz-package-face",
+]
+
+[[package]]
+name = "wz-platform"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "wz-host-sync",
+]
+
+[[package]]
+name = "wz-router-core"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "foldhash 0.1.5",
+ "getrandom 0.2.17",
+ "hashbrown 0.15.5",
+ "sce-forge-runtime",
+ "siphasher",
+ "tracing",
+ "wz-access-control",
+ "wz-admin",
+ "wz-codecs",
+ "wz-host-sync",
+ "wz-node-time",
+ "wz-routing-graph",
+ "wz-runtime-core",
+ "wz-session-core",
+]
+
+[[package]]
+name = "wz-routing-graph"
+version = "0.1.0"
+dependencies = [
+ "hashbrown 0.15.5",
+ "petgraph",
+ "sce-forge-runtime",
+ "siphasher",
+ "wz-codecs",
+ "wz-session-core",
+]
+
+[[package]]
+name = "wz-runtime-coop"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "portable-atomic",
+ "portable-atomic-util",
+ "sce-forge-runtime",
+ "wz-auth",
+ "wz-heap",
+ "wz-host-sync",
+ "wz-own",
+ "wz-runtime-core",
+ "wz-session-core",
+]
+
+[[package]]
+name = "wz-runtime-core"
+version = "0.1.0"
+
+[[package]]
+name = "wz-runtime-posix"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+ "wz-dgram-dest",
+ "wz-host-sync",
+ "wz-runtime-coop",
+ "wz-session-core",
+]
+
+[[package]]
+name = "wz-runtime-tokio"
+version = "0.1.0"
+dependencies = [
+ "allocator-api2",
+ "futures-util",
+ "getrandom 0.2.17",
+ "hashbrown 0.15.5",
+ "libc",
+ "log",
+ "parking_lot",
+ "portable-atomic",
+ "sce-forge-runtime",
+ "sce-portable-bytes",
+ "sce-rust-runtime",
+ "socket2 0.6.5",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+ "wz-admin",
+ "wz-codecs",
+ "wz-codegen-build",
+ "wz-ext-pubsub",
+ "wz-host-net",
+ "wz-host-sync",
+ "wz-link-cause",
+ "wz-node-time",
+ "wz-open-plan",
+ "wz-router-core",
+ "wz-routing-graph",
+ "wz-runtime-core",
+ "wz-session-core",
+ "zeroize",
+]
+
+[[package]]
+name = "wz-session-control"
+version = "0.1.0"
+dependencies = [
+ "wz-session-core",
+]
+
+[[package]]
+name = "wz-session-core"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "foldhash 0.1.5",
+ "hashbrown 0.15.5",
+ "heapless",
+ "keccak",
+ "log",
+ "lz4_flex 0.11.7",
+ "portable-atomic",
+ "sce-forge-runtime",
+ "sce-portable-bytes",
+ "sce-rust-runtime",
+ "sha2",
+ "wz-codecs",
+ "wz-decl-build",
+ "wz-heap",
+ "wz-keyexpr-match",
+ "wz-link-cause",
+ "wz-package-face",
+ "wz-package-slot",
+ "wz-platform",
+ "wz-runtime-core",
+ "zeroize",
+]
+
+[[package]]
+name = "wz-session-mcu"
+version = "0.1.0"
+dependencies = [
+ "heapless",
+ "wz-admin",
+ "wz-runtime-coop",
+ "wz-runtime-core",
+ "wz-session-core",
+ "wz-workload",
+]
+
+[[package]]
+name = "wz-tls-pem"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+]
+
+[[package]]
+name = "wz-workload"
+version = "0.1.0"
+dependencies = [
+ "libm",
 ]
 
 [[package]]
@@ -3601,6 +4081,46 @@ dependencies = [
 [[package]]
 name = "zenoh"
 version = "1.10.2"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "flume",
+ "futures",
+ "json5",
+ "phf",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uhlc",
+ "wz-auth",
+ "wz-capi-coop",
+ "wz-capi-port",
+ "wz-driver-tokio",
+ "wz-host-sync",
+ "wz-open-plan",
+ "wz-platform",
+ "wz-runtime-posix",
+ "wz-runtime-tokio",
+ "wz-session-core",
+ "zenoh-buffers 1.10.2",
+ "zenoh-codec 1.10.2",
+ "zenoh-collections 1.10.2",
+ "zenoh-config 1.10.2",
+ "zenoh-core 1.10.2",
+ "zenoh-keyexpr 1.10.2",
+ "zenoh-macros 1.10.2",
+ "zenoh-protocol 1.10.2",
+ "zenoh-result 1.10.2",
+ "zenoh-runtime 1.10.2",
+ "zenoh-sync 1.10.2",
+ "zenoh-task 1.10.2",
+ "zenoh-util 1.10.2",
+]
+
+[[package]]
+name = "zenoh"
+version = "1.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "946b0c49f30d9d5a29c13d9fe258ca2f14e9457018d145b9392df3bc49f84baa"
 dependencies = [
@@ -3630,23 +4150,30 @@ dependencies = [
  "tracing",
  "uhlc",
  "vec_map",
- "zenoh-buffers",
- "zenoh-codec",
- "zenoh-collections",
- "zenoh-config",
- "zenoh-core",
- "zenoh-keyexpr",
+ "zenoh-buffers 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-codec 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-collections 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-config 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-keyexpr 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-link",
  "zenoh-link-commons",
- "zenoh-macros",
+ "zenoh-macros 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-plugin-trait",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-runtime",
- "zenoh-sync",
- "zenoh-task",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-runtime 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-sync 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-task 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-transport",
- "zenoh-util",
+ "zenoh-util 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "zenoh-buffers"
+version = "1.10.2"
+dependencies = [
+ "zenoh-collections 1.10.2",
 ]
 
 [[package]]
@@ -3655,7 +4182,18 @@ version = "1.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "81037d2763c9b662f56ae0cf4768c7cdbfdc9e75177f5c63cc92e766f1cf3e73"
 dependencies = [
- "zenoh-collections",
+ "zenoh-collections 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "zenoh-codec"
+version = "1.10.2"
+dependencies = [
+ "rand 0.8.8",
+ "tracing",
+ "uhlc",
+ "zenoh-buffers 1.10.2",
+ "zenoh-protocol 1.10.2",
 ]
 
 [[package]]
@@ -3667,8 +4205,15 @@ dependencies = [
  "rand 0.8.8",
  "tracing",
  "uhlc",
- "zenoh-buffers",
- "zenoh-protocol",
+ "zenoh-buffers 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "zenoh-collections"
+version = "1.10.2"
+dependencies = [
+ "ahash",
 ]
 
 [[package]]
@@ -3678,6 +4223,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48afd8ec1d77795813fb68b9284b79973df66dcc5edf62b3358cdef2a6039ef8"
 dependencies = [
  "ahash",
+]
+
+[[package]]
+name = "zenoh-config"
+version = "1.10.2"
+dependencies = [
+ "json5",
+ "nonempty-collections",
+ "num_cpus",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "serde_yaml",
+ "toml",
+ "tracing",
+ "uhlc",
+ "validated_struct",
+ "zenoh-core 1.10.2",
+ "zenoh-keyexpr 1.10.2",
+ "zenoh-macros 1.10.2",
+ "zenoh-protocol 1.10.2",
+ "zenoh-result 1.10.2",
+ "zenoh-util 1.10.2",
 ]
 
 [[package]]
@@ -3698,12 +4267,22 @@ dependencies = [
  "tracing",
  "uhlc",
  "validated_struct",
- "zenoh-core",
- "zenoh-keyexpr",
- "zenoh-macros",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-util",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-keyexpr 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-macros 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-util 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "zenoh-core"
+version = "1.10.2"
+dependencies = [
+ "lazy_static",
+ "tokio",
+ "zenoh-result 1.10.2",
+ "zenoh-runtime 1.10.2",
 ]
 
 [[package]]
@@ -3714,8 +4293,8 @@ checksum = "5957623838ad7294754526fb7820e57253ea8ceaba4457ec8eb070260e8c42c3"
 dependencies = [
  "lazy_static",
  "tokio",
- "zenoh-result",
- "zenoh-runtime",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-runtime 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3729,7 +4308,21 @@ dependencies = [
  "rand 0.8.8",
  "rand_chacha",
  "sha3",
- "zenoh-result",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "zenoh-keyexpr"
+version = "1.10.2"
+dependencies = [
+ "hashbrown 0.16.1",
+ "keyed-set",
+ "rand 0.8.8",
+ "schemars 1.2.3",
+ "serde",
+ "token-cell",
+ "wz-keyexpr-match",
+ "zenoh-result 1.10.2",
 ]
 
 [[package]]
@@ -3745,7 +4338,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "token-cell",
- "zenoh-result",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3754,7 +4347,7 @@ version = "1.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aee895dc8043786b38eee8cfee4a308b2d5bd5c0f0e7f62dd6db2a39be386ca3"
 dependencies = [
- "zenoh-config",
+ "zenoh-config 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-link-commons",
  "zenoh-link-quic",
  "zenoh-link-quic_datagram",
@@ -3763,8 +4356,8 @@ dependencies = [
  "zenoh-link-udp",
  "zenoh-link-unixsock_stream",
  "zenoh-link-ws",
- "zenoh-protocol",
- "zenoh-result",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3794,14 +4387,14 @@ dependencies = [
  "tracing",
  "webpki-roots",
  "x509-parser",
- "zenoh-buffers",
- "zenoh-codec",
- "zenoh-config",
- "zenoh-core",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-runtime",
- "zenoh-util",
+ "zenoh-buffers 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-codec 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-config 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-runtime 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-util 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3814,11 +4407,11 @@ dependencies = [
  "rustls-webpki",
  "time",
  "tracing",
- "zenoh-core",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-link-commons",
  "zenoh-link-quic_datagram",
- "zenoh-protocol",
- "zenoh-result",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3832,10 +4425,10 @@ dependencies = [
  "time",
  "tokio-util",
  "tracing",
- "zenoh-core",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3849,11 +4442,11 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "zenoh-config",
- "zenoh-core",
+ "zenoh-config 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3878,12 +4471,12 @@ dependencies = [
  "tracing",
  "webpki-roots",
  "x509-parser",
- "zenoh-config",
- "zenoh-core",
+ "zenoh-config 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-runtime",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-runtime 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3899,14 +4492,14 @@ dependencies = [
  "tokio-util",
  "tracing",
  "windows-sys 0.61.2",
- "zenoh-buffers",
- "zenoh-core",
+ "zenoh-buffers 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-link-commons",
  "zenoh-link-quic_datagram",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-sync",
- "zenoh-util",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-sync 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-util 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3921,11 +4514,11 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
- "zenoh-core",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-runtime",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-runtime 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3941,12 +4534,22 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
- "zenoh-core",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-runtime",
- "zenoh-util",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-runtime 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-util 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "zenoh-macros"
+version = "1.10.2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "zenoh-keyexpr 1.10.2",
 ]
 
 [[package]]
@@ -3958,7 +4561,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
- "zenoh-keyexpr",
+ "zenoh-keyexpr 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3972,11 +4575,25 @@ dependencies = [
  "serde",
  "stabby",
  "tracing",
- "zenoh-config",
- "zenoh-keyexpr",
- "zenoh-macros",
- "zenoh-result",
- "zenoh-util",
+ "zenoh-config 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-keyexpr 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-macros 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-util 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "zenoh-protocol"
+version = "1.10.2"
+dependencies = [
+ "const_format",
+ "rand 0.8.8",
+ "serde",
+ "uhlc",
+ "zenoh-buffers 1.10.2",
+ "zenoh-keyexpr 1.10.2",
+ "zenoh-macros 1.10.2",
+ "zenoh-result 1.10.2",
 ]
 
 [[package]]
@@ -3989,10 +4606,17 @@ dependencies = [
  "rand 0.8.8",
  "serde",
  "uhlc",
- "zenoh-buffers",
- "zenoh-keyexpr",
- "zenoh-macros",
- "zenoh-result",
+ "zenoh-buffers 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-keyexpr 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-macros 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "zenoh-result"
+version = "1.10.2"
+dependencies = [
+ "anyhow",
 ]
 
 [[package]]
@@ -4007,6 +4631,18 @@ dependencies = [
 [[package]]
 name = "zenoh-runtime"
 version = "1.10.2"
+dependencies = [
+ "lazy_static",
+ "ron",
+ "serde",
+ "tokio",
+ "tracing",
+ "zenoh-result 1.10.2",
+]
+
+[[package]]
+name = "zenoh-runtime"
+version = "1.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cab508aa1ab8a20fdd0d6c39c18027aa0bc0495e8f1663c69e0857ca9b144e2f"
 dependencies = [
@@ -4015,8 +4651,21 @@ dependencies = [
  "serde",
  "tokio",
  "tracing",
- "zenoh-macros",
- "zenoh-result",
+ "zenoh-macros 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "zenoh-sync"
+version = "1.10.2"
+dependencies = [
+ "arc-swap",
+ "event-listener",
+ "futures",
+ "tokio",
+ "zenoh-buffers 1.10.2",
+ "zenoh-collections 1.10.2",
+ "zenoh-core 1.10.2",
 ]
 
 [[package]]
@@ -4029,9 +4678,20 @@ dependencies = [
  "event-listener",
  "futures",
  "tokio",
- "zenoh-buffers",
- "zenoh-collections",
- "zenoh-core",
+ "zenoh-buffers 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-collections 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "zenoh-task"
+version = "1.10.2"
+dependencies = [
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "zenoh-core 1.10.2",
+ "zenoh-runtime 1.10.2",
 ]
 
 [[package]]
@@ -4044,8 +4704,8 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "zenoh-core",
- "zenoh-runtime",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-runtime 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -4059,7 +4719,7 @@ dependencies = [
  "flume",
  "futures",
  "lazy_static",
- "lz4_flex",
+ "lz4_flex 0.10.0",
  "rand 0.8.8",
  "ringbuffer-spsc",
  "rsa",
@@ -4068,19 +4728,44 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "zenoh-buffers",
- "zenoh-codec",
- "zenoh-config",
- "zenoh-core",
+ "zenoh-buffers 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-codec 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-config 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-crypto",
  "zenoh-link",
  "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-runtime",
- "zenoh-sync",
- "zenoh-task",
- "zenoh-util",
+ "zenoh-protocol 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-runtime 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-sync 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-task 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-util 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "zenoh-util"
+version = "1.10.2"
+dependencies = [
+ "async-trait",
+ "const_format",
+ "flume",
+ "home",
+ "humantime",
+ "lazy_static",
+ "libloading",
+ "pnet_datalink",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "shellexpand",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "winapi",
+ "wz-session-core",
+ "zenoh-core 1.10.2",
+ "zenoh-result 1.10.2",
 ]
 
 [[package]]
@@ -4106,8 +4791,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "winapi",
- "zenoh-core",
- "zenoh-result",
+ "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-result 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -4156,6 +4841,20 @@ name = "zeroize"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
+dependencies = [
+ "zeroize_derive",
+]
+
+[[package]]
+name = "zeroize_derive"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "zerotrie"

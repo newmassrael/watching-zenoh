@@ -73,11 +73,13 @@ fn main() {
     // A link whose own layer keeps a timer no input wakes its owner for: a QUIC connection's on
     // the heap form, and a DTLS socket's handshake on either form. Its owner bounds its wait by it.
     println!("cargo:rustc-check-cfg=cfg(wz_link_steps)");
-    if (set("CARGO_FEATURE_QUIC") && !set("CARGO_FEATURE_SESSION_SLOT"))
-        || set("CARGO_FEATURE_DTLS")
-    {
+    // A dependent whose reader asks a link for it reads it as the key `link_steps`.
+    let link_steps = (set("CARGO_FEATURE_QUIC") && !set("CARGO_FEATURE_SESSION_SLOT"))
+        || set("CARGO_FEATURE_DTLS");
+    if link_steps {
         println!("cargo:rustc-cfg=wz_link_steps");
     }
+    println!("cargo:link_steps={}", u8::from(link_steps));
     // Whether a link may be left owing its stack the rest of what it was handed: a stream's record
     // of it (`keeps-rest`), and a program's transport (`app-link`), whose writes take what they
     // take. Without either every frame is written whole in the call that sends it, so nothing

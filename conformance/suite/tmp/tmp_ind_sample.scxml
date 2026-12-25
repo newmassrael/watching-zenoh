@@ -22,7 +22,8 @@
     <data id="payload" sce:type="bytes[4096]" sce:direction="in"/>
     <data id="encoding" sce:type="optional&lt;string[255]&gt;" sce:direction="in"/>
     <data id="attachment" sce:type="optional&lt;bytes[4096]&gt;" sce:direction="in"/>
-    <data id="sample_timestamp" sce:type="optional&lt;bytes[4096]&gt;" sce:direction="in"/>
+    <data id="timestamp_time" sce:type="optional&lt;uint64&gt;" sce:direction="in"/>
+    <data id="timestamp_id" sce:type="optional&lt;bytes[4096]&gt;" sce:direction="in"/>
     <data id="priority" sce:type="optional&lt;uint64&gt;" sce:direction="in"/>
   </datamodel>
 </scxml>

@@ -1096,6 +1096,31 @@ def rider_findings(cap: dict, caps: dict, sources: dict[str, str]) -> list[str]:
     return out
 
 
+def off_feature_findings(cap: dict, caps: dict[str, dict]) -> list[str]:
+    """What `off_features` of `cap` states that no build could take: it is a table of the ABIs the
+    capability is exported by, each with the features of that ABI's crate a build without the
+    capability turns on, none of them a capability (`caps`), whose own switch would then say
+    otherwise. That the crate has each feature is `check_manifest`'s."""
+    if "off_features" not in cap:
+        return []
+    stated = cap["off_features"]
+    if not isinstance(stated, dict) or not stated:
+        return [f"{cap['id']}: off_features is not a table of ABIs with the features of each"]
+    out: list[str] = []
+    for abi, feats in stated.items():
+        if abi == "core" or abi not in cap["abis"]:
+            out.append(f"{cap['id']}: off_features names `{abi}`, which is not an ABI the capability "
+                       "is exported by")
+        if not isinstance(feats, list) or not feats or not all(isinstance(f, str) and f for f in feats):
+            out.append(f"{cap['id']}: off_features of `{abi}` is not a list of feature names")
+            continue
+        for feat in feats:
+            if feat in caps:
+                out.append(f"{cap['id']}: off_features of `{abi}` names `{feat}`, a capability, which "
+                           "its own switch turns on")
+    return out
+
+
 def validate_caps(data: dict, sources: dict[str, str] | None = None) -> list[str]:
     out: list[str] = []
     caps = {c["id"]: c for c in data["capability"]}
@@ -1119,6 +1144,7 @@ def validate_caps(data: dict, sources: dict[str, str] | None = None) -> list[str
             out.append(f"{c['id']}: Kconfig symbol `{c['kconfig']}` is not WZ_CAP_*")
         if c.get("default", "on") not in ("on", "off"):
             out.append(f"{c['id']}: default is `{c['default']}`, which is neither on nor off")
+        out += off_feature_findings(c, caps)
         for abi in c.get("default_off_abis", []):
             if abi == "core" or abi not in c["abis"]:
                 out.append(f"{c['id']}: default_off_abis names `{abi}`, which is not an ABI the "
@@ -4578,7 +4604,10 @@ def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
     alone would otherwise build a library with the switch on and no link behind it, which the
     crate refuses only at its compile (`compile_error!`, the last guard). A capability that rides on others (`rides_on_any`) builds its code only beside one of them, so
     one asked with none of its hosts is refused by name as well: alone it would build a library
-    with nothing of it."""
+    with nothing of it.
+
+    A capability left out turns on the features its `off_features` states for the ABI, after the
+    capabilities: a build without it is a form of its own there."""
     have = closure(decl["caps"], on)
     for cid in decl["order"]:
         providers = decl["caps"][cid].get("provided_by")
@@ -4600,7 +4629,9 @@ def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
                               f"on: its code is built only beside one of them, so alone it builds "
                               f"nothing; turn one on with it ({ways})")
     mine = [cid for cid in decl["order"] if abi in decl["caps"][cid]["abis"] and cid in have]
-    return list(decl["base"][abi]) + mine
+    out = [feat for cid in decl["order"] if cid not in have
+           for feat in decl["caps"][cid].get("off_features", {}).get(abi, [])]
+    return list(decl["base"][abi]) + mine + list(dict.fromkeys(out))
 
 
 def engine_provided(decl: dict, on: set[str]) -> set[str]:
@@ -9944,6 +9975,9 @@ def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
         if abi != "core" and statement_engine(abi) == "coop" and forwards:
             out.append(f"{abi}: `{cid}` forwards {sorted(forwards)[0]}, and the ABI's sessions run "
                        "on the cooperative engine, which takes nothing from the core")
+        for feat in caps[cid].get("off_features", {}).get(abi, []):
+            if feat not in feats:
+                out.append(f"{abi}: `{cid}` left out turns `{feat}` on, which is no feature")
     others = set(caps) - mine
     for cid in sorted(others & set(feats)):
         out.append(f"{abi}: has a feature `{cid}` the declaration does not give this ABI")
@@ -11841,10 +11875,10 @@ def cmd_selftest() -> int:
                '[]')))
     # The capability graph and its derivations.
     expect("the peer role stands without scouting, as zenoh-pico's two switches do, and the gossip "
-           "carries the admission of the links its dials make",
+           "carries the admission of the links its dials make and the read that waits for no link",
            closure(caps, {"peer"}) == {"peer"}
            and closure(caps, {"scout"}) == {"scout", "link-udp"}
-           and closure(caps, {"gossip"}) == {"gossip", "peer", "link-admission"})
+           and closure(caps, {"gossip"}) == {"gossip", "peer", "link-admission", "reader-never-waits"})
     expect("a peer found by scouting is the role and the scout, which zenoh-pico's is not",
            closure(caps, {"peer-scouting"}) == {"peer-scouting", "peer", "scout", "link-udp"}
            and original_values(decl, "zenoh-c")["peer-scouting"] is True
@@ -11855,7 +11889,13 @@ def cmd_selftest() -> int:
            and "timestamping" in features_for(decl, "c", {"advanced"}))
     expect("advanced pulls liveliness and queryable in pico",
            {"liveliness", "queryable"} <= set(features_for(decl, "pico", {"advanced"})))
-    expect("nothing on is the base alone", features_for(decl, "pico", set()) == decl["base"]["pico"])
+    expect("nothing on is the base alone, in the form its left-out capabilities state",
+           features_for(decl, "pico", set()) == decl["base"]["pico"] + ["single-thread"]
+           and features_for(decl, "c", set()) == decl["base"]["c"])
+    expect("a pico build is of one thread exactly where the threaded arm is left out",
+           "single-thread" not in features_for(decl, "pico", {"multi-thread"})
+           and "single-thread" not in features_for(decl, "pico", {"task-attributes"})
+           and features_for(decl, "pico", {"peer"})[-1] == "single-thread")
     expect("a .config reads y and ignores n and comments",
            read_config(decl, "CONFIG_WZ_CAP_QUERY=y\n# CONFIG_WZ_CAP_PEER is not set\n"
                              "CONFIG_WZ_CAP_GROUP=n\nCONFIG_OTHER=y\n") == {"query"})
@@ -12341,10 +12381,10 @@ def cmd_selftest() -> int:
            cargo_args(decl, "c", set()) == "--no-default-features --features os-host")
     expect("a build with the router node runs on the ABI's one engine, named first",
            features_for(decl, "c", {"router-node"})[0] == "os-host"
-           and features_for(decl, "pico", set()) == ["os-host"])
+           and features_for(decl, "pico", set()) == ["os-host", "single-thread"])
     expect("cargo args name the base then the closure",
-           cargo_args(decl, "pico", {"peer", "scout"}).endswith("os-host,link-udp,scout,peer")
-           and cargo_args(decl, "pico", {"peer"}).endswith("os-host,peer"))
+           cargo_args(decl, "pico", {"peer", "scout"}).endswith("os-host,link-udp,scout,peer,single-thread")
+           and cargo_args(decl, "pico", {"peer"}).endswith("os-host,peer,single-thread"))
     # A global axis's chosen option names its features beside the list: the moment a session's
     # tables take their memory is a form no capability states (table-memory).
     class ChosenSym:
@@ -12667,11 +12707,12 @@ def cmd_selftest() -> int:
     if decl["policies"]:
         pol0 = decl["policies"][0]
         flipped[pol0["id"]] = next(v for v in pol0.get("choices", ["on", "off"]) if v != pol0["default"])
+    set_off = next(cid for cid in reversed(pico_caps) if cid in arm)
     expect("a build that differs in one limit, one policy or one capability has another digest",
            conformance_statement(decl, "pico", arm, one_off, upstream, {})["digest"] != stated["digest"]
            and (not decl["policies"] or conformance_statement(
                decl, "pico", arm, defaults, flipped, {})["digest"] != stated["digest"])
-           and conformance_statement(decl, "pico", arm[:-1], defaults, upstream, {})["digest"]
+           and conformance_statement(decl, "pico", [f for f in arm if f != set_off], defaults, upstream, {})["digest"]
            != stated["digest"])
     # The build script's digest form (wz-conformance-build, `the_fixture_has_the_canonical_form_
     # and_digest_wz_config_gives_it`) asserts this same value of this same fixture: the two
@@ -15643,6 +15684,22 @@ Close early.
            caps_refused('os_needs = ["sockets-udp"]\n',
                         'os_needs = ["sockets-udp"]\ndefault_off_abis = ["c"]\n',
                         "not an ABI the capability is exported by"))
+    # What a build without a capability turns on in its place.
+    for what, stated, why in (
+            ("off_features of an ABI the capability is not exported by", '{ c = ["b"] }', "not an ABI"),
+            ("off_features of the core, which no build of an ABI names", '{ core = ["b"] }', "not an ABI"),
+            ("off_features that is no table", '["b"]', "not a table"),
+            ("off_features of no ABI", "{}", "not a table"),
+            ("off_features of an ABI with no feature", "{ pico = [] }", "not a list"),
+            ("off_features that names a capability", '{ pico = ["a"] }', "a capability")):
+        expect(f"{what} is refused",
+               caps_refused('os_needs = ["sockets-udp"]\n',
+                            f'os_needs = ["sockets-udp"]\noff_features = {stated}\n', why))
+    off_decl = {**decl, "caps": {**decl["caps"], "scout": {**decl["caps"]["scout"],
+                                                          "off_features": {"pico": ["no-such-form"]}}}}
+    expect("off_features that names no feature of the ABI's crate is refused",
+           any("no-such-form" in found
+               for found in check_manifest(off_decl, "pico", manifest_features(MANIFESTS["pico"]))))
     expect("default_off_abis turns the default off for the ABI it names and no other",
            not default_on({"default_off_abis": ["pico"]}, "pico")
            and default_on({"default_off_abis": ["pico"]}, "c")

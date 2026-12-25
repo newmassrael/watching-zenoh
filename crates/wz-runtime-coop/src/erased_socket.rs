@@ -59,7 +59,9 @@ use crate::serial_link::SerialDevice;
 use crate::session_drive::PostedRead;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::stream_link::{HeldInput, NoStream, StreamEnds, StreamSocket};
+#[cfg(feature = "placed-reads")]
+use crate::stream_link::HeldInput;
+use crate::stream_link::{NoStream, StreamEnds, StreamSocket};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::datagram_fits;
 use crate::udp_link::{DatagramSocket, NoDatagram, OnDatagram, Received};
@@ -1157,7 +1159,7 @@ impl<P: PlacedSockets, F: CellFlag> ErasedSocket<P, F, AnySide> {
 
 impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// `socket`, a stream, held in the place; `None`, the socket dropped, where the place holds
-    /// no stream of its type ([`Self::hold`]).
+    /// no stream of its type (`Self::hold`).
     pub fn stream<S: StreamSocket + 'static>(socket: S) -> Option<Self>
     where
         F: HoldsSocket<S>,
@@ -1167,7 +1169,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     }
 
     /// `socket`, a datagram socket, held in the place; `None`, the socket dropped, where the place
-    /// holds no datagram socket of its type ([`Self::hold`]).
+    /// holds no datagram socket of its type (`Self::hold`).
     pub fn datagram<S: DatagramSocket + 'static>(socket: S) -> Option<Self>
     where
         F: HoldsSocket<S>,
@@ -1521,29 +1523,17 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     }
 
     /// The oldest input that lies in one piece, held where it lies (`StreamSocket::hold_input`).
+    #[cfg(feature = "placed-reads")]
     pub fn hold_input(&self, right: ReadRight<'_>) -> Result<Option<HeldInput>, SocketFault> {
-        #[cfg(feature = "placed-reads")]
-        {
-            // SAFETY: as in `Self::wait_readable`.
-            self.with_table(|table| unsafe { (table.hold_input)(self.place(), right) })
-        }
-        // No socket of the build holds any (`Self::holds_its_input`).
-        #[cfg(not(feature = "placed-reads"))]
-        {
-            let _ = right;
-            Ok(None)
-        }
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.hold_input)(self.place(), right) })
     }
 
     /// Let go of the input held, its first `read` bytes read (`StreamSocket::let_go_input`).
+    #[cfg(feature = "placed-reads")]
     pub fn let_go_input(&self, read: usize) {
-        #[cfg(feature = "placed-reads")]
-        {
-            // SAFETY: as in `Self::wait_readable`.
-            self.with_table(|table| unsafe { (table.let_go_input)(self.place(), read) })
-        }
-        #[cfg(not(feature = "placed-reads"))]
-        let _ = read;
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.let_go_input)(self.place(), read) })
     }
 
     /// Whether a connection begun without waiting is made (`StreamSocket::connected`).

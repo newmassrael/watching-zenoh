@@ -237,7 +237,7 @@ typedef uint8_t zext_link_address_family_t;
  * transport's table for the length of one copy, never waits on the session,
  * and wakes the session's tasks. open, send and close must not block for
  * long: a send that cannot take the bytes now answers WOULD_BLOCK.
- * A library built for one thread (single-thread) takes these calls, and the
+ * The single-threaded arm (Z_FEATURE_MULTI_THREAD 0) takes these calls, and the
  * commit of a receive place, from any thread of the program's too, while a
  * call of the library stands on another: they are the exception to its rule
  * that its calls come from one thread at a time.

@@ -1,0 +1,19 @@
+title = "a batch read in its stream's own place has a receive that asks nothing of a buffer"
+design = "docs/size/steps/receive-hand.md"
+section = "6"
+status = "branch"
+branch = "rxs-recv-lines-1225"
+change = "I5d0c7e2ab8f94163c09b2d5a7f31e8064c8a9d17"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+after = ["rxs-B4-1"]
+# Judged on the L1 misses of a receive of one message with an encoding and with a time, in one thread, which stand 8
+# to 11 lines behind the reference at c159ebfe967: StreamFlow::receive reads 19 to 27 lines of code there, of
+# which 992 to 1,032 B run and 380 to 598 B do not (11be026917c). Estimated at 8 to 12 lines. Misses and instructions not
+# measured yet.
+# Images MEASURED at c3445b6719c over main 7c6412f307f: nostd 0, pdef 0, api 0, ship 0, RAM 0 in each. None of
+# the four has placed-reads. A first form passed what the batch's front answered as a value of three words, by
+# address, and grew three of them (9e1cf9940c0: nostd +280, pdef +112, api +112, ship -260): what a cut batch needs
+# goes as one count now, and only a build with placed-reads has the argument.
+deletes = ["the asks of StreamFlow::receive whether its input lies in a place of the stream's, eight of them", "the place's read, its let-go and its cut written among the buffer's in StreamFlow::receive"]

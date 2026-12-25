@@ -2044,7 +2044,7 @@ fn oldest_unread_unit(
 fn let_go_oldest(
     list: &mut messages::MessageList,
     source: &dyn messages::UnitBytes,
-) -> (usize, messages::LetGo, usize) {
+) -> (usize, messages::LetGoBodies, usize) {
     let before = list.body_bytes();
     let went = list.let_go_oldest_body(source);
     (before, went, list.body_bytes())
@@ -6993,7 +6993,7 @@ pub struct DissectionDrops {
 
 impl DissectionDrops {
     /// Count what a list let go of.
-    fn let_go(&mut self, went: messages::LetGo) {
+    fn let_go(&mut self, went: messages::LetGoBodies) {
         self.bodies += usize::try_from(went.bodies).unwrap_or(usize::MAX);
         self.body_bytes += usize::try_from(went.bytes).unwrap_or(usize::MAX);
     }
@@ -24322,9 +24322,14 @@ mod tls_flow_tests {
         // stood is `packet index, bytes retained`: the serial line, which feeds
         // the datagram coordinate path and whose framed bytes this reader
         // keeps. An empty cell here means the two axes have collapsed into one
-        // again, whichever direction it collapsed in.
+        // again, whichever direction it collapsed in. `stream/no` is filled by
+        // a message whose body was let go, and a build without the network
+        // codecs decodes no message that has one.
+        let decodes_bodies = cfg!(feature = "network-codecs");
         assert!(
-            grid.iter().all(|n| *n > 0),
+            grid.iter()
+                .enumerate()
+                .all(|(cell, n)| (*n > 0) == (cell != 2 || decodes_bodies)),
             "every combination of coordinate space and byte source must be \
              reached, and this corpus filled {grid:?} \
              (packet/no, packet/yes, stream/no, stream/yes). The two are \
