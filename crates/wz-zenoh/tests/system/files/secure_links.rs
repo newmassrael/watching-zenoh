@@ -430,6 +430,55 @@ fn an_endpoints_own_material_that_does_not_make_it_refuses_in_upstreams_words() 
     }
 }
 
+/// A `quic/` endpoint that states how its connections size and send their datagrams, or the waits
+/// between its dials, opens and carries a put, each key stated on the listener and on the dial. A
+/// value of the first three no link reads refuses the listener's open in upstream's words, which
+/// name no listener, and a client's as one that reaches nobody. Turned red by a key the open refuses
+/// (`wz_capi_coop::endpoint_tails`, `quic_keys`), or a value refused in other words
+/// (`listeners_tuned`).
+#[cfg(feature = "transport_quic")]
+#[test]
+fn a_quic_endpoint_says_how_its_connections_are_tuned() {
+    let material = Material::issued("tuned");
+    let whole = material.whole();
+    for own in [
+        "initial_mtu=1400",
+        "mtu_discovery_interval_secs=5",
+        "segmentation_offload=false",
+        "retry_period_init_ms=10",
+    ] {
+        let (listener, at) = listening_by("quic", own, &whole);
+        let dialler = opened(node("client", &[], &[&format!("{at}#{own}")], &whole));
+        assert_eq!(put_reaches(&dialler, &listener, own), own);
+    }
+    let (_listener, at) = listening("quic", &whole);
+    for (key, value, why) in [
+        ("initial_mtu", "wide", "invalid digit found in string"),
+        (
+            "mtu_discovery_interval_secs",
+            "",
+            "cannot parse integer from empty string",
+        ),
+        (
+            "segmentation_offload",
+            "1",
+            "provided string was not `true` or `false`",
+        ),
+    ] {
+        let own = format!("{key}={value}");
+        let listen = format!("quic/127.0.0.1:0#{own}");
+        let refused = refusal(node("peer", &[&listen], &[], &whole));
+        let said = format!("could not parse QUIC endpoint's {key} value `{value}`: {why}");
+        assert!(refused.contains(&said), "{said}\nis not in\n{refused}");
+        assert!(!refused.contains("Cannot create a new"), "{refused}");
+        let refused = refusal(node("client", &[], &[&format!("{at}#{own}")], &whole));
+        assert!(
+            refused.starts_with("Unable to connect to any of"),
+            "{refused}"
+        );
+    }
+}
+
 /// A put and every get pass a router between two clients whose links share its port's one
 /// socket, over `udp/` and over `quic/`, as they do over `tcp/`.
 #[cfg(feature = "transport_quic")]

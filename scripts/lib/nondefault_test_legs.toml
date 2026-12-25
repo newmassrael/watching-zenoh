@@ -9512,6 +9512,11 @@
 "wz-session-core:locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link:018c8d93" = "wz-session-core|hook|locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link|"
 "wz-session-core:locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link:018c8d93 carries-tls-psk-at-link" = ""
 
+# The keys a `quic/` link's datagrams are sized and sent by, read where the build has that link
+# (`quic-tuning-keys`); the default form of the same test holds that no other build reads them.
+"wz-session-core:locator_grammar::tests::a_quic_links_tuning_is_read_where_the_build_has_the_link:3803efc2" = "wz-session-core|hook|locator_grammar::tests::a_quic_links_tuning_is_read_where_the_build_has_the_link|"
+"wz-session-core:locator_grammar::tests::a_quic_links_tuning_is_read_where_the_build_has_the_link:3803efc2 quic-tuning-keys" = ""
+
 # The keys of a socket's place read where the build's links place their sockets
 # (`link-socket-place`); the default form of the same test holds that no other build reads them.
 "wz-session-core:locator_grammar::tests::a_sockets_place_is_read_where_the_build_places_sockets:729250be" = "wz-session-core|hook|locator_grammar::tests::a_sockets_place_is_read_where_the_build_places_sockets|"
