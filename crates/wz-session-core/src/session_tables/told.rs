@@ -1536,7 +1536,8 @@ struct ToldParts<'a, F: RowCallbacks, P: Storage> {
     keyexprs: &'a mut Keyexprs<F, P>,
     subscribers: &'a mut Subscribers<F, P>,
     write_filters: &'a mut WriteFiltersKept<F, P>,
-    rows: P::Lend<SessionRows<F, P>>,
+    /// The handle the tables read their set's rows by, borrowed of them.
+    rows: &'a P::Lend<SessionRows<F, P>>,
 }
 
 impl<F: RowCallbacks, P: Storage>
@@ -1544,17 +1545,17 @@ impl<F: RowCallbacks, P: Storage>
 {
     fn entity_mut(&mut self, place: usize) -> Option<&mut EntityTail<F, P>> {
         self.subscribers
-            .tail_mut_in(SessionTables::<F, P>::lend_subscribers(self.rows), place)
+            .tail_mut_in(SessionTables::<F, P>::lend_subscribers(*self.rows), place)
     }
 
     fn keyexpr_mut(&mut self, place: usize) -> Option<&mut KeyexprTail<F, P>> {
         self.keyexprs
-            .tail_mut_in(SessionTables::<F, P>::lend_keyexprs(self.rows), place)
+            .tail_mut_in(SessionTables::<F, P>::lend_keyexprs(*self.rows), place)
     }
 
     fn filter_mut(&mut self, place: usize) -> Option<&mut FilterTail<F, P>> {
         <F::FilterPresence as Presence>::get_mut::<WriteFilters<F, P>>(self.write_filters)?
-            .tail_mut_in(SessionTables::<F, P>::lend_write_filters(self.rows), place)
+            .tail_mut_in(SessionTables::<F, P>::lend_write_filters(*self.rows), place)
     }
 }
 
@@ -1591,7 +1592,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 keyexprs: &mut self.keyexprs,
                 subscribers: &mut self.subscribers,
                 write_filters: &mut self.write_filters,
-                rows: self.rows,
+                rows: &self.rows,
             },
         )
     }
