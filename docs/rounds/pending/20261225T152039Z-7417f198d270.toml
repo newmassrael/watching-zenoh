@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+When two worktrees of one clone ran land.sh at the same time, one of them could not say how long the legs wait: both fetched the sets' account into one ref of the clone, and git refused the second lock. The account is now fetched by its commit and no ref is written.
+'''
+changes = '''
+- postsubmit_forms.py: account_here asks the remote for the account's commit, fetches that commit and reads it by its id.
+'''
+verification = '''
+- postsubmit_forms.py --selftest passes 207 cases, among them that the clone's refs are the same after a read.
+'''
+carry = '''
+- None
+'''
