@@ -58,7 +58,7 @@ rows = [
     { asks = "TOKEN-UNDECLARE", said = { every = "Ok" } },
     { asks = "SESSION-CLOSE", said = { every = "Ok" } },
     { asks = "SESSION-CLOSE again", said = { every = "UnknownHandle" } },
-    { asks = "PUBLISHER-PUT after SESSION-CLOSE", said = { rust = "Failed: session closed", pico = "Failed: z_publisher_put: -73", zenoh-c = "Failed: z_publisher_put: -1" } },
+    { asks = "PUBLISHER-PUT after SESSION-CLOSE", said = { rust = "Failed: session closed", pico = "Failed: z_publisher_put: -73", zenoh-c = "Failed: z_publisher_put: -8" } },
     { asks = "SUBSCRIBER-UNDECLARE after SESSION-CLOSE", said = { rust = "Ok", pico = "Failed: z_undeclare_subscriber: -73", zenoh-c = "Ok" } },
     { asks = "SUBSCRIBER-UNDECLARE again", said = { every = "UnknownHandle" } },
     { asks = "KEYEXPR-UNDECLARE after SESSION-CLOSE", said = { rust = "Failed: session closed", c-api = "Failed: the session is closed" } },
@@ -112,10 +112,10 @@ reads = ["without-local", "pico", "c-api", "every"]
 
 [[tester]]
 id = "zenoh-c"
-library = "zenoh-c as upstream publishes it, without the unstable API."
+library = "zenoh-c as upstream publishes it, with the unstable API."
 implementation = "zenoh-c"
 abi = "zenoh-c"
-reads = ["without-unstable", "zenoh-c", "c-api", "every"]
+reads = ["zenoh-c", "c-api", "every"]
 
 [[tester]]
 id = "wz-zenoh-c"
@@ -123,4 +123,4 @@ library = "wz's C library of zenoh-c's API, in the form of the zenoh-c it is com
 implementation = "wz"
 abi = "zenoh-c"
 answers = { file = "answers/wz.toml", abi = "c" }
-reads = ["without-unstable", "zenoh-c", "c-api", "every"]
+reads = ["zenoh-c", "c-api", "every"]

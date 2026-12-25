@@ -642,7 +642,7 @@ mod tests {
     /// The file with the upper tester of wz's zenoh-c library not written.
     fn with_one_unwritten() -> String {
         let answers = r#"answers = { file = "answers/wz.toml", abi = "c" }"#;
-        let reads = r#"reads = ["without-unstable", "zenoh-c", "c-api", "every"]"#;
+        let reads = r#"reads = ["zenoh-c", "c-api", "every"]"#;
         edited(
             &format!("{answers}\n{reads}"),
             &format!("{answers}\nreads = []"),
