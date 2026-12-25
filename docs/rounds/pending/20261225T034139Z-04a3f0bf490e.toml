@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The measurements of how the router's tables are shared judge nothing. A window of the measurements that run the faces' threads was three seconds of the host's clock, ended by a timed wait beside sleeps of the writer; it is an amount of work now, and ends for every thread once one publisher has routed its Puts. The population of the figures, the Puts sent, routed and given to each subscriber, is printed beside them, and no assert of a measurement is left, in the module or in its benches. That a Put is routed once and delivered beside other threads is held by the schedule tests under every schedule, and what the tables and the memos hold by the tests beside them.
+'''
+changes = '''
+- crates/wz-router-core/src/router_forward/table_sharing_tests.rs: a window ends by the Puts it routed; the timed wait and the sleeps are gone, and the population is printed
+- crates/wz-router-core/src/router_forward/table_sharing_tests/benches/mod.rs: each population that was asserted is printed
+- docs/router-table-snapshots.md: section 6.1 says that a window is an amount of work
+'''
+verification = '''
+- at 04a3f0bf49: router_forward::table_sharing_tests:: 15 passed in the release profile with the ignored measurements included, 157 s; every population printed held
+- clippy of wz-router-core with warnings denied, all targets, exit 0 in the plain form, with router, and in the leg form of 34 features
+- no mutation: nothing that judged was moved, the asserts left were of a measurement's own population
+- not run: the size verdict, since no product source changed; whole suites
+'''
+carry = '''
+- The three measurements that run threads stand in the module and not in its benches directory until the layer gate reads a thread there as it reads a clock
+'''
