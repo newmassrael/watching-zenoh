@@ -20635,7 +20635,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// reply a group's read makes while another holder has the place runs beside one. `None`, with `held` not run, while the session joined no group or
     /// the row's place holds no group's send part yet. `held` runs with no bar on a wait for a
     /// face's place, unlike `Self::holding_the_send_place_of`'s: it may ask another engine,
-    /// whose places this thread then takes as any caller's does. Not in the one-lock form, whose
+    /// whose places this thread then takes as any caller's does, from a thread of its own where the
+    /// faces share a send lock, which no thread waits for under a place. Not in the one-lock form, whose
     /// places are flags only the session's lock keeps.
     #[cfg(all(
         test,
