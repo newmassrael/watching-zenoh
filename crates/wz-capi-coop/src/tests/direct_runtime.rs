@@ -8,15 +8,12 @@
 
 use wz_runtime_posix::host;
 
-#[cfg(not(wz_on_use))]
 use crate::arena::{AllocatorMemory, ArenaPlan, SessionArena};
 use crate::engine::RuntimeTables;
 
-/// The runtime `tables` are for, made as an open makes it (placed in a span of its arena, or of
-/// the allocator where the session's tables take their memory on use), holds no cell: a spawn on
-/// it is refused, counted, and a pass runs nothing.
+/// The runtime `tables` are for, made as an open makes it (placed in a span of its arena), holds no
+/// cell: a spawn on it is refused, counted, and a pass runs nothing.
 fn assert_no_cell(tables: RuntimeTables) {
-    #[cfg(not(wz_on_use))]
     let (runtime, local) = {
         let bytes = tables
             .placed_bytes::<host::Clock>()
@@ -33,10 +30,6 @@ fn assert_no_cell(tables: RuntimeTables) {
         // alignment.
         unsafe { tables.laid_runtime(host::Clock, place) }
     };
-    #[cfg(wz_on_use)]
-    let (runtime, local) = tables
-        .made(host::Clock)
-        .expect("the allocator has room for the runtime");
     assert!(
         local.try_spawn_local(async { 1u8 }).is_err(),
         "no cell for any task"

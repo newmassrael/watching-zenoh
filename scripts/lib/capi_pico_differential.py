@@ -1011,6 +1011,9 @@ TYPICAL = {
     "out-value": ("valid",),
     "value-read": ("typical",),
     "options": ("defaulted",),
+    "callback": ("counting",),
+    "context": ("sentinel",),
+    "bytes-target": ("valid",),
 }
 
 #: A role (design, 3.2): a parameter that is the length of the buffer another one points to, by
@@ -1018,10 +1021,12 @@ TYPICAL = {
 #: memory neither library owns, so such a cell is not run.
 LENGTH_OF = {
     ("z_bytes_copy_from_buf", 3): 2,
+    ("z_bytes_from_buf", 3): 2,
     ("z_get_with_parameters_substr", 4): 3,
     ("z_keyexpr_is_canon", 2): 1,
     ("z_querier_get_with_parameters_substr", 3): 2,
     ("z_slice_copy_from_buf", 3): 2,
+    ("z_slice_from_buf", 3): 2,
     ("z_string_copy_from_substr", 3): 2,
     ("z_view_slice_from_buf", 3): 2,
 }
@@ -1047,6 +1052,8 @@ _ENTITIES = {
     "transport_events_listener":
         "z_declare_transport_events_listener({p}_session(), &{v}, {p}_quiet_transport_event(), NULL)",
     "query": "{p}_query(&{v}, {key})",
+    "matching_listener": "{p}_matching(&{v})",
+    "sample_miss_listener": "{p}_misses(&{v})",
 }
 #: The calls that declare a subscriber whose key `z_subscriber_keyexpr` does not find in
 #: zenoh-pico: that is that function's own cell, and no part of what these did.
@@ -1060,12 +1067,14 @@ _CLOSURES = {
     "closure_sample": "z_loaned_sample_t *", "closure_transport": "z_loaned_transport_t *",
     "closure_transport_event": "z_loaned_transport_event_t *", "closure_zid": "const z_id_t *",
 }
+#: The values a callback lends, which a cell clones out of it.
+_LENT = ("sample", "query", "reply", "transport", "link", "transport_event", "link_event", "hello")
 
 #: How a value of an owned type is made, by the type's stem: live, live-empty and boundary (one
 #: byte). A handle has no empty state and no length, so its three are the states of 3.3: open or
 #: declared; with its session closed under it, or itself closed; and, of a session, opened with no
-#: task of the library's, of an entity, declared on a key of one byte. A stem absent here (a reply
-#: error) has those classes unmade.
+#: task of the library's, of an entity, declared on a key of one byte. A stem absent here has those
+#: classes unmade.
 _LIVE = {
     # zenoh-pico's null key is the key of no text, so its empty one is that state.
     "keyexpr": ('z_keyexpr_from_str(&{v}, "demo/example/a")', "z_internal_keyexpr_null(&{v})",
@@ -1081,6 +1090,19 @@ _LIVE = {
               f"{ns}_{stem}(&{{v}}, NULL, NULL, NULL)",
               f"{ns}_{stem}(&{{v}}, {{p}}_on_{stem}, NULL, &{{p}}_counts[{{at}}])")
        for stem, ns in ((stem, "ze" if stem == "closure_miss" else "z") for stem in _CLOSURES)},
+    # What a peer sends: empty is a payload of no byte, boundary a key and a payload of one.
+    "sample": ('{p}_sample(&{v}, "demo/example/a", "live")', '{p}_sample(&{v}, "demo/example/a", "")',
+               '{p}_sample(&{v}, "a", "a")'),
+    "reply": ('{p}_reply(&{v}, "demo/example/a", "live", 0)', '{p}_reply(&{v}, "demo/example/a", "", 0)',
+              '{p}_reply(&{v}, "a", "a", 0)'),
+    "reply_err": ('{p}_reply_err(&{v}, "live")', '{p}_reply_err(&{v}, "")', '{p}_reply_err(&{v}, "a")'),
+    # A node and a link have a handle's states, and no key to be of one byte; what tells of one tells
+    # typically of its coming, and at its boundary of its going. A Hello may name no locator.
+    **{stem: (made, f"({made}, z_close(z_session_loan_mut(&{{p}}_shared), NULL))", going) for stem, made, going in (
+        ("transport", "{p}_transport(&{v})", None), ("link", "{p}_link(&{v})", None),
+        ("transport_event", "{p}_transport_event(&{v}, 0)", "{p}_transport_event(&{v}, 1)"),
+        ("link_event", "{p}_link_event(&{v}, 0)", "{p}_link_event(&{v}, 1)"))},
+    "hello": ("{p}_hello(&{v}, 2)", "{p}_hello(&{v}, 0)", "{p}_hello(&{v}, 1)"),
     "string": ('z_string_copy_from_str(&{v}, "live")', "z_string_empty(&{v})", 'z_string_copy_from_str(&{v}, "a")'),
     "slice": ('z_slice_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_slice_empty(&{v})",
               'z_slice_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
@@ -1099,6 +1121,15 @@ _READERS = {
               '{p}_hex({k}, "{f}.data", z_slice_data({l}), z_slice_len({l}));'),
     "bytes": ('{p}_size({k}, "{f}.len", z_bytes_len({l}));',),
     "reply_err": ('{p}_size({k}, "{f}.payload-len", z_bytes_len(z_reply_err_payload({l})));',),
+    "sample": ('{p}_size({k}, "{f}.payload-len", z_bytes_len(z_sample_payload({l})));',),
+    "transport": ('{p}_int({k}, "{f}.whatami", z_transport_whatami({l}));',
+                  '{p}_int({k}, "{f}.multicast", z_transport_is_multicast({l}));'),
+    "link": ('{p}_int({k}, "{f}.streamed", z_link_is_streamed({l}));',
+             '{p}_int({k}, "{f}.reliable", z_link_is_reliable({l}));'),
+    "transport_event": ('{p}_int({k}, "{f}.kind", z_transport_event_kind({l}));',),
+    "link_event": ('{p}_int({k}, "{f}.kind", z_link_event_kind({l}));',),
+    # A closure is read by a call: what its context counts says which function it held.
+    **{stem: (f"{'ze' if stem == 'closure_miss' else 'z'}_{stem}_call({{l}}, NULL);",) for stem in _CLOSURES},
     "config": ('{p}_config({k}, "{f}", {l});',),
     "keyexpr": ('{p}_key({k}, "{f}.key", {l});',),
     "session": ('{p}_int({k}, "{f}.closed", z_session_is_closed({l}));',),
@@ -1157,8 +1188,23 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
     if family == "bytes-read":
         data, length = _BYTES[cls]
         return Made([], data, length=length)
+    if family == "bytes-target":
+        if cls == "null":
+            return Made([], "NULL", length=10)
+        return Made([f'uint8_t {v}[16] = "live-bytes";'], v, after=[f'{_P}_hex({key}, "{f}.bytes", {v}, sizeof {v});'],
+                    length=10)
+    if family == "context":
+        # A callback handed no context counts in the first counter, no parameter's own.
+        slot = 0 if cls == "null" else at
+        return Made([], "NULL" if cls == "null" else f"&{_P}_counts[{at}]", ends=[f'{_P}_counted({key}, "{f}", {slot});'])
     if cls == "null":
         return Made([], "NULL")
+    if family == "callback":
+        named = re.fullmatch(r"ze?_(closure_[a-z_]+)_callback_t", spelling)
+        if named and named.group(1) in _CLOSURES:
+            return Made([], f"{_P}_on_{named.group(1)}")
+        counting = {"z_closure_drop_callback_t": f"{_P}_dropped", "void (*)(void *, void *)": f"{_P}_deleted"}.get(spelling)
+        return Made([], counting) if counting else f"a callback of the type {spelling} is not made yet"
     if family in ("unsigned", "signed"):
         ctype = spelling
         if (fn, at) in LENGTH_OF:
@@ -1183,16 +1229,20 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         states = [state and state.format(v=o, p=_P, at=at) for state in _LIVE.get(stem, ())]
         if (fn, at) in DIALS:
             states[0] = f"{_P}_dials(&{o})"
-        # A session, what one declares and a closure outlive the call: each is let go of once all is
-        # read, so the records hold the drops their end brings.
-        ends = [f"{ns}_{stem}_drop({ns}_{stem}_move(&{o}));"] if stem in ("session", *_ENTITIES) else None
+        # Every value is let go of once all is read, so the records hold the drops its end brings. A
+        # closure a cell made is let go of by the call that was moved it or by nobody, which its count tells.
+        ends = [f"{ns}_{stem}_drop({ns}_{stem}_move(&{o}));"]
         if stem in _CLOSURES:
-            ends = [f'{_P}_counted({key}, "{f}", {at});']
+            counted = f'{_P}_counted({key}, "{f}", {at});'
+            ends = [f"if ({_P}_ok) {ends[0]}", counted] if family == "owned-target" else [counted]
+        elif family == "owned-target":
+            # A target a refused call left unwritten holds what the class put there.
+            ends = [f"if ({_P}_ok) {ends[0]}"]
         if cls == "junk":
             decls = [f"{owned} {o};", f"memset(&{o}, {JUNK}, sizeof {o});"]
         elif cls in made:
             if not states:
-                return f"no {cls} {stem} is made without a session"
+                return f"no {cls} {stem} is made yet"
             if states[made[cls]] is None:
                 return f"there is no {cls} {stem}"
             decls.append(states[made[cls]] + ";")
@@ -1210,8 +1260,7 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
                      f"if ({ns}_internal_{stem}_check(&{o}) && {_P}_ok) {{",
                      *("    " + r for r in _readers(stem, f"{ns}_{stem}_loan(&{o})", f, key)
                        if fn not in _KEY_UNREAD), "}"]
-            # A target a refused call left unwritten holds what the class put there.
-            return Made(decls, f"&{o}", f"&{o}", after, ends=ends and [f"if ({_P}_ok) {ends[0]}"])
+            return Made(decls, f"&{o}", f"&{o}", after, ends=ends)
         if family == "owned-read":
             return Made(decls, f"&{o}", f"&{o}", ends=ends)
         if family == "moved":
@@ -1359,7 +1408,7 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
             # the library's representation, which zenoh-pico's header documents no promise of.
             out += [f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : "non-null");',
                     f"if ({_P}_p != NULL) {{",
-                    *("    " + r for r in _readers(loaned.group(2), f"(const z_loaned_{loaned.group(2)}_t *){_P}_p", "ret", key)),
+                    *("    " + r for r in _readers(loaned.group(2), f"({ret}){_P}_p", "ret", key)),
                     "}"]
         else:
             where = " else ".join(
@@ -1372,12 +1421,14 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     else:
         return [f'{_P}_say({key}, "unmade", "the return type {ret} is not read yet");']
     # A function that hands back a pointer into its argument makes no value of it, so what it was
-    # given uninitialised is so still, and no reader reads it.
-    if not (cls == "junk" and ret.endswith("*")):
+    # given uninitialised is so still: no reader reads it and nothing lets go of it.
+    unmade = cls == "junk" and ret.endswith("*")
+    if not unmade:
         for i in range(1, len(params) + 1):
             out += made[i].after or []
     out.append(f"(void){_P}_ok;")
-    ends = [end for i in range(1, len(params) + 1) for end in made[i].ends or () if "_counted(" not in end]
+    ends = [end for i in range(1, len(params) + 1) for end in made[i].ends or ()
+            if "_counted(" not in end and not (unmade and i == varied)]
     counted = [end for i in range(1, len(params) + 1) for end in made[i].ends or () if "_counted(" in end]
     # The closures are read twice: what the call itself made of each, and what is left once every
     # value of the cell and its session are gone.
@@ -1440,18 +1491,29 @@ static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
 #: The world of a cell that needs a session: the peer its sessions dial, a process the cell forks
 #: that plays one script on both arms, and what the cell opens, declares and counts. The peer answers
 #: the handshake (an InitAck of a peer whose id is a0a1a2a3, sequence numbers and request ids of 32
-#: bits, batches of 1,024 bytes; an OpenAck of a lease of 600 s and the sequence number 0), asks one
-#: query of @_asked, where the cell set one, at the put to @ASK its session sends once its queryable is
-#: declared (a count of frames would not tell that one: a key may be declared before it), and says no
-#: more.
+#: bits, batches of 1,024 bytes; an OpenAck of a lease of 600 s and the sequence number 0), sends what
+#: the cell gave it to say (@_tells: a query, a sample, a reply) at the message that carries @ASK, a put
+#: its session sends once what it declared stands or the get itself (a count of frames would not tell
+#: that one: a key may be declared before it), and says no more. A reply names the request it answers,
+#: read off that get.
 #: It ends once the session's end of the link does.
 _WORLD = r'''
-static struct { int called, dropped; } @_counts[16];
-static const char *@_asked;
+static struct { int called, dropped, handed; } @_counts[16];
+static z_id_t @_zid;
+static int @_zid_told;
+static uint8_t @_tells[192];
+static size_t @_tells_n;
+static size_t @_rids[2];
+static uint8_t @_rid;
 static z_owned_session_t @_shared;
 static int @_is_shared;
 
-static void @_dropped(void *c) { ((int *)c)[1]++; }
+static int *@_count_of(void *c) { return c != NULL ? (int *)c : &@_counts[0].called; }
+static void @_dropped(void *c) { @_count_of(c)[1]++; }
+static void @_deleted(void *data, void *c) {
+    @_count_of(c)[1]++;
+    @_count_of(c)[2] = data != NULL;
+}
 static void @_counted_now(const char *k, const char *f, int at) {
     char field[32];
     snprintf(field, sizeof field, "%s.dropped", f);
@@ -1463,6 +1525,11 @@ static void @_counted(const char *k, const char *f, int at) {
     @_int(k, field, @_counts[at].called);
     snprintf(field, sizeof field, "%s.dropped-at-end", f);
     @_int(k, field, @_counts[at].dropped);
+    if (@_counts[at].called != 0) {
+        snprintf(field, sizeof field, "%s.handed", f);
+        @_int(k, field, @_counts[at].handed);
+        if (@_zid_told) @_hex(k, "zid", &@_zid, sizeof @_zid);
+    }
 }
 static void @_key(const char *k, const char *f, const z_loaned_keyexpr_t *key) {
     z_view_string_t s;
@@ -1484,6 +1551,23 @@ static void @_send(int s, const uint8_t *b, uint8_t n) {
     memcpy(framed + 2, b, n);
     if (write(s, framed, 2u + n) != 2 + n) _exit(0);
 }
+static void @_say_of(const void *b, size_t n) {
+    if (@_tells_n + n > sizeof @_tells) @_no_world("no-room", (int)n);
+    memcpy(@_tells + @_tells_n, b, n);
+    @_tells_n += n;
+}
+static void @_text_of(const char *t) {
+    uint8_t n = (uint8_t)strlen(t);
+    @_say_of(&n, 1);
+    @_say_of(t, n);
+}
+// The request id of a frame whose first message is a request, one byte of it.
+static uint8_t @_rid_of(const uint8_t *b, size_t n) {
+    size_t at = 1;
+    while (at < n && (b[at] & 0x80) != 0) at++;
+    if (at + 2 >= n || (b[at + 1] & 0x1f) != 0x1c || (b[at + 2] & 0x80) != 0) return 0;
+    return b[at + 2];
+}
 static uint8_t @_heard(int s, const char *key) {
     uint8_t part[2048];
     if (recv(s, part, 2, MSG_WAITALL) != 2) _exit(0);
@@ -1491,7 +1575,10 @@ static uint8_t @_heard(int s, const char *key) {
     if (n == 0 || n > sizeof part || recv(s, part, n, MSG_WAITALL) != (ssize_t)n) _exit(0);
     size_t k = strlen(key);
     for (size_t at = 0; at + k <= n; at++)
-        if (memcmp(part + at, key, k) == 0) return 1;
+        if (memcmp(part + at, key, k) == 0) {
+            @_rid = @_rid_of(part, n);
+            return 1;
+        }
     return 0;
 }
 static void @_peer(int listener) {
@@ -1502,18 +1589,18 @@ static void @_peer(int listener) {
     alarm(@SECONDS);
     int s = accept(listener, NULL, NULL);
     if (s < 0) _exit(0);
+    // One dial is answered: a session that dials again once its peer closed is refused, not left waiting.
+    close(listener);
     @_heard(s, "");
     @_send(s, init, sizeof init);
     @_heard(s, "");
     @_send(s, open, sizeof open);
-    if (@_asked != NULL) {
+    if (@_tells_n != 0) {
         while (!@_heard(s, @ASK)) {
         }
-        size_t n = strlen(@_asked);
-        uint8_t query[64] = {0x25, 0x00, 0x7c, 0x01, 0x00, (uint8_t)n};
-        memcpy(query + 6, @_asked, n);
-        query[6 + n] = 0x03;
-        @_send(s, query, (uint8_t)(7 + n));
+        for (int at = 0; at < 2; at++)
+            if (@_rids[at] != 0) @_tells[@_rids[at]] = @_rid;
+        @_send(s, @_tells, (uint8_t)@_tells_n);
     }
     for (;;) @_heard(s, "");
 }
@@ -1585,25 +1672,152 @@ static const z_loaned_keyexpr_t *@_key_of(const char *text) {
     return z_view_keyexpr_loan(&k);
 }
 @CLOSURES
-static int @_asks[2];
-static z_owned_query_t @_taken;
-static void @_takes(z_loaned_query_t *q, void *c) {
-    (void)c;
-    char told = (char)z_query_clone(&@_taken, q);
-    if (write(@_asks[1], &told, 1) != 1) _exit(97);
-}
-static z_result_t @_query(z_owned_query_t *q, const char *key) {
+static void @_told(z_result_t rc, const char *what) {
     char told = 1;
-    z_owned_closure_query_t taking;
-    @_asked = key;
-    z_closure_query(&taking, @_takes, NULL, NULL);
-    if (pipe(@_asks) != 0) @_no_world("no-pipe", 0);
-    z_result_t rc = z_declare_background_queryable(@_session(), @_key_of(key), z_closure_query_move(&taking), NULL);
-    if (rc == 0) rc = @_puts(@_session(), @ASK);
-    if (rc != 0) @_no_world("no-queryable", (int)rc);
-    if (read(@_asks[0], &told, 1) != 1 || told != 0) @_no_world("no-query", told);
-    memcpy(q, &@_taken, sizeof *q);
-    return 0;
+    if (rc != 0) @_no_world(what, (int)rc);
+    if (read(@_asks[0], &told, 1) != 1 || told != 0) @_no_world(what, told);
+}
+static void @_query(z_owned_query_t *v, const char *key) {
+    static const uint8_t asks[] = {0x25, 0x00, 0x7c, 0x01, 0x00}, query[] = {0x03};
+    @_say_of(asks, sizeof asks);
+    @_text_of(key);
+    @_say_of(query, sizeof query);
+    z_moved_closure_query_t *taking = @_taking_query();
+    z_result_t rc = z_declare_background_queryable(@_session(), @_key_of(key), taking, NULL);
+    @_told(rc == 0 ? @_puts(@_session(), @ASK) : rc, "no-query");
+    memcpy(v, &@_taken_query, sizeof *v);
+}
+static void @_sample(z_owned_sample_t *v, const char *key, const char *payload) {
+    static const uint8_t pushes[] = {0x25, 0x00, 0x7d, 0x00}, put[] = {0x01};
+    @_say_of(pushes, sizeof pushes);
+    @_text_of(key);
+    @_say_of(put, sizeof put);
+    @_text_of(payload);
+    z_moved_closure_sample_t *taking = @_taking_sample();
+    z_result_t rc = z_declare_background_subscriber(@_session(), @_key_of(key), taking, NULL);
+    @_told(rc == 0 ? @_puts(@_session(), @ASK) : rc, "no-sample");
+    memcpy(v, &@_taken_sample, sizeof *v);
+}
+static void @_reply(z_owned_reply_t *v, const char *key, const char *payload, int err) {
+    static const uint8_t answers[] = {0x25, 0x00, 0x7b, 0x00, 0x00}, put[] = {0x04, 0x01}, error[] = {0x05},
+                         final[] = {0x1a, 0x00};
+    @_say_of(answers, sizeof answers);
+    @_rids[0] = 3;
+    @_text_of(key);
+    if (err) @_say_of(error, sizeof error);
+    else @_say_of(put, sizeof put);
+    @_text_of(payload);
+    @_say_of(final, sizeof final);
+    @_rids[1] = @_tells_n - 1;
+    z_moved_closure_reply_t *taking = @_taking_reply();
+    @_told(z_get(@_session(), @_key_of(key), @ASK, taking, NULL), "no-reply");
+    memcpy(v, &@_taken_reply, sizeof *v);
+}
+static void @_reply_err(z_owned_reply_err_t *v, const char *payload) {
+    z_owned_reply_t r;
+    @_reply(&r, "demo/example/a", payload, 1);
+    z_result_t rc = z_reply_err_clone(v, z_reply_err(z_reply_loan(&r)));
+    if (rc != 0) @_no_world("no-reply-err", (int)rc);
+    z_reply_drop(z_reply_move(&r));
+}
+static void @_transport(z_owned_transport_t *v) {
+    z_moved_closure_transport_t *taking = @_taking_transport();
+    @_told(z_info_transports(@_session(), taking), "no-transport");
+    memcpy(v, &@_taken_transport, sizeof *v);
+}
+static void @_link(z_owned_link_t *v) {
+    z_moved_closure_link_t *taking = @_taking_link();
+    @_told(z_info_links(@_session(), taking, NULL), "no-link");
+    memcpy(v, &@_taken_link, sizeof *v);
+}
+// A listener of a going hears nothing until the peer closes, which it does once asked.
+static void @_closes(int going) {
+    static const uint8_t close[] = {0x23, 0x00};
+    if (going) @_say_of(close, sizeof close);
+}
+static z_result_t @_asks_going(z_result_t rc, int going) {
+    return rc == 0 && going ? @_puts(@_session(), @ASK) : rc;
+}
+static void @_transport_event(z_owned_transport_event_t *v, int going) {
+    z_transport_events_listener_options_t o;
+    @_closes(going);
+    z_transport_events_listener_options_default(&o);
+    o.history = !going;
+    z_moved_closure_transport_event_t *taking = @_taking_transport_event();
+    @_told(@_asks_going(z_declare_background_transport_events_listener(@_session(), taking, &o), going), "no-transport-event");
+    memcpy(v, &@_taken_transport_event, sizeof *v);
+}
+static void @_link_event(z_owned_link_event_t *v, int going) {
+    z_link_events_listener_options_t o;
+    @_closes(going);
+    z_link_events_listener_options_default(&o);
+    o.history = !going;
+    z_moved_closure_link_event_t *taking = @_taking_link_event();
+    @_told(@_asks_going(z_declare_background_link_events_listener(@_session(), taking, &o), going), "no-link-event");
+    memcpy(v, &@_taken_link_event, sizeof *v);
+}
+// A node that answers each Scout with one Hello of the first 'locators' of its two.
+static void @_answers(int s, int locators) {
+    static const char *const at[] = {"tcp/127.0.0.1:7447", "udp/127.0.0.1:7448"};
+    static const uint8_t hello[] = {0x02, 0x09, 0x31, 0xa0, 0xa1, 0xa2, 0xa3};
+    uint8_t n = (uint8_t)locators;
+    struct sockaddr_in from;
+    socklen_t len = sizeof from;
+    @_say_of(hello, sizeof hello);
+    if (n != 0) {
+        @_tells[0] |= 0x20;
+        @_say_of(&n, 1);
+    }
+    for (int i = 0; i < locators; i++) @_text_of(at[i]);
+    alarm(@SECONDS);
+    if (recvfrom(s, @_over_limit, @OVER, 0, (struct sockaddr *)&from, &len) >= 0)
+        sendto(s, @_tells, @_tells_n, 0, (struct sockaddr *)&from, len);
+    _exit(0);
+}
+static void @_hello(z_owned_hello_t *v, int locators) {
+    struct sockaddr_in at;
+    socklen_t n = sizeof at;
+    memset(&at, 0, sizeof at);
+    at.sin_family = AF_INET;
+    at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (bind(s, (struct sockaddr *)&at, sizeof at) != 0 || getsockname(s, (struct sockaddr *)&at, &n) != 0)
+        @_no_world("no-port", s);
+    pid_t node = fork();
+    if (node == 0) @_answers(s, locators);
+    if (node < 0) @_no_world("no-node", (int)node);
+    close(s);
+    char where[48];
+    snprintf(where, sizeof where, "udp/127.0.0.1:%u#iface=lo", (unsigned)ntohs(at.sin_port));
+    z_owned_config_t c;
+    z_config_default(&c);
+    zp_config_insert(z_config_loan_mut(&c), Z_CONFIG_MULTICAST_LOCATOR_KEY, where);
+    z_moved_closure_hello_t *taking = @_taking_hello();
+    z_scout_options_t o;
+    memset(&o, 0, sizeof o);
+    o.what = Z_WHAT_ROUTER_PEER_CLIENT;
+    o.timeout_ms = 500;
+    z_result_t rc = z_scout(z_config_move(&c), taking, &o);
+    if (rc == 0 && !@_is_taken) @_no_world("no-hello", 0);
+    @_told(rc, "no-hello");
+    memcpy(v, &@_taken_hello, sizeof *v);
+}
+static void @_matching(z_owned_matching_listener_t *v) {
+    static z_owned_publisher_t p;
+    static z_owned_closure_matching_status_t c;
+    z_result_t rc = z_declare_publisher(@_session(), &p, @_key_of("demo/example/a"), NULL);
+    if (rc == 0) rc = z_closure_matching_status(&c, @_on_closure_matching_status, NULL, NULL);
+    if (rc == 0) rc = z_publisher_declare_matching_listener(z_publisher_loan(&p), v, z_closure_matching_status_move(&c));
+    if (rc != 0) @_no_world("no-matching-listener", (int)rc);
+}
+static void @_misses(ze_owned_sample_miss_listener_t *v) {
+    static ze_owned_advanced_subscriber_t s;
+    static ze_owned_closure_miss_t c;
+    z_result_t rc = ze_declare_advanced_subscriber(@_session(), &s, @_key_of("demo/example/a"), @_quiet_sample(), NULL);
+    if (rc == 0) rc = ze_closure_miss(&c, @_on_closure_miss, NULL, NULL);
+    if (rc == 0) rc = ze_advanced_subscriber_declare_sample_miss_listener(ze_advanced_subscriber_loan(&s), v,
+                                                                         ze_closure_miss_move(&c));
+    if (rc != 0) @_no_world("no-miss-listener", (int)rc);
 }
 '''
 
@@ -1613,14 +1827,28 @@ def _world() -> str:
     entity of the harness's own is declared with, a closure that counts nothing."""
     out = []
     for stem, handed in _CLOSURES.items():
-        out.append(f"static void {_P}_on_{stem}({handed}x, void *c) {{\n    (void)x;\n"
-                   f"    if (c != NULL) ((int *)c)[0]++;\n}}")
+        zid = f"    if (x != NULL) {_P}_zid = *x;\n    {_P}_zid_told = x != NULL;\n" if stem == "closure_zid" else ""
+        out.append(f"static void {_P}_on_{stem}({handed}x, void *c) {{\n{zid}"
+                   f"    {_P}_count_of(c)[0]++;\n    {_P}_count_of(c)[2] = x != NULL;\n}}")
     for kind in ("sample", "query", "link_event", "transport_event"):
         out.append(f"static z_moved_closure_{kind}_t *{_P}_quiet_{kind}(void) {{\n"
                    f"    static z_owned_closure_{kind}_t c;\n"
                    f"    z_closure_{kind}(&c, {_P}_on_closure_{kind}, NULL, NULL);\n"
                    f"    return z_closure_{kind}_move(&c);\n}}")
-    return (_WORLD.replace("@CLOSURES", "\n".join(out)).replace("@SECONDS", str(CELL_SECONDS))
+    # The first value each callback lends is the one taken: a later one finds nobody that waits.
+    out.append(f"static int {_P}_asks[2];\nstatic int {_P}_is_taken;")
+    for kind in _LENT:
+        out.append(f"static z_owned_{kind}_t {_P}_taken_{kind};\n"
+                   f"static void {_P}_takes_{kind}(z_loaned_{kind}_t *x, void *c) {{\n"
+                   f"    (void)c;\n    if ({_P}_is_taken) return;\n    {_P}_is_taken = 1;\n"
+                   f"    char told = (char)z_{kind}_clone(&{_P}_taken_{kind}, x);\n"
+                   f"    if (write({_P}_asks[1], &told, 1) != 1) _exit(97);\n}}\n"
+                   f"static z_moved_closure_{kind}_t *{_P}_taking_{kind}(void) {{\n"
+                   f"    static z_owned_closure_{kind}_t c;\n"
+                   f"    if (pipe({_P}_asks) != 0) {_P}_no_world(\"no-pipe\", 0);\n"
+                   f"    z_closure_{kind}(&c, {_P}_takes_{kind}, NULL, NULL);\n"
+                   f"    return z_closure_{kind}_move(&c);\n}}")
+    return (_WORLD.replace("@CLOSURES", "\n".join(out)).replace("@SECONDS", str(CELL_SECONDS)).replace("@OVER", str(OVER_LIMIT))
             .replace("@ASK", '"harness/ask"').replace("@", _P))
 
 
@@ -1688,8 +1916,14 @@ def records(text: str) -> tuple[dict[str, list[str]], dict[str, str]]:
     return cells, own
 
 
-def _stronger(record: list[str], cls: str, own: dict[str, str]) -> str | None:
-    """Why 'record', wz's in a cell zenoh-pico leaves undefined, is not the stronger guarantee."""
+#: A closure's constructor: it hands a context the closure keeps, and a call it refuses made no
+#: closure to keep one, so the context stays the program's. A constructor of a payload, a slice or a
+#: string takes the buffer it is handed, and its context with it, on every path.
+_MAKES_A_CLOSURE = re.compile(r"ze?_closure_[a-z_]+")
+
+
+def _stronger(record: list[str], fn: str, cls: str, own: dict[str, str]) -> str | None:
+    """Why 'record', wz's in the cell of 'fn' zenoh-pico leaves undefined, is not the stronger guarantee."""
     fields = dict(part.partition("=")[::2] for part in record)
     if "signal" in fields or "exit" in fields:
         return "it ended by a signal or an exit"
@@ -1707,10 +1941,14 @@ def _stronger(record: list[str], cls: str, own: dict[str, str]) -> str | None:
         return f"{', '.join(unread)}: a refused view was not left empty"
     # A call that answers no code, a take, has none to say it kept the value by: with no target it
     # leaves the source as it was.
+    # The runs of a value's drop are read under its own name beside `.left`, a bare context's alone.
+    owed = "0" if _MAKES_A_CLOSURE.fullmatch(fn) else "1"
     kept = [name for name, value in fields.items() if "rc" in fields
-            if (name.endswith(".left") and value != "0") or (name.endswith(".dropped") and value != "1")]
+            if (name.endswith(".left") and value != "0")
+            or (name.endswith(".dropped") and value != ("1" if name.removesuffix("dropped") + "left" in fields else owed))]
     if kept:
-        return f"{', '.join(kept)}: a moved value was not consumed"
+        return (f"{', '.join(kept)}: the context of a closure that was not made was let go of" if owed == "0"
+                else f"{', '.join(kept)}: a moved value was not consumed")
     written = [name for name, value in fields.items()
                if name.endswith(".untouched") and name.removesuffix(".untouched") not in views and value != "1"]
     if written:
@@ -1756,7 +1994,7 @@ def compare(reference: str, wz: str, rows: dict[str, str]) -> tuple[list[str], l
         elif verdict == "pico-defect" and same:
             failed.append(f"{key}: its row says pico-defect and the records are equal: the row is stale")
         elif verdict == "stronger":
-            why = _stronger(actual, key.rsplit(" ", 1)[1], got_own)
+            why = _stronger(actual, key.split(" ", 1)[0], key.rsplit(" ", 1)[1], got_own)
             if why:
                 failed.append(f"{key}: its row says stronger and wz's record is not: {why}")
     told.append(f"{len(ref)} cell(s): {counts['equal']} equal, {counts['differ']} differ, {counts['unmade']} unmade or skipped")
@@ -2132,7 +2370,9 @@ _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_cont
                      "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf",
                      "z_reply_err_take_from_loaned", "z_string_data", "zp_config_insert", "zp_config_get",
                      "z_put_options_default", "z_config_drop", "z_config_loan_mut", "z_config_move",
-                     "z_open", "z_close", "z_declare_subscriber", "z_liveliness_declare_subscriber")
+                     "z_open", "z_close", "z_declare_subscriber", "z_liveliness_declare_subscriber",
+                     "z_condvar_loan", "z_closure_zid", "z_closure_zid_call", "z_closure_zid_move",
+                     "z_bytes_from_buf", "z_closure_reply_call")
 
 
 def _runner_selftest() -> list[str]:
@@ -2143,6 +2383,7 @@ def _runner_selftest() -> list[str]:
         return own + "".join(f"{key}\t{field}\n" for key, field in cells) + f"{_P}\tcells={len({k for k, _ in cells})}\n"
 
     k = "z_f 1 null"
+    ctor = "z_closure_zid 1 null"
     for what, ref, wz, rows, needle in (
         ("equal records and no row", run((k, "rc=0")), run((k, "rc=0")), {}, None),
         ("records that differ and no row", run((k, "signal=11")), run((k, "rc=-127")), {}, None),
@@ -2177,6 +2418,12 @@ def _runner_selftest() -> list[str]:
         ("a stronger row whose moved closure was never let go of", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.left=0"), (k, "a2.dropped=0")), {k: "stronger t::x"},
          "a2.dropped: a moved value was not consumed"),
+        ("a stronger row whose taken buffer's deleter never ran", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a5.dropped=0")), {k: "stronger t::x"}, "a5.dropped: a moved value was not consumed"),
+        ("a stronger row of a closure not made, its context kept", run((ctor, "signal=11")),
+         run((ctor, "rc=-127"), (ctor, "a4.dropped=0")), {ctor: "stronger t::x"}, None),
+        ("a stronger row of a closure not made, its context let go of", run((ctor, "signal=11")),
+         run((ctor, "rc=-127"), (ctor, "a4.dropped=1")), {ctor: "stronger t::x"}, "was let go of"),
         ("a stronger row of a call that answers no code and took nothing", run((k, "signal=11")),
          run((k, "ret=void"), (k, "a2.left=1")), {k: "stronger t::x"}, None),
         ("a reference that did not run whole", own + f"{k}\trc=0\n", run((k, "rc=0")), {}, "did not run whole"),
@@ -2216,8 +2463,15 @@ def _runner_selftest() -> list[str]:
         ('"z_keyexpr_is_canon 2 max", "unmade", "' + PAST_BUFFER, "a length past its buffer is not run"),
         ('z_slice_copy_from_buf(&a1, (const uint8_t *)"live-bytes", (size_t)0)', "a length of zero is run"),
         ('z_string_copy_from_str(&a1, "")', "the empty text is a cell"),
-        ('"z_reply_err_loan 1 live", "unmade", "no live reply_err is made without a session"',
-         "a value only a session makes is unmade, and says why"),
+        ('"z_condvar_loan 1 live", "unmade", "no live condvar is made yet"', "a value no call makes is unmade, and says why"),
+        (_P + '_reply_err(&o1, "live");', "an error reply is made of the one a peer sends"),
+        ("z_closure_zid(&a1, " + _P + "_on_closure_zid, " + _P + "_dropped, &" + _P + "_counts[4])",
+         "a closure is made of the counting functions and a context"),
+        (_P + '_counted("z_closure_zid 4 null", "a4", 0);', "a closure of no context counts in no parameter's counter"),
+        ('z_closure_zid_call(z_closure_zid_loan(&a1), NULL);', "a closure that was made is read by a call"),
+        ("z_bytes_from_buf(&a1, a2, (size_t)10, " + _P + "_deleted, &" + _P + "_counts[5])",
+         "a buffer is given with its length and a counting deleter"),
+        (_P + '_reply(&o2, "demo/example/a", "", 0);', "a reply of no payload is made"),
         ('"z_string_data 1 typical", "ret", "inside-arg1"', "a returned pointer is placed against the arguments"),
         ('"z_reply_err_loan 1 gravestone", "ret", ' + _P + '_p == NULL ? "null" : "non-null"',
          "a returned loan is placed as null or not, never against the arguments"),
@@ -2249,8 +2503,7 @@ def _runner_selftest() -> list[str]:
             failures.append(f"--program: {what}: {needle!r} is not in the program")
     for needle, what in (
         ('_config("z_config_loan_mut 1 junk"', "the loan of an uninitialised value is read"),
-        ('"z_config_move 1 junk", "a1.check"', "an uninitialised value a function only points into is read"),
-        ('"z_liveliness_declare_subscriber 2 gravestone", "a2.key"', "a key zenoh-pico does not find is read"),
+        ('"z_config_move 1 junk", "a1.check"', "an uninitialised value a function only points into is read"),        ('"z_liveliness_declare_subscriber 2 gravestone", "a2.key"', "a key zenoh-pico does not find is read"),
     ):
         if needle in text:
             failures.append(f"--program: {what}: {needle!r} is in the program")

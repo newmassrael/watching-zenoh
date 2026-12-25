@@ -31,6 +31,10 @@ path = "src/lib.rs"
 sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime", default-features = false, features = ["std"] }
 # The lower tester's system adapter a live run is over.
 wz-conformance-lt = { path = "../wz-conformance-lt" }
+# The octets of a test case's messages, written and read as SCE's own codecs do.
+sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", features = ["alloc"] }
+# The documents of the test cases, which are XML.
+roxmltree = "0.20"
 # The purposes, configurations and proformas a case is selected and checked by.
 wz-conformance-suite = { path = "../wz-conformance-suite" }
 
