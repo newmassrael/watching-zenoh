@@ -55,6 +55,8 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
                                `Undeclared`, or with `record` is kept in the guard's `asked`
     Fixture()                  a throwaway repository a selftest commits trees into, every commit
                                made with FIXTURE_COMMIT_ENV
+    PassingDir(prefix)         a temporary directory for what one test reads and removes, in memory
+                               where the machine has it; WZ_PASSING_DIR names another place
 
 `git` drops GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and the other variables that locate a
 repository before it runs anything: a hook exports them, and a selftest that commits into its own
@@ -1212,12 +1214,76 @@ class MemoryTree(_Tree):
         return self._blobs[path] if entry is not None and entry.kind == "blob" else None
 
 
+#: Names the directory `PassingDir` makes its own in, in place of the machine's memory.
+PASSING_ENV = "WZ_PASSING_DIR"
+#: The most one holds when it goes, and what a file system in memory has free to be given one: several
+#: selftests hold theirs side by side.
+PASSING_MOST = 64 << 20
+_PASSING_FREE = 16 * PASSING_MOST
+#: A killed process leaves its own behind, in memory until the machine stops: gone once it is this old.
+_PASSING_SECS = 24 * 60 * 60
+
+
+def _passing_place() -> Path | None:
+    """The directory of this user's in memory, made; None where no file system in memory has room or lets a
+    file of it run, as a fixture's hooks and merge drivers are."""
+    named = os.environ.get(PASSING_ENV)
+    if named:
+        return Path(named)
+    if not hasattr(os, "ST_NOEXEC"):
+        return None
+    for memory in ("/dev/shm", os.environ.get("XDG_RUNTIME_DIR", "")):
+        place = Path(memory, f"wz-passing-{os.getuid()}")
+        try:
+            room = os.statvfs(memory)
+            if room.f_flag & os.ST_NOEXEC or room.f_bavail * room.f_frsize < _PASSING_FREE:
+                continue
+            place.mkdir(mode=0o700, exist_ok=True)
+        except OSError:
+            continue
+        # Another user may have made it first in a directory all may write.
+        if place.stat().st_uid == os.getuid() and os.access(place, os.W_OK):
+            return place
+    return None
+
+
+def _passed(place: Path, before: float) -> None:
+    """Remove from `place` what was made before `before`."""
+    for entry in os.scandir(place):
+        with contextlib.suppress(OSError):
+            if entry.stat(follow_symlinks=False).st_mtime < before:
+                shutil.rmtree(entry.path, ignore_errors=True)
+
+
+def _bytes_under(root: Path) -> int:
+    return sum(os.lstat(os.path.join(at, name)).st_size for at, _, names in os.walk(root) for name in names)
+
+
+class PassingDir(tempfile.TemporaryDirectory[str]):
+    """A temporary directory for what is made to be read by one test and removed seconds later, in memory
+    where the machine has it: git waits for the disk at every object it writes, and each selftest writes
+    thousands. One that holds more than `PASSING_MOST` as it goes is an error, so what is large is made
+    where its caller says."""
+
+    def __init__(self, prefix: str) -> None:
+        place = _passing_place()
+        super().__init__(prefix=prefix, dir=place)
+        if place is not None and not os.environ.get(PASSING_ENV):
+            _passed(place, os.stat(self.name).st_mtime - _PASSING_SECS)
+
+    def __exit__(self, kind: type[BaseException] | None, *exc: object) -> None:
+        held = _bytes_under(Path(self.name)) if kind is None else 0
+        self.cleanup()
+        if held > PASSING_MOST:
+            raise ValueError(f"{self.name} held {held} bytes, more than the {PASSING_MOST} of a passing one")
+
+
 class Fixture:
-    """A repository in a temporary directory. `commit(files, gitlinks)` makes the next commit: a
+    """A repository in a `PassingDir`. `commit(files, gitlinks)` makes the next commit: a
     file or gitlink given None is removed, any other is written; the commit id is returned."""
 
     def __init__(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="wz-git-tree-")
+        self._tmp = PassingDir("wz-git-tree-")
         self.root = Path(self._tmp.name)
         git(self.root, "init", "-q")
 
@@ -1246,17 +1312,17 @@ class Fixture:
         return git(self.root, "rev-parse", "HEAD").decode().strip()
 
     def close(self) -> None:
-        reader = _CAT_FILES.pop((str(self.root), os.getpid()), None)
-        if reader is not None:
-            reader.proc.kill()
-            reader.proc.wait()
-        self._tmp.cleanup()
+        self.__exit__(None)
 
     def __enter__(self) -> "Fixture":
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self.close()
+        reader = _CAT_FILES.pop((str(self.root), os.getpid()), None)
+        if reader is not None:
+            reader.proc.kill()
+            reader.proc.wait()
+        self._tmp.__exit__(*exc)
 
 # --- The scope rule: what writes an object no ref names writes it in a scope -----------------------
 #
@@ -2002,6 +2068,42 @@ def selftest() -> int:
         expect("a checkout apart holds its commit's files, the clone's submodules, and what is written in it",
                read == {"a.txt": "one\n", "gone.txt": "g\n", "vendor/held/x.h": "x\n"} and heads == [first, second]
                and not in_repo and not any((apart / "vendor" / "bare").iterdir()), (read, heads, in_repo))
+    # Red if what is made to be removed is made where WZ_PASSING_DIR does not say, one that grew large goes
+    # unsaid, an error of its own reader is hidden by that, or it stays after either.
+    with tempfile.TemporaryDirectory(prefix="wz-git-tree-passing-") as side:
+        most, before = PASSING_MOST, os.environ.get(PASSING_ENV)
+        os.environ[PASSING_ENV] = side
+        globals()["PASSING_MOST"] = 4
+        said = []
+        try:
+            for text, error in (("four", None), ("fives", None), ("fives", KeyError("own"))):
+                try:
+                    with PassingDir("wz-one-") as one:
+                        Path(one, "a.txt").write_text(text, encoding="utf-8")
+                        said.append(Path(one).parent == Path(side))
+                        if error is not None:
+                            raise error
+                    said.append("small")
+                except (ValueError, KeyError) as raised:
+                    said.append(type(raised).__name__)
+        finally:
+            globals()["PASSING_MOST"] = most
+            os.environ.pop(PASSING_ENV)
+            if before is not None:
+                os.environ[PASSING_ENV] = before
+        expect("a passing directory is where it is named, says that it grew large, and goes",
+               said == [True, "small", True, "ValueError", True, "KeyError"] and not any(Path(side).iterdir()), said)
+        # Red if what a killed process left stays, or what another holds now goes with it.
+        for name, made in (("left", 1), ("held", 3)):
+            Path(side, name).mkdir()
+            Path(side, name, "a.txt").write_text("a\n", encoding="utf-8")
+            os.utime(Path(side, name), (made, made))
+        _passed(Path(side), 2)
+        expect("what a killed process left in memory goes once it is old", os.listdir(side) == ["held"],
+               os.listdir(side))
+    place = _passing_place()
+    expect("the place in memory is this user's alone",
+           place is None or bool(os.environ.get(PASSING_ENV)) or place.stat().st_mode & 0o077 == 0, place)
     _scope_selftest(expect)
     print(f"git_tree selftest: {cases} cases pass")
     return 0
