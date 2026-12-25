@@ -2851,6 +2851,8 @@ mod tests {
 
     use sce_forge_runtime::codec::CodecError;
 
+    #[cfg(wz_loss_reads_message)]
+    use super::MessageLoss;
     use super::{
         BatchBytes, BatchFor, BatchKind, BatchLend, OwnBatch, PlaceMessage, PlaceOffer, PlaceRide,
         PlaceWire, RingBatch, SendCell, SendPlace, Waited,
