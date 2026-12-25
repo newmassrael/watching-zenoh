@@ -4881,8 +4881,8 @@ pub mod common {
         // is the very thing a leg varies between its proof and its calibration
         // twin, so a helper that refused the short one would forbid the
         // control. The relation belongs where both numbers sit together; see
-        // `UPSTREAM_DROP_FRAGMENT_BUDGET` in
-        // `tests/wz_chain_drop_zenohd_interop.rs`.
+        // `UPSTREAM_BUDGET` in
+        // `crates/wz-integration-tests/examples/record_stalled_chains.rs`.
         let stall = match &fault {
             RelayFault::StallAcceptorToDialerInsideAChain { hold } => Some(*hold),
             _ => None,
@@ -11556,7 +11556,7 @@ pub mod ext_bodies {
 ///
 /// ## Why a second reader at all
 ///
-/// `tests/wz_chain_drop_zenohd_interop.rs` measures what a genuine `zenohd`
+/// `tests/it/files/recorded_stalled_chains.rs` reads what a genuine `zenohd`
 /// puts on the wire when it abandons a fragment chain, and its headline is that
 /// the `0x3 Drop` marker is NOT there. Asking wz's own dissector would make the
 /// census vouch for itself, so the walk here is written against upstream's
@@ -11565,15 +11565,9 @@ pub mod ext_bodies {
 ///
 /// ## Why it lives in the lib rather than beside the leg that uses it
 ///
-/// Because its control group has to RUN, and in that file it could not. Layer
-/// C0 requires `#[ignore]` of every `#[test]` in a binary-dep fixture, and
-/// Layer Z runs those with `-- --ignored`, which selects an un-ignored one
-/// never — so a control group written next to the leg would be gated out of the
-/// default lane by C0 and out of Z by the flag. That is R311y479's "a witness in
-/// no lane" class, and this module takes the same repair a prior round took for
-/// `the_stalled_message_offers_hypotheses_rather_than_a_verdict`: the assertion
-/// moved to the lib, where it needs no zenohd, no demo and no socket, and
-/// `cargo test --workspace` reaches it.
+/// Because more than one test reads a fragment's ext chain with it, one of them
+/// over the wire of a real `zenohd` that only Layer Z runs, and its control
+/// group has to run where no `zenohd` is.
 ///
 /// ## What the control group is FOR
 ///
@@ -11584,11 +11578,10 @@ pub mod ext_bodies {
 /// defect that survives every assertion the leg was filed with is a narrowed ID
 /// MASK, not a reordered chain walk. Reordering takes `first_marked` down too —
 /// upstream never writes First and Drop on one batch, so both are last on
-/// theirs — and the leg's own `first_marked >= 1` precondition reds on it. With
+/// theirs — and the leg's own count of chain starts reds on it. With
 /// `EXT_EID_MASK` narrowed to `0x7E` instead, `0x2` still matches itself while
-/// `0x3` folds onto it and can never match: both arms keep `first_marked` (1
-/// and 7), both keep `drop_marked == 0`, every pre-existing assertion passes,
-/// and only `drop_reader_alive_on` reds.
+/// `0x3` folds onto it and can never match: every count stays as it was, and
+/// only `drop_reader_alive_on` reds.
 pub mod fragment_ext {
     use super::wire_tap::Side;
 

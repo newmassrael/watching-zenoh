@@ -54,7 +54,9 @@ use wz_session_core::query_sink::AnswerParts;
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
-use wz_session_core::sample::{EncodingRef, QosLevel, SampleKind, SourceInfo, TimestampHint};
+use wz_session_core::sample::{
+    EncodingRef, QosLevel, SampleKind, SourceInfo, SourceRef, TimestampHint,
+};
 
 // What a record on the heap is built with; a build with no cache on the heap names none of it.
 #[cfg(any(test, feature = "cache-heap"))]
@@ -806,9 +808,10 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         let timestamp = sample
             .timestamp
             .and_then(|(time, zid)| TimestampHint::new(time, zid));
+        let source_info = sample.source_info.map(SourceRef::to_info);
         let meta = ReplyMeta::new()
             .with_timestamp(timestamp.as_ref())
-            .with_source_info(sample.source_info)
+            .with_source_info(source_info.as_ref())
             .with_qos(Some(replies_config.qos()));
         // R3063 -- a sample cached as a buffer of shared memory is replied AS the buffer, so a
         // recovering subscriber that can map the segment is sent the descriptor again, as

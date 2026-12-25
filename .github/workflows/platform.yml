@@ -298,12 +298,11 @@ jobs:
       #     127.0.0.1 and on the default-route address, beside the interface and
       #     route tables. This is where the macOS finding came from: the real
       #     interface is denied to a process the runner spawns, loopback is not.
-      #   * wz's FULLER multicast suites (scouting, pub/sub). They run one test at a
-      #     time, and on Windows the scouting suite is still intermittent (6/6, 4/6,
-      #     5/6 on three runs, a different test each time, all of them the OS's choice
-      #     among three multicast-capable interfaces). On macOS they fail outright,
-      #     because they use the default interface. Neither says wz is wrong, and a
-      #     gate that flakes teaches nobody anything, so they do not gate.
+      #   * a scouting window's group socket, and wz's fuller pub/sub suite. Both use
+      #     the interface the OS picks: on Windows it picks among three that carry
+      #     multicast, and on macOS the default one is denied to the runner. Neither
+      #     says wz is wrong, and a gate that flakes teaches nobody anything, so they
+      #     do not gate.
       #
       # Two things about reading it. A step with `continue-on-error` reports
       # `conclusion: success` whatever it did (its `outcome` is the truth, and the
@@ -373,9 +372,9 @@ jobs:
           # sees the others' datagrams. That was the first suspicion for Windows
           # flaking, and the serial run still failed a test, so it is a cleaner
           # observation and not the whole explanation.
-          _runci_guarded_test "multicast-probe scouting on $RUNNER_OS" cargo test -p wz-runtime-tokio \
-            --features scouting-active,transport-link-tls \
-            --test scouting_multicast_loopback -- --ignored --nocapture --test-threads=1 || scouting=FAIL
+          _runci_guarded_test "multicast-probe scouting on $RUNNER_OS" cargo test -p wz-runtime-posix \
+            --features host-multicast,scout-group-socket \
+            --test wz_runtime_posix_system files::scouting:: -- --nocapture --test-threads=1 || scouting=FAIL
           _runci_guarded_test "multicast-probe pubsub on $RUNNER_OS" cargo test -p wz-runtime-tokio \
             --features transport-multicast \
             --test multicast_pubsub_loopback -- --ignored --nocapture --test-threads=1 || pubsub=FAIL
