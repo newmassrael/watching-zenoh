@@ -246,7 +246,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("longest_key", offset_of!(Engine, longest_key)));
     engine.push(("arena_bytes", offset_of!(Engine, arena_bytes)));
     #[cfg(feature = "memory-rows")]
-    engine.push(("memory", offset_of!(Engine, memory)));
+    engine.push(("plan_again", offset_of!(Engine, plan_again)));
     engine.push(("verdicts", offset_of!(Engine, verdicts)));
     #[cfg(feature = "threads")]
     engine.push(("changed", offset_of!(Engine, changed)));
