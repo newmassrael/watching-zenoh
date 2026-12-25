@@ -5912,6 +5912,9 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     #[cfg(wz_face_joins)]
     fn kernel_row(&self) -> &Self;
 
+    #[cfg(all(wz_joins_apart, any(wz_plans, wz_face_places, wz_send_lock)))]
+    fn hold_face(&self, waits: bool) -> Lend<DirectPlacing<'_, L, C, Abi>>;
+
     #[cfg(wz_face_joins)]
     fn joined(&self) -> bool;
 
@@ -6205,6 +6208,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         // SAFETY: a row named here lies in the table for the engine's life
         // (`DirectFace::init_at`).
         unsafe { joined.as_ref() }.unwrap_or(self)
+    }
+
+    /// The send place of the face this row's link joined (`PeerSite::face_site`), held for a write
+    /// on the link the caller then makes through the row's own place, the one order the two are
+    /// taken in: waited for where `waits`, else tried, [`Lend::Held`] while another holder has it.
+    /// [`Lend::Empty`] for a link its own place alone keeps.
+    #[cfg(all(wz_joins_apart, any(wz_plans, wz_face_places, wz_send_lock)))]
+    fn hold_face(&self, waits: bool) -> Lend<DirectPlacing<'_, L, C, Abi>> {
+        match <super::FaceRec<C, L, Abi> as PeerSite>::face_site(self) {
+            None => Lend::Empty,
+            Some(face) if waits => Lend::Lent(face.hold_for_placing()),
+            Some(face) => face.try_hold_for_placing().map_or(Lend::Held, Lend::Lent),
+        }
     }
 
     /// Whether this row's link joined the face of another row.
@@ -6621,41 +6637,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     unsafe fn reader_drop_raw(_data: *const ()) {}
 }
 
-/// The wake of every owner that holds a face of the session (`Session::wake_owners`), which the
-/// session's ports and dialled links wake beside its seat (`PortWakers::owners`).
-#[cfg(all(wz_owners, feature = "quic"))]
-struct OwnersWake<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
-    session: NonNull<Session<L, C, Abi>>,
-}
-
-// SAFETY: the session is reached by other threads already, and what a wake reads of it, the pool it
-// gives its faces to and where it lies, any of them reads. It lies where it was made until its
-// drop, which takes this back from the one cell that holds it before a field of the session goes
-// (`PortWakeOwner::wake_owners_with`): a wake under way holds that cell's lock, so none outlives it.
-#[cfg(all(wz_owners, feature = "quic"))]
-unsafe impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Send
-    for OwnersWake<L, C, Abi>
-{
-}
-
-// SAFETY: as for `Send`.
-#[cfg(all(wz_owners, feature = "quic"))]
-unsafe impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Sync
-    for OwnersWake<L, C, Abi>
-{
-}
-
 #[cfg(all(wz_owners, feature = "quic"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    alloc::task::Wake for OwnersWake<L, C, Abi>
+    Session<L, C, Abi>
 {
-    fn wake(self: alloc::sync::Arc<Self>) {
-        self.wake_by_ref();
+    /// What the wake of every owner that holds a face of the session does with its one word, the
+    /// session's place (`Self::owners_waker`): a clone is the same word, and a drop lets go of
+    /// nothing.
+    const OWNERS_VTABLE: core::task::RawWakerVTable = core::task::RawWakerVTable::new(
+        Self::owners_clone_raw,
+        Self::owners_wake_raw,
+        Self::owners_wake_raw,
+        Self::reader_drop_raw,
+    );
+
+    /// # Safety
+    /// `data` is the place of a session of this type (`Self::owners_waker`).
+    unsafe fn owners_clone_raw(data: *const ()) -> core::task::RawWaker {
+        core::task::RawWaker::new(data, &Self::OWNERS_VTABLE)
     }
 
-    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
-        // SAFETY: the session outlives every wake made of this (the `Send` above).
-        unsafe { self.session.as_ref() }.wake_owners();
+    /// Wake every owner that holds a face of the session.
+    ///
+    /// # Safety
+    /// `data` is the place of a session of this type (`Self::owners_waker`) that stands.
+    unsafe fn owners_wake_raw(data: *const ()) {
+        // SAFETY: the caller's.
+        unsafe { &*data.cast::<Self>() }.wake_owners();
     }
 }
 
@@ -11180,13 +11188,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.pool().wake_session(self.pooled_at());
     }
 
-    /// A waker of every owner holding a face of the session, for the session's cell of its ports'
-    /// wake alone (`OwnersWake`).
+    /// A waker of every owner holding a face of the session, which the session's ports and dialled
+    /// links wake beside its seat (`PortWakers::owners`): for the session's cell of its ports' wake
+    /// alone. It is the session's place and takes no memory, as it is made by the turn that begins
+    /// the links, after the open.
     #[cfg(all(wz_owners, feature = "quic"))]
     pub(super) fn owners_waker(&self) -> core::task::Waker {
-        core::task::Waker::from(alloc::sync::Arc::new(OwnersWake {
-            session: NonNull::from(self),
-        }))
+        let raw = core::task::RawWaker::new(core::ptr::from_ref(self).cast(), &Self::OWNERS_VTABLE);
+        // SAFETY: the word is the session's place, which every function of the table reads as a
+        // session of this type. It is reached by other threads already, and what a wake reads of
+        // it, the pool it gives its faces to and where it lies, any of them reads. It lies where it
+        // was made until its drop, which takes the waker back from the one cell that holds it
+        // before a field of the session goes (`PortWakeOwner::wake_owners_with`): a wake under way
+        // holds that cell's lock, so none outlives it.
+        unsafe { core::task::Waker::from_raw(raw) }
     }
 
     /// Whether the calling thread is an owner in a turn of this session: a stop or a start of the
@@ -18076,8 +18091,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Write the leg `legs` hold for `face`, the face at place `at`, under its send place, by the
     /// pass `pass` (`Self::write_leg_on`): the place tried, or waited for only that face's sender
-    /// where `wait`. What it came to: a leg its link had no room for steps aside and is written by
-    /// the next pass.
+    /// where `wait`. A row whose link joined another row's face is written with that face's place
+    /// held as well (`DirectFace::hold_face`). What it came to: a leg its link had no room for steps
+    /// aside and is written by the next pass.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_leg(
@@ -18089,6 +18105,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass: PlanPass<'_>,
         wait: bool,
     ) -> LegWrite {
+        #[cfg(wz_joins_apart)]
+        let joined_to = face.hold_face(wait);
+        #[cfg(wz_joins_apart)]
+        if matches!(joined_to, Lend::Held) {
+            return LegWrite::Held;
+        }
         let held = if wait {
             #[cfg(test)]
             self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
@@ -18104,6 +18126,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let tx = send.as_mut().and_then(|send| send.tx());
         let stopped = self.write_leg_on(face, at, legs, tx.as_deref(), own, pass);
         drop(send);
+        #[cfg(wz_joins_apart)]
+        drop(joined_to);
         // A plan's leg written, or one that stepped aside for want of room, passed the face's turn
         // on; an answer's holds no turn.
         if legs.slot().is_some() {
@@ -18544,7 +18568,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Step the batch window of each face's link (`batch_link`) under a hold of that face's send
     /// place alone, with nothing of the session's lock taken, as zenoh-pico's batch steps each
     /// peer's transport under its transmit lock alone: the rows a read walks
-    /// (`PumpRows::walked_at`), each face's link whose session is established now. A group's row
+    /// (`PumpRows::walked_at`), each face's link whose session is established now, a link that joined
+    /// another row's face with that face's place held as well (`DirectFace::hold_face`). A group's row
     /// is the groups' step's (`Self::on_group_rows`). Where `owes` is asked, the same hold has
     /// the link write what it owes its stack (`LentLink::write_owed_now`), and `owes` keeps
     /// whether a stack failed that write and which link, the first, still owes once its hold told it.
@@ -18563,6 +18588,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+            #[cfg(wz_joins_apart)]
+            let _joined_to = face.hold_face(true);
             let site = &face.site;
             let stepped = site.lend(|parts| {
                 #[cfg(wz_runtime_link_owes)]

@@ -133,7 +133,8 @@ impl<K> Handle<K> {
         word_at(at, generation).map(Self::of)
     }
 
-    /// [`Self::at`] as the walk every table shares makes it ([`next_row`]), with no call.
+    /// [`Self::at`] as the walk every table shares ([`next_row`]) and the body that adds a slot make
+    /// it, with no call.
     #[inline(always)]
     fn in_walk(at: usize, generation: u16) -> Option<Self> {
         word_of(at, generation).map(Self::of)
@@ -387,6 +388,16 @@ impl Meta {
         state: State::Free,
         keep: false,
     };
+
+    /// A slot added after every slot there was at `floor`, held for a row, with no pins.
+    const fn taken_at(floor: u32) -> Self {
+        Self {
+            generation: floor,
+            link: 0,
+            state: State::Live,
+            keep: false,
+        }
+    }
 
     /// The generation as a handle names it: its low half.
     #[inline(always)]
@@ -2212,7 +2223,7 @@ pub trait SlotColumns<C> {
     }
 
     /// The columns as spans and their set's handle, where the set lends them their rows: what
-    /// the one body that adds a slot to every such table reads (`add_free_span_slot`). `None`
+    /// the one body that adds a slot to every such table reads (`add_span_slot`). `None`
     /// for columns that keep their rows themselves.
     fn spans(&mut self, lend: Self::Lend) -> Option<(&mut SpanCols, SetHandle)> {
         let _ = lend;
@@ -2297,7 +2308,7 @@ impl<C: SlotCell, const N: usize, P: SeqsGrow, R: RowColumn<C>> SlotColumns<C>
 /// The two columns of a slot map whose set lends it its rows (the lent and the region policies'),
 /// apart from their rows' type: where its slots lie from its set's handle, each its metadata and
 /// its row, and how many it has made. One type for every table of both policies, so the body that
-/// adds a slot to them is one (`add_free_span_slot`).
+/// adds a slot to them is one (`add_span_slot`).
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct SpanCols {
@@ -2553,48 +2564,61 @@ unsafe fn drop_slots(marks: MarksAt, drop_one: unsafe fn(*mut u8)) {
     }
 }
 
-/// Add a free slot to a table whose set lends it its rows, when it is under its limit and its span
-/// has a place for one: its metadata a free slot's, put on the free list, and its cell
-/// a free slot's, written by `write_none`. The one body every such table adds a slot by,
+/// Add a slot to a table whose set lends it its rows, when it is under its limit and its span has a
+/// place for one, taken for a row as it is added: its metadata a held slot's at the table's floor,
+/// where no row of the table's session was taken before, and its cell a free slot's, written by
+/// `write_none`. The slot is put on no free list, as every slot was off it when this one was added.
+/// `None`, nothing changed, when no slot was added. The one body every such table adds a slot by,
 /// whatever its rows' type and bound.
 ///
 /// # Safety
 /// `cols` and `handle` are a table's columns and what its set lends them; its cells are of the
-/// type `write_none` writes a free slot's of.
-unsafe fn add_free_span_slot(
-    core: &mut Core,
+/// type `write_none` writes a free slot's of. The slot handed back borrows the columns' rows for
+/// `'a`, as `core` is borrowed.
+unsafe fn add_span_slot<'a>(
+    core: &'a mut Core,
     cols: &mut SpanCols,
     handle: SetHandle,
     write_none: unsafe fn(NonNull<u8>),
-) {
-    let at = usize::from(cols.slots);
-    // The room is at most `MAX_SLOTS`, so the slot has an index.
+) -> Option<RawVacant<'a>> {
     if core.held >= core.limit() || cols.slots >= cols.room {
-        return;
+        return None;
     }
-    let Some(mut marks) = cols.marks(handle) else {
-        return;
-    };
+    let mut marks = cols.marks(handle)?;
+    // The slot by its link, as a free one is taken by: the room is at most `MAX_SLOTS`, so it has
+    // one, and with it a handle.
+    let added = cols.slots.checked_add(1)?;
+    let at = linked(added)?;
+    // The generation as a handle names it, its low half ([`Meta::named`]). Made in line: the room
+    // read above says it has an index, which the body the free slots' takes share need not ask.
+    let named = RawHandle::in_walk(at, core.floor as u16)?;
     // SAFETY: the span's first slot and the slots' stride (the caller's contract), the slot below
     // their room.
     #[cfg(feature = "commit-rows")]
     if !unsafe { cols.row_committed(marks.first, at) } {
-        return;
+        return None;
     }
-    // Below the room, a `u16`.
-    cols.slots = cols.slots.wrapping_add(1);
-    marks.slots = cols.slots;
+    cols.slots = added;
+    marks.slots = added;
+    core.held = core.held.saturating_add(1);
     // SAFETY: the slot at `at`, now counted, lies below the table's room: its place is the table's and
     // held nothing, its metadata and then its cell, of which `write_none` writes a whole one (the
     // caller's contract); the metadata of every slot made is then written, reached through the
     // table's mutable borrow alone.
-    let marks = unsafe {
+    unsafe {
         let slot = marks.place(at);
-        slot.cast::<Meta>().as_ptr().write(Meta::FREED);
-        write_none(slot.add(MARK_BYTES));
-        MarksMut::over(marks)
-    };
-    core.adopt(marks, at);
+        slot.cast::<Meta>()
+            .as_ptr()
+            .write(Meta::taken_at(core.floor));
+        let place = slot.add(MARK_BYTES);
+        write_none(place);
+        Some(RawVacant {
+            marks: MarksMut::over(marks),
+            core,
+            handle: named,
+            place,
+        })
+    }
 }
 
 /// Let go of the slot `handle` names, kept past its row ([`Core::let_go`]), in a table whose set lends
@@ -2677,13 +2701,12 @@ unsafe fn take_at<'a, L: RowLayout>(
 }
 
 /// Take a free slot for a row of a table whose set lends it its rows, one added first where none is
-/// free ([`add_free_span_slot`]): the one body every such table takes a slot for an insert by,
+/// free ([`add_span_slot`]): the one body every such table takes a slot for an insert by,
 /// whatever its rows' type and bound. `None`, nothing taken, when the table is at its bound or has
 /// no slot to add.
 ///
 /// # Safety
-/// As [`add_free_span_slot`]'s, its rows those `row` describes; the slot handed back borrows the
-/// columns' rows for `'a`, as `core` is borrowed.
+/// As [`add_span_slot`]'s, its rows those `row` describes.
 #[inline(never)]
 unsafe fn take_span_slot<'a>(
     core: &'a mut Core,
@@ -2693,7 +2716,7 @@ unsafe fn take_span_slot<'a>(
 ) -> Option<RawVacant<'a>> {
     if core.free == NIL {
         // SAFETY: the caller's contract.
-        unsafe { add_free_span_slot(core, cols, handle, row.write_none) };
+        return unsafe { add_span_slot(core, cols, handle, row.write_none) };
     }
     // SAFETY: the columns the set lends from `handle`, of rows of `row.size` bytes, which the
     // table's mutable borrow reaches alone.
@@ -2717,7 +2740,7 @@ pub type SlotsLend<T, const N: usize, P, H = (), E = ()> =
 /// A table of at most `N` rows of `T`, named by [`Handle<K>`], kept as the storage policy `P`
 /// keeps a table, each slot keeping `H` beside its row and `E` past it ([`RowCell`]). See the
 /// module. Every operation on its rows is made through a lend of it, to
-/// read ([`Self::lend_ref`]) or to change ([`Self::lend`], [`Self::lend_for_insert`]), which is
+/// read ([`Self::lend_ref`]) or to change ([`Self::lend`], [`Self::vacant_in`]), which is
 /// what its set lends it its rows by on the lent and the region policies and nothing elsewhere.
 pub struct SlotMap<K, T, const N: usize, P: Storage = Profile, H: SlotHead = (), E: SlotHead = ()> {
     cols: P::SlotColumns<RowCell<H, T, E>, N>,
@@ -2966,7 +2989,7 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead, E: SlotHead> SlotMap<K, T, N
     }
 
     /// The table's slots and rows to read and change, `lend` what its set lends it
-    /// ([`SlotsMut`]). An insert takes a slot made already; [`Self::lend_for_insert`] adds one
+    /// ([`SlotsMut`]). An insert takes a slot made already; [`Self::vacant_in`] adds one
     /// first where none is free.
     pub fn lend(&mut self, lend: SlotsLend<T, N, P, H, E>) -> SlotsMut<'_, K, T, P::Layout, H> {
         let at = self.cols.at_mut(lend);
@@ -3040,8 +3063,8 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead, E: SlotHead> SlotMap<K, T, N
     }
 
     /// [`Self::lend`], with a slot added first, free, when none is free and the table may still
-    /// take a row: what an insert takes its row's slot from.
-    pub fn lend_for_insert(
+    /// take a row: what an insert into a table that keeps its rows itself takes its row's slot from.
+    fn lend_for_insert(
         &mut self,
         lend: SlotsLend<T, N, P, H, E>,
     ) -> SlotsMut<'_, K, T, P::Layout, H> {
@@ -3052,7 +3075,7 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead, E: SlotHead> SlotMap<K, T, N
     }
 
     /// A free slot taken for one row ([`Vacant`]), `lend` what the table's set lends it, a slot
-    /// added first where none is free ([`Self::lend_for_insert`]): `None`, nothing taken, when the
+    /// added first where none is free: `None`, nothing taken, when the
     /// table is at its bound or has no slot to add. The caller writes its row in the slot, built
     /// there, so no row is moved through a refusal. The slot is taken by one body for every table of
     /// the region policy, whatever its rows' type (`take_span_slot`): a body for each table type was the take's glue again, for tables
@@ -3078,17 +3101,9 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead, E: SlotHead> SlotMap<K, T, N
     }
 
     /// Add a slot after every slot there is, on the free list, when the table is under its bound
-    /// and both columns have a place for it. Out of line, so an insert reaches it by one call.
+    /// and both columns, which it keeps itself, have a place for it. Out of line, so an insert reaches it by one call.
     #[inline(never)]
     fn add_free_slot(&mut self, lend: SlotsLend<T, N, P, H, E>) {
-        if let Some((cols, handle)) = self.cols.spans(lend) {
-            // SAFETY: the table's columns and what its set lends them; its rows are `Option<T>`s,
-            // which `write_none::<RowCell<H, T, E>>` writes a `None` of.
-            unsafe {
-                add_free_span_slot(&mut self.core, cols, handle, write_none::<RowCell<H, T, E>>);
-            }
-            return;
-        }
         let at = self.cols.slots();
         // A slot's index is a `u16` counted from one: the place past the last has none.
         if self.core.held >= self.core.limit() || at >= MAX_SLOTS || !self.cols.grow(lend) {
@@ -3683,7 +3698,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
     /// A free slot taken for one row ([`Vacant`]), or `None`, nothing taken, when no slot is
     /// free: an insert in two steps, for a caller that refuses the row on more than the table's
     /// room and moves nothing the row would hold before it knows the row is kept. A slot is added
-    /// by the lend that inserts ([`SlotMap::lend_for_insert`]).
+    /// by the table's own take ([`SlotMap::vacant_in`]).
     pub fn vacant(&mut self) -> Option<Vacant<'_, K, T, H>> {
         self.reborrow().into_vacant()
     }

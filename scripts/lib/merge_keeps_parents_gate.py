@@ -140,7 +140,7 @@ from git_tree import (  # noqa: E402
     scratch_objects,
     top_of,
 )
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 T = TypeVar("T")
 
