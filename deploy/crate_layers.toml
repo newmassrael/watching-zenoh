@@ -230,6 +230,7 @@ members = [
   "wz-conformance-ut",
   "wz-conformance-ut-c",
   "wz-conformance-lt",
+  "wz-conformance-run",
 ]
 chooses = true
 
@@ -282,6 +283,10 @@ on = ["wz-app-frame", "wz-app-schema"]
 [[peer]]
 crate = "wz-cdylib-runtime"
 on = ["wz-msvc-runtime"]
+
+[[peer]]
+crate = "wz-conformance-run"
+on = ["wz-conformance-lt", "wz-conformance-suite"]
 
 [[peer]]
 crate = "wz-conformance-ut-c"

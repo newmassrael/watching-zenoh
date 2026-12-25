@@ -29,7 +29,7 @@
 #   bash scripts/verify.sh asan tests library/wz-capi-pico -- files::coop_sends_overlap::
 #
 # A unit whose filters match no test fails, as any unit that runs none does, and so does a unit one of
-# whose filters no test passed under.
+# whose filters no test passed under, and a whole unit that passes fewer tests than its `least`.
 #
 # WZ_VERIFY_BUDGET_S, when set, is the seconds since this script started past which it starts no
 # further unit of a lane's tests: the units left are named, as `<unit>.<crate>`, the parts of
@@ -63,7 +63,7 @@
 # change every crate's build.
 #
 # Exit codes: 0 pass; 1 a unit failed, a sanitizer reported, a unit or a test target it names ran no
-# test, or a part ran no program; 2 usage or a missing tool.
+# test, a unit passed fewer than its `least`, or a part ran no program; 2 usage or a missing tool.
 
 set -euo pipefail
 
@@ -184,12 +184,12 @@ reported_in() {
 }
 
 # Run one unit's tests, streamed and kept in LOG:
-#   run_unit LOG LABEL CRATE CARGO_ARGS TEST_ARGS COMMAND...
+#   run_unit LOG LABEL CRATE CARGO_ARGS TEST_ARGS LEAST COMMAND...
 # runs COMMAND... -p CRATE CARGO_ARGS --no-fail-fast -- TEST_ARGS from crates/. It fails when the
-# command fails, when a sanitizer reported, and when no test passed.
+# command fails, when a sanitizer reported, and when fewer than LEAST tests passed, or none.
 run_unit() {
-    local log="$1" label="$2" crate="$3" cargo_args="$4" test_args="$5" rc passed
-    shift 5
+    local log="$1" label="$2" crate="$3" cargo_args="$4" test_args="$5" least="$6" rc passed
+    shift 6
     local -a ca=() ta=()
     read -r -a ca <<<"$cargo_args"
     read -r -a ta <<<"$test_args"
@@ -210,6 +210,12 @@ run_unit() {
         echo "verify.sh: FAIL $label -- no test passed, so the unit measured nothing; log $log" >&2
         return 1
     fi
+    if ((passed < least)); then
+        echo "verify.sh: FAIL $label -- $passed tests passed, fewer than the $least of its unit in" \
+            "scripts/lib/verify_plan.py: tests are gone from its build. A change that means to take them out" \
+            "lowers the unit's \`least\` in its own commit; log $log" >&2
+        return 1
+    fi
     # A target the unit names is held to a test of its own: the unit's count is its targets' sum.
     local i
     local -a held=()
@@ -222,25 +228,27 @@ run_unit() {
         echo "verify.sh: FAIL $label -- a test target it names passed no test; log $log" >&2
         return 1
     fi
-    echo "verify.sh: pass $label -- passed=$passed"
+    echo "verify.sh: pass $label -- passed=$passed least=$least"
 }
 
 # Every unit of unit_lines under COMMAND..., past a failure: test_lane LANE COMMAND...
 test_lane() {
-    local lane="$1" fail=0 ran=0 line id crate cargo_args test_args unit_env harness
+    local lane="$1" fail=0 ran=0 line id crate cargo_args test_args unit_env harness least
     local -a ue=() unrun=()
     shift
     mkdir -p "$out_home/$lane"
     local -a filters=()
     for line in "${unit_lines[@]}"; do
-        IFS='|' read -r id crate cargo_args test_args unit_env harness <<<"$line"
+        IFS='|' read -r id crate cargo_args test_args unit_env harness least <<<"$line"
         if [[ -n "$budget" ]] && ((SECONDS >= budget)); then
             unrun+=("$id.$crate")
             continue
         fi
-        # The tests named take the place of the unit's own filters; its harness arguments stay.
+        # The tests named take the place of the unit's own filters; its harness arguments stay, and the
+        # count of the whole unit is not theirs to reach.
         if ((${#picked[@]})); then
             test_args="${picked[*]}"
+            least=1
         fi
         read -r -a filters <<<"$test_args"
         test_args="$test_args${harness:+ $harness}"
@@ -260,7 +268,7 @@ test_lane() {
         if [[ "$unit_flags" != "${MIRIFLAGS:-}" ]]; then
             interpreter=("MIRIFLAGS=$unit_flags")
         fi
-        if ! run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" \
+        if ! run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" "$least" \
             env "${ue[@]}" "${interpreter[@]}" "$@"; then
             fail=1
         # Each filter is held to a test that passed under it: one whose tests the build left out,
@@ -297,10 +305,10 @@ coverage() {
     # uncovered functions reads back into paths.
     local -x RUSTFLAGS="-Cinstrument-coverage -Zcoverage-options=branch -Csymbol-mangling-version=legacy -Zunstable-options"
     local -x LLVM_PROFILE_FILE
-    local line id crate cargo_args test_args unit_env harness report listed export_to="$home/export.json"
+    local line id crate cargo_args test_args unit_env harness least report listed export_to="$home/export.json"
     local -a ca=() ue=() objects=() profiles=() object_args=() built=() left=()
     for line in "${unit_lines[@]}"; do
-        IFS='|' read -r id crate cargo_args test_args unit_env harness <<<"$line"
+        IFS='|' read -r id crate cargo_args test_args unit_env harness least <<<"$line"
         test_args="$test_args${harness:+ $harness}"
         read -r -a ca <<<"$cargo_args"
         # What the unit's build is run with besides its arguments (`Unit.env`, the library's limits).
@@ -320,7 +328,7 @@ coverage() {
             left+=("$id/$crate")
             continue
         fi
-        if ! run_unit "$home/test-$id-$crate.log" "coverage $id $crate" "$crate" "$cargo_args" "$test_args" \
+        if ! run_unit "$home/test-$id-$crate.log" "coverage $id $crate" "$crate" "$cargo_args" "$test_args" "$least" \
             env "${ue[@]}" cargo "+$channel" test --locked --target "$host" --target-dir "$target_dir"; then
             left+=("$id/$crate")
             continue
