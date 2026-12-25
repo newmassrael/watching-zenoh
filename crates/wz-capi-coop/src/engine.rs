@@ -249,6 +249,7 @@ use wz_session_core::link_restriction::LinkRestriction;
 #[cfg(feature = "link-sets")]
 use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlotRow};
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
+#[cfg(any(feature = "push", feature = "declare", feature = "key-wire-forms"))]
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
@@ -7685,7 +7686,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Whether another thread may be waiting for the session's lock.
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "declare", feature = "threads"))]
     #[inline(always)]
     fn is_awaited(&self) -> bool {
         SessionGuard::is_awaited(&self.core.guard)
@@ -10140,7 +10141,7 @@ fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// A build without `on-use` names an entity's key as every other key (`key_on_link`).
-#[cfg(not(feature = "keyexpr-declare-on-use"))]
+#[cfg(all(feature = "declare", not(feature = "keyexpr-declare-on-use")))]
 #[inline(always)]
 fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
@@ -10151,7 +10152,10 @@ fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// A build without the shared key ids names every key on every link as the session names it.
-#[cfg(not(feature = "key-wire-forms"))]
+#[cfg(all(
+    not(feature = "key-wire-forms"),
+    any(feature = "push", feature = "declare")
+))]
 #[inline(always)]
 fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     _actions: &LinkActions<C, D>,
@@ -11566,12 +11570,12 @@ mod plane_lock_tests {
 }
 
 /// Whether this build holds what a matching listener or a write filter of `plane` counts: the
-/// subscribers a peer declares in every build, and the queryables with a querier or a queryable
-/// (`query`, `queryable`). One of a plane the build does not hold is refused before anything is
+/// subscribers a peer declares wherever it reads a declaration (`declare`), and the queryables
+/// with a querier or a queryable (`query`, `queryable`). One of a plane the build does not hold is refused before anything is
 /// asked, as one the session has no row for is: there is no table to count it with.
 const fn counts(plane: Plane) -> bool {
     match plane {
-        Plane::Subscribers => true,
+        Plane::Subscribers => cfg!(feature = "declare"),
         Plane::Queryables { .. } => cfg!(any(feature = "query", feature = "queryable")),
     }
 }
@@ -21392,6 +21396,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     > {
         let longest = self.longest_key;
         let not_taken = |why| step_refusal(stated.refused(key, longest, why));
+        // An entity no peer could be told of is refused by name, as the session's one send of its
+        // declaration would refuse it.
+        if cfg!(not(feature = "declare")) {
+            return Err(not_taken(Unnamed::NotBuilt));
+        }
         // A liveliness subscriber's `history`: whether it is handed the tokens the session knows
         // first, once its row stands, or asks at once. Read here, as the tables take the ask.
         #[cfg(feature = "liveliness")]
@@ -26676,6 +26685,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         links: EntityLinks,
     ) -> Result<KeyHold, Declined> {
+        // A key no peer could be told of names nothing.
+        if cfg!(not(feature = "declare")) {
+            return Err(Declined::NotBuilt);
+        }
         if (links.is_restricted() && self.refuses_links()) || link_sets::refuses_rule(links) {
             return Err(Declined::NotHonoured(
                 wz_capi_port::StatementNotHonoured::Links,

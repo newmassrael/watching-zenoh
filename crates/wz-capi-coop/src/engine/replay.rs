@@ -2888,6 +2888,10 @@ fn write_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
         Delta::Filter { links, .. } => {
             links.is_none_or(|interest| super::send_interest(interest.into(), beside, actions))
         }
+        // A build that declares nothing holds no entity to tell a link of.
+        #[cfg(not(feature = "declare"))]
+        Delta::Entity { .. } | Delta::EntityGone { .. } => false,
+        #[cfg(feature = "declare")]
         Delta::Entity {
             kind,
             id,
@@ -2916,6 +2920,7 @@ fn write_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
         Delta::InterestEnds { id, .. } => actions
             .send_interest(id, InterestAsk::FINAL, 0, None, beside)
             .is_ok(),
+        #[cfg(feature = "declare")]
         Delta::EntityGone {
             kind,
             id,
@@ -2943,9 +2948,10 @@ fn write_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// Interests) and for one the build keeps no rows of.
 pub(super) fn entity_kind(table: DeclaredTable) -> Option<DeclaredKind> {
     match table {
+        #[cfg(feature = "declare")]
         DeclaredTable::Subscribers => Some(DeclaredKind::Subscriber),
         // An aggregate's row is told and retracted as a subscriber on the aggregate.
-        #[cfg(feature = "open-plan")]
+        #[cfg(all(feature = "declare", feature = "open-plan"))]
         DeclaredTable::Aggregates => Some(DeclaredKind::Subscriber),
         #[cfg(feature = "queryable")]
         DeclaredTable::Queryables => Some(DeclaredKind::Queryable),

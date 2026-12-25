@@ -141,9 +141,11 @@ use wz_session_core::atomic_tx::LegRoom;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::remote::DeclKind;
 use wz_session_core::driver_loop::DriverLoopOutcome;
+#[cfg(feature = "declare")]
+use wz_session_core::driver_loop::LentDeclare;
 #[cfg(wz_push_runs)]
 use wz_session_core::driver_loop::RepeatSink;
-use wz_session_core::driver_loop::{InPlaceRecord, LentDeclare, RecordKind};
+use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
 use wz_session_core::face_read::ThroughInput;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::face_read::{FaceMarks, RowKind};
@@ -468,7 +470,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
 
     #[inline(always)]
     fn note_peer_final(&self, record: InPlaceRecord<'_, '_>) {
+        #[cfg(feature = "declare")]
         self.note_peer_final_in(record);
+        #[cfg(not(feature = "declare"))]
+        let _ = record;
     }
 
     #[cfg(feature = "keyexpr-declare-on-interest")]
@@ -878,6 +883,7 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
     /// Dispatch a record that is not a Push, lent where its frame lies, by `entry`, the entry of
     /// its kind the one dispatch matched it to, into the face's tables `hand` reaches, the held
     /// session's: what `entry` answers.
+    #[cfg(feature = "declare")]
     #[inline(always)]
     fn dispatch_record_by<'d, Rec: registry::RowParts, Eng, Held, R>(
         &self,
@@ -1462,6 +1468,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Begin the dispatch of a Declare under the hold its record took (`Self::tells_run`).
+    #[cfg(feature = "declare")]
     #[inline(always)]
     fn begin_declare(&self) {
         #[cfg(feature = "threads")]
@@ -1478,7 +1485,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// never held while the link is read. Asked after each Declare whether a thread waits for it,
     /// which is then let in there: how long a send waits is no matter of how many units the link
     /// holds. A get the Declare ended is handed out here.
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "declare", feature = "threads"))]
     #[inline(always)]
     fn end_declare(&mut self, mut held: LiveCore<'a, L, C, Abi>) {
         #[cfg(all(test, feature = "std", feature = "push"))]
@@ -1502,7 +1509,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// See the build with threads: one without has no lock to keep.
-    #[cfg(not(feature = "threads"))]
+    #[cfg(all(feature = "declare", not(feature = "threads")))]
     #[inline(always)]
     fn end_declare(&mut self, held: LiveCore<'a, L, C, Abi>) {
         self.engine.end_held(held);
@@ -1879,6 +1886,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The Declare's own entry: the peer's aliases and the declaration planes, and what they staged
     /// sent after it. A token's record alone is lent, in a room of its own. Whether it was
     /// dispatched (`Self::on_record`): a closed session hands it nothing.
+    #[cfg(feature = "declare")]
     #[inline(always)]
     fn on_declare(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
         let Some(declare) = record.lent_declare() else {
@@ -1968,6 +1976,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Push => *self.records.after_pushes = true,
             _ => {}
         }
+        #[cfg(feature = "declare")]
         if kind == RecordKind::Declare {
             return self.on_declare(record);
         }
@@ -2084,7 +2093,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
                 false
             }
-            // Returned before the session was taken.
+            // Returned before the session was taken, or of a build that reads none.
             RecordKind::Declare => false,
             // The Interest's own arm: answered from the session's tables as it is read.
             #[cfg(all(feature = "interest-answer", not(wz_place_waits)))]
@@ -2489,6 +2498,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// (`Self::declare_token`). A DeclFinal lends none, and the get it ended is handed out as the
     /// lock is let go of (`Session::end_held`).
     // Out of line where it has two callers, of which the one a token's record takes keeps a room.
+    #[cfg(feature = "declare")]
     #[cfg_attr(feature = "liveliness", inline(never))]
     fn declare(
         &self,
@@ -17200,6 +17210,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// frame lies: handed to the Declare's own entry into `core`, the state of the session held
     /// (`ControlParts::dispatch_declare_record`), which lends its peer token into `token`. Whether
     /// the face's rows refused the declaration.
+    #[cfg(feature = "declare")]
     #[inline(always)]
     fn dispatch_declare<X: RecordActions>(
         &self,
