@@ -159,6 +159,38 @@ unsafe fn zext_writes(loaned: *const z_loaned_publisher_t) -> [(&'static str, ZR
     answers
 }
 
+/// `zext_publisher_put` of `payload` with nothing stated, in a build that has the door.
+///
+/// # Safety
+/// `loaned` is a live publisher and `payload` null or a payload's place.
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+unsafe fn zext_put_of(
+    loaned: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+) -> Option<ZResult> {
+    // SAFETY: the caller's; null statements state nothing.
+    Some(unsafe {
+        crate::publication::zext_publisher_put(
+            loaned,
+            payload,
+            core::ptr::null(),
+            core::ptr::null(),
+        )
+    })
+}
+
+/// A build without the door sends nothing by it.
+///
+/// # Safety
+/// None asked of the caller; unsafe as its form in a build with the door.
+#[cfg(not(any(feature = "publication-options", feature = "publish-retry")))]
+unsafe fn zext_put_of(
+    _loaned: *const z_loaned_publisher_t,
+    _payload: *mut z_moved_bytes_t,
+) -> Option<ZResult> {
+    None
+}
+
 /// A build without the `zext` write doors has none to ask.
 ///
 /// # Safety
@@ -237,6 +269,100 @@ fn a_write_through_a_publisher_let_go_of_is_refused_as_closed() {
     // SAFETY: the subscriber declared above, let go of once, before its counter.
     unsafe { z_subscriber_drop(z_subscriber_move(&mut hearing)) };
     world.end([dialling, listening]);
+}
+
+unsafe extern "C" fn count_bytes(sample: *const z_loaned_sample_t, context: *mut c_void) {
+    // SAFETY: a live sample, and the test's counters, which outlive the subscriber.
+    unsafe {
+        let len = crate::bytes::z_bytes_len(crate::z_sample_payload(sample));
+        let heard = &*context.cast::<[AtomicUsize; 2]>();
+        heard[0].fetch_add(1, Ordering::SeqCst);
+        heard[1].fetch_add(len, Ordering::SeqCst);
+    }
+}
+
+/// Every put door of a publisher and of a session sends a null payload pointer, a null payload and
+/// one an earlier put spent as a payload of no bytes, as zenoh-pico's does, with no options and with
+/// the defaults alike: the cells `z_publisher_put 2 null`, `z_publisher_put 2 gravestone` and
+/// `z_publisher_put 2 moved-from`. The CONTROL is a put of one byte by each. Turned red by
+/// `publisher_write` refusing a put that holds no payload.
+#[test]
+fn a_put_of_no_payload_is_sent_as_one_of_no_bytes() {
+    let world = World::new();
+    let listening = world.listening();
+    let heard = [AtomicUsize::new(0), AtomicUsize::new(0)];
+    // SAFETY: every pointer is to a live value of this frame or a node's session; each owned block
+    // starts null and is let go of once, the subscriber before its counters.
+    unsafe {
+        let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+        let context = core::ptr::from_ref(&heard).cast_mut().cast();
+        assert_eq!(
+            z_closure_sample(&mut closure, Some(count_bytes), None, context),
+            Z_OK
+        );
+        let mut hearing: z_owned_subscriber_t = core::mem::zeroed();
+        assert_eq!(
+            z_declare_subscriber(
+                z_session_loan(listening.place()),
+                &mut hearing,
+                z_view_keyexpr_loan(&key()),
+                z_closure_sample_move(&mut closure),
+                core::ptr::null(),
+            ),
+            Z_OK
+        );
+        let dialling = world.dialling();
+        let mut owned = publisher(&dialling);
+        world.turns_to_rest();
+        let loaned = z_publisher_loan(&owned);
+        let mut stated: crate::z_publisher_put_options_t = core::mem::zeroed();
+        crate::z_publisher_put_options_default(&mut stated);
+        let mut session_stated: crate::z_put_options_t = core::mem::zeroed();
+        crate::z_put_options_default(&mut session_stated);
+        let sent = AtomicUsize::new(0);
+        let every_door = |payload: &dyn Fn() -> *mut z_moved_bytes_t| {
+            let session = z_session_loan(dialling.place());
+            let at = key();
+            let at = z_view_keyexpr_loan(&at);
+            let answers = [
+                Some(z_publisher_put(loaned, payload(), core::ptr::null())),
+                Some(z_publisher_put(loaned, payload(), &stated)),
+                Some(crate::z_put(session, at, payload(), core::ptr::null())),
+                Some(crate::z_put(session, at, payload(), &session_stated)),
+                zext_put_of(loaned, payload()),
+            ];
+            for answer in answers.into_iter().flatten() {
+                assert_eq!(answer, Z_OK);
+                sent.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        let told = |at: usize| heard[at].load(Ordering::SeqCst);
+        let place = core::cell::RefCell::new(payload());
+        every_door(&|| {
+            *place.borrow_mut() = payload();
+            place.as_ptr()
+        });
+        world.turns_to_rest();
+        let bytes = sent.load(Ordering::SeqCst);
+        assert_eq!((told(0), told(1)), (bytes, bytes), "CONTROL: one byte each");
+
+        assert!(place.borrow()._this.handle.is_null(), "the puts spent it");
+        every_door(&|| place.as_ptr());
+        every_door(&|| core::ptr::null_mut());
+        *place.borrow_mut() = z_moved_bytes_t {
+            _this: z_owned_bytes_t::null_value(),
+        };
+        every_door(&|| place.as_ptr());
+        world.turns_to_rest();
+        assert_eq!(
+            (told(0), told(1)),
+            (sent.load(Ordering::SeqCst), bytes),
+            "each is heard, of no bytes"
+        );
+        z_publisher_drop(z_publisher_move(&mut owned));
+        z_subscriber_drop(z_subscriber_move(&mut hearing));
+        world.end([dialling, listening]);
+    }
 }
 
 /// A publisher let go of once its session was closed is let go of at once, as zenoh-pico's drop
