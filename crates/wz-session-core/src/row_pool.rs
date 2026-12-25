@@ -30,7 +30,7 @@
 //! # A row
 //!
 //! A pool is a slot table of the one slot core every table of the session is
-//! ([`crate::slot_map::ChainSlots`]): its free list, its generations and its bound are that core's,
+//! ([`crate::slot_map::ChainSlots`]): its free list and its bound are that core's,
 //! and a row is a slot's row, the item's fields alone. A live slot's link, which a free slot spends
 //! on the free list, names the next row of the table that holds it. A row is taken from the free
 //! list, or else from the slots no table has touched yet, and given back to the free list. A pool
@@ -2479,6 +2479,22 @@ mod tests {
             [(7, 71), (3, 30), (9, 90)]
         );
         assert_eq!((pool.counts().used, pool.counts().refused), (3, 1));
+    }
+
+    /// A row given back is lent again however often it went round: a pool is the peers' to fill and
+    /// empty for as long as the session stands. Turned red by a slot that serves a count of rows and
+    /// is then lost, as one whose rows are named by handles is.
+    #[test]
+    fn a_row_goes_round_without_end() {
+        let pool = pool_of::<Keyed<u32>>(1);
+        let space = pool.space();
+        let mut head = PooledRows::<Keyed<u32>, 1>::new();
+        let mut table = lent(&mut head, &space);
+        for id in 0..=u64::from(u16::MAX) + 1 {
+            assert_eq!(table.bind_within(id, 7, 1).ok(), Some(None), "round {id}");
+            assert_eq!(table.remove_id(id), Some(7), "round {id}");
+        }
+        assert_eq!((pool.counts().used, pool.counts().refused), (0, 0));
     }
 
     /// The lookup by id finds the row and the place the walk over the table finds, for the first, a
