@@ -3806,6 +3806,27 @@ impl Sim {
         config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> EngineHold<SimEngine> {
+        self.assembled_over(self.links(), config, policy)
+    }
+
+    /// [`Self::assembled`] over the IP links the engine's own stack makes on the world's sockets,
+    /// which lie where the session's memory gives them a place.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn assembled_ip(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.assembled_over(self.ip_links(SESSION_HOST), config, policy)
+    }
+
+    /// The session `config` makes over `links` under `policy`, none of its links opened.
+    fn assembled_over<L>(
+        &self,
+        links: L,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<Session<L, SetClock>>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
         opening(&config);
         use crate::open_source::OpenSource;
         let storage = crate::arena::OpenStorage {
@@ -3815,7 +3836,7 @@ impl Sim {
         let engine = config
             .open_with(|input| {
                 Session::assemble(
-                    self.links(),
+                    links,
                     self.clock(),
                     self.entropy(),
                     input,

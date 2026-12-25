@@ -41,15 +41,16 @@ const PHASES: [&str; 5] = [
 /// Whether a face that comes up after the open lies in the memory the open reserved: where a
 /// session's storage is fixed at its open and its tables are placed there (not `tables-on-use`). Its
 /// link's batches are then all it may take of the heap ([`link_blocks`]).
-const FACES_LIE_IN_THE_OPENS_MEMORY: bool = SESSION_FIXED_STORAGE && cfg!(not(wz_on_use));
+pub(super) const FACES_LIE_IN_THE_OPENS_MEMORY: bool =
+    SESSION_FIXED_STORAGE && cfg!(not(wz_on_use));
 
-/// The blocks the link of an accepted face takes of the heap: none, but where a link's batches are
+/// The blocks the link of a face takes of the heap as it comes up: none, but where a link's batches are
 /// its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md section 4). Such a link takes
 /// the book of its records and its list (2), the buffer its handshake is read into and its list (2),
 /// the batch of each message it sends until it is up (3) and the two lists its queue is shaped by
 /// (2); a `stream` link then takes its receive pool, a list and as many buffers as its receive
 /// buffer size holds batches.
-fn link_blocks(stream: bool) -> u64 {
+pub(super) fn link_blocks(stream: bool) -> u64 {
     if !cfg!(feature = "link-pipeline") {
         return 0;
     }

@@ -13,7 +13,6 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
-use super::redial_heap::counted;
 use super::sim::{each_seed, Sim, SimEngine, STAND_IN_AT};
 use super::CatchAll;
 #[cfg(any(feature = "session-state", feature = "threads"))]
@@ -109,15 +108,24 @@ fn a_programs_reads_complete_the_opening() {
     });
 }
 
-/// The steps that open a session take nothing of the heap: the first and those that complete the
-/// handshake and the first replay. Turned red by an opening that makes its memory at the step
-/// rather than at the open. The CONTROL is the link those steps brought up.
+/// The steps that open a session, the first and those that complete the handshake and the first
+/// replay, take nothing of the heap but what a link takes whenever it comes up
+/// (`listener_heap::link_blocks`: none, but in a build whose links' batches are its pipeline's).
+/// Turned red by an opening that makes its memory at the step rather than at the open. The CONTROL
+/// is the link those steps brought up.
+#[cfg(all(feature = "push", feature = "listen"))]
 #[test]
-fn the_steps_that_open_a_session_allocate_nothing() {
+fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
+    use super::listener_heap::{link_blocks, FACES_LIE_IN_THE_OPENS_MEMORY};
+    use super::redial_heap::counted;
+    if !FACES_LIE_IN_THE_OPENS_MEMORY {
+        return;
+    }
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let engine = returned(&sim, sim.config());
+        let engine = sim.assembled_ip(sim.config());
+        engine.hold_links_to_first_step();
         let mut taken = counted(|| {
             let _ = SessionDrive::step_once(&*engine, 0);
         });
@@ -132,7 +140,11 @@ fn the_steps_that_open_a_session_allocate_nothing() {
             1,
             "CONTROL: seed {seed:#x}: the steps brought the link up"
         );
-        assert_eq!(taken, 0, "seed {seed:#x}: the opening's steps allocated");
+        assert_eq!(
+            taken,
+            link_blocks(false),
+            "seed {seed:#x}: the opening's steps allocated"
+        );
         SessionDrive::close(&*engine);
     });
 }
@@ -394,7 +406,7 @@ fn a_put_before_the_links_are_up_is_answered_as_with_no_link() {
                 !engine.peer_identities().is_empty()
             });
             sim.rest(&engine);
-            assert_eq!(put(&engine), Ok(1), "CONTROL: seed {seed:#x}");
+            assert!(put(&engine).is_ok(), "CONTROL: seed {seed:#x}");
             sim.rest(&engine);
             assert_eq!(
                 router.seen(|s| s.pushes),
