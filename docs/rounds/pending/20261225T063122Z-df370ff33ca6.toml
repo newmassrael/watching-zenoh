@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The conformance suite answers its PICS proforma for wz's crate of zenoh's Rust API too, so a test system can select the cases of the upper tester that links that crate. The two C ABIs are answered from the statement whose digest their libraries carry; the Rust crate has no such statement, and what a build of it can do is decided by its cargo features, so a row of the Rust API that depends on the build names a feature, and the features a build is given are read through what each turns on. The rows are of the cooperative engine: a build that would run the tokio engine is refused. A build with upstream's two default links answers every item as upstream's own cited answers do, and a test holds the two files to that. Two tests of the lower tester's links come with it, for a write after a cancel and for a tap that refuses octets while the adapter goes.
+'''
+changes = '''
+- conformance/suite/answers/wz.toml: a row of each PICS item for the Rust API, abi rust
+- crates/wz-conformance-suite/src/answer.rs: Statement::of_rust_build, which reads a list of features of crates/wz-zenoh through what each turns on; Catalogue::rust_features
+- crates/wz-conformance-suite/src/check.rs: a Rust row names a feature of the crate and no limit, and every item is answered for the Rust API
+- crates/wz-conformance-suite/src/answer.rs: Statement::of_rust_upper_tester, the build the suite's upper tester of the Rust API links, read from its manifest
+- conformance/suite/upper-testers.toml: that upper tester names the Rust rows as its library's answers, and the count selects by them
+- crates/wz-conformance-lt/src/cancel.rs: a wait is woken as whatever registers for a cancel is, and its condvar goes
+- crates/wz-conformance-lt/tests/system: a write on a link a cancel shut is refused as cancelled; a refusal of the tap that comes as the adapter goes is a fault
+'''
+verification = '''
+- at df370ff33c: wz-conformance-suite lib tests:: 123 passed; clippy of wz-conformance-suite, all targets, warnings denied, exit 0; land_preflight --tip onto the clone's origin/main, exit 0
+- at 14bce588c0, whose lower tester and runner are those of this tip: wz-conformance-lt lib tests:: 43 passed, wz_conformance_lt_system 11 passed, wz-conformance-run lib tests:: 20 passed, wz_conformance_run_it 3 passed, wz_conformance_run_system 9 passed
+- at 6f0e6c5670: clippy of wz-conformance-lt, all targets, warnings denied, exit 0
+- mutations of the lower tester's and the runner's tests, on commits of their own that are not landed: eleven lines changed and each turned a test red, one of them only as a test that waits without end and says what it waits for, which was stopped by hand
+- a twelfth left every test green: a cancel that notified no waiter of Cancel::wait passed, since the test cannot tell a wait that had not begun; the wait now has no notification of its own, and a cancel that calls no wake is red
+- not run: the upper testers' own programs, whose tests the merge brings unchanged; the size verdict, since no image holds these crates
+'''
+carry = '''
+- The upper tester of the Rust API is built without the udp link, so its answers leave the multicast cases out until its crate names transport_udp and it opens a session on a group
+- Nineteen of the twenty-five test purposes have no test case yet
+- Cancel is to be driven by the test profile's own stop once the pinned SCE has it: the stop is set first and the adapter woken after it
+'''
