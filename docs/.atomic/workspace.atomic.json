@@ -13854,6 +13854,63 @@
         "That a pause of zero sleeps not at all is read from its code alone: only a time could tell it from the host's shortest sleep",
         "A wake that reaches no sleeper is a hang the runner ends, and no red of its own"
       ]
+    },
+    "Round 7395": {
+      "decision_summary": "The coop C library's tests build again with every feature on.\n\nA group link's hop limit, its bound address and its traffic class moved under one field that holds what its sockets send by. The test of a group endpoint's keys read them at their old places, and it is built with multicast-locator-keys alone, so no form that was compiled then showed it. The test reads them where they are held.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/host_group.rs: the test of a group endpoint's keys reads ttl, bind and dscp under sends"
+      ],
+      "verification_bullets": [
+        "On main before it, clippy of wz-capi-coop with every feature and every target stopped with six E0609 in that test",
+        "After: the same clippy with warnings denied exits 0, and cargo test of wz-capi-coop with every feature, filtered by host_group, exits 0",
+        "land_preflight.py --tip on 88527d8b28d onto 68d818671354: rc 0",
+        "No product line changes, so no size was measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7396": {
+      "decision_summary": "The hold of each gate over the repository asks whether the gate gave a verdict and read only what its READS names. A gate that refuses the tree passes it, since the lane that runs the gate says so. Its test was named over_this_repository::<gate>, and its \"ok\" was read as the gate's verdict. The module is now reads_only_what_it_declares, so the line says what was asked. The seven ignored tests that print a census or the holders pass over whatever they print, and their names now say they judge nothing.\n\nRunning the tests of gates.rs beside it found a red main carried: the plan reads a port's READS from its source as literals, and six ports named a constant in theirs (eager_drop_gate and the five gates of deploy/ssot_census.toml), so the plan read none for them. They state the literals now. The test that holds the form stopped at the first port; it names them all.",
+      "changes_bullets": [
+        "wz-verify: the module of the holds is reads_only_what_it_declares; Layer C0wv and the two needed_by lines of bx.toml follow",
+        "wz-verify: five census printers and two holder printers are named prints_..._and_judges_nothing",
+        "eager_drop_gate and the five ssot census gates: READS written in literals; the test over all ports collects every difference"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-verify with ignored, by name: the tests of gates.rs (the one of the six passes, red before), and the holds of eager_drop, the five ssot gates, host_test_rule and soft_job: all passed",
+        "Those holds print that ssot_second_form, ssot_type_twin and ssot_value_table refuse this tree with --no-new; this change does not touch what they judge",
+        "clippy of wz-verify, all targets: clean; the static gates run by hand exit 0; land_preflight --tip exits 0, every gate judged",
+        "Not run: Layer C0, Layer C0wv"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A command that still filters by over_this_repository runs no test and exits 0"
+      ]
+    },
+    "Round 7397": {
+      "decision_summary": "Four presubmit lanes were keyed by the whole tree because a module-level path was read as run by every importer; the path is now a literal only its caller reads.",
+      "changes_bullets": [
+        "capi_library_build.py names pico-compare.sh by a literal run from the root, in place of a path computed when the module is imported.",
+        "job_reads.toml loses the ten jobs that declared fifteen zenoh packages for a mode of pico-compare.sh none of them runs."
+      ],
+      "verification_bullets": [
+        "capi_library_build.py --selftest passes its 67 arms, one of which now holds that the script's name resolves from the directory the command runs in.",
+        "The eighteen static gates and land_preflight.py --tip exit 0 on the tip.",
+        "lane_digest.py and verdict_ledger.py --check were not run: that the lanes and the jobs are read whole now follows from the reader's source and is not measured."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read the records of C0s, C0hb, C1ch and E10 and the check of the verdict ledger at the landed commit.",
+        "Run lane_input_closure.py on the units the night draws for its audit."
+      ]
     }
   },
   "inventory_entries": {
