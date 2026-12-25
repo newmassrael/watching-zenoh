@@ -5943,8 +5943,10 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     what that build reads (`_leg_reach`: no module a `cfg` of a feature the form leaves off
     gates, which is a selection the night's whole run of the lane holds), and it reads the table
     for that leg's rows alone: the table is listed with them (`LEG_ROWS` and their hash) in place
-    of its blob, so a row another leg owns moves no other part. Everything else of the lane's key
-    (its scripts, its definitions, the files outside every local package) is the whole lane's.
+    of its blob, so a row another leg owns moves no other part. Of the files outside every local
+    package it keeps those that build reads too and those something other than a build made an input
+    of the lane (`_not_built`): what another leg's package names is that leg's. Its scripts and its
+    definitions are the whole lane's.
     DigestError for a part no leg of the table is, or of a package that is no one member of
     `crates/`."""
     entry = ctx.decls.get(lane)
@@ -5962,8 +5964,8 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is a leg of {leg.package}, "
                           "which is no one member of crates/")
     reach, left_out = _leg_reach(ctx, *found[0], _leg_ask(leg))
-    local = _locally(ctx)
-    files = {p for p in whole.files if (p in reach.files and p not in left_out) or not local(p)}
+    local, other = _locally(ctx), _not_built(ctx, whole)
+    files = {p for p in whole.files if (p in reach.files and p not in left_out) or (not local(p) and other(p))}
     scripts = dict(whole.scripts)
     rows = "\0".join((leg.name, leg.row))
     scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
@@ -6036,8 +6038,8 @@ def _verify_narrow(ctx: Ctx, lane: str, part: str,
     builds, whichever the whole lane lists, since a part names its crate and the lane's reading of
     its scripts does not. No source a feature gates is left out: a unit's features are resolved
     when the lane runs (`verify_plan.py`), from the profile and the manifests, so every file cargo
-    reads a package graph from stays in every part, whatever package it is in. Everything else of
-    the lane's key is the whole lane's. DigestError for a part whose crate is no one member of
+    reads a package graph from stays in every part, whatever package it is in. A file outside every
+    local package stays by `_leg_narrow`'s rule; everything else of the lane's key is the whole lane's. DigestError for a part whose crate is no one member of
     `crates/`, or a leg of a lane that declares no package."""
     unit, plus, crate = part.partition(runci_plan.FEATURE_PART_SEP)
     if plus:
@@ -6053,8 +6055,8 @@ def _verify_narrow(ctx: Ctx, lane: str, part: str,
             raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} reads the packages the lane's "
                               "entry declares, and it declares none")
     reaches = [_leg_reach(ctx, root, key, lane_graph.EVERY_FEATURE)[0] for root, key in found]
-    local = _locally(ctx)
-    files = {p for p in whole.files if lane_graph.graph_file(p) or not local(p)}
+    local, other = _locally(ctx), _not_built(ctx, whole)
+    files = {p for p in whole.files if lane_graph.graph_file(p) or (not local(p) and other(p))}
     views = {p: v for p, v in whole.views.items() if p in files}
     links = dict(whole.links)
     commits = ctx.tree.gitlinks()
@@ -11185,15 +11187,18 @@ def selftest() -> int:
 
         # What a source names outside every package, by who names it: the lane's build of every
         # member reads all three, a part of one member its own and what the lane's text names.
-        texts = {"captures/app.txt": "a\n", "captures/core.txt": "c\n", "captures/lane.txt": "l\n",
-                 "crates/app/src/main.rs": 'const A: &str = include_str!("../../../captures/app.txt");\nfn main() {}\n',
-                 "crates/core/src/b.rs": 'pub const C: &str = include_str!("../../../captures/core.txt");\n',
-                 RUNCI: member_files[RUNCI].replace("layer_w_workspace() {\n",
-                                                    "layer_w_workspace() {\n    cat captures/lane.txt\n")}
-        named = fx5.commit(texts, None)
-        after = {who: fx5.commit({**texts, f"captures/{who}.txt": "moved\n"}, None) for who in ("app", "core", "lane")}
-        moved = {who: sorted(m for m in ("app", "core") if dm(named, f"C1bz:{m}") != dm(rev, f"C1bz:{m}"))
-                 for who, rev in after.items()}
+        def outside_moves(fx: Fixture, runci: str, units: list[str], key: Callable[[str, str], str]) -> dict[str, list[str]]:
+            """{who names it: the units a change of a file outside every package moves}."""
+            texts = {"captures/app.txt": "a\n", "captures/core.txt": "c\n", "captures/lane.txt": "l\n",
+                     "crates/app/src/main.rs": 'const A: &str = include_str!("../../../captures/app.txt");\n'
+                                               'fn main() {}\n',
+                     "crates/core/src/b.rs": 'pub const C: &str = include_str!("../../../captures/core.txt");\n',
+                     RUNCI: runci.replace("layer_w_workspace() {\n", "layer_w_workspace() {\n    cat captures/lane.txt\n")}
+            named = fx.commit(texts, None)
+            after = {who: fx.commit({**texts, f"captures/{who}.txt": "moved\n"}, None) for who in ("app", "core", "lane")}
+            return {who: [u for u in units if key(named, u) != key(rev, u)] for who, rev in after.items()}
+
+        moved = outside_moves(fx5, member_files[RUNCI], ["app", "core"], lambda rev, m: dm(rev, f"C1bz:{m}"))
         # Red if a part of one member reads what another member's source names (every part would run
         # on a change of it), or leaves out what its own closure or the lane's text names.
         expect("a member's part reads what its closure or the lane names outside the packages, and no other member's",
@@ -11252,6 +11257,12 @@ def selftest() -> int:
         }
         expect("a unit reads a test build of its crate and the manifests, a leg the declared packages",
                all(got.values()), [name for name, held in got.items() if not held])
+        # Red if a unit reads what another unit's crate names outside the packages, or leaves out
+        # what its own closure or the lane's text names there.
+        units5 = ["u.app", "u.core", "programs"]
+        held5 = outside_moves(fx5b, verify_files[RUNCI], units5, dv)
+        expect("a unit reads what its build or the lane names outside the packages, and no other unit's",
+               held5 == {"app": ["u.app"], "core": units5, "lane": units5}, held5)
         for bad in ("u.nope", ".core", "u."):
             try:
                 dv(start, bad)
@@ -11534,6 +11545,12 @@ def selftest() -> int:
             row_table.parse = parse_rows
         # Red if each leg's part reads the table again: 1600 legs of a table of 1600 rows.
         expect("a table of legs is read once for all its parts", parses == [1], parses)
+        # Red if a leg reads what another leg's package names outside the packages, or leaves out
+        # what its own closure or the lane's text names there.
+        legs6 = list(one_leg)
+        held6 = outside_moves(fx6, leg_files[RUNCI], legs6, dl)
+        expect("a leg reads what its build or the lane names outside the packages, and no other leg's",
+               held6 == {"app": ["app:*:2", "app:*:3"], "core": legs6, "lane": legs6}, held6)
         was, mosts = [dl(opened, leg) for leg in one_leg], (_LEG_REACH.most, _GATED_OFF.most)
         try:
             for cache in (_LEG_REACH, _GATED_OFF):

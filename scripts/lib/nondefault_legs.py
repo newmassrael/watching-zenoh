@@ -959,7 +959,7 @@ class Slot:
 
     def __init__(self, repo: Path, target: Path, order: list[Key], ahead: int, keep: bool,
                  driver: str, facts: Facts | None, times: Path | None = None, tier: str | None = None):
-        self.here = repo / "scripts" / "lib"
+        self.reaper = repo / "scripts" / "lib" / "artifact_reap.py"
         self.crates = repo / "crates"
         self.target = target
         self.profile = target / "debug"
@@ -1122,7 +1122,7 @@ class Slot:
             # The key's build failed: the leg builds what it selects, as it did alone, its units
             # recorded with the key's so that they are given back with them. The listing after it
             # finds them built.
-            run = ["python3", str(self.here / "artifact_reap.py"), "run-tests", "--profile",
+            run = ["python3", str(self.reaper), "run-tests", "--profile",
                    str(self.profile), "--messages", str(built.messages), "--", *run[1:]]
         done, listed = (subprocess.run(words, cwd=self.crates, env=self.env_with(leg.env),
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
