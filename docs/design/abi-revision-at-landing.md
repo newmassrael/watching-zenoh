@@ -11,7 +11,7 @@ criteria section 8.
 Every change of the pico C ABI moves numbers that are written by hand today:
 
 - the revision, `WZ_CAPI_PICO_ABI_REVISION` in `crates/wz-capi-pico/src/revision.rs` and
-  `ZEXT_ABI_REVISION` in `crates/wz-capi-core/include/zext/version.h` (rule V1 of
+  `ZEXT_ABI_REVISION` in `crates/wz-capi-port/include/zext/version.h` (rule V1 of
   `docs/design/zext-conventions.md`);
 - the id of each new capability, `ZEXT_CAP_*` in `zext/version.h` and the row of the
   `capabilities!` table in `crates/wz-capi-pico/src/capability.rs` (rule D1), and the list of
@@ -163,7 +163,7 @@ records numbered as the filer would number them on that tree (section 6.1):
 
 | file | holds |
 |---|---|
-| `crates/wz-capi-core/include/zext/revision.h` (new, included by `zext/version.h`) | `ZEXT_ABI_MAJOR`, `ZEXT_ABI_REVISION`, every `ZEXT_CAP_*` in id order, the comment listing the retired ids with their revisions |
+| `crates/wz-capi-port/include/zext/revision.h` (new, included by `zext/version.h`) | `ZEXT_ABI_MAJOR`, `ZEXT_ABI_REVISION`, every `ZEXT_CAP_*` in id order, the comment listing the retired ids with their revisions |
 | `crates/wz-capi-pico/src/revision_generated.rs` (included by `revision.rs`) | `WZ_CAPI_PICO_ABI_MAJOR`, `WZ_CAPI_PICO_ABI_REVISION`, `WZ_CAPI_PICO_RELEASED_MAJORS` |
 | `crates/wz-capi-pico/src/capabilities_generated.rs` (included by `capability.rs`) | the `capabilities!` rows and the retired list |
 | `docs/abi/capi-pico/*.json` | written by `capi_abi_baseline_gate.py --write`, as today |

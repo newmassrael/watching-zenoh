@@ -213,6 +213,9 @@ fn observe(observer: &Observer<Entity>, observation: Option<Observation<Entity>>
     }
 }
 
+/// The longest message a session rejoins from fragments.
+const MAX_MESSAGE_SIZE: &str = "transport/link/rx/max_message_size";
+
 /// The configuration of a session of the request. Where it names an address the session keeps to
 /// it: a peer or a router that is not asked to listen opens no listener of its own, and neither end
 /// looks for others by multicast, so the test link carries the session under test alone.
@@ -237,6 +240,9 @@ fn config_of(request: &TmpReqSessionOpenPayload<Heap>) -> Result<Config, Failure
         set("connect/endpoints", endpoints(&request.connect_to))?;
         set("listen/endpoints", endpoints(&request.listen_on))?;
         set("scouting/multicast/enabled", "false".to_owned())?;
+    }
+    if let Some(most) = request.max_message_size {
+        set(MAX_MESSAGE_SIZE, most.to_string())?;
     }
     Ok(config)
 }
@@ -599,6 +605,7 @@ mod tests {
             session_mode: TmpReqSessionOpenSessionMode::Peer,
             connect_to: connect_to.map(text),
             listen_on: None,
+            max_message_size: None,
         }
     }
 
@@ -622,9 +629,24 @@ mod tests {
     fn a_session_that_names_none_has_the_default_configuration() {
         let config = config_of(&asked_open(None)).expect("a configuration");
         let default = Config::default();
-        for key in ["connect/endpoints", "listen/endpoints", "scouting"] {
+        for key in [
+            "connect/endpoints",
+            "listen/endpoints",
+            "scouting",
+            MAX_MESSAGE_SIZE,
+        ] {
             assert_eq!(read(&config, key), read(&default, key), "{key}");
         }
+    }
+
+    #[test]
+    fn a_session_takes_the_largest_message_it_is_told() {
+        let config = config_of(&TmpReqSessionOpenPayload {
+            max_message_size: Some(2000),
+            ..asked_open(None)
+        })
+        .expect("a configuration");
+        assert_eq!(read(&config, MAX_MESSAGE_SIZE), "2000");
     }
 
     #[test]

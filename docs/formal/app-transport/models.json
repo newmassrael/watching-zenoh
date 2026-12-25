@@ -3,7 +3,7 @@
   "models": [
     {
       "module": "AppTransportService",
-      "decision": "zext_transport_t contract, crates/wz-capi-core/include/zext/transport.h, \"the program's transport\"",
+      "decision": "zext_transport_t contract, crates/wz-capi-port/include/zext/transport.h, \"the program's transport\"",
       "abstract": true,
       "runs": []
     },
@@ -489,7 +489,7 @@
     },
     {
       "module": "LentPlaceService",
-      "decision": "zext_receive_place_t, crates/wz-capi-core/include/zext/transport.h, \"RECEIVING INTO THE SESSION'S PLACE\"",
+      "decision": "zext_receive_place_t, crates/wz-capi-port/include/zext/transport.h, \"RECEIVING INTO THE SESSION'S PLACE\"",
       "abstract": true,
       "runs": []
     },
