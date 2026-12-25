@@ -204,6 +204,18 @@ impl GetOf<'_> {
         }
     }
 
+    /// This get of the tokens asked on the link to `node` alone, or on every link for `None`. A
+    /// query keeps the node its own record names.
+    #[cfg(feature = "addressed-tokens")]
+    #[inline(always)]
+    #[must_use]
+    pub const fn tokens_asked_of(mut self, node: Option<SessionZid>) -> Self {
+        if let Self::Tokens { target_peer, .. } = &mut self {
+            *target_peer = node;
+        }
+        self
+    }
+
     /// The one node whose link a get of the tokens is asked on; `None` for one asked on every
     /// link, for a query, whose own record names its node, and in a build whose orders name none.
     #[inline(always)]

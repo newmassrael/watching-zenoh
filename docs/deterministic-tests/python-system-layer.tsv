@@ -39,6 +39,7 @@ scripts/lib/gate_ledger.py	pending	clock,random,process	census 2026-11-28: reach
 scripts/lib/gate_reason_claims.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/git_tree.py	system	clock,process	its subject is a repository as git reads it: the selftest commits fixture repositories it makes and reads them back through git, and holds a fork of its own open on the host clock while the reader of the process that made it ends
 scripts/lib/gitlinks.py	system	process	its subject is a submodule pin as git holds it: the selftest makes fixture repositories, pins one inside another and reads the gitlink and the pinned commit back through git
+scripts/lib/held_counts.py	system	process	its subject is the landing's derive as bx runs it: the selftest runs the filing of the raised counts as a process in a copy that holds only the derive's declared inputs, by hand and as the action, and judges what it filed
 scripts/lib/hosted_artifacts.py	system	process	its subject is the landing's derive as bx runs it: the selftest runs the filing of the marks as a process in a copy that holds only the derive's declared inputs, and judges what it filed
 scripts/lib/jobs.py	system	clock,thread	its subject is a pool of forked workers as the host runs them: the selftest forks workers, kills some and stops a pool, and reads what the others made, the time of each item taken on the host clock
 scripts/lib/kit_compare.py	pending	process	census 2026-11-28: reached before the gate
@@ -88,7 +89,7 @@ scripts/lib/runci_plan.py	pending	process	census 2026-11-28: reached before the 
 scripts/lib/sce_autoroll.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/shipped_names.py	system	process	its subject is the pinned toolchain's prebuilt Windows libraries: the selftest asks the pinned rustc for its sysroot and commit and judges every source path those libraries name, and skips without that compiler
 scripts/lib/size_ledger_gate.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/size_register_gate.py	system	thread,process	its subject is branch reachability as git answers it: the selftest commits a fixture repository it makes on two branches and asks git which commits each holds, and judges a merge of them and its base side by side on two threads
+scripts/lib/size_register_gate.py	system	process	its subject is branch reachability as git answers it: the selftest commits a fixture repository it makes on two branches and asks git which commits each holds, and judges a merge of them and its base
 scripts/lib/size_image.py	system	process	its subject is the copy a product action builds an image in, as git makes it: the selftest makes a repository of one commit of a tree it lays and reads its commit time and files back
 scripts/lib/size_verdict.py	system	process	its subject is scripts/size-verdict.sh, the shell script that takes each image from bx as a product and pairs its receipts: the selftest has bash run it on a fixture repository it makes with git, over a bx it writes that makes each product from the commits it is given and builds nothing
 scripts/lib/stack_bound_gate.py	pending	process	census 2026-11-28: reached before the gate
