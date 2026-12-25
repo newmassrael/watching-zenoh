@@ -43,6 +43,10 @@ pub mod heap_count;
 #[cfg(unix)]
 pub mod socket_buffers;
 
+// Where the kernel holds this process's own sockets: their device, their mark, their address.
+#[cfg(target_os = "linux")]
+pub mod socket_place;
+
 /// A command that runs one test of the running test binary, named by its whole path, as a process
 /// of its own: the test runs whether it is ignored or not, alone, with what it prints shown. The
 /// path is a literal at every call: it is how the records tell that a run of the caller is a run

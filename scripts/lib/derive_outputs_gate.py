@@ -51,6 +51,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/crossimpl_links.py --file
       the record of the foreign witnesses (crossimpl_links.RECORD), in place: it adds the rows the
       tests give and an item takes out those of a test it retires.
+  python3 -I scripts/lib/cargo_locks.py --write
+      each lock that a manifest outside its workspace's directory moves (cargo_locks.locks), in place:
+      an item that chooses a version writes it there.
   bash scripts/regen-codegen.sh, which runs the xtask's `regen`
       the generated Rust, whole: every file under the directory the xtask writes under (its
       `OUT`).
@@ -104,6 +107,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import abi_register  # noqa: E402
 import atomic_ledger  # noqa: E402
 import capi_abi_baseline_gate  # noqa: E402
+import cargo_locks  # noqa: E402
 import crossimpl_links  # noqa: E402
 import derived_merge  # noqa: E402
 import gate_provenance_lint  # noqa: E402
@@ -130,6 +134,7 @@ FEATURE_MODELS_RUN = sce_feature_model.WRITE_RUN
 SIZE_VIEW_RUN = size_register_gate.WRITE_VIEW_RUN
 SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
 CROSSIMPL_RUN = crossimpl_links.FILE_RUN
+LOCKS_RUN = cargo_locks.WRITE_RUN
 OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 COUNTS_FILE_RUN = held_counts.FILE_RUN
 HOSTED_READ_RUN = hosted_artifacts.FILE_RUN
@@ -141,6 +146,8 @@ TRANSPORT_MODELS_RUN = f"bash {TRANSPORT_MODELS}"
 Read = Callable[[Path], str]
 #: The files the generators of a tree write, from its root (derived_merge.generated_paths).
 Generated = Callable[[], Iterable[str]]
+#: The locks the landing makes again of a tree, from its root (cargo_locks.locks).
+Locks = Callable[[], Iterable[str]]
 
 #: How an action writes a path its code names. WHOLE: the file is the action's product, a
 #: function of the tree, which no item edits. CONSUMED: a pending input an item writes and the
@@ -324,9 +331,9 @@ def transport_document_reads(script: str, read: Read) -> list[str]:
     return found
 
 
-def writes_of(run: str, read: Read, generated: Generated | None = None) -> Writes:
-    """What the action whose command is 'run' writes, and how, its scripts read with 'read' and the
-    generated files given by 'generated'."""
+def writes_of(run: str, read: Read, generated: Generated | None = None, locks: Locks | None = None) -> Writes:
+    """What the action whose command is 'run' writes, and how, its scripts read with 'read', the
+    generated files given by 'generated' and the locks by 'locks'."""
     if run.strip() == FILE_ROUND_RUN:
         return file_round_writes(read(Path("scripts/file-round.sh")))
     if run.strip() == ABI_FILE_RUN:
@@ -354,6 +361,10 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
         return transport_models_writes(read(Path(TRANSPORT_MODELS)))
     if run.strip() == REGEN_RUN:
         return regen_writes(read(Path("scripts/regen-codegen.sh")), read(Path("xtask/src/main.rs")))
+    if run.strip() == LOCKS_RUN:
+        if locks is None:
+            raise Unreadable("the locks of the tree were not read, so which of them the landing writes cannot be")
+        return writes([(path, IN_PLACE) for path in locks()])
     if run.strip() == GENERATE_RUN:
         if generated is None:
             raise Unreadable("the generated files of the tree were not read, so what the generator writes cannot be")
@@ -361,10 +372,11 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
     raise Unreadable(f"no reader of what {run!r} writes: add one here, so its outputs are held to it")
 
 
-def check(bx_text: str, read: Read, segments: list[str], generated: Generated | None = None) -> list[str]:
+def check(bx_text: str, read: Read, segments: list[str], generated: Generated | None = None,
+          locks: Locks | None = None) -> list[str]:
     """The findings of a bx.toml text, the scripts and registers read with 'read'; 'segments' are
-    the ledger segments the store lists, from the repository's root, and 'generated' gives the files
-    the tree's generators write."""
+    the ledger segments the store lists, from the repository's root, 'generated' gives the files
+    the tree's generators write and 'locks' the locks the landing makes again."""
     try:
         decl = read_decl_toml(bx_text)
     except ValueError as err:
@@ -384,7 +396,7 @@ def check(bx_text: str, read: Read, segments: list[str], generated: Generated | 
             continue
         declared = action.get("outputs") or []
         try:
-            want = writes_of(str(action.get("run") or ""), read, generated)
+            want = writes_of(str(action.get("run") or ""), read, generated, locks)
         except Unreadable as err:
             findings.append(f"[actions.{name}]: {err}")
             continue
@@ -479,7 +491,8 @@ def run_check(root: Path) -> int:
     except (OSError, ValueError, atomic_ledger.LedgerRefused) as err:
         print(f"derive-outputs: FAIL its input cannot be read: {err}", file=sys.stderr)
         return 1
-    findings = check(bx_text, tree_read(root), segments, lambda: derived_merge.generated_paths(root))
+    findings = check(bx_text, tree_read(root), segments, lambda: derived_merge.generated_paths(root),
+                     lambda: cargo_locks.locks(root))
     if findings:
         print("derive-outputs: FAIL", file=sys.stderr)
         for f in findings:
@@ -694,6 +707,15 @@ def selftest() -> int:
     # settled with main's side would put the row back.
     expect("the foreign witnesses' filing writes its record in place",
            links == {"docs/crossimpl/links.toml": IN_PLACE}, links)
+    lock_bx = ('[actions.l]\nrun = "' + LOCKS_RUN + '"\noutputs = ["a/Cargo.lock"]\ncache = true\n\n'
+               '[land]\nderive = ["l"]\n\n[land.merge.d]\npaths = ["a/Cargo.lock", "b/Cargo.lock"]\ndriver = "m"\n')
+    # Red if a workspace that comes to build a crate of another is not one whose lock the landing writes.
+    found = check(lock_bx, read, [], locks=lambda: ["a/Cargo.lock", "b/Cargo.lock"])
+    expect("a lock the landing writes and no output names is a finding",
+           found == ["[actions.l] outputs: its code writes 'b/Cargo.lock' and no output names it"], found)
+    # Red if a lock is read as the landing's whole: an item writes the version it chooses in it.
+    found = check(lock_bx.partition("[land.merge.d]")[0], read, [], locks=lambda: ["a/Cargo.lock"])
+    expect("a lock no merge driver takes is refused", len(found) == 1 and "in place" in found[0], found)
     lowering = writes_of(OPCOUNT_FILE_RUN, read)
     # Red if the table a person raises a row in is read as the filing's: a conflict there would be
     # settled with main's side and the raise put aside.

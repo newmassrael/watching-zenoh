@@ -22,8 +22,14 @@
 //! writes and still carries what the session does, so the dialler's lease of the session holds while
 //! the session's lease of the dialler runs out, in the world's time. What the session wrote is read on
 //! its way, as a peer on the far end would read it.
+//!
+//! How often a session writes on an idle link, so that its peer's lease of it holds, is held here to
+//! what the conformance suite's PICS answers of this library.
 
-use wz_codecs::wire_const::T_MID_CLOSE;
+use std::cell::Cell;
+
+use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_KEEP_ALIVE};
+use wz_conformance_suite::upper::number_answered;
 
 use super::pair::met;
 use super::*;
@@ -98,4 +104,41 @@ fn a_peer_whose_lease_expired_is_let_go_with_nothing_on_the_wire() {
         );
         world.end([session, peer]);
     }
+}
+
+/// Each end of an idle link of sessions nobody configures sends a keep-alive each time the lease the
+/// PICS answers divided by the keep-alives it answers has passed. Turned red by a session that
+/// divides its lease by another number, or keeps another lease.
+#[test]
+fn an_idle_link_sends_the_keep_alives_in_a_lease_that_the_pics_answers() {
+    let answered = |item| number_answered("wz-zenoh-c", item).expect("a number");
+    let every_ms = answered("T-LEASE") / answered("T-KA-PER-LEASE");
+    let (world, listener, dialler) = met(&[], &[]);
+    for (which, end) in [("listener", &listener), ("dialler", &dialler)] {
+        world.tap(end);
+        let sent = Cell::new(0);
+        let keep_alive_at = || {
+            let before = sent.get();
+            world.turns_until("the idle link's keep-alive", || {
+                let wrote = world.tapped();
+                let wrote = batches(&wrote).into_iter();
+                let alive = wrote.filter(|batch| *batch == [T_MID_KEEP_ALIVE]);
+                sent.set(sent.get() + alive.count());
+                sent.get() > before
+            });
+            world.now_ms()
+        };
+        let mut last = keep_alive_at();
+        for _ in 0..2 {
+            let next = keep_alive_at();
+            // The world moves on by a millisecond where a session is due at once.
+            assert!(
+                (every_ms..=every_ms + 1).contains(&(next - last)),
+                "the {which} sent one after {} ms, not {every_ms}",
+                next - last
+            );
+            last = next;
+        }
+    }
+    world.end([listener, dialler]);
 }

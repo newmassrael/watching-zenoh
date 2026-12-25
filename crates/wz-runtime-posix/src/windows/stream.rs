@@ -24,13 +24,16 @@
 //!
 //! With `stream-socket-buffers` the dial and the listener size each socket's two buffers as the
 //! endpoint's `#config` states (`so_sndbuf`, `so_rcvbuf`) over the layer of its link kind the dial
-//! holds, before it connects or binds, as the POSIX half's do.
+//! holds, before it connects or binds, as the POSIX half's do, and with `link-socket-place` they
+//! place it as the endpoint states (`SocketPlace`): marked, and a dial's bound to the address it
+//! leaves from. Winsock binds no socket to a device, so a NIC is passed over and told.
 
 use core::ffi::c_int;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use windows_sys::Win32::Networking::WinSock as ws;
 use wz_runtime_coop::session_drive::LinkProto;
+use wz_runtime_coop::socket_place::SocketPlace;
 #[cfg(feature = "stream-socket-buffers")]
 use wz_runtime_coop::stream_link::endpoint_buffers;
 use wz_runtime_coop::stream_link::{
@@ -60,6 +63,41 @@ fn size_buffers(socket: ws::SOCKET, buffers: StreamBuffers) -> Result<(), Window
             let bytes = i32::try_from(size).unwrap_or(i32::MAX);
             set_option(socket, ws::SOL_SOCKET, name, &bytes).map_err(WindowsNetError::Buffer)?;
         }
+    }
+    Ok(())
+}
+
+/// Give `socket`, one of `at`'s family, the options its endpoint and its kind state before it binds or
+/// connects: the two buffers (`size_buffers`) and `place`'s mark, its NIC passed over.
+#[inline(always)]
+fn stated_options(
+    socket: ws::SOCKET,
+    at: &SocketAddr,
+    buffers: StreamBuffers,
+    place: &SocketPlace<'_>,
+) -> Result<(), WindowsNetError> {
+    #[cfg(feature = "link-socket-place")]
+    if let Some(iface) = place.iface() {
+        wz_runtime_coop::socket_place::tell_unbound(iface);
+    }
+    size_buffers(socket, buffers)?;
+    #[cfg(feature = "link-socket-place")]
+    if let Some(class) = place.mark() {
+        if !super::net::set_traffic_class(socket, at.is_ipv4(), class)? {
+            wz_runtime_coop::socket_place::tell_unmarked(at.is_ipv4());
+        }
+    }
+    #[cfg(not(feature = "link-socket-place"))]
+    let _ = (at, place);
+    Ok(())
+}
+
+/// Bind `socket` to `at`.
+fn bind_at(socket: ws::SOCKET, at: SocketAddr) -> Result<(), WindowsNetError> {
+    let raw = RawAddr::of(at);
+    // SAFETY: `raw` is a live socket address of the length passed.
+    if unsafe { ws::bind(socket, raw.as_ptr(), raw.size()) } != 0 {
+        return Err(WindowsNetError::Bind(last_error()));
     }
     Ok(())
 }
@@ -101,6 +139,9 @@ fn open_refused(error: WindowsNetError) -> LinkOpenError {
         WindowsNetError::Buffer(_) => LinkOpenError::Unsupported,
         // As is an option the system does not have.
         WindowsNetError::KeepAlive(_) => LinkOpenError::Unsupported,
+        // As is a mark the system refuses.
+        #[cfg(feature = "link-socket-place")]
+        WindowsNetError::MulticastOption(_) => LinkOpenError::Unsupported,
         _ => LinkOpenError::Refused,
     }
 }
@@ -179,6 +220,17 @@ impl WindowsTcpSocket {
         buffers: StreamBuffers,
         keepalive: TcpKeepalive,
     ) -> Result<Self, WindowsNetError> {
+        Self::connect_started_placed(to, buffers, keepalive, SocketPlace::NONE)
+    }
+
+    /// [`Self::connect_started_with`] over a socket placed as `place` states: marked, and leaving
+    /// from its address, each where it states one.
+    pub fn connect_started_placed(
+        to: SocketAddr,
+        buffers: StreamBuffers,
+        keepalive: TcpKeepalive,
+        place: SocketPlace<'_>,
+    ) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&to, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let this = Self {
@@ -187,10 +239,13 @@ impl WindowsTcpSocket {
             peer: to,
             posted: super::Standing::stream(socket),
         };
-        size_buffers(socket, buffers)?;
+        stated_options(socket, &to, buffers, &place)?;
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
         keep_alive(socket, keepalive)?;
         set_nonblocking(socket, true).map_err(WindowsNetError::NonBlocking)?;
+        if let Some(local) = place.local() {
+            bind_at(socket, local)?;
+        }
         let peer = RawAddr::of(to);
         // SAFETY: `peer` is a live socket address of the length passed.
         if unsafe { ws::connect(socket, peer.as_ptr(), peer.size()) } != 0 {
@@ -313,18 +368,18 @@ impl WindowsTcpDial {
         StreamBuffers::NONE
     }
 
-    /// The buffers a socket of this dial to `peer` is given: what its endpoint states over the
-    /// kind's layer.
+    /// The buffers a socket of this dial for `endpoint` is given: what it states over the kind's
+    /// layer.
     #[cfg(feature = "stream-socket-buffers")]
-    fn buffers_for(&self, peer: DialPeer<'_>) -> Result<StreamBuffers, LinkOpenError> {
-        Ok(endpoint_buffers(peer.endpoint())?.over(self.layer))
+    fn buffers_for(&self, endpoint: &str) -> Result<StreamBuffers, LinkOpenError> {
+        Ok(endpoint_buffers(endpoint)?.over(self.layer))
     }
 
     /// See the form of this function with `stream-socket-buffers`: a build that sizes no socket
     /// reads no endpoint's buffers.
     #[cfg(not(feature = "stream-socket-buffers"))]
-    fn buffers_for(&self, peer: DialPeer<'_>) -> Result<StreamBuffers, LinkOpenError> {
-        let _ = peer;
+    fn buffers_for(&self, endpoint: &str) -> Result<StreamBuffers, LinkOpenError> {
+        let _ = endpoint;
         Ok(self.layer())
     }
 }
@@ -341,14 +396,16 @@ impl StreamDial for WindowsTcpDial {
             .map_err(open_refused)
     }
 
-    // The socket is sized as the endpoint states, over the kind's layer.
+    // The socket is sized as the endpoint states, over the kind's layer, and placed as it states.
     fn dial_for(
         &self,
         to: SocketAddr,
         peer: DialPeer<'_>,
     ) -> Result<WindowsTcpSocket, LinkOpenError> {
-        let buffers = self.buffers_for(peer)?;
-        WindowsTcpSocket::connect_started_with(to, buffers, self.keepalive).map_err(open_refused)
+        let buffers = self.buffers_for(peer.endpoint())?;
+        let place = SocketPlace::dialled(peer.endpoint(), to, super::resolve)?;
+        WindowsTcpSocket::connect_started_placed(to, buffers, self.keepalive, place)
+            .map_err(open_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -358,12 +415,13 @@ impl StreamDial for WindowsTcpDial {
             WindowsTcpListener::bind_with(at, self.layer(), self.keepalive).map_err(open_refused)
         }
 
-        // The port's socket is sized as the endpoint states, and a connection it accepts takes the
-        // listening socket's context.
-        #[cfg(feature = "stream-socket-buffers")]
+        // The port's socket is sized and marked as the endpoint states, and a connection it accepts
+        // takes the listening socket's context.
+        #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
         fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<WindowsTcpListener, LinkOpenError> {
-            let buffers = endpoint_buffers(endpoint)?.over(self.layer);
-            WindowsTcpListener::bind_with(at, buffers, self.keepalive).map_err(open_refused)
+            let buffers = self.buffers_for(endpoint)?;
+            let place = SocketPlace::listened(endpoint, super::resolve)?;
+            WindowsTcpListener::bind_placed(at, buffers, self.keepalive, place).map_err(open_refused)
         }
     }
 }
@@ -407,6 +465,16 @@ impl WindowsTcpListener {
         buffers: StreamBuffers,
         keepalive: TcpKeepalive,
     ) -> Result<Self, WindowsNetError> {
+        Self::bind_placed(at, buffers, keepalive, SocketPlace::NONE)
+    }
+
+    /// [`Self::bind_with`] over a socket marked as `place` states.
+    pub fn bind_placed(
+        at: SocketAddr,
+        buffers: StreamBuffers,
+        keepalive: TcpKeepalive,
+        place: SocketPlace<'_>,
+    ) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&at, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let this = Self {
@@ -414,17 +482,13 @@ impl WindowsTcpListener {
             posted: super::Standing::listener(socket, at),
             keepalive,
         };
-        size_buffers(socket, buffers)?;
+        stated_options(socket, &at, buffers, &place)?;
         keep_alive(socket, keepalive)?;
         // The listener never waits: a pass of the node's loop asks, and nothing queued is an
         // answer.
         set_nonblocking(socket, true).map_err(WindowsNetError::NonBlocking)?;
         set_flag(socket, ws::SOL_SOCKET, ws::SO_REUSEADDR).map_err(WindowsNetError::ReuseAddr)?;
-        let raw = RawAddr::of(at);
-        // SAFETY: `raw` is a live socket address of the length passed.
-        if unsafe { ws::bind(socket, raw.as_ptr(), raw.size()) } != 0 {
-            return Err(WindowsNetError::Bind(last_error()));
-        }
+        bind_at(socket, at)?;
         // SAFETY: value arguments on this listener's own socket.
         if unsafe { ws::listen(socket, Self::BACKLOG) } != 0 {
             return Err(WindowsNetError::Listen(last_error()));

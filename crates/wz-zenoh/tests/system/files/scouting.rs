@@ -111,3 +111,38 @@ fn a_scout_asks_again_until_it_is_stopped_and_then_hands_nothing_more() {
     while heard.try_recv().is_ok() {}
     assert_eq!(heard.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }
+
+/// The first peers of upstream's second regions scenario (`zenoh/tests/regions/scenario2.rs` @
+/// `async fn test_regions_scenario2_order1_putsub() {`): three peers of one region, each on a group of
+/// its own and told where those before it listen, keep the peers of no region of theirs in their south,
+/// and two such peers on the group of the first find it there. The first holds all four. Turned red by
+/// an open that refuses a peer that keeps its south apart on a group; never answers with one that does
+/// not scout.
+#[cfg(feature = "unstable")]
+#[test]
+fn peers_of_one_region_on_groups_of_their_own_hold_each_other_and_the_peers_of_the_group() {
+    let groups = [group(), group(), group()];
+    let peer = |group: &str, connect: &[&str], region: &str| {
+        let listens = format!(
+            r#"mode: "peer", listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
+               connect: {{ endpoints: {connect:?} }}, {region}"#
+        );
+        opened(scouting_on(group, true, &listens))
+    };
+    let main = r#"region_name: "main",
+                  gateway: { south: [{ filters: [{ negated: true, region_names: ["main"] }] }] }"#;
+    let first = peer(&groups[0].0, &[], main);
+    let first_at = reached_at(&first);
+    let second = peer(&groups[1].0, &[&first_at], main);
+    let third = peer(&groups[2].0, &[&first_at, &reached_at(&second)], main);
+    let south = [(); 2].map(|()| peer(&groups[0].0, &[], ""));
+    for other in [&second, &third, &south[0], &south[1]] {
+        super::until("the first peer holds the other", || {
+            first
+                .info()
+                .peers_zid()
+                .wait()
+                .any(|zid| zid == other.zid())
+        });
+    }
+}

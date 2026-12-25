@@ -252,6 +252,8 @@
 # PICO_CMP_OPPROF_INCLUSIVE=N (`opprofile`, `opcount`): beside the top functions by their own instructions, the
 # top N by the instructions of their calls too (callgrind_annotate --inclusive=yes), which names the body a cost
 # is spent under; unset or 0, none.
+# PICO_CMP_OPPROF_TRIALS=N (`opcount`, `opcount-pair`): how many of its trials run at once (THE COUNT ON ANY MACHINE,
+# below); unset, one.
 # PICO_CMP_STEPS and PICO_CMP_FAN_IN (`parity`): the steps a boot runs and its fan-in steps (parity.py --steps, and
 # one --fan-in N:W[:S] per comma-separated item); unset, every step and, for `parity c`, the fan-ins 1:0,4:0,4:1.
 #
@@ -355,17 +357,25 @@ why="$(wz_limits_refusal "${1:-}" "${2:-}")"
 client_cpus=""
 server_cpus=""
 layout_json=""
+# share_cpus <why>: both sides on every CPU this may run on. A count is of instructions, so two sides on the same CPUs read
+# what two on their own do; what they lose is time, which opcount judges by itself (THE COUNT ON ANY MACHINE).
+share_cpus() {
+    client_cpus="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
+    server_cpus="$client_cpus"
+    layout_json="none, both sides on every CPU: $1"
+    echo "pico-compare: $1; opcount runs both sides on $client_cpus"
+}
 pin_sides() {
-    local client_role="$1" client_var="$2" server_role="$3" server_var="$4" out how harness
+    local client_role="$1" client_var="$2" server_role="$3" server_var="$4" out how harness own=0
+    [ "$OPPROF_ANY_MACHINE" = 1 ] && [ -z "${!client_var:-}${!server_var:-}" ] || own=1
+    if [ "$own" = 0 ] && [ "$opprof_trials" -gt 1 ]; then
+        share_cpus "$opprof_trials trials at once"
+        return 0
+    fi
     if ! out="$(python3 -I "$root/scripts/host-bench/cpu_layout.py" pair "$client_role:$client_var=${!client_var:-}" \
         "$server_role:$server_var=${!server_var:-}")"; then
-        if [ "$OPPROF_ANY_MACHINE" = 1 ] && [ -z "${!client_var:-}${!server_var:-}" ]; then
-            # A count is of instructions, so two sides on the same CPUs read what two on their own do; what they lose is
-            # time, which opcount judges by itself (THE COUNT ON ANY MACHINE). A hosted runner has two cores.
-            client_cpus="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
-            server_cpus="$client_cpus"
-            layout_json="none, both sides on every CPU of a host with no core for each"
-            echo "pico-compare: no core for each side on this host; opcount runs both on $client_cpus"
+        if [ "$own" = 0 ]; then
+            share_cpus "no core for each side on this host"
             return 0
         fi
         echo "pico-compare: NOT-MEASURED, no layout on this host (cpu_layout.py said why above)"
@@ -406,6 +416,12 @@ ping_cpus=""
 pong_cpus=""
 pub_cpus=""
 sub_cpus=""
+# The trials of a count run at once: a run on a machine held alone reads one after another.
+opprof_trials="${PICO_CMP_OPPROF_TRIALS:-1}"
+if ! [[ "$opprof_trials" =~ ^[1-9][0-9]*$ ]] || { [ "$OPPROF_ANY_MACHINE" = 0 ] && [ "$opprof_trials" != 1 ]; }; then
+    echo "pico-compare: NOT-MEASURED, PICO_CMP_OPPROF_TRIALS=$opprof_trials is no number of trials of opcount or opcount-pair"
+    exit 2
+fi
 case "${1:-}" in
     rtt)
         pin_sides ping PICO_CMP_PING_CPUS pong PICO_CMP_PONG_CPUS
@@ -2698,7 +2714,8 @@ subprofile_c() {
 # comes on either library alike, valgrind's slowdown being the same on both. What breaks the cancelling is a count
 # that ends past those seconds (op_probe's overrun_us=): opprofile, on a machine held alone where that is rare,
 # says so and keeps the figure; opcount runs that trial again, up to PICO_CMP_OPPROF_TRIES, and a run that ended
-# past its time in every try is NOT-MEASURED. The
+# past its time in every try is NOT-MEASURED. So its trials may run side by side (PICO_CMP_OPPROF_TRIALS, both sides of
+# each on every CPU): a trial is some 25 seconds of which the program works for little, and those of an open 185. The
 # windows, the relay and the declarations are judged as above, by events. What is left to the clock is the time
 # before each run's instant, which a busy host lengthens and the session's clock work fills; its share of a cell is
 # what the tolerance of scripts/host-bench/opcount_agree.py is for, which reads two runs of one tree, on two
@@ -3041,6 +3058,28 @@ opprofile_trial() {
     done
     echo "pico-compare: op_probe not run, $why in $tries tries (see ${stem##*/}.peer and the report)" >>"$stem.op"
     return 3
+}
+
+# opprofile_trials <jobs> <size> <guard> <run> <trial>...: each trial, "<op> <variant> <count>", in the order given, <jobs>
+# of them at once at most. One that did not run says so in its own files, which opprofile_arm reads.
+opprofile_trials() {
+    local jobs="$1" size="$2" guard="$3" run="$4" trial op variant n running=0 words=()
+    shift 4
+    for trial in "$@"; do
+        read -r op variant n <<<"$trial"
+        words=("$op" "$variant" "$n" "$size" "$(opprofile_seconds "$op")" "$guard" "$run/$op-$variant-$n")
+        if [ "$jobs" = 1 ]; then
+            opprofile_trial "${words[@]}"
+            continue
+        fi
+        if [ "$running" -ge "$jobs" ]; then
+            wait -n
+            running=$((running - 1))
+        fi
+        opprofile_trial "${words[@]}" &
+        running=$((running + 1))
+    done
+    wait
 }
 
 # opprofile_relay <queryable port> <life seconds> <stem>: get_relay between the querier and the queryable on
@@ -3408,7 +3447,7 @@ PY
 opprofile() {
     local ops size="${2:-8}" seconds open_seconds
     local guard="${PICO_CMP_OPPROF_GUARD_MS:-1000}" window="${PICO_CMP_OPPROF_WINDOW:-16}"
-    local run op variant n base count status=0 list=() counts=() bin last
+    local run op variant n base count status=0 list=() trials=() bin last
     seconds="$(opprofile_seconds put)"
     open_seconds="$(opprofile_seconds open)"
     for n in "$size" "$seconds" "$open_seconds" "$guard" "$window" "${PICO_CMP_OPPROF_TRIES:-3}" \
@@ -3465,6 +3504,7 @@ opprofile() {
         echo "rustc=$(rustc -V 2>/dev/null)"
         if opprofile_count_only; then
             echo "machine=any (opcount: a run whose count ended past its time tried again)"
+            echo "trials_at_once=$opprof_trials"
         else
             echo "machine=held alone (opprofile)"
         fi
@@ -3496,15 +3536,25 @@ opprofile() {
     } >"$run/record.txt"
     echo "instructions per operation over $bench_transport, $size B, ops $ops over $seconds s a run, an open's over $open_seconds; operation on $pub_cpus, peer on $sub_cpus; wz env: ${wz_env:-none}; wz arm: $wz_engine" \
         | tee -a "$run/report.txt"
+    # An open's span is the longest, so its trials go first: last, they would run on alone.
     for op in "${list[@]}"; do
         read -r base count <<<"$(opprofile_counts "$op")"
-        counts=("$base" "$count")
-        # The queryable's idle run: the same window with no query in it.
-        [ "$op" = get ] && counts=(0 "$base" "$count")
         for variant in "${OPPROF_ARMS[@]}"; do
-            for n in "${counts[@]}"; do
-                opprofile_trial "$op" "$variant" "$n" "$size" "$(opprofile_seconds "$op")" "$guard" "$run/$op-$variant-$n"
+            # The queryable's idle run: the same window with no query in it.
+            [ "$op" != get ] || trials+=("$op $variant 0")
+            for n in "$base" "$count"; do
+                if [ "$op" = open ]; then
+                    trials=("$op $variant $n" ${trials[@]+"${trials[@]}"})
+                else
+                    trials+=("$op $variant $n")
+                fi
             done
+        done
+    done
+    opprofile_trials "$opprof_trials" "$size" "$guard" "$run" "${trials[@]}"
+    for op in "${list[@]}"; do
+        read -r base count <<<"$(opprofile_counts "$op")"
+        for variant in "${OPPROF_ARMS[@]}"; do
             opprofile_arm "$op" "$variant" "$base" "$count" "$guard" "$run" >"$run/arm.txt" || status=2
             tee -a "$run/report.txt" <"$run/arm.txt"
             rm -f "$run/arm.txt"
@@ -5410,6 +5460,26 @@ rc=2"
     selftest_check "opprofile_cpuid: sse4.2 with cx16 and no avx" "$(opprofile_cpuid "$dir/cpuinfo")" sse42
     printf 'flags\t\t: fpu sse2 pni\n' >"$dir/cpuinfo"
     selftest_check "opprofile_cpuid: sse3 without cx16 is the baseline" "$(opprofile_cpuid "$dir/cpuinfo")" baseline
+    # A trial counted 1 or 2 waits until two have begun, 5 s at most: one at a time never sees two, and more than the
+    # number asked for see three.
+    selftest_check "opprofile_trials: every trial runs with its own files, as many at once as asked for" \
+        "$(
+            opprofile_trial() {
+                echo "+ $1 $5 $7" >>"$dir/trials"
+                [ "$3" = 3 ] || for _ in $(seq 1 100); do
+                    [ "$(grep -c '^+' "$dir/trials")" -lt 2 ] || break
+                    sleep 0.05
+                done
+                echo "-" >>"$dir/trials"
+            }
+            : >"$dir/trials"
+            opprofile_trials 2 8 1000 /r "open B 1" "put W 2" "put W 3"
+            awk '/^\+/ { now++; if (now > most) most = now } /^-/ { now-- } END { printf "%d", most }' "$dir/trials"
+            grep '^+' "$dir/trials" | sort | tr '\n' ' '
+            : >"$dir/trials"
+            opprofile_trials 1 8 1000 /s "put B 3" "put W 3"
+            tr '\n' ' ' <"$dir/trials"
+        )" "2+ open 180 /r/open-B-1 + put 20 /r/put-W-2 + put 20 /r/put-W-3 + put 20 /s/put-B-3 - + put 20 /s/put-W-3 - "
     printf '%s\n' 'fn=(1) loop' 'cfn=(2) turn' 'calls=2 0' '0 5' 'cfn=(4) gone' 'calls=3 0' '0 3' >"$dir/idle.callgrind"
     printf '%s\n' 'fn=(1) loop' 'cfn=(2) turn' 'calls=12 0' '0 50' 'cfn=(3) look' 'calls=20 0' '0 9' 'fn=(2)' \
         'cfn=(3)' 'calls=10 0' '0 1' >"$dir/hi.callgrind"
