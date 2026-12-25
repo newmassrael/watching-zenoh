@@ -136,6 +136,8 @@ use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{
     kernel_params, LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
 };
+#[cfg(all(wz_atomic_tx, feature = "group"))]
+use wz_session_core::atomic_tx::LegRoom;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::remote::DeclKind;
 use wz_session_core::driver_loop::DriverLoopOutcome;
@@ -377,7 +379,7 @@ pub(crate) trait RecordActions {
     /// Whether the face's peer is a client the session holds south of it, which a session that
     /// asks its faces tells only what the FUTURE Interests it keeps ask for
     /// (`EngineHalf::asks_faces`), and so keeps them of.
-    #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
+    #[cfg(feature = "interest-answer")]
     fn holds_client_south(&self) -> bool;
 
     /// Note on the face's session what `record`, a Declare of its peer's, says of the end of the
@@ -442,7 +444,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
         LinkActions::hold_replies(self)
     }
 
-    #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
+    #[cfg(feature = "interest-answer")]
     fn holds_client_south(&self) -> bool {
         LinkActions::holds_client_south(self)
     }
@@ -527,7 +529,7 @@ where
         }
     }
 
-    #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
+    #[cfg(feature = "interest-answer")]
     fn holds_client_south(&self) -> bool {
         match self {
             FaceSink::Link(link) => link.holds_client_south(),
@@ -1891,13 +1893,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Interest if self.group.is_some() => return self.answer_member(record),
             // A link whose session answers no peer's Interest (a build without `interest-answer`,
             // or the session's policy of that name off) drops it unread, the session not taken,
-            // as zenoh-pico's unicast session answers none; a build that routes keeps a client's
-            // FUTURE half of it all the same, unanswered, for its router (`Self::keep_client_interest`).
-            RecordKind::Interest if !self.engine.answers_link_interests() => {
-                #[cfg(feature = "keeps-client-interests")]
-                self.keep_client_interest(record);
-                return false;
-            }
+            // as zenoh-pico's unicast session answers none.
+            RecordKind::Interest if !self.engine.answers_link_interests() => return false,
             // A link's Interest is answered under the face's send place, which is taken before the
             // session's lock.
             #[cfg(all(feature = "interest-answer", wz_place_waits))]
@@ -2237,19 +2234,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             None => *owed = super::replay::OwedAnswers::default(),
         }
         self.tell_answer_owed();
-    }
-
-    /// A client's Interest of a link whose session answers none, its FUTURE half kept unanswered
-    /// for the router the session may make (`EngineHalf::keeps_client_interests`), under the
-    /// session's lock alone, since nothing of it is written to the link. A closed session keeps
-    /// nothing.
-    #[cfg(feature = "keeps-client-interests")]
-    #[inline(never)]
-    fn keep_client_interest(&mut self, record: &InPlaceRecord<'_, '_>) {
-        let engine = self.engine;
-        if let Some(mut held) = self.take_session() {
-            engine.keep_client_interest(&mut held, &self.records, record);
-        }
     }
 
     /// A peer's Interest in key expressions read into what its link keeps of them
@@ -5087,6 +5071,20 @@ pub(super) struct DirectParts<
 /// The send part of a group's row over the stack `L` (`group::GroupTx`).
 #[cfg(feature = "group")]
 pub(super) type GroupTxOf<L, C> = super::group::GroupTx<SinkOf<L>, C>;
+
+/// What a group's row lends a pass of a put sent to every link it reaches or to none
+/// (`Session::each_group_lent`): the group's send part, or what the row answers the pass without
+/// one.
+#[cfg(all(wz_atomic_tx, feature = "group"))]
+pub(super) type GroupPart<'g, L, C> = Result<&'g GroupTxOf<L, C>, Result<LegRoom, FanoutError>>;
+
+#[cfg(all(wz_atomic_tx, feature = "group"))]
+wz_session_core::thin_fn_mut! {
+    /// What such a pass makes of each group's row (`Session::each_group_lent`), by its place,
+    /// answered by whether the walk goes on.
+    pub(super) struct OnGroup<L, C>: FnMut(at: usize, part: GroupPart<'_, L, C>) -> bool
+    where [L: CoopLinks + 'static, C: ClockSource + Clone + 'static];
+}
 
 /// A hold of a group's row's send place, as a get's leg to the group holds it before the
 /// session's lock (`Session::issue_order`): the group's send part, held until the hold drops.
@@ -10124,7 +10122,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// taken reads nothing and returns at once (`Self::sit_to_read`), the reader in the seat
     /// reading the links meanwhile, except where reads lead and follow each other and the
     /// session's `concurrent-reads` policy is on, where it waits for the seat as a follower. A read
-    /// from a callback reads nothing either: any delivery marks its thread as delivering.
+    /// from a callback reads nothing either: any delivery marks its thread as delivering. Nor does a
+    /// read of the thread that keeps the program's hold of every link (`Self::keep_transmit`): what a
+    /// step writes on a link it writes under the link's place, waited for, which this thread holds.
     ///
     /// The clock is read once where the read does not wait, and once more after a wait: `at`
     /// is left at the last reading, for what the read's caller counts from it (`Self::report_read`),
@@ -10138,7 +10138,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A callback reads nothing either while a delivery other than a read's runs it (a put to
         // the session's own subscribers): a record read here would be handed to a callback inside
         // another.
-        if !self.deliveries.delivers_here() {
+        #[cfg(wz_transmit_hold)]
+        let keeps = self.transmit_holder.load(Ordering::Acquire) == wz_platform::os::current_word();
+        #[cfg(not(wz_transmit_hold))]
+        let keeps = false;
+        if !keeps && !self.deliveries.delivers_here() {
             // Where reads lead and follow each other, the read leads a pass in the seat and steps
             // what it claimed after it stood up. The read of a session with one reader sits for
             // all of it, and one beside the read task, or beside another read of the program's,
@@ -16702,22 +16706,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .step_link_answer(face, read, owed, keeps, sink);
     }
 
-    /// A client's Interest of the face `records` reads, which the session answers none of, kept
-    /// under the hold `held` through the face's actions (`Dispatch::keep_client_interest`): its
-    /// FUTURE half where the face's peer is a client of a session that may route
-    /// (`EngineHalf::keeps_client_interests`), and nothing of any other face's.
-    #[cfg(feature = "keeps-client-interests")]
-    fn keep_client_interest<X: RecordActions>(
-        &self,
-        held: &mut LiveCore<'_, L, C, Abi>,
-        records: &RecordsLent<'_, X, Abi>,
-        record: &InPlaceRecord<'_, '_>,
-    ) {
-        if held.0.engine.keeps_client_interests() && records.answer.holds_client_south() {
-            held.0.hand().keep_client_interest(records.face, record);
-        }
-    }
-
     /// A peer's Interest of the face `records` reads, read under the hold `held` into what the
     /// face's link keeps of the key expressions its peer asks for (`Dispatch::note_key_interest`).
     #[cfg(feature = "keyexpr-declare-on-interest")]
@@ -19333,6 +19321,116 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         sent
+    }
+
+    /// Hand `on` each group's row a pass of a put sent to every link it reaches or to none goes to:
+    /// those of `reached`, the groups the put's reach takes it to (`Groups::groups_reached`, `None`
+    /// for every group), that are of `of`, by its place, with what the row's send place holds of the
+    /// group (`GroupPart`). Each place is waited for and held for as long as its group is asked or
+    /// sent to, as a put's leg on the row holds it (`Self::group_leg`), the session's lock not taken.
+    /// The walk ends once `on` answers that it does.
+    // Out of line: the passes that ask the groups and those that send to them share this one body.
+    #[cfg(all(wz_atomic_tx, wz_face_places, feature = "group"))]
+    #[inline(never)]
+    pub(super) fn each_group_lent(
+        &self,
+        reached: Option<super::filter_scope::GroupPlaces>,
+        of: Option<&DroppedOn>,
+        mut on: OnGroup<'_, L, C>,
+    ) {
+        #[cfg(feature = "multicast-beside-unicast")]
+        let rows = self.direct.group_rows();
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        let rows = self
+            .direct
+            .get(super::GROUP_PLACE)
+            .map(|row| (super::GROUP_PLACE, row))
+            .into_iter();
+        for (at, row) in rows {
+            if reached.is_some_and(|reached| !reached.contains(at))
+                || of.is_some_and(|of| !of.contains(at))
+            {
+                continue;
+            }
+            // Let go of before the place, so the mark is cleared under the hold.
+            let mut held = row.site.hold_send();
+            let _put = PutOnRow::enter(&row.words.put_holds);
+            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+            let goes_on = match held.as_mut() {
+                None => on.call(at, self.no_group_part(row)),
+                Some(held) => {
+                    let closed = self.closed.load(Ordering::Acquire);
+                    let part = held.tx().and_then(|tx| tx.group()).filter(|_| !closed);
+                    on.call(at, part.ok_or(Ok(LegRoom::Absent)))
+                }
+            };
+            if !goes_on {
+                break;
+            }
+        }
+    }
+
+    /// Hand `on` each group's row a pass of a put sent to every link it reaches or to none goes to,
+    /// where the faces share one send place, under the hold `core` is: those `reach` takes the put
+    /// to (`Groups::groups_reached`) that are of `of`, by its place, its send part lent by a try, as
+    /// each face's link is. A row whose place another use of it holds now has no room in this pass.
+    /// The walk ends once `on` answers that it does. No row is handed where the node's router holds
+    /// the groups (`Self::route_groups`).
+    // Out of line: as where each face has its own place.
+    #[cfg(all(wz_atomic_tx, not(wz_face_places), feature = "group"))]
+    #[inline(never)]
+    pub(super) fn each_group_lent(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        reach: Reach<'_>,
+        of: Option<&DroppedOn>,
+        mut on: OnGroup<'_, L, C>,
+    ) {
+        #[cfg(feature = "router")]
+        if self.routes_groups() {
+            return;
+        }
+        let reached = core.groups_reached(reach);
+        #[cfg(feature = "multicast-beside-unicast")]
+        let rows = self.direct.group_rows();
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        let rows = self
+            .direct
+            .get(super::GROUP_PLACE)
+            .map(|row| (super::GROUP_PLACE, row))
+            .into_iter();
+        for (at, row) in rows {
+            if group_at(&core.faces, at).is_none()
+                || reached.is_some_and(|reached| !reached.contains(at))
+                || of.is_some_and(|of| !of.contains(at))
+            {
+                continue;
+            }
+            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+            let lent = row.site.try_lend_under(PlaceKey::under(core), |parts| {
+                on.call(at, parts.tx().group().ok_or(Ok(LegRoom::Absent)))
+            });
+            let goes_on = match lent {
+                Lend::Lent(goes_on) => goes_on,
+                Lend::Empty => on.call(at, self.no_group_part(row)),
+                Lend::Held => on.call(at, Err(Ok(LegRoom::NoRoom))),
+            };
+            if !goes_on {
+                break;
+            }
+        }
+    }
+
+    /// What a group's row whose place holds no send part answers a put sent to every link it
+    /// reaches or to none: the loss of the group's link, which ends the put as it ends any put on
+    /// the row (`Self::lost_group`), or no part in it.
+    #[cfg(all(wz_atomic_tx, feature = "group"))]
+    #[cold]
+    #[inline(never)]
+    fn no_group_part(&self, row: &DirectFace<L, C, Abi>) -> GroupPart<'static, L, C> {
+        Err(self
+            .lost_group(row)
+            .map_or(Ok(LegRoom::Absent), |_| Err(FanoutError::LinkLost)))
     }
 
     /// Note the group at place `at` in the report of the put `put`, where it states one, as its

@@ -333,10 +333,10 @@ mod direct;
 // The leave to write on a face's link through the handle its read keeps apart from the place.
 #[cfg(feature = "interest-answer")]
 mod link_writer;
-// The face's row's acts that a module beside `direct` takes: a group's and the router's, and a
-// send's wait that reads the one its link states.
+// The face's row's acts that a module beside `direct` takes: a group's where its place is taken
+// apart from the session's lock, the router's, and a send's wait that reads the one its link states.
 #[cfg(any(
-    feature = "group",
+    all(feature = "group", not(wz_one_lock)),
     feature = "router",
     all(feature = "link-times", wz_send_waits, not(wz_one_link))
 ))]
@@ -28270,8 +28270,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.dropping().engine.local.drop_tasks();
         // What holds handles of the state goes before it, which the fields' own drop reaches
         // first: the router, whose faces are handles on the rows; the rows; the reader's waker.
+        // The router sends the Final of a query the program still keeps, and that send waits for a
+        // face's place: nothing of the session is held while the router goes.
         #[cfg(feature = "router")]
-        drop((self.router.take(), self.dropping().engine.role_ahead.take()));
+        {
+            let role_ahead = self.dropping().engine.role_ahead.take();
+            drop((self.router.take(), role_ahead));
+        }
         // Each face's place is its row's locked part, so the faces go before the rows they lie in.
         self.dropping().faces.let_go_all();
         // A group's session writes its due in a word of its row, which must outlive it

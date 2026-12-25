@@ -44,6 +44,7 @@
 "z_bytes_from_str 3 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_bytes_from_str 4 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_bytes_from_str 4 sentinel" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+"z_bytes_get_contiguous_view 0 scene-refused" = "stronger crates/wz-integration-tests/tests/system/files/pico_refused_values_twice_and_diff.rs::a_refused_value_is_null_on_wz_and_as_the_program_left_it_on_zenoh_pico"
 "z_bytes_get_contiguous_view 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_bytes_get_contiguous_view 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_bytes_get_contiguous_view 1 loan-of-gravestone" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -1223,6 +1224,11 @@
 # and answers -100, and wz has no link to write one on and answers 0.
 "z_open 0 scene-listener-keep-alive" = "pico-defect `vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `to execute the send for.` by crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs::the_program_driven_reads_answer_as_zenoh_pico_does"
 
+# The one-thread build's `zp_read` of all there is, with four packets on the link. zenoh-pico handles
+# the first and empties the buffer at the next read, so the three that came in with it are lost; wz
+# hands the four.
+"z_open 0 scene-packets-together" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_zbuf_reset(&ztu->_common._zbuf);` against `vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `Read a single packet instead of the whole buffer` by crates/wz-integration-tests/tests/system/files/pico_single_read_twice_and_diff.rs::a_read_hands_the_packets_asked_for_on_wz_alone"
+
 # An InitAck of a wider resolution than offered, and a message that is no InitAck: both libraries
 # answer z_open the same code, and wz tells the listener INVALID in a Close, where zenoh-pico writes
 # nothing. A listener over datagrams then holds its place until its own deadline.
@@ -1236,6 +1242,13 @@
 # one handshake's time leaves the second endpoint undialled in wz and in zenoh. Unstated, wz and the
 # reference try both once and open at 10 s.
 "z_open 0 scene-silent-endpoint-first" = "pico-defect `vendor/zenoh-pico/src/net/session.c` @ `if (!_z_backoff_sleep(&now, timeout_ms, &sleep_ms)) {` against `vendor/zenoh-pico/docs/config.rst` @ `Zenoh-Pico tries them until one succeeds or the configured timeout expires.` by crates/wz-integration-tests/tests/system/files/pico_open_answers_twice_and_diff.rs::a_silent_endpoint_holds_an_open_to_its_timeout"
+
+# The one-thread build's `zp_read` with `single_read`. zenoh-pico decodes a frame whose payload stays
+# a view of the decoding function's own, handles it once that function has returned, and moves past
+# its header alone: built as the reference is, it answers 0 and then -97 and hands no sample. wz hands
+# one packet a read, and the messages of one packet together. A session a thread of the library reads
+# has no such option.
+"z_open 0 scene-single-read" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_z_zbuf_t zbuf = _z_zbuf_view(&ztu->_common._zbuf, to_read);` against `vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `Read a single packet instead of the whole buffer` by crates/wz-integration-tests/tests/system/files/pico_single_read_twice_and_diff.rs::a_read_hands_the_packets_asked_for_on_wz_alone"
 
 # A number is kept: with `tout=400` an idle read the program makes waits 404 to 407 ms on zenoh-pico
 # and 400 ms on wz. In a session a thread of the library reads, it reaches nothing a program or a

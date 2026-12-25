@@ -3505,8 +3505,10 @@ mod tests {
     /// moves it, as does its undeclaration; a key's own declaration and undeclaration move nothing,
     /// though a filter meets the key, and so do a token's; and the first record that tells the peer
     /// answers Interests moves it, whatever it declares.
-    /// The CONTROL is the subscriber on a key the filter meets. Turned red by an entry that answers
-    /// a move whatever key it read, tables that read every key as met
+    /// An id declared again on another key moves it whatever that key, as the one it named is let go
+    /// of. The CONTROL is the subscriber on a key the filter meets. Turned red by an entry that
+    /// answers a move whatever key it read, a declaration that reads its new key alone
+    /// (`Bound::held`), tables that read every key as met
     /// (`SessionTables::write_filters_meet`), or a filter declared that moves no count
     /// (`SessionTables::filter_moves`), or a declaration naming a key of our own space handed none
     /// of it (`LentDeclare::names_own_space`, `LentDeclare::declares_under_an_id`), or a key's
@@ -3594,6 +3596,12 @@ mod tests {
             moves(&mut observer, undeclare(2), None),
             "the met one's undeclaration moves it"
         );
+        assert!(moves(&mut observer, subscriber(3, "topic/a"), None));
+        assert!(
+            moves(&mut observer, subscriber(3, "other/c"), None),
+            "an id declared again lets go of the key the filter met"
+        );
+        assert!(!moves(&mut observer, undeclare(3), None));
         let kexpr = |id| {
             DeclareViewVariant::CodecZenohDeclKexpr(DeclKexprView {
                 id,
