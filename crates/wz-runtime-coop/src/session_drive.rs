@@ -423,8 +423,12 @@ pub trait SessionDatagramLink: LinkReadiness {
     }
 
     /// The session is done with the datagram the link left ([`Self::leave_lent`]): what it lies in
-    /// may be read into again. Does nothing on a link that left none.
-    fn let_go_lent(&self) {}
+    /// may be read into again, but for a place that holds what the link reads next, which stays the
+    /// link's while its session `reads_on`. A session whose walk ends says it does not. Does nothing
+    /// on a link that left none.
+    fn let_go_lent(&self, reads_on: bool) {
+        let _ = reads_on;
+    }
 
     /// The link's session established the lean transport (`transport-lowlatency`, zenoh's
     /// `TransportUnicastLowlatency`): every batch the link writes and reads from now on is framed
@@ -1172,8 +1176,8 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).leave_lent()
     }
 
-    fn let_go_lent(&self) {
-        (**self).let_go_lent()
+    fn let_go_lent(&self, reads_on: bool) {
+        (**self).let_go_lent(reads_on)
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -1286,8 +1290,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).leave_lent()
     }
 
-    fn let_go_lent(&self) {
-        (**self).let_go_lent()
+    fn let_go_lent(&self, reads_on: bool) {
+        (**self).let_go_lent(reads_on)
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -1400,8 +1404,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).leave_lent()
     }
 
-    fn let_go_lent(&self) {
-        (**self).let_go_lent()
+    fn let_go_lent(&self, reads_on: bool) {
+        (**self).let_go_lent(reads_on)
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -5400,8 +5404,8 @@ impl<
             .take_input_now(self.transport, self.peer, now_ms, most, sink)
     }
 
-    fn let_go(&mut self) {
-        self.session.link.let_go_lent();
+    fn let_go(&mut self, reads_on: bool) {
+        self.session.link.let_go_lent(reads_on);
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
@@ -6030,8 +6034,8 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.leave_lent()
     }
 
-    fn let_go_lent(&self) {
-        self.0.let_go_lent()
+    fn let_go_lent(&self, reads_on: bool) {
+        self.0.let_go_lent(reads_on)
     }
 
     #[cfg(feature = "transport-lowlatency")]

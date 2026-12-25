@@ -14,6 +14,11 @@ use wz_session_core::link::{
     LinkDropCause, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxSlot,
 };
 
+#[cfg(wz_room_promises)]
+use wz_session_core::link::records::TxLane;
+#[cfg(wz_room_promises)]
+use wz_session_core::qos::Priority;
+
 use super::{DatagramPeer, StreamFlow};
 use crate::erased_socket::PlacedSockets;
 #[cfg(feature = "multicast-send-hold")]
@@ -359,6 +364,31 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         Some(LinkSendOutcome::Sent)
     }
 
+    /// Whether the link holds room it promised a sender.
+    pub(super) fn promises_room(&self) -> bool {
+        #[cfg(wz_room_promises)]
+        {
+            self.tx.hold().promised() > 0
+        }
+        #[cfg(not(wz_room_promises))]
+        {
+            false
+        }
+    }
+
+    /// Whether the ring has room for a frame past those the link promised room.
+    pub(super) fn has_room_past_promises(&self) -> bool {
+        let tx = self.tx.hold();
+        #[cfg(wz_room_promises)]
+        if tx.promised() > 0 {
+            let past = tx.promised().saturating_add(1);
+            return tx
+                .region()
+                .has_room_for_frames(past, TxLane::of(Priority::DEFAULT));
+        }
+        tx.region().has_room()
+    }
+
     /// The room the link's ring has, waited for within `wait` on a link that keeps frames,
     /// `None` on one that keeps none: the first kept frame's due ends a wait for room its write
     /// frees, and the socket holds the sender until then (`DatagramSocket::hold_for`), each hold
@@ -392,11 +422,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 }
                 continue;
             }
-            if self.tx.hold().region().has_room() {
+            if self.has_room_past_promises() {
                 break LinkRoom::Free;
             }
             let Some(due_us) = self.paced_due_us() else {
-                break LinkRoom::Free;
+                // The rest of the ring is lent to the session's own sends, or promised.
+                break if self.promises_room() {
+                    LinkRoom::Congested
+                } else {
+                    LinkRoom::Free
+                };
             };
             let step_us = left_us.min(due_us.saturating_sub(peer.paced.told_us.get()));
             if step_us == 0 {

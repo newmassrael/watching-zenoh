@@ -470,10 +470,10 @@
             "fragment-first-after-gap": {
               "description": "What a node does with a fragment that carries the First marker when a message is still open on the fragment's channel and the fragment's sequence number does not follow the last fragment of that message: the message after a lost final fragment, say.",
               "enum": [
-                "drop",
-                "restart"
+                "restart",
+                "drop"
               ],
-              "default": "drop",
+              "default": "restart",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1641,10 +1641,10 @@
               "description": "How many queries a peer sent over one link the node remembers the key form of at once, so that its replies name the key as the query did, when the link names keys by the shared key ids.",
               "type": "integer",
               "minimum": 1,
-              "maximum": 4294967295,
+              "maximum": 1024,
               "default": 16,
               "x-zext-kind": "parameter",
-              "x-zext-storage": "quota",
+              "x-zext-storage": "both",
               "x-zext-scope": "link",
               "x-zext-binding-heap": "open",
               "x-zext-binding-fixed": "open",

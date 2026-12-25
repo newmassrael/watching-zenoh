@@ -3364,6 +3364,41 @@ fn a_late_publisher_no_source_row_is_left_for_has_its_history_asked_for() {
     assert_eq!(script.get_count(), 3 + rows, "nothing is owed any more");
 }
 
+/// A publisher whose token the engine had no row for has its history asked for by the get of every
+/// publisher's; however many are missed while that get is out, one more is asked at its end, and
+/// none after that. A token on no publisher's key asks nothing. Turned red by a missed token that
+/// asks nothing, or by a get for each one missed.
+#[test]
+fn the_histories_of_missed_tokens_are_asked_for_by_one_get() {
+    let script = Script::new(1);
+    let (_subscriber, _delivered, _misses) = told_of_room(&script);
+    script.end_leg(0, 0);
+    let row = EntityRow::from_bits(script.columns.lock().unwrap()[0].0);
+    let missed = |keyexpr: &str| {
+        script.walk_column(
+            row,
+            Entry::TokenMissed(&LivelinessSample {
+                kind: LivelinessSampleKind::Put,
+                keyexpr,
+                token_id: 1,
+            }),
+        );
+    };
+    missed("demo/other");
+    assert_eq!(script.get_count(), 1, "CONTROL: the startup get alone");
+    missed("demo/data/@adv/pub/2/7/_");
+    assert_eq!(script.get_count(), 2);
+    for at in 3..9 {
+        missed(&format!("demo/data/@adv/pub/{at}/7/_"));
+    }
+    assert_eq!(script.get_count(), 2, "one is out");
+    script.end_leg(1, 0);
+    assert_eq!(script.get_count(), 3, "one for the rest");
+    script.end_leg(2, 0);
+    assert_eq!(script.get_count(), 3, "nothing is owed any more");
+    assert_eq!(keys_asked(&script)[1..], ["demo/data/@adv/**"; 2]);
+}
+
 /// A source's job whose start its engine refuses is not taken as started: the next history end
 /// starts it, as each upstream's history end spawns the job of a source that has none (zenoh's
 /// spawns every source's). Turned red by a refused start that marks the source's job as running

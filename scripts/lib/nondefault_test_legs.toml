@@ -2364,6 +2364,12 @@
 "wz-capi-coop:tests::faces::a_watcher_is_told_what_the_link_of_the_face_said:36969f89 session-extqos" = ""
 "wz-capi-coop:tests::faces::a_watcher_is_told_what_the_link_of_the_face_said:36969f89 told-link-facts" = ""
 
+# The filters' scopes where a publisher may be declared for one node (`publish-target`): its put is
+# kept for that node's face. The faces share the session's send lock in this form.
+"wz-capi-coop:tests::filter_scope:::4980712b" = "wz-capi-coop|hook|tests::filter_scope::|"
+"wz-capi-coop:tests::filter_scope:::4980712b listen" = ""
+"wz-capi-coop:tests::filter_scope:::4980712b publish-target" = ""
+
 # The same build's write filter under the `fixed-keys` profile, whose deployments share a key
 # dictionary (`tests::filter_scope::`, the module path; the module asks `listen`).
 "wz-capi-coop:tests::filter_scope:::da050f60" = "wz-capi-coop|hook|tests::filter_scope::|"
@@ -3276,7 +3282,8 @@
 # the link whose settled band holds it, both ways, and each link's row says what it lost
 # (`link-facts`), and a buffer of shared memory (`transport-shm`) is acknowledged to the peer of
 # the link it came in on, read off the links' handoffs (`router`, whose build lends a link's
-# session by its row).
+# session by its row). The program's hold of every link's transmit admission (`transmit-hold`)
+# holds a face of two links by the face's own place.
 "wz-capi-coop:tests::multilink_join:::e962b14e" = "wz-capi-coop|hook|tests::multilink_join::|"
 "wz-capi-coop:tests::multilink_join:::e962b14e connectivity" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e gossip" = ""
@@ -3284,6 +3291,7 @@
 "wz-capi-coop:tests::multilink_join:::e962b14e listen" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e router" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e session-extqos" = ""
+"wz-capi-coop:tests::multilink_join:::e962b14e transmit-hold" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-multilink" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-shm" = ""
 
@@ -3361,6 +3369,12 @@
 "wz-capi-coop:tests::node_heap:::3feac5e3" = "wz-capi-coop|hook|tests::node_heap::|"
 "wz-capi-coop:tests::node_heap:::3feac5e3 host-pages" = ""
 "wz-capi-coop:tests::node_heap:::3feac5e3 router" = ""
+
+# The same with gossip, whose lists the router numbers after the session's as it takes them over.
+"wz-capi-coop:tests::node_heap:::6ba8dde2" = "wz-capi-coop|hook|tests::node_heap::|"
+"wz-capi-coop:tests::node_heap:::6ba8dde2 gossip" = ""
+"wz-capi-coop:tests::node_heap:::6ba8dde2 host-pages" = ""
+"wz-capi-coop:tests::node_heap:::6ba8dde2 router" = ""
 
 # A build of the key-wire forms without `keyexpr-declare-on-use` refuses `on-use` at the open,
 # for the session and for an endpoint. NOT YET MEASURED.
@@ -5777,6 +5791,7 @@
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489" = "wz-capi-pico|hook|files::dtls_coop_roundtrip::|"
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 link-dtls" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 object-pool" = ""
+"wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 time-base" = ""
 
 # A reply and a sample with no encoding after one with an encoding, between two sessions of
 # the simulated world of `it` (`files::encoding_absent_reads_as_default::`): the program's
@@ -6176,6 +6191,7 @@
 # which names no tty of a host, refused at the dial. Nothing leaves the host.
 "wz-capi-pico:files::serial_link_roundtrip:::44b748a3" = "wz-capi-pico|hook|files::serial_link_roundtrip::|"
 "wz-capi-pico:files::serial_link_roundtrip:::44b748a3 object-pool" = ""
+"wz-capi-pico:files::serial_link_roundtrip:::44b748a3 time-base" = ""
 "wz-capi-pico:files::serial_link_roundtrip:::44b748a3 transport-link-serial" = ""
 
 # The cooperative engine without a read task (no `multi-thread`), as the row above builds it:
@@ -6255,6 +6271,7 @@
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d multi-thread" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d object-pool" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d peer" = ""
+"wz-capi-pico:files::tls_link_auth_identifier:::6780813d time-base" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d tls-mbedtls" = ""
 
 # The `unixpipe/` link on the cooperative engine, the default one: the host's named FIFOs
@@ -6262,6 +6279,7 @@
 # dial reserved and the listener confirmed. Nothing leaves the host.
 "wz-capi-pico:files::unixpipe_link_roundtrip:::82baee3d" = "wz-capi-pico|hook|files::unixpipe_link_roundtrip::|"
 "wz-capi-pico:files::unixpipe_link_roundtrip:::82baee3d object-pool" = ""
+"wz-capi-pico:files::unixpipe_link_roundtrip:::82baee3d time-base" = ""
 "wz-capi-pico:files::unixpipe_link_roundtrip:::82baee3d transport-link-unixpipe" = ""
 "wz-capi-pico:files::unixpipe_listen_multiclient:::82baee3d" = "wz-capi-pico|hook|files::unixpipe_listen_multiclient::|"
 "wz-capi-pico:files::unixpipe_listen_multiclient:::82baee3d object-pool" = ""
@@ -6272,6 +6290,7 @@
 "wz-capi-pico:files::ws_link_roundtrip:::4914b4f3" = "wz-capi-pico|hook|files::ws_link_roundtrip::|"
 "wz-capi-pico:files::ws_link_roundtrip:::4914b4f3 object-pool" = ""
 "wz-capi-pico:files::ws_link_roundtrip:::4914b4f3 peer" = ""
+"wz-capi-pico:files::ws_link_roundtrip:::4914b4f3 time-base" = ""
 "wz-capi-pico:files::ws_link_roundtrip:::4914b4f3 transport-link-ws" = ""
 
 # A sample, a query and a reply, and each kept copy, name the link's peer (`link-peer`).
@@ -7945,7 +7964,7 @@
 
 # A stream link's promise of room on its ring (`room-promises`), which a publish that reaches all
 # of its faces or none asks of each face, answered through the link's body: a stream's held, a
-# datagram link's the trivial one. The ring's own leg is `stream_link::tests::`'s below.
+# datagram link's what its socket takes. The ring's own leg is `stream_link::tests::`'s below.
 "wz-runtime-coop:link_body::tests:::561b2707" = "wz-runtime-coop|hook|link_body::tests::|"
 "wz-runtime-coop:link_body::tests:::561b2707 room-promises" = ""
 
