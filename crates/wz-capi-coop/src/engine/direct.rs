@@ -285,7 +285,7 @@ pub(super) use row_site::RowSite;
 #[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
 use wz_runtime_coop::once_rows::OnceRows;
 #[cfg(feature = "queryable")]
-use wz_session_core::driver_loop::AskPlace;
+use wz_session_core::driver_loop::{AskPlace, AskRoom};
 #[cfg(feature = "group")]
 use wz_session_core::response_sink::FaceSink;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
@@ -1267,13 +1267,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             Some(false) => {
                 if let Some((rid, qos)) = wz_session_core::query::request_final(record) {
                     let qos = engine.wire_dialect.final_qos(qos);
-                    let to = wz_session_core::query_plane::UnsentFinal::of(
-                        self.records.generation,
-                        rid,
-                        at,
-                        qos,
-                    );
-                    self.records.leave_refused(to);
+                    self.records.leave_refused(rid, qos);
                 }
                 None
             }
@@ -2406,7 +2400,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let face = self.records.face;
         let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
         let mut hand = held.0.hand();
-        let mut arriving = super::queries::Arriving::of(&self.engine.plane, &self.records);
+        let mut arriving = super::queries::Arriving::of(self.engine, &self.records);
         let mut pinned = hand.pin_request(face, record, &mut room, &mut arriving);
         match &mut pinned {
             // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
@@ -2417,7 +2411,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let query = unsafe { super::past_the_lock(query, record) };
                 self.engine.hand_query(held, &self.records, query);
             }
-            Ok(None) => self.engine.answer_refused(&self.records, &arriving),
+            // What it owes was told as it was read (`Arriving`).
+            Ok(None) => {}
             Err(wz_session_core::driver_loop::OwedToProjection) => {
                 if wz_session_core::driver_loop::OwedToProjection::BUILT {
                     self.engine
@@ -5317,7 +5312,8 @@ pub(super) struct RowRoom<V>(core::cell::UnsafeCell<MaybeUninit<V>>);
 // holds one of those reached. The room of the row's gates holds words of that kind
 // (`LinkWord`): the target's atomic word wherever a thread but the program's reaches them
 // (`crate::form::UnderCoreLock`'s and `UnderFaceLocks`' holders), a cell only in the form of
-// one thread (no `threads`), whose every reader and writer of them is that thread.
+// one thread (no `threads`), whose every reader and writer of them is that thread. The room of the
+// Query a walk leaves is reached under the row's read slot alone (`RowBody::ask_room`).
 unsafe impl<V> Send for RowRoom<V> {}
 // SAFETY: as `Send`.
 unsafe impl<V> Sync for RowRoom<V> {}
@@ -5332,6 +5328,28 @@ impl<V> RowRoom<V> {
     fn room(&self) -> NonNull<MaybeUninit<V>> {
         // SAFETY: a cell's pointer is never null.
         unsafe { NonNull::new_unchecked(self.0.get()) }
+    }
+}
+
+/// What ends a face's row: the room of the link placed in it, and past it the room the row's walks
+/// leave a Query in (`AskPlace`), as declared (`repr(C)`): last, so an open writes no page for a
+/// room a link's first Query writes first.
+#[repr(C)]
+pub(super) struct RowBody<B> {
+    link: RowRoom<B>,
+    /// The Query a walk of the row's link or group left last, reached under the row's read slot
+    /// alone (`RowBody::ask_room`).
+    #[cfg(feature = "queryable")]
+    asked: RowRoom<AskRoom>,
+}
+
+#[cfg(feature = "queryable")]
+impl<B> RowBody<B> {
+    /// The room a walk of the row leaves a Query in: one for each row, reached by the holder of the
+    /// row's read slot alone, so no two walks ever leave theirs in one.
+    #[inline(always)]
+    fn ask_room(&self) -> NonNull<AskRoom> {
+        self.asked.place()
     }
 }
 
@@ -6927,7 +6945,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the place lies in the row, which is kept while the session is, and holds no link
         // while a dial is begun or answered (above); the session's lock, which a dial is asked
         // under, lets nothing else write it.
-        unsafe { InPlace::new(self.body.room()) }
+        unsafe { InPlace::new(self.body.link.room()) }
     }
 
     /// Whether the row's place for a link holds none of its last link: the row's state says the
@@ -8941,7 +8959,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .transport
             .links
             .end_dial(&mut state.faces, at, row)
-            .map(|endpoint| EndpointAt::from(&endpoint))
     }
 
     /// Why the handshake ended is read off its link before the link goes; the record lets go of
@@ -9115,8 +9132,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.join_times(state);
         }
         let transport = &state.engine.transport;
-        // The node the dial is made for, as its link's handshake is told it (`dialled_for`).
-        let node = dialled_for(Some(&DialEndpoint::Listed(row)), state.engine.found_node());
+        // The node the dial is made for, as its link's handshake is told it (`Session::made_on`).
+        let node = state.engine.found_node();
         transport.life_times(transport.endpoints.dial_text(row), node.as_ref())
     }
 
@@ -14235,9 +14252,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             pump.note_step(true);
             return Took::of_step(0, || false);
         };
-        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`).
+        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`), and
+        // the row's read slot, held for the step, keeps its room from every other walk.
         #[cfg(feature = "queryable")]
-        let mut asked = unsafe { AskPlace::under_walk() };
+        let mut asked = unsafe { AskPlace::under_walk(face.body.ask_room()) };
         let mut hand = DirectSink::group(
             self,
             #[cfg(any(wz_owes_answers, feature = "interest-answer", wz_place_waits))]
@@ -15538,6 +15556,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// The rooms the walks of the session's faces leave a Query in (`RowBody::ask_room`), read and
+    /// written as bytes while nothing reads the session. Compiled where its reader is:
+    /// `tests::direct_receive`.
+    #[cfg(all(test, feature = "std", feature = "push", feature = "queryable"))]
+    pub(crate) fn ask_rooms(&self) -> std::vec::Vec<NonNull<AskRoom>> {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        {
+            self.direct
+                .walked()
+                .map(|face| face.body.ask_room())
+                .collect()
+        }
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        {
+            std::vec![self.direct.dial().ask_room()]
+        }
+    }
+
     /// The walk of the link's row `read` of `face` at the reading of `pass`: `input` walked by the row's receive
     /// (`LinkRx`), each record handed to the hand of the row (`DirectSink`), made of the link's
     /// records beside the receive (`Self::hand_of`), and holding `held`, the session's lock the
@@ -15564,9 +15600,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`); the
         // walk asks it after the take that left a Query (`FaceRead`'s run), before the link is asked
         // for more, and the row's read slot, held for the walk, keeps the link and its buffer from
-        // every other reader and from their end.
+        // every other reader and from their end, and the row's room from every other walk.
         #[cfg(feature = "queryable")]
-        let mut asked = unsafe { AskPlace::after_take() };
+        let mut asked = unsafe { AskPlace::after_take(face.body.ask_room()) };
         #[cfg(not(feature = "router"))]
         {
             read.walk_beside(input, pass.now_ms, as_rx, |records| {
@@ -15630,9 +15666,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn hand_kept_of(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
         if let RowRecords::Link(records) = slot.beside_mut() {
-            // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`).
+            // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`),
+            // and the row's read slot, held as `slot`, keeps its room from every other walk.
             #[cfg(feature = "queryable")]
-            let mut asked = unsafe { AskPlace::under_walk() };
+            let mut asked = unsafe { AskPlace::under_walk(face.body.ask_room()) };
             DirectSink::link(
                 self,
                 face,
@@ -16983,17 +17020,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return LinkInput::HandshakeRefused(Refused::Endpoint);
             }
         };
-        // The endpoint is the one the life's row names unless the dial named one apart: the life
-        // stands at the dial that made the link until its handshake is told begun. A taken link's
-        // is its port's.
-        let (endpoint, role) = match made {
-            MadeLink::Dialled(named) => (
-                Some(DialEndpoint::of(place.life.endpoint_row(), named)),
-                SessionRole::Initiator,
-            ),
-            #[cfg(feature = "listen")]
-            MadeLink::Taken(port) => (port.map(DialEndpoint::Port), SessionRole::Acceptor),
-        };
         // The last link goes first, its parts let go of under the hold.
         face.drop_recorded_link(
             state,
@@ -17010,18 +17036,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             state,
             opened,
-            role,
-            endpoint.as_ref(),
+            made,
         ) {
             Ok(()) => {
                 #[cfg(all(test, wz_owners, feature = "listen"))]
-                if role == SessionRole::Acceptor {
+                if made.role() == SessionRole::Acceptor {
                     self.takes.links_taken.fetch_add(1, Ordering::Relaxed);
                 }
                 LinkInput::HandshakeBegun
             }
             #[cfg(feature = "listen")]
-            Err(_) if role == SessionRole::Acceptor => LinkInput::Ended,
+            Err(_) if made.role() == SessionRole::Acceptor => LinkInput::Ended,
             Err(refused) => {
                 let why = match refused {
                     TransportRefusal::EntropyUnavailable => Refused::Fatal,
@@ -17248,7 +17273,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The session of the link `opened`, run in `role` and dialled to or taken on `endpoint`,
+    /// The text of the endpoint the link `made` for the face at `at` was dialled to or taken on, read
+    /// where the session keeps it, and the node it was dialled for, whose zid its InitAck must
+    /// carry (`DialNamed::dialled_for`; `found` is the lookup's). The endpoint is the one the
+    /// life's row names unless the dial named one apart: the life stands at the dial that made the
+    /// link until its handshake is told begun. A taken link's is its port's, and it was dialled for
+    /// no node.
+    fn made_on<'s>(
+        faces: &'s FaceTable<FaceRec<C, L, Abi>>,
+        texts: &'s wz_runtime_coop::faces::EndpointTexts<crate::StatePolicy>,
+        (at, made): (usize, MadeLink),
+        found: Option<wz_runtime_coop::faces::NodeZid>,
+    ) -> (Option<&'s str>, Option<wz_runtime_coop::faces::NodeZid>) {
+        match made {
+            MadeLink::Dialled => match faces.face(at) {
+                Some(place) => {
+                    let row = place.life.endpoint_row();
+                    match place.dial.as_ref() {
+                        Some(dial) => (
+                            Some(dial.endpoint_text(row, texts)),
+                            dial.name().dialled_for(found),
+                        ),
+                        None => (Some(texts.dial_text(row)), found),
+                    }
+                }
+                None => (None, None),
+            },
+            #[cfg(feature = "listen")]
+            MadeLink::Taken(port) => (port.map(|row| texts.listen_text(row)), None),
+        }
+    }
+
+    /// The session of the link `opened`, made as `made` says, on the endpoint `Self::made_on` reads,
     /// built in the place of `row`'s face for it, under the caller's hold of that place where a
     /// send of another thread may hold it, and held by the face's link in its handshake, the row's
     /// last link let go of by the caller first (`DirectFace::drop_link`). Never inlined, for the stack: what is built here
@@ -17259,8 +17315,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: RowPlacing<'_, '_, L, C, Abi>,
         state: &mut EngineState<L, C, Abi>,
         opened: PlacedOf<FaceRec<C, L, Abi>>,
-        role: SessionRole,
-        endpoint: Option<&DialEndpoint>,
+        made: MadeLink,
     ) -> Result<(), TransportRefusal> {
         let RowPlacing {
             face,
@@ -17290,7 +17345,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "link-tasks")]
         self.paths.place(
             face.at(),
-            endpoint.map(|endpoint| endpoint.text(&state.engine.transport.endpoints)),
+            Self::made_on(
+                &state.faces,
+                &state.engine.transport.endpoints,
+                (face.at(), made),
+                None,
+            )
+            .0,
         );
         // The one value of the link's parameters, written in the kernel's place of the row, which
         // the room's last session left holding nothing, the endpoint's statements written over it
@@ -17361,14 +17422,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .filter(|filters| !filters.is_empty()),
             program_sender: self.program_sender(),
         };
+        let (endpoint, node) = Self::made_on(
+            &state.faces,
+            &state.engine.transport.endpoints,
+            (face.at(), made),
+            state.engine.found_node(),
+        );
         let placed = state.engine.transport.place_wire(
             &mut calls,
             opened,
             OpenedAs {
                 face: face_id,
-                role,
+                role: made.role(),
                 endpoint,
-                node: dialled_for(endpoint, state.engine.found_node()),
+                node,
                 dial_role: face_id == DIAL_FACE,
             },
             params,
@@ -17621,7 +17688,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.rows_passed_over.fetch_add(1, Ordering::Relaxed);
             return faces_added::RowFor::Held;
         }
-        faces_added::RowFor::Free(face.body.room())
+        faces_added::RowFor::Free(face.body.link.room())
     }
 
     /// Take the connections that wait on the ports the session listens on, the ports `found` marks
@@ -17682,17 +17749,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             // The link goes with its owner, unread, out of the row it was written
                             // in where the table gives it no face.
                             if let Ok(at) = core.take_face(place, row) {
-                                // A taken link's endpoint is its port's (`Accepted::Link`): the
-                                // port's row is all the record keeps of it.
-                                let on = endpoint.and_then(|endpoint| match endpoint {
-                                    DialEndpoint::Port(row) => Some(row),
-                                    _ => None,
-                                });
                                 // Read anew: the turn's callbacks ran since its reading, and the
                                 // peer's handshake is timed from here.
                                 let now_us = core.now_us();
                                 if let Some(place) = core.faces.get_mut(at) {
-                                    place.link = Link::Made((opened, MadeLink::Taken(on)));
+                                    place.link = Link::Made((opened, MadeLink::Taken(endpoint)));
                                     // Told under this hold, so the next link taken counts its
                                     // handshake. It asks for nothing of the session.
                                     let _ = place.life.input(
@@ -20891,9 +20952,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         else {
             return None;
         };
-        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`).
+        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`), and
+        // the row's read slot, held here, keeps its room from every other walk.
         #[cfg(feature = "queryable")]
-        let mut asked = unsafe { AskPlace::under_walk() };
+        let mut asked = unsafe { AskPlace::under_walk(row.body.ask_room()) };
         let mut sink = DirectSink::group(
             self,
             #[cfg(any(wz_owes_answers, feature = "interest-answer", wz_place_waits))]

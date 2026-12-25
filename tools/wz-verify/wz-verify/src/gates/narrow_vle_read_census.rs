@@ -234,6 +234,9 @@ pub const ADJUDICATED: &[(&str, &str, &str)] = &[
 /// Readers kept on purpose with nothing calling them: key -> why.
 pub const KEPT_WITHOUT_CALLER: &[(&str, &str)] = &[];
 
+/// What the name of every cursor reader holds.
+const READER: &str = "vle_u";
+
 /// A cursor reader's declaration, where a width enters this tree.
 static WIDTH_DECL: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\bfn\s+(?:read_)?vle_u(\d+)\s*\(", pyre::NONE));
@@ -359,7 +362,16 @@ pub fn census_text(
     widths: &[String],
 ) -> Result<BTreeMap<String, String>, String> {
     let call_re = call_pattern(widths)?;
+    Ok(calls_in(rel, src, &call_re))
+}
+
+/// [`census_text`] by the pattern of the widths' calls.
+fn calls_in(rel: &str, src: &str, call_re: &Re) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
+    // Every call names a reader.
+    if !src.contains(READER) {
+        return found;
+    }
     let lines = py::splitlines(src);
     for (lineno, (line, enclosing)) in lines.into_iter().zip(enclosing_fns(src)).enumerate() {
         if py::lstrip(line).starts_with("//") {
@@ -376,7 +388,7 @@ pub fn census_text(
             .entry(format!("{rel}::{enclosing}::{field}"))
             .or_insert_with(|| format!("{rel}:{}", lineno + 1));
     }
-    Ok(found)
+    found
 }
 
 /// Site key -> `<path>:<line>` for every narrow VLE read of `sources`, the widths pooled over all
@@ -388,9 +400,10 @@ pub fn census(sources: &[(String, &str)]) -> Result<BTreeMap<String, String>, St
     }
     let mut widths: Vec<String> = widths.into_iter().collect();
     widths.sort_by_key(|w| width(w));
+    let call_re = call_pattern(&widths)?;
     let mut found = BTreeMap::new();
     for (rel, src) in sources {
-        found.extend(census_text(rel, src, &widths)?);
+        found.extend(calls_in(rel, src, &call_re));
     }
     Ok(found)
 }
@@ -398,7 +411,7 @@ pub fn census(sources: &[(String, &str)]) -> Result<BTreeMap<String, String>, St
 /// `<path>:<line>` of every call to `name` that is not inside its own body.
 pub fn callers_outside(name: &str, sources: &[(String, &str)]) -> Vec<String> {
     let mut out = Vec::new();
-    for (rel, src) in sources {
+    for (rel, src) in sources.iter().filter(|(_, src)| src.contains(name)) {
         let lines = py::splitlines(src);
         for (lineno, (line, enclosing)) in lines.into_iter().zip(enclosing_fns(src)).enumerate() {
             if py::lstrip(line).starts_with("//") || enclosing == name {

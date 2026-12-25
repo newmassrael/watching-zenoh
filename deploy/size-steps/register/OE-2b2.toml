@@ -1,0 +1,24 @@
+title = "a dial's name lies in its face's row until the link it made is placed"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.2"
+status = "branch"
+branch = "dial-settle-1225"
+change = "I5bdc351787bee1f72f04b5c68bda79a0a59ec018"
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner"
+# The second of OE-2b, and it does not win the open call: it takes 128 instructions of 68,714.
+# Measured is this step alone, by subtraction: the branch reads nostd -1904, api -1712, pdef -1616
+# against main 0d401aa54ed, which held neither ST-8j3 nor OE-2b1, and their own measures are taken
+# off. The branch's sums are measured; the step's share is as exact as that sum of three is.
+# It pays the 544 B of api that ST-8j2 owes, and 688 of the 808 of pdef; nostd, whose dial names
+# nothing apart, had no copy to lose, and its 186 stand.
+estimate = [-700, 0]
+measured = ["nostd=+32", "api=-688", "pdef=-688"]
+deletes = [
+    "DialEndpoint, a dial's or a port's endpoint as a value that held its text",
+    "Dial::take_endpoint and Dial::end_in, the name moved out of the dial",
+    "MadeLink::Dialled's payload, the name kept a second time beside the link made",
+    "dialled_for of the engine, the node read off the moved name",
+]
+after = ["OE-2b1", "ST-8j3"]

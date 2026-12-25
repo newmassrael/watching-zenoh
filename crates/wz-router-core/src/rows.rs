@@ -14,7 +14,9 @@
 //! another version shares are copied first, the leaf and the nodes above it and no more. Which of
 //! the two a router does is its table-sharing policy's, and the code is the same.
 //!
-//! The leaves are kept until the last row goes: what they take is the most rows held at once.
+//! The leaves are kept until the last row goes: what they take is the most rows held at once. Rows
+//! that come and go with the traffic keep them past it ([`Rows::take`]), so that a table that empties
+//! after each of them does not make its first leaf again for the next.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -74,10 +76,9 @@ impl<T> SharedVec<T> {
         (at >> (BITS * level)) & (WIDTH - 1)
     }
 
+    /// The item at `at`, which is one below the length: past it, another's or none.
     fn get(&self, at: usize) -> Option<&T> {
-        if at >= self.len {
-            return None;
-        }
+        debug_assert!(at < self.len);
         let mut node = self.root.as_deref()?;
         let mut level = self.height;
         loop {
@@ -214,6 +215,23 @@ impl<T> Rows<T> {
         self.held == 0
     }
 
+    /// The place the next row is put in.
+    pub(crate) fn next_place(&self) -> Place {
+        self.free.unwrap_or_else(|| Place::nth(self.slots.len))
+    }
+
+    /// The row at `place`, which may be of a row taken out: `None`, or the row put there since.
+    #[inline]
+    pub(crate) fn get(&self, place: Place) -> Option<&T> {
+        if place.at() >= self.slots.len {
+            return None;
+        }
+        match self.slots.get(place.at()) {
+            Some(Slot::Held(row)) => Some(row),
+            _ => None,
+        }
+    }
+
     /// Every row with its place, in the order of the places.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Place, &T)> + '_ {
         (0..self.slots.len).filter_map(|at| match self.slots.get(at) {
@@ -227,11 +245,11 @@ impl<T: Clone> Rows<T> {
     /// Put `row` in a place, and say which.
     pub(crate) fn insert(&mut self, row: T) -> Place {
         self.held += 1;
-        let Some(place) = self.free else {
-            let place = Place::nth(self.slots.len);
+        let place = self.next_place();
+        if self.free.is_none() {
             self.slots.push(Slot::Held(row));
             return place;
-        };
+        }
         let slot = self.slots.get_mut(place.at()).expect("a freed place");
         let Slot::Free(before) = core::mem::replace(slot, Slot::Held(row)) else {
             unreachable!("a place on the free list holds no row");
@@ -242,16 +260,21 @@ impl<T: Clone> Rows<T> {
 
     /// Take the row at `place` out. The place may be given to another row from here on.
     pub(crate) fn remove(&mut self, place: Place) -> T {
+        let row = self.take(place);
+        if self.held == 0 {
+            *self = Self::new();
+        }
+        row
+    }
+
+    /// [`Self::remove`], the leaves kept after the last row too.
+    pub(crate) fn take(&mut self, place: Place) -> T {
         let slot = self.slots.get_mut(place.at()).expect("a place of these");
         let Slot::Held(row) = core::mem::replace(slot, Slot::Free(self.free)) else {
             unreachable!("a place named holds its row");
         };
         self.held -= 1;
-        if self.held == 0 {
-            *self = Self::new();
-        } else {
-            self.free = Some(place);
-        }
+        self.free = Some(place);
         row
     }
 
@@ -306,23 +329,26 @@ pub(crate) trait Chained {
 #[derive(Clone)]
 pub(crate) struct Chains {
     heads: SharedVec<Option<Place>>,
+    /// The bits of a hash that number a chain: one less than the least power of two no less than
+    /// the chains. Kept, as every lookup asks it and only a chain added moves it.
+    mask: usize,
 }
 
 impl Chains {
     pub(crate) const fn new() -> Self {
         Self {
             heads: SharedVec::new(),
+            mask: 0,
         }
     }
 
     /// The chain of `hash`, of a table that has one.
     fn chain_of(&self, hash: u32) -> usize {
-        let mask = self.heads.len.next_power_of_two() - 1;
-        let chain = hash as usize & mask;
+        let chain = hash as usize & self.mask;
         if chain < self.heads.len {
             chain
         } else {
-            chain & (mask >> 1)
+            chain & (self.mask >> 1)
         }
     }
 
@@ -370,6 +396,7 @@ impl Chains {
     fn split<T: Chained + Clone>(&mut self, rows: &mut Rows<T>) {
         let added = self.heads.len;
         self.heads.push(None);
+        self.mask = self.heads.len.next_power_of_two() - 1;
         if added == 0 {
             return;
         }
@@ -390,6 +417,11 @@ impl Chains {
             *self = Self::new();
             return;
         }
+        self.unlink(rows, place);
+    }
+
+    /// [`Self::leave`] for a row that [`Rows::take`] takes out: the chains stay as the leaves do.
+    pub(crate) fn unlink<T: Chained + Clone>(&mut self, rows: &mut Rows<T>, place: Place) {
         let (hash, next) = (rows[place].hash(), rows[place].next());
         let mut at = self.first(hash).expect("the row is in its chain");
         if at == place {
@@ -486,6 +518,35 @@ mod tests {
         assert_eq!(rows.insert(7).at(), 0);
     }
 
+    /// Rows taken and not removed leave their leaves and chains to the rows after them, each still in
+    /// a place of its own and found. Turned red by a [`Rows::take`] or a [`Chains::unlink`] that
+    /// starts over with the last row, or that loses the place it freed.
+    #[test]
+    fn rows_taken_leave_their_leaves_to_the_next() {
+        let mut rows: Rows<Row> = Rows::new();
+        let mut chains = Chains::new();
+        for round in 0..3 {
+            let places: Vec<Place> = (0..40)
+                .map(|key| {
+                    let place = rows.insert(row(key));
+                    chains.enter(&mut rows, place);
+                    place
+                })
+                .collect();
+            assert_eq!(rows.slots.len, 40, "round {round} makes no row of its own");
+            for (key, place) in (0..).zip(&places) {
+                let found = chains.find(&rows, row(key).hash(), |held| held.key == key);
+                assert_eq!(found.map(|(at, _)| at), Some(*place));
+            }
+            for place in places {
+                chains.unlink(&mut rows, place);
+                rows.take(place);
+            }
+            assert!(rows.is_empty() && rows.slots.root.is_some());
+            assert_eq!(chains.heads.len, 40);
+        }
+    }
+
     /// Every row is found by its key and no other after each insertion and each removal, while the
     /// table grows from none past a power of two. Turned red by a split that leaves a row in the
     /// chain it was read from, or a removal that cuts a chain.
@@ -511,6 +572,11 @@ mod tests {
                     "{held} at {key}"
                 );
             }
+            assert_eq!(
+                chains.mask + 1,
+                chains.heads.len.next_power_of_two(),
+                "the mask at {key}"
+            );
             assert_eq!(find(&rows, &chains, key + 1), None);
         }
         assert_eq!(chains.heads.len, 300, "a chain a row");

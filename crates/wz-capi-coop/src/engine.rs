@@ -155,10 +155,9 @@ use wz_capi_port::Refusal as Declined;
 use wz_capi_port::{Tick, TickerId};
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_runtime_coop::faces::CloseDrain;
-use wz_runtime_coop::faces::DialNamed;
 use wz_runtime_coop::faces::{
-    DialEndpoint, FacePlaces, FaceSession, LendsSession, Link, LinkSupervisor, PeerLink, RowsLent,
-    WaitRows, DIAL_LOOK_MS,
+    FacePlaces, FaceSession, LendsSession, Link, LinkSupervisor, PeerLink, RowsLent, WaitRows,
+    DIAL_LOOK_MS,
 };
 use wz_session_core::peer_row::{PeerLocked, PeerParts, PeerRow};
 // The rows of the session's ports, lent by the open or taken on use.
@@ -1198,21 +1197,6 @@ impl CoopConfig {
     /// Whether the dial role's walk looks its node up ([`DialFrom::LookedUp`]).
     pub(crate) const fn looks_up(&self) -> bool {
         self.dial_from.looks_up()
-    }
-}
-
-/// The node a link dialled to `endpoint` is made for, whose zid its InitAck must carry: each of
-/// the session's own endpoints where a lookup found them as a node's (`found`,
-/// [`DialFrom::LookedUp`]), and an endpoint named apart for a node (`listen`); `None` for one
-/// named apart for no node, a link taken on a port and one with no endpoint.
-pub(crate) fn dialled_for(
-    endpoint: Option<&DialEndpoint>,
-    found: Option<[u8; 16]>,
-) -> Option<[u8; 16]> {
-    match endpoint? {
-        DialEndpoint::Listed(_) => found,
-        #[cfg(feature = "listen")]
-        named_or_port => named_or_port.node(),
     }
 }
 
@@ -8759,28 +8743,29 @@ impl<Rec: registry::RowParts, Abi: EngineCallbacks, Eng, Held> SessionParts
 #[cfg(feature = "listen")]
 type BodyRoom<L> = core::ptr::NonNull<core::mem::MaybeUninit<<L as SessionLinks<LinkCount>>::Body>>;
 
-/// What a face's record keeps of the endpoint of a link made for the face and not placed yet
-/// (`Link::Made`), and so which role its session is placed in (`Session::begin_handshake`).
-/// A build without `listen` takes no link off a port, and keeps nothing.
-// The record keeps the room of the dial's variant whichever it holds, so the taken variant costs
-// no room of its own (the assert below), and boxing the dial's would take the heap the engine never
-// takes: clippy weighs the variants apart all the same.
-#[allow(clippy::large_enum_variant)]
+/// Where a link made for a face and not placed yet (`Link::Made`) came from, and so which role its
+/// session is placed in (`Session::begin_handshake`) and which endpoint it is read as one of
+/// (`Session::made_on`). A build without `listen` takes no link off a port, and keeps nothing.
+#[derive(Clone, Copy)]
 enum MadeLink {
-    /// Made by the face's dial: what the dial named of the endpoint it reached beside its life's
-    /// row.
-    Dialled(DialNamed),
+    /// Made by the face's dial, which keeps what it names of the endpoint in the face's row until
+    /// the link is placed.
+    Dialled,
     /// Taken off a port: the row of the endpoint the port is stated for, where it states one.
     #[cfg(feature = "listen")]
     Taken(Option<usize>),
 }
 
-// A taken link's row lies in the room a dial's named endpoint takes, so a record grows by none.
-const _: () = assert!(
-    core::mem::size_of::<MadeLink>() == core::mem::size_of::<DialNamed>()
-        && core::mem::align_of::<MadeLink>() == core::mem::align_of::<DialNamed>(),
-    "a taken link's endpoint row is kept in no more room than a dial's named endpoint"
-);
+impl MadeLink {
+    /// The role the link's session runs in.
+    const fn role(self) -> SessionRole {
+        match self {
+            Self::Dialled => SessionRole::Initiator,
+            #[cfg(feature = "listen")]
+            Self::Taken(_) => SessionRole::Acceptor,
+        }
+    }
+}
 
 impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> FaceRec<C, L, Abi> {
     /// What the face's link said of its peer when it came up, while the link is up and its
@@ -9042,7 +9027,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     /// (`direct::PlacedActions`), or the face's record lets go of it unplaced: the row holds the
     /// link whole, so no cell of the session's table is taken for it. A row holds one link at a
     /// time.
-    type Body = direct::RowRoom<L::Body>;
+    type Body = direct::RowBody<L::Body>;
     /// A face's row stands for no group of its own: a group's members are the rows of the group's
     /// member table, which the group's face holds.
     type Group = ();
@@ -9068,8 +9053,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     type MadeBy = PlacedBody<L::Body, LinkCount>;
 
     /// The made link waits in the face's link for its handshake.
-    fn hold_made(row: &mut FaceLocked<C, L, Abi>, made: Self::MadeBy, named: DialNamed) {
-        row.link = Link::Made((made, MadeLink::Dialled(named)));
+    fn hold_made(row: &mut FaceLocked<C, L, Abi>, made: Self::MadeBy) {
+        row.link = Link::Made((made, MadeLink::Dialled));
     }
 
     /// The face's link is one the session's sends go through once it came up as a face, which
@@ -11431,7 +11416,7 @@ pub(crate) struct OpenHolds {
     /// What the plan reads of the links, where the arena holds what it is for: the bytes of each
     /// one's driver's cell, whether each takes one or is written whole in its face's row, so the
     /// cells are the ports' alone, and whether they keep a table of their queues, whose rows the
-    /// arena then holds (`ArenaPlan::lay_program_queues`). A session whose tables take their memory
+    /// arena then holds (`ArenaPlan::lay_program_rows`). A session whose tables take their memory
     /// on use makes each link's parts on the heap, and its plan lays none out.
     #[cfg(not(wz_on_use))]
     pub(crate) links: wz_runtime_coop::session_drive::LinksShape,
@@ -11546,6 +11531,12 @@ fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admis
 #[cfg(all(feature = "host-pages", wz_face_spans, not(wz_on_use)))]
 const OPEN_ROWS_MOST: usize = 2656;
 
+/// The most bytes the row of its dialled link takes beside [`OPEN_ROWS_MOST`], the head of its table
+/// with it, where the session's links are a program's: the open writes it on the pages it writes
+/// anyway (docs/size/steps/tables-at-open.md, section 6.11).
+#[cfg(all(feature = "host-pages", wz_queues_parted, wz_face_spans))]
+const PROGRAM_ROW_MOST: usize = 624;
+
 /// Lay out on `plan`, a plan of no rows, the arena of a session of `shape` under `limits`, which
 /// count `counts`, whose engine holds `holds`: the records of the transport's tables, the faces'
 /// rooms, the span of its runtime and the ABI's places the open writes first, each sized by the engine's types alone, so where they lie is a constant of the engine
@@ -11591,14 +11582,25 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
         crate::arena::places_of(faces, shape.groups)
     };
     // The body starts with the rows the open and the first link write, so that they lie beside the
-    // head's: the ABI's places of the session's own, the faces' claims, the admission's rows and
-    // then the faces' rows, whose first the open writes. More links than are counted are the
+    // head's: the ABI's places of the session's own, the faces' claims, the admission's rows, the
+    // rows of a program's links where their queues lie apart, and then the faces' rows, whose first
+    // the open writes. More links than are counted are the
     // walk's below to refuse.
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     plan.lay_claims(sets, holds.claim);
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     if let Some(links) = shape.links() {
         plan.lay_admission_rows(links);
+    }
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    let program_links = if holds.links.program_queues {
+        shape.program_links(limits.app_link_queue_bytes())
+    } else {
+        None
+    };
+    #[cfg(wz_queues_parted)]
+    if let Some(links) = program_links {
+        plan.lay_program_rows(links);
     }
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(sets, holds.face_row);
@@ -11636,10 +11638,14 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_engine_rows(holds.engine_rows);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(holds.links.wake_bytes);
-    // The program's queues are the arena's last row: a memory that gives each link its own queues
-    // takes the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
-    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    plan.lay_program_queues(holds.links.program_queues);
+    // The program's queues are the arena's last rows, whose end the open may leave unreserved
+    // (`ArenaPlan::reserved_over`).
+    #[cfg(wz_queues_parted)]
+    plan.lay_program_queues();
+    #[cfg(all(feature = "app-transport", not(wz_on_use), not(wz_queues_parted)))]
+    if let Some(links) = program_links {
+        plan.lay_program_rows(links);
+    }
     // The head is whole, so what lies past it is placed by its length.
     #[cfg(wz_links_lent)]
     plan.place_link_buffers(holds.arena_at);
@@ -11968,7 +11974,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
     }
 
     /// The node the dial role's lookup found last, whose zid each link dialled to the endpoints it
-    /// wrote must carry (`dialled_for`); `None` for a session that dials the endpoints its config
+    /// wrote must carry (`DialNamed::dialled_for`); `None` for a session that dials the endpoints its config
     /// lists.
     fn found_node(&self) -> Option<[u8; 16]> {
         #[cfg(feature = "lookup-walk")]
@@ -15190,6 +15196,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let rows = plan
                 .bytes_before_faces()
                 .saturating_sub(Self::RUNTIME_BYTES);
+            #[cfg(wz_queues_parted)]
+            let rows = if holds.links.program_queues {
+                rows.saturating_sub(PROGRAM_ROW_MOST)
+            } else {
+                rows
+            };
             // A difference, not an assertion: the build whose rows pass the bound fails on it, and
             // the compiler states both numbers.
             let _left = OPEN_ROWS_MOST - rows;
@@ -26359,9 +26371,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         at: usize,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
-        let (row, texts, facts, side) = self
-            .live()
-            .and_then(|mut core| core.0.face_link_facts_at(at, &self.direct))?;
+        let ((_, row, texts, facts, side), path) = {
+            let mut core = self.live()?;
+            let read = core.0.face_link_facts_at(at, &self.direct)?;
+            // The path of the face's place while its face stands there: once the session is let
+            // go of, another link may take the place.
+            #[cfg(feature = "link-dispatch")]
+            let path = read.0.face().and_then(|place| self.paths.of_row(place));
+            #[cfg(not(feature = "link-dispatch"))]
+            let path = ();
+            (read, path)
+        };
         // The peer's side of the sync of a face the router holds is the router's to read, with
         // the session let go of.
         #[cfg(feature = "router")]
@@ -26372,9 +26392,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // engine's lock as every task of the path is.
         #[cfg(feature = "link-dispatch")]
         let facts = wz_capi_port::LinkFacts {
-            dispatch_lost: self.dispatch_lost_at(at),
+            dispatch_lost: path.and_then(|path| self.dispatch_lost_of(path)),
             ..facts
         };
+        #[cfg(not(feature = "link-dispatch"))]
+        let () = path;
         Some((row, texts, facts))
     }
 

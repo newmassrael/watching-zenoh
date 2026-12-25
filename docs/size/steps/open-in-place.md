@@ -636,7 +636,8 @@ that read the locators beside the reading and a block with an owner beside its c
 reads its role and its locators once and lends them to both; the reading writes the endpoints into
 its caller's place, and the block taken ahead is one count of the session's image from its taking, so
 the assembly clones a count where it made one. It takes nostd 1,920, api 656 and pdef 608 **M** back,
-and **186, 544 and 808 are still owed**: the later steps of ST-8j pay them before ST-8 is judged. The
+and **186, 544 and 808 are still owed**: OE-2b2 pays the api's and 688 of the pdef's **E**
+(`open-engine-driven.md`, 8.2), and the later steps of ST-8j the rest before ST-8 is judged. The
 places `read_open` and the open's bodies hold go down with it, by frames **M**:
 
 | frame | nostd | api | pdef |

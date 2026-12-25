@@ -962,11 +962,15 @@ jobs:
   #
   # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the first hosted run is the measurement.
   # 60 minutes is what a change run's job may take.
+  #
+  # ubuntu-24.04: the counted libraries have their relative relocations packed, which glibc loads from
+  # 2.36, and the 22.04 image's is 2.35. A test build's need only: an x86_64 Linux package links them
+  # unpacked (`wz_package.packed_relocs_refusal`). Its cc is the pinned release too (13.3.0).
   pico-opcount:
     name: the instructions an operation of the pico library costs (Layers Irg, Irs and Ird)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-opcount')) }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - name: Give the tools' pools the runner's CPUs
@@ -1738,6 +1742,25 @@ jobs:
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
+
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` of ci.yml saves, as `pico-upstream-linux` reads it: the
+        # router a test here asks for is then the tree's own, and is built only where none is kept.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
       - name: Prerequisites ready
         id: ready

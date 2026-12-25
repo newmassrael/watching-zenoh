@@ -10,11 +10,11 @@ owner = "one-owner"
 # The first of OE-2b, and it does not win the open call: it takes the frames of a dial and pays
 # 16, 368 and 320 B of what the redial's dial owes (DIAL-1). The rest of that debt is the bodies of
 # the dial itself, OE-2b's other parts.
-# Session 2's open reads 5,904 B on one thread and its recover 5,696 at ece50d03909, against 5,656:
-# begin_on_side grew from 720 to 832 by two copies of the dial (60 instructions, 112 B), which this
-# step has to end at 0. The three images hold no program's transport, so neither the two copies nor
-# session 2's stack are read by them: the step is complete only where both paths read below 5,656
-# and the open's instructions lose the 60. Not read yet.
+# Session 2 on one thread at 30dba92ff3e: the recover 5,152 to 4,168 B, the open 5,344 as before,
+# whose deepest chain is the assembly's there and no dial's. The two copies of the dial, in
+# begin_on_side and in begin_next, 60 instructions each, read 0. settle_dial moved 128 in two
+# copies of its own, which OE-2b2 takes away. The open call 68,728 to 68,714 instructions, the
+# recover 341,851 to 341,836.
 estimate = [-400, 0]
 measured = ["nostd=-16", "api=-368", "pdef=-320"]
 deletes = [
