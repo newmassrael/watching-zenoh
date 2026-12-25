@@ -23858,14 +23858,17 @@ layer_z_zenohd_interop() {
     # `upstream_feature_census.py`'s upstream arm is here: it needs a zenoh
     # SOURCE tree, and this is the lane that provisions one. C0 grades the FORM
     # (buckets and budgets, which measure identically with or without a
-    # checkout) and prints that it deferred this half.
+    # checkout) and prints that it deferred this half. The anchors that cite
+    # zenoh-c resolve in the source tree of the `zenoh-c` fixture, which a leg
+    # makes first; the declared commander's witness below compiles against it.
+    _runci_leg zenoh-c.fixture -- _runci_zenoh_c_fixture
     _z_upstream_citation_anchor() {
         if ! bash scripts/wz-verify.sh upstream_citation_anchor_gate --check --resolve; then
             echo "  Layer Z FAIL: an upstream citation no longer resolves at the pin" >&2
             return 1
         fi
     }
-    _runci_leg upstream-citation-anchor -- _z_upstream_citation_anchor
+    _runci_leg upstream-citation-anchor --after zenoh-c.fixture -- _z_upstream_citation_anchor
     # R3553 -- the RESOLUTION arm of the family notice gate: each `Derived from` statement of a
     # family file names a file that is at the pin, and keeps that file's copyright line.
     _z_family_notice() {
@@ -25473,10 +25476,9 @@ layer_z_zenohd_interop() {
     # session from deploy/clients/commander.json5, makes the verbs' keys and reads the replies with
     # the library. The library is built with the two doors it calls, both off by default: the
     # `wz-capi-c-lifecycle` test fixture, the one the test asks for itself. The witness compiles
-    # against zenoh-c's headers, the `zenoh-c` fixture, whose recipe fetches: it is made by a leg
-    # before the tests, which run in a stack that reaches nothing past it.
+    # against zenoh-c's headers, the `zenoh-c` fixture, whose recipe fetches: the lane's leg above
+    # makes it before the tests, which run in a stack that reaches nothing past it.
     _runci_leg capi-c.lifecycle -- _runci_fixture wz-capi-c-lifecycle
-    _runci_leg zenoh-c.fixture -- _runci_zenoh_c_fixture
     wz_test_args wz-integration-tests wz_declared_commander_zenohd_interop
     _runci_leg zcmd --after capi-c.lifecycle,zenoh-c.fixture -- _runci_guarded_test Zcmd env WZ_ZENOHD_BIN="$zenohd" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
