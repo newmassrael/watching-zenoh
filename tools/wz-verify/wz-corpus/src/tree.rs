@@ -157,7 +157,8 @@ impl Content {
 pub struct SourceFile {
     path: String,
     store: Arc<Store>,
-    blob: Option<ObjectId>,
+    /// The id its tree names, or the one its bytes hashed to when that was first asked.
+    blob: OnceLock<ObjectId>,
     content: OnceLock<Result<Content>>,
     stripped: OnceLock<String>,
     stripped_literals: OnceLock<String>,
@@ -171,7 +172,8 @@ pub struct SourceFile {
     tracer: Tracer,
     /// Where what the grammar reads of the file is kept ([`Corpus::reading`]).
     readings: Option<Arc<Readings>>,
-    /// The traced run that last read the file ([`Tracer::run`]), so a run records it once.
+    /// The traced run that last read the file ([`Tracer::run`]), so a run reading it again and again
+    /// records it once; two that read it in turn record it each time, which adds nothing.
     traced: AtomicU64,
 }
 
@@ -180,7 +182,7 @@ impl SourceFile {
         SourceFile {
             path,
             store,
-            blob,
+            blob: blob.map_or_else(OnceLock::new, OnceLock::from),
             tracer: tracer.clone(),
             readings: None,
             traced: AtomicU64::new(0),
@@ -215,7 +217,7 @@ impl SourceFile {
         self.content
             .get_or_init(|| {
                 self.store
-                    .load(&self.path, self.blob)
+                    .load(&self.path, self.blob.get().copied())
                     .map(Content::from_bytes)
             })
             .as_ref()
@@ -236,10 +238,11 @@ impl SourceFile {
     /// to.
     pub fn blob_id(&self) -> Result<ObjectId> {
         self.note();
-        match self.blob {
-            Some(blob) => Ok(blob),
-            None => Ok(ObjectId::of_blob(self.bytes()?)),
+        if let Some(blob) = self.blob.get() {
+            return Ok(*blob);
         }
+        let bytes = self.bytes()?;
+        Ok(*self.blob.get_or_init(|| ObjectId::of_blob(bytes)))
     }
 
     /// The text with comments, and with [`Literals::Blank`] literal bodies, blanked
@@ -1147,7 +1150,10 @@ impl Corpus {
                 continue;
             }
             if let Some(read) = cargo_read(subcommand, path) {
-                let blob = self.index.get(path).and_then(|&i| self.files[i].blob);
+                let blob = self
+                    .index
+                    .get(path)
+                    .and_then(|&i| self.files[i].blob.get().copied());
                 held.insert(path.as_str(), (read, blob));
             }
         }
@@ -1718,17 +1724,24 @@ mod tests {
     #[test]
     fn a_tree_object_is_its_blobs_and_no_commit() {
         let fx = Fixture::new();
-        fx.commit(&[("a.txt", Some("a\n"))], &[]);
+        fx.commit(
+            &[
+                ("a.txt", Some("a\n")),
+                ("Cargo.toml", Some("[workspace]\n")),
+            ],
+            &[],
+        );
         std::fs::write(fx.root().join("a.txt"), "staged\n").unwrap();
         crate::git::git(fx.root(), &["add", "a.txt"]).unwrap();
         let id = crate::git::git_line(fx.root(), &["write-tree"]).unwrap();
         std::fs::write(fx.root().join("a.txt"), "on disk\n").unwrap();
+        std::fs::write(fx.root().join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
         let corpus = Corpus::tree(fx.root(), &id).unwrap();
         // Red when the disk is read, or the commit the index was staged on.
         assert_eq!(corpus.text("a.txt").unwrap(), Some("staged\n"));
         assert_eq!(corpus.tree_id(), Some(id.as_str()));
         assert_eq!(corpus.commit_id(), None);
-        // Red when a tree object's corpus is taken for a work tree.
+        // Red when a tree object's corpus is taken for a work tree: cargo would read the manifest on disk.
         assert!(corpus.cargo_metadata("", &[]).is_err());
         assert!(Corpus::tree(fx.root(), "no-such-tree").is_err());
     }

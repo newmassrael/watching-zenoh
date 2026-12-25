@@ -30,7 +30,9 @@ const BESIDE: [(&str, &str); 4] = [
 ];
 
 /// The words of the command line a gate's name would shadow.
-const COMMANDS: [&str; 6] = ["list", "run", "parity", "trace", "change", "sources"];
+const COMMANDS: [&str; 9] = [
+    "list", "run", "parity", "trace", "change", "counts", "brings", "ask", "sources",
+];
 
 /// Every file under `at`, by its path from `root`, into `sources`.
 fn take(root: &Path, at: &Path, sources: &mut BTreeMap<String, String>) {
