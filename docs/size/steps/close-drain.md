@@ -229,5 +229,5 @@ decides what differs: the machine's step and the answer to a peer's Close wait f
 holds, and a session taken down at once has its Close overtake what the link holds.
 
 The Close and the last open frame stay two writes. In one batch zenoh-pico's receiver reads the Close
-as another message of the Frame and refuses the unit (`vendor/zenoh-pico/src/transport/unicast/rx.c`), and an
-ordinary close has no frame open.
+as another message of the Frame and refuses the unit (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+`while (_z_zbuf_len(msg->_payload) > 0) {`), and an ordinary close has no frame open.
