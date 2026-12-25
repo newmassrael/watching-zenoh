@@ -2670,3 +2670,11 @@ change = "I5fe4139d017af7dafebaebf1ec0449a34875097c"
 [[landed]]
 step = "rxs-S4"
 change = "I6fbd9f93de836588a998a909688902991a3b016f"
+
+[[landed]]
+step = "NFC-4b1"
+change = "I655d38dbadbf8c039bb7cdcd4d49ca60db0953a9"
+
+[[landed]]
+step = "cfg-L1"
+change = "If4db96612b5aaf37fa0fd00ab9377229e7bbbda3"
