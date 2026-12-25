@@ -2050,7 +2050,7 @@ fn passed_over(reads: &[Vec<u8>], at: u8) -> Vec<usize> {
 /// with a receive buffer for each face, every read steps every face that holds input, once, so no
 /// client's puts wait on another client's; with a pool of buffers fewer than the faces, a face that
 /// finds the pool empty in one read is stepped in the next. A face's run ends at its bound
-/// (`FaceRx::takes_on`) with the rest of its buffer held, which the face keeps into the next read;
+/// (`FaceRx::RUN`) with the rest of its buffer held, which the face keeps into the next read;
 /// that read's run hands the rest, reads no further than the end of the batch it holds part of
 /// (`StreamFlow::room_end`) and gives the buffer back. What each link holds is known here, so the
 /// turns are judged in reads, not in time. The CONTROL is each face stepped in more than one read,

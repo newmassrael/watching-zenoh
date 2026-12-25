@@ -59,12 +59,6 @@ wz-capi-c:quic:::0c5d90aa 2  # wz-capi-c --features <4> quic::
 wz-capi-c:quic:::63e46b89 1  # wz-capi-c --features <5> quic::
 wz-capi-c:serde::tests:::7a87c73a 0  # wz-capi-c --features <1> serde::tests::
 wz-capi-c:serial:::203f4b11 0  # wz-capi-c --features <5> serial::
-wz-capi-c:session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key:105a79fa 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key
-wz-capi-c:session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control:abcec67a 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control
-wz-capi-c:session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links:abcec67a 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links
-wz-capi-c:session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity:abcec67a 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity
-wz-capi-c:session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint:abcec67a 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint
-wz-capi-c:session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint:abcec67a 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint
 wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a 0  # wz-capi-c --features <2> session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key
 wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a 0  # wz-capi-c --features <2> session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
 wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 0  # wz-capi-c --features <3> session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
