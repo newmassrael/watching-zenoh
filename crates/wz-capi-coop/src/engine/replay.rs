@@ -1294,6 +1294,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(row) = made.row(from) else {
                 return false;
             };
+            let next = from.saturating_add(1);
             let read: &super::CoopTables<Abi> = tables;
             let said = |row: DeclaredRow| {
                 read.links_of(row)
@@ -1303,18 +1304,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             // A row its links keep from this face, or one its operation took back, tells nothing.
             let Some(change) = said(row) else {
-                from += 1;
+                from = next;
                 continue;
             };
             // The entity made on the key goes in the key's frame, and the key is told with it.
-            let beside = match (&change, made.row(from + 1)) {
-                (Delta::Keyexpr(..), Some(next)) if core::mem::take(&mut pairs) => said(next)
+            let beside = match (&change, made.row(next)) {
+                (Delta::Keyexpr(..), Some(entity)) if core::mem::take(&mut pairs) => said(entity)
                     .filter(Change::goes_with_its_key)
-                    .map(|change| (next, change)),
+                    .map(|change| (entity, change)),
                 _ => None,
             };
             let (told, change, key) = match &beside {
-                Some((next, entity)) => (*next, entity, Some(&change)),
+                Some((entity, said)) => (*entity, said, Some(&change)),
                 None => (row, &change, None),
             };
             let wrote = match (change, peer_asks.asked(told, change)) {
@@ -1322,10 +1323,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (Delta::Unnamed, _) | (_, false) => Wrote::Took,
                 _ => offer.change(read, change, key),
             };
-            let rows = 1 + usize::from(key.is_some());
+            let paired = key.is_some();
             match wrote {
                 Wrote::Took => {}
-                Wrote::Apart if key.is_some() => continue,
+                Wrote::Apart if paired => continue,
                 Wrote::NoRoom => break wrote,
                 // A refusal is the refusing face's miss alone where nothing takes it back, as
                 // zenoh-pico's peer reads no peer's refusal: the face is held to hold it.
@@ -1334,11 +1335,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && !cfg!(feature = "declaration-refusal-excludes") => {}
                 _ => break wrote,
             }
-            for _ in 0..rows {
-                if let Some(row) = made.row(from) {
-                    tables.settle_owed(at, Owed::Declared(row));
-                }
-                from += 1;
+            tables.settle_owed(at, Owed::Declared(row));
+            from = next;
+            if paired {
+                tables.settle_owed(at, Owed::Declared(told));
+                from = next.saturating_add(1);
             }
             pairs = KEY_BESIDE;
         };
