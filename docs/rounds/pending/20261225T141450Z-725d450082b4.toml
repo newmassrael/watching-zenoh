@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two test closures bound what WriteStatements::of answers and returned the binding, which clippy refuses in every form that builds them. Both end in the expression. No product line changes.
+'''
+changes = '''
+- crates/wz-capi-pico/src/publication.rs: two readers of a test's options end in the value they read
+'''
+verification = '''
+- clippy of wz-capi-pico in the forms pico-profiles host-peer-all features, all targets, warnings refused: passed
+'''
+carry = '''
+- none
+'''
