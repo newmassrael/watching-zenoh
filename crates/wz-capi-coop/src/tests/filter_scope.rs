@@ -330,6 +330,51 @@ fn under_peer_told_a_peer_that_subscribes_later_is_sent_the_next_put() {
     });
 }
 
+/// Under `link` a bare put is kept for the faces whose peers declared a match, as under any other
+/// scope, and decided again once that moved: the peer that subscribes later is sent the next put,
+/// the one that retracted its subscriber none after, and a filter its entity lifted lets every
+/// face have it. Turned red by a decision that keeps no put its filter sends to some faces alone
+/// (`Session::decide_put`), or a kept put a peer's declaration or the lift leaves standing.
+#[test]
+fn under_link_a_put_is_kept_until_what_its_faces_declared_moves() {
+    each_seed(|seed| {
+        let scope = WriteFilterScope::Link;
+        let sim = Sim::new(seed);
+        let peers = (WhatAmI::Peer, WhatAmI::Peer);
+        let (nodes, engine, filter) = on_two_nodes(&sim, peers, scope, true);
+        // The put no filter names goes to every face under `link`, the others to `second`'s where
+        // it is to have them.
+        let sent = |second: bool| {
+            // The put `kept_for` made is read before the next are counted.
+            sim.rest(&engine);
+            let before = pushes_of(&nodes);
+            let puts = put_each_way(&engine, filter, scope);
+            let to_second = if second { puts } else { 1 };
+            assert_eq!(
+                sent_since(&sim, &engine, &nodes, before),
+                [puts, to_second],
+                "the second is sent the filtered puts: {second}"
+            );
+        };
+        sent(false);
+        kept_for(&engine, filter, true);
+        nodes[1].send(Command::DeclareSubscriber(3, "demo/scope/*"));
+        sim.rest(&engine);
+        kept_for(&engine, filter, false);
+        sent(true);
+        kept_for(&engine, filter, true);
+        nodes[1].send(Command::PushThenUndeclareSubscriber(3, "demo/other", b"v"));
+        sim.rest(&engine);
+        kept_for(&engine, filter, false);
+        sent(false);
+        kept_for(&engine, filter, true);
+        assert!(engine.lift_write_filter(filter), "the filter is held");
+        kept_for(&engine, filter, false);
+        sent(true);
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// Only two peers tell each other all they hold: under `peer-told` a peer sends every put to a
 /// router, and a client to either, whatever they declared or ended, as under `session`. Turned
 /// red by a rule that asks the end alone (`UpFacts::meets_as_peers`, `Session::match_on`).
