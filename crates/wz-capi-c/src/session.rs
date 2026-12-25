@@ -76,7 +76,7 @@ use coop_engine as engine;
 pub(crate) use coop_engine::survey;
 #[cfg(feature = "os-host")]
 pub(crate) use coop_engine::{
-    own_publication, stamps_publications, Engine, EngineHold, SessionHandle,
+    own_publication, shut_or, stamps_publications, Engine, EngineHold, SessionHandle,
 };
 /// Where a session's listeners can be dialled, the one path either engine answers it on.
 pub use engine::info_locators;
@@ -390,6 +390,10 @@ pub unsafe extern "C" fn z_close(
                 #[cfg(feature = "config-drive")]
                 if let Some(code) = handle.refuses_close() {
                     return code;
+                }
+                // The close would wait for what the frames below this call hold.
+                if handle.engine_ref().is_in_program_call() {
+                    return crate::result::Z_EGENERIC;
                 }
                 handle.close();
                 // What the close logged is handed on, as the open's is.

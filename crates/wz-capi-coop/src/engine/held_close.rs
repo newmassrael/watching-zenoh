@@ -190,9 +190,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Whether the caller's thread is in a call of the session's own: a callback, a turn of its
-    /// read task, or an owner's turn of one of its faces.
+    /// Whether the caller's thread is in a call of the session's own: a callback, a call its links
+    /// make into the program, a turn of its read task, or an owner's turn of one of its faces.
     fn calls_here(&self) -> bool {
+        if self.is_in_program_call() {
+            return true;
+        }
         #[cfg(feature = "threads")]
         {
             if self.deliveries.delivers_here() {

@@ -231,7 +231,9 @@ pub(crate) unsafe fn declare_token_on(
             ListenerAsk::token(()),
         ) {
             Ok(declared) => declared.id,
-            Err(Refusal::Closed) => return crate::result::Z_ESESSION_CLOSED,
+            Err(Refusal::Closed) => {
+                return crate::session::shut_or(&engine, crate::result::Z_ESESSION_CLOSED)
+            }
             Err(_) => return Z_EUNAVAILABLE,
         };
         let boxed = Box::new(TokenState { engine, row });
@@ -435,7 +437,9 @@ pub(crate) unsafe fn declare_subscriber_on(
             ListenerAsk::liveliness_subscriber(history, sink),
         ) {
             Ok(declared) => declared.id,
-            Err(Refusal::Closed) => return crate::result::Z_ESESSION_CLOSED,
+            Err(Refusal::Closed) => {
+                return crate::session::shut_or(&engine, crate::result::Z_ESESSION_CLOSED)
+            }
             Err(_) => return Z_EUNAVAILABLE,
         };
         let handle = state_handle(SubscriberHolder { engine, row });
@@ -643,7 +647,7 @@ pub(crate) unsafe fn liveliness_get_on(
         // get finds the session closed where it registers the query and answers its closed-session
         // code (`vendor/zenoh-pico/src/net/liveliness.c` @
         // `_z_session_mutex_lock_if_open(zn), _z_keyexpr_clear(&query_ke);`).
-        crate::get::get_answer(issued)
+        crate::session::shut_or(held.engine_ref(), crate::get::get_answer(issued))
     })
 }
 

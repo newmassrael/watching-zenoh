@@ -283,7 +283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = lock(&task.held);
         loop {
             let dispatch = held.dispatch.as_mut()?;
-            if self.closed.load(Ordering::Acquire) {
+            if self.shut().is_some() {
                 dispatch.lane.lose_held();
                 dispatch.live = false;
                 task.drained.notify_all();

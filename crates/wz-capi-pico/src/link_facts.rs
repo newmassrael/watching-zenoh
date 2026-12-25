@@ -286,10 +286,10 @@ unsafe fn open_session<'a>(
     session: *const z_loaned_session_t,
 ) -> Result<&'a PicoSessionHandle, ZResult> {
     let handle = session_handle(session).ok_or(Z_ERR_NULL)?;
-    if handle.is_closed() {
-        return Err(Z_ERR_SESSION_CLOSED);
+    match crate::session::shut_code(handle.drive.engine_ref()) {
+        Some(code) => Err(code),
+        None => Ok(handle),
     }
-    Ok(handle)
 }
 
 /// Write what `session` says of `link` into `out`, as the link stands now: which end opened

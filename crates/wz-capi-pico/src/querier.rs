@@ -276,8 +276,8 @@ impl FilterHandle {
     /// NOTHING and the call still answers `Z_OK`, the refusal's code here.
     pub(crate) fn asked(&self) -> Result<EngineHold, ZResult> {
         let engine = self.engine().ok_or(Z_ERR_SESSION_CLOSED)?;
-        if engine.is_closed() {
-            return Err(Z_ERR_SESSION_CLOSED);
+        if let Some(code) = crate::session::shut_code(&engine) {
+            return Err(code);
         }
         if self.entity().holds_back(&engine) {
             return Err(Z_OK);

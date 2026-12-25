@@ -468,6 +468,7 @@ unsafe fn cache_of(
     }
     let memory = EngineHold::as_ref(engine)
         .with_places((), crate::session_places::PicoPlaces::cache_memory)
+        .flatten()
         .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     // zenoh-pico's cache lets its own oldest sample go for a new one.
     let rows = memory.get().declare(config, Overflow::EvictOldest);

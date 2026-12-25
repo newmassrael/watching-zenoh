@@ -445,7 +445,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // Pinned in the table's order, and made in it.
                 while let Some(call) = left.calls.first() {
                     #[cfg(wz_hands_news)]
-                    let open = past_close || !self.closed.load(Ordering::Acquire);
+                    let open = past_close || self.shut().is_none();
                     // SAFETY: the call was begun on its row by the pin, which lies where it began
                     // until this call ended; nothing writes a row's record after it is declared.
                     let entity = unsafe { call.row() };

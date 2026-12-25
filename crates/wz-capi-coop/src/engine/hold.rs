@@ -275,8 +275,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn retire_children(&self) {
         // A session closed already is closed again, which finds nothing more to let go of.
         self.close();
-        while let Some(orphan) =
-            self.with_places((), <Abi::Places as wz_capi_port::AbiPlaces>::take_orphan)
+        // What a call of the session's links left and no read did after: a place among it is not its
+        // owner's still.
+        #[cfg(feature = "app-transport")]
+        if self.has_left() {
+            self.do_left();
+        }
+        while let Some(orphan) = self
+            .with_places((), <Abi::Places as wz_capi_port::AbiPlaces>::take_orphan)
+            .flatten()
         {
             orphan.retire();
         }

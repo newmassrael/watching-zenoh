@@ -6371,12 +6371,13 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
         "the ABI's tables are rows of the arena, or none of it on use"
     );
 
-    let (counts, lent) = placed.with_places((), |places, ()| {
+    let counts_and_lent = placed.with_places((), |places, ()| {
         (
             places.counts,
             places.lent.map(|table| table.map(|table| table.capacity())),
         )
     });
+    let (counts, lent) = counts_and_lent.expect("no call of the links' is out");
     assert_eq!(counts, [1, publishers]);
     #[cfg(not(wz_on_use))]
     assert_eq!(lent, [Some(1), Some(publishers)]);
@@ -6391,6 +6392,7 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
             let place = table.claim().expect("its one place");
             place.raw().0.cast_const()
         });
+        let at = at.expect("no call of the links' is out");
         assert!(placed.arena_holds(at), "the place lies in the arena");
     }
 }
@@ -6405,7 +6407,11 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
 fn the_abis_places_reached_under_their_sessions_lock_fail_instead_of_waiting() {
     let router = Router::start(CatchAll::None);
     let engine = open_over::<PlacedCallbacks>(&router);
-    engine.under_the_lock(|| engine.with_places((), |places, ()| places.counts));
+    engine.under_the_lock(|| {
+        engine
+            .with_places((), |places, ()| places.counts)
+            .expect("no call of the links' is out")
+    });
 }
 
 /// What the drops of [`OrderedPlaces`] and of the watcher of the faces in

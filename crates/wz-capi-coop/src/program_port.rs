@@ -154,11 +154,15 @@ mod tests {
     fn a_transport_over_a_port_calls_that_port() {
         let made = transport_over(TakingPort, DatagramFacts::DESTINATION, None);
         assert_eq!(made.datagram_facts(), DatagramFacts::DESTINATION);
-        let answer = made.call(|port| port.open(1, AppLinkKind::StreamDial, "tcp/192.0.2.1:7447"));
-        assert_eq!(answer, ProgramOpen::Up);
+        let queue = wz_session_core::limit_binding::Quota::at_most(64);
+        let link = made.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447", queue);
         assert_eq!(
-            made.call(|port| port.send(1, b"abc")),
-            ProgramSend::Wrote(3)
+            made.with(|table| table.poll_open(link, None)),
+            wz_session_core::app_link_table::OpenProgress::Open
+        );
+        assert_eq!(
+            made.send_once(link, b"abc"),
+            wz_session_core::app_transport::Sent::Took(3)
         );
     }
 }

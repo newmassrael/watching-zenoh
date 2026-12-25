@@ -128,6 +128,7 @@ unsafe fn token_state(
         Some(engine) if !wz_capi_port::SessionApi::is_closed(engine) => {
             match wz_capi_port::SessionApi::token_state(engine, token.row()) {
                 Some(state) => token_state_of(state),
+                None if engine.is_in_program_call() => return Z_ERR_TRANSPORT_TX_FAILED,
                 None => return ZEXT_ERR_UNSUPPORTED,
             }
         }

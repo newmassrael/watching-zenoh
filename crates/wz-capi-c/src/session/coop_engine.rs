@@ -413,6 +413,18 @@ type SessionClock = wz_capi_coop::session_time::SessionClock<host::Clock>;
 /// and the arena it lies in stand while the entity does.
 pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 
+/// `code`, what the engine's refusal of a door reads as, or `Z_EGENERIC` where the engine refused
+/// the door as closed because its thread is inside a call of the session's own transport
+/// ([`wz_capi_coop::Shut`]): that session is not closed, and zenoh-c names no call of that kind.
+#[inline(always)]
+pub(crate) fn shut_or(engine: &Engine, code: ZResult) -> ZResult {
+    if engine.is_in_program_call() && code == crate::result::Z_ESESSION_CLOSED {
+        crate::result::Z_EGENERIC
+    } else {
+        code
+    }
+}
+
 /// The longest the read task waits for a link to have something to read before it steps the
 /// session, in milliseconds: it returns as soon as something is there, so the bound paces only
 /// the steps of a session with nothing to read. zenoh-c states no such wait (its runtime is
@@ -509,7 +521,15 @@ impl SessionHandle {
                 writes_not_sent: done.writes_not_sent,
                 sends_not_made,
             })
-            .map_err(|refused| crate::session_step::result_of(Err(refused)))
+            .map_err(|refused| {
+                // The step a session with no drive thread is refused inside its transport's call,
+                // which `DriveThread::refuses_step` answers for one with a drive thread.
+                if self.engine_ref().is_in_program_call() {
+                    crate::result::WZ_CAPI_C_E_STEP_REENTERED
+                } else {
+                    crate::session_step::result_of(Err(refused))
+                }
+            })
     }
 
     /// A count of the session's engine, which every declaration of an entity goes through and

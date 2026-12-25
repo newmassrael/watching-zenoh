@@ -147,7 +147,9 @@ fn refused_code(refused: FanoutError) -> ZResult {
 /// `Z_ERR_SESSION_CLOSED` once the session is closed or its close has begun, at every door alike,
 /// as zenoh-pico's publisher and querier answer one (`vendor/zenoh-pico/src/api/api.c` @
 /// `_z_session_weak_upgrade_if_open(&pub->_zn);`); `ZEXT_ERR_SESSION_NOT_STARTED` while it is
-/// prepared and not started; `Z_OK` for one the session takes. zenoh-pico's own session put,
+/// prepared and not started; `Z_ERR_TRANSPORT_TX_FAILED` on a thread inside a call the session's own
+/// transport makes into the program, which the session sends nothing from; `Z_OK` for one the
+/// session takes. zenoh-pico's own session put,
 /// delete and batch doors read no session check, and its close leaves the transport standing
 /// (`vendor/zenoh-pico/src/session/utils.c` @
 /// `_z_atomic_bool_store(&zn->_is_closed, true, _z_memory_order_release);`), so upstream still
@@ -159,7 +161,9 @@ fn refused_code(refused: FanoutError) -> ZResult {
 #[inline(never)]
 pub(crate) fn life_refusal(engine: &crate::session::Engine) -> ZResult {
     let life = engine.life();
-    if life.is_closed() {
+    if life.is_in_program_call() {
+        Z_ERR_TRANSPORT_TX_FAILED
+    } else if life.is_closed() {
         Z_ERR_SESSION_CLOSED
     } else if life.waits_for_start() {
         crate::result::ZEXT_ERR_SESSION_NOT_STARTED

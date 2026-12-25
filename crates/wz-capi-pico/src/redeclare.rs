@@ -51,10 +51,8 @@ unsafe fn redeclare_entity(loaned: *const core::ffi::c_void) -> ZResult {
     let Some(engine) = handle.engine() else {
         return crate::result::Z_ERR_SESSION_CLOSED;
     };
-    result_of(wz_capi_port::SessionApi::redeclare_entity(
-        &*engine,
-        handle.row(),
-    ))
+    let told = wz_capi_port::SessionApi::redeclare_entity(&*engine, handle.row());
+    crate::session::shut_or(&engine, result_of(told))
 }
 
 /// Tell the peer of every link of the subscriber's session that is up, and that the subscriber's
@@ -111,9 +109,9 @@ pub unsafe extern "C" fn zext_session_redeclare(session: *const z_loaned_session
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
-        result_of(wz_capi_port::SessionApi::redeclare(
-            crate::session::engine_ref(handle),
-        ))
+        let engine = crate::session::engine_ref(handle);
+        let told = wz_capi_port::SessionApi::redeclare(engine);
+        crate::session::shut_or(engine, result_of(told))
     })
 }
 

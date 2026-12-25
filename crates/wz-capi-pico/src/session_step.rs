@@ -22,6 +22,17 @@ use crate::session::{session_handle, z_loaned_session_t};
 use crate::sized::{Out, SizedOut};
 use wz_capi_port::StepRefused;
 
+/// The result code of a step on `engine`: [`result_of`], and `ZEXT_ERR_STEP_REENTERED` for one made
+/// inside a call of the session's own transport, which the engine refuses as it does a closed
+/// session's.
+fn stepped_code(engine: &crate::session::Engine, refused: StepRefused) -> ZResult {
+    if engine.is_in_program_call() {
+        crate::result::ZEXT_ERR_STEP_REENTERED
+    } else {
+        result_of(Err(refused))
+    }
+}
+
 /// The result code of a step: `Z_OK`, or why the session was not stepped.
 pub(crate) fn result_of(stepped: Result<(), StepRefused>) -> ZResult {
     match stepped {
@@ -86,7 +97,8 @@ unsafe impl SizedOut for zext_session_step_report_t {
 ///
 /// `Z_OK` once the step ran, `report` then written no further than its `struct_size`;
 /// `ZEXT_ERR_READ_TASK_RUNS` while the session's read task runs; `Z_ERR_SESSION_CLOSED` for a
-/// closed session; `ZEXT_ERR_UNSUPPORTED` for a session whose engine runs it on a thread of its
+/// closed session; `ZEXT_ERR_STEP_REENTERED` inside a call the session's own transport makes into
+/// the program; `ZEXT_ERR_UNSUPPORTED` for a session whose engine runs it on a thread of its
 /// own; `Z_ERR_NULL` for a null session; `Z_EINVAL` for a report whose `struct_size` is short
 /// of the struct, the session not stepped then. `report` is written only with `Z_OK`. A session
 /// has one reader at a time: a step made while another thread's read or step reads it, or from
@@ -141,7 +153,10 @@ fn step_unreported(handle: &crate::session::PicoSessionHandle, timeout_ms: u32) 
         }
         return result_of(drive_thread.step(|| handle.drive.step_once(timeout_ms)));
     }
-    result_of(handle.drive.step_once(timeout_ms))
+    match handle.drive.step_once(timeout_ms) {
+        Ok(()) => Z_OK,
+        Err(refused) => stepped_code(handle.drive.engine_ref(), refused),
+    }
 }
 
 /// One step of `handle`'s session and what it did and left, or the code it was refused with.
@@ -181,7 +196,7 @@ fn step_reported(
             faces_up: done.faces_up,
             ..Default::default()
         }),
-        Err(refused) => Err(result_of(Err(refused))),
+        Err(refused) => Err(stepped_code(handle.drive.engine_ref(), refused)),
     }
 }
 
