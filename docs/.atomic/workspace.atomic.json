@@ -7358,6 +7358,28 @@
         "2048 MB is what regen-codegen is given for the same program over every document; neither run was measured by itself",
         "vendor/sce stays an input of both: the schemas are read there, and the build is named by its commit"
       ]
+    },
+    "Round 7626": {
+      "decision_summary": "A row a peer declared was found by its id from a circle held at its newest row, a form that landed on counted instructions and was then measured to cost more: a gathered sample 724 to 856 more, and a declaration read by the other session up to 59. The circle is gone. A table's head names its first row, whose note says how many rows after it are found by counting, and an id among them is found with that one row read. The lookup answers in a register and keeps no frame for the walk it may call; taking a row out asks a second lookup that answers its place.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/row_pool.rs: a head names its first row; one walk past the run serves the two lookups and the bind; the circle and the order bit are deleted",
+        "crates/wz-session-core/src/slot_map.rs: the run noted at a held row is read by one load and written alone",
+        "docs/size/steps/decl-receive.md section 15, deploy/size-steps: the measured loss of the circle and the row of the step that takes it back"
+      ],
+      "verification_bullets": [
+        "On a1e557be184: cargo test -p wz-session-core --lib row_pool, slot_map, id_map, declare::remote, slot_observer and declare::liveliness: the declaring form with lent sending alone ran 191, every feature ran 196, default ran 139, none failed",
+        "On a1e557be184: clippy with warnings denied, wz-session-core default and every feature, wz-capi-coop every feature, exit 0; on 4a7da1bcc12, which adds a register line alone, the static gates and the landing preflight, exit 0",
+        "Size of a1e557be184 against its merge base 99763cb297: nostd +0, pdef +48, api +48, ship -92, memory +0",
+        "A lookup of an id of the run is 20 instructions, read off the assembly of the pdef image",
+        "Instructions against 99763cb297, one link order: 32 gathered samples over 8 keys 27,251 to 26,659 with several threads and 24,867 to 24,243 with one; a declaration read by the other session 39 to 111 fewer; a token's withdrawal and a held token's row 18 more",
+        "Lost before this commit and not won back by it: gathered samples over two keys with several threads, 16,101 before the step that added the ids and 26,659 here"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The steps chain, record, pins, detach and state of section 15 remain; each is to land with its instructions measured"
+      ]
     }
   },
   "inventory_entries": {
