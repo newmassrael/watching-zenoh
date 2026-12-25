@@ -663,7 +663,9 @@ pub(crate) fn place_words(endpoint: &str) -> PlaceWords<'_> {
     let keys = match view.scheme {
         Scheme::Tcp | Scheme::Tls | Scheme::Udp => config_keys_of(view.scheme),
         #[cfg(feature = "quic")]
-        Scheme::Quic | Scheme::QuicDatagram => Some(quic_keys(true)),
+        Scheme::Quic => Some(quic_keys(true)),
+        #[cfg(feature = "quic-datagram")]
+        Scheme::QuicDatagram => Some(quic_keys(true)),
         _ => None,
     };
     let read = read_link_config(

@@ -149,7 +149,9 @@ impl<'a> SocketPlace<'a> {
 
         let words = crate::locator_text::place_words(endpoint);
         let dials = side == Side::Dial;
-        let quic = matches!(words.scheme, Scheme::Quic | Scheme::QuicDatagram);
+        // A QUIC link has a scheme of its own per carriage; every other link that reads the keys has
+        // one.
+        let quic = !matches!(words.scheme, Scheme::Tcp | Scheme::Tls | Scheme::Udp);
         let mark = words
             .dscp
             .map(|written| parse_dscp_value(written).ok_or(LinkOpenError::Unsupported))
