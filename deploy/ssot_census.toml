@@ -9591,8 +9591,8 @@ why = "4 field(s) copied by asked_of"
 # ---- value_table ----
 
 [totals.value_table]
-items = 121
-bytes = 16105
+items = 120
+bytes = 16078
 
 [[value_table]]
 key = "table:wz-session-core::ext_chain_role::ExtChainRole"
@@ -10397,20 +10397,6 @@ sites = [
   "crates/wz-tls-record/src/quic.rs:78",
 ]
 source = "crates/wz-quic/src/protect.rs"
-register = []
-why = "one name and one value in 2 files"
-
-[[value_table]]
-key = "const:SCOUT_CYCLE_MS=1000"
-count = 2
-bytes = 27
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-ap-demo/src/runner.rs:953",
-  "crates/wz-capi-core/src/scouting.rs:59",
-]
-source = "crates/wz-capi-core/src/scouting.rs"
 register = []
 why = "one name and one value in 2 files"
 

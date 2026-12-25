@@ -849,13 +849,10 @@ access-acl-multicast = [
     "wz-runtime-tokio/access-acl-multicast",
     "wz-session-core/carries-access-acl-multicast",
 ]
-# The group membership plane (R2932): the face registry's `groups` slot and `group.rs`, over the
-# union and the port's host of a group the hosts share (`wz-ext-pubsub`'s `group-membership`).
-group = [
-    "wz-runtime-tokio/ext-pubsub-group-membership",
-    "dep:wz-ext-pubsub",
-    "wz-ext-pubsub/group-membership",
-]
+# zenoh-ext's group membership (`deploy/wz-config.toml`), which the zenoh-c ABI joins over the
+# cooperative engine; this model carries no group of its own. A feature here because every
+# capability is one of the core's.
+group = []
 # R3074 -- the gossip plane: a session that is told of a node by one it holds a link to dials
 # it, which is how two peers that each reached a third come to meet when multicast scouting
 # reaches nobody.
@@ -1178,9 +1175,6 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", default-features = false, fea
 # scouts is built with, named here because the plan a host hands this crate carries it. A pure
 # host crate, already in the graph through `zenoh-config` (the `scout` feature's).
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
-# The union a C session reads one group as and the host of a group over the port (`group`), which
-# the cooperative engine's C library runs too.
-wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true, default-features = false }
 # R311y529 — the `TimeSource` trait, so this crate can read the clock it already
 # holds (`SharedSession::now_monotonic_ms`, which `z_timestamp_new` stamps
 # from). Already in the graph via wz-runtime-tokio; named here because a trait
