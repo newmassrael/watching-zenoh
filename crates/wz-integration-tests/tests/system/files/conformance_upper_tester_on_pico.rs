@@ -323,7 +323,8 @@ fn put_by(publisher: u64, payload: &[u8]) -> TmpReqPublisherPutPayload<Heap> {
         payload: bytes(payload),
         encoding: None,
         attachment: None,
-        sample_timestamp: None,
+        timestamp_time: None,
+        timestamp_id: None,
     }
 }
 
@@ -671,9 +672,10 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
     );
     rows.ask(
         upper,
-        "PUBLISHER-PUT sample-timestamp",
+        "PUBLISHER-PUT timestamp",
         TmpRequest::PUBLISHERPUT(TmpReqPublisherPutPayload {
-            sample_timestamp: Some(bytes(&[1; 9])),
+            timestamp_time: Some(7),
+            timestamp_id: Some(bytes(&[1, 2])),
             ..put_by(publisher, b"stamped")
         }),
     );
@@ -804,16 +806,24 @@ fn subscriptions(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &
         (None, None),
         "the default encoding is the absence of one"
     );
+    assert_eq!((plain.timestamp_time, plain.timestamp_id), (None, None));
+    let stamp = node.session.new_timestamp();
     put("full")
         .encoding(Encoding::TEXT_PLAIN)
         .attachment("beside")
         .priority(Priority::DataHigh)
+        .timestamp(stamp)
         .wait()
         .expect("a put of the node");
     let full = upper.sample(subscriber);
     assert_eq!(full.encoding, Some(text("text/plain")));
     assert_eq!(full.attachment, Some(bytes(b"beside")));
     assert_eq!(full.priority, Some(4));
+    assert_eq!(full.timestamp_time, Some(stamp.get_time().as_u64()));
+    // The wire carries an id without the zeros at its end.
+    let id = stamp.get_id().to_le_bytes();
+    let said = full.timestamp_id.expect("the id beside the time");
+    assert_eq!(said.as_slice(), &id[..stamp.get_id().size()]);
     node.session
         .delete("node/put")
         .wait()
@@ -985,8 +995,8 @@ fn expected(unstable: bool, local: bool) -> Vec<(&'static str, &'static str)> {
         ),
         ("PUBLISHER-PUT encoding attachment", "Ok"),
         (
-            "PUBLISHER-PUT sample-timestamp",
-            "Unsupported: sample-timestamp: the protocol states no form",
+            "PUBLISHER-PUT timestamp",
+            "Unsupported: timestamp-time: the pico API makes a timestamp of its session alone",
         ),
         (
             "PUBLISHER-DELETE attachment",
@@ -1055,7 +1065,10 @@ fn expected(unstable: bool, local: bool) -> Vec<(&'static str, &'static str)> {
             "KEYEXPR-UNDECLARE after SESSION-CLOSE",
             "Failed: the session is closed",
         ),
-        ("SESSION-OPEN peer listen-on port 0", "Failed: z_open: -92"),
+        (
+            "SESSION-OPEN peer listen-on port 0",
+            "InvalidArgument: listen-on: port 0 is none the lower tester can dial",
+        ),
         ("SESSION-OPEN peer listen-on", "Ok"),
         ("reset", "Ok"),
     ]

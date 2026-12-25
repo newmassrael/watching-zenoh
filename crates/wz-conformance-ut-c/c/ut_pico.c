@@ -298,8 +298,9 @@ static int publisher_put(void *context, void *entity, const wzut_publisher_put *
                          wzut_detail *detail) {
     (void)context;
     z_owned_publisher_t *publisher = entity;
-    if (request->sample_timestamp.data != NULL) {
-        return refuse(detail, UT_UNSUPPORTED, "sample-timestamp: the protocol states no form");
+    if (request->timestamp_id.data != NULL) {
+        return refuse(detail, UT_UNSUPPORTED,
+                      "timestamp-time: the pico API makes a timestamp of its session alone");
     }
     ut_extras extras;
     int result = extras_make(&extras, request->encoding, request->attachment, detail);
@@ -422,8 +423,16 @@ static void on_sample(z_loaned_sample_t *sample, void *context) {
         seen.attachment.data = z_slice_data(z_loan(attachment));
         seen.attachment.len = z_slice_len(z_loan(attachment));
     }
-    /* The protocol states no form for a timestamp's bytes, so none is reported. */
-    seen.sample_timestamp = no_bytes();
+    const z_timestamp_t *timestamp = z_sample_timestamp(sample);
+    z_id_t stamped_by;
+    seen.timestamp_time = 0;
+    seen.timestamp_id = no_bytes();
+    if (timestamp != NULL) {
+        stamped_by = z_timestamp_id(timestamp);
+        seen.timestamp_time = z_timestamp_ntp64_time(timestamp);
+        seen.timestamp_id.data = stamped_by.id;
+        seen.timestamp_id.len = sizeof stamped_by.id;
+    }
     seen.priority = (int32_t)z_sample_priority(sample);
     wzut_observe_sample(reporter->observer, reporter->handle, &seen);
 
