@@ -147,7 +147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where the clock drops the Push.
     #[cfg(feature = "stamp-received")]
     #[inline(always)]
-    fn stamp_received<'s>(
+    pub(super) fn stamp_received<'s>(
         &self,
         sample: &mut SampleRef<'s>,
         stamp: &'s mut Option<wz_session_core::sample::TimestampHint>,
