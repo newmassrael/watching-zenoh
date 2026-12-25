@@ -9694,22 +9694,23 @@ mod tests {
         assert_eq!(long.lost(), Some(LostCause::Unreadable));
     }
 
-    /// A receive reads the front of its buffer before it reads the stream, once more for the batch
-    /// it lends and once for what lies behind it; one the stream brings nothing to reads it once.
-    /// Turned red by a receive that asks the front again after a read that brought nothing.
+    /// A receive reads the front of its buffer before it reads the stream and once more for the
+    /// batch it hands, and the link reads none behind a batch that was the last of its bytes; one the
+    /// stream brings nothing to reads it once. Turned red by a receive that asks the front again
+    /// after a read that brought nothing.
     #[test]
     fn a_receive_reads_the_front_before_the_stream_and_behind_the_batch_it_lends() {
         let link = link();
         queue(&link, &batch(b"one"));
         assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
         let first = link.rx.fronts.get();
-        assert_eq!(first, 3, "before the read, the batch, and behind it");
+        assert_eq!(first, 2, "before the read, and the batch");
         queue(&link, &batch(b"two"));
         assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
-        assert_eq!(link.rx.fronts.get(), first + 3);
+        assert_eq!(link.rx.fronts.get(), first + 2);
         let reads = link.pipe().reads.get();
         assert_eq!(received(&link), None, "nothing more was sent");
-        assert_eq!(link.rx.fronts.get(), first + 4, "before the read alone");
+        assert_eq!(link.rx.fronts.get(), first + 3, "before the read alone");
         assert_eq!(link.pipe().reads.get(), reads + 1, "the stream is read");
         queue(&link, &batch(b"three")[..3]);
         assert_eq!(received(&link), None, "part of a batch");
@@ -9745,8 +9746,8 @@ mod tests {
         assert_eq!(received(&link).as_deref(), Some(&b"twelve bytes"[..]));
         assert_eq!(
             link.rx.fronts.get(),
-            fronts + 4,
-            "before the read, the batch, and behind it"
+            fronts + 3,
+            "before the read, and the batch"
         );
     }
 
