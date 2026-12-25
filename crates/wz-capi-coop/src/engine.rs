@@ -18931,12 +18931,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The faces told the operation's rows and written what they are owed through `legs`, before a
-    /// decision and after it ([`Self::planned_told`]), those whose links had no room for it noted (`Self::note_owing`)
-    /// and standing behind what the operation sends of its own (`Legs::stand_behind`). Whether a
-    /// link refused the declaration the operation fails whole. Where the operation declares nothing
-    /// and no face may be owed anything, nothing is to write, to note or to stand behind, and no
-    /// face is walked: every send asks this twice. Nor is a face noted where each took what the
-    /// operation declares, its word saying already that it owes nothing.
+    /// decision and after it ([`Self::planned_told`]), those whose links had no room for it noted
+    /// (`Self::note_owing`) and standing behind what the operation sends of its own
+    /// (`Legs::stand_behind`). Whether a link refused the declaration the operation fails whole.
+    /// Where the operation declares nothing and no face may be owed anything, nothing is to write,
+    /// to note or to stand behind, and no face is walked: every send asks this twice. Nor is a face
+    /// noted where each took what the operation declares, its word saying already that it owes
+    /// nothing.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     #[inline(never)]
     fn tell_faces_owed(
@@ -19010,6 +19011,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(&mut made),
             decide,
         )
+    }
+
+    /// [`Self::planned`] of an operation that declares rows and fails for no link's refusal: told
+    /// straight to the faces owed nothing, where the tables keep what each face was told.
+    #[inline(always)]
+    fn planned_rows<U>(
+        &self,
+        decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+    ) -> Option<U> {
+        #[cfg(wz_told_at_once)]
+        {
+            self.planned(decide)
+        }
+        #[cfg(not(wz_told_at_once))]
+        {
+            self.planned_whole(decide).map(|(decided, _)| decided)
+        }
     }
 
     /// Count a publish dropped before it reached a link (`transport-stats`): once, whatever the
@@ -22830,7 +22848,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The listener's callback the tables refuse, let go of once neither is held: the
         // declaration answers only why, so its answer carries no callback.
         let mut refused_call = None;
-        let declared = self.planned_whole(|core, legs| -> Result<MatchId, Declined> {
+        let declared = self.planned_rows(|core, legs| -> Result<MatchId, Declined> {
             let on = match on {
                 MatchingOn::Key {
                     plane,
@@ -22871,8 +22889,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
         });
         drop(refused_call);
-        // No refusal fails a listener's Interest whole.
-        match declared.map(|(declared, _)| declared) {
+        match declared {
             Some(Ok(id)) => {
                 self.tell_matching(true);
                 Ok(id)
@@ -23886,8 +23903,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             known,
         );
         // A subscriber its own history's callback undeclared has no row left: it asks nothing.
-        self.planned_whole(|core, legs| core.ask_liveliness_subscriber(handle, held_back, legs))
-            .map(|(asked, _)| asked)
+        self.planned_rows(|core, legs| core.ask_liveliness_subscriber(handle, held_back, legs))
             .ok_or(DeclareRefusal::Entity(Declined::Closed))
     }
 }
@@ -24703,8 +24719,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_capi_port::RedeclareRefusal;
         // Every kind is a row of the one table of entities; a word no row writes names none, and
         // one of a session closed before names that session's close.
-        self.planned_whole(|core, legs| core.reannounce(Self::told_row(core, row)?, legs))
-            .map_or(Err(RedeclareRefusal::Closed), |(told, _)| told)
+        self.planned_rows(|core, legs| core.reannounce(Self::told_row(core, row)?, legs))
+            .unwrap_or(Err(RedeclareRefusal::Closed))
     }
 
     /// The row `row` names in the tables of `core`, for a telling of its declaration.
@@ -24802,7 +24818,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
         let changed = self
-            .planned_whole(|core, legs| -> Result<(), ChangeRefusal> {
+            .planned_rows(|core, legs| -> Result<(), ChangeRefusal> {
                 // The word names the row at its whole generation, which the row read off its low
                 // half above may not be.
                 tables(&core.app)
@@ -24934,7 +24950,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 Ok(())
             })
-            .map_or(Err(ChangeRefusal::Closed), |(changed, _)| changed);
+            .unwrap_or(Err(ChangeRefusal::Closed));
         #[cfg(all(feature = "router", feature = "open-plan"))]
         for aggregate in retired {
             self.unhost_in_router(aggregate);
