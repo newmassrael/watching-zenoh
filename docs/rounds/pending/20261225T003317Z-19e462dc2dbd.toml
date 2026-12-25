@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link dialled over udp/ ended when the host refused one of its datagrams for want of room or for its length, in every build with udp-listen. Such a build holds a dialled socket and a share of a listening port in one type, LinkSocket, and that type did not forward the two readings that tell a refused datagram from a gone peer: the trait answered them by default with none, so it compiled and every refusal read as a gone peer. The trait gives no default for them any more, nor for the end a peer is reached from and the NICs it is reached over, which the same type left out, so each socket and each type that wraps one states its answer. A test of the host's own sockets has the kernel refuse a datagram on a dialled udp/ link by sizes alone: an IPv6 datagram cut at IPV6_MTU whose pieces pass twice the least send buffer, which Linux answers with ENOBUFS.
+'''
+changes = '''
+- wz-runtime-coop, src/udp_link.rs: DatagramSocket has no default for lost_cause_of, lost_datagram, local_toward and interfaces_of; LinkSocket forwards the four and ROOM_IS_ASKED
+- Every implementation of the trait states the four: wz-runtime-posix, wz-runtime-zephyr, wz-link-lwip, wz-link-quic, wz-session-mcu, wz-tls-mbedtls, wz-capi-pico and the tests of wz-capi-coop
+- wz-capi-coop, src/tests/sim.rs: the world refuses a datagram for room or for its length, in the builds whose test asks it
+- wz-runtime-posix, tests/system/files/links.rs: a datagram the kernel has no room for is lost alone; the tests' build takes wz-runtime-coop with udp-listen
+- scripts/lib/nondefault_test_legs.toml: the leg of the congested group's tests is built with udp-listen
+'''
+verification = '''
+- The leg of the congested group with udp-listen: 12 passed, among them the six that failed with every feature before the change; the udp/ link's test at both ends for both refusals: 1 passed
+- wz-runtime-coop udp_link: 158 passed with udp-listen, 102 in the session-slot form
+- wz_runtime_posix_system: 69 passed, the kernel's refusal among them
+- With LinkSocket answering none again, each of the three new tests failed
+- clippy, all targets, 0: the nine crates touched in their default form, and wz-capi-coop in the five forms the change reaches and with every feature
+- Images nostd, api and pdef: flash 0, RAM 0
+- Not measured: the x64 Windows DLL. Not shown by a kernel: EAGAIN, which a dialled link's blocking socket does not answer
+'''
+carry = '''
+- None
+'''
