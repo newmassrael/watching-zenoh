@@ -2721,7 +2721,7 @@ async fn race_against_shutdown<O>(
 /// replaced. R311y434 had already established the pair is legal upstream — on a
 /// lean link the negotiated wrap is inert, in wz as in zenoh — and left the
 /// rejection standing only because `session_open` had one entrypoint per MODE
-/// and none staged both offers. `initiate_and_open_session_with_offer` takes the
+/// and none staged both offers. `initiate_and_open_session_with_staging` takes the
 /// SET, so that reason is gone and the guard went with it.
 ///
 /// R2087 (open-debt item 506) — `qos` joins the argument list, and it is the

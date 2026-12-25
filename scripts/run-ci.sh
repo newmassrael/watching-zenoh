@@ -12316,7 +12316,7 @@ layer_c1x_cargo_test_routing_routes() {
 #      over the encode/parse/dispatch path (matching creds -> Established;
 #      bad password -> AuthRejected/Closing), and the wz-runtime-tokio
 #      all-targets clippy gate covers the now-active AP-layer wiring
-#      (nonce_from_os_entropy + OpenError::AuthRejected + the drive-loop reject
+#      (OpenError::AuthRejected + the drive-loop reject
 #      arm) that the R3b feature-graph fix made compile (access-extauth-usrpwd
 #      now implies the LOCAL session-extauth).
 #   8. §5.16 pubkey (R4b): the PubKeyMethod (mutual RSA challenge-response, the

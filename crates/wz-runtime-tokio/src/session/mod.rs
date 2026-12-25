@@ -570,16 +570,6 @@ pub use buffered::{BufferedDrainStage, BufferedRegistry};
 // replaces redundant.
 #[cfg(feature = "transport-unicast")]
 pub(crate) use buffered::BufferedWork;
-// A subscription whose callback runs on a task of its own, over a bounded delivery lane
-// (the receive delivery lane, one lane per offloaded subscription):
-// [`Session::declare_subscriber_offloaded`].
-#[cfg(feature = "transport-unicast")]
-mod offload;
-#[cfg(feature = "transport-unicast")]
-pub use offload::{
-    DetachedOffload, DetachedOffloadError, OffloadError, OffloadFeed, OffloadLane, OffloadStats,
-    OffloadedSubscriber,
-};
 #[cfg(feature = "transport-unicast")]
 mod decl_listener;
 #[cfg(feature = "transport-unicast")]
@@ -1434,15 +1424,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// own is given.
     pub fn policy(&self) -> &wz_session_core::policy::SessionPolicy {
         &self.policy
-    }
-
-    /// Whether `other` is a handle on THIS session — not merely an equal one.
-    ///
-    /// For a host that files work under a key it may later find reused: a
-    /// declaration made on one session must not be filed under another that took
-    /// the same key.
-    pub fn is_same_session(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
     }
 
     /// Declare this session's subscribers and publishers under `aggregation`, as a session of
@@ -3381,24 +3362,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         }
     }
 
-    /// Sweep expired pending queries (reply-registry deadline enforcement)
-    /// using the Session's own monotonic clock, then drain any resulting
-    /// `on_final` fires. A `query` registered with a `query-timeout` deadline
-    /// leaks its pending entry unless something sweeps it once the deadline
-    /// passes — the drive loop no longer ticks the reply sweep (it was
-    /// relocated to a dedicated peer task, `session_glue.rs`). A long-running
-    /// query driver (e.g. wz-ap-demo's sweep task, or the REST bridge's
-    /// `serve` loop) periodically calls this. Idempotent + cheap when nothing
-    /// is expired; safe to call alongside another sweeper (a swept entry is a
-    /// no-op the second time). Returns the number of entries swept.
-    #[cfg(feature = "query-get")]
-    pub fn sweep_expired_queries(&self) -> usize {
-        self.sweep_expired_queries_at(self.clock.now_monotonic_ms())
-    }
-
-    /// [`Self::sweep_expired_queries`] as of `now_ms` on this Session's monotonic scale, which is
-    /// what a test reads a deadline's end at, on no wall clock.
-    #[cfg(feature = "query-get")]
+    /// [`Self::sweep_expired_queries_staged`] as of `now_ms` on this Session's monotonic scale,
+    /// with the drain after it: what a test reads a deadline's end at, on no wall clock.
+    #[cfg(all(test, feature = "query-get"))]
     fn sweep_expired_queries_at(&self, now_ms: u64) -> usize {
         let swept = self.sweep_expired_queries_staged_at(now_ms);
         // Drain OUTSIDE the observer lock (the standing drain-after-dispatch
@@ -3407,9 +3373,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         swept
     }
 
-    /// [`Self::sweep_expired_queries`] without the drain: the fires of the
-    /// entries swept are STAGED and left for the caller's own
-    /// [`Self::drain_deferred_fires`]. For a caller that drains right after
+    /// Sweep the pending queries whose deadline has passed on the Session's own
+    /// monotonic clock, and say how many. Their `on_final` fires are STAGED and
+    /// left for the caller's own [`Self::drain_deferred_fires`]. For a caller that drains right after
     /// anyway (the C ABI's deadline wake runs two sweeps and one drain), so a
     /// wake that expires nothing does not pay a drain, with its two lock
     /// acquisitions, per sweep.
@@ -3430,7 +3396,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// Session's own monotonic scale, or `None` when nothing is pending
     /// with a deadline.
     ///
-    /// The wake-arm companion to [`Self::sweep_expired_queries`]: that
+    /// The wake-arm companion to [`Self::sweep_expired_queries_staged`]: that
     /// one enforces a deadline that has already passed, this one says
     /// when to come back and enforce it. A driver that owns a wake
     /// `select!` folds this into its deadline `min` (see
@@ -7862,29 +7828,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         )
     }
 
-    /// [`Self::declare_subscriber_aliased`] for a shared callback, as
-    /// [`Self::declare_subscriber_shared`] declares one on a literal.
-    pub fn declare_subscriber_aliased_shared(
-        &self,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        inline_suffix: Option<&str>,
-        options: SubscribeOptions,
-        callback: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
-    ) -> Result<Subscriber<R>, SubscribeAliasError>
-    where
-        wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
-        T: 'static,
-    {
-        let resolved = self.resolve_subscriber_alias(mapping_id, inline_suffix)?;
-        self.declare_subscriber_on_wire(
-            resolved,
-            mapping_id,
-            inline_suffix,
-            options,
-            SharedCallback(callback),
-        )
-    }
-
     /// The literal `mapping_id` and `inline_suffix` name, resolved through the outbound mapping
     /// table at declare time.
     fn resolve_subscriber_alias(
@@ -10375,7 +10318,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
     }
 
-    /// R311y533 — the LIVELINESS-GET twin of [`Self::sweep_expired_queries`].
+    /// R311y533 — the LIVELINESS-GET twin of [`Self::sweep_expired_queries_staged`].
     ///
     /// `Session::liveliness_get` arms every snapshot with a deadline
     /// (`timeout_ms == 0` resolves to `DEFAULT_QUERY_TIMEOUT_MS`, mirroring

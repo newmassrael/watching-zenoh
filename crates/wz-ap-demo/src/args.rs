@@ -174,7 +174,7 @@ pub(crate) enum Role {
         /// `zenoh-transport-1.5.0` `unicast/lowlatency/link.rs:33-73`), fixed it,
         /// and kept the rejection for a narrower LOCAL reason: `session_open` had
         /// one entrypoint per MODE and none staged both offers. R311y435's
-        /// `initiate_and_open_session_with_offer` takes the SET, so that reason
+        /// `initiate_and_open_session_with_staging` takes the SET, so that reason
         /// is gone and the guard went with it. On a lean link the negotiated wrap
         /// is INERT in wz exactly as in zenoh.
         compression: bool,
