@@ -5585,6 +5585,25 @@
       "carry_forward_bullets": [
         "The order in which bx starts the units of a run is its own, so the first form by rank is not promised to end first"
       ]
+    },
+    "Round 7544": {
+      "decision_summary": "bx keeps the last line of a unit judged after a landing, and that of scripts/run-ci.sh names a log file on the machine that ran it, so on 2026-12-25 eight red gates said nothing of why. The last line of a red lane is now its reason. The two sets of the forms and the lanes, and that of the counts, can also be asked by hand for one unit at a commit, where their plans refused any call but a turn's.",
+      "changes_bullets": [
+        "runci_plan.py passes on what a lane prints and ends a red one with the first leg its ledger failed and that leg's first failing line, or the last line it printed (leg_words.RedReader).",
+        "postsubmit_forms.py --plan and --plan-lanes, and perf_landings.py --count-plan, given no word of a turn, list every unit of the set at the checkout's commit; --unit derives the units it names alone."
+      ],
+      "verification_bullets": [
+        "runci_plan.py --selftest passes, 113 cases, with arms for a gate's finding, a selftest's arm, a panic, a traceback, a leg that printed nothing, a lane with no ledger and a child that passed.",
+        "postsubmit_forms.py --selftest passes, 183 cases, and perf_landings.py --selftest, 145 arms.",
+        "The landing preflight of the tip alone refuses nothing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The status text of land.sh is a line or more for each red unit; it is to be one table by reason.",
+        "The counts' unit is to say which functions a red cell rose by, and to name the landing's item and branch."
+      ]
     }
   },
   "inventory_entries": {
