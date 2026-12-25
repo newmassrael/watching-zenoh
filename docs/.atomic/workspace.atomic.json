@@ -12824,6 +12824,49 @@
         "the callers of the Windows and Zephyr forms were read and not compiled",
         "the check that compiles every form of main after a landing lagged behind the landings by hours; its repair is under way in its own change"
       ]
+    },
+    "Round 7350": {
+      "decision_summary": "No test of the session core compiled in the build of the fixed-memory client that gets. Two tests read the options an entity's facts are sent with, which exist where there is an allocator and which the tests did not say; and two helpers were built where nothing calls them, which a build that refuses warnings refuses. Its 2204 tests compile and are counted again.",
+      "changes_bullets": [
+        "wz-session-core, src/session_tables/tests.rs: two tests name alloc",
+        "src/declare/remote.rs: Reads::every is built with alloc, where its callers are",
+        "src/inbound.rs: the test helper control_read_of is built where a test calls it"
+      ],
+      "verification_bullets": [
+        "In the fixed-memory client's form: 291 of the modules touched passed, 0 failed, of 2204 tests",
+        "clippy 0: the default form, every feature, the library's form, the JOIN unit's form with no allocator, and the library target of the client's form",
+        "Not clean, and not of this change: two integration test files of the crate do not compile in the client's form, which no lane builds"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7351": {
+      "decision_summary": "The 38 functions of the C ABI that take options or an enum are compared with zenoh-pico cell by cell, and what they answer for a null or an empty handle is judged in the table: 624 cells, each with its row. Where zenoh-pico keeps what its headers, its documents or zenoh promise, wz answers the same; where it breaks the promise the cell names the place of the defect and the promise; where nothing is promised and zenoh-pico reads through the pointer, wz refuses: Z_ERR_NULL for a null, Z_EINVAL for a value that holds nothing, with every moved value let go of. A background declaration is the owned one asked with a null block, as in zenoh-pico, so each kind keeps one row.",
+      "changes_bullets": [
+        "capi_pico_differential.py: a cell's session is settled before its call, moved values are recorded as left or dropped, and the peer asks its query once the queryable stands",
+        "cells.toml: 409 compared, 114 stronger, 66 pico-defect, 35 exempt; not-compared.toml: 38 functions fewer, 708 left",
+        "wz-capi-pico: session_of and key_of are the one judgement of a session and a key a door is handed; z_open, z_scout, the listeners, the replies and the gets answer by them",
+        "z_open lets go of a config handed beside no session, z_scout of either value beside a null one, a listener of its closure on every refusal",
+        "a write and a reply with an absent payload send an empty one",
+        "deleted: the three background rows of the subscriber, the queryable and the liveliness subscriber, and the background flag handed down the declaration"
+      ],
+      "verification_bullets": [
+        "the runner test of the cells: 1 passed, 922 cells over the named functions, 626 equal, 241 differ as their rows say, 55 unmade",
+        "wz-capi-pico unit tests of the touched modules: 199 passed in the default build, 289 and 283 in the two feature forms with the publication, connectivity and step doors",
+        "clippy of 14 of the 15 forms the change selects; the fifteenth does not compile in wz-session-core, which this change does not touch",
+        "repository gates of the test rules, the accept deadlines and the upstream citations: passed",
+        "flash against the merge base: nostd +52, pdef +28, api -180, ship -104 bytes; RAM +0 in all four"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "708 functions are left in not-compared.toml: the callback answerers, the state returners and the rest"
+      ]
     }
   },
   "inventory_entries": {
