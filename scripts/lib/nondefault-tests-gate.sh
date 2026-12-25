@@ -52,8 +52,8 @@
 #     nothing, so "the leg passed" and "the leg ran" are different facts and only
 #     the second one is worth anything;
 #   * (`--census`) a test that only a feature build reaches and that no leg runs,
-#     no SKIPS row excuses and the landing has not filed as owed a leg
-#     (docs/test-legs/owed.toml, scripts/lib/leg_filter_gate.py).
+#     no SKIPS row excuses and the sources do not say is owed a leg
+#     (scripts/lib/leg_filter_gate.py --owed), whose list it leaves in the join's directory.
 #
 # ## Why the feature set is NAMED and `--all-features` is refused
 #
@@ -994,6 +994,13 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
             rc=1
         fi
 
+        # Every test of the tree no leg runs, whatever is judged below: the lanes that give one its leg
+        # read this list (docs/agent-reference.md, "The tests owed a leg").
+        if ! python3 -I "$here/leg_filter_gate.py" --owed >"$dir/owed.txt"; then
+            echo "nondefault-tests: FAIL -- the tests owed a leg could not be read" >&2
+            rc=1
+        fi
+
         while read -r pkg tier; do
             [[ -n "$pkg" ]] || continue
             if [[ "$tier" == "excluded" ]]; then
@@ -1098,19 +1105,12 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
             cat "$tmp/cov" "$tmp/exc" | sort -u >"$tmp/claimed"
             comm -13 "$tmp/claimed" "$tmp/diff" >"$tmp/left"
 
-            # A test the landing filed as owed a leg (docs/test-legs/owed.toml) is counted and named
-            # as owed: the landing took its tree with it, and what is left for the census to say is a
-            # test nobody has named, which the reader of the sources did not see.
-            local owing=0
-            : >"$tmp/owed"
-            if [[ -s "$tmp/left" ]]; then
-                if ! python3 -I "$here/leg_filter_gate.py" --owed "$pkg" >"$tmp/owed.all"; then
-                    echo "nondefault-tests: FAIL -- the tests of $pkg owed a leg could not be read" >&2
-                    rc=1
-                fi
-                sort -u "$tmp/owed.all" | comm -12 - "$tmp/left" >"$tmp/owed"
-                owing="$(grep -c . <"$tmp/owed" || true)"
-            fi
+            # A test the sources say is owed a leg is counted and named as owed: no landing was refused
+            # for it, and what is left for the census to say is a test nobody has named, which the
+            # reader of the sources did not see.
+            local owing
+            awk -v p="$pkg" '$1 == p { print $2 }' "$dir/owed.txt" | sort -u | comm -12 - "$tmp/left" >"$tmp/owed"
+            owing="$(grep -c . <"$tmp/owed" || true)"
             comm -23 "$tmp/left" "$tmp/owed" >"$tmp/rest"
             remainder="$(grep -c . <"$tmp/rest" || true)"
 
@@ -1157,7 +1157,7 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
         done
 
         echo "  census: $crates_with crate(s) carry $total test(s) only a feature build reaches"
-        python3 -I "$here/leg_filter_gate.py" --owed || rc=1
+        echo "  census: $(grep -c . <"$dir/owed.txt" || true) test(s) of the tree are owed a leg ($dir/owed.txt)"
         return "$rc"
     }
 
