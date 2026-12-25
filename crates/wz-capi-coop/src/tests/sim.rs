@@ -2521,6 +2521,16 @@ impl crate::LinksEntropy for DialLinks {
 }
 
 impl SessionLinks<crate::LinkCount> for DialLinks {
+    const RESOLVES: bool = true;
+
+    fn resolve(
+        &self,
+        name: &wz_runtime_coop::locator_text::NamedHost<'_>,
+        found: &mut [SocketAddr],
+    ) -> usize {
+        <WorldSocket<true> as DatagramSocket>::resolve(name, found)
+    }
+
     type Body = SimBody;
 
     type Pump = SimPump;
@@ -4036,14 +4046,20 @@ impl Sim {
     }
 
     /// Have the world's resolver answer `name` with `hosts`, in that order.
-    #[cfg(feature = "listen-host-names")]
+    #[cfg(any(
+        feature = "listen-host-names",
+        all(feature = "link-times", feature = "listen")
+    ))]
     pub(super) fn name_host(&self, name: &str, hosts: &[IpAddr]) {
         self.name_host_after(0, name, hosts);
     }
 
     /// [`Self::name_host`] by a resolver that answers the first `unanswered` askings with no
     /// address, as a host's does until its network is up.
-    #[cfg(feature = "listen-host-names")]
+    #[cfg(any(
+        feature = "listen-host-names",
+        all(feature = "link-times", feature = "listen")
+    ))]
     pub(super) fn name_host_after(&self, unanswered: usize, name: &str, hosts: &[IpAddr]) {
         self.net
             .state()

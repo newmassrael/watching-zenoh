@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 60a61c7c765bdd6ce1dfd8bb9b789a48c980cad595968cef4fbffc7a4ca2f83c
+// source-hash: 33315145abc24e695b277944d3b2d2312e68e4b811b631dab40b5fcf360369a1
 // source: tmp_lower.scxml
 // SCE-MAP: tmp_lower.scxml:11 :: _forge_body
 
@@ -719,7 +719,8 @@ fn decode_record_tmp_req_publisher_put(c: &mut SceCursor<'_>) -> Result<tmp_req_
     let mut held_payload: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
     let mut held_encoding: Option<::sce_forge_runtime::codec::SceString<255, ::sce_forge_runtime::portable::Inline>> = None;
     let mut held_attachment: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
-    let mut held_sample_timestamp: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
+    let mut held_timestamp_time: Option<u64> = None;
+    let mut held_timestamp_id: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
     for _ in 0..count {
         match cbor::read_text(c, None)? {
             "publisher" => {
@@ -750,12 +751,19 @@ fn decode_record_tmp_req_publisher_put(c: &mut SceCursor<'_>) -> Result<tmp_req_
                 }
                 held_attachment = Some(::sce_forge_runtime::codec::SceBytes::<4096, ::sce_forge_runtime::portable::Inline>::from_slice(cbor::read_bytes(c, Some(4096))?)?);
             }
-            "sample_timestamp" => {
+            "timestamp_time" => {
                 // A key given twice is not one map entry.
-                if held_sample_timestamp.is_some() {
+                if held_timestamp_time.is_some() {
                     return Err(CodecError::CborDuplicateKey);
                 }
-                held_sample_timestamp = Some(::sce_forge_runtime::codec::SceBytes::<4096, ::sce_forge_runtime::portable::Inline>::from_slice(cbor::read_bytes(c, Some(4096))?)?);
+                held_timestamp_time = Some(cbor::read_uint(c)?);
+            }
+            "timestamp_id" => {
+                // A key given twice is not one map entry.
+                if held_timestamp_id.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_timestamp_id = Some(::sce_forge_runtime::codec::SceBytes::<4096, ::sce_forge_runtime::portable::Inline>::from_slice(cbor::read_bytes(c, Some(4096))?)?);
             }
             _ => cbor::skip(c)?,
         }
@@ -765,7 +773,8 @@ fn decode_record_tmp_req_publisher_put(c: &mut SceCursor<'_>) -> Result<tmp_req_
         payload: held_payload.ok_or(CodecError::CborRequiredKeyMissing)?,
         encoding: held_encoding,
         attachment: held_attachment,
-        sample_timestamp: held_sample_timestamp,
+        timestamp_time: held_timestamp_time,
+        timestamp_id: held_timestamp_id,
     })
 }
 
@@ -779,7 +788,10 @@ fn encode_record_tmp_req_publisher_put<S: SceSink + ?Sized>(w: &mut S, record: &
     if record.attachment.is_some() {
         count += 1;
     }
-    if record.sample_timestamp.is_some() {
+    if record.timestamp_time.is_some() {
+        count += 1;
+    }
+    if record.timestamp_id.is_some() {
         count += 1;
     }
     cbor::write_map_head(w, count)?;
@@ -795,9 +807,13 @@ fn encode_record_tmp_req_publisher_put<S: SceSink + ?Sized>(w: &mut S, record: &
         cbor::write_text(w, "attachment")?;
         cbor::write_bytes(w, value.as_slice())?;
     }
-    if let Some(value) = &record.sample_timestamp {
-        cbor::write_text(w, "sample_timestamp")?;
+    if let Some(value) = &record.timestamp_id {
+        cbor::write_text(w, "timestamp_id")?;
         cbor::write_bytes(w, value.as_slice())?;
+    }
+    if let Some(value) = &record.timestamp_time {
+        cbor::write_text(w, "timestamp_time")?;
+        cbor::write_uint(w, *value)?;
     }
     Ok(())
 }
@@ -813,7 +829,7 @@ fn check_record_tmp_req_publisher_put(record: &tmp_req_publisher_put::TmpReqPubl
             return Err(CodecError::CborOutOfRange);
         }
     }
-    if let Some(value) = &record.sample_timestamp {
+    if let Some(value) = &record.timestamp_id {
         if value.len() > 4096 {
             return Err(CodecError::CborOutOfRange);
         }
