@@ -240,6 +240,10 @@ os-host = [
     # document's `transport/link/{tcp,tls}/so_{sndbuf,rcvbuf}`, as zenoh-c's links size theirs.
     "wz-capi-coop/stream-socket-buffers",
     "wz-runtime-posix/stream-socket-buffers",
+    # Where the socket of a link is bound and how its packets are marked, from the `iface`, `bind`
+    # and `dscp` of the endpoint's `#config`, as zenoh-c's links place theirs.
+    "wz-capi-coop/link-socket-place",
+    "wz-runtime-posix/link-socket-place",
     # The engine on the host's `std`, its read task beside the program's calls.
     "wz-capi-coop/std",
     "wz-capi-coop/threads",
