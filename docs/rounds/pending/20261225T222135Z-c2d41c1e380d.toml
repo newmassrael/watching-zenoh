@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Layer Bc reads which features the statecharts ask for from their conditions, and cut a condition at its blanks, so all(a, b) gave the name all(a, and the lane stopped on a feature nobody declares. The condition is read by its grammar now, a name or all or any of conditions, in one reader beside the feature model, and a text of another shape is refused.
+'''
+changes = '''
+- scripts/lib/sce_feature_model.py: the reader of a condition's names, with arms of its selftest
+- scripts/c11-lane.sh: the lane's features come from that reader
+- tools/wz-verify/retired-scripts.tsv: the digest of the script whose gate is a port
+'''
+verification = '''
+- sce_feature_model.py --selftest: exit 0
+- the lane's reading of the tree's charts, run alone: 10 features, exit 0
+- the static gates and the four gates of tools/wz-verify a lane runs, and the preflight of the tip onto main: exit 0
+- the lane itself was not run here; the turn after the landing answers it
+'''
+carry = '''
+- nothing
+'''
