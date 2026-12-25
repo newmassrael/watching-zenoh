@@ -1,0 +1,63 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A publisher's write that names nodes or asks a report of its sends is now sent from the plan a take of its filter kept, as a bare put is. Until now such a write was made the options of a whole publish and decided again under the session's lock, each time. What it asks of the faces it goes to is stated beside what it brings, its levels and its body, and the send narrows the kept faces to those the named nodes are at and notes each face left in the report before it sends. The plan is therefore kept for every face the entity's puts reach, and not for the ones the first put named. Each face's row says the slot of its link, so a report is written with nothing of the session held. A bare put goes by a call of its own that is handed none of this. What a kept plan cannot answer goes to the take as before: a set of nodes sent to all or to none, a session that joins groups, a router, a face that tells no node, and a named set no face is at. This is step LC-K of the put's link choice, a structural replacement.
+
+A kept put now holds its caller's report itself, so a leg of it is handed down as two words whatever the write asks. The step before handed the report by value with each leg, and a put that asks nothing paid for that place. The faces a write names are narrowed, and each noted in its report, before the kept put is made and once nothing is left that would hand the write to a take. This is step LC-K2 of the put's link choice, a structural replacement, and not its last: sixteen bare puts gathered in one thread are still to come under the reference's 20,358 instructions.
+
+A kept put is now made in the frame of the call that sends it, of its head, its payload and its body, and the send is a line of that call. It was lent to a closure before, which the compiler kept as a body of its own beside each of the two that call it. This is step LC-K3 of the put's link choice, a structural replacement, and not its last. Its first condition is a cell the step before turned to lost: sixteen deletes with a report, sent with threads, are to come back under 57,547 instructions from 57,721.
+
+A put sent from its plan reads the faces it goes to where the plan holds them, and copies them only for a write that names nodes, which narrows the copy. What a failure means for the publish is asked of a send that failed, where every send asked it before and read the session's policy to do so. An empty set of faces is told by its words, with no bit counted. This is step LC-K4 of the put's link choice, a structural replacement, judged with LC-K3 on sixteen bare puts gathered in one thread: 20,358 instructions or under.
+'''
+changes = '''
+- crates/wz-session-core/src/publish_options.rs: WriteAsks, the nodes and the report a write asks, held by WriteOwn
+- crates/wz-capi-coop/src/engine/direct.rs and engine/push/{put,deciding,statements}.rs: narrow_kept narrows the kept faces and notes the report, KeptAsks holds what is asked in the frame of the one call that sends it, and the plan is kept for the entity's whole reach, and one body settles a face for a kept leg and a taken one; engine/{filter_scope,link_report,link_sets}.rs and build.rs name the forms
+- crates/wz-capi-pico/src/{pubsub,publication}.rs and crates/wz-capi-port/src/lib.rs: a publisher's put and delete hand what they ask to that call, and make no options of a whole publish for it; the question whether a write states its levels alone (WriteStatements::states_levels_alone) is gone
+- Tests: the puts to named nodes, their reports, and the publisher's writes from its plan, among them a filter addressed to one node, which keeps no plan
+- docs/design/put-link-choice.md 12.7 and deploy/size-steps rows LC-K
+- crates/wz-session-core/src/session_actions.rs: KeptPut holds what its sender puts beside it, and lend takes it
+- crates/wz-capi-coop/src/engine/push/put.rs: a kept leg is a reference to its put alone, held to two words by the compiler; kept_parts and kept_report say what a kept put is made of, and lend_kept is gone, with the report handed by value
+- Tests: the calls of the kept put's tests state nothing beside it
+- docs/design/put-link-choice.md 12.7 and deploy/size-steps rows LC-K2
+- crates/wz-session-core/src/session_actions.rs: KeptPut::of makes a kept put of a HeadPut and of what HeadPut::saying says of it; KeptPut::lend is gone
+- crates/wz-capi-coop/src/engine/push/put.rs: both forms of put_prepared make the put and send it in their own body, with no closure
+- Tests: the four tests of a kept put make it the same way
+- docs/design/put-link-choice.md 12.7 and deploy/size-steps rows LC-K, LC-K2 and LC-K3, with the lost cell and where it went
+- crates/wz-capi-coop/src/engine/push/put.rs: ask_of_kept answers the plan's own faces, or the narrowed copy; leg_failure takes the error, and leg_sent asks it of a failed send alone
+- crates/wz-session-core/src/handed.rs: FaceSlots::is_empty reads the written words inline
+- Tests: leg_failure's state the error; one that asked it of a sent frame is gone, as its type no longer lets one be asked
+- deploy/size-steps rows LC-K4
+'''
+verification = '''
+- On 5a894eee131, with threads, twenty orders of linking, 95% intervals, sixteen writes in one batch, before to after and the reference in brackets: a delete with a report 79,337 to 57,545 instructions (57,547) and 4,133 to 758 L1 misses (1,293); a put to one node of four 118,875 to 67,211 (139,841) and 3,727 to 515 (2,680); the same with a report 124,075 to 72,411 (140,447) and 4,019 to 547 (2,686). No cell turned from won to lost
+- On 330583e2d79, which has 29c71709cc3 and main 5ef54e15bd9: wz-capi-coop put_targets ran 16, none failed; cargo clippy --all-targets -D warnings exit 0 for wz-capi-coop --all-features and for wz-session-core with no session codec
+- On 5a894eee131: wz-capi-coop put_targets ran 14 with one send lock, wz-capi-pico publication ran 32 with face-send-places, none failed; cargo clippy exit 0 for wz-capi-coop in its default build, with --all-features and with the list of nodes, wz-capi-pico in its default build and one leg, and wz-session-core default
+- Images from 622af4ae891 to 5a894eee131: nostd +0, pdef, api and ship +32 each, RAM +0 in all four. From main a3c5f5a8c1c, with the put's own body in them: +2,304, +4,672, +4,528 and +4,896
+- Static gates on 2ffc115d899: 18 exit 0
+- Not run after the merge of 29c71709cc3: the images, and the clippy and tests of wz-capi-pico
+- wz-capi-coop put_targets and plain_put: ran 65 with --all-features, 28 in the build of one thread with one send lock, none failed; wz-session-core a_kept_: ran 39 with --all-features, none failed
+- cargo clippy --all-targets -D warnings exit 0: wz-capi-coop in its default build, with --all-features and in the leg of a router with namespaces; wz-session-core in one leg
+- Images of cc7750c27f8 over main 5ef54e15bd9, with every step of the branch under it: nostd +2,304, pdef +4,560, api +4,416, ship +4,784, RAM +0. This step's own share, told by the same sums at the step before over an earlier main: 0, and 112 less in each of the other three
+- Static gates: 18 exit 0
+- Not run: clippy of wz-capi-pico and of wz-session-core's default build
+- wz-capi-coop put_targets and plain_put: ran 65 with --all-features, 28 in the build of one thread with one send lock, none failed; wz-session-core a_kept_: ran 39 with --all-features, none failed
+- cargo clippy --all-targets -D warnings exit 0: wz-capi-coop and wz-session-core, each in its default build and with --all-features
+- Images of 1b65f3dd619 over main 5ef54e15bd9, with every step of the branch under it: nostd +2,304, pdef +4,560, api +4,416, ship +4,768, RAM +0. Against the step before over the same main: 0, 0, 0 and 16 less
+- Static gates: 18 exit 0
+- Not run: the legs of other crates the range names
+- wz-capi-coop put_targets, plain_put and leg_failure_tests: ran 70 with --all-features, 32 in the build of one thread with one send lock, none failed; wz-session-core handed: ran 19 with --all-features, none failed
+- cargo clippy --all-targets -D warnings exit 0: wz-capi-coop in its default build and with --all-features, wz-session-core in its default build
+- Static gates: 18 exit 0
+- All of these at 085c558002a, before main c1f7a59a090 was merged with no conflict
+'''
+carry = '''
+- A put that asks nothing pays for the place of what it did not say: 24 instructions a bare put, 49 a put that states its levels or a report, 93 one with an encoding and an attachment; to four neighbours 33, 58 and 81. The L1 misses of these are not told apart. The next step holds the report in the kept put and narrows the faces before that put is made.
+- A delete with a report is level with the reference by instructions, 2 apart, until that is paid back.
+- Not measured yet: the same cells in one thread, and a gathered put with a report.
+- Not measured yet: no instruction and no L1 miss of this step
+- A publisher that holds its own source keeps no plan, and its put is dearer by 194 instructions since LC-K and the kept bodies: 117 of them in the take, the rest at the door
+- A delete with a report in one thread, 56,938 against 49,586 for sixteen, is not told apart by function
+- Not measured yet: whether the lost cell is won back, 11 instructions a put, and whether a bare put gathered in one thread loses its last 42
+- What put_own and publish_kept grew by beside the closure is not told apart by line
+- A publisher that holds its own source or encoding still goes by a take here; lc9-p1c sends it from the kept head
+- Not measured yet: about 20 instructions a put are estimated from the line table of the step before LC-K3
+'''
