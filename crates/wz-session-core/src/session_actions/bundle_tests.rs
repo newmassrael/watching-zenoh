@@ -15872,6 +15872,7 @@ mod room_ask {
     ))]
     #[test]
     fn a_block_first_put_on_a_session_that_holds_its_sends_is_handed_off() {
+        use super::locks;
         let first = crate::sample::QosLevel::from_parts(
             Priority::DEFAULT,
             crate::qos::CongestionControl::BlockFirst,
@@ -15879,16 +15880,16 @@ mod room_ask {
         );
         let link = RoomLink::new(true);
         let actions = session_expiring(&link, true);
-        let jobs = Arc::new(Mutex::new(alloc::vec::Vec::new()));
+        let jobs = Arc::new(locks::Mutex::new(Vec::new()));
         let handed = Arc::clone(&jobs);
         actions.install_block_first_handoff(alloc::boxed::Box::new(move |job| {
-            handed.lock().expect("the jobs").push(job);
+            locks::take(&handed).push(job);
         }));
         for held in [true, false] {
             actions.hold_sends(held);
             let put = actions.send_plain_put_qos(key(), b"v", Some(first), SEND);
             assert_eq!(put, Some(Ok(())), "held {held}");
-            let job = jobs.lock().expect("the jobs").pop();
+            let job = locks::take(&jobs).pop();
             actions.run_block_first_job(job.expect("the put was handed off"));
             assert_eq!(link.sent().len(), usize::from(!held), "held {held}");
         }
