@@ -123,10 +123,10 @@ fn main() {
         println!("cargo:rustc-cfg=wz_limits_told");
     }
     // Whether an open takes its session's block before it reads its config (`src/session.rs`,
-    // `ahead_of`): where the build's memory is the host's pages and the block holds the session's
-    // tables, as the engine's own build asks (`wz-capi-coop`'s `wz_open_ahead`).
+    // `ahead_of`): where the build's memory is the host's pages, as the engine's own build asks
+    // (`wz-capi-coop`'s `wz_open_ahead`).
     println!("cargo:rustc-check-cfg=cfg(wz_open_ahead)");
-    if pages_in && std::env::var_os("CARGO_FEATURE_TABLES_ON_USE").is_none() {
+    if pages_in {
         println!("cargo:rustc-cfg=wz_open_ahead");
     }
     // Whether the objects of the target are ELF's, which alone have the section the build states

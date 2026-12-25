@@ -73,7 +73,6 @@ fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> crate::tests:
 /// place's bytes, and a session that looks nothing up is admitted with no room. Turned red by a
 /// judgment other than the one a lookup's holder is made by (`PlaceHolder::over`), whose make
 /// after the take would then find no room the open did not refuse.
-#[cfg(not(wz_on_use))]
 #[test]
 fn the_looks_room_is_judged_before_the_open_takes_anything() {
     use crate::arena::ArenaRefused;
@@ -166,7 +165,7 @@ fn a_look_takes_a_transmit_slot_and_the_region_of_one_no_place_where_a_slot_hold
     };
     let reserved =
         |region: &crate::arena::ShapeRegion| region.reserved_bytes().expect("the region's bytes");
-    if cfg!(any(wz_links_lent, wz_on_use)) {
+    if cfg!(wz_links_lent) {
         assert_eq!(reserved(second), reserved(first), "a slot holds a look");
     } else {
         assert!(
@@ -175,14 +174,10 @@ fn a_look_takes_a_transmit_slot_and_the_region_of_one_no_place_where_a_slot_hold
         );
     }
     assert_eq!(reserved(first_apart), reserved(first), "no look, no place");
-    // Where the tables take their memory on use the arena holds neither.
-    #[cfg(not(wz_on_use))]
     assert!(
         reserved(second_apart) > reserved(first) + slot,
         "a look past a slot takes a place of its own"
     );
-    #[cfg(wz_on_use)]
-    assert_eq!(reserved(second_apart), reserved(first));
 }
 
 /// The open of `config` on the world's links, its waits spending the world's clock.

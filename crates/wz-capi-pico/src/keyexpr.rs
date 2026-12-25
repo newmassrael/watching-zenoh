@@ -3074,9 +3074,7 @@ mod key_text_tests {
 
 // The cooperative engine, which keeps a key arena: a session the build opens as `z_open` opens it,
 // listening on the loopback, its engine the build's own `Engine`. The room a test needs is made by
-// filling the session's arena, as a program's own keys fill it, not by a smaller arena. Where the
-// tables take their memory on use (`tables-on-use`) the session keeps no arena, and the store the
-// tests fill is its declarations' (`Place`), bounded by the session's key budget and its table.
+// filling the session's arena, as a program's own keys fill it, not by a smaller arena.
 #[cfg(all(test, feature = "peer"))]
 #[cfg(feature = "link-tcp")]
 mod arena_key_tests {
@@ -3235,16 +3233,12 @@ mod arena_key_tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// The session's key arena, which the cooperative engine keeps where its tables are laid out at
-    /// the open. On use there is none: an object's key is a copy of its own, refused only past
-    /// `MAX_KEYEXPR_BYTES` or by a full heap (`wz-capi-coop`'s `SessionKeys` on use).
-    #[cfg(not(feature = "tables-on-use"))]
+    /// The session's key arena, which the cooperative engine keeps.
     fn keys(engine: &crate::session::EngineHold) -> &dyn SessionKeys {
         crate::session::EngineHold::as_ref(engine)
     }
 
     /// `text` held in the session's key arena, or why not.
-    #[cfg(not(feature = "tables-on-use"))]
     fn hold(engine: &crate::session::EngineHold, text: &str) -> Result<HeldKey, KeyNotHeld> {
         keys(engine)
             .key(KeyAsk::Hold(text))
@@ -3252,26 +3246,17 @@ mod arena_key_tests {
     }
 
     /// Let go of `key`.
-    #[cfg(not(feature = "tables-on-use"))]
     fn release(engine: &crate::session::EngineHold, key: HeldKey) {
         assert!(matches!(keys(engine).key(KeyAsk::Release(key)), Ok(None)));
     }
 
-    /// A place of the session's key store, which the tests fill: where the tables are laid out at
-    /// the open, a key the program's objects hold, a block of the arena; on use, where an object's
-    /// key is a copy of its own that nothing bounds but the heap, a declaration, whose key is
-    /// counted against the session's key budget (`KEY_ARENA_BYTES`) and whose row against its
-    /// table of declared keys. Either way the store is bounded, refuses the one past its bound and
-    /// gives a place back with its last holder.
-    #[cfg(not(feature = "tables-on-use"))]
+    /// A place of the session's key store, which the tests fill: a key the program's objects hold,
+    /// a block of the arena. The store is bounded, refuses the one past its bound and gives a place
+    /// back with its last holder.
     pub(super) type Place = HeldKey;
-    /// See the form whose tables are laid out at the open.
-    #[cfg(feature = "tables-on-use")]
-    pub(super) type Place = DeclaredKeyexpr;
 
     /// A place of the store for `text`, or `None` where the store is at its bound, which is the one
     /// refusal a fill meets.
-    #[cfg(not(feature = "tables-on-use"))]
     fn take(engine: &crate::session::EngineHold, text: &str) -> Option<Place> {
         match hold(engine, text) {
             Ok(key) => Some(key),
@@ -3282,32 +3267,9 @@ mod arena_key_tests {
         }
     }
 
-    /// See the form whose tables are laid out at the open: a declaration past the store's bound is
-    /// refused with zenoh-pico's code for a key it has no room for.
-    #[cfg(feature = "tables-on-use")]
-    fn take(engine: &crate::session::EngineHold, text: &str) -> Option<Place> {
-        match DeclaredKeyexpr::declare(engine, text, None) {
-            Ok(key) => Some(key),
-            Err(code) => {
-                assert_eq!(
-                    code,
-                    crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
-                    "only the store's bound refuses"
-                );
-                None
-            }
-        }
-    }
-
     /// Give `place` back to the store.
     fn give(engine: &crate::session::EngineHold, place: Place) {
-        #[cfg(not(feature = "tables-on-use"))]
         release(engine, place);
-        #[cfg(feature = "tables-on-use")]
-        {
-            let _ = engine;
-            drop(place);
-        }
     }
 
     /// Places for keys of `len` bytes, each a text of its own and so a place of its own (a text
@@ -3360,11 +3322,10 @@ mod arena_key_tests {
         }
     }
 
-    /// The key store is bounded in every form: filled to its bound it refuses one more key, a place
-    /// given back is taken again, and once every place is given back the store holds as many as
-    /// before. Turned red by a store that takes keys past its bound (a fill that never ends, the
-    /// on-use form's objects' copies used as its places), or by a place not given back with its
-    /// holder.
+    /// The key store is bounded: filled to its bound it refuses one more key, a place given back is
+    /// taken again, and once every place is given back the store holds as many as before. Turned
+    /// red by a store that takes keys past its bound (a fill that never ends), or by a place not
+    /// given back with its holder.
     #[test]
     #[cfg_attr(
         miri,
@@ -3884,9 +3845,8 @@ mod arena_key_tests {
         close(session);
     }
 
-    /// A copy of a key its declaration covers whole takes nothing of the heap, in every form: its
-    /// text is the row's, which the copy's hold keeps. Turned red by a copy that keeps a text of
-    /// its own (on use an allocation, refused here as a full heap refuses it).
+    /// A copy of a key its declaration covers whole takes nothing of the heap: its text is the
+    /// row's, which the copy's hold keeps. Turned red by a copy that keeps a text of its own.
     #[test]
     #[cfg_attr(
         miri,

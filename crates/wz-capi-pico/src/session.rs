@@ -735,10 +735,8 @@ pub(crate) fn resolve_open(
 /// (the group batch, `PICO_MULTICAST_BATCH_BYTES`): its build value is that opening.
 /// The process pools are sized by the same (`crate::process_pool`).
 ///
-/// The bound is what a table holds, not what the open writes: where the session's tables take
-/// their memory on use (`tables-on-use`, the `on-use` option of the `table-memory` axis), a table
-/// opens empty and takes its rows at its first one, so the open writes nothing for it whatever its
-/// bound, as zenoh-pico's open allocates no list of entities.
+/// The bound is what a table holds, not what the open writes: a table opens empty over the rows the
+/// open reserved for it, and a row is first written as an entity takes it.
 pub(crate) const fn opening_limits() -> SessionLimits {
     SessionLimits::BUILD
 }
@@ -5048,19 +5046,11 @@ pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
 /// by one of the build's regions takes ([`SESSION_IMAGE_BYTES`]), so the build reserves nothing at
 /// run time and what its sessions hold is its image's own RAM. An open past the blocks is refused
 /// for want of memory, as one the heap has no room for is.
-#[cfg(all(
-    wz_preset_regions,
-    not(feature = "tables-on-use"),
-    not(all(feature = "os-host", any(unix, windows)))
-))]
+#[cfg(all(wz_preset_regions, not(all(feature = "os-host", any(unix, windows)))))]
 pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &SESSION_IMAGES;
 
 /// The blocks an image's sessions lie in ([`PRESET_MEMORY`]).
-#[cfg(all(
-    wz_preset_regions,
-    not(feature = "tables-on-use"),
-    not(all(feature = "os-host", any(unix, windows)))
-))]
+#[cfg(all(wz_preset_regions, not(all(feature = "os-host", any(unix, windows)))))]
 static SESSION_IMAGES: wz_capi_coop::arena::StaticBlocks<
     { wz_session_core::caps::HELD_SESSIONS },
     SESSION_IMAGE_BYTES,
@@ -5071,13 +5061,7 @@ static SESSION_IMAGES: wz_capi_coop::arena::StaticBlocks<
 /// (`Engine::image_block_layout`), so the open's own layout sizes it and no estimate does.
 #[cfg(all(
     wz_preset_regions,
-    any(
-        test,
-        all(
-            not(feature = "tables-on-use"),
-            not(all(feature = "os-host", any(unix, windows)))
-        )
-    )
+    any(test, not(all(feature = "os-host", any(unix, windows))))
 ))]
 const SESSION_IMAGE_BYTES: usize = match SESSION_IMAGE {
     Some(bytes) => bytes,
@@ -5088,13 +5072,7 @@ const SESSION_IMAGE_BYTES: usize = match SESSION_IMAGE {
 // aligned past the blocks) is refused when it is compiled, not at its first open.
 #[cfg(all(
     wz_preset_regions,
-    any(
-        test,
-        all(
-            not(feature = "tables-on-use"),
-            not(all(feature = "os-host", any(unix, windows)))
-        )
-    )
+    any(test, not(all(feature = "os-host", any(unix, windows))))
 ))]
 const _: () = assert!(
     SESSION_IMAGE.is_some(),
@@ -5105,13 +5083,7 @@ const _: () = assert!(
 /// `None` where one lies in no block of static storage.
 #[cfg(all(
     wz_preset_regions,
-    any(
-        test,
-        all(
-            not(feature = "tables-on-use"),
-            not(all(feature = "os-host", any(unix, windows)))
-        )
-    )
+    any(test, not(all(feature = "os-host", any(unix, windows))))
 ))]
 const SESSION_IMAGE: Option<usize> = {
     let most = largest_image(&PRESET);
@@ -5130,13 +5102,7 @@ const SESSION_IMAGE: Option<usize> = {
 #[cfg(all(
     wz_preset_regions,
     feature = "app-transport",
-    any(
-        test,
-        all(
-            not(feature = "tables-on-use"),
-            not(all(feature = "os-host", any(unix, windows)))
-        )
-    )
+    any(test, not(all(feature = "os-host", any(unix, windows))))
 ))]
 const fn larger_of(one: Option<usize>, other: Option<usize>) -> Option<usize> {
     match (one, other) {
@@ -5151,13 +5117,7 @@ const fn larger_of(one: Option<usize>, other: Option<usize>) -> Option<usize> {
 /// give.
 #[cfg(all(
     wz_preset_regions,
-    any(
-        test,
-        all(
-            not(feature = "tables-on-use"),
-            not(all(feature = "os-host", any(unix, windows)))
-        )
-    )
+    any(test, not(all(feature = "os-host", any(unix, windows))))
 ))]
 const fn largest_image(regions: &PresetRegions) -> Option<usize> {
     let regions: &wz_capi_coop::arena::OpenRegions = regions;
@@ -5180,10 +5140,9 @@ const fn largest_image(regions: &PresetRegions) -> Option<usize> {
 }
 
 /// An image's session arena is its heap's, written where a row must read empty, where the build
-/// lays no region out when it is compiled (its config may lay a session out) or its tables take
-/// their memory at their first row (`tables-on-use`).
+/// lays no region out when it is compiled (its config may lay a session out).
 #[cfg(all(
-    not(all(wz_preset_regions, not(feature = "tables-on-use"))),
+    not(wz_preset_regions),
     not(all(feature = "os-host", any(unix, windows)))
 ))]
 pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
@@ -5250,7 +5209,7 @@ mod preset_open_tests {
             storage.memory.reserves_zeroed(),
             cfg!(any(
                 all(feature = "os-host", any(unix, windows)),
-                all(wz_preset_regions, not(feature = "tables-on-use"))
+                wz_preset_regions
             ))
         );
         #[cfg(wz_preset_regions)]
@@ -5599,21 +5558,17 @@ mod preset_region_tests {
         };
         assert_eq!(looked, listed.looking_up());
         assert_eq!(shapes.iter().filter(|shape| shape.looks_up).count(), 1);
-        // Where the tables take their memory on use no region reserves an arena.
-        #[cfg(not(feature = "tables-on-use"))]
-        {
-            let bytes = |shape| {
-                region_of(shape)
-                    .expect("both shapes of the dial role lay out")
-                    .reserved_bytes()
-                    .expect("the region's bytes")
-            };
-            let (listed, looked) = (bytes(listed), bytes(looked));
-            assert!(
-                looked == listed || looked >= listed + crate::scout::LOOKUP_PLACE.size(),
-                "{looked} B for the looked-up dial role, {listed} B for the listed one"
-            );
-        }
+        let bytes = |shape| {
+            region_of(shape)
+                .expect("both shapes of the dial role lay out")
+                .reserved_bytes()
+                .expect("the region's bytes")
+        };
+        let (listed, looked) = (bytes(listed), bytes(looked));
+        assert!(
+            looked == listed || looked >= listed + crate::scout::LOOKUP_PLACE.size(),
+            "{looked} B for the looked-up dial role, {listed} B for the listed one"
+        );
     }
 
     /// A session of the preset's config that listens on a stream endpoint, under the opening
@@ -5667,7 +5622,6 @@ mod preset_region_tests {
     /// (`docs/size/steps/listener-face-at-open.md`, section 8). Run with `cargo test -p
     /// wz-capi-pico --lib the_block_of_each_shape_by_part_measured -- --ignored --nocapture` under
     /// the features and limits of the build to read.
-    #[cfg(not(feature = "tables-on-use"))]
     #[test]
     #[ignore = "a measurement printed for reading, not a check"]
     fn the_block_of_each_shape_by_part_measured() {

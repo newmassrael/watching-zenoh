@@ -196,9 +196,8 @@ pub(crate) struct WriteFilter {
     /// facts of the entity beside it ([`FilterFacts::beside_loan`]): its id and the word of what it
     /// sends every write with, which a write reads whole with no lock and a change of a publisher's
     /// settings stores whole. A row stays where it was put while it stands under every storage
-    /// policy (`Storage::Rows`: a fixed or lent buffer, an on-use column taken whole at its first
-    /// row, a growable one's chunks only ever added), so the address holds while the filter does,
-    /// which is while its entity does.
+    /// policy (`Storage::Rows`: a fixed or lent buffer, a growable one's chunks only ever added),
+    /// so the address holds while the filter does, which is while its entity does.
     loan: NonNull<[usize; KEY_LOAN_WORDS]>,
 }
 

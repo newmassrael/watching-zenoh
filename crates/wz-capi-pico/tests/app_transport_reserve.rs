@@ -11,9 +11,8 @@
 //! up; were each to reserve every admitted link's queues, together they would take more address
 //! space than a 32-bit process has, and their opens would be refused for want of memory. On Linux
 //! the address space the opens added is read from `/proc/self/status` (`VmSize`) and held to
-//! [`OPENS_ADD_AT_MOST`], with the allocator held to one arena ([`one_allocator_arena`]). The form
-//! this measures is the one whose tables are laid out at the open (the release's); a build whose tables take their memory on use reserves no arena and passes
-//! as well. A test binary of its own, of one test, so no other test maps memory while it reads.
+//! [`OPENS_ADD_AT_MOST`], with the allocator held to one arena ([`one_allocator_arena`]). A test
+//! binary of its own, of one test, so no other test maps memory while it reads.
 
 #![cfg(all(feature = "app-transport", feature = "peer"))]
 

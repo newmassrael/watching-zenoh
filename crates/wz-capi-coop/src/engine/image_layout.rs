@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The parts of a session's image where its tables take their memory on use, each by its offset
-//! from the block's first byte and the pages it lies on: what a reading of the pages a process
-//! wrote of the image (`/proc/<pid>/pagemap`) names its rows by
-//! (`docs/size/steps/listener-face-at-open.md`, section 8). Four levels: the image's head, the
-//! engine's fields, the fields of its state and those of the engine's half, then the transport's.
-//! A part's bytes run to the next part of its level, its padding included. Fields a test build
-//! alone has are named so, as they move what follows them. A measurement, read with
-//! `--ignored --nocapture`: it asserts only that each part lies inside its level. Where the open
-//! lays the session's tables out in the block (a region), the arena follows the head and the
-//! application's rows the arena ([`block_parts`]), and `tests::arena_host` prints the arena's rows
-//! by page.
+//! The parts of a session's image, each by its offset from the block's first byte and the pages it
+//! lies on: what a reading of the pages a process wrote of the image (`/proc/<pid>/pagemap`) names
+//! its rows by (`docs/size/steps/listener-face-at-open.md`, section 8). Four levels: the image's
+//! head, the engine's fields, the fields of its state and those of the engine's half, then the
+//! transport's. A part's bytes run to the next part of its level, its padding included. Fields a
+//! test build alone has are named so, as they move what follows them. A measurement, read with
+//! `--ignored --nocapture`: it asserts only that each part lies inside its level. The arena follows
+//! the head and the application's rows the arena ([`block_parts`]), and `tests::arena_host` prints
+//! the arena's rows by page.
 
 use super::*;
 use core::mem::{offset_of, size_of};
@@ -51,7 +49,6 @@ const TEST_ONLY: [&str; 14] = [
 /// bytes, as `image::take_with_arena` lays them: the head's
 /// bytes, where the arena starts, where it ends, from which the application's rows start within a
 /// page (`AfterArena`), and the block's bytes, the keys' blocks past those rows.
-#[cfg(not(wz_on_use))]
 pub(crate) fn block_parts(reserved: usize) -> [usize; 4] {
     let block = image_block_layout::<Links, Clock, Abi>(reserved, &SessionLimits::BUILD)
         .expect("the block lies within the address space")
@@ -211,7 +208,6 @@ fn print_the_parts_of_a_sessions_image() {
     #[cfg(all(test, wz_owners))]
     engine.push(("test_pool", offset_of!(Engine, test_pool)));
     engine.push(("longest_key", offset_of!(Engine, longest_key)));
-    #[cfg(not(wz_on_use))]
     engine.push(("arena_bytes", offset_of!(Engine, arena_bytes)));
     #[cfg(feature = "memory-rows")]
     engine.push(("memory", offset_of!(Engine, memory)));
@@ -381,9 +377,6 @@ fn print_the_parts_of_a_sessions_image() {
     #[cfg(feature = "group")]
     half.push(("groups", offset_of!(Half, groups)));
     half.push(("transport", offset_of!(Half, transport)));
-    #[cfg(not(wz_on_use))]
-    half.push(("rooms", offset_of!(Half, rooms)));
-    #[cfg(wz_on_use)]
     half.push(("rooms", offset_of!(Half, rooms)));
     half.push(("entropy", offset_of!(Half, entropy)));
     #[cfg(all(feature = "resource-snapshot", feature = "group"))]

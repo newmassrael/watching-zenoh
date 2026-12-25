@@ -158,7 +158,6 @@ fn print_the_arena_of_the_speed_client_under_arm_w_limits() {
 /// its block names its rows by (`docs/size/steps/listener-face-at-open.md`, section 8). The head's
 /// own parts are `engine::image_layout`'s; the plan holds no place of the ABI's. Read with
 /// `--ignored --nocapture`, under the features and the limits of the build to read.
-#[cfg(not(wz_on_use))]
 #[test]
 #[ignore = "a measurement: prints where each row of a session's block lies, by page"]
 fn print_where_each_row_of_a_sessions_block_lies() {

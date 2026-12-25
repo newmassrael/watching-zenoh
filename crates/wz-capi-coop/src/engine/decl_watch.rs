@@ -348,15 +348,11 @@ impl<W: DeclWatchCallback> WatchCall<W> {
 }
 
 /// The key a watch is narrowed to, as the session's store of keys keeps it: a block of the
-/// session's key arena, or of its key budget where the tables take their memory on use. The row
-/// holds a count of it, not its bytes, so a watch costs the session's keys what any key does and
-/// its row stays a few words. Let go of under the session's lock, as every key of the store is:
-/// a watch leaves its row at its undeclare and at the close, both under it.
-#[cfg(not(wz_on_use))]
+/// session's key arena. The row holds a count of it, not its bytes, so a watch costs the session's
+/// keys what any key does and its row stays a few words. Let go of under the session's lock, as
+/// every key of the store is: a watch leaves its row at its undeclare and at the close, both under
+/// it.
 type WatchKeyText = KeyRef;
-/// See the form whose tables take their memory at the open.
-#[cfg(wz_on_use)]
-type WatchKeyText = wz_session_core::on_use::HeapKey;
 
 /// A watch's key as its row holds it.
 struct RowKey(WatchKeyText);
@@ -372,15 +368,8 @@ unsafe impl Sync for RowKey {}
 
 /// `text` kept in the session's store of keys, `None` when the store has no room for it.
 fn kept_key(keys: &KeyStore, text: &str) -> Option<RowKey> {
-    #[cfg(not(wz_on_use))]
     {
         keys.key(text).ok().map(RowKey)
-    }
-    #[cfg(wz_on_use)]
-    {
-        wz_session_core::bounded::KeyMaker::key(keys, text)
-            .ok()
-            .map(RowKey)
     }
 }
 
@@ -1389,10 +1378,7 @@ mod tests {
 
     /// The watches of the port's sink, which every test hands.
     type Watches = DeclWatches<DeclWatchSink>;
-    /// A store of keys for the watches' keys, of the form the build's tables take: a key arena of
-    /// its own where they take their memory at the open, and a budget's handle with room for a
-    /// watch's key where they take it on use.
-    #[cfg(not(wz_on_use))]
+    /// A store of keys for the watches' keys: a key arena of its own.
     fn keys() -> KeyStore {
         let bytes = wz_session_core::key_arena::KeySpace::span_bytes(256).expect("a small arena");
         crate::arena::leaked_arena(bytes)
@@ -1400,18 +1386,6 @@ mod tests {
             .expect("the arena holds the key arena")
     }
 
-    /// See the form whose tables take their memory at the open.
-    #[cfg(wz_on_use)]
-    fn keys() -> KeyStore {
-        let budget = alloc::boxed::Box::leak(alloc::boxed::Box::new(
-            wz_session_core::on_use::KeyBudget::new(
-                256,
-                SessionLimits::defaults().max_keyexpr_bytes_held(),
-            ),
-        ));
-        // SAFETY: the budget is leaked: it neither moves nor is let go of while any key lives.
-        unsafe { budget.keys() }
-    }
     use wz_session_core::decl_sink::BorrowedDecl;
 
     use super::super::registry::CoopSinks;

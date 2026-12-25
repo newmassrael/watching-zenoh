@@ -145,8 +145,7 @@ pub(super) enum Untaken {
 /// What the read's row of a free place of the face table is to a face that would take the place
 /// (`AddedFaces::place_for`): made, with its place for a link free (`Free`, where the link is
 /// written); made, the parts of its last link still held by a send on another thread, so the place
-/// is not free yet (`Held`); or not made, where the tables take their memory on use and the
-/// allocator has no room for it (`Unmade`).
+/// is not free yet (`Held`); or none, past the rows the open lent (`Unmade`).
 pub(super) enum RowFor<R> {
     Free(R),
     #[cfg(wz_place_waits)]
@@ -859,9 +858,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The free place a face added now would take, and its row's place for a link, the read's row
-    /// made first: where the tables take their memory on use, one the allocator has no room for
-    /// is refused as a face past `max_faces` is. `None` when the session holds as many faces as
-    /// `max_faces` admits, or no free place or row is left.
+    /// made first. `None` when the session holds as many faces as `max_faces` admits, or no free
+    /// place or row is left.
     // Out of line: an endpoint's face, a link taken off a port and an attach each ask it.
     #[inline(never)]
     pub(super) fn free_place(

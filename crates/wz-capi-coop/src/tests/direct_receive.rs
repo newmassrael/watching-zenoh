@@ -3190,10 +3190,11 @@ fn each_of_a_clients_reads_waits_on_its_link() {
 /// The faces' table lies where the build's bound puts it: inline in the engine's place where the
 /// session has no place past the dial role's (neither `listen` nor `group`), its one row the
 /// dial role's, so a reach of that row is a constant offset of the engine; lent from the session's
-/// arena elsewhere, or made in an allocation of its own where the tables take their memory on use,
-/// the dial role's row the first of the table, so the engine holds no face of its own. Turned red by a table of one row lent from the arena (`FaceSlots`), by a build of groups
+/// arena elsewhere, the dial role's row the first of the table, so the engine holds no face of its
+/// own. Turned red by a table of one row lent from the arena (`FaceSlots`), by a build of groups
 /// without `listen` that keeps its one row inline, or by a build that keeps the dial role's row in
-/// the engine beside the rows past it (`direct::with_dial_row` leaving the table's first row unmade).
+/// the engine beside the rows past it (`direct::with_dial_row` leaving the table's first row
+/// unmade).
 #[test]
 fn the_dial_roles_row_lies_where_the_faces_table_does() {
     each_seed(|seed| {

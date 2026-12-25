@@ -2006,29 +2006,9 @@ pub(super) unsafe fn count_end(context: *mut core::ffi::c_void) {
     unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Where the tables take their memory on use, each table of the gets takes a page of its rows as a
-/// row first reaches it and keeps it (`wz_session_core::on_use::PagedRows`): the first page holds
-/// one row and the second two, so two gets asked here, left open, take both, and the get after them
-/// lies in a row the second page already holds. Its count reads what a get takes of its own, as a
-/// count elsewhere reads it of the first. Both queries have reached the router when this returns.
-#[cfg(wz_on_use)]
-fn take_the_gets_rows(sim: &Sim, router: &StandIn, engine: &EngineHold<SimEngine>) {
-    let before = router.seen(|s| s.queries);
-    for key in ["demo/g/first", "demo/g/second"] {
-        let (issued, _open) = ask(engine, key, &remote_get(), None);
-        assert_eq!(issued, Ok(1), "CONTROL: the get is asked");
-    }
-    sim.reads_until(engine, "both gets' queries to reach the router", || {
-        router.seen(|s| s.queries) == before + 2
-    });
-}
-
 /// A get asked under a token lying in its owner's place, as a querier's is, is asked with no
 /// allocation: its link, the token's registration, lies in the get's row, and the engine tags the
-/// leg with the row's key, keeping no undo of it. Where the tables take their memory on use, the get keeps
-/// the key its replies must match as an allocation of its own, counted against the session's key
-/// budget as a block of the key arena is elsewhere (`HeapKey`), and that one allocation is all it
-/// takes once the gets' tables have their rows (`take_the_gets_rows`). Cancelling the token ends
+/// leg with the row's key, keeping no undo of it. Cancelling the token ends
 /// the leg at once, though nothing steps the session, and lets go of the token. The CONTROL is the
 /// leg open before the cancel. The world's send of the query is left out of the count
 /// (`redial_heap::uncounted`).
@@ -2037,8 +2017,6 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
-        #[cfg(wz_on_use)]
-        take_the_gets_rows(&sim, &_router, &engine);
         let token = CancellationToken::new().expect("a token place is free");
         let ended = AtomicUsize::new(0);
         let context = core::ptr::from_ref(&ended)
@@ -2061,9 +2039,8 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
         });
         assert_eq!(issued, Ok(1));
         assert_eq!(
-            allocations,
-            u64::from(cfg!(wz_on_use)),
-            "a cancellable get is asked with no allocation but its kept key's"
+            allocations, 0,
+            "a cancellable get is asked with no allocation"
         );
         assert_eq!(
             ended.load(Ordering::SeqCst),
@@ -2082,16 +2059,12 @@ static ANY_KEY_ENDS: AtomicUsize = AtomicUsize::new(0);
 
 /// A get that accepts replies on any key, its parameters lent, is asked with no allocation: the
 /// reply-keyexpr-any flag is written after the parameters where the query is written, so neither
-/// is copied, and the get keeps no key, so where the tables take their memory on use it takes
-/// nothing either once the gets' tables have their rows (`take_the_gets_rows`). The CONTROL is the
-/// query reaching the router.
+/// is copied, and the get keeps no key. The CONTROL is the query reaching the router.
 #[test]
 fn a_get_that_accepts_any_key_allocates_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim, sim.config(), Command::Silence);
-        #[cfg(wz_on_use)]
-        take_the_gets_rows(&sim, &router, &engine);
         let before = router.seen(|s| s.queries);
         let opts = remote_get().with_parameters_lent_anyke(b"_sn=7..", true);
         let context = core::ptr::from_ref(&ANY_KEY_ENDS)
