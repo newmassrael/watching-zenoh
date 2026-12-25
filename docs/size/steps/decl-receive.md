@@ -1130,3 +1130,77 @@ first would still be 2,496, which leaves 344 for the whole of it. This step move
 The places of 48 B and more in the declaration's part: two copies of the spaces a key is read in, 72 B each, and a row
 taken out, 64 B, in the planes' reading (frame 512); a whole key's text, 256 B, in a token's reading (frame 368) and again
 in its caller's (496) where a pending get may claim it.
+
+## 13. What the last steps left dear, and the frames of a token received: DRX-12
+
+Five changes, each a commit, and no step of a new kind: what sections 10 to 12 read as left over.
+
+- **What a face is owed is handed at one place.** The owed writer called its sink from three places and settled a told
+  row in three, so neither body was built into it. One loop hands the one or two changes and settles them.
+- **What a message loses is one byte.** The send kept two values for each message in every build that counts or tells
+  losses, so that a pair could be told apart. The byte holds how many messages are lost and the kind of each, and a
+  build that asks for neither keeps none. This was the 380 of the send in 12.2.
+- **A token's key is composed in the session's one room**, as every other declared key since DRX-8, and no longer in a
+  room of its reading's frame and again in its caller's.
+- **A token's subscribers are pinned in the hold that read the token.** The hand gave the session back and took it again
+  to find them. One take reads the token, finds them and pins them.
+- **A declaration's own row is stepped to from its key's.** A declaration marks two rows, its key's and its own, and the
+  write walked every row between them. It steps from the first to the last while no third row was marked, and walks as
+  before once one was, or once a link came up and is owed everything.
+
+No old path is left beside a new one. A queryable's chain of extensions is read in a frame of its own, since only a
+declaration that carries one needs it.
+
+**The images** of `0de3fef3794` over main `4c1a0cfcb05` (M): static rows 0, the client -240 B, the whole interface -416, the
+shipped library -404; static RAM 0 in each.
+
+### 13.1 The frames
+
+Read off the images' code (M), `0de3fef3794` over main `4c1a0cfcb05`; sub bytes, then pushed registers.
+
+| body | before | after |
+|---|---:|---:|
+| `lend_token` | 424 | 152 |
+| `read_token_view` | 296 | 40 |
+| `dispatch_declare_record` | 376 | 280 |
+| `hand_peer_token` | 104 + 48 | 88 + 0 |
+| `declare_token` | 336 | 336 |
+
+- Of the 1,816 B a token's record stood on in the second scene (12.3), 624 go: 272, 256 and 96.
+- Of the 1,144 B of an entity's record, 96 go.
+- These are the images' frames. The library's own build keeps other bodies apart, and its two peaks are not measured
+  after this step.
+
+### 13.2 The cells it can move
+
+The declaring session's walk over the rows is `next_untold` 654 and `SpanCols::next` 356 of a token declared, 1,010 (M,
+main `f3acc11be02`, two messages, many threads); one thread is taken the same. Stepping costs something still, so
+1,010 is the most that can go. DRX-11's own 92 on that session is in none of the figures.
+
+| cell the main then lost | reference | wz (M) | at most less | left at best (E) | won by it |
+|---|---:|---:|---:|---:|---|
+| a token declared, the session that declares, many threads | 8,439 | 9,278 | 1,010 | 8,268 | by 171 at best |
+| the same with a watcher standing | 8,439 | 9,390 | 1,010 | 8,380 | by 59 at best |
+| a token declared, the session that declares, one thread | 7,127 | 8,645 | 1,010 | 7,635 | no, 508 over |
+| the same with a watcher standing | 7,127 | 8,757 | 1,010 | 7,747 | no, 620 over |
+| a watch begun, the session that asks, many threads | 11,332 | 16,021 | 429 + 208 | 15,384 | no |
+| the same, one thread | 9,470 | 14,456 | 429 + 208 | 13,819 | no |
+| a token declared, the session told, many threads | 6,486 | 6,641 | the second take, not split | - | not known |
+| a token undeclared, the session told, many threads | 5,741 | 6,111 | the second take, not split | - | not known |
+| a watch begun, the session asked, many threads | 3,787 | 4,481 | nothing | 4,481 | no |
+
+- **What is left on the declaring session** is the one neighbour's face looked for by each stage (10.8, first line) and
+  the key checked as text a second time (`canon_status` 209).
+- **A watch begun is a line of its own.** It loses in the form of one message too, 12,254 against 11,332 (M, DRX-11), so
+  neither the number of messages nor the walk above is its whole. Its face walks, `next_known_token`, `next_held`,
+  `Standing::next` and `next_id`, are 1,432 (M), and are the router lane's to change.
+- **The session asked** reads two records; it wins with one, 3,268 (M). Nothing here changes how a record is read.
+
+### 13.3 The tests of DRX-11, turned red
+
+Each new test of section 12 was run once against the change it guards undone, in the many-thread lent-send form:
+
+| test | the change undone | what it said |
+|---|---|---|
+| `a_history_with_no_token_on_its_key_is_walked_once_and_asks` | the look meets each known token with the key | "the tokens' keys are met by one walk", 0 against 1 |
+| `a_declaration_writes_no_leg_of_its_plan` | the plan is written where no face owes | "and none has a leg to write", 2 against 0 |
