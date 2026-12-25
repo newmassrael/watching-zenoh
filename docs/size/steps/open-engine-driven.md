@@ -422,11 +422,11 @@ the program's transport. The reading's answer is gathered in a frame and then mo
 | OC-4 | a text the caller hands is told ASCII a word at a time, and is UTF-8 with no second reading | 340 | nothing: a text of other bytes is read as before |
 | OC-5a | the carrier of a link is read without its whole statement, which an open asked of each link | 85 | the statement built and copied for one member of it |
 | OC-5b | the stated id and the persistence answer at once where nothing states them | 375 | the searches of what is not stated |
-| OC-6 | the statements beside the keys answer one bit where a config states none, in the reading and as the config goes | 350 | a question and a drop for each statement |
+| OC-6 | the key ids, the link statements and the groups a config states beside its keys lie in one value it has only once a door writes one, so the reading, a copy and the config as it goes ask one question where it states none | 350 | a question, a copy and a drop for each of the three |
 | OC-7 | the values of a config are lists, one for each of zenoh-pico's sixteen buckets, from the value inserted last back; a replaced value's row is written again where it is | 260 | OC-1's word of the keys, the walk back over every row (`rows_to_last`), the walk's own search of a bucket, the copy of the rows after a replaced one |
 
-- The bit of OC-6 is set by the one way to change those statements, so none can be stated and then
-  passed over.
+- The value of OC-6 is made by the one way to write those statements (`beside_mut`), so none can be
+  stated and then passed over.
 - What does not move: what is refused, its code and its order, all at the open and none at an insert;
   a value of another key of a locator's bucket is still read as a locator, as zenoh-pico reads it; the
   place `zp_config_get` lends stays while other keys are written.
