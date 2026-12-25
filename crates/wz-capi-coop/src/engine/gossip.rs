@@ -446,6 +446,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// How many faces the session's gossip still owes a list.
+    #[cfg(all(
+        test,
+        feature = "threads",
+        feature = "model",
+        wz_plans,
+        not(wz_told_at_once)
+    ))]
+    pub(crate) fn lists_owed(&self) -> usize {
+        self.live().map_or(0, |live| {
+            let gossip = live.0.engine.gossip.as_ref();
+            gossip.map_or(0, |gossip| gossip.owing_faces().count())
+        })
+    }
+
     /// Write every list owed where one of `faces`, where a send found no room, is owed one
     /// (`Self::tell_older_lists`): whether any was. A send held behind a list alone finds its room
     /// once it is written, so it writes it as an operation that stands behind the declarations
