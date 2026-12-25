@@ -107,7 +107,8 @@
 # makes them once (`[actions.sce-codegen]` and `[actions.codec-gen]` of bx.toml, `--product` of the
 # two build scripts) and lays each at products/<name> of a run whose action names it. A product is a
 # store of one entry, so what the entry's name says of the binary is asked of it as of any other;
-# `sce_codegen_use_product` makes it the store of the process that calls it. A reader leaves a laid
+# `sce_codegen_use_product` makes it the store of the process that calls it, and `sce_codegen_take` is
+# what a run that writes files from the documents calls. A reader leaves a laid
 # product as it is: no use is recorded in it, and it is never pruned.
 #
 # This file is PURE FUNCTION DEFINITIONS. Sourcing it must stay side-effect
@@ -512,4 +513,26 @@ sce_codegen_ensure() {
         return 1
     fi
     return 0
+}
+
+# sce_codegen_take <label>
+#
+# Have the sce-codegen of the tree's pin for a run that writes files from the documents, and leave it
+# where `sce_codegen_binary` finds it: the one bx laid ("The products"), and outside an action, where
+# none is laid, the machine's own or a build. An action builds none: what it declares is the memory and
+# the time of a generation, and the generator is another action's, made once for the fleet.
+sce_codegen_take() {
+    local label="${1:-sce-codegen}"
+    if sce_codegen_use_product; then
+        return 0
+    fi
+    if [[ -n "${BX_ACTION:-}" ]]; then
+        echo "$label: products/sce-codegen holds no build of this tree's pin; the action of that name makes" \
+            "it, and $BX_ACTION names it in its inputs" >&2
+        return 1
+    fi
+    sce_codegen_ensure "$label" || {
+        echo "$label: the sce-codegen of the pinned revision is not available" >&2
+        return 1
+    }
 }

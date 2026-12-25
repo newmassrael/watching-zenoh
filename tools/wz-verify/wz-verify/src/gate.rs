@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::{Arc, OnceLock};
 
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use wz_corpus::cargo_answers::CargoAnswers;
 use wz_corpus::readings::Readings;
 #[cfg(test)]
@@ -16,9 +18,9 @@ use wz_corpus::records::Records;
 use wz_corpus::trace::{LOCATION, STDIN};
 #[cfg(test)]
 use wz_corpus::ObjectId;
-use wz_corpus::{Corpus, Error, Read, Tracer};
+use wz_corpus::{Corpus, Error, Read, SourceFile, Tracer};
 
-use crate::counts::Parts;
+use crate::counts::{OfFiles, Parts};
 #[cfg(test)]
 use crate::kept::{hold_unless_kept, HOLDS};
 use crate::text::fnmatch;
@@ -426,6 +428,8 @@ pub struct Context {
     keeping: bool,
     /// What tells what the grammar reads of the tree's files, where a context has it.
     readings: Option<Arc<Readings>>,
+    /// Where what each file gives a gate is kept, where a context has it.
+    of_files: Option<Arc<OfFiles>>,
 }
 
 impl Context {
@@ -437,16 +441,47 @@ impl Context {
             input: None,
             keeping: false,
             readings: None,
+            of_files: None,
         }
     }
 
-    /// This context with the machine's kept answers of `cargo tree` ([`CargoAnswers`]) and what the
-    /// grammar read of a file told by `readings`, which the command line asks and no test does: a
-    /// test's verdict takes nothing another process left.
-    pub fn keeping(mut self, readings: Option<Arc<Readings>>) -> Self {
+    /// This context with the machine's kept answers of `cargo tree` ([`CargoAnswers`]), what the
+    /// grammar read of a file told by `readings` and what a file gave a gate by `of_files`, which
+    /// the command line asks and no test does: a test's verdict takes nothing another process left.
+    pub fn keeping(
+        mut self,
+        readings: Option<Arc<Readings>>,
+        of_files: Option<Arc<OfFiles>>,
+    ) -> Self {
         self.keeping = true;
         self.readings = readings;
+        self.of_files = of_files;
         self
+    }
+
+    /// What `of` makes of each of `paths` by the file alone, in their order. Of a file whose bytes
+    /// `gate` was given before by the same sources, it is told again where this context keeps it. The
+    /// error names a path the tree holds no readable file at.
+    pub fn of_files<T: Serialize + DeserializeOwned + Send>(
+        &self,
+        gate: &'static str,
+        paths: &[String],
+        of: impl Fn(&SourceFile) -> T + Sync,
+    ) -> Result<Vec<T>, String> {
+        let corpus = self.corpus().map_err(|e| e.to_string())?;
+        let kept = self.of_files.as_ref();
+        let parts = kept.map_or_else(Parts::none, |kept| kept.parts(gate));
+        let made = parts.of_files(corpus, paths, |file| Some(of(file)));
+        let mut made: BTreeMap<String, T> = made.into_iter().collect();
+        let unread = |path: &String| match corpus.text(path) {
+            Err(e) => format!("{path}: {e}"),
+            Ok(_) => format!("{path}: not a file of the tree"),
+        };
+        let mut each = Vec::with_capacity(paths.len());
+        for path in paths {
+            each.push(made.remove(path).ok_or_else(|| unread(path))?);
+        }
+        Ok(each)
     }
 
     /// What tells what the grammar reads of a file, for another tree a run reads.
@@ -495,6 +530,7 @@ impl Context {
             input: self.input.clone(),
             keeping: self.keeping,
             readings: self.readings(),
+            of_files: self.of_files.clone(),
         }
     }
 
@@ -1726,6 +1762,38 @@ mod tests {
         assert_eq!(paths, ["README", "scripts/run-ci.sh"]);
         assert_eq!(corpus.text("scripts/run-ci.sh").unwrap(), Some("echo\n"));
         assert!(Context::new(dir.path.join("absent")).corpus().is_err());
+    }
+
+    #[test]
+    fn what_each_file_gives_a_gate_is_in_the_order_asked_and_told_again() {
+        use crate::counts::OfFiles;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let dir = wz_corpus::scratch::TempDir::new("wz-verify-of-files-").expect("a directory");
+        let tree = dir.path.join("tree");
+        std::fs::create_dir_all(&tree).expect("a directory");
+        for (name, text) in [("a.txt", "one"), ("b.txt", "seven")] {
+            std::fs::write(tree.join(name), text).expect("write");
+        }
+        let long = |paths: &[&str], kept: bool| {
+            let of_files = kept.then(|| Arc::new(OfFiles::at(dir.path.join("kept"))));
+            let cx = Context::new(tree.clone()).keeping(None, of_files);
+            let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+            let read = AtomicUsize::new(0);
+            let made = cx.of_files("g", &paths, |file| {
+                read.fetch_add(1, Ordering::SeqCst);
+                file.bytes().expect("read before").len()
+            });
+            (made, read.into_inner())
+        };
+        // Red when what a file gave is handed to another's place.
+        assert_eq!(long(&["b.txt", "a.txt"], true), (Ok(vec![5, 3]), 2));
+        // Red when a file that stands is read again, or is told in another order than was asked.
+        assert_eq!(long(&["a.txt", "b.txt"], true), (Ok(vec![3, 5]), 0));
+        assert_eq!(long(&["a.txt", "b.txt"], false), (Ok(vec![3, 5]), 2));
+        // Red when a file the tree does not hold is passed over.
+        let absent = Err("c.txt: not a file of the tree".to_string());
+        assert_eq!(long(&["a.txt", "c.txt"], true).0, absent);
     }
 
     #[test]
