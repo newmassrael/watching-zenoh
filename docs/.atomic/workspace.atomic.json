@@ -9362,6 +9362,83 @@
         "The rows of a peer's declarations are still a fixed number of the build; sizing them at the open is the next step of this lane",
         "No test drives a refused token from a member of a multicast group"
       ]
+    },
+    "Round 7721": {
+      "decision_summary": "The first client of a peer that holds no other link takes nothing of the heap for the node the peer becomes (replacement node-on-first-client, step 4 of 4, part b, its second part). Memory is to be taken at the open alone. The router was made at the open already, but its first face still made the first run of seats, the first rows of the face table and the places of its regions, and small lists and copies beside them: 19 blocks and 3,828 bytes. Those places are now made with the router and stay after the last face, and the lists are laid in the frame or in the face's own place. The sessions to be shed are listed only once a capacity control asks for them. What a first client takes beside peers falls to what the peer mesh makes for each face, which the next parts take out.",
+      "changes_bullets": [
+        "wz-router-core: FaceTable is made with the first run of its seats, rows, chains and region places; a face's alias legs lie in its FaceRuntime and are told stale by the count its facts keep",
+        "wz-router-core: the registry of sessions to shed is made when first asked for, from the sessions there; close_replaced is deleted",
+        "wz-session-core: Few, a list that lies in its place up to a number of entries, in place of the router's own list by region; a session's zid is written in a log with no heap",
+        "wz-capi-coop: a face hands its peer's zid as it holds it, and the faces a transition takes over are listed in the frame up to eight",
+        "wz-routing-graph: a list number the node holds already is not written, so no kept route is made again for it",
+        "docs/design/node-on-first-client.md section 10, the step register row NFC-4b2, the logic census rows of the new files and one test leg with gossip"
+      ],
+      "verification_bullets": [
+        "At the tip: wz-capi-coop --lib in the router's form with gossip, host-pages and listen-in-background, node_ 50 passed; wz-router-core --lib router_forward 641 passed; none failed. Clippy --all-targets with warnings denied, exit 0: wz-routing-graph, and wz-capi-coop in that form",
+        "At 25fc037f374, the same change on an earlier main: tests::node_heap 3 passed with host-pages and router and with gossip beside them; tests::router_role 67 passed",
+        "At 95eab54d42d, which adds the note's figures to that: clippy of wz-capi-coop default and all features, wz-router-core all features and wz-session-core default, exit 0; wz-session-core few 2 passed",
+        "At bfb1ce250b8 or the merge before it, the same change: the coop engine module of wz-zenoh 109 passed; wz-routing-graph number_that_is_no_news 1 passed",
+        "With host-pages and router, and the same with gossip: the first client takes 0 blocks for the node beside no peer, where it took 19 and 3,828 bytes; 57 and 640 beside one, 100 and 680 beside two, 495 and 12,764 beside eight",
+        "Size at 95eab54d42d against its merge base: nostd, pdef, api and ship +0 in flash and +0 in RAM; none of them carries the router",
+        "Mutants turned the tests red: a face table made with no rows, a route kept past a change of the face's aliases, a registry made empty",
+        "The static gates of the lane and the landing preflight of the tip, exit 0"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-21-router"
+      ],
+      "carry_forward_bullets": [
+        "Beside peers a first client still takes heap: the peer mesh's lists, built and copied for each face, and the route memos a write of the tables makes again. They are the next parts of the step",
+        "The open holds 131 blocks and 17,724 bytes for the router of a listening peer whether or not a client comes. It is a condition of this replacement being finished that they are not resident: the rows move onto the reservation, so a peer no client comes to holds the addresses and touches none of the pages, asserted by the resident-page test of the design's section 6",
+        "The reading of part 1 was taken without gossip. With gossip that part took four blocks more for the length of the call, which this part removes",
+        "The heap was read with no declarations on the faces; what a peer was told is kept on the heap for each declaration as a face is taken over, and is to go with the copy of step 4a"
+      ]
+    },
+    "Round 7722": {
+      "decision_summary": "Where a liveliness token stands is read by one look at its slot. A word names a row by its table, its whole generation and its place, and the slot holds the row and the faces it is told to, so one look answers the id, the links and the told set, which were three searches. The faces are walked in the reader's own loop, where each was a visitor's call. The door writes its answer where the program holds it, and asks whether the session closed only of a read that answered nothing: asked before, a close between the two reads answered that tokens are not supported. A library of one thread takes no count of the engine for a read, since no other thread lets go of a session while one runs; a library of many threads takes one, since the last holder ends the engine with no lock.",
+      "changes_bullets": [
+        "SessionTables::standing_token answers a token's id, links and told faces by one look at its slot (SlotMap::standing_in)",
+        "the token's reader and the write filter's walk the held faces in loops of their own",
+        "zext_liveliness_token_get_state writes its answer in place, and on one thread reads the engine with no count taken",
+        "deleted: Session::each_link_in, link_sets::LinkUp, link_sets::LinkVisit",
+        "the TKS-1 row of the size register and its design document"
+      ],
+      "verification_bullets": [
+        "on the merge with main: wz-session-core slot map, told set and table tests 385 passed; wz-capi-coop link set, matching and filter tests 98 passed; wz-capi-pico token state, link read and matching tests 14 passed",
+        "before the merge: wz-capi-coop with every feature 160 passed; wz-runtime-coop weak hold 2 passed on many threads and 2 on one; wz-capi-pico token state on one thread 2 passed",
+        "clippy exit 0: wz-capi-coop with every feature on the merge; before it wz-capi-coop in the forms filter-links and link-sets,liveliness, wz-session-core by default, wz-capi-pico with switch-doors,token-state",
+        "before the merge, against 490bfbd9d54: nostd, pdef, api and ship 0, RAM 0; land_preflight --tip: exit 0",
+        "the instructions of a read are an estimate, not measured on this change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a token's state read over twenty link orders on both forms, against the 336 and 447 it is compared with",
+        "step 4 of ODT: the door's four layers as one body, with the facts of a key read once"
+      ]
+    },
+    "Round 7723": {
+      "decision_summary": "Twenty three actions of bx.toml named the table of every tool's memory budget among their inputs, nineteen by its name and four by a pattern round it, since a tool reads its own row before it runs. bx makes a product again when a file of its inputs moves, and whatever is made after it. So a row of one tool made the locks again, then the generators compiled against them, the generated code, the filings and the images of the size verdict. A budget changes no byte of any of them.\n\nA tool that runs in an action of bx now reads no budget and is not held to one: tool_memory.hold returns before it looks at the table where bx names an action. It returns before the look and not after, because bx refuses a run that looks at a file its action does not declare. What bounds such a run is the memory its action declares, or what bx learned of its runs, as before. A tool is held to its row wherever else it runs: its selftest, its check and a session's own machine.\n\nA file of budgets for each tool was the other way. It would keep a budget in the key of what the tool makes, and an action would name one for each tool its run reaches.\n\nderive_outputs_gate.py refuses an action whose inputs cover the table, by name or by pattern, so it does not come back. It is asked of a submission that moves bx.toml.",
+      "changes_bullets": [
+        "tool_memory.hold holds no tool in an action of bx and reads no budget there",
+        "No action of bx.toml has the budgets among its inputs, and the four bench arms that named all of scripts/lib name the kinds of file they read",
+        "derive_outputs_gate.py refuses an action whose inputs cover the budgets",
+        "The projection a size image is built from leaves the budgets out"
+      ],
+      "verification_bullets": [
+        "Of the last 1200 landings 22 moved the table; read of today's declarations it alone made 408 products again: codec-gen 21 of its 45, xtask 21 of 45, regen-codegen 20 of 70, nostd, pdef and api 22 of 28 each",
+        "The selftests of tool_memory_gate.py, derive_outputs_gate.py and size_inputs.py exit 0; the first runs a tool with no row in an action and out of one",
+        "derive_outputs_gate.py --check exits 0",
+        "The nostd image of a commit and of its base were built by the action with no budget among its inputs, delta 0",
+        "The derives of the landing were rehearsed on their declared inputs alone and took the change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The four bench arms were not run from their narrower inputs; bx names a file they miss and refuses the run",
+        "tool_memory.py is still an input of each of these actions, and a change of its text makes them again"
+      ]
     }
   },
   "inventory_entries": {
