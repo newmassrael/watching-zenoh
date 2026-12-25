@@ -57,6 +57,8 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
                                made with FIXTURE_COMMIT_ENV
     PassingDir(prefix)         a temporary directory for what one test reads and removes, in memory
                                where the machine has it; WZ_PASSING_DIR names another place
+    temporaries_passing(prefix)
+                               a scope whose every temporary file, a child's too, is made in one
 
 `git` drops GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and the other variables that locate a
 repository before it runs anything: a hook exports them, and a selftest that commits into its own
@@ -1278,6 +1280,23 @@ class PassingDir(tempfile.TemporaryDirectory[str]):
             raise ValueError(f"{self.name} held {held} bytes, more than the {PASSING_MOST} of a passing one")
 
 
+@contextlib.contextmanager
+def temporaries_passing(prefix: str) -> Iterator[None]:
+    """A scope in which every temporary file of this process and of what it runs is made in one
+    `PassingDir`: a script a selftest runs names its own by TMPDIR."""
+    with PassingDir(prefix) as place:
+        before = os.environ.get("TMPDIR")
+        held, tempfile.tempdir = tempfile.tempdir, place
+        os.environ["TMPDIR"] = place
+        try:
+            yield
+        finally:
+            tempfile.tempdir = held
+            os.environ.pop("TMPDIR")
+            if before is not None:
+                os.environ["TMPDIR"] = before
+
+
 class Fixture:
     """A repository in a `PassingDir`. `commit(files, gitlinks)` makes the next commit: a
     file or gitlink given None is removed, any other is written; the commit id is returned."""
@@ -2101,6 +2120,15 @@ def selftest() -> int:
         _passed(Path(side), 2)
         expect("what a killed process left in memory goes once it is old", os.listdir(side) == ["held"],
                os.listdir(side))
+    # Red if a file a child of the scope makes is made elsewhere, or the scope's place outlives it.
+    outside = (tempfile.gettempdir(), os.environ.get("TMPDIR"))
+    with temporaries_passing("wz-scope-"):
+        inside = tempfile.gettempdir()
+        with tempfile.NamedTemporaryFile() as own:
+            made = [own.name, subprocess.run(["mktemp", "-u"], capture_output=True, text=True, check=True).stdout]
+    expect("every temporary of a scope is in its one passing directory",
+           inside != outside[0] and all(Path(m).parent == Path(inside) for m in made) and not Path(inside).exists()
+           and (tempfile.gettempdir(), os.environ.get("TMPDIR")) == outside, (inside, made, outside))
     place = _passing_place()
     expect("the place in memory is this user's alone",
            place is None or bool(os.environ.get(PASSING_ENV)) or place.stat().st_mode & 0o077 == 0, place)

@@ -184,7 +184,6 @@ from git_tree import (  # noqa: E402
     FIXTURE_COMMIT_ENV,
     Fixture,
     GitError,
-    PassingDir,
     checkout_apart,
     clean_env,
     git,
@@ -194,6 +193,7 @@ from git_tree import (  # noqa: E402
     repo_env,
     scope_env,
     scratch_objects,
+    temporaries_passing,
 )
 from derived_merge import bx_section, import_closure, landing_actions, landing_writes  # noqa: E402
 from doc_rows import CLOSED as ROW_FILES  # noqa: E402
@@ -2163,7 +2163,7 @@ def selftest() -> int:
         def gates_say(base: str, head: str, gates: tuple[TipGate, ...],
                       within: float = 600.0) -> tuple[list[tuple[TipGate, str]], list[str], list[str]]:
             """What `gates` say of the landing of `head` on `base` (`Gates.told`)."""
-            with PassingDir("wz-land-fixture-") as held:
+            with tempfile.TemporaryDirectory(prefix="wz-land-fixture-") as held:
                 tree = Path(held, "tree")
                 started = Gates(tree, base, candidate(root, base, head, tree), gates, within, ask_in=root)
                 try:
@@ -2298,7 +2298,7 @@ def selftest() -> int:
         table, tables, refused_one = theirs(t="one\n"), theirs(t="one\n", u="one\n"), theirs(t="no\n")
         at(old)
         run_it = f"{shlex.quote(sys.executable)} scripts/lib/fx_table.py {shlex.quote(str(ran))} %O %A %B %P"
-        with PassingDir("wz-land-kept-") as where:
+        with tempfile.TemporaryDirectory(prefix="wz-land-kept-") as where:
             kept = Path(where, "50% kept")
 
             def merged(other: str, name: str = "row-table") -> tuple[list[str], list[str], str]:
@@ -2523,7 +2523,7 @@ def selftest() -> int:
             gate("parts", "echo 'one: 2 of 3 counted anew, 1.0 s'; echo 'two: 0.9 s'; echo 'in 7 s'; exit 0"),))[1]
         # Red when a gate that takes long leaves unsaid which of its parts did.
         expect("a gate that passes says each part that took a second", said == ["gate parts: one: 2 of 3 counted anew, 1.0 s"], said)
-        with PassingDir("wz-land-fixture-") as held:
+        with tempfile.TemporaryDirectory(prefix="wz-land-fixture-") as held:
             tree = Path(held, "tree")
             begun = Gates(tree, start, candidate(root, start, judged, tree), (gate("slow", "sleep 600 & wait"),))
             runs = [one.run for one in begun.running]
@@ -2597,7 +2597,7 @@ def selftest() -> int:
         got = gates_say(newer, lock_a, (gate("lock", "sed -n '2p;10p' lock.txt; exit 1"),))[0]
         # Red when the merge is made in the folder, by the drivers it holds: here one that drops main's line.
         expect("the merge asked of is made by the drivers main holds", [text for _, text in got] == ["ours\nmains"], got)
-        with PassingDir("wz-land-fixture-") as held:
+        with tempfile.TemporaryDirectory(prefix="wz-land-fixture-") as held:
             expect("an item that conflicts with main has no merge to ask of",
                    candidate(root, main, clash, Path(held, "tree")) == "")
 
@@ -2612,7 +2612,7 @@ def selftest() -> int:
                 "# ─── gate 1c — cannot judge ───\n# preflight: no\nexit 2\n# ─── the end ───\nexit 9\n")
         at(main)
         hooked = fx.commit({HOOK: hook})
-        with PassingDir("wz-land-fixture-") as held:
+        with tempfile.TemporaryDirectory(prefix="wz-land-fixture-") as held:
             tree = Path(held, "tree")
             of_hook = merge_gates(tree, main, candidate(root, main, hooked, tree))
         # Red when a gate of the hook is asked by a list of its own, or one is left out with no reason given.
@@ -2628,7 +2628,7 @@ def selftest() -> int:
         unset = fx.commit({HOOK: hook.replace("each gate's setup", "no -- x")})
         for what, over, holds_it in (("the merge no longer holds", hooked, hookless), ("names no setup", main, unset)):
             told = ""
-            with PassingDir("wz-land-fixture-") as held:
+            with tempfile.TemporaryDirectory(prefix="wz-land-fixture-") as held:
                 tree = Path(held, "tree")
                 merged = candidate(root, over, holds_it, tree)
                 try:
@@ -3271,7 +3271,9 @@ def selftest() -> int:
 
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
-        return selftest()
+        # Its fixtures run whole scripts, which make their own temporaries.
+        with temporaries_passing("wz-land-preflight-"):
+            return selftest()
     if argv[:1] in (["--check"], ["--ahead"], ["--tip"]):
         rest, bx, new_round, ledger_only = argv[1:], find_bx(), False, False
         head, base = "HEAD", BASE
