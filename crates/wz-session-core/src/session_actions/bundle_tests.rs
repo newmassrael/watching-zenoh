@@ -15494,7 +15494,10 @@ mod room_ask {
     /// build's default: kept (`tx-expiry-keeps-session` on, zenoh-pico's), the message dropped and
     /// its sender told, or closing, upstream's
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`).
-    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[cfg(all(
+        any(feature = "codec-linkstate", feature = "transport-fragmentation"),
+        feature = "pubsub-qos"
+    ))]
     fn session_expiring(
         link: &Arc<RoomLink>,
         keeps: bool,
