@@ -2406,3 +2406,27 @@ change = "I402593b6d1eca5ee238f810acbe0b13fe159cd11"
 [[landed]]
 step = "rxs-B4-1"
 change = "I2a1234a963f39984ab1870272031bc3c4b82f9e8"
+
+[[landed]]
+step = "AO-dial-place"
+change = "Ieda3ea98a3879061abfcb3f8e44c29903fa65df0"
+
+[[landed]]
+step = "AO-face-front"
+change = "I88b4171a5d95789dd667ac5972b8e422e9866f9d"
+
+[[landed]]
+step = "AO-session-tells"
+change = "I252bc2b2af63804539c06d6418c4a7f5d965fbc7"
+
+[[landed]]
+step = "DRX-11"
+change = "I04c253d1b54d4a20bca2808e275d6fbfd300b2df"
+
+[[landed]]
+step = "S2Q-12"
+change = "I733458f7511ca325277db83594f1fb9682c17c24"
+
+[[landed]]
+step = "S2Q-13"
+change = "I1088f3a220a7fba6edd0b22574efb9583444fbdf"
