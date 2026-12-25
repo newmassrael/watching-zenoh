@@ -4588,6 +4588,18 @@
 "wz-capi-pico:--test-target=it:a33780ce transport-link-ws" = ""
 "wz-capi-pico:--test-target=it:a33780ce unstable-api" = ""
 
+# The target `system`, whose tests' subject is the host itself, whole: its files, its harness and
+# the port it takes, in the build of the leg `link_settings::` below, whose door its file reads.
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4" = "wz-capi-pico|hook|--test-target=wz_capi_pico_system|"
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 app-transport" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 config-drive" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 config-policy" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-settings" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-times" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 object-pool" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-step" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 time-base" = ""
+
 # The files of `it` that only a whole-crate or a module-name leg of their feature reached
 # before the target required the door: each by name, with it.
 "wz-capi-pico:--test=admin_space_roundtrip:176f90eb" = "wz-capi-pico|hook|--test=admin_space_roundtrip|"
