@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The four fan-in cells of the Rust API's engine swap hold one run on a tree with the peer-told write filter, in place of the run before it. The cooperative engine wins the one-way latency, the put time and the subscriber's peak RSS. The put time, lost on the tree without the filter, is now won. The delivered fraction ties, which is no win, so the cell still names debt-engine-swap-cells-not-won.
+'''
+changes = '''
+- deploy/engine_swap_perf.json: the four cells from one run; the loses mark of the put time goes, the delivered fraction's stays.
+- docs/design/tokio-engine-exit.md: the state of the four cells.
+'''
+verification = '''
+- Run host-20261225T173658-27 on pc5, tree 567794be61, three publishers of 4 MB at 20 Hz for 10 s under block, 24 alternating rounds an engine, tokio then cooperative: put p99 13452 and 3712.5 us, ratio 0.276 [0.2609, 0.2921]; one-way latency p50 22695.5 and 2784.5 us, ratio 0.1227 [0.1146, 0.1494]; subscriber's peak RSS 66982 and 35336 KiB, ratio 0.5275 [0.4958, 0.5748]; delivered 1.0 and 1.0. Seven of the tokio engine's 14400 samples did not arrive, over five rounds; none was missing in the cooperative engine's. The door's --tip passed and ran engine_swap_perf_gate.py --check. perf_landings.py --check was not run.
+'''
+carry = '''
+- The delivered fraction can be won only under a load that drops, and the search on pc5 ended with none.
+'''
