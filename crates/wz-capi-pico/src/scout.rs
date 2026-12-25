@@ -1449,7 +1449,12 @@ mod tests {
         let mut cfg = ConfigState::default();
         cfg.insert(Z_CONFIG_SCOUTING_TIMEOUT_KEY, "250ms");
         assert_eq!(
-            look_ask(&cfg, &SessionPolicy::defaults()).err(),
+            look_ask(
+                &cfg,
+                &SessionPolicy::defaults(),
+                ValuePlace::new(&mut core::mem::MaybeUninit::uninit())
+            )
+            .err(),
             Some(crate::result::Z_EINVAL)
         );
     }
