@@ -67,11 +67,11 @@ fn move_clock(rng: &mut Rng) {
     NOW.with(|c| c.set(next));
 }
 
-fn run_trace(seed: u64, delta: Duration, steps: usize) {
+fn run_trace<const ONE_THREAD: bool>(seed: u64, delta: Duration, steps: usize) {
     let mut rng = Rng(seed | 1);
     NOW.with(|c| c.set(1_700_000_000u64 << 32));
     let reference = uhlc_with_delta(delta);
-    let core = HlcCore::new();
+    let core = HlcCore::<ONE_THREAD>::new();
     let bound = Ntp64::from_duration(delta);
     assert_eq!(
         bound.as_word(),
@@ -127,11 +127,9 @@ fn run_trace(seed: u64, delta: Duration, steps: usize) {
 #[test]
 fn the_core_and_uhlc_stamp_and_refuse_alike_over_random_clock_traces() {
     for seed in 1..=400u64 {
-        run_trace(
-            seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
-            Duration::from_millis(500),
-            600,
-        );
+        let trace = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        run_trace::<false>(trace, Duration::from_millis(500), 600);
+        run_trace::<true>(trace, Duration::from_millis(500), 600);
     }
 }
 
