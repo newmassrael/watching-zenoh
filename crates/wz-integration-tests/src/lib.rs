@@ -17,6 +17,7 @@ pub mod bounded;
 pub mod owned_probe;
 #[cfg(target_os = "linux")]
 pub mod serial_wire;
+pub mod stated_on_the_wire;
 pub mod two_libraries;
 
 // The name rule lives with the door that re-runs a test (`wz_codegen_build::enter_network`), so
