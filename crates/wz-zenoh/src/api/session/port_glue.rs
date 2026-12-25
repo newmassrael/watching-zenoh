@@ -31,7 +31,7 @@ use wz_session_core::declare_form::InterestAsk;
 #[cfg(feature = "unstable")]
 use wz_session_core::reliability::Reliability as EngineReliability;
 #[cfg(feature = "unstable")]
-use wz_session_core::sample::SourceInfo as EngineSourceInfo;
+use wz_session_core::sample::{SourceInfo as EngineSourceInfo, SourceRef as EngineSourceRef};
 #[cfg(feature = "unstable")]
 use wz_session_core::ts_stack::{Interception as EngineInterception, TsStack};
 use wz_session_core::{
@@ -348,9 +348,8 @@ pub(super) fn source_info_hint_of(info: &SourceInfo) -> EngineSourceInfo {
 
 /// The source information the engine's says.
 #[cfg(feature = "unstable")]
-pub(super) fn source_info_from(info: &EngineSourceInfo) -> Option<SourceInfo> {
-    let zid = zenoh_protocol::core::ZenohIdProto::try_from(&info.zid[..usize::from(info.zid_len)])
-        .ok()?;
+pub(super) fn source_info_from(info: EngineSourceRef<'_>) -> Option<SourceInfo> {
+    let zid = zenoh_protocol::core::ZenohIdProto::try_from(info.zid).ok()?;
     let id = zenoh_protocol::core::EntityGlobalIdProto { zid, eid: info.eid };
     Some(SourceInfo::new(id.into(), info.sn))
 }

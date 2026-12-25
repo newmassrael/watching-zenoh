@@ -39,7 +39,9 @@ use crate::qos::Priority;
 // A hint is the owned encoding the setters of a build with `pubsub-encoding` take.
 #[cfg(feature = "pubsub-encoding")]
 use crate::sample::EncodingHint;
-use crate::sample::{EncodingRef, QosLevel, Reliability, SampleKind, SourceInfo, TimestampHint};
+use crate::sample::{
+    EncodingRef, QosLevel, Reliability, SampleKind, SourceInfo, SourceRef, TimestampHint,
+};
 use crate::send_wire_error::SendWireError;
 #[cfg(feature = "publish-statements")]
 use crate::session_zid::SessionZid;
@@ -888,7 +890,7 @@ impl<'a> PublishOptions<'a> {
             encoding: gated_encoding(self.encoding.as_ref().map(PublishEncoding::view))
                 .filter(|_| put)
                 .map(|encoding| (encoding.packed_id, encoding.schema)),
-            source_info: gated_source_info_lent(self.source_info.as_ref()),
+            source_info: gated_source_info_lent(self.source_info.as_ref().map(SourceInfo::view)),
             attachment: gated_attachment(self.attachment),
             qos: gated_qos(self.qos),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1071,22 +1073,29 @@ impl<'a> WriteBody<'a> {
         }
     }
 
-    /// The same write stated in `opts`: its kind and each field it brings, over what they hold,
-    /// for a holder that sends it the general way.
-    pub fn lay_on(self, opts: &mut PublishOptions<'a>) {
+    /// A write of `kind` that brings nothing beside.
+    pub const fn of_kind(kind: SampleKind) -> Self {
+        Self {
+            kind,
+            timestamp: None,
+            encoding: None,
+            source_info: None,
+            attachment: None,
+        }
+    }
+
+    /// The same write stated in `opts`, for a holder that sends it the general way: its kind, and
+    /// each field it brings that they hold none of.
+    pub fn lay_under(self, opts: &mut PublishOptions<'a>) {
         opts.kind = self.kind;
-        if self.timestamp.is_some() {
-            opts.timestamp = self.timestamp;
+        opts.timestamp = opts.timestamp.take().or(self.timestamp);
+        if opts.encoding.is_none() {
+            opts.encoding = self.encoding.map(PublishEncoding::Lent);
         }
-        if let Some(encoding) = self.encoding {
-            opts.encoding = Some(PublishEncoding::Lent(encoding));
-        }
-        if self.source_info.is_some() {
+        if opts.source_info.is_none() {
             opts.source_info = self.source_info;
         }
-        if self.attachment.is_some() {
-            opts.attachment = self.attachment;
-        }
+        opts.attachment = opts.attachment.or(self.attachment);
     }
 }
 
@@ -1578,7 +1587,7 @@ macro_rules! metadata_gated {
 metadata_gated!(gated_timestamp, "pubsub-timestamp", &TimestampHint);
 metadata_gated!(gated_encoding, "pubsub-encoding", EncodingRef<'_>);
 metadata_gated!(gated_source_info, "pubsub-source-info", SourceInfo);
-metadata_gated!(gated_source_info_lent, "pubsub-source-info", &SourceInfo);
+metadata_gated!(gated_source_info_lent, "pubsub-source-info", SourceRef<'_>);
 metadata_gated!(gated_attachment, "pubsub-attachment", &[u8]);
 metadata_gated!(gated_qos, "pubsub-qos", QosLevel);
 

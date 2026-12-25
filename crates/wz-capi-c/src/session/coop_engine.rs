@@ -1394,6 +1394,8 @@ fn open_planned(
     shm_clients: ShmClients,
     lease: Option<LeaseBesideRead>,
 ) -> Result<SessionHandle, NotOpened> {
+    // The rows of its endpoints are the engine's from here.
+    let plan = wz_capi_coop::open_plan::tried_once_first(plan);
     // The certificate material the plan read, which makes the `tls/` links' channel once the
     // session's clock is made, and the `quic/` links' TLS; the engine's factory has no use for it.
     // Under the `tls-material-at-link` policy the files the open could not read are kept unread,
@@ -1802,6 +1804,13 @@ mod tests {
         feature = "session-step"
     ))]
     mod advanced;
+    // A client that dials the test, in the builds that cannot listen for it as in those that can.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod client_alone;
     #[cfg(all(
         feature = "peer",
         feature = "app-transport",

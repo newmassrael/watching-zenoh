@@ -1729,6 +1729,66 @@ fn a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound() {
     });
 }
 
+/// A datagram the stack refuses, for want of room or as too long, is lost alone on a `udp/` link
+/// of a session that listens on `udp/` too, whichever end sends it: a dialled link's own socket
+/// (the client's) and a port's share (the listener's). The link stands, and the next put is heard.
+/// The CONTROL is the put before the refusal, and that the refusal met a datagram. Turned red by a
+/// link socket that does not tell what its socket's refusal lost (`LinkSocket::lost_datagram`),
+/// whose link ends its writer there. Run under each seed of `SEEDS`.
+#[cfg(all(feature = "push", feature = "udp-listen"))]
+#[test]
+fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
+    use wz_capi_port::FanoutError;
+    use wz_runtime_coop::datagram_loss::DatagramLoss;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+            config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+        });
+        let client = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
+        let up = hearing(&listener, "demo/up/**");
+        let down = hearing(&client, "demo/down/**");
+        sim.turns_to_rest();
+        // A client is told its one link did not take the put; a listener, that no face did.
+        let untaken = Err(FanoutError::LinkLost);
+        for (from, sender, key, heard, answer) in [
+            (host(3), &client, "demo/up/x", &up, untaken),
+            (SESSION_HOST, &listener, "demo/down/x", &down, Ok(0)),
+        ] {
+            put(sender, key, b"before");
+            for loss in [DatagramLoss::NoRoom, DatagramLoss::Oversize] {
+                sim.refuse_next_datagram_of(from, loss);
+                let told = sender.publish_on_wire_all(
+                    key,
+                    &WireKey::literal(),
+                    b"refused",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                assert!(
+                    !sim.owes_a_refusal(from),
+                    "CONTROL: the put met the refusal"
+                );
+                assert_eq!(told, answer, "{key}: {loss:?}");
+                put(sender, key, b"after");
+            }
+            sim.turns_until("the puts to be heard", || heard.lock().unwrap().len() == 3);
+            sim.turns_to_rest();
+            assert_eq!(
+                *heard.lock().unwrap(),
+                [b"before".to_vec(), b"after".to_vec(), b"after".to_vec()],
+                "{key}: each refused put is lost alone"
+            );
+            assert_eq!(
+                (client.faces_up(), listener.faces_up()),
+                (1, 1),
+                "{key}: the link stands"
+            );
+        }
+    });
+}
+
 /// The puts a client writes in one batch window reach a listener's subscriber over the stream
 /// link where they lie in the link's receive buffer: each put is handed once where it lies, none
 /// copied, and the listener hands them all out in a few reads however many the batch holds (one

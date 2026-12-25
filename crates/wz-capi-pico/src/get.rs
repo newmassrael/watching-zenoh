@@ -303,7 +303,9 @@ impl ReplyMarshal {
         // A reply carries a source identity: `has_source_info` is computed off the shared
         // push-body `_commons` before the `_is_put` split
         // (`vendor/zenoh-pico/src/protocol/codec/message.c:259-261`).
-        sample.source_info = view.source_info;
+        sample.source_info = view
+            .source_info
+            .map(wz_session_core::sample::SourceInfo::view);
         #[cfg(feature = "link-peer")]
         {
             sample.link_peer = view.link_peer;
@@ -402,7 +404,7 @@ impl KeptReply {
         // once it lies where it is read. A part a take emptied out of `src` is empty in the copy,
         // as zenoh-pico's copy of a reply copies what the reply holds.
         unsafe {
-            SampleMarshal::write_over(core::ptr::addr_of_mut!((*marshal).sample), &mut *parts);
+            SampleMarshal::write_over(core::ptr::addr_of_mut!((*marshal).sample), &*parts);
             core::ptr::addr_of_mut!((*marshal).is_ok).write(src.is_ok);
             #[cfg(feature = "unstable-api")]
             core::ptr::addr_of_mut!((*marshal).replier).write(src.replier);
