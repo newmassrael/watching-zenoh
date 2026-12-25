@@ -3629,6 +3629,16 @@
 "wz-capi-coop:tests::queryable:::e71b3f34 std" = ""
 "wz-capi-coop:tests::queryable:::e71b3f34 threads" = ""
 
+# The same answers under the limits a zenoh preset opens with (`wz-session-core/limits-zenoh`, a
+# batch of 65,535 bytes), beside the chains that grow with the peers, which those presets name too.
+"wz-capi-coop:tests::queryable:::f29c92aa" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::f29c92aa grow-with-peers" = ""
+"wz-capi-coop:tests::queryable:::f29c92aa listen" = ""
+"wz-capi-coop:tests::queryable:::f29c92aa push" = ""
+"wz-capi-coop:tests::queryable:::f29c92aa query" = ""
+"wz-capi-coop:tests::queryable:::f29c92aa queryable" = ""
+"wz-capi-coop:tests::queryable:::f29c92aa wz-session-core/limits-zenoh" = ""
+
 # A look that reads a face beside a group's member without a wait (`tests/quiet_read.rs`), which only
 # a build of a group with `multicast-beside-unicast` holds.
 "wz-capi-coop:tests::quiet_read:::57031d1d" = "wz-capi-coop|hook|tests::quiet_read::|"
