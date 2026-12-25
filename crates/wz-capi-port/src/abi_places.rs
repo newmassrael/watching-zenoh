@@ -112,7 +112,11 @@ impl PlaceRow {
     #[inline(always)]
     pub fn place(&self, laid: &Laid, at: &mut At, rows: &KindRows) -> NonNull<[u8]> {
         debug_assert!(!self.per.in_a_table(), "a place an entity's row counts");
-        let bytes = self.count(rows) * self.bytes(rows);
+        let bytes = if self.count(rows) == 0 {
+            0
+        } else {
+            self.bytes(rows)
+        };
         let first = laid.at(*at, bytes);
         *at = at.past(bytes);
         NonNull::slice_from_raw_parts(first, bytes)
