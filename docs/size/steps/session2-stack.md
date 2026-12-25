@@ -856,7 +856,7 @@ and a stream that is told of a pool for its receive takes the pool only once no 
 | a read of another thread meanwhile | finds the seat, or the row's read slot, taken | the same: the turn holds both across the hand |
 | a close made in the callback | ends the walk before the next record, and the link goes once the read has returned | the same |
 
-`a_query_is_called_for_once_the_receive_has_returned` holds the first two,
+`a_query_is_called_for_while_its_datagram_is_held` holds the first two,
 `a_queryables_callback_that_closes_its_session_reads_its_query_until_it_returns` the last. One body in both
 thread forms: the read is the same function in each. A link that keeps no input (lwIP, DTLS), a group and a
 batch inflated to a buffer of its own stay on the hand under the walk, so their bound does not move

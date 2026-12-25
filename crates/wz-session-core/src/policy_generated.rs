@@ -2030,36 +2030,36 @@ impl Default for LinkTakeover {
 }
 
 /// `reply-ext-chain`: What a node does with a Reply whose own extension chain carries an
-/// extension. No extension is declared on a Reply. `refuse` refuses the message for any
-/// extension there, mandatory or not, as zenoh-pico's reader of a Reply does, so the query
-/// is not handed that reply. `read-past` reads past one that is not mandatory, as zenoh
-/// does, and refuses the message only for a mandatory one. A build without the
-/// zenoh-session-rules capability has only refuse.
+/// extension. No extension is declared on a Reply. `read-past` reads past one that is not
+/// mandatory, as zenoh does, and refuses the message only for a mandatory one. `refuse`
+/// refuses the message for any extension there, mandatory or not, as zenoh-pico's reader of
+/// a Reply does, so the query is not handed that reply. A build without the
+/// zenoh-session-rules capability has only read-past.
 /// Upstream: Reads past an extension a Reply carries that is not mandatory, as every other
 /// zenoh body's reader does, and refuses the Reply only for a mandatory one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplyExtChain {
-    /// `refuse`.
-    Refuse,
     /// `read-past`.
     ReadPast,
+    /// `refuse`.
+    Refuse,
 }
 
 impl ReplyExtChain {
     /// The value as the declaration, the Kconfig and the environment spell it.
     pub const fn id(self) -> &'static str {
         match self {
-            Self::Refuse => "refuse",
             Self::ReadPast => "read-past",
+            Self::Refuse => "refuse",
         }
     }
 
-    const CHOICES: [&str; 2] = ["refuse", "read-past"];
-    const ALL: [Self; 2] = [Self::Refuse, Self::ReadPast];
+    const CHOICES: [&str; 2] = ["read-past", "refuse"];
+    const ALL: [Self; 2] = [Self::ReadPast, Self::Refuse];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_REPLY_EXT_CHAIN");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Refuse)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::ReadPast)
     }
 }
 
@@ -3500,8 +3500,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("group-tx-coalesce", Original::Zenoh, "on"),
     ("link-admission", Original::ZenohC, "on"),
     ("link-admission", Original::Zenoh, "on"),
-    ("reply-ext-chain", Original::ZenohC, "read-past"),
-    ("reply-ext-chain", Original::Zenoh, "read-past"),
     ("tls-material-at-link", Original::ZenohC, "on"),
     ("tls-material-at-link", Original::Zenoh, "on"),
     ("tls-empty-roots-refused", Original::ZenohC, "off"),
@@ -4382,7 +4380,6 @@ impl SessionPolicy {
             concurrent_reads: Bound::inside(ConcurrentReads::of_original(original)),
             group_tx_coalesce: Bound::inside(GroupTxCoalesce::of_original(original)),
             link_admission: Bound::inside(LinkAdmission::of_original(original)),
-            reply_ext_chain: Bound::inside(ReplyExtChain::of_original(original)),
             tls_material_at_link: Bound::inside(TlsMaterialAtLink::of_original(original)),
             tls_empty_roots_refused: Bound::inside(TlsEmptyRootsRefused::of_original(original)),
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
@@ -4523,7 +4520,6 @@ impl SessionPolicy {
             GroupTxCoalesce::STATED,
         )?;
         pick.select(self, Self::select_link_admission, LinkAdmission::STATED)?;
-        pick.select(self, Self::select_reply_ext_chain, ReplyExtChain::STATED)?;
         pick.select(
             self,
             Self::select_tls_material_at_link,
@@ -15917,35 +15913,21 @@ type ReplyExtChainBound = Bound<ReplyExtChain, { ReplyExtChain::HELD }>;
 
 impl PolicyValue for ReplyExtChain {
     const POLICY: &'static str = "reply-ext-chain";
-    const ALL: &'static [Self] = &[Self::Refuse, Self::ReadPast];
-    const IDS: &'static [&'static str] = &["refuse", "read-past"];
-    const NAMES: &'static str = "reply-ext-chain\0refuse\0read-past";
+    const ALL: &'static [Self] = &[Self::ReadPast, Self::Refuse];
+    const IDS: &'static [&'static str] = &["read-past", "refuse"];
+    const NAMES: &'static str = "reply-ext-chain\0read-past\0refuse";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
-            option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE"),
             option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST"),
+            option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-zenoh-session-rules"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST"),
-        Self::ReadPast as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh-c")
-            && cfg!(feature = "carries-zenoh-session-rules"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST"),
-        Self::ReadPast as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh")
-            && cfg!(feature = "carries-zenoh-session-rules"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Refuse,
+        None => Self::ReadPast,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -15964,45 +15946,12 @@ impl ReplyExtChain {
     /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
-            option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE"),
             option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST"),
+            option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
-}
-
-impl ReplyExtChain {
-    /// Whether the build's environment states `reply-ext-chain` (`WZ_POLICY_REPLY_EXT_CHAIN`), which
-    /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_REPLY_EXT_CHAIN").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::ReadPast,
-            Original::Zenoh => Self::ReadPast,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST"),
-            Original::Zenoh => option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST"),
-            _ => None,
-        };
-        stated.is_some()
-    }
 }
 
 const _: () = assert!(
@@ -20746,7 +20695,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-ext-body-rules")]
         Statement::new("ext-body-rules", "off"),
         #[cfg(feature = "carries-zenoh-session-rules")]
-        Statement::new("reply-ext-chain", "refuse"),
+        Statement::new("reply-ext-chain", "read-past"),
         #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
         #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -20928,7 +20877,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-ext-body-rules")]
         Statement::new("ext-body-rules", "on"),
         #[cfg(feature = "carries-zenoh-session-rules")]
-        Statement::new("reply-ext-chain", "refuse"),
+        Statement::new("reply-ext-chain", "read-past"),
         #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
         #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -21413,7 +21362,7 @@ const OWN_ZENOH_PICO: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "reply-ext-chain",
-        "refuse",
+        "read-past",
         <ReplyExtChain as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21680,7 +21629,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("link-takeover", "keep-held"),
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
-        Statement::new("reply-ext-chain", "refuse"),
+        Statement::new("reply-ext-chain", "read-past"),
         Statement::new("tls-material-at-link", "off"),
         Statement::new("tls-empty-roots-refused", "on"),
         Statement::new("declare-qos-ext", "implied"),

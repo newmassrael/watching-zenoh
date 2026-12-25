@@ -8,8 +8,13 @@ families = ["open-close"]
 cases = ["*"]
 owner = "one-owner"
 # About 640 instructions of a session's prepare in the plain cell and 2,200 under a profile whose
-# document states a dictionary, estimated of the bodies the design names. Not measured yet.
+# document states a dictionary, estimated of the bodies the design names. Measured over twenty link
+# orders at f60eb73fa64 on f05949b629a: the plain cell 580 less in one thread and 49 more in several,
+# whose config is handed no document, so the open composes there as before; under the profile 1,714
+# less in one thread and 1,715 in several. The four images are judged at the same pair, each section
+# of the same size.
 estimate = [-400, 200]
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
 deletes = [
     "the composition of every layer at the door of a profile and of a document",
     "DocumentRows::check_key_ids and its second judgement at the open",

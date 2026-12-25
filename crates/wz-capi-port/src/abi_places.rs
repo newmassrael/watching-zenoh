@@ -3,11 +3,12 @@
 
 //! The places an ABI keeps in a session's region (L4): the rows its places ask the session's plan
 //! for, each a layout for the session, for each row the session keeps of a kind of its entities or
-//! for the session's advanced caches, and the tables the open lends it from them. The engine adds the rows to the plan,
-//! lends them at the open and keeps the value the ABI makes of them for the session's life, under
-//! the session's lock; it reads nothing in it.
+//! for the session's advanced caches, and the places and tables the open lends it from them. The
+//! engine adds the rows to the plan, lends them at the open and keeps the value the ABI makes of
+//! them for the session's life, under the session's lock; it reads nothing in it.
 
 use core::alloc::Layout;
+use core::ptr::NonNull;
 use wz_session_core::bounded::{At, CellsAt, Laid};
 use wz_session_core::byte_cells::{CellFlag, LentByteCells};
 use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
@@ -36,6 +37,13 @@ impl PlacesPer {
     /// waits for an entity or a cache of the program's.
     pub const fn with_the_open(self) -> bool {
         matches!(self, Self::Session)
+    }
+
+    /// Whether the places so counted are a table's, each lent to one entity after another and given
+    /// back ([`PlaceRow::lend`]); otherwise the row is one place of the session's own
+    /// ([`PlaceRow::place`]).
+    pub const fn in_a_table(self) -> bool {
+        matches!(self, Self::RowOf(_))
     }
 }
 
@@ -96,12 +104,30 @@ impl PlaceRow {
         }
     }
 
-    /// The row's table, made in `laid` at `*at`, where the session's plan laid it out:
-    /// [`Self::count`] cells of [`Self::bytes`], each flagged as `F` flags it, and the table of none
-    /// for a row of no place, which takes no byte of the arena. `*at` is stepped past it, its
-    /// record's span and its links' and cells', to the next row's table of its run
-    /// ([`PlacesPer::with_the_open`]), as the plan lays each run's rows out one after another. Out of line: an ABI's rows are made by one body each, not a body unrolled
-    /// for every row.
+    /// The row's one place, counted by the session and by none of its entities
+    /// ([`PlacesPer::in_a_table`]), in `laid` at `*at`, where the session's plan laid it out:
+    /// [`Self::bytes`] of it, and none for a row of no place, which takes no byte of the arena.
+    /// `*at` is stepped past it to the next row of its run. Nobody competes for it, so it lies
+    /// there with no record of a hold and nothing to claim.
+    #[inline(always)]
+    pub fn place(&self, laid: &Laid, at: &mut At, rows: &KindRows) -> NonNull<[u8]> {
+        debug_assert!(!self.per.in_a_table(), "a place an entity's row counts");
+        let bytes = if self.count(rows) == 0 {
+            0
+        } else {
+            self.bytes(rows)
+        };
+        let first = laid.at(*at, bytes);
+        *at = at.past(bytes);
+        NonNull::slice_from_raw_parts(first, bytes)
+    }
+
+    /// The table of a row an entity's kind counts ([`PlacesPer::in_a_table`]), made in `laid` at
+    /// `*at`, where the session's plan laid it out: [`Self::count`] cells of [`Self::bytes`], each
+    /// flagged as `F` flags it, and the table of none for a row of no place, which takes no byte of
+    /// the arena. `*at` is stepped past it, its record's span and its links' and cells', to the
+    /// next row, as the plan lays the rows out one after another. Out of line: an ABI's rows are made
+    /// by one body each, not a body unrolled for every row.
     #[inline(never)]
     pub fn lend<F: CellFlag>(
         &self,
@@ -109,35 +135,29 @@ impl PlaceRow {
         at: &mut PlacesAt,
         rows: &KindRows,
     ) -> LentByteCells<F> {
+        debug_assert!(self.per.in_a_table(), "the session's one place");
         let (bytes, count) = (self.bytes(rows), self.count(rows));
         if count == 0 {
             return LentByteCells::none();
         }
-        let run = if self.per.with_the_open() {
-            &mut at.opened
-        } else {
-            &mut at.kept
-        };
         let table = CellsAt {
             record: at.record,
-            cells: *run,
+            cells: at.kept,
         };
         let next = table.past(bytes, count);
-        (at.record, *run) = (next.record, next.cells);
+        (at.record, at.kept) = (next.record, next.cells);
         laid.byte_cells_of::<F>(table, bytes, count)
     }
 }
 
-/// Where a session's plan laid an ABI's tables out: their records one after another, and their
-/// places in two runs, those the open writes among what else it writes and those their first user
-/// writes past it ([`PlacesPer::with_the_open`]).
+/// Where a session's plan laid out the places of an ABI's that their first user writes, past what
+/// the open does ([`PlacesPer::with_the_open`]): the records of its tables one after another, and
+/// the places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlacesAt {
     /// Where the next record lies.
     pub record: At,
-    /// Where the next table of the open's run lies.
-    pub opened: At,
-    /// Where the next table of the other run lies.
+    /// Where the next table's links and places lie, or the next place of the session's own.
     pub kept: At,
 }
 
@@ -193,20 +213,30 @@ impl KindRows {
     }
 }
 
-/// The places an ABI keeps in a session's region: the rows it asks the session's plan for, and its
-/// tables lent from them. The engine adds the rows to the plan, lends the tables at the open,
-/// keeps the value for the session's life, reached under the session's lock alone, and drops it
-/// after every other part of the session's state; it reads nothing in it.
+/// The places an ABI keeps in a session's region: the rows it asks the session's plan for, the
+/// session's own places among them, and its tables lent from the others. The engine adds the rows to
+/// the plan, hands the open's own places on as the session's memory is taken, lends the tables at the
+/// open, keeps the value for the session's life, reached under the session's lock alone, and drops
+/// it after every other part of the session's state; it reads nothing in it.
 pub trait AbiPlaces: Sized + Send + Sync + 'static {
     /// The ABI's rows, at most [`MOST_PLACE_ROWS`]: a constant of its type, so a plan laid out
     /// where the build fixes it as a constant holds them (a trait's methods are not `const`, its
     /// constants are).
     const ROWS: &'static [PlaceRow];
 
-    /// The tables made in the session's region `laid` from `at`, where its plan laid them out:
-    /// each row's in the order of [`Self::ROWS`], once, as [`PlaceRow::lend`] makes it, counted by
-    /// the session's `rows`.
-    fn laid(laid: &Laid, at: PlacesAt, rows: &KindRows) -> Self;
+    /// The session's places the open writes ([`PlacesPer::with_the_open`]), by their addresses: what
+    /// the ABI's open reaches of them without the session.
+    type Own: Copy;
+
+    /// The session's own places in its region `laid` from `at`, where its plan laid them out: each
+    /// row's the open writes in the order of [`Self::ROWS`], as [`PlaceRow::place`] answers it.
+    /// Asked as the session's memory is taken, before anything of it is written.
+    fn own(laid: &Laid, at: At) -> Self::Own;
+
+    /// The places over `own`, what the session keeps in them made there, and the rows their first
+    /// user writes, in the session's region `laid` from `at`, where its plan laid them out: each in
+    /// the order of [`Self::ROWS`], once, counted by the session's `rows`.
+    fn laid(own: Self::Own, laid: &Laid, at: PlacesAt, rows: &KindRows) -> Self;
 
     /// The next object of these places that still stands, whether its owner still holds it or
     /// only what its owner lent it to does, taken out of their hands, or `None` once there is
@@ -253,7 +283,11 @@ impl Orphan {
 impl AbiPlaces for () {
     const ROWS: &'static [PlaceRow] = &[];
 
-    fn laid(_laid: &Laid, _at: PlacesAt, _rows: &KindRows) -> Self {}
+    type Own = ();
+
+    fn own(_laid: &Laid, _at: At) {}
+
+    fn laid((): (), _laid: &Laid, _at: PlacesAt, _rows: &KindRows) -> Self {}
 }
 
 #[cfg(test)]
@@ -365,7 +399,6 @@ mod tests {
     /// past a row of no place, or one stepped by another span than the plan's.
     #[test]
     fn a_rows_table_is_made_at_the_cursor_and_steps_it_past_its_spans() {
-        use core::ptr::NonNull;
         use wz_session_core::bounded::Arena;
 
         #[repr(C, align(16))]
@@ -375,9 +408,13 @@ mod tests {
         let session = PlaceRow::session(Layout::new::<[u64; 3]>());
         let none = PlaceRow::row_of(EntityKind::Querier, Layout::new::<[u64; 2]>());
         let publishers = PlaceRow::row_of(EntityKind::Publisher, Layout::new::<[u64; 2]>());
-        // The open's run holds the session's place, and the other starts past it.
-        let opened = CellsAt::START.past(24, 1);
-        let end = opened.past(16, 2);
+        // The open's run holds the session's place, with no record, and the other starts past it.
+        let kept = At::BODY.past(24);
+        let end = CellsAt {
+            record: At::START,
+            cells: kept,
+        }
+        .past(16, 2);
         let head = end.record.offset();
         assert!(
             head + end.cells.offset() <= 512,
@@ -386,32 +423,30 @@ mod tests {
         // SAFETY: the memory is aligned as an arena's spans start, 512 zero bytes long, used by
         // nothing else, and outlives the arena and its tables, dropped at the end of the test.
         let arena = unsafe { Arena::over_zeroed(NonNull::from(&mut memory).cast::<u8>(), 512) };
-        // SAFETY: the cursor lays the three tables apart, inside the arena's two sections.
+        // SAFETY: the cursors lay the place and the two tables apart, inside the arena's two
+        // sections.
         let laid = unsafe { Laid::over(&arena, head) };
+        let mut own_at = At::BODY;
+        let own = session.place(&laid, &mut own_at, &rows);
+        assert_eq!((own.len(), own_at), (24, kept));
+        let no_place = PlaceRow::session(Layout::new::<()>());
+        assert_eq!(no_place.place(&laid, &mut own_at, &rows).len(), 0);
+        assert_eq!(own_at, kept, "a row of no place takes no span");
         let start = PlacesAt {
             record: At::START,
-            opened: At::BODY,
-            kept: opened.cells,
+            kept,
         };
         let mut at = start;
         let empty: LentByteCells = none.lend(&laid, &mut at, &rows);
         assert_eq!(at, start, "a row of no place takes no span");
         let second: LentByteCells = publishers.lend(&laid, &mut at, &rows);
         assert_eq!(
-            (at.opened, at.kept),
-            (start.opened, end.cells),
-            "a place an entity counts leaves the open's run where it was"
-        );
-        let first: LentByteCells = session.lend(&laid, &mut at, &rows);
-        assert_eq!(
             at,
             PlacesAt {
                 record: end.record,
-                opened: opened.cells,
                 kept: end.cells,
             }
         );
-        assert_eq!((first.capacity(), first.size()), (1, 24));
         assert_eq!(empty.capacity(), 0);
         assert_eq!((second.capacity(), second.size()), (2, 16));
     }
