@@ -1899,6 +1899,14 @@ where = "local"
 mem_mb = 384
 where = "local"
 
+[tool."tree_counts.py"]
+mem_mb = 512
+where = "local"
+
+[tool."tree_counts.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."tree_root.py"]
 mem_mb = 512
 where = "local"

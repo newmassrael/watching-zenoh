@@ -17,6 +17,7 @@ use wz_corpus::trace::{LOCATION, STDIN};
 use wz_corpus::ObjectId;
 use wz_corpus::{Corpus, Error, Read, Tracer};
 
+use crate::counts::Parts;
 #[cfg(test)]
 use crate::kept::{hold_unless_kept, HOLDS};
 use crate::text::fnmatch;
@@ -218,9 +219,16 @@ pub trait Gate: Sync {
     /// What the gate holds to no more than main holds: each count of `tree` by its name, by the one
     /// rule the gate counts by. `wz-verify counts` asks it of the tree a landing puts on main and of
     /// main's tip, and `scripts/lib/held_counts.py` compares the two, so no source states a number
-    /// that two landings meet in. None for a gate that holds none.
-    fn counts(&self, _tree: &Corpus) -> Option<Result<Tallies, String>> {
+    /// that two landings meet in. None for a gate that holds none. One that reads the whole tree asks
+    /// `parts` for what each file gives it.
+    fn counts(&self, _tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
         None
+    }
+
+    /// What [`Gate::counts`] reads of the tree. A count is kept by its content (`counts.rs`), so a
+    /// count that reads less than the gate's run says so here, and is not made again for the rest.
+    fn count_reads(&self) -> Option<Reads> {
+        self.reads()
     }
 
     /// Print what the gate finds, of `which` or of everything when it is empty. Only a gate
@@ -855,12 +863,20 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
             ));
         }
     }
-    let counts = crate::counts::command(&this_repository(), &[gate], &["HEAD".to_string()]);
+    let counts = crate::counts::command(&this_repository(), &[gate], &["HEAD".to_string()], None);
     if counts.code != 0 {
         found.push(format!(
             "it cannot count the commit this tree stands on, so a landing on it is refused:\n{}",
             counts.stderr
         ));
+    }
+    // What a landing that moves what the gate counts pays for it.
+    for line in counts
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("counts: "))
+    {
+        wz_corpus::hold::note(&format!("{HOLD} hold {line}"));
     }
     if !unjudged.is_empty() {
         found.push(format!(

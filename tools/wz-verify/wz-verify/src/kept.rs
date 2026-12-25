@@ -151,17 +151,17 @@ fn named_with(cx: &Context, mut said: String, reads: Reads) -> Option<String> {
         said.push_str(&cargo_answers::state("metadata", root, root).ok()?);
     }
     if !reads.paths.is_empty() {
-        said.push_str(&files_of(cx.corpus().ok()?, reads)?);
+        said.push_str(&content(cx.corpus().ok()?, &reads)?);
     }
     Some(ObjectId::of_blob(said.as_bytes()).to_string())
 }
 
-/// Each file of `tree` that `reads` declares, with its mode and what names its content.
-fn files_of(tree: &Corpus, reads: Reads) -> Option<String> {
+/// What `corpus` holds at the paths `reads` declares, by git's names; None where it cannot be read.
+pub fn content(corpus: &Corpus, reads: &Reads) -> Option<String> {
     let mut said = String::new();
-    for (path, entry) in tree.entries() {
+    for (path, entry) in corpus.entries() {
         if reads.covers(&Read::Path(path.clone())) {
-            let id = tree.oid(path).ok()??;
+            let id = corpus.oid(path).ok()??;
             said.push_str(&format!("{} {id} {path}\n", entry.mode()));
         }
     }
@@ -189,7 +189,7 @@ pub fn hold_unless_kept(
         let (cx, reads) = (Context::new(root.to_path_buf()), gate.reads()?);
         // A hold counts the commit the tree stands on beside running over the tree.
         let commit = crate::change::read(root, "HEAD", cx.tracer()).ok()?;
-        let commit = files_of(&commit, reads)?;
+        let commit = content(&commit, &reads)?;
         let said = format!("gate-hold 1\n{binary}\n{}\n{commit}\n", gate.name());
         named_with(&cx, said, reads)
     };
