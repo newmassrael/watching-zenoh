@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three forms of main did not compile and each is repaired where the name is bound. The session core did not compile in any form: one landing moved a row's key facts into the key and another read them at the old place, so the two merged as text and not in meaning. The coop engine imports the entity id in a build with gossip alone, and the lent body of a delete is named by a build that keeps none of its parts.
+'''
+changes = '''
+- crates/wz-session-core/src/session_tables.rs: the reach of a session's own subscribers reads the facts of the row's key.
+- crates/wz-capi-coop/src/engine/replay.rs: the import's condition names the build whose gossip list reads the type.
+- crates/wz-session-core/src/network_message.rs: a build with query replies and neither a timestamp, an attachment nor a source info reads nothing of a delete.
+'''
+verification = '''
+- The item was filed before its checks ended, for main did not compile. Under way at filing: cargo clippy with warnings denied of wz-session-core with every feature and with none, wz-capi-coop with gossip and with every feature, wz-session-mcu with every feature. No test was run and sizes were not measured.
+'''
+carry = '''
+- None.
+'''
