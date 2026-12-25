@@ -161,6 +161,28 @@ pub struct FrameRange<'a> {
     pub single_run: bool,
 }
 
+#[cfg(feature = "rx-shared-bytes")]
+impl<'a> FrameRange<'a> {
+    /// The range of `frame` that `payload` is. `None` for an empty payload and for one that does not
+    /// lie in `frame`.
+    fn of(payload: &[u8], frame: &'a crate::link::RxBytes) -> Option<Self> {
+        if payload.is_empty() {
+            return None;
+        }
+        let bytes = frame.as_slice();
+        let start = (payload.as_ptr() as usize).checked_sub(bytes.as_ptr() as usize)?;
+        let end = start.checked_add(payload.len())?;
+        if end > bytes.len() {
+            return None;
+        }
+        Some(Self {
+            frame,
+            range: (u32::try_from(start).ok()?, u32::try_from(end).ok()?),
+            single_run: frame.single_run_len().is_some(),
+        })
+    }
+}
+
 /// What [`SampleRef::plain_facts`] hands over for a plain Put.
 #[cfg(feature = "alloc")]
 pub struct PlainFacts {
@@ -265,29 +287,31 @@ impl<'a> SampleRef<'a> {
     /// payload, and a payload that does not lie in `frame`.
     #[cfg(feature = "rx-shared-bytes")]
     pub fn in_frame(self, frame: &'a crate::link::RxBytes) -> Self {
-        if self.payload_shared.is_some() || self.frame.is_some() || self.payload.is_empty() {
+        if self.payload_shared.is_some() || self.frame.is_some() {
             return self;
         }
-        let bytes = frame.as_slice();
-        let start = (self.payload.as_ptr() as usize).checked_sub(bytes.as_ptr() as usize);
-        let end = start.and_then(|start| start.checked_add(self.payload.len()));
-        let range = match (start, end) {
-            (Some(start), Some(end)) if end <= bytes.len() => {
-                (u32::try_from(start).ok(), u32::try_from(end).ok())
-            }
-            _ => (None, None),
-        };
-        let (Some(start), Some(end)) = range else {
-            return self;
-        };
         Self {
-            frame: Some(FrameRange {
-                frame,
-                range: (start, end),
-                single_run: frame.single_run_len().is_some(),
-            }),
+            frame: FrameRange::of(self.payload, frame),
             ..self
         }
+    }
+
+    /// Name this sample's payload as its range of `frame`, the frame its record lies in, in the place
+    /// of the range it named: a sample written over the one of the record before it.
+    // Of the builds that hand a repeated Push alone, its one caller: the frame's type is a link's,
+    // which a build with no session profile has none of.
+    #[cfg(all(
+        feature = "storage-profile",
+        any(feature = "pubsub-put", feature = "pubsub-delete")
+    ))]
+    #[inline(always)]
+    pub fn lie_in(&mut self, frame: crate::link::UnitFrame<'a>) {
+        #[cfg(feature = "rx-shared-bytes")]
+        {
+            self.frame = frame.and_then(|frame| FrameRange::of(self.payload, frame));
+        }
+        #[cfg(not(feature = "rx-shared-bytes"))]
+        let _ = frame;
     }
 
     /// For a plain Put ([`Self::plain`]), everything a callback that kept the sample before needs
