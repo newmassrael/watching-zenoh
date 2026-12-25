@@ -972,14 +972,21 @@ mod tests {
         let whole = said_of(&whole);
         assert!(sample.kind == whole.kind, "{wire:x?}");
         assert_eq!(sample.payload, whole.payload, "{wire:x?}");
-        #[cfg(feature = "pubsub-timestamp")]
-        assert_eq!(sample.timestamp, whole.timestamp, "{wire:x?}");
-        #[cfg(feature = "pubsub-encoding")]
-        assert_eq!(sample.encoding, whole.encoding, "{wire:x?}");
-        #[cfg(feature = "pubsub-source-info")]
-        assert_eq!(sample.source_info, whole.source, "{wire:x?}");
-        #[cfg(feature = "pubsub-attachment")]
-        assert_eq!(sample.attachment, whole.attachment, "{wire:x?}");
+        // A part the build hands no sample is read past.
+        let time = whole
+            .timestamp
+            .filter(|_| cfg!(feature = "pubsub-timestamp"));
+        assert_eq!(sample.timestamp, time, "{wire:x?}");
+        let encoding = whole.encoding.filter(|_| cfg!(feature = "pubsub-encoding"));
+        assert_eq!(sample.encoding, encoding, "{wire:x?}");
+        let source = whole
+            .source
+            .filter(|_| cfg!(feature = "pubsub-source-info"));
+        assert_eq!(sample.source_info, source, "{wire:x?}");
+        let attachment = whole
+            .attachment
+            .filter(|_| cfg!(feature = "pubsub-attachment"));
+        assert_eq!(sample.attachment, attachment, "{wire:x?}");
     }
 
     /// Hold the record `wire`, which repeats the Push `kept` keeps, to the read of the whole Push:
