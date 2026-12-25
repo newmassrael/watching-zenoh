@@ -1516,6 +1516,9 @@ enum OpenWaits {
     /// Its dial role's link, an end of whose walk is partial connectivity where `partial` says
     /// (`dial_refusal`).
     Dial { partial: bool },
+    /// Nothing more: the look that begins the dial ended the session, and kept why
+    /// (`EngineHalf::ended_by`), which `partial` reads as an end of [`Self::Dial`]'s walk.
+    Ended { partial: bool },
 }
 
 /// What [`CoopConfig::clock_moves`] holds: a hold of the program's time base, whose word that the

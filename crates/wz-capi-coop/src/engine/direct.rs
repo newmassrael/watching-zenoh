@@ -9616,11 +9616,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // where reads lead and follow each other, it stands up before it reads.
         #[cfg_attr(wz_leaders, allow(unused_mut))]
         let mut seat = self.seat.sit_when_free(self);
-        let waits = self.begin_links()?;
-        if until == OpenUntil::DialBegun {
-            return Ok(());
-        }
-        let partial = match waits {
+        let mut ended = false;
+        let partial = match self.begin_links()? {
+            OpenWaits::Ended { partial } => {
+                ended = true;
+                Some(partial)
+            }
+            _ if until == OpenUntil::DialBegun => return Ok(()),
             OpenWaits::Nothing => return Ok(()),
             #[cfg(feature = "group")]
             OpenWaits::Groups => None,
@@ -9631,6 +9633,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.read_until_open(
             #[cfg(not(wz_leaders))]
             &mut seat,
+            ended,
             partial.unwrap_or(false),
         )?;
         #[cfg(feature = "listen")]
@@ -9742,24 +9745,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
             .is_ok()
         });
-        if ended {
-            return Err(self.why_ended(partial));
-        }
-        Ok(if waits {
+        Ok(if ended {
+            OpenWaits::Ended { partial }
+        } else if waits {
             OpenWaits::Dial { partial }
         } else {
             OpenWaits::Nothing
         })
-    }
-
-    /// Why a look ended the session its open is opening: what the look kept, partial connectivity
-    /// where an end of the dial role's walk is the open's (`partial`, `dial_refusal`).
-    // Out of line: the open asks it of its first look and of each read's, and links it once.
-    #[cold]
-    #[inline(never)]
-    fn why_ended(&self, partial: bool) -> OpenError {
-        let why = self.lock_called().0.engine.ended_by.take();
-        dial_refusal(why.unwrap_or(OpenError::NoEndpoint), partial)
     }
 
     /// Open the links of a session whose open returned before them, at the first step made of it
@@ -9785,6 +9777,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.links_held.store(held::OPENING, Ordering::Release);
         match self.begin_links() {
+            // The look kept why, read as the open's own answer (`Self::look`).
+            Ok(OpenWaits::Ended { .. }) => {}
             Ok(waits) => {
                 #[cfg(feature = "scout-answer")]
                 self.begin_answering();
@@ -9878,8 +9872,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::look`'s `opened`), and each group's first JOIN left, as zenoh-pico's open of a
     /// group writes its JOIN before it returns
     /// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
-    /// `ret = _z_link_send_t_msg(zl, &jsm, NULL);`); or with why the session ended, by a read's
-    /// look that kept why. The handshake is read by a program's reads
+    /// `ret = _z_link_send_t_msg(zl, &jsm, NULL);`); or with why the session `ended`, by a
+    /// look that kept why: the open's own or a read's. The handshake is read by a program's reads
     /// (`Self::open_read`), so a port the open bound takes a connection meanwhile, as upstream
     /// zenoh's runtime accepts on its listeners while its open dials. `partial`: whether an end of
     /// the dial role's walk is the open's partial connectivity (`dial_refusal`).
@@ -9887,15 +9881,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn read_until_open(
         &self,
         #[cfg(not(wz_leaders))] own: &mut ReaderOwn,
+        mut ended: bool,
         partial: bool,
     ) -> Result<(), OpenError> {
-        while !self.dial_opened.load(Ordering::Acquire) || self.groups_open() {
-            self.open_read(
-                #[cfg(not(wz_leaders))]
-                own,
-                NO_STEP_BOUND_US,
-            )
-            .map_err(|SessionClosed| self.why_ended(partial))?;
+        while !ended && (!self.dial_opened.load(Ordering::Acquire) || self.groups_open()) {
+            ended = self
+                .open_read(
+                    #[cfg(not(wz_leaders))]
+                    own,
+                    NO_STEP_BOUND_US,
+                )
+                .is_err();
+        }
+        if ended {
+            let why = self.lock_called().0.engine.ended_by.take();
+            return Err(dial_refusal(why.unwrap_or(OpenError::NoEndpoint), partial));
         }
         Ok(())
     }
