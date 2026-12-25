@@ -885,8 +885,8 @@ mod tests {
     }
 
     /// A session's config is read for the twelve keys where it states any one of them, and for none
-    /// where it states none. Turned red by [`Keys::NUMBERS`] leaving out a key, or by
-    /// [`Keys::stating`] answering the config whatever it states.
+    /// where it states none. Turned red by [`Keys::stating`] leaving out a key of its
+    /// run, or answering the config whatever it states.
     #[test]
     fn a_config_is_read_for_the_keys_where_it_states_one() {
         let none = config(&[(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447")]);

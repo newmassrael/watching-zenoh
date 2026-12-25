@@ -426,26 +426,20 @@ mod entries {
 
         /// The row `key` holds its last value in: the one lookup of a key, which its read, its walk
         /// and its insert all take.
+        #[inline(always)]
         fn last_held(&self, key: u8) -> Option<usize> {
-            if !self.may_hold(key) {
-                return None;
+            if self.may_hold(key) {
+                self.last_row_of(key)
+            } else {
+                None
             }
-            self.held_rows().iter().rposition(|row| row.key == key)
         }
 
-        /// How many values [`Self::walk`] reads under `key`.
-        #[cfg(any(not(feature = "listen-set"), wz_open_ahead))]
-        pub(super) fn walked(&self, key: u8) -> usize {
-            let Some(at) = self.last_held(key) else {
-                return 0;
-            };
-            let of_bucket = |row: &&Row| (row.key ^ key) & BUCKET_MASK == 0;
-            self.held_rows()
-                .iter()
-                .take(at)
-                .filter(of_bucket)
-                .count()
-                .saturating_add(1)
+        /// The last row of `key`, looked for among those held.
+        // Out of line: each lookup inlined carried the walk of the rows of its own.
+        #[inline(never)]
+        fn last_row_of(&self, key: u8) -> Option<usize> {
+            self.held_rows().iter().rposition(|row| row.key == key)
         }
 
         /// Whether a value may be held under a key of `FIRST..=LAST`: `false` where none is, by one
@@ -488,19 +482,10 @@ mod entries {
         /// pushed of a key whose values are pushed, as zenoh-pico's map hands the value it pushed
         /// last (`vendor/zenoh-pico/src/collections/list.c` @ `lst->_next = xs;`, which
         /// `_z_hashmap_get` finds first).
-        #[inline(always)]
-        pub(crate) fn get(&self, key: u8) -> Option<&str> {
-            if !self.may_hold(key) {
-                return None;
-            }
-            self.get_held(key)
-        }
-
-        /// [`Self::get`] of a key a row may hold.
         // Out of line: an open reads several keys, and each read inlined carried the search of
         // the rows and the read of a row's value of its own.
         #[inline(never)]
-        fn get_held(&self, key: u8) -> Option<&str> {
+        pub(crate) fn get(&self, key: u8) -> Option<&str> {
             self.row_value(self.held_rows().get(self.last_held(key)?)?)
         }
 
@@ -1211,7 +1196,7 @@ impl<'a> KeyValues<'a> {
     #[cfg(any(not(feature = "listen-set"), wz_open_ahead))]
     #[inline(never)]
     pub(crate) fn count(self) -> usize {
-        self.entries.walked(self.key)
+        self.iter().count()
     }
 
     /// Whether the key holds no value.
@@ -2080,30 +2065,6 @@ mod tests {
             assert_eq!(entries.get(held), Some("held"));
             assert_eq!(entries.get(other), Some("other"));
         }
-    }
-
-    /// The count of a key's values is that of the walk the open reads them by, the values of other
-    /// keys of its bucket held before its last among them. Turned red by a count of the key's own
-    /// rows alone, or of the bucket's past the key's last.
-    #[cfg(any(not(feature = "listen-set"), wz_open_ahead))]
-    #[test]
-    fn the_count_of_a_keys_values_is_that_of_its_walk() {
-        let mut entries = ConfigEntries::default();
-        let connect = Z_CONFIG_CONNECT_KEY;
-        let same = |entries: &ConfigEntries, count: usize| {
-            assert_eq!(entries.walked(connect), count);
-            assert_eq!(entries.walk(connect).count(), count);
-        };
-        same(&entries, 0);
-        assert_eq!(entries.insert(Z_CONFIG_TLS_ENABLE_MTLS_KEY, "true"), Z_OK);
-        same(&entries, 0);
-        assert_eq!(entries.push(connect, "tcp/10.0.0.1:7447"), Z_OK);
-        same(&entries, 2);
-        assert_eq!(entries.insert(Z_CONFIG_MODE_KEY, "peer"), Z_OK);
-        assert_eq!(entries.push(connect, "tcp/10.0.0.2:7447"), Z_OK);
-        same(&entries, 3);
-        assert_eq!(entries.insert(Z_CONFIG_TLS_ENABLE_MTLS_KEY, "false"), Z_OK);
-        same(&entries, 2);
     }
 
     /// The listen key is read as the connect key is: a key of its bucket held before it is a second
