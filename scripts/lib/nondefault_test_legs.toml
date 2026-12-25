@@ -6975,6 +6975,11 @@
 "wz-host-sync:tests:::357b3d3c thread-attributes" = ""
 "wz-host-sync:tests:::357b3d3c thread-names" = ""
 
+# The crate's tests in the build of a library that names no thread (`alloc` alone): a thread of a role
+# keeps its maker's name, and a role holds none.
+"wz-host-sync:tests:::c47c106c" = "wz-host-sync|hook|tests::|"
+"wz-host-sync:tests:::c47c106c alloc" = ""
+
 # The host's locks in their form of one thread (`wz-host-sync`'s `one-thread`): a lock a flag, a
 # second take on its holder failing a debug build, a condition variable no notification
 # reaches and whose timed wait sleeps out its deadline, and a spawn refused: the module that
@@ -7136,6 +7141,11 @@
 "wz-open-plan:*:ed6c05ae transport-stats" = ""
 "wz-open-plan:*:ed6c05ae transport-unicast" = ""
 "wz-open-plan:*:ed6c05ae zenoh-config" = ""
+
+# The document's aggregation lists in a build without the inclusion test of key expressions
+# (`zenoh-config` alone, which reads them): a list is refused by the name of what it needs.
+"wz-open-plan:declaration_aggregation:::f1f88273" = "wz-open-plan|hook|declaration_aggregation::|"
+"wz-open-plan:declaration_aggregation:::f1f88273 zenoh-config" = ""
 
 # The plan of a session's open in a build of no link's own features (`open-plan` alone), whose
 # refusals of a document it cannot act on every wider build lacks.
