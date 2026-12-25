@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a face was told stands in the told set, and the slot of a row told to one must outlive the row until its retraction is taken. Each telling wrote that beside the slot a second time. The told set is now asked once, as the row goes, and the slot is kept then. The key an entity's row shares with its declaration and a key made anew come of one call.
+'''
+changes = '''
+- crates/wz-session-core/src/session_tables/told.rs, session_tables.rs: a slot is kept as its row goes; one body lets go of a slot whose debt is paid
+- crates/wz-session-core/src/slot_map.rs: an entry keeps its slot; the table's hold of a slot by its handle is deleted
+- crates/wz-session-core/src/key_arena.rs, bounded.rs: the maker of keys looks first at the key the text may be
+- docs/size/steps/decl-say.md, deploy/size-steps: the measured cells and the rows of the two steps
+'''
+verification = '''
+- On 9bd54b3609d: cargo test -p wz-session-core --lib by the names of the areas changed: default ran 549, the declaring form with lent sending alone ran 568, every feature ran 608, none failed
+- On 9bd54b3609d: clippy with warnings denied, wz-session-core default and every feature, wz-capi-coop every feature, exit 0; on d7625068afb, which adds the note and the rows alone, the static gates and the landing preflight, exit 0
+- Size of 9bd54b3609d against its merge base: nostd -192, pdef -128, api -176, ship -240, memory +0
+- Instructions of d7625068afb against 6cae90aec39, one link order, 15 cells and none higher: `decl/tok` and `decl/wtk` session 2 168 fewer, `decl/wat` session 1 325 fewer, `decl/mat` session 1 91 fewer
+'''
+carry = '''
+- none
+'''
