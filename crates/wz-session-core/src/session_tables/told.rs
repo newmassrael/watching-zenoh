@@ -248,6 +248,9 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
         generation: u16,
     ) -> Self::Faces;
 
+    /// [`Self::told`] of an entity's row whose slot's part `slot` is at hand.
+    fn told_in(slot: &Self::Entity, generation: u16) -> Self::Faces;
+
     /// Whether the face at `at` is in `faces`.
     fn has(faces: &Self::Faces, at: usize) -> bool;
 
@@ -494,6 +497,10 @@ unsafe impl<K> ToldState<K> for Untold<K> {
     const KEPT: bool = false;
 
     fn told(&self, _: &impl ToldSlots<(), (), ()>, _: ToldTable, _: usize, _: u16) -> FaceBits<0> {
+        FaceBits::NONE
+    }
+
+    fn told_in(_: &(), _: u16) -> FaceBits<0> {
         FaceBits::NONE
     }
 
@@ -749,6 +756,17 @@ impl<const WORDS: usize> Told<WORDS> {
     /// Whether the row of `generation` is told to a face.
     fn holds(&self, generation: u16) -> bool {
         self.generation == generation && !self.faces.is_empty()
+    }
+
+    /// The faces the row of `generation` is told to: none for a row of another generation, whose slot
+    /// it took.
+    #[inline(always)]
+    fn at(&self, generation: u16) -> FaceBits<WORDS> {
+        if self.generation == generation {
+            self.faces
+        } else {
+            FaceBits::NONE
+        }
     }
 
     /// Whether the row of `generation` went while told, its retraction owed.
@@ -1068,9 +1086,12 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         place: usize,
         generation: u16,
     ) -> FaceBits<WORDS> {
-        told_of(rows, table, place)
-            .filter(|told| told.generation == generation)
-            .map_or(FaceBits::NONE, |told| told.faces)
+        told_of(rows, table, place).map_or(FaceBits::NONE, |told| told.at(generation))
+    }
+
+    #[inline(always)]
+    fn told_in(slot: &ToldEntity<K, WORDS>, generation: u16) -> FaceBits<WORDS> {
+        slot.told.at(generation)
     }
 
     fn has(faces: &FaceBits<WORDS>, at: usize) -> bool {
@@ -1545,6 +1566,17 @@ pub(super) fn keep_if_told<J, T, H, K, S: ToldState<K>>(
     }
 }
 
+/// What a token's slot says of a token that stands ([`SessionTables::standing_token`]).
+#[derive(Debug, Clone, Copy)]
+pub struct StandingToken<Faces> {
+    /// The id its declaration names it by.
+    pub id: EntityId,
+    /// The links it is limited to.
+    pub links: RowLinks,
+    /// The faces it is told to: none in a build that keeps no told sets ([`Untold`]).
+    pub told: Faces,
+}
+
 /// The told table, place and generation of the row `row` names: `None` for a table no row of
 /// which is told.
 fn told_slot(row: DeclaredRow) -> Option<(ToldTable, usize, u16)> {
@@ -1689,6 +1721,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             Some((table, place, generation)) => self.told.told(self, table, place, generation),
             None => Default::default(),
         }
+    }
+
+    /// The session's own token whose word is `word` ([`Self::entity_word`]) and what its slot says of
+    /// it, found by one lookup: `None` for a word of another table, and for one of a token that
+    /// stands no more.
+    // In its reader's own frame: a program asks where its token stands as often as it sends.
+    #[inline(always)]
+    pub fn standing_token(&self, word: u64) -> Option<StandingToken<FacesOf<F, P>>> {
+        if word >> super::ENTITY_WORD_TABLE_SHIFT != DeclaredTable::Tokens as u64 {
+            return None;
+        }
+        // The word holds the index of the row's place, counted from one.
+        let place = usize::from(word as u16).checked_sub(1)?;
+        let generation = super::word_generation(word);
+        let (row, slot) =
+            self.subscribers
+                .standing_in(self.subscribers_lend(), place, generation)?;
+        debug_assert!(
+            row.callback.kind() == ListenerKind::Token,
+            "a word is made of the table its row's kind names"
+        );
+        Some(StandingToken {
+            id: row.id,
+            links: row.links,
+            told: <F::Told<P::Key> as ToldState<P::Key>>::told_in(slot, generation as u16),
+        })
     }
 
     /// The links a face is told the declaration `row` names on, `None` for a row no face is told: a
