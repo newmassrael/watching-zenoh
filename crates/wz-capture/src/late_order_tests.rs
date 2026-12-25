@@ -17,9 +17,10 @@ use alloc::vec::Vec;
 
 use crate::datagram_tests::{frame_carrying, push, sender_space};
 use crate::e2e_selector_tests::declarations as e2e_rules;
+use crate::exchange::tests::{declare_kexpr, receiver_space};
 use crate::list_moves_tests::{Capture, Readings, SESSION};
 use crate::payload::formats::FormatMap;
-use crate::segment_row_tests::declarations as segment_rules;
+use crate::segment_row_tests::{declarations as segment_rules, piece as segment};
 use crate::selection_since_tests::{framed, Reconnecting};
 use crate::transfer_rule_tests::declarations as transfer_rules;
 
@@ -58,39 +59,96 @@ fn work(readings: &Readings) -> Vec<(&'static str, u64)> {
     folded
         .chain([
             ("fields, walked", fields.messages_walked),
-            ("fields, begun again", fields.restarted),
             ("fields, every row compared", fields.compared),
             ("fields, rows compared", fields.asked_again),
         ])
         .collect()
 }
 
+/// A capture with a connection on it, and the two readings of it: one that is
+/// kept and one that begins again at each step.
+struct Asked<'t> {
+    c: Capture,
+    map: FormatMap<'t>,
+    text: &'t str,
+    ours: Readings,
+    again: Readings,
+    cursor: u64,
+}
+
+impl<'t> Asked<'t> {
+    /// Under the declarations `text`, a capture that held `before` messages when
+    /// its stream began.
+    fn after(before: usize, text: &'t str) -> Self {
+        let mut map = FormatMap::new();
+        map.declare_all(text).expect("declarations install");
+        let mut asked = Self {
+            c: Capture::opening(),
+            map,
+            text,
+            ours: Readings::new(),
+            again: Readings::new(),
+            cursor: 0,
+        };
+        for n in 0..before {
+            asked.c.put(SESSION, "demo/temp", &[n as u8; 4]);
+        }
+        asked.connect(0);
+        let _ = asked.step("the stream begins");
+        asked
+    }
+
+    fn connect(&mut self, n: u8) {
+        for (from_low, message) in Reconnecting::connection(n) {
+            self.send(n, from_low, &message);
+        }
+    }
+
+    fn send(&mut self, n: u8, from_low: bool, message: &[u8]) {
+        let packet = self.c.wire.packet(n, from_low, message);
+        self.c.raw(packet);
+    }
+
+    /// Every document of both readings, which are the same, and the work of the
+    /// one that is kept.
+    fn step(&mut self, what: &str) -> Vec<(&'static str, u64)> {
+        self.c.numbering.drain(&self.c.d);
+        let was = work(&self.ours);
+        self.again.begin_again();
+        let declared = (&self.map, self.text);
+        let mine = self.ours.documents(&self.c, declared, self.cursor);
+        let theirs = self.again.documents(&self.c, declared, self.cursor);
+        for ((name, mine), (_, theirs)) in mine.iter().zip(&theirs) {
+            assert_eq!(mine, theirs, "{what}: {name}");
+        }
+        self.cursor = self.c.numbering.issued;
+        let now = work(&self.ours).into_iter();
+        now.zip(was)
+            .map(|((name, now), (_, was))| (name, now - was))
+            .collect()
+    }
+}
+
+/// A put of the piece of a split message that step `step` sends as its `n`th.
+fn split(origin: u16, step: usize, n: usize) -> Vec<u8> {
+    let part = if n % 2 == 0 { 0..6 } else { 6..11 };
+    let number = (step * A_STEP + n) / 2;
+    frame_carrying(&push(
+        sender_space(0, Some("demo/large")),
+        &segment(origin, number as u8, part),
+    ))
+}
+
 /// The most of [`work`] one step takes under the declarations `text`, over a
 /// capture that held `before` messages when its stream began.
 fn most_in_a_step(before: usize, kept: Kept, text: &str) -> Vec<(&'static str, u64)> {
-    let mut map = FormatMap::new();
-    map.declare_all(text).expect("declarations install");
-    let mut c = Capture::opening();
-    for n in 0..before {
-        c.put(SESSION, "demo/temp", &[n as u8; 4]);
-    }
-    for (from_low, message) in Reconnecting::connection(0) {
-        let packet = c.wire.packet(0, from_low, &message);
-        c.raw(packet);
-    }
-    let (mut ours, mut again) = (Readings::new(), Readings::new());
-    c.numbering.drain(&c.d);
-    let _ = ours.documents(&c, (&map, text), 0);
-    let _ = again.documents(&c, (&map, text), 0);
-    let mut cursor = c.numbering.issued;
-    let mut most = work(&ours);
-    for (_, most) in &mut most {
-        *most = 0;
-    }
+    let mut asked = Asked::after(before, text);
+    let mut most: Vec<(&'static str, u64)> = Vec::new();
     for step in 0..STEPS {
         for n in 0..A_STEP {
+            let c = &mut asked.c;
             let packet = match kept {
-                Kept::BehindALoss => c.wire.packet(0, true, &put(n as u8, 4)),
+                Kept::BehindALoss => c.wire.packet(0, true, &split(1, step, n)),
                 Kept::ByItsLength => {
                     let at = step * A_STEP + n;
                     let whole = framed(&put((at / PARTS) as u8, 700));
@@ -104,27 +162,22 @@ fn most_in_a_step(before: usize, kept: Kept, text: &str) -> Vec<(&'static str, u
                 c.raw(packet);
             }
             c.put(SESSION, "demo/temp", &[n as u8; 4]);
+            // What the other end sends is read when it comes.
+            asked.send(0, false, &split(2, step, n));
         }
-        c.numbering.drain(&c.d);
-        let was = work(&ours);
-        again.begin_again();
-        let mine = ours.documents(&c, (&map, text), cursor);
-        let theirs = again.documents(&c, (&map, text), cursor);
-        for ((name, mine), (_, theirs)) in mine.iter().zip(&theirs) {
-            assert_eq!(mine, theirs, "{kept:?}, step {step}: {name}");
+        let took = asked.step(&alloc::format!("{kept:?}, step {step}"));
+        if most.is_empty() {
+            most = took;
+        } else {
+            for (most, took) in most.iter_mut().zip(took) {
+                most.1 = most.1.max(took.1);
+            }
         }
-        for ((most, was), now) in most.iter_mut().zip(&was).zip(&work(&ours)) {
-            most.1 = most.1.max(now.1 - was.1);
-        }
-        cursor = c.numbering.issued;
         // Another connection comes while the first one's message waits, and its
         // flow stands before the datagrams': the copies a reading goes back to
         // have to name the lists as they stand by then.
         if step == 1 {
-            for (from_low, message) in Reconnecting::connection(1) {
-                let packet = c.wire.packet(1, from_low, &message);
-                c.raw(packet);
-            }
+            asked.connect(1);
         }
     }
     most
@@ -132,33 +185,52 @@ fn most_in_a_step(before: usize, kept: Kept, text: &str) -> Vec<(&'static str, u
 
 #[test]
 fn a_message_read_late_is_folded_with_what_followed_it_and_no_more() {
-    let text = alloc::format!("{}{}", e2e_rules(), transfer_rules());
-    for kept in [Kept::BehindALoss, Kept::ByItsLength] {
-        assert_eq!(
-            most_in_a_step(100, kept, &text),
-            most_in_a_step(800, kept, &text),
-            "{kept:?}"
-        );
+    let plain = alloc::format!("{}{}", e2e_rules(), transfer_rules());
+    // The segment rules end in one that takes every key, so they come last.
+    let joining = alloc::format!("{plain}\n{}", segment_rules(""));
+    for (what, text) in [("plain", &plain), ("joining pieces", &joining)] {
+        for kept in [Kept::BehindALoss, Kept::ByItsLength] {
+            let long = most_in_a_step(800, kept, text);
+            assert_eq!(most_in_a_step(100, kept, text), long, "{what}, {kept:?}");
+            let compared = long
+                .iter()
+                .find(|(name, _)| *name == "fields, every row compared");
+            assert_eq!(
+                compared.map(|(_, calls)| *calls),
+                Some(0),
+                "{what}, {kept:?}"
+            );
+        }
     }
 }
 
-/// Under a segment rule the field document has no copy of the pieces it has
-/// joined to go back to, so it goes through every row: that cost is its own, and
-/// every other reading still pays for what followed the message only.
+/// A declaration that waits behind a loss names the key of pieces the other end
+/// sent after it, which were joined as an unknown reference's by then: each is
+/// joined again under its key.
 #[test]
-fn a_segment_rule_costs_the_field_document_alone() {
-    let text = alloc::format!("{}{}\n{}", e2e_rules(), transfer_rules(), segment_rules(""));
-    for kept in [Kept::BehindALoss, Kept::ByItsLength] {
-        let (short, long) = (
-            most_in_a_step(100, kept, &text),
-            most_in_a_step(800, kept, &text),
+fn a_declaration_read_late_joins_the_pieces_that_followed_it_again() {
+    let text = segment_rules("");
+    let mut asked = Asked::after(10, &text);
+    let _ = asked.c.wire.packet(0, true, &put(0, 4));
+    asked.send(0, true, &frame_carrying(&declare_kexpr(7, "demo/large")));
+    let mut compared = 0;
+    for step in 0..STEPS {
+        let part = if step % 2 == 0 { 0..6 } else { 6..11 };
+        let piece = segment(1, (step / 2) as u8, part);
+        asked.send(
+            0,
+            false,
+            &frame_carrying(&push(receiver_space(7, None), &piece)),
         );
-        let grew: Vec<&str> = short
+        asked.send(0, true, &put(step as u8, 4));
+        let took = asked.step(&alloc::format!("step {step}"));
+        compared += took
             .iter()
-            .zip(&long)
-            .filter(|(short, long)| short != long)
-            .map(|(short, _)| short.0)
-            .collect();
-        assert_eq!(grew, ["fields, walked"], "{kept:?}: {short:?} {long:?}");
+            .find(|(name, _)| *name == "fields, every row compared")
+            .map_or(0, |(_, calls)| *calls);
     }
+    assert_eq!(
+        compared, 1,
+        "every row is asked once, when the wait is over"
+    );
 }

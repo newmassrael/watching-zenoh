@@ -644,22 +644,27 @@ impl FieldsMemory {
     /// Open-debt item 924, D9 — whether the pieces this memory holds joined may
     /// be joined on from by a walk that begins again: it holds them, and in every
     /// stream list the rows it has not joined sort, in capture order, after every
-    /// row it has. A walk then reads back the rows behind the frontier and joins
-    /// the rest in the order one walk over everything joins them.
+    /// row a piece of which it has joined in their direction. A walk then reads
+    /// back the rows behind the frontier and joins the rest in the order one walk
+    /// over everything joins them.
     fn pieces_ledger_holds(&self, d: &crate::Dissection) -> bool {
         let Some(ledger) = self.pieces.as_ref() else {
             return false;
         };
         let lists = crate::node::stream_list_indices(d);
         d.flows().iter().zip(lists).all(|(flow, list)| {
-            let frontier = ledger.frontier(list);
             let first_held = flow.frames.produced() - flow.frames.len() as u64;
-            let from = usize::try_from(frontier.produced.saturating_sub(first_held))
+            let from = usize::try_from(ledger.frontier(list).saturating_sub(first_held))
                 .unwrap_or(usize::MAX)
                 .min(flow.frames.len());
-            let packet = inherited_order_packet(flow, 0, from).unwrap_or(0);
-            flow.capture_order_from(from, packet, frontier.last_key, flow.frames.len())
-                .is_some()
+            let mut packet = inherited_order_packet(flow, 0, from).unwrap_or(0);
+            (first_held + from as u64..)
+                .zip(flow.frames().heads_from(from))
+                .all(|(produced, head)| {
+                    packet = packet_of_first_byte(flow, &head).unwrap_or(packet);
+                    let from_low = E2eSource::of(head.direction).from_low;
+                    ledger.joins_next(list, from_low, (packet, produced))
+                })
         })
     }
 
@@ -1046,10 +1051,12 @@ fn document_since_judged<W: DocOut>(
     //
     // A message among them can sort before rows already written, having waited
     // behind a loss: then the rows that follow it, which the pairing's fold names,
-    // are the ones that may read otherwise. The pieces a segment rule joins are
-    // not kept by any fold that can be gone back to, so with such a rule every
-    // row is asked again.
-    let advance = memory
+    // are the ones that may read otherwise. Of the pieces a segment rule joins,
+    // what was kept of each row still stands where no piece now read comes before
+    // one already joined in its stream; a stream is one key's, so where such a
+    // message declares a key, or where that order does not hold, every row is
+    // asked again.
+    let extension = memory
         .saved
         .as_ref()
         .filter(|saved| saved.origin_ms == origin_ms)
@@ -1063,17 +1070,29 @@ fn document_since_judged<W: DocOut>(
                 crate::TrimPolicy::Continue,
             )
         })
-        .filter(|on| on.new.late.is_none() || (pairing_went_on && !joins_pieces));
-    let continues = advance.is_some();
-    let late = advance.as_ref().is_some_and(|on| on.new.late.is_some());
+        .filter(|on| on.new.late.is_none() || pairing_went_on);
     // What this memory keeps by a list's place is named by where the list stands
     // now before anything reads it. The pairing's fold renames its own.
-    if let Some(on) = advance.as_ref().filter(|on| !on.moves.stand()) {
+    if let Some(on) = extension.as_ref().filter(|on| !on.moves.stand()) {
         memory.walk.relist(&on.moves);
         if let Some(pieces) = &mut memory.pieces {
             pieces.relist(&on.moves);
         }
     }
+    // Whether a list of a QUIC connection holds a message.
+    let quic_held = d.message_lists_with_origin().any(|(_, origin, list)| {
+        matches!(
+            origin,
+            crate::MessageListOrigin::QuicStream(_) | crate::MessageListOrigin::QuicDatagram
+        ) && list.produced() > 0
+    });
+    let advance = extension.filter(|on| {
+        on.new.late.is_none()
+            || !joins_pieces
+            || (!quic_held && memory.pieces_ledger_holds(d) && !on.new.declares_late())
+    });
+    let continues = advance.is_some();
+    let late = advance.as_ref().is_some_and(|on| on.new.late.is_some());
     // The heads the last document wrote are what the consumer holds only while
     // it goes on from that document: from a cursor at or past its ceiling.
     if memory
@@ -1114,12 +1133,6 @@ fn document_since_judged<W: DocOut>(
     // * no QUIC list holds a message, because the datagram walk folds those into
     //   the table after each flow and that fold is not repeatable;
     // * the container is the one the saved cursor was walking.
-    let quic_held = d.message_lists_with_origin().any(|(_, origin, list)| {
-        matches!(
-            origin,
-            crate::MessageListOrigin::QuicStream(_) | crate::MessageListOrigin::QuicDatagram
-        ) && list.produced() > 0
-    });
     let resume_plans = (|| {
         let saved = memory.saved.as_ref()?;
         advance.as_ref().filter(|_| !late)?;
@@ -1188,7 +1201,7 @@ fn document_since_judged<W: DocOut>(
                     match memory.pieces.as_ref().filter(|_| joins_pieces) {
                         None => first,
                         Some(ledger) => {
-                            let joined = ledger.frontier(list).produced.saturating_sub(first_held);
+                            let joined = ledger.frontier(list).saturating_sub(first_held);
                             first
                                 .min(usize::try_from(joined).unwrap_or(usize::MAX))
                                 .max(start)
@@ -1246,6 +1259,7 @@ fn document_since_judged<W: DocOut>(
     };
     let closings: Option<&PairingTable> = Some(&pairing_table);
 
+    let mut pieces = memory.pieces.take().filter(|_| ledger_kept);
     let mut revised = WrittenAgain::default();
     if memory.saved.is_some() && !memory.digests.is_empty() {
         // The rows to hold against the digests remembered: every one, or the ones
@@ -1254,13 +1268,13 @@ fn document_since_judged<W: DocOut>(
         if asked.is_some_and(|asked| asked.rows.is_empty()) {
             memory.stats.unchanged += 1;
         } else {
-            // Each written once into a scratch. A SEPARATE ledger of the
-            // caller's declarations: this walk joins every row's pieces, and the
-            // document's own ledger must join only the rows it walks. The
-            // end-to-end judgements are the same ones the document reads.
-            let declared = map.map(|m| {
-                declared_run(m, crate::segment_chain::PieceLedger::new(), judged.as_ref())
-            });
+            // Each written once into a scratch. Every row is joined into a
+            // SEPARATE ledger, which the document's own must not find joined;
+            // the rows that follow a message read late are read back from the
+            // document's own, which joins what they are not. The end-to-end
+            // judgements are the same ones the document reads.
+            let ledger = asked.and_then(|_| pieces.take()).unwrap_or_default();
+            let declared = map.map(|m| declared_run(m, ledger, judged.as_ref()));
             let probe = RowSink::<W::Done>::new(asked.cloned().unwrap_or_default());
             let mut no_heads = HeldHeads::default();
             let mut no_stats = FieldsStats::default();
@@ -1305,6 +1319,11 @@ fn document_since_judged<W: DocOut>(
                 memory.walk = WalkState::default();
                 return None;
             }
+            if asked.is_some() {
+                pieces = declared
+                    .filter(|_| ledger_kept)
+                    .map(Declarations::into_ledger);
+            }
             let (now, _) = probe.into_parts();
             let moved = |seq: u64| match (memory.digests.get(seq), now.get(seq)) {
                 (Some(was), Some(is)) => was != is,
@@ -1343,11 +1362,7 @@ fn document_since_judged<W: DocOut>(
     }
 
     let sink = RowSink::<W::Done>::new(revised);
-    let ledger = match memory.pieces.take() {
-        Some(ledger) if ledger_kept => ledger,
-        _ => crate::segment_chain::PieceLedger::new(),
-    };
-    let declared = map.map(|m| declared_run(m, ledger, judged.as_ref()));
+    let declared = map.map(|m| declared_run(m, pieces.unwrap_or_default(), judged.as_ref()));
     // The marks an extension handed back are the marks of the capture as it
     // stands, so they are not made again from the first message (which is a sort
     // of every message and would put the cost back).
@@ -2934,7 +2949,16 @@ pub(crate) fn inherited_order_packet(
         .heads_from(from)
         .take(to.saturating_sub(from))
         .rev()
-        .find_map(|head| flow.packet_for(head.direction, crate::FlowDissection::first_byte(&head)))
+        .find_map(|head| packet_of_first_byte(flow, &head))
+}
+
+/// The packet of the capture-order key of the row `head` heads, when the flow's
+/// packets name one.
+fn packet_of_first_byte(
+    flow: &crate::FlowDissection,
+    head: &wz_session_core::passive_messages::RowHead,
+) -> Option<usize> {
+    flow.packet_for(head.direction, crate::FlowDissection::first_byte(head))
 }
 
 // Eight: the seven a flow producer always took and the walk it resumes.
@@ -3050,6 +3074,18 @@ fn push_stream_flow<W: DocOut>(
     } else {
         carried_packet
     };
+    // The same of the packet a row's place in capture order is named by.
+    let carried_order_packet = match run.as_ref() {
+        Some(r) if r.resume => r.walk.order_packet,
+        _ => 0,
+    };
+    let order_packet_at_start = if jumped {
+        inherited_order_packet(flow, resumed_at, start).unwrap_or(carried_order_packet)
+    } else {
+        carried_order_packet
+    };
+    let mut next_order_packet = order_packet_at_start;
+    let mut heads = flow.frames().heads_from(start);
     // PASS ONE, in LIST order, which is the order the session decoded the
     // messages in and so the only order its folds are valid in: the chain fold
     // follows the router's outcomes as they came, and a row's keyexpr scope is
@@ -3104,8 +3140,13 @@ fn push_stream_flow<W: DocOut>(
         let produced = first_produced + position as u64;
         let seq = tags.frame_seq(produced);
         unnumbered |= seq.is_none();
+        next_order_packet = heads
+            .next()
+            .and_then(|head| packet_of_first_byte(flow, &head))
+            .unwrap_or(next_order_packet);
         folded.push(FoldedRow {
             packet: last_packet,
+            order_packet: next_order_packet,
             // The list's own fact, decided when the row was appended.
             session: ChainIds::of(
                 &flow.frames,
@@ -3139,18 +3180,9 @@ fn push_stream_flow<W: DocOut>(
     let plan = run.as_mut().and_then(|r| r.plan.take());
     let (order, order_packet, order_last) = match plan {
         Some(plan) => plan,
-        None if jumped => {
-            let carried = match run.as_ref() {
-                Some(r) if r.resume => r.walk.order_packet,
-                _ => 0,
-            };
-            let packet = inherited_order_packet(flow, resumed_at, start).unwrap_or(carried);
-            flow.capture_order_from(start, packet, None, end)
-                .expect("an order with nothing before it to sort after")
-        }
         None => flow
-            .capture_order_from(0, 0, None, end)
-            .expect("an order from the first message has nothing before it"),
+            .capture_order_from(start, order_packet_at_start, None, end)
+            .expect("an order with nothing before it to sort after"),
     };
     debug_assert!(
         order
@@ -3184,6 +3216,7 @@ fn push_stream_flow<W: DocOut>(
         };
         let FoldedRow {
             packet,
+            order_packet,
             session: session_row,
             seq,
         } = &folded[position - start];
@@ -3191,7 +3224,7 @@ fn push_stream_flow<W: DocOut>(
         tags.at_row(
             declarations,
             first_produced + position as u64,
-            *packet,
+            (*packet, *order_packet),
             frame,
             seq,
         );
@@ -3339,13 +3372,7 @@ fn push_stream_flow<W: DocOut>(
         r.walk.unnumbered = (resumed && r.walk.unnumbered) || unnumbered;
         // Every row before `end` has now been joined in capture order, the walk
         // having begun no later than the first row the ledger had not joined.
-        tags.judged_up_to(
-            declarations,
-            crate::segment_chain::Frontier {
-                produced: first_produced + end as u64,
-                last_key: order_last,
-            },
-        );
+        tags.judged_up_to(declarations, first_produced + end as u64);
     }
     rows.close_array();
     let counts = |w: &mut W| {
@@ -3510,7 +3537,7 @@ fn push_datagram_flow<W: DocOut>(
         // from the container, which is most of what a datagram row costs.
         let seq = tags.frame_seq(produced);
         unnumbered |= seq.is_none();
-        tags.at_row(declarations, produced, index, frame, seq);
+        tags.at_row(declarations, produced, (index, index), frame, seq);
         let e2e = E2eSource::of(frame.direction);
         // See the stream producer: a passed row is skipped unless its text has
         // moved, and then it is written again into `revised`.
@@ -3769,15 +3796,7 @@ fn push_datagram_flow<W: DocOut>(
         r.walk.produced = first_produced + frames_end as u64;
         r.walk.scouting_produced = scouting_first + scouting_end as u64;
         r.walk.unnumbered = (resumed && r.walk.unnumbered) || unnumbered;
-        // A datagram list is joined in its own order, so its frontier is a
-        // position and no key.
-        tags.judged_up_to(
-            declarations,
-            crate::segment_chain::Frontier {
-                produced: first_produced + frames_end as u64,
-                last_key: None,
-            },
-        );
+        tags.judged_up_to(declarations, first_produced + frames_end as u64);
     }
     let counts = |w: &mut W| {
         w.key("shown");
@@ -5926,6 +5945,8 @@ struct SessionRow {
 struct FoldedRow {
     /// The packet the row's keyexpr scope resolves at.
     packet: usize,
+    /// The packet its place in capture order is named by.
+    order_packet: usize,
     /// The session verdicts the folds gave the frame.
     session: SessionRow,
     /// The sequence number the handle issued the row, when it numbers rows.
@@ -6655,9 +6676,7 @@ fn stream_rowed_packets(flow: &crate::FlowDissection) -> alloc::collections::BTr
     flow.frames()
         .heads_from(0)
         .filter(|head| !head.decompressed)
-        .filter_map(|head| {
-            flow.packet_for(head.direction, crate::FlowDissection::first_byte(&head))
-        })
+        .filter_map(|head| packet_of_first_byte(flow, &head))
         .collect()
 }
 
@@ -8953,15 +8972,15 @@ impl<D> RowTags<'_, D> {
                 Some(again) => first.min(again.saturating_sub(first_produced) as usize),
                 None => first,
             }),
-            Some(_) if again.is_some() => None,
             Some(d) => {
                 let list = self.numbering?.list?;
-                let joined = d
-                    .pieces_frontier(list)
-                    .produced
-                    .saturating_sub(first_produced);
+                let joined = d.pieces_frontier(list).saturating_sub(first_produced);
+                let again = again.map_or(usize::MAX, |again| {
+                    again.saturating_sub(first_produced) as usize
+                });
                 Some(
                     first
+                        .min(again)
                         .min(usize::try_from(joined).unwrap_or(usize::MAX))
                         .max(from),
                 )
@@ -8971,12 +8990,13 @@ impl<D> RowTags<'_, D> {
 
     /// The row the declarations read the frames' judgements of and join the
     /// pieces of from now on (D9): `frame`, at `produced` of this list, numbered
-    /// `seq`, in the packet the payload plane places it at.
+    /// `seq`, in the packet the payload plane places it at and the one that names
+    /// its place in capture order.
     fn at_row(
         &self,
         declarations: Option<&Declarations<'_>>,
         produced: u64,
-        packet: usize,
+        (packet, order_packet): (usize, usize),
         frame: &PassiveFrame,
         seq: Option<u64>,
     ) {
@@ -8984,24 +9004,21 @@ impl<D> RowTags<'_, D> {
             d.at_row(crate::payload_decode::RowAt {
                 produced,
                 packet: Some(packet),
+                order_packet,
                 observed_at_ns: frame.observed_at_ns,
                 seq: self.numbering.map(|_| seq),
             });
         }
     }
 
-    /// The walk of this list joined it in order up to `frontier` (D9); a list
-    /// with no number has no frontier to keep.
-    fn judged_up_to(
-        &self,
-        declarations: Option<&Declarations<'_>>,
-        frontier: crate::segment_chain::Frontier,
-    ) {
+    /// The walk of this list joined it in order up to the row `produced` (D9);
+    /// a list with no number has no frontier to keep.
+    fn judged_up_to(&self, declarations: Option<&Declarations<'_>>, produced: u64) {
         if let (Some(d), Some(list)) = (
             declarations.filter(|d| d.has_segment_rules()),
             self.numbering.and_then(|n| n.list),
         ) {
-            d.pieces_walked_up_to(list, frontier);
+            d.pieces_walked_up_to(list, produced);
         }
     }
 

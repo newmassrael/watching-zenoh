@@ -1810,6 +1810,16 @@ impl NewMessages<'_> {
             .partition_point(|&key| self.key(key) < place)
     }
 
+    /// Whether one of them that sorts before the last message taken declares.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn declares_late(&self) -> bool {
+        let late = self.before.map_or(0, |last| self.before(last));
+        self.frames
+            .iter()
+            .take(late)
+            .any(|(_, _, _, row)| agg::KeyexprSpaces::declares(&row))
+    }
+
     /// The remembered form of a walk's key: its position as a produced-index.
     fn key(&self, (packet, list, position): (usize, usize, usize)) -> OrderKey {
         let first = self.marks.lists[list].first_produced;

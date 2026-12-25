@@ -1131,6 +1131,27 @@ impl KeyexprSpaces {
         let _ = batch;
     }
 
+    /// Whether `frame` carries a `Declare`, which is what
+    /// [`Self::absorb_frame`] takes of one.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn declares(frame: &PassiveFrame) -> bool {
+        let batch = match &frame.carried {
+            Carried::Batch(batch) => batch,
+            #[cfg(feature = "reassembly")]
+            Carried::Reassembled { batch, .. } => batch,
+            _ => return false,
+        };
+        #[cfg(feature = "network-codecs")]
+        return batch
+            .records()
+            .any(|(message, _)| matches!(message, NetworkMessage::Declare(_)));
+        #[cfg(not(feature = "network-codecs"))]
+        {
+            let _ = batch;
+            false
+        }
+    }
+
     /// Absorb one `Declare` travelling in `direction` into the DECLARER's
     /// space.
     ///

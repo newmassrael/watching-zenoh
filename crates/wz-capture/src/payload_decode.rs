@@ -146,6 +146,8 @@ pub(crate) struct RowAt {
     pub(crate) produced: u64,
     /// The packet that completed it, where the walk knows it.
     pub(crate) packet: Option<usize>,
+    /// The packet its place in capture order is named by.
+    pub(crate) order_packet: usize,
     /// The capture's instant for it, in nanoseconds.
     pub(crate) observed_at_ns: Option<u64>,
     /// Its sequence number, as [`Begun::seq`](crate::transfer_ledger::Begun::seq)
@@ -333,17 +335,13 @@ impl<'a> Declarations<'a> {
     }
 
     /// How far the list at `list` has been joined in order.
-    pub(crate) fn pieces_frontier(&self, list: usize) -> crate::segment_chain::Frontier {
+    pub(crate) fn pieces_frontier(&self, list: usize) -> u64 {
         self.pieces.borrow().frontier(list)
     }
 
-    /// A walk joined the list at `list` in order up to `frontier`.
-    pub(crate) fn pieces_walked_up_to(
-        &self,
-        list: usize,
-        frontier: crate::segment_chain::Frontier,
-    ) {
-        self.pieces.borrow_mut().walked_up_to(list, frontier);
+    /// A walk joined the list at `list` in order up to the row `produced`.
+    pub(crate) fn pieces_walked_up_to(&self, list: usize, produced: u64) {
+        self.pieces.borrow_mut().walked_up_to(list, produced);
     }
 
     /// Let go of what was joined of the rows of `list` older than `first_held`.
@@ -566,7 +564,7 @@ impl<'a> Declarations<'a> {
             (produced, ordinal)
         });
         let mut ledger = self.pieces.borrow_mut();
-        let behind = at.filter(|(produced, _)| *produced < ledger.frontier(list).produced);
+        let behind = at.filter(|(produced, _)| *produced < ledger.frontier(list));
         let kept = behind
             .and_then(|(produced, ordinal)| ledger.segments().recall(list, produced, ordinal));
         let (verdict, begun) = match kept {
@@ -586,6 +584,9 @@ impl<'a> Declarations<'a> {
                 // read, may have begun in them.
                 let known = whole || verdict.missing.is_empty();
                 let row = self.row.get();
+                if let Some(row) = row {
+                    ledger.joined_at(list, from_low, (row.order_packet, row.produced));
+                }
                 let begun = ledger.segments_mut().began(&verdict, || Begun {
                     at: row.filter(|_| known).map(|row| At {
                         produced: row.produced,
@@ -635,13 +636,16 @@ impl<'a> Declarations<'a> {
             (produced, ordinal)
         });
         let mut ledger = self.pieces.borrow_mut();
-        let behind = at.filter(|(produced, _)| *produced < ledger.frontier(list).produced);
+        let behind = at.filter(|(produced, _)| *produced < ledger.frontier(list));
         if let Some(kept) = behind
             .and_then(|(produced, ordinal)| ledger.segments().recall_close(list, produced, ordinal))
         {
             return Some(kept);
         }
         let ended = ledger.segments_mut().close(list, from_low, request);
+        if let Some(row) = self.row.get() {
+            ledger.joined_at(list, from_low, (row.order_packet, row.produced));
+        }
         if let Some((produced, ordinal)) = at {
             ledger
                 .segments_mut()

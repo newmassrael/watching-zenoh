@@ -1801,7 +1801,7 @@ pub(crate) mod tests {
     }
 
     /// `M=0` — the id lives in the RECEIVER's space.
-    fn receiver_space<'a>(
+    pub(crate) fn receiver_space<'a>(
         id: wz_session_core::wire_id::ExprId,
         suffix: Option<&'a str>,
     ) -> Wireexpr<'a> {
