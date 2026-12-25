@@ -108,10 +108,14 @@ faults! {
     IgnoresSize,
     /// It rejoins what came of a message a Fragment of which is missing.
     JoinsOverGap,
+    /// It keeps a link with Frames of its own, and sends no KeepAlive.
+    KeepsByFrames,
     /// It sends a KeepAlive before its Join.
     KeepsFirst,
     /// It sends no KeepAlive.
     KeepsNothing,
+    /// It sends no KeepAlive on a link while it sends on another.
+    KeepsOneLink,
     /// Its KeepAlive has a reserved bit set.
     KeepsReserved,
     /// It goes on with a session its peer closed.
@@ -1249,6 +1253,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
         "CF-ROUTER-TWO" => Box::new(Router::above(implementation)),
+        "CF-UC-TWO-DIAL" => Box::new(Router::peer_above(implementation)),
         "CF-MC-GROUP" => Box::new(Member::above(implementation)),
         _ => Box::new(implementation),
     };
@@ -1419,6 +1424,21 @@ fn a_join_without_sizes_states_the_default_ones() {
     ] {
         let result = verdict(item, value);
         assert_eq!(result.verdict, expected, "{item}: {:#?}", result.log);
+    }
+}
+
+#[test]
+fn a_lease_longer_than_the_case_watches_a_link_is_judged_in_no_way() {
+    let mut pics = pics("pico");
+    let mut verdict = |lease: &str| {
+        let lease = PicsAnswer::Value(lease.to_string());
+        pics.insert("T-LEASE".to_string(), lease);
+        let prepared = prepare("TP-KA-4", &pics, &environment()).unwrap();
+        recorded_of(&prepared, Fault::KeepsNothing).0
+    };
+    for (lease, expected) in [("20000", Verdict::Fail), ("20001", Verdict::Inconclusive)] {
+        let result = verdict(lease);
+        assert_eq!(result.verdict, expected, "{lease}: {:#?}", result.log);
     }
 }
 
