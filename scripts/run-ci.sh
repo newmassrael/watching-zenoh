@@ -6636,7 +6636,7 @@ layer_c0_test_discipline() {
 #     literal filter of a `_runci_guarded_test` call here) names a test or a module
 #     the tree's sources define. A filter whose test was removed selects nothing,
 #     and only the leg's judge said so, when the leg ran, at night. And the other way: each
-#     test only a feature build compiles is selected by a leg, or is a row of
+#     test, whatever build has it and ignored or not, is run by a leg, or is a row of
 #     docs/test-legs/owed.toml, which the landing writes. A text read.
 #   * lock_form_gate -- each wire and memory capability of the cooperative engine is tested in
 #     each form its locks take: each face's send place, the session's send lock, one thread.
@@ -12212,20 +12212,17 @@ layer_c1x_cargo_test_routing_routes() {
 #      (preset-ap-full carries the features but is build-only — still true of the
 #      LIBRARY build C4 does; R311y480's Layer E9 adds a preset-ap-full BINARY
 #      driven against pico, which exercises composition but runs no unit test).
-#   7. §5.16 usrpwd LIVE wiring (R3b): the wz<->wz usrpwd handshake e2e
-#      (`usrpwd_handshake_e2e`) drives a real initiator<->responder handshake
-#      over the encode/parse/dispatch path (matching creds -> Established;
-#      bad password -> AuthRejected/Closing), and the wz-runtime-tokio
+#   7. §5.16 usrpwd LIVE wiring (R3b): the handshake that carries a method's
+#      stages and refuses its answer is the session core's
+#      (`files::handshake::auth_methods`, Layer C1bnl), and the wz-runtime-tokio
 #      all-targets clippy gate covers the now-active AP-layer wiring
 #      (nonce_from_os_entropy + OpenError::AuthRejected + the drive-loop reject
 #      arm) that the R3b feature-graph fix made compile (access-extauth-usrpwd
 #      now implies the LOCAL session-extauth).
 #   8. §5.16 pubkey (R4b): the PubKeyMethod (mutual RSA challenge-response, the
 #      wz mirror of zenoh pubkey.rs; AP-only since `rsa` needs std) -- the
-#      extauth_pubkey kernel tests + the wz<->wz real-TCP both-seams e2e
-#      (pubkey_handshake_e2e) + the all-targets clippy gate under
-#      access-extauth-pubkey. Plugs into the SAME dispatch + open seams as
-#      usrpwd; the accept seam injects pubkey's challenge nonce.
+#      extauth_pubkey kernel tests. Plugs into the SAME dispatch as usrpwd,
+#      each method challenged with a draw of its own.
 # The demo-binary mesh e2e is Layer E6 (separate, --features routing-peer).
 #
 # R311y428 — the nine FILTERED / TARGET-SCOPED runs are guarded at their measured
@@ -12269,10 +12266,6 @@ layer_c1y_cargo_test_routing_peer() {
         cargo test -p wz-auth --lib --quiet
     _runci_leg auth-dispatch -- _runci_guarded_test "C1y auth_dispatch" \
         cargo test -p wz-session-core --features session-extauth --lib auth_dispatch --quiet
-    wz_test_args wz-runtime-tokio usrpwd_handshake_e2e
-    _runci_leg usrpwd-e2e -- _runci_guarded_test "C1y usrpwd e2e" \
-        cargo test -p wz-runtime-tokio --features access-extauth-usrpwd \
-        "${WZ_TEST_ARGS[@]}" --quiet
     # Each guard names its module PATH: the bare `extauth_pubkey` is a substring that
     # also selects `extauth_pubkey_store`, and `extauth_pubkey::` cannot match
     # `extauth_pubkey_store::`.
@@ -12285,20 +12278,6 @@ layer_c1y_cargo_test_routing_peer() {
         cargo test -p wz-auth --features pubkey --lib pubkey::store:: --quiet
     _runci_leg extauth-pubkey-identity -- _runci_guarded_test "C1y extauth_pubkey_identity" \
         cargo test -p wz-runtime-tokio --features access-extauth-pubkey --lib extauth_pubkey_identity:: --quiet
-    wz_test_args wz-runtime-tokio pubkey_handshake_e2e
-    _runci_leg pubkey-e2e -- _runci_guarded_test "C1y pubkey e2e" \
-        cargo test -p wz-runtime-tokio --features access-extauth-pubkey \
-        "${WZ_TEST_ARGS[@]}" --quiet
-    # R2779 (open-debt item 803) — the witness that each auth method draws its
-    # OWN challenge needs usrpwd AND pubkey on one responder, so it compiles
-    # only with both features: the leg above builds pubkey alone and does not
-    # compile it. It was red on the tree before the fix (the two challenges
-    # byte-identical), so this is the leg that keeps the fan-out from coming
-    # back.
-    wz_test_args wz-runtime-tokio pubkey_handshake_e2e
-    _runci_leg pubkey-usrpwd-e2e -- _runci_guarded_test "C1y pubkey+usrpwd e2e" \
-        cargo test -p wz-runtime-tokio --features access-extauth-pubkey,access-extauth-usrpwd \
-        "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg test-routing-graph -- _runci_guarded_test "C1y test-routing-graph" cargo test -p wz-routing-graph --no-fail-fast --quiet
     _runci_leg clippy-routing-graph-alltargets -- \
         _c1y_cargo clippy -p wz-routing-graph --all-targets --quiet -- -D warnings
@@ -12432,11 +12411,9 @@ layer_c1y_cargo_test_routing_peer() {
 #      implies them), but storage-history is ORTHOGONAL (replication runs on a
 #      Latest store, so storage-aligner does NOT imply it), so its
 #      `wz-runtime-tokio?/storage-history` forward needs its own facade build.
-# A11 (R311wn): the live two-replica digest->aligner convergence e2e
-# (`--test storage_aligner_convergence_e2e`) is now run here — the ONE place the
-# full path executes over a real link (the digest subscriber + aligner queryable
-# are Locality::Remote, so no single-session loopback can drive them). `--lib`
-# excludes integration tests, so the e2e needs its own `--test` invocation.
+# A11 (R311wn): two replicas that converge through the digest and the aligner are
+# wz-storage-host's (`aligner::tests`, Layer C1bnl): the digest subscriber and the
+# aligner queryable are Locality::Remote, so no single-session loopback drives them.
 layer_c1z_cargo_test_storage_driver() {
     _c1z_cargo() {
         (cd crates && cargo "$@")
@@ -12463,11 +12440,6 @@ layer_c1z_cargo_test_storage_driver() {
         cargo test -p wz-storage --features adminspace-config-hotreload --lib storage_plugin_config --quiet
     _runci_leg storage-manager-service -- _runci_guarded_test "C1z storage_manager_service" \
         cargo test -p wz-runtime-tokio --features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --lib storage_manager_service --quiet
-    # The manager through its public path, a peer's put captured over a loopback TCP
-    # link and the storage ended by name: the witness outside the module.
-    wz_test_args wz-runtime-tokio storage_manager_hosts_a_storage_e2e
-    _runci_leg storage-manager-hosts-a-storage-e2e -- _runci_guarded_test "C1z storage_manager_hosts_a_storage_e2e" \
-        cargo test -p wz-runtime-tokio --features storage-mgr-multi-storage-host "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg storage-strip-prefix -- _runci_guarded_test "C1z storage_strip_prefix" \
         cargo test -p wz-storage --features storage-mgr-strip-prefix --lib storage_strip_prefix --quiet
     _runci_leg storage-wz-storage-storage-mgr-strip-prefix -- _runci_guarded_test "C1z storage wz-storage +storage-mgr-strip-prefix" \
@@ -12493,8 +12465,8 @@ layer_c1z_cargo_test_storage_driver() {
     # `storage-mgr-garbage-collection`, which no guarded leg pairs with
     # `storage-aligner` — measured at 170 under
     # `storage-aligner,storage-mgr-garbage-collection`, which is not a guard
-    # here. The two `-p wz-runtime-tokio` aligner guards do NOT move (40 and 1,
-    # re-measured, not assumed): every new case lives in wz-session-core.
+    # here. The `-p wz-runtime-tokio` aligner guard does NOT move: every
+    # new case lives in wz-session-core.
     _runci_leg storage-wz-storage-storage-aligner-storage-mgr-wildcard-updates -- _runci_guarded_test "C1z storage wz-storage +storage-aligner+storage-mgr-wildcard-updates" \
         cargo test -p wz-storage --features storage-aligner,storage-mgr-wildcard-updates --lib storage --quiet
     _runci_leg storage-service-storage-mgr-complete-flag -- _runci_guarded_test "C1z storage_service +storage-mgr-complete-flag" \
@@ -12505,9 +12477,6 @@ layer_c1z_cargo_test_storage_driver() {
         cargo test -p wz-storage --features storage-mgr-garbage-collection --lib storage --quiet
     _runci_leg storage-wz-runtime-tokio-storage-aligner -- _runci_guarded_test "C1z storage wz-runtime-tokio +storage-aligner" \
         cargo test -p wz-runtime-tokio --features storage-aligner --lib storage --quiet
-    wz_test_args wz-runtime-tokio storage_aligner_convergence_e2e
-    _runci_leg storage-aligner-convergence-e2e -- _runci_guarded_test "C1z storage_aligner_convergence_e2e" \
-        cargo test -p wz-runtime-tokio --features storage-aligner "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg storage-wz-runtime-tokio-storage-history -- _runci_guarded_test "C1z storage wz-runtime-tokio +storage-history" \
         cargo test -p wz-runtime-tokio --features storage-history --lib storage --quiet
     _runci_leg clippy-storage-alltargets -- \
@@ -18683,11 +18652,6 @@ layer_c1bt_capture_no_default_features() {
     }
     # Runs the crate's tests in the build of the features named and prints their output only when
     # they fail. It takes the features alone, so no filter reaches the run unheld.
-    _c1bt_quiet_test() {
-        local out
-        out="$(_runci_guarded_test "C1bt the tests at $1" cargo test -p wz-capture --no-default-features --features "$1" --no-fail-fast \
-            --quiet 2>&1)" || { echo "$out"; return 1; }
-    }
     _c1bt_default_set() {
         local listing
         listing="$(_c1bt_cargo test -p wz-capture --no-default-features --no-fail-fast -- --list 2>/dev/null)" \
@@ -18879,7 +18843,8 @@ layer_c1bt_capture_no_default_features() {
     # `reassembly`, with only the network codecs, the data plane is still named.
     # That combination is built by no other lane, and it is the one a consumer
     # who wants records and not chains would ask for.
-    _runci_leg test-capture-nodefault.network-codecs -- _c1bt_quiet_test network-codecs
+    _runci_leg test-capture-nodefault.network-codecs -- _runci_guarded_test "C1bt the tests at network-codecs" \
+        cargo test -p wz-capture --no-default-features --features network-codecs --no-fail-fast --quiet
     _runci_leg network-codecs-set -- _c1bt_network_set
     # R311y616 — a THIRD arm, for the same reason R311y614 added the second: the
     # filter language's wildcard half exists only where `filter-wildcards` is
@@ -18899,7 +18864,8 @@ layer_c1bt_capture_no_default_features() {
     # traffic, so the plane's whole claim is false unless both are on. The arm
     # above pins what it says when only the first is.
     _runci_leg test-capture-nodefault.network-codecs.filter-wildcards -- \
-        _c1bt_quiet_test network-codecs,filter-wildcards
+        _runci_guarded_test "C1bt the tests at network-codecs and filter-wildcards" \
+        cargo test -p wz-capture --no-default-features --features network-codecs,filter-wildcards --no-fail-fast --quiet
     _runci_leg filter-wildcards-set -- _c1bt_wildcards_set
     _runci_legs_close
 }

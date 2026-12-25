@@ -9,11 +9,11 @@
 //! door with no out-parameter (`@ return z_declare_subscriber(zs, NULL, keyexpr, callback, options);`).
 //! Here the moves every such door makes are one body, [`declare`], and a door is a
 //! [`DeclareRow`]: whether a closure is moved in, the bytes of the owned block, the kind's
-//! declaration, and whether it is a background door. A kind that writes its own handle has one
-//! function, which takes the door's values as they came (in registers, with no record of them
-//! written for it) and keeps what differs from kind to kind. A kind whose handle is its row
-//! of the session's tables, with a publisher's and a querier's the loan of its key, is data
-//! ([`EntityFacts`]), every such kind declared by one body ([`declare_by`]) from its facts.
+//! declaration, and whether a null block asks for that background form. A kind that writes its own
+//! handle has one function, which takes the door's values as they came (in registers, with no
+//! record of them written for it) and keeps what differs from kind to kind. A kind whose handle is
+//! its row of the session's tables, with a publisher's and a querier's the loan of its key, is
+//! data ([`EntityFacts`]), every such kind declared by one body ([`declare_by`]) from its facts.
 
 use core::ffi::c_void;
 
@@ -262,16 +262,17 @@ pub(crate) struct DeclareRow {
     pub(crate) out_bytes: u16,
     /// The kind's declaration.
     pub(crate) declare: Declare,
-    /// Whether the door keeps no handle: it is handed no block.
-    pub(crate) background: bool,
+    /// Whether the door refuses a null block. Where it does not, a null one asks for the
+    /// background form, the declaration no handle is kept of.
+    pub(crate) needs_block: bool,
 }
 
 // A row holds no address, so a shared library's loader writes none.
 const _: () = assert!(align_of::<DeclareRow>() < align_of::<*const c_void>());
 
-/// The body of every door that declares an entity. An owned door with a null out-parameter, and a
-/// door that moves a closure in with none, are refused before anything is taken, the closure still
-/// the caller's; then the owned block is nulled, as pico nulls it before it declares
+/// The body of every door that declares an entity. A null block, where the row needs one, and a
+/// null closure, where it takes one, are refused before anything is declared, the closure consumed;
+/// then the owned block is nulled, as pico nulls it before it declares
 /// (`querier->_val = _z_querier_null();`); then the row's kind declares and writes its handle into
 /// the owned block, none for a background door. A refused declaration leaves the block null.
 ///
@@ -413,13 +414,13 @@ unsafe fn declare_with(
     options: *const c_void,
     stated: Stated,
 ) -> ZResult {
-    if !row.background && out.is_null() {
+    if (row.needs_block && out.is_null()) || (row.takes_closure && callback.is_null()) {
+        // SAFETY: the caller's: `callback` is null or a valid moved closure, which lies as the
+        // block every closure shares.
+        unsafe { crate::abi::closure_drop(callback.cast()) };
         return Z_ERR_NULL;
     }
-    if row.takes_closure && callback.is_null() {
-        return Z_ERR_NULL;
-    }
-    if !row.background {
+    if !out.is_null() {
         // SAFETY: the caller's: `out` is a writable block of `out_bytes`.
         unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
     }
@@ -439,17 +440,7 @@ unsafe fn declare_with(
             // SAFETY: the caller's, for the facts' kind: `out` is a writable block at least as large
             // as the kind's handle, or null for a background door.
             let declared = unsafe {
-                declare_entity(
-                    facts,
-                    moves,
-                    zs,
-                    keyexpr,
-                    callback,
-                    options,
-                    out,
-                    row.background,
-                    stated,
-                )
+                declare_entity(facts, moves, zs, keyexpr, callback, options, out, stated)
             };
             if let Err(code) = declared {
                 return code;
@@ -497,7 +488,6 @@ unsafe fn declare_entity(
     callback: *mut c_void,
     options: *const c_void,
     out: *mut c_void,
-    background: bool,
     stated: Stated,
 ) -> Result<(), ZResult> {
     let (encoding, on_closed) = match facts.encoding_at {
@@ -553,7 +543,6 @@ unsafe fn declare_entity(
             options,
             encoding.as_ref().map(OwnedEncoding::view),
             out,
-            background,
             #[cfg(feature = "publisher-metadata")]
             stated,
         )
@@ -584,7 +573,6 @@ pub(crate) unsafe fn declare_read(
     options: *const c_void,
     encoding: Option<EncodingRef<'_>>,
     out: *mut c_void,
-    background: bool,
     #[cfg(feature = "publisher-metadata")] stated: Stated,
 ) -> Result<(), ZResult> {
     let engine = crate::session::engine_held(handle);
@@ -593,7 +581,9 @@ pub(crate) unsafe fn declare_read(
     let mut order;
     let ask = match moves {
         Moves::Listener(order_of) => {
-            let then = background.then(|| EngineHold::into_let_go(engine.clone()));
+            let then = out
+                .is_null()
+                .then(|| EngineHold::into_let_go(engine.clone()));
             // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
             order = Some(unsafe { order_of(callback, options, engine, then) }?);
             RowAsk::Listener(&mut order)
@@ -615,7 +605,7 @@ pub(crate) unsafe fn declare_read(
         ask,
         links,
     )?;
-    if background {
+    if out.is_null() {
         return Ok(());
     }
     match moves {
@@ -767,7 +757,7 @@ mod tests {
         takes_closure: true,
         out_bytes: out_bytes::<[usize; 3]>(),
         declare: Declare::Written,
-        background: false,
+        needs_block: true,
     };
 
     /// A kind that writes its own handle: notes the set and the node its door handed it, refuses
@@ -799,7 +789,7 @@ mod tests {
         takes_closure: false,
         out_bytes: out_bytes::<[usize; 2]>(),
         declare: Declare::Written,
-        background: false,
+        needs_block: true,
     };
 
     /// A kind that writes its own handle is handed no set by its upstream door and, by a door on a
@@ -940,12 +930,15 @@ mod tests {
     }
 
     /// An owned door with no out-parameter, and a door that moves a closure in with none, are
-    /// refused before the kind is asked. Turned red by a body that asks the kind first.
+    /// refused before the kind is asked, the closure of the first let go of once. Turned red by a
+    /// body that asks the kind first, or one that leaves the closure with the caller.
     #[test]
     fn a_door_refused_for_its_arguments_asks_no_kind() {
         let asked = ASKED.get();
+        let drops = CLOSURE_DROPS.get();
+        let mut closure = counted_closure();
         let mut out = [0xAAusize; 4];
-        // SAFETY: no pointer is read but for null.
+        // SAFETY: a live closure of this frame; every other pointer is null or not read.
         let (no_out, no_closure) = unsafe {
             (
                 declare(
@@ -954,7 +947,7 @@ mod tests {
                     SESSION,
                     core::ptr::null_mut(),
                     core::ptr::null(),
-                    core::ptr::without_provenance_mut::<c_void>(0x20),
+                    core::ptr::from_mut(&mut closure).cast(),
                     core::ptr::null(),
                 ),
                 declare(
@@ -970,10 +963,47 @@ mod tests {
         };
         assert_eq!((no_out, no_closure), (Z_ERR_NULL, Z_ERR_NULL));
         assert_eq!(ASKED.get(), asked, "no kind asked");
+        assert_eq!(CLOSURE_DROPS.get(), drops + 1, "the closure dropped once");
+        assert!(closure.call.is_null(), "and its block nulled");
         assert_eq!(
             out, [0xAAusize; 4],
             "a door refused for its arguments writes nothing"
         );
+    }
+
+    /// A door whose row reads a null block as the background form asks its kind with no block, and
+    /// with a block writes its handle there. Turned red by a body that refuses the null block or
+    /// writes through it, or that takes the row for a background one whatever it is handed.
+    #[test]
+    fn a_null_block_asks_for_the_background_form_where_its_row_says() {
+        let row = DeclareRow {
+            takes_closure: false,
+            out_bytes: out_bytes::<[usize; 3]>(),
+            declare: Declare::Written,
+            needs_block: false,
+        };
+        let mut out = [0xAAusize; 4];
+        for (block, background, left) in [
+            (core::ptr::null_mut(), 1, [0xAA; 4]),
+            (out.as_mut_ptr().cast(), 0, [PLACE, 0, 0, 0xAA]),
+        ] {
+            BACKGROUND.set(0);
+            // SAFETY: a null block or a live one of this frame; the kind reads no pointer.
+            let rc = unsafe {
+                declare(
+                    &row,
+                    Moves::Written(owning_kind),
+                    SESSION,
+                    block,
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
+                )
+            };
+            assert_eq!(rc, Z_OK);
+            assert_eq!(BACKGROUND.get(), background, "asked with no block");
+            assert_eq!(out, left);
+        }
     }
 
     /// An owned door nulls its block, then its kind writes its handle there; a kind's refusal
@@ -1024,35 +1054,6 @@ mod tests {
         );
     }
 
-    /// A background door asks its kind with no block, which tells it the door keeps no handle,
-    /// and writes none itself. Turned red by a body that nulls a block for a background row (it
-    /// writes through null), or that asks no kind.
-    #[test]
-    fn a_background_declaration_hands_its_kind_no_block() {
-        let row = DeclareRow {
-            takes_closure: false,
-            out_bytes: out_bytes::<[usize; 4]>(),
-            declare: Declare::Written,
-            background: true,
-        };
-        let asked = ASKED.get();
-        // SAFETY: no out-parameter; the kind reads no pointer.
-        let rc = unsafe {
-            declare(
-                &row,
-                Moves::Written(owning_kind),
-                SESSION,
-                core::ptr::null_mut(),
-                core::ptr::null(),
-                core::ptr::null_mut(),
-                core::ptr::null(),
-            )
-        };
-        assert_eq!(rc, Z_OK);
-        assert_eq!(ASKED.get(), asked + 1, "the kind is asked");
-        assert_eq!(BACKGROUND.get(), 1, "with no block");
-    }
-
     /// Facts of a kind no session reaches in these tests.
     const UNREACHED: EntityFacts = EntityFacts {
         keyed: KeyedKind::Subscriber,
@@ -1078,6 +1079,15 @@ mod tests {
 
     unsafe extern "C" fn never_called() {}
 
+    /// A closure whose drop is counted in `CLOSURE_DROPS`.
+    fn counted_closure() -> crate::abi::ClosureBlock {
+        crate::abi::ClosureBlock {
+            context: core::ptr::without_provenance_mut::<c_void>(0x30),
+            call: never_called as unsafe extern "C" fn() as *const c_void,
+            drop: Some(count_drop),
+        }
+    }
+
     /// A door of a kind whose handle is its row, refused by its session (null here) before its
     /// kind is asked, consumes the moved closure as pico does: its drop runs once and its block is
     /// left null; the owned block is left null, and a background door, handed none, writes
@@ -1089,21 +1099,17 @@ mod tests {
             takes_closure: true,
             out_bytes: out_bytes::<[usize; 3]>(),
             declare: Declare::Entity(UNREACHED),
-            background: false,
+            needs_block: true,
         };
         let background = DeclareRow {
             takes_closure: true,
             out_bytes: out_bytes::<[usize; 3]>(),
             declare: Declare::Entity(UNREACHED),
-            background: true,
+            needs_block: false,
         };
         for (row, out) in [(&owned, true), (&background, false)] {
             let drops = CLOSURE_DROPS.get();
-            let mut closure = crate::abi::ClosureBlock {
-                context: core::ptr::without_provenance_mut::<c_void>(0x30),
-                call: never_called as unsafe extern "C" fn() as *const c_void,
-                drop: Some(count_drop),
-            };
+            let mut closure = counted_closure();
             let mut block = [0xAAusize; 4];
             let out_ptr = if out {
                 block.as_mut_ptr().cast()
@@ -1298,25 +1304,10 @@ mod tests {
                 KeyedKind::Subscriber,
                 true,
             ),
-            (
-                "z_declare_background_subscriber",
-                &crate::pubsub::BACKGROUND_SUBSCRIBER,
-                crate::pubsub::SUBSCRIBER_FACTS,
-                KeyedKind::Subscriber,
-                true,
-            ),
             #[cfg(feature = "queryable")]
             (
                 "z_declare_queryable",
                 &crate::query::QUERYABLE,
-                crate::query::QUERYABLE_FACTS,
-                KeyedKind::Queryable,
-                true,
-            ),
-            #[cfg(feature = "queryable")]
-            (
-                "z_declare_background_queryable",
-                &crate::query::BACKGROUND_QUERYABLE,
                 crate::query::QUERYABLE_FACTS,
                 KeyedKind::Queryable,
                 true,
@@ -1333,14 +1324,6 @@ mod tests {
             (
                 "z_liveliness_declare_subscriber",
                 &crate::liveliness::LIVELINESS_SUBSCRIBER,
-                crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
-                KeyedKind::LivelinessSubscriber,
-                true,
-            ),
-            #[cfg(feature = "liveliness")]
-            (
-                "the background liveliness subscriber",
-                &crate::liveliness::BACKGROUND_LIVELINESS_SUBSCRIBER,
                 crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
                 KeyedKind::LivelinessSubscriber,
                 true,

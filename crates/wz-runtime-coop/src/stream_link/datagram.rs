@@ -29,14 +29,14 @@ use wz_session_core::link::{
 use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use super::{Asked, Behind, FlowKind, Reading, StreamFlow};
+use super::{Behind, FlowKind, Reading, StreamFlow};
 use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{
     AnySide, Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault,
 };
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::read_right::ReadRight;
-use crate::session_drive::{LinkProto, OnUnit, PostedRead};
+use crate::session_drive::{AfterUnit, LinkProto, OnUnit, PostedRead};
 use crate::udp_link::{
     datagram_of, ends_fit, power_of_two_within, DatagramSocket, OnDatagram, Received,
     SERVICE_WAIT_MS,
@@ -464,9 +464,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         return true;
                     }
                     lent = true;
-                    self.rx.asked.set(Asked::Socket);
-                    f.call(datagram);
-                    let keep = self.rx.asked.get() == Asked::Keep;
+                    let keep = f.call(datagram, true) == AfterUnit::Keep;
                     if keep {
                         self.rx.behind.set(Behind::Whole { more: false });
                     }

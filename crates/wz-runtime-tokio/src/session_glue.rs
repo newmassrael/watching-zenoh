@@ -3137,7 +3137,8 @@ mod tests {
     /// session, not because the flag is hard-set: `_Z_FLAG_T_CLOSE_S`
     /// is derived per emit from the link set now, and this fixture's
     /// set is empty, which is the "this link IS the session" answer.
-    /// The aggregate case is `close_link_scope.rs`. Reliable channel
+    /// The aggregate case is `wz-session-core`'s
+    /// `files::handshake::close_scope`. Reliable channel
     /// is hard-pinned too (zenoh-pico drops Close on best-effort).
     ///
     /// R2389 — that "this link IS the session" reading was only half

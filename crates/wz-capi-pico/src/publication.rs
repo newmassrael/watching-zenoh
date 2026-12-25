@@ -5065,7 +5065,7 @@ mod sessions {
                         })
                     },
                 );
-                silence.refused("zext_put, no payload", Z_ERR_NULL, || {
+                silence.sent("zext_put, no payload", || {
                     zext_put(
                         zs,
                         &at,
@@ -5074,7 +5074,7 @@ mod sessions {
                         &zext_put_options_t::default(),
                     )
                 });
-                silence.refused("z_put, no payload", Z_ERR_NULL, || {
+                silence.sent("z_put, no payload", || {
                     z_put(zs, &at, core::ptr::null_mut(), core::ptr::null())
                 });
 
@@ -5205,7 +5205,7 @@ mod sessions {
                         )
                     },
                 );
-                silence.refused("z_publisher_put, no payload", Z_ERR_NULL, || {
+                silence.sent("z_publisher_put, no payload", || {
                     z_publisher_put(published, core::ptr::null_mut(), core::ptr::null())
                 });
                 silence.refused(
@@ -5360,7 +5360,7 @@ mod sessions {
                 let mut kept = seen.kept.lock().expect("the slot").take();
                 if let Some(query) = kept.as_ref().map(|kept| z_query_loan(kept)) {
                     let outside = key("demo/other/x");
-                    silence.refused("z_query_reply, no payload", Z_ERR_NULL, || {
+                    silence.sent("z_query_reply, no payload", || {
                         z_query_reply(query, &asked, core::ptr::null_mut(), core::ptr::null())
                     });
                     silence.refused(
@@ -5394,7 +5394,7 @@ mod sessions {
                         Z_ERR_KEYEXPR_NOT_MATCH,
                         || z_query_reply_del(query, &outside, core::ptr::null()),
                     );
-                    silence.refused("z_query_reply_err, no payload", Z_ERR_NULL, || {
+                    silence.sent("z_query_reply_err, no payload", || {
                         z_query_reply_err(query, core::ptr::null_mut(), core::ptr::null())
                     });
                     silence.sent("z_query_reply", || {
