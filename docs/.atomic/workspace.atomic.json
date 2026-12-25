@@ -10417,6 +10417,44 @@
         "A node that is stated, by the mode router or by a gateway, opens under a value a node does not run, since `interest-answer` is off by default in one preset; there the value is stated and not run",
         "`declaration-sync-pacing` is run by a node only as off, since its router tells a face its declarations at once; `reply-auto-timestamp` is read by the tokio engine alone"
       ]
+    },
+    "Round 7770": {
+      "decision_summary": "Three forms of main did not compile and each is repaired where the name is bound. The session core did not compile in any form: one landing moved a row's key facts into the key and another read them at the old place, so the two merged as text and not in meaning. The coop engine imports the entity id in a build with gossip alone, and the lent body of a delete is named by a build that keeps none of its parts.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables.rs: the reach of a session's own subscribers reads the facts of the row's key.",
+        "crates/wz-capi-coop/src/engine/replay.rs: the import's condition names the build whose gossip list reads the type.",
+        "crates/wz-session-core/src/network_message.rs: a build with query replies and neither a timestamp, an attachment nor a source info reads nothing of a delete."
+      ],
+      "verification_bullets": [
+        "The item was filed before its checks ended, for main did not compile. Under way at filing: cargo clippy with warnings denied of wz-session-core with every feature and with none, wz-capi-coop with gossip and with every feature, wz-session-mcu with every feature. No test was run and sizes were not measured."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7771": {
+      "decision_summary": "zext_declare_advanced_subscriber consumes the closure on every refusal. An earlier change made each door of this ABI consume a moved value it refuses, a null handle's too; this door kept the closure with the caller where the handle was null and its own options were refused, and its contract and its test still stated the old rule, so the test was red on main.",
+      "changes_bullets": [
+        "crates/wz-capi-pico: the door's refusal of its own options drops the closure whatever the handle, by the one body every closure is let go of with",
+        "crates/wz-capi-port, zext/memory.h: the contract says every path, a NULL subscriber's too",
+        "the test counts the closure of a null handle consumed, and one more case: options the size rule refuses under a null handle"
+      ],
+      "verification_bullets": [
+        "The test failed on main at aab0bf0f9c with advanced-lent-storage (three closures dropped, two expected); after the change advanced::tests passed, 38 of 38",
+        "The change that moved the rule is 4173ad7e5a (fix: Refuse a null and an empty handle each by its code)",
+        "clippy, all targets, warnings denied: exit 0 for wz-capi-pico with advanced-lent-storage and with link-history-gate",
+        "land_preflight.py --tip: rc 0",
+        "Not run: clippy of the crate by default, the size of the images, Layer E"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Whether another wz door still leaves a refused closure with its caller under a null handle was not swept."
+      ]
     }
   },
   "inventory_entries": {
