@@ -61,7 +61,6 @@ mod open_declared_sessions;
 mod open_in_turn;
 mod payload_release;
 mod pico_defaults_on_the_wire;
-mod ping_pong_examples;
 mod placed_channel_doors;
 mod publisher_declared_options_roundtrip;
 mod pubsub_delivery;

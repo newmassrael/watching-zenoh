@@ -256,10 +256,11 @@ fn a_node_named_by_a_tls_locator_is_reached_over_the_sessions_tls() {
     finder
         .attach_face_for(&locator, zid_from_wire(&[0xa4; 4]).expect("a node's zid"))
         .expect("the finder dials the node");
-    // The face the dial gave the node is the one this session has besides its dial role's row,
-    // which dials nothing here: once it is gone, its node was not reached and never will be.
+    // The face the dial gave the node is the only one this session has, at the first place: a session
+    // that listens and names no endpoint to dial keeps no row of the dial role. Once that face is
+    // gone, its node was not reached and never will be.
     until("the node reached over its tls/ locator", || {
-        let ended = matches!(finder.face_phase(1), None | Some(LinkPhase::Closed));
+        let ended = matches!(finder.face_phase(0), None | Some(LinkPhase::Closed));
         assert!(!ended, "the face of the node ended before it was reached");
         reaches()
     });

@@ -65,8 +65,8 @@ use wz_routing_graph::{Versioned, Zid};
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 
 use crate::hash::{LocalKeySet, RemoteKeySet};
-use crate::key_tree::{AskedKey, HeldKey, KeyTree};
-use crate::member_rows::MemberRows;
+use crate::key_tree::{AskedKey, KeyTree, TreeKey};
+use crate::member_rows::KeyMembers;
 use crate::rows::Place;
 
 /// The peers interested in each key expression, each with the value `V` it
@@ -80,12 +80,12 @@ pub struct LinkstatepeerInterest<V> {
     /// R2908 — [`Versioned`], so every change to the table moves
     /// [`version`](Self::version) whichever method made it; a route cached
     /// against this table reads its freshness there.
-    rows: Versioned<MemberRows<Zid, V>>,
+    rows: Versioned<KeyMembers<Zid, V>>,
 }
 
 /// The table with the tree its keys stand on, for reading.
 pub struct PeerInterest<'s, V> {
-    rows: &'s MemberRows<Zid, V>,
+    rows: &'s KeyMembers<Zid, V>,
     keys: &'s KeyTree,
 }
 
@@ -102,7 +102,7 @@ impl<V> LinkstatepeerInterest<V> {
     /// writes a key is given again.
     pub fn new(keys: &mut KeyTree) -> Self {
         Self {
-            rows: Versioned::new(MemberRows::new(keys)),
+            rows: Versioned::new(KeyMembers::new(keys)),
         }
     }
 
@@ -152,7 +152,7 @@ impl<V: Clone> LinkstatepeerInterest<V> {
     /// peer's face goes down or the graph loses it, so stale interest never keeps a departed
     /// subscriber / queryable armed in the route gate. Mirrors zenoh's `pubsub_remove_node` /
     /// `queries_remove_node` link-down purge. The returned order is unspecified.
-    pub fn remove_peer_keys(&mut self, keys: &mut KeyTree, peer: &Zid) -> Vec<HeldKey> {
+    pub fn remove_peer_keys(&mut self, keys: &mut KeyTree, peer: &Zid) -> Vec<TreeKey> {
         self.rows.remove_member(keys, peer)
     }
 }
@@ -163,7 +163,7 @@ impl<'s, V> PeerInterest<'s, V> {
     /// WITHOUT dropping. The router forwarder reads it before a purge, so the
     /// propagate can compare each keyexpr's fold against the state the purge
     /// is about to change.
-    pub fn keys_held_by(self, peers: &[Zid]) -> Vec<&'s HeldKey> {
+    pub fn keys_held_by(self, peers: &[Zid]) -> Vec<&'s TreeKey> {
         let mut seen: LocalKeySet<Place> = LocalKeySet::default();
         self.rows
             .iter()
@@ -183,7 +183,7 @@ impl<'s, V> PeerInterest<'s, V> {
     /// a late-joining branch exactly as a steady-state re-flood does — the
     /// multi-hop QueryableInfo propagation. For `V = ()` (subs) the value is the
     /// zero-size unit.
-    pub fn entries(self) -> Vec<(HeldKey, Zid, V)>
+    pub fn entries(self) -> Vec<(TreeKey, Zid, V)>
     where
         V: Clone,
     {
@@ -420,7 +420,7 @@ mod tests {
             self.table.withdraw(&mut self.keys, keyexpr, peer)
         }
 
-        fn remove_peer_keys(&mut self, peer: &Zid) -> Vec<HeldKey> {
+        fn remove_peer_keys(&mut self, peer: &Zid) -> Vec<TreeKey> {
             self.table.remove_peer_keys(&mut self.keys, peer)
         }
 

@@ -331,14 +331,13 @@ impl Instruments {
         {
             // SAFETY: the caller's: the registry's places lie inside the block, aligned, after the
             // log's slots.
-            let base = unsafe { block.as_ptr().add(placed.clocks_at) }
-                .cast::<MaybeUninit<ClockSlot<ReadCallback>>>();
-            // SAFETY: the places hold whatever the block did, as an unwritten one may, and are the
-            // registry's alone until the release takes them back, before the block can go.
-            let places: &'static mut [MaybeUninit<ClockSlot<ReadCallback>>] =
+            let base =
+                unsafe { block.as_ptr().add(placed.clocks_at) }.cast::<ClockSlot<ReadCallback>>();
+            // SAFETY: a place is one whatever the block held there, and they are the registry's
+            // alone until the release takes them back, before the block can go.
+            let places: &'static mut [ClockSlot<ReadCallback>] =
                 unsafe { core::slice::from_raw_parts_mut(base, slots.clocks) };
-            // An empty place is not all-zero bytes, so each is written whatever the block held.
-            self.clocks.lend_unwritten(places);
+            self.clocks.lend(places);
         }
         self.word.store(word(generation, OPEN), Ordering::SeqCst);
         Ok(Opened { generation })

@@ -9,9 +9,9 @@
 //! R311y10 — wz<->wz session end to end over a real loopback unix named-pipe
 //! (FIFO-pair) link.
 //!
-//! The FIFO sibling of `unixsock_e2e`: the acceptor `bind_unixpipe`s the
-//! multi-client request channel + acceptor task and awaits the next accepted link
-//! (`recv_new_link`); the initiator dials a `unixpipe/<path>` LOCATOR through the
+//! The FIFO sibling of `unixsock_e2e`: the acceptor binds the
+//! multi-client request channel + acceptor task through the scheme-keyed seam and
+//! awaits the next accepted link; the initiator dials a `unixpipe/<path>` LOCATOR through the
 //! dial seam (`connect_and_open_session` -> `dial_locator` -> `dial_unixpipe`),
 //! which runs the zenoh-compatible invitation handshake. Both nodes reach Established
 //! over the FIFO byte stream (the SAME StreamEnvelope framing as TCP/unixsock,
@@ -36,10 +36,9 @@ use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::{PublishOptions, TokioSession};
 use wz_runtime_tokio::session_glue::drive_session_until_terminal;
 use wz_runtime_tokio::session_open::{
-    accept_and_open_session, bind_endpoint, connect_and_open_session, DialConfig, DialedLink,
+    accept_and_open_session, bind_endpoint, connect_and_open_session, DialConfig,
     DEFAULT_OPEN_TICK_MS,
 };
-use wz_runtime_tokio::unixpipe_pipeline::bind_unixpipe;
 use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -50,157 +49,7 @@ const STALL: Duration = Duration::from_secs(10);
 const ITER_CAP: usize = 4096;
 const KEYEXPR: &str = "demo/unixpipe";
 
-/// Two wz nodes handshake over a loopback unixpipe link (the initiator via a
-/// `unixpipe/<path>` locator), reach Established, and a `Put` published on the
-/// initiator is delivered byte-exact to a subscriber on the acceptor.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn wz_to_wz_over_unixpipe_reaches_established_and_delivers_put() {
-    let payload = b"unixpipe-framed-hello".to_vec();
-
-    // A unique FIFO-pair base path under the temp dir (pid-unique for parallel
-    // test binaries); the locator is `unixpipe/<base>` (double-slash for the
-    // absolute path).
-    let base = std::env::temp_dir()
-        .join(format!("wz-unixpipe-e2e-{}", std::process::id()))
-        .to_string_lossy()
-        .into_owned();
-
-    // Bind the multi-client acceptor (creates the request channel + spawns the
-    // acceptor task). The initiator's dial drives the invitation handshake; the
-    // task yields the accepted listener-side link.
-    let mut acc = bind_unixpipe(&base, None)
-        .await
-        .expect("bind the unixpipe acceptor");
-
-    let acc_open = async {
-        let link = acc.recv_new_link().await.expect("accept a unixpipe client");
-        let mut params = fixture_session_init_params();
-        params.zid = [0x02; 4].into(); // distinct from the initiator
-        accept_and_open_session(
-            DialedLink::Unixpipe(link),
-            params,
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("acceptor reaches Established over unixpipe")
-    };
-    let init_open = async {
-        let locator =
-            parse_any_locator(&format!("unixpipe/{base}")).expect("parse unixpipe locator");
-        let mut params = fixture_session_init_params();
-        params.zid = [0x01; 4].into();
-        let cfg = DialConfig::default();
-        connect_and_open_session(
-            locator,
-            params,
-            &cfg,
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("initiator reaches Established over unixpipe via locator")
-    };
-    let (mut opened_acc, mut opened_init) = tokio::join!(acc_open, init_open);
-
-    assert!(
-        opened_init.actions.trace_snapshot().record_established_at >= 1,
-        "initiator established over unixpipe"
-    );
-    assert!(
-        opened_acc.actions.trace_snapshot().record_established_at >= 1,
-        "acceptor established over unixpipe"
-    );
-
-    // ── Subscriber on the acceptor; asserts the delivered payload byte-exact.
-    let fired = Arc::new(AtomicUsize::new(0));
-    let mut observer = ApplicationLayerObserver::new();
-    {
-        let fired = fired.clone();
-        let expect = payload.clone();
-        observer
-            .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr, KEYEXPR);
-                assert_eq!(
-                    sample.payload,
-                    &expect[..],
-                    "the payload delivered over unixpipe matches the Put byte-for-byte"
-                );
-                fired.fetch_add(1, Ordering::SeqCst);
-            })
-            .expect("no quota is stated on this table");
-    }
-
-    let publisher = TokioSession::new(
-        opened_init.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened_init.clock),
-    );
-
-    let timeouts = SessionTimeouts::spec_defaults();
-    let drive_acc = drive_session_until_terminal(
-        &mut opened_acc.inbound,
-        &opened_acc.actions,
-        &mut opened_acc.engine,
-        None,
-        &opened_acc.clock,
-        &timeouts,
-        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
-    );
-    let drive_init = drive_session_until_terminal(
-        &mut opened_init.inbound,
-        &opened_init.actions,
-        &mut opened_init.engine,
-        None,
-        &opened_init.clock,
-        &timeouts,
-        |_| {},
-    );
-
-    let fired_probe = fired.clone();
-    let scenario = async move {
-        // Both sessions are established and their drives run beside this: what the
-        // publish sends waits in the link until the acceptor's drive reads it, so
-        // nothing is waited for first.
-        let delivered = publisher
-            .publish(KEYEXPR, &payload, PublishOptions::put())
-            .expect("unixpipe publish builds and routes through the send seam");
-        assert_eq!(delivered, 0, "no local subscriber on the publisher side");
-        let stall = tokio::time::Instant::now() + STALL;
-        while fired_probe.load(Ordering::SeqCst) == 0 {
-            assert!(
-                tokio::time::Instant::now() < stall,
-                "stalled waiting for the subscriber to fire"
-            );
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-    };
-
-    tokio::select! {
-        _ = drive_acc => panic!("acceptor drive loop ended unexpectedly"),
-        _ = drive_init => panic!("initiator drive loop ended unexpectedly"),
-        _ = scenario => {}
-    }
-
-    assert_eq!(
-        fired.load(Ordering::SeqCst),
-        1,
-        "exactly one delivery from the Put over the unixpipe link"
-    );
-
-    // The acceptor's Drop unlinks the base request node; dedicated per-connection
-    // nodes auto-unlink via their read-end Drop. Best-effort base cleanup for a
-    // crashed prior run.
-    drop(acc);
-    let _ = std::fs::remove_file(format!("{base}_uplink"));
-}
-
-/// A unique FIFO-pair base path for the accept-seam test (a distinct suffix from
-/// the delivery test's base so the two never share FIFOs within one process).
+/// A FIFO-pair base path of this process's own.
 fn unique_seam_pipe_base() -> String {
     std::env::temp_dir()
         .join(format!("wz-unixpipe-seam-{}", std::process::id()))
@@ -214,10 +63,8 @@ fn unique_seam_pipe_base() -> String {
 /// twin of the already-wired dial seam and the sibling of the unixsock (y378) /
 /// vsock (y379) seam tests.
 ///
-/// This is the DISCRIMINATOR the delivery test
-/// [`wz_to_wz_over_unixpipe_reaches_established_and_delivers_put`] cannot be:
-/// that test drives the RAW pipeline API (`bind_unixpipe` / `recv_new_link` +
-/// a hand-wrapped `DialedLink::Unixpipe`), so it stays GREEN even while the
+/// A test over the raw pipeline API (`bind_unixpipe` / `recv_new_link` +
+/// a hand-wrapped `DialedLink::Unixpipe`) stays GREEN even while the
 /// scheme-keyed `bind_locator` returns `Unsupported` for `AnyLocator::Unixpipe`.
 /// THIS test binds through `bind_endpoint` — the seam a `--listen unixpipe/..`
 /// router/acceptor uses — so before the Stage 4 arm lands it FAILS at

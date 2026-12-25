@@ -3711,20 +3711,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> LinkRx<L, C, Abi> {
     /// The receive of a row whose Router is `router` where it holds one, no pump written, nothing
-    /// lent.
-    fn new(#[cfg(feature = "reassembly-router")] router: Option<SessionReassembly>) -> Self {
-        Self {
-            #[cfg(feature = "reassembly-router")]
-            router,
-            #[cfg(feature = "reassembly-router")]
-            lend: core::cell::Cell::new(None),
-            #[cfg(feature = "reassembly-router")]
-            place: None,
-            placed: None,
-            held: MaybeUninit::uninit(),
-            #[cfg(feature = "group")]
-            grouped: false,
-        }
+    /// lent, written at `at` with the column's room left as it lies.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped.
+    unsafe fn write_at(
+        at: *mut Self,
+        #[cfg(feature = "reassembly-router")] router: Option<SessionReassembly>,
+    ) {
+        wz_session_core::write_fields!(
+            at,
+            LinkRx {
+                #[cfg(feature = "reassembly-router")]
+                router: router,
+                #[cfg(feature = "reassembly-router")]
+                lend: core::cell::Cell::new(None),
+                #[cfg(feature = "reassembly-router")]
+                place: None,
+                placed: None,
+                #[cfg(feature = "group")]
+                grouped: false,
+            } in_place {
+                // Any bytes are a `MaybeUninit`, so the room is whole as it lies.
+                held => |_: *mut MaybeUninit<Column<L, C, Abi>>| {},
+            }
+        );
     }
 
     /// The place a link's pump is written in. Never a group's row's.
@@ -4084,6 +4096,7 @@ pub(super) type RowSlot<L, C, Abi> = StateLock<Confined<RowRead<L, C, Abi>>>;
 #[allow(clippy::large_enum_variant)]
 #[repr(u8)]
 pub(super) enum RowRecords<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+    #[expect(dead_code, reason = "written by its tag, never as a value of a frame")]
     Empty = ROW_EMPTY,
     Link(LinkRecords<C, SinkOf<L>, Abi>) = ROW_LINK,
     #[cfg(feature = "group")]
@@ -4139,6 +4152,17 @@ unsafe fn write_tag<E>(this: *mut E, tag: u8) {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RowRecords<L, C, Abi> {
+    /// [`Self::Empty`] written at `at`, whose other bytes are left as they lie: they are the padding
+    /// of a variant of no field.
+    ///
+    /// # Safety
+    ///
+    /// `at` is valid for writes of a `Self`.
+    unsafe fn write_empty(at: *mut Self) {
+        // SAFETY: the caller's contract; `Empty` has no field, and `ROW_EMPTY` is its tag.
+        unsafe { write_tag(at, ROW_EMPTY) }
+    }
+
     /// A link's records, where the row holds them.
     #[inline(always)]
     fn link(&self) -> Option<&LinkRecords<C, SinkOf<L>, Abi>> {
@@ -4153,7 +4177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     /// [`Self::hold_link`].
     #[inline(always)]
     fn link_place(&mut self) -> &mut core::mem::MaybeUninit<LinkRecords<C, SinkOf<L>, Abi>> {
-        *self = Self::Empty;
+        self.let_go();
         // SAFETY: `RowRecords` is `repr(u8)` and `Link`'s one field is the records; the place is
         // borrowed from `self` for as long as the answer.
         unsafe { &mut *field_place(self, Self::Link) }
@@ -4181,7 +4205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         &mut self,
     ) -> &mut core::mem::MaybeUninit<super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>>
     {
-        *self = Self::Empty;
+        self.let_go();
         // SAFETY: `RowRecords` is `repr(u8)` and `Group`'s one field is the records; the place is
         // borrowed from `self` for as long as the answer.
         unsafe { &mut *field_place(self, Self::Group) }
@@ -4203,14 +4227,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         unsafe { write_tag(self, ROW_GROUP) }
     }
 
-    /// Take a link's records out, where the row holds them, leaving none.
+    /// Let go of the records the row holds, leaving none: they are dropped where they lie, and the
+    /// tag alone is written, before them, so a drop that panics leaves none held. Assigned, an
+    /// `Empty` is a value of the frame, whose bytes the assignment brings into the row's room.
     #[inline(always)]
-    fn take_link(&mut self) -> Option<LinkRecords<C, SinkOf<L>, Abi>> {
-        match core::mem::replace(self, Self::Empty) {
-            Self::Link(records) => Some(records),
-            other => {
-                *self = other;
-                None
+    fn let_go(&mut self) {
+        // SAFETY: `RowRecords` is `repr(u8)`, so the tag is not of the field's bytes; the field is
+        // the one the tag said is written, and once the tag says none it is dropped here alone.
+        unsafe {
+            match self {
+                Self::Empty => {}
+                Self::Link(_) => {
+                    let field = field_place(self, Self::Link);
+                    write_tag(self, ROW_EMPTY);
+                    (*field).assume_init_drop();
+                }
+                #[cfg(feature = "group")]
+                Self::Group(_) => {
+                    let field = field_place(self, Self::Group);
+                    write_tag(self, ROW_EMPTY);
+                    (*field).assume_init_drop();
+                }
             }
         }
     }
@@ -5615,7 +5652,8 @@ fn drop_receive<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     if let Some(placed) = rx.placed.take() {
         placed.retire();
     }
-    if records.take_link().is_some() {
+    if records.link().is_some() {
+        records.let_go();
         // SAFETY: the records are held exactly while the pump is written in its place
         // (`Session::place_link_session`), and no step of it is under way: a step holds
         // the slot borrowed, as this does.
@@ -5647,7 +5685,7 @@ fn let_group_go<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     let (rx, records) = read.parts_mut();
     if let Some(mut pump) = rx.take_group() {
         pump.let_go();
-        *records = RowRecords::Empty;
+        records.let_go();
     }
 }
 
@@ -7096,17 +7134,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
         unsafe {
-            <CoopForm as LockForm>::init_at(
-                NonNull::new_unchecked(addr_of_mut!((*at).slot).cast::<RowSlot<L, C, Abi>>()),
-                |slot| {
-                    slot.write(Confined(FaceRead::new(
-                        LinkRx::new(
-                            #[cfg(feature = "reassembly-router")]
-                            router,
-                        ),
-                        RowRecords::Empty,
-                    )))
+            // The read half is written part by part where it lies: the rooms of the link's records
+            // and of its pump, which no making writes, are most of it.
+            let read = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(
+                addr_of_mut!((*at).slot).cast::<RowSlot<L, C, Abi>>(),
+            ));
+            FaceRead::write_at(
+                addr_of_mut!((*read.as_ptr()).0),
+                |rx| {
+                    LinkRx::write_at(
+                        rx,
+                        #[cfg(feature = "reassembly-router")]
+                        router,
+                    );
                 },
+                |beside| RowRecords::write_empty(beside),
             );
             addr_of_mut!((*at).words.gate).write(FaceGate(RowGate::empty()));
             addr_of_mut!((*at).words._of).write(PhantomData);
@@ -7136,7 +7178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).group).write(());
             // Each placing readies the gates for its own link. Written once here, for the row's
             // life, and never dropped: the gates hold words and nothing else.
-            (*at).common.place().as_ptr().write(PeerCommon::new(0));
+            PeerCommon::write_at((*at).common.place().as_ptr(), 0);
             #[cfg(wz_face_joins)]
             {
                 addr_of_mut!((*at).words.kernel_holds).write(AtomicUsize::new(0));
@@ -8195,6 +8237,52 @@ fn a_rows_making_writes_its_front_alone() {
         offset_of!(Row, body) >= Row::MADE_BYTES,
         "the rooms of a link end the row"
     );
+}
+
+/// A row's making leaves the rooms of its read half as they lie: the link's or the group's records,
+/// but for the tag that says it holds none, and the column of its pump. In a row of zero bytes they
+/// stay zero, whatever the frames of the making held, and so does the room lent a link's making.
+/// Turned red by a read half made as a value and moved into the row, or by an empty value assigned
+/// over the records, each of which brings the frame's bytes with it.
+#[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
+#[test]
+fn a_rows_making_brings_no_byte_of_a_frame_into_its_read_half() {
+    type Row = DirectFace<
+        crate::tests::HostLinks,
+        wz_runtime_posix::host::Clock,
+        wz_capi_port::PortCallbacks,
+    >;
+    let mut place = std::boxed::Box::<MaybeUninit<Row>>::new_zeroed();
+    let at = place.as_mut_ptr().cast::<Row>();
+    wz_host_test_support::stack::paint();
+    // SAFETY: the place is the box's, of a row's bytes, aligned for one; the row made there is
+    // reached here alone, and never dropped: it holds no link, and so nothing to give back.
+    let read = unsafe {
+        Row::init_at(
+            NonNull::new_unchecked(at),
+            1,
+            false,
+            #[cfg(feature = "reassembly-router")]
+            None,
+        );
+        &mut <CoopForm as LockForm>::get_mut(&mut (*at).slot).0
+    };
+    assert_eq!(first_byte_set(read.beside()), None, "the records' room");
+    wz_host_test_support::stack::paint();
+    read.beside_mut().link_place();
+    assert_eq!(first_byte_set(read.beside()), None, "the room lent a link");
+    assert_eq!(first_byte_set(&read.rx().held), None, "the column's room");
+}
+
+/// Where the first byte of `value` that is not zero lies in it.
+#[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
+fn first_byte_set<T>(value: &T) -> Option<usize> {
+    // Read as a program's debugger reads them: the bytes a value leaves unwritten are what is asked.
+    let from = core::ptr::from_ref(value).cast::<u8>();
+    (0..core::mem::size_of::<T>()).find(|at| {
+        // SAFETY: the byte lies in `value`, borrowed for the read, in memory made zero before.
+        unsafe { from.add(*at).read_volatile() != 0 }
+    })
 }
 
 /// The bytes of one row of the table of faces, by field, for the row to be made smaller where it
@@ -16165,8 +16253,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn note_owing(&self, core: &mut EngineState<L, C, Abi>) -> super::ToldFaces {
         let owing = core.owing_faces();
         let mut now_us = None;
-        for at in 0..self.direct.len() {
-            let Some(face) = self.direct.get(at) else {
+        for (at, face) in self.direct.slots().enumerate() {
+            let Some(face) = face else {
                 continue;
             };
             if face.words.owes.tell_told(owing.has(at)) {
@@ -17951,7 +18039,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             (now_us, begun)
         };
-        let given_up = (0..self.direct.len())
+        let given_up = (0..self.direct.slots().len())
             .filter(|&at| self.replay_face(at, now_us) == Some(TurnEnd::EndsLink))
             .count();
         Some(begun.saturating_sub(given_up))
