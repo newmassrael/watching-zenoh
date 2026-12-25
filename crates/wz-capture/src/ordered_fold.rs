@@ -306,7 +306,10 @@ impl<F: OrderedFold> Saved<F> {
 /// for a fold that begins again at a trim, and never steps over a message.
 fn unobserved_by(trims: TrimPolicy, dissection: &Dissection, marks: &OrderMarks) -> u64 {
     match trims {
-        TrimPolicy::Restart => 0,
+        TrimPolicy::Restart => {
+            let _ = (dissection, marks);
+            0
+        }
         #[cfg(feature = "dissect")]
         TrimPolicy::Continue => dissection.trimmed_unwalked(marks),
     }
@@ -360,6 +363,7 @@ struct GoesOn<'d> {
 /// A message that sorts before the last one a call took.
 struct Late {
     /// Its place.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     place: crate::OrderKey,
     /// What that call had taken of each list, by the list's place now.
     #[cfg(all(feature = "dissect", feature = "network-codecs"))]
@@ -512,15 +516,16 @@ impl<F: OrderedFold> Resumable<F> {
         let ask = |saved: &Saved<F>| saved.goes_on(trims, dissection, grouping, origin_ms);
         let last = self.saved.as_ref()?;
         let going = ask(last)?;
-        let Some(place) = going.new.late else {
+        if going.new.late.is_none() {
             return Some(GoesOn {
                 copy: self.below.len(),
                 going,
                 late: None,
             });
-        };
+        }
         let late = Late {
-            place,
+            #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+            place: going.new.late?,
             #[cfg(all(feature = "dissect", feature = "network-codecs"))]
             taken: {
                 let mut taken = alloc::vec![None; going.new.marks.lists.len()];
@@ -557,8 +562,10 @@ impl<F: OrderedFold> Resumable<F> {
         self.moves = ListMoves::default();
         #[cfg(all(feature = "dissect", feature = "network-codecs"))]
         self.again.clear();
+        #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+        let mut behind: Option<Late> = None;
         let begins = goes_on.is_none();
-        let (mut saved, mut below, new, late, unobserved) = match goes_on {
+        let (mut saved, mut below, new, unobserved) = match goes_on {
             Some(GoesOn { copy, going, late }) => {
                 let mut copies = core::mem::take(&mut self.below);
                 copies.extend(self.saved.take());
@@ -573,6 +580,10 @@ impl<F: OrderedFold> Resumable<F> {
                     Some(late) => late.moves.clone(),
                     None => going.moves,
                 };
+                #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+                {
+                    behind = late;
+                }
                 // What the fold goes on under: the grouping it was made under, its
                 // lists and sessions named as they are now, or one that beside that
                 // only gave quiet lists their sessions.
@@ -588,7 +599,7 @@ impl<F: OrderedFold> Resumable<F> {
                         .collect();
                 }
                 let unobserved = unobserved_by(trims, dissection, &saved.marks);
-                (saved, copies, going.new, late, unobserved)
+                (saved, copies, going.new, unobserved)
             }
             None => {
                 let new = dissection
@@ -601,7 +612,7 @@ impl<F: OrderedFold> Resumable<F> {
                     marks: OrderMarks::default(),
                     observed: Observed::default(),
                 };
-                (saved, Vec::new(), new, None, 0)
+                (saved, Vec::new(), new, 0)
             }
         };
         let messages = new.frames.messages();
@@ -650,7 +661,7 @@ impl<F: OrderedFold> Resumable<F> {
                 .fold
                 .feed(&flow, list, packet, &frame, held.as_deref(), grouping);
             #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-            if late
+            if behind
                 .as_ref()
                 .is_some_and(|late| late.put_back((packet, list, frame.produced())))
             {

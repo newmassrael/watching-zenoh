@@ -199,7 +199,7 @@ impl<'t> Asked<'t> {
 
 /// A put of the piece of a split message that step `step` sends as its `n`th.
 fn split(origin: u16, step: usize, n: usize) -> Vec<u8> {
-    let part = if n % 2 == 0 { 0..6 } else { 6..11 };
+    let part = if n.is_multiple_of(2) { 0..6 } else { 6..11 };
     let number = (step * A_STEP + n) / 2;
     frame_carrying(&push(
         sender_space(0, Some("demo/large")),
@@ -290,7 +290,7 @@ fn a_declaration_read_late_joins_the_pieces_that_followed_it_again() {
     asked.send(0, true, &frame_carrying(&declare_kexpr(7, "demo/large")));
     let mut compared = 0;
     for step in 0..STEPS {
-        let part = if step % 2 == 0 { 0..6 } else { 6..11 };
+        let part = if step.is_multiple_of(2) { 0..6 } else { 6..11 };
         let piece = segment(1, (step / 2) as u8, part);
         asked.send(
             0,

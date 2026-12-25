@@ -9089,6 +9089,7 @@ impl Dissection {
     /// The packet a message resolves to is a function of the message and of its
     /// flow's run map, and a run map only extends over bytes that have arrived in
     /// order, so a message already folded does not change its key.
+    #[cfg(any(test, feature = "dissect"))]
     pub(crate) fn capture_order_since(
         &self,
         prev: Option<&OrderMarks>,

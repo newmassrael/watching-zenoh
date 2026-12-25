@@ -502,7 +502,7 @@ fn a_message_that_sorts_before_one_already_folded_is_taken_from_there() {
     assert_eq!((work.restarts, work.resumes), (0, PLANES), "{work:?}");
     assert_eq!(
         work.messages_folded,
-        (released + 2) as u64 * PLANES,
+        (released + 2) * PLANES,
         "the released messages, and the two datagrams that followed the first"
     );
 }
