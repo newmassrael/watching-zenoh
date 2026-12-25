@@ -812,7 +812,7 @@ mod resident {
     /// would have to hold is the words, what the block holds today is the pages
     /// (`docs/size/steps/listener-face-at-open.md`, section 8.18). Run with
     /// `--ignored --nocapture` under the features of the build to read.
-    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    #[cfg(feature = "threads")]
     #[test]
     #[ignore = "a measurement: prints the words two opens leave of their blocks, by part"]
     fn print_the_words_the_opens_of_two_sessions_leave_by_part() {
@@ -872,7 +872,7 @@ mod resident {
 
     /// Print the resident pages of the last block `memory` gave, laid out by `plan`, and the words of
     /// each of its parts that are not zero.
-    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    #[cfg(feature = "threads")]
     fn print_words(role: &str, memory: &Recorded, plan: &ArenaPlan) {
         use crate::engine::image_layout::{block_parts, parts_of_the_image};
 
@@ -944,7 +944,7 @@ mod resident {
     /// at the same place of `other`'s, the block of a session opened alike: a place in its own block,
     /// which where the block starts gives again; the same value in both, which one place of the
     /// process could hold; or the session's own.
-    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    #[cfg(feature = "threads")]
     fn print_kinds(one: &Recorded, other: &Recorded) {
         let bounds = |memory: &Recorded| {
             let base = memory.block[0].load(Ordering::SeqCst) as u64;
@@ -972,7 +972,7 @@ mod resident {
     /// The pages of the last block `memory` gave that the process wrote, by index: present and its own
     /// (bits 63 and 56 of a page's entry of `/proc/self/pagemap`), where a page only read is the
     /// system's shared page of zeros, which `resident_pages` counts too.
-    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    #[cfg(feature = "threads")]
     fn written_pages(memory: &Recorded) -> Vec<usize> {
         use std::os::unix::fs::FileExt;
 
@@ -991,7 +991,7 @@ mod resident {
 
     /// The words of the last block `memory` gave, a page never written read as zeros. They are the
     /// system's copy (`/proc/self/mem`), so a session at work is read with no reference to its bytes.
-    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    #[cfg(feature = "threads")]
     fn words_of(memory: &Recorded) -> Vec<u64> {
         use std::os::unix::fs::FileExt;
 

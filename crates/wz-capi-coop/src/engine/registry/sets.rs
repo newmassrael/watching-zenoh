@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What builds the set columns of the row each face's record holds ([`RowHold`]) where that record
-//! lies, as the face is made, in each of the three forms of the session's tables. A set goes with
-//! its face's record; a face that takes the place after it is built a set of its own there.
+//! lies, as the face is made, in each of the two forms of the session's tables. A set goes with its
+//! face's record; a face that takes the place after it is built a set of its own there.
 //!
 //! - In the session's region (without `wz_face_spans`): the region keeps each place's row; a face's
 //!   set is written over the row's zero bytes and handed the region's key arena, so the open builds

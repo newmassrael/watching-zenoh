@@ -8359,10 +8359,10 @@ pub(super) fn with_dial_row<
 
 /// The face of the face table's row `at` of `rows`, made where the row holds none yet, where its
 /// row lies in the session's arena; with the Router `router` makes where faces hold one, kept where
-/// it lies for every face of its place after. The dial role's row, of a session that dials, is made at the open
-/// (`with_dial_row`). `None` past the rows the open lent, which a face's take answers as a face
-/// past `max_faces` and a group's join as memory the open cannot be given. Asked under the
-/// session's lock, where a face or a group is given its row, so no two makes run at once.
+/// it lies for every face of its place after. The dial role's row, of a session that dials, is made
+/// at the open (`with_dial_row`). `None` past the rows the open lent, which a face's take answers
+/// as a face past `max_faces` and a group's join as memory the open cannot be given. Asked under
+/// the session's lock, where a face or a group is given its row, so no two makes run at once.
 #[cfg(any(feature = "listen", feature = "group"))]
 fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     rows: &DirectRows<L, C, Abi>,

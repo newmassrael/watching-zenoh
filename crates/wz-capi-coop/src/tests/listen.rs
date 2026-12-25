@@ -2151,23 +2151,6 @@ fn a_listener_that_dials_nothing_reads_its_clients_face_alone() {
     });
 }
 
-/// A listener that dials nothing makes no row of its faces at its open where the tables take their
-/// memory on use, and the first client's face makes the first. CONTROL: the client's row. Turned
-/// red by an open that makes the first row whoever takes it (`direct::count_face_rows`).
-#[cfg(wz_on_use)]
-#[test]
-fn an_on_use_listener_makes_its_first_row_at_its_first_client() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        // One face at most: a port with room for another makes the next one's row as it looks.
-        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 1);
-        assert_eq!(listener.faces_made(), 0, "no row at the open");
-        let _client = world_client(&sim, &endpoint, 3, 0xc1);
-        sim.turns_until("the client's face", || listener.faces_up() == 1);
-        assert_eq!(listener.faces_made(), 1, "CONTROL: the client's row");
-    });
-}
-
 /// A listener's reads of a client's puts, each found by the read's wait and read by the face's
 /// step with no look, run no turn of the session's own for the wait: what the wait found is marked
 /// where its readers read it (`Session::mark_found`), and the session's entry is served where it
