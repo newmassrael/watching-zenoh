@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The directory where scripts/size-verdict.sh keeps the receipts and the differences it read never let go of anything: it held 5.5 GB, the oldest file 19 days old, and grew by up to 1.4 GB a day. It now keeps what was used last, up to 2 GB. The body is the one that bounds the planner's records (plan_store.py), which counts a read as a use; no second one was written.
+
+A receipt let go costs nothing that matters: bx keeps the product it was read from, and the next verdict lays it again.
+'''
+changes = '''
+- plan_store.bounded names a directory outside the planner's store as one to be bounded; its lock and its count stand beside it.
+- size_verdict.py writes a receipt through it, which lets go of the least recently used past the limit, and marks as used each receipt a verdict reads.
+- WZ_PLAN_STORE_LIMIT_SIZE_RECEIPTS moves the limit.
+'''
+verification = '''
+- plan_store.py --selftest and size_verdict.py --selftest pass, the second with verdicts of the script itself over a repository and a bx of its own. Four changes of the new lines, each made alone, are red.
+- 2 GB holds the last two days: the files of the last 24 hours were 1386 MB, those of the day before 562 MB.
+- Of 18 static gates 17 pass. The feature surface census is red on main itself: wz-capi-port's addressed-tokens has no row.
+- Not run: the trim over the real directory. The first receipt written after the landing lets go of some 3.7 GB.
+'''
+carry = '''
+- The oracles are not bounded by this: they are let go by age, 14 days without use, and only as another is published. One is a directory whose files are of use together, which a trim by file would break. They hold 15 GB on the workstation, of which 6.7 GB are cargo's build directories, which nothing lets go of.
+- A difference read by hand is not marked as used.
+- plan_store.py is part of the lanes' reader, so each machine reads the lanes' analyses once more after this lands.
+'''
