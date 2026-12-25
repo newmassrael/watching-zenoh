@@ -2046,14 +2046,13 @@
 "wz-capi-coop:tests::atomic_tx::on_a_group:::6b8e13d4 udp-listen" = ""
 
 # The same tests where each face and group has its own send place, with a publish limited to a set of
-# links (`link-sets`) and the search of two threads' schedules (`model`).
+# links (`link-sets`).
 "wz-capi-coop:tests::atomic_tx::on_a_group:::b05d7e92" = "wz-capi-coop|hook|tests::atomic_tx::on_a_group::|"
 "wz-capi-coop:tests::atomic_tx::on_a_group:::b05d7e92 app-transport" = ""
 "wz-capi-coop:tests::atomic_tx::on_a_group:::b05d7e92 atomic-tx" = ""
 "wz-capi-coop:tests::atomic_tx::on_a_group:::b05d7e92 group" = ""
 "wz-capi-coop:tests::atomic_tx::on_a_group:::b05d7e92 link-sets" = ""
 "wz-capi-coop:tests::atomic_tx::on_a_group:::b05d7e92 listen" = ""
-"wz-capi-coop:tests::atomic_tx::on_a_group:::b05d7e92 model" = ""
 "wz-capi-coop:tests::atomic_tx::on_a_group:::b05d7e92 multicast-beside-unicast" = ""
 "wz-capi-coop:tests::atomic_tx::on_a_group:::b05d7e92 multicast-send-hold" = ""
 "wz-capi-coop:tests::atomic_tx::on_a_group:::b05d7e92 udp-listen" = ""
@@ -2071,6 +2070,18 @@
 "wz-capi-coop:tests::atomic_tx::on_a_group:::d4793f1c std" = ""
 "wz-capi-coop:tests::atomic_tx::on_a_group:::d4793f1c threads" = ""
 "wz-capi-coop:tests::atomic_tx::on_a_group:::d4793f1c udp-listen" = ""
+
+# Two threads' puts to that group under the model checker (`tests::atomic_tx::on_a_group::searches::`),
+# whose drawn sample of schedules takes 50 seconds in a debug build.
+"wz-capi-coop:tests::atomic_tx::on_a_group::searches:::9ac4e605" = "wz-capi-coop|lane|tests::atomic_tx::on_a_group::searches::|"
+"wz-capi-coop:tests::atomic_tx::on_a_group::searches:::9ac4e605 app-transport" = ""
+"wz-capi-coop:tests::atomic_tx::on_a_group::searches:::9ac4e605 atomic-tx" = ""
+"wz-capi-coop:tests::atomic_tx::on_a_group::searches:::9ac4e605 group" = ""
+"wz-capi-coop:tests::atomic_tx::on_a_group::searches:::9ac4e605 listen" = ""
+"wz-capi-coop:tests::atomic_tx::on_a_group::searches:::9ac4e605 model" = ""
+"wz-capi-coop:tests::atomic_tx::on_a_group::searches:::9ac4e605 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::atomic_tx::on_a_group::searches:::9ac4e605 multicast-send-hold" = ""
+"wz-capi-coop:tests::atomic_tx::on_a_group::searches:::9ac4e605 udp-listen" = ""
 
 # The publish through the gate of the next leg, in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`),
 # where every face is sent under the session's lock and the all-or-none promise is made under it:
