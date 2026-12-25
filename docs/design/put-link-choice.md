@@ -1025,3 +1025,46 @@ zenoh-pico, each step recording that it did not grow.
 
 The IPC each step wins is measured with its Ir: d9 reads stores, locked operations and cycles a
 message on the publishing thread beside callgrind's Ir.
+
+### 12.7 LC-K: a publisher's write that names nodes or asks a report, sent from its kept plan
+
+A publisher's put that names a list of nodes, or asks what became of it on each link, had options made
+of it and went the general way: the options judged, the session taken, the faces walked and a leg
+built for each, at every put. The kept plan already holds what that work finds, for every face the
+publisher reaches. What the plan does not say is each face's node and slot, which the face's own words
+say.
+
+**What it is measured against.** Sixteen puts gathered in one batch, instructions and first-level
+misses, wz against the reference, main 98c14191105:
+
+| cell | instructions | misses |
+|---|---:|---:|
+| a delete with a report | 75,770 / 49,586 | 3,407 / 907 |
+| a put to one node of four, chosen | 115,477 / 114,450 | 3,102 / 1,875 |
+| the same with a report | 120,677 / 114,994 | 3,381 / 1,876 |
+
+**What pico does.** Nothing of the two asks: its put goes to every peer
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg(`), and
+answers one code for all of them. So the bound is a bare put's body and, for each face, one comparison
+of a node and one entry noted.
+
+**The structure.** The write states its asks beside its levels and its body (`WriteOwn::asks`, one word,
+empty for a write that asks nothing). `put_prepared` reads them once, after the plan is read and before
+the kept put is made: a face the list does not name is dropped from the send (`Session::narrow_kept`),
+and each face left has its entry noted before any is sent, so the report's order is the general way's. A leg settles its entry as
+the general way's does, by the same two bodies (`ReportedLegs`), and reads the report off the kept put
+itself (`KeptPut::beside`), so a leg is handed down as two words whatever is asked. The plan is kept
+for every face the publisher reaches, never for the faces of the list that made it. A set sent to all of
+its nodes or none is judged before anything is sent and goes the general way, as does a write of an entity declared for
+one node.
+
+**What it deletes.** Little, and said so: the options made of a publisher's put for these two asks at the
+pico door, and `WriteStatements::states_levels_alone`, whose question `goes_by_plan` asks. The general way
+stays for a session's own puts, a set, a group and an attachment stated beside the write.
+
+**What it costs a put that asks nothing.** The word of its asks read once, the place of a report written
+once and read after each send (LC-K2; the first step carried the report in each leg by value). The kept
+put lies in the frame of the call that sends it, made there of its head, its payload and its body
+(`HeadPut::of`, `HeadPut::saying`, `KeptPut::of`), so nothing is handed to a body that calls its sender
+back (LC-K3). **RAM:**
+one byte a face for its link's slot, in room the row's alignment leaves, in a build with `link-sets` alone.

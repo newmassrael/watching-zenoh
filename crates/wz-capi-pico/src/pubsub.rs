@@ -2487,11 +2487,13 @@ impl WriteFilter {
                     if let Some(facts) = self.facts(engine).filter(|facts| {
                         !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more()
                     }) {
+                        let asks = stated.and_then(WriteStatements::asks);
                         let own = WriteOwn {
                             levels: stated.map_or(OwnLevels::NONE, |stated| {
                                 stated.own_levels(facts.levels())
                             }),
                             body,
+                            asks: asks.as_ref(),
                         };
                         let put = engine.publish_filtered(
                             self.id(),
@@ -5353,7 +5355,7 @@ pub(crate) unsafe fn write_family(
                 && held_payload(payload).is_none_or(|held| held.flat().is_some());
             if !asked
                 && retry == DoorRetry::NONE
-                && stated.is_none_or(WriteStatements::states_levels_alone)
+                && stated.is_none_or(WriteStatements::goes_by_plan)
             {
                 if let Some(answer) = kept_write(publisher, payload, write.kind, &parts, stated) {
                     return answer;
@@ -5428,10 +5430,11 @@ pub(crate) unsafe fn write_family(
 /// take of its filter kept, as a bare put is ([`bare_put`]), with what the parts carry after its
 /// key and riding by the levels `stated` lays over the publisher's where it states any. The payload
 /// is read where the program holds it, in however many pieces, and spent once the write is
-/// answered. `stated`, where a door states anything, states its levels alone
-/// ([`WriteStatements::states_levels_alone`]) and is told what became of the write. `None`, with
-/// nothing sent and the payload not spent, for what the family answers: no plan, no payload for a
-/// put, an attachment refused its join, or levels the options state.
+/// answered. `stated`, where a door states anything, states its levels and what it asks of the faces
+/// alone ([`WriteStatements::goes_by_plan`]) and is told what became of the write. `None`, with
+/// nothing sent and the payload not spent, for what the family answers: no plan, as a publisher
+/// addressed to one node keeps none, no payload for a put, an attachment refused its join, levels
+/// the options state, or nodes named on a session that lets none be addressed.
 ///
 /// # Safety
 /// As [`bare_put`]'s, `payload` read only for a put.
@@ -5450,10 +5453,20 @@ unsafe fn kept_write(
         // SAFETY: the caller's.
         unsafe {
             on_plan(publisher, |engine, filter, facts| {
+                // A write that names nodes is refused by the family where its session lets none be
+                // addressed.
+                #[cfg(feature = "publication-targets")]
+                if stated.is_some_and(WriteStatements::names_nodes)
+                    && !PublisherBits(facts.word().load(Ordering::Relaxed)).admits_targets()
+                {
+                    return None;
+                }
+                let asks = stated.and_then(WriteStatements::asks);
                 let own = WriteOwn {
                     levels: stated
                         .map_or(OwnLevels::NONE, |stated| stated.own_levels(facts.levels())),
                     body: body.as_ref(),
+                    asks: asks.as_ref(),
                 };
                 engine.publish_kept_own(filter, run, facts, &own)
             })
@@ -5680,7 +5693,7 @@ unsafe fn send_on_publisher<'a>(
     if retry.is_some() && !handle.publisher.admits_retry(&handle.engine) {
         return crate::result::ZEXT_ERR_POLICY_OFF;
     }
-    let mut opts = (retry.is_some() || stated.is_some_and(|stated| !stated.states_levels_alone()))
+    let mut opts = (retry.is_some() || stated.is_some_and(|stated| !stated.goes_by_plan()))
         .then(|| parts.options(kind, levels));
     // Options made carry the body themselves.
     let body =

@@ -1,0 +1,15 @@
+title = "a kept put reads its faces where its plan holds them, and asks what a failure means of a failure"
+design = "docs/design/put-link-choice.md"
+section = "12.7"
+status = "branch"
+branch = "rxs-k4-1225"
+change = "I8e41c7b03fd96a25e0b7d4186fa2c95d3017be68"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged with LC-K3 on sixteen bare puts gathered in one thread, 20,358: of the 42 a put owed at cc7750c27f8
+# LC-K3 is read to give 23 back. Estimated of this step, by the lines of legs_unheld there: about 20 a put, the
+# faces copied once more (5), the bits of an empty set counted out of line (8) and the send that failed nothing
+# asked what its failure means, with the session's policy read for it (8). Not measured yet.
+deletes = ["the second copy of a plan's faces in each kept put", "leg_failure's reading of a send that did not fail"]
+after = ["LC-K3"]

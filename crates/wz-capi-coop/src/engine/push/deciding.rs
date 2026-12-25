@@ -167,19 +167,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // written from, one with options among them.
             let head = row.and_then(|row| row.plain()).and_then(|way| way.head);
             let way = row.and_then(|row| row.plain_params());
+            // A group is no one node's link, and reaches none. A node whose link's gate is closed is
+            // not reached now.
+            #[cfg(feature = "publish-targets")]
+            let unreached =
+                |target: wz_session_core::peer_target::Target<'_>,
+                 destination: wz_session_core::locality::Locality| {
+                    let reach =
+                        key.reach_of(Reach::new(statements::of_put(put.links(), key.links), None));
+                    target.unreached(own.under(destination), |node| {
+                        destination.allows_remote()
+                            && core.up_wires_on(reach.to_nodes(node)).next().is_some()
+                    })
+                };
             let params = match put.by {
                 PutBy::Options(opts) => {
                     #[cfg(feature = "publish-targets")]
                     if opts.target_nodes().is_some() {
-                        // A group is no one node's link, and reaches none. A node whose link's gate is
-                        // closed is not reached now.
-                        let reach = key
-                            .reach_of(Reach::new(statements::of_put(put.links(), key.links), None));
-                        let remote = opts.allowed_destination.allows_remote();
-                        let own = own.under(opts.allowed_destination);
-                        if opts.target().unreached(own, |node| {
-                            remote && core.up_wires_on(reach.to_nodes(node)).next().is_some()
-                        }) {
+                        let destination = opts.allowed_destination;
+                        if unreached(opts.target(), destination) {
                             return PutGoes::Unsent(Answer::NodesUnreached);
                         }
                     }
@@ -189,15 +195,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The way is read off the levels the row's facts word keeps, which the put rides
                 // by: one reading of the entity's facts, which nothing judges twice. One that
                 // states levels of its own is plain where the entity's is, and rides by those.
-                PutBy::Bare(_, own) => {
+                PutBy::Bare(_, brings) => {
                     let Some(mut rides) = way else {
                         return PutGoes::Unsent(Answer::NotPlain);
                     };
-                    if let Some(levels) = own.levels.get() {
+                    if let Some(levels) = brings.levels.get() {
                         let Some(own) = levels.plain_params() else {
                             return PutGoes::Unsent(Answer::NotPlain);
                         };
                         rides = own;
+                    }
+                    #[cfg(wz_kept_lists)]
+                    if let Some(nodes) = brings.asks.and_then(|asks| asks.nodes()) {
+                        let list = wz_session_core::peer_target::Target::Nodes(nodes);
+                        if unreached(list, rides.destination) {
+                            return PutGoes::Unsent(Answer::NodesUnreached);
+                        }
                     }
                     rides
                 }

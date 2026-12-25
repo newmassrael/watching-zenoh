@@ -1742,7 +1742,9 @@ pub enum FilteredWrite<'a> {
     ///
     /// `WriteOwn::NONE` beside them for a put of its payload alone that rides as they say. Levels of
     /// the write's own are the facts' with what the write states laid over: their destination is the
-    /// facts'. The plain way the row keeps stays the entity's.
+    /// facts'. The plain way the row keeps stays the entity's. What the write asks of the faces it
+    /// goes to (`WriteOwn::asks`) is carried by an engine that names each face of a kept plan; one
+    /// that does not answers [`FilteredPut::NotPlain`], for the options that state it.
     Bare(
         &'a FilterFacts,
         wz_session_core::publish_options::WriteOwn<'a>,
