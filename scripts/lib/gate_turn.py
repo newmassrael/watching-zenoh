@@ -32,7 +32,15 @@ as it goes (`last_line`), and the lines before it say why of each. Where the nam
 for are told by the code of each (`code_of`), four letters and figures. It says too how long the unit ran, how much of that went
 before its first leg and which leg took longest (`Times`): bx keeps when a unit was answered and not when it began, so
 without it the wait for a machine and the run read as one. `postsubmit_forms.py --show` reads it back
-(`read_last`) and puts each gate in its table by its own name."""
+(`read_last`) and puts each gate in its table by its own name.
+
+## A leg that hangs
+
+The legs of a unit share one run, so one that never ends would take the answers of all with it: bx ends a run that has
+said nothing for half an hour and keeps the last line it printed, which names a leg that passed. So a unit whose
+processes have neither printed nor worked for `IDLE_SECS` is ended here. The legs that ended are judged as they said,
+the one that hangs is red with the commands its processes are waiting in (`waiting`), and one the run did not reach is
+red as not judged."""
 
 from __future__ import annotations
 
@@ -43,13 +51,17 @@ import io
 import itertools
 import json
 import os
+import queue
 import re
+import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import zlib
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Iterable, NamedTuple
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -76,6 +88,12 @@ CODE_LENGTH = 4
 GATE_LINES = 200
 #: How many of a unit's longest legs are printed.
 LONGEST = 10
+#: How long a unit stands still before it is ended, in seconds: bx ends one that says nothing for half an hour. The share
+#: of a core under which it stands still is above what the loops that wait for a leg take: a unit bx ended had used 16 s
+#: of CPU in half an hour. And how often it is looked at.
+IDLE_SECS, IDLE_SHARE, LOOK_SECS = 300.0, 0.02, 5.0
+#: How many of the commands a hung run waits in are said, and how much of each.
+ENDS_SAID, WORDS_OF_ONE = 3, 90
 _SAID = re.compile(r"^gates: (\d+) of \d+ red(?: in \d+ s[^:]*)?: (.*)$")
 _MORE = re.compile(r"^\+(\d+) more$")
 _CODED = re.compile(rf"^\+(\d+): ((?:[0-9a-z]{{{CODE_LENGTH}}} ?)+?)(?: \+(\d+) more)?$")
@@ -193,6 +211,10 @@ class Times:
         elif leg in self._open:
             self.legs[leg] = self._clock() - self._from - self._open.pop(leg)
 
+    def running(self) -> dict[str, float]:
+        """How long each leg that began and has not ended has run."""
+        return {leg: self._clock() - self._from - began for leg, began in self._open.items()}
+
     def longest(self) -> list[tuple[str, float]]:
         return sorted(self.legs.items(), key=lambda leg: (-leg[1], leg[0]))
 
@@ -301,16 +323,125 @@ def run_asked(legs: list[str], ran: dict[str, list[str]], hosted: dict[str, runc
     return answers(asked.stdout, gates, times)
 
 
+class Process(NamedTuple):
+    """One process of a run: its parent, the CPU seconds it and the children it waited for used, and its command."""
+
+    parent: int
+    cpu: float
+    words: str
+
+
+def processes_of(root: int, proc: Path = Path("/proc")) -> dict[int, Process]:
+    """The process `root` and all it started, by their ids, as `proc` says them now."""
+    tick = os.sysconf("SC_CLK_TCK")
+    every: dict[int, Process] = {}
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+            command = (entry / "cmdline").read_bytes().decode("utf-8", "replace")
+        except OSError:
+            continue
+        # The name, in parentheses, may hold a blank or a parenthesis of its own.
+        name, _, rest = stat.partition("(")[2].rpartition(")")
+        fields = rest.split()
+        words = [word.rpartition("/")[2] or word for word in command.split("\0") if word]
+        every[int(entry.name)] = Process(int(fields[1]), sum(map(int, fields[11:15])) / tick, " ".join(words) or name)
+    found = {pid: every[pid] for pid in [root] if pid in every}
+    grown = True
+    while grown:
+        more = {pid: one for pid, one in every.items() if pid not in found and one.parent in found}
+        found.update(more)
+        grown = bool(more)
+    return found
+
+
+def waiting(run: dict[int, Process]) -> str:
+    """What the processes of a run that stands still wait in: the commands of those that started none that still runs."""
+    parents = {one.parent for one in run.values()}
+    ends = list(dict.fromkeys(run[pid].words[:WORDS_OF_ONE] for pid in sorted(run) if pid not in parents))
+    return "; ".join(ends[:ENDS_SAID]) + (f"; {len(ends) - ENDS_SAID} more" if len(ends) > ENDS_SAID else "")
+
+
+class Still:
+    """How long a run has stood still: since it last printed, or its processes last worked `IDLE_SHARE` of a core."""
+
+    def __init__(self, now: float, idle: float) -> None:
+        self.idle, self._from, self._cpu = idle, now, 0.0
+
+    def heard(self, now: float) -> None:
+        self._from, self._cpu = now, -1.0
+
+    def looked(self, now: float, cpu: float) -> bool:
+        """Whether the run, which has used `cpu` seconds in all, has stood still for `idle` seconds. Fewer than before is a
+        process that ended and was waited for by none of the run."""
+        if self._cpu < 0 or cpu < self._cpu or cpu - self._cpu > IDLE_SHARE * self.idle:
+            self._from, self._cpu = now if self._cpu >= 0 else self._from, cpu
+        return now - self._from >= self.idle
+
+
+class Hung(Exception):
+    """A run was ended for standing still; it says what its processes waited in."""
+
+
+def call_watching(argv: list[str], env: dict[str, str], feed: Callable[[str], None], idle: float, look: float) -> int:
+    """Run `argv` as `runci_plan.call_feeding` does. One that stands still for `idle` seconds is ended, and `Hung` raised."""
+    sys.stdout.flush()
+    child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE)
+    assert child.stdout is not None
+    lines: queue.SimpleQueue[bytes] = queue.SimpleQueue()
+    # What a run leaves behind may hold its stream open, so the reader is not waited for.
+    threading.Thread(target=lambda out: [lines.put(line) for line in iter(out.readline, b"")] + [lines.put(b"")],
+                     args=(child.stdout,), daemon=True).start()
+    still = Still(time.monotonic(), idle)
+    while True:
+        try:
+            line = lines.get(timeout=look)
+        except queue.Empty:
+            run = processes_of(child.pid)
+            if not still.looked(time.monotonic(), sum(one.cpu for one in run.values())):
+                continue
+            for pid in run:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            child.wait()
+            raise Hung(waiting(run)) from None
+        if not line:
+            return child.wait()
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+        still.heard(time.monotonic())
+        feed(line.decode("utf-8", "replace"))
+
+
+def hung_reds(legs: list[str], said: dict[str, str], shown: dict[str, str], ran: dict[str, float], waits: str) -> dict[str, str]:
+    """The reds of a run ended for standing still: `said` is the last word of each leg, `shown` why each red leg is that
+    the run had shown, and `ran` how long each leg that had not ended ran."""
+    hung = [leg for leg, word in said.items() if word == leg_words.BEGAN]
+    reds = {leg: f"hung, {ran.get(leg, 0):.0f} s after it began, in: {waits}" for leg in hung}
+    reds.update({leg: shown.get(leg) or f"it failed, and its words were held behind {', '.join(hung) or 'the run'}"
+                 for leg, word in said.items() if word == leg_words.FAILED})
+    reds.update({leg: f"not judged: {', '.join(hung) or 'the run'} hung" for leg in legs if leg not in said})
+    return reds or {LANE: f"hung with no leg running, in: {waits}"}
+
+
 def run_legs(unit: str, legs: list[str], hosted: dict[str, runci_plan.Hosted], times: Times) -> dict[str, str]:
     """The reds of `legs`, run by the lane's own ledger as one part of it."""
     red = leg_words.RedLegs(LANE)
+    ledger: list[str] = []
 
     def feed(line: str) -> None:
         times.feed(line)
         red.feed(line)
+        if leg_words.LEG_SAID.search(line):
+            ledger.append(line.rstrip())
 
-    code = runci_plan.run_lane(LANE, hosted, unit.partition(":")[2], legs=legs,
-                               call=lambda _lane, argv, env: runci_plan.call_feeding(argv, env, feed))
+    try:
+        code = runci_plan.run_lane(LANE, hosted, unit.partition(":")[2], legs=legs,
+                                   call=lambda _lane, argv, env: call_watching(argv, env, feed, IDLE_SECS, LOOK_SECS))
+    except Hung as err:
+        return hung_reds(legs, leg_words.legs_said("\n".join(ledger), LANE), red.reds, times.running(), str(err))
     return red.ended(code)
 
 
@@ -450,6 +581,53 @@ def selftest() -> int:
     bare.feed("provisioning failed")
     expect("a run that failed no leg is red for what it said", bare.ended(3) == {LANE: "provisioning failed"}, bare.reds)
     expect("and one that passed is not", leg_words.RedLegs(LANE).ended(0) == {})
+
+    # Red if a run that works in silence is taken for one that hangs, or one whose loop wakes to look is taken for work.
+    still = Still(0.0, 300.0)
+    seen = [still.looked(at, cpu) for at, cpu in ((100.0, 1.0), (299.0, 5.0), (301.0, 6.5), (600.0, 9.0), (602.0, 10.0))]
+    expect("a run stands still once it neither printed nor worked for so long", seen == [False, False, False, False, True], seen)
+    still.heard(700.0)
+    seen = [still.looked(at, cpu) for at, cpu in ((710.0, 20.0), (999.0, 21.0), (1000.0, 21.0))]
+    expect("what it prints is a sign of life, and its work is counted from there", seen == [False, False, True], seen)
+    still.heard(2000.0)
+    seen = [still.looked(at, cpu) for at, cpu in ((2010.0, 50.0), (2299.0, 40.0), (2301.0, 40.0))]
+    expect("so is a process that ended", seen == [False, False, False], seen)
+
+    with tempfile.TemporaryDirectory() as made:
+        for pid, name, parent, ticks, command in ((7, "run-ci.sh", 1, 3, "bash\0scripts/run-ci.sh\0"), (8, "a (b) c", 7, 5, "python3\0/x/y/leg_output.py\0--leg\0cut\0"),
+                                                  (9, "tail", 8, 0, "sleep\0" "60\0"), (10, "gone", 7, 0, ""), (11, "other", 1, 900, "other\0")):
+            (at := Path(made, str(pid))).mkdir()
+            (at / "stat").write_text(f"{pid} ({name}) S {parent} 0 0 0 0 0 0 0 0 0 {ticks} 0 0 0 20 0\n", encoding="utf-8")
+            (at / "cmdline").write_bytes(command.encode())
+        Path(made, "self").mkdir()
+        tree = processes_of(7, Path(made))
+    expect("a run's processes are those it started", sorted(tree) == [7, 8, 9, 10] and tree[8].cpu == 5 / os.sysconf("SC_CLK_TCK"), tree)
+    expect("it waits in those that started none", waiting(tree) == "sleep 60; gone", waiting(tree))
+    expect("the commands past the room are counted", waiting({n: Process(0, 0.0, f"c{n}") for n in range(1, 6)}) == "c1; c2; c3; 2 more")
+
+    heard: list[str] = []
+    with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
+        ended = call_watching(["bash", "-c", "echo one; echo two; exit 3"], dict(os.environ), heard.append, 60.0, 0.05)
+        try:
+            call_watching(["bash", "-c", "echo three; sleep 61 & wait"], dict(os.environ), heard.append, 0.5, 0.05)
+            waits = "it was not ended"
+        except Hung as err:
+            waits = str(err)
+    expect("a run is read to its end and its exit handed back", (ended, heard) == (3, ["one\n", "two\n", "three\n"]), (ended, heard))
+    expect("one that stands still is ended and says in what", waits == "sleep 61", waits)
+
+    said = {"a": "passed", "b": "failed", "c": "began", "d": "failed"}
+    told = hung_reds(["a", "b", "c", "d", "e"], said, {"b": "b: FAIL"}, {"c": 320.4}, "sleep 61")
+    expect("a hung run says which leg, and keeps what the others said",
+           list(told.items()) == [("c", "hung, 320 s after it began, in: sleep 61"), ("b", "b: FAIL"),
+                                  ("d", "it failed, and its words were held behind c"), ("e", "not judged: c hung")], told)
+    # Red if a run ended between two legs passes for having no red leg.
+    expect("one with no leg running is red too", hung_reds(["a"], {"a": "passed"}, {}, {}, "x") == {LANE: "hung with no leg running, in: x"})
+    now[0] = 400.0
+    times = Times(lambda: now[0])
+    times.feed(f"runci legs began: {LANE} a")
+    now[0] = 420.0
+    expect("a leg that has not ended says how long it ran", times.running() == {"a": 20.0}, times.running())
 
     def fails(_unit: str, _legs: list[str], _times: Times) -> dict[str, str]:
         raise ValueError("no machine")

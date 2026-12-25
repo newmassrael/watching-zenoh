@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A unit of the static gates that stands still is ended by itself and says which leg hangs and what its processes wait in. In three turns running, one of the five units was ended by the fleet for saying nothing, and the line kept of it was that of a leg that had passed, so the verdicts of its other 124 legs were lost and the leg at fault was not named. The unit now watches what its run prints and the CPU its processes use; five minutes of neither ends it, the legs that ended are judged as they said, the one that hangs is red with the commands it waits in, and a leg not reached is red as not judged.
+'''
+changes = '''
+- scripts/lib/gate_turn.py: call_watching ends a run that stands still, and hung_reds says each leg's verdict
+- docs/deterministic-tests/python-system-layer.tsv: a row for its selftest, whose subject is a run on the host
+'''
+verification = '''
+- gate_turn selftest: 46 cases pass, a run that sleeps ended and named among them
+- the static gates a branch runs before it lands: exit 0
+'''
+carry = '''
+- Why the leg runci_legs_runtime hangs in the fleet and not on a hosted runner is not known; the next turn's line says what it waits in
+'''
