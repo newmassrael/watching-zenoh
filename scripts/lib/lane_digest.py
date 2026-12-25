@@ -70,7 +70,8 @@
                                        of its own (`postsubmit.LaneReader`)
     python3 scripts/lib/lane_digest.py --digest ID  [--rev R] [--decls-from D]
     python3 scripts/lib/lane_digest.py --digests    [--rev R]             `<id> <digest>` a unit a line
-    python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON
+    python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON, with the
+                                       directories the unit reads whole and what names each
     python3 scripts/lib/lane_digest.py --explain ID --base B [--head H]
                                        why the unit moves or not: its key's parts that differ,
                                        and of each input that moved what made it one (`_origin`)
@@ -1000,6 +1001,8 @@ _GLOB_WORD = re.compile(r"(?<![A-Za-z0-9_./*?${}-])((?:\$\{?[A-Za-z_]\w*\}?/)?[A
 _ROOT_NAME = re.compile(r"\$\{?(?:ROOT|REPO|repo|root|PWD|REPO_ROOT|repo_root)\}?/([A-Za-z0-9_.-]+)(?![A-Za-z0-9_./-])")
 #: The pathspecs of a git command: the words after its `--` (`git diff --name-only -- out`).
 _GIT_PATHSPEC = re.compile(r"\bgit\b(?:[ \t]+(?!--[ \t])[^\s;&|)<>]+)*?[ \t]+--[ \t]+([^\n;&|)<>]*)")
+#: The variable a `git -C` moves to, whose directory its pathspecs are read from.
+_GIT_AT = re.compile(r"[ \t]-C[ \t]+[\"']?\$\{?([A-Za-z_]\w*)")
 #: A word a `cd` or `pushd` moves to: where a command runs, which names what it reads itself.
 _MOVES_TO = re.compile(r"\b(?:cd|pushd)[ \t]+[\"']?$")
 
@@ -4195,7 +4198,8 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     reaches (`python_runs_refs`).
     A shell text names a directory as a name and a slash too (`out/`, `_DIR_WORD`), as one name
     under a root variable (`"$ROOT/deploy"`, `_ROOT_NAME`) and as a git pathspec, a glob of one the
-    files git matches (`_GIT_PATHSPEC`, `pathspec_regex`), which git reads and does not run; the
+    files git matches (`_GIT_PATHSPEC`, `pathspec_regex`), which git reads and does not run, where a
+    `.` under `git -C "$X"` is the directory X holds, named by the text that gives it; the
     directory a `cd` moves to is where a command runs, not a name of what it reads (`_MOVES_TO`).
     A path with a wildcard names the files it matches (`glob_paths`), in any kind of text. In a
     script read `whole`, a variable only it can read names its path where it is used
@@ -4248,12 +4252,16 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
         for m in (*_DIR_WORD.finditer(body), *_ROOT_NAME.finditer(body), *_globs(body)):
             if named(m.start(1)) and not moves_to(m.start()):
                 take(m.group(1), True)
+        located = _located(body, base)
         for m in _GIT_PATHSPEC.finditer(body):
             if not named(m.start()):
                 continue
+            moved = _GIT_AT.search(body, m.start(), m.start(1))
             for word in m.group(1).split():
                 spec = word.strip("\"'")
                 if not spec or "$" in spec or "`" in spec or spec.startswith(":"):
+                    continue
+                if spec in (".", "./") and moved is not None and moved.group(1) not in located:
                     continue
                 if any(c in spec for c in "*?["):
                     rx = pathspec_regex(posixpath.normpath(spec) if not spec.endswith("/") else spec)
@@ -5763,16 +5771,35 @@ _CRATE_REACH: dict[tuple[str, str, bytes, str], tuple["_CrateReach", tuple]] = {
 
 class _CrateReach(NamedTuple):
     """What every part of one crate of an `INPUT_PARTED` lane reads alike: of the whole lane's
-    files, those of the crate's closure and those outside every local package (`files`), with
-    the closure's gitlinks and lock, the root of its workspace, the crate's own sources under
-    `src/` and what each of them says (`doc_part_sources.facts`). A part then only leaves out
-    the sources its feature does not select."""
+    files, those of the crate's closure, those they name (`lane_graph.named_reach`) and those
+    outside every local package that something other than a build made an input (`_not_built`)
+    (`files`), with the closure's gitlinks and lock, the root of its workspace, the crate's own
+    sources under `src/` and what each of them says (`doc_part_sources.facts`). A part then only
+    leaves out the sources its feature does not select."""
     root: str
     files: frozenset[str]
     links: dict[str, str]
     lock: list[str]
     sources: frozenset[str]
     facts: dict
+    #: the sources whose names decided `files`
+    reads: frozenset[str]
+
+
+def _not_built(ctx: Ctx, a: Analysis) -> Callable[[str], bool]:
+    """Whether an input of the analysis `a` is one for more than the build of a package (`Analysis.why`):
+    a text names it or a directory above it, the entry declares it, the lane asks cargo about the
+    graph it is read for or runs cargo fmt over it, or it is the dispatch script."""
+    places = {k[len("named:"):] for k in a.why if k.startswith("named:")}
+    held = {RUNCI}
+    for k in a.why:
+        if k.startswith("glob:"):
+            held.update(ctx.tree.glob(k[len("glob:"):]))
+    if "graph" in a.why:
+        held |= lane_graph.manifest_inputs(ctx.tree)[0]
+    if "format" in a.why:
+        held |= lane_graph.format_inputs(ctx.tree)[0]
+    return lambda path: "" in places or path in held or lane_graph._held(path, places)
 
 
 def _locally(ctx: Ctx) -> Callable[[str], bool]:
@@ -5810,14 +5837,20 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
 
     def made() -> _CrateReach:
         reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
-        local = _locally(ctx)
+        local, other = _locally(ctx), _not_built(ctx, whole)
+        kept = whole.files & reach
+        # What a dependency's test code names no build of the part's crate opens.
+        dropped, views = lane_graph.test_free(tree, ctx.spaces, {root: {key}}, set(kept))
+        named, named_links = lane_graph.named_reach(tree, ctx.spaces, kept - dropped, {**whole.views, **views})
         dirs = ctx.spaces[root].packages[key].dirs
         sources = frozenset(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
         # A member's part keeps every source, so what each says is never asked.
         read = {} if by_member else doc_part_sources.facts({p: tree.text(p) or "" for p in sorted(sources)})
-        return _CrateReach(root, frozenset(p for p in whole.files if p in reach or not local(p)),
-                           {p: c for p, c in whole.links.items() if p in reach_links},
-                           sorted({f"{root}: {e}" for e in reach_lock}), sources, read)
+        return _CrateReach(root, frozenset(p for p in whole.files
+                                           if p in kept or p in named or (not local(p) and other(p))),
+                           {p: c for p, c in whole.links.items() if p in reach_links or p in named_links},
+                           sorted({f"{root}: {e}" for e in reach_lock}), sources, read,
+                           frozenset(p for p in kept | named if p.endswith((".rs", ".py"))))
 
     return git_tree.kept(_CRATE_REACH, memo, made), feature
 
@@ -6042,12 +6075,12 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str,
             whole: Analysis) -> tuple[Analysis, frozenset[str], frozenset[str]]:
     """(the analysis of a part `<crate>.<feature>` of an `INPUT_PARTED` lane, the paths whose
     content decided it and those whose text did, as `_NarrowedAt` has them): the lane's whole
-    analysis less what the part does not read. The part builds the crate alone, so of the files of local
-    packages it keeps the crate's closure (`lane_graph.inputs`), and of the crate's own sources
-    under `src/` those `doc_part_sources.selected` names for the feature, or every one for a
+    analysis less what the part does not read. The part builds the crate alone, so of the files the
+    lane's builds read it keeps the crate's closure (`lane_graph.inputs`) and what that names, and of
+    the crate's own sources under `src/` those `doc_part_sources.selected` names for the feature, or every one for a
     part `<crate>` of a lane of `runci_plan.CRATE_PARTED`; its gitlinks and its lock are the
     closure's. Everything else of the lane's key (its scripts, its definitions, the files outside
-    every local package) is the whole lane's."""
+    every local package that its texts name) is the whole lane's."""
     if lane in runci_plan.LEG_TABLE_PARTED:
         return _leg_narrow(ctx, lane, part, whole)
     if lane in runci_plan.PRODUCT_PARTED:
@@ -6061,7 +6094,7 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str,
     return (Analysis(whole.runci, whole.scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
                      {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via,
                      whole.probes),
-            frozenset(), frozenset(crate.facts))
+            crate.reads, frozenset(crate.facts))
 
 
 def analyse_all(ctx: Ctx, wanted: list[tuple[str, str | None]]) -> None:
@@ -8735,6 +8768,31 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
                     frozenset(r.scripts) | frozenset(made.paths), why, dict(r.via)), definition
 
 
+def named_reads(root: Path, rev: str, unit: str) -> dict[str, dict]:
+    """What texts name of the tree for a unit at `rev`. `directories`: those it reads whole, widest
+    first ("" is the tree): of each, how many of the tree's files it holds and the texts that name
+    it, each with the text whose reading led there. A unit that names the tree is moved by every
+    change of it, though nothing of it is unread; what to narrow is what names it. A directory under
+    another listed is left out. `files`: the files named one by one, by the text that names them.
+    `others`: the inputs no text names, by what made them inputs (`_origin`)."""
+    ctx = context(root, rev)
+    a = _job_analysis(ctx, unit)[0] if unit.startswith(JOB_UNIT) else analyse(ctx, *_split_id(unit))
+    named = {k[len("named:"):]: v for k, v in a.why.items() if k.startswith("named:")}
+    dirs = [d for d in named if d == "" or d in ctx.dirs]
+    held = {d: len(list(ctx.tree.under(d))) for d in dirs}
+    files: dict[str, set[str]] = {}
+    for path, readings in named.items():
+        if path not in held:
+            for text, _parent in readings:
+                files.setdefault(text, set()).add(path)
+    return {"directories": {d: {"files": held[d], "named by": sorted(named[d])}
+                            for d in sorted(dirs, key=lambda d: (-held[d], d))
+                            if not any(o != "" and d.startswith(o + "/") for o in dirs)},
+            "files": {text: sorted(paths) for text, paths in sorted(files.items())},
+            "others": {why: {"files": len(paths), "first": paths[:5]} for why, paths in _grouped_origins(
+                ctx, a, sorted(p for p in a.files if f"named:{p}" not in a.why)).items()}}
+
+
 #: What a job builds that its steps do not say where this reader cannot read them, one entry a job.
 JOB_DECL = "scripts/lib/job_reads.toml"
 JOB_DECL_SCHEMA = "wz-job-reads/1"
@@ -9252,6 +9310,21 @@ def _origin(a: Analysis, path: str, graph: Callable[[], set[str]]) -> str:
     return "no reading of this analysis names it"
 
 
+def _grouped_origins(ctx: Ctx, a: Analysis, paths: Iterable[str]) -> dict[str, list[str]]:
+    """`paths` by what made each an input of `a` (`_origin`), in their order."""
+    held: list[set[str]] = []
+
+    def graph() -> set[str]:
+        if not held:
+            held.append(lane_graph.manifest_inputs(ctx.tree)[0])
+        return held[0]
+
+    grouped: dict[str, list[str]] = {}
+    for path in paths:
+        grouped.setdefault(_origin(a, path, graph), []).append(path)
+    return grouped
+
+
 def _origin_lines(root: Path, rev: str, lane_id: str, decls_from: str | None, paths: list[str]) -> list[str]:
     """For `explain`: what made each of `paths` an input of the unit at `rev`, the paths of one
     reason on one line; none where the unit is opaque there."""
@@ -9263,18 +9336,8 @@ def _origin_lines(root: Path, rev: str, lane_id: str, decls_from: str | None, pa
         return []
     if a.opaque:
         return []
-    held: list[set[str]] = []
-
-    def graph() -> set[str]:
-        if not held:
-            held.append(lane_graph.manifest_inputs(ctx.tree)[0])
-        return held[0]
-
-    grouped: dict[str, list[str]] = {}
-    for path in paths:
-        grouped.setdefault(_origin(a, path, graph), []).append(path)
     return [f"    {why}: {', '.join(items[:5])}" + (f" and {len(items) - 5} more" if len(items) > 5 else "")
-            for why, items in grouped.items()]
+            for why, items in _grouped_origins(ctx, a, paths).items()]
 
 
 def _explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvReader | None) -> str:
@@ -10049,6 +10112,23 @@ def selftest() -> int:
             expect("the way does not change with the order the importers are read in", why_back == why_two, why_back)
             fxj.commit({"scripts/job.sh": "cat docs/notes/a.md\n", "scripts/far.sh": None, "scripts/word.py": None,
                         "scripts/build.py": None, "scripts/tool.py": None})
+            # Red if a directory read whole is not said with its reader, one under it is said again, or
+            # a file named alone is not said under the text that names it.
+            wide = fxj.commit({"scripts/job.sh": "bash scripts/far.sh\ncat docs/notes/* deploy/table.json\n",
+                               "scripts/far.sh": "ls docs/\n"})
+            named_w = named_reads(fxj.root, wide, job_unit("w.yml", "plain"))
+            got_w = named_w["directories"]
+            # Red if an input no text names by its path has no origin said, or one named is said again.
+            expect("what else made an input of a file is said",
+                   any("under .github/actions/act/" in why and said["files"] == 2 for why, said in named_w["others"].items())
+                   and not any("deploy/table.json" in said["first"] for said in named_w["others"].values()), named_w["others"])
+            expect("a file a unit's text names is said under that text",
+                   "deploy/table.json" in named_w["files"].get("scripts/job.sh", []), named_w["files"])
+            expect("a directory a unit reads whole is said with its files and the text that names it",
+                   got_w["docs"] == {"files": sum(p.startswith("docs/") for p in FIXTURE),
+                                     "named by": [["scripts/far.sh", "scripts/job.sh"]]}
+                   and set(got_w) == {".github/actions/act", "docs"}, got_w)
+            fxj.commit({"scripts/job.sh": "cat docs/notes/a.md\n", "scripts/far.sh": None})
             jobs_at = [job_unit("w.yml", j) for j in ("plain", "win", "computed")]
             found = job_findings(fxj.root, jaway, jobs_at)
             decl_text = ('schema = "wz-job-reads/1"\n\n[[job]]\nid = "w.yml:computed"\npackages = ["crates:core"]\n'
@@ -11103,6 +11183,21 @@ def selftest() -> int:
         def dm(rev: str, unit: str) -> str:
             return digest(fx5.root, rev, unit, env_reader=reader)
 
+        # What a source names outside every package, by who names it: the lane's build of every
+        # member reads all three, a part of one member its own and what the lane's text names.
+        texts = {"captures/app.txt": "a\n", "captures/core.txt": "c\n", "captures/lane.txt": "l\n",
+                 "crates/app/src/main.rs": 'const A: &str = include_str!("../../../captures/app.txt");\nfn main() {}\n',
+                 "crates/core/src/b.rs": 'pub const C: &str = include_str!("../../../captures/core.txt");\n',
+                 RUNCI: member_files[RUNCI].replace("layer_w_workspace() {\n",
+                                                    "layer_w_workspace() {\n    cat captures/lane.txt\n")}
+        named = fx5.commit(texts, None)
+        after = {who: fx5.commit({**texts, f"captures/{who}.txt": "moved\n"}, None) for who in ("app", "core", "lane")}
+        moved = {who: sorted(m for m in ("app", "core") if dm(named, f"C1bz:{m}") != dm(rev, f"C1bz:{m}"))
+                 for who, rev in after.items()}
+        # Red if a part of one member reads what another member's source names (every part would run
+        # on a change of it), or leaves out what its own closure or the lane's text names.
+        expect("a member's part reads what its closure or the lane names outside the packages, and no other member's",
+               moved == {"app": ["app"], "core": ["app", "core"], "lane": ["app", "core"]}, moved)
         got = {
             "a source of the crate that gates nothing moves the member's part":
                 dm(start, "C1bz:core") != dm(plain_b, "C1bz:core"),
@@ -13117,6 +13212,14 @@ def selftest() -> int:
         # Red if the directory a `cd` moves to, or a variable's `$docs/`, is read as one the lane reads.
         expect("a directory a cd moves to or a variable holds is no path read",
                not any(p.startswith(("tool/", "docs/")) for p in pfiles["Dn"]), sorted(pfiles["Dn"]))
+    # Red if a `.` given to a git of another directory is read as the directory of the script: a
+    # library's check of a checkout its caller names would put all of scripts/lib in the key.
+    dot_tree = git_tree.MemoryTree({"scripts/lib/a.sh": "", "docs/x.md": ""})
+    dots = {text: names_in(text + "\n", "scripts/lib", dot_tree, frozenset({"scripts", "scripts/lib", "docs"}), "shell").dirs
+            for text in ('git -C "$dir" status --porcelain -- . \':(exclude)target\'', "git -C ${dir} diff HEAD -- .",
+                         "git diff HEAD -- .", "git -C docs diff HEAD -- .", 'git -C "$dir" diff HEAD -- docs')}
+    expect("a dot pathspec under a directory the caller gives names nothing, every other what it named",
+           list(dots.values()) == [set(), set(), {"scripts/lib"}, {"scripts/lib"}, {"docs"}], dots)
     expect("a pathspec glob is matched as git matches it",
            bool(pathspec_regex("*.md").fullmatch("docs/notes/a.md"))
            and bool(pathspec_regex("a[!b]c").fullmatch("axc")) and not pathspec_regex("a[!b]c").fullmatch("abc")
@@ -13747,7 +13850,8 @@ def main() -> int:
             for lane_id, value in digests(args.root, args.rev):
                 print(lane_id, value)
         elif args.record:
-            print(json.dumps(record(args.root, args.rev, args.record), sort_keys=True, indent=1))
+            print(json.dumps({**record(args.root, args.rev, args.record),
+                              "named": named_reads(args.root, args.rev, args.record)}, sort_keys=True, indent=1))
         elif args.range:
             start, sep, end = args.range.partition("..")
             if not sep or not start or not end:

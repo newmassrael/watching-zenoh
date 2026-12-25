@@ -1111,7 +1111,7 @@ impl Probes {
         let mut includes = arm.include_dirs().to_vec();
         let mut defines = Vec::new();
         if publish_retry {
-            includes.push(wz_codegen_build::data_dir("crates/wz-capi-core/include"));
+            includes.push(wz_codegen_build::data_dir("crates/wz-capi-port/include"));
             defines.push("ZEXT_FEATURE_PUBLISH_RETRY=1");
         }
         let wz = compile_pico_program(

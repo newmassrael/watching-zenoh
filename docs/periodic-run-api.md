@@ -10,7 +10,7 @@ zenoh-pico's two threading arms. The example that runs it is
 `crates/wz-capi-pico/examples/c/periodic.c`, beside the read task; a session opened without it
 and stepped by the program, on a time base the program moves one period per cycle, is
 `crates/wz-capi-pico/examples/c/periodic_step.c`. The same order is written as a comment section
-of `crates/wz-capi-core/include/zext/session.h` ("the periodic run API").
+of `crates/wz-capi-port/include/zext/session.h` ("the periodic run API").
 
 ## 1. The two arms are two builds
 

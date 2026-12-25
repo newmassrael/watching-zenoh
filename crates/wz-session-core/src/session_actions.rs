@@ -11854,8 +11854,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let again = again || to_end.is_some();
                 #[cfg(all(feature = "session-multicast", feature = "alloc"))]
                 let again = again || group == Some(false);
-                #[cfg(not(feature = "alloc"))]
-                let again = false;
                 return self.answer_held_back(
                     #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
                     stage,
@@ -11866,6 +11864,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         feature = "link-loss-count"
                     ))]
                     priority,
+                    #[cfg(feature = "alloc")]
                     again,
                     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
                     of_group,
@@ -17265,8 +17264,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// What a message of a session that holds its sends back ([`Self::hold_sends`]) is answered:
     /// a block-first one is scheduled as ever, whose push meets the hold itself, and any other is
     /// one its link has no room for, its sender's `again` where it asked once or came back for the
-    /// rest of what it sends. `stage` is read by the schedule alone, and `priority`, its conduit's,
-    /// by the schedule and by the counts of a drop.
+    /// rest of what it sends, as no sender does in a build with no heap. `stage` is read by the
+    /// schedule alone, and `priority`, its conduit's, by the schedule and by the counts of a drop.
     #[cfg(all(feature = "codec-linkstate", wz_data_send))]
     #[cold]
     #[inline(never)]
@@ -17280,7 +17279,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "link-loss-count"
         ))]
         priority: Priority,
-        again: bool,
+        #[cfg(feature = "alloc")] again: bool,
         #[cfg(all(feature = "session-multicast", feature = "alloc"))] of_group: bool,
         droppable: bool,
     ) -> Result<Dispatched, SendWireError> {
@@ -17305,6 +17304,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return Ok(Dispatched::Sent);
             }
         }
+        #[cfg(feature = "alloc")]
         if again {
             return Ok(Dispatched::NoRoom);
         }
