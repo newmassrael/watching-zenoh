@@ -6563,6 +6563,28 @@
         "The instructions the step takes off an open are estimated at 1,200 and not measured.",
         "The rest of the design stands to be built: the open's reads of the stated values, the row an entry is written to, and the document's frame."
       ]
+    },
+    "Round 7589": {
+      "decision_summary": "The conformance suite judges what a receiver does with Fragments. TP-FRAG-2 leaves one Fragment of a message out and asks that the session go on, TP-FRAG-3 gives a message up with the drop marker before it sends another, TP-FRAG-4 interleaves the Fragments of the reliable and the best-effort channel, and TP-SN-2 sends the sequence number 0 after 127 on a session of 8 bits. Six libraries ran them. zenoh-pico fails TP-FRAG-2: it reads the Fragments after the gap as a message, finds none and ends the session, where zenoh drops them and goes on. wz's three libraries pass all four, its pico library included. B-SN-1 and B-SN-2 now say how many sequence numbers a resolution has, which is 2^7, 2^14, 2^28 and 2^63 and not two to the power of the resolution, and B-FRAG-5 is new.",
+      "changes_bullets": [
+        "four test cases with their documents, purposes and executions, and six templates; the records of a run of each on zenoh-pico and on wz's zenoh-c library",
+        "the made implementation numbers, takes and rejoins Fragments by channel, and has eight faults more, each of which turns a new case to fail",
+        "TP-BATCH-2 and TP-PUSH-1 put with congestion control block: under drop zenoh-pico fails a put that finds its transport held, and one live run of TP-BATCH-2 ended inconclusive so",
+        "the template send_session_put, which nothing uses any more, is deleted"
+      ],
+      "verification_bullets": [
+        "on the tip: interpreted 49, catalog 13, records 4 and the suite's 101 tests passed; the 33 cases ran live over six libraries, 2 tests passed, each verdict as its table states",
+        "clippy with -D warnings of wz-conformance-run, wz-conformance-suite and wz-integration-tests is clean",
+        "the put of TP-BATCH-2 failed with -100 in one live run before the change; that the KeepAlive held the transport is read from zenoh-pico's tx.c and from the KeepAlive that arrived with it, and was not provoked again",
+        "not run: a build on Windows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a First Fragment that comes after a gap: zenoh starts a message with it and zenoh-pico drops it, by reading their sources; no case judges it yet",
+        "the sender's side of the sequence number that begins again has no case"
+      ]
     }
   },
   "inventory_entries": {
