@@ -1,0 +1,39 @@
+title = "every write of a publisher by one door and one body, its metadata laid once as it is changed"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-p1d-express-1225"
+change = "I881af80f077ecbcea8fccd7ec80fa64be5a331e9"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# The fourth tip of LC-9's step after O-0. A publisher's writes have a door of their own
+# (publisher_write) and one body (WriteFilter::publish_stated); a session's keep write_family. What a
+# record holds (encoding, source, attachment) is laid as a Put's body once, as it is changed, and each
+# put of its payload alone copies it. The room of that record is read off the filter's facts, with no
+# lock of the session. A write of levels of its own joins its head in one word. The record grows by 86
+# bytes a publisher that has one, of the program's memory.
+# IMAGES of 41a7ba62570 over main f384cf60a33, which has LC-9P1b and LC-K, so of LC-9P1c and this
+# step together, flash: pico-client-coop-nostd +1460, pico-default +1264, pico-api-coop-nostd +2272,
+# the DLL +2268; RAM +0 in each. Beside LC-9P1c's tip a5b43d48e82, the later steps of LC-K among it:
+# -380, -1248, -16, +12.
+# THE BODIES THAT WENT, by symbol in pico-default, a5b43d48e82 to 41a7ba62570: write_family 3,745 to
+# 805, kept_write's two closures 634 and 152, PieceWalk's is_empty and len
+# 250 of 264, put_pieces 183 of 370; SendParts::brought 240 and WriteBody::lay_under 236 have no symbol
+# now, being laid in their callers, and still stand in the source. In their place publisher_write 1,845,
+# publish_by_options 812, send_kept 222, PutHead::laid 218, and lay_body 501 cut into lay_fields 361.
+# STILL TO GO: PushForm::Head and HeadBody, on the next branch; publish_by_options 812 with
+# WriteFilter::filled 631 and SendParts::options, the writes a plan is not sent with; put_own beside
+# publish_kept; then the layers between a kept put's door and its link (legs_unheld,
+# send_push_message, the dispatch, TxRoute::push), which is this replacement's end.
+# MEASURED at 41a7ba62570 beside 21b3b4492a9 (compared stack), sixteen writes in one batch,
+# instructions of the sending end, with threads: a publisher's own encoding 53,205 -> 36,565 (47,685),
+# attachment 53,877 -> 36,453 (51,137), source 56,193 -> 36,433 (51,069), schema 54,479 -> 36,479
+# (46,900), pieces 57,573 -> 47,445 (52,102), every option of a delete 47,573 -> 48,773 (54,814): all 22
+# cells of a batch win. In one thread 18 of 22 win, the publisher's four among them (35,354 / 40,798,
+# 35,242 / 44,234, 35,222 / 47,153, 35,268 / 42,915). FOUR LOSE there: express 47,723 (43,382), pieces
+# 46,474 (45,358), pieces with a time 55,386 (53,507), a delete with a report 50,042 (49,634).
+# Raised by it: a stamp, an encoding, an attachment, a source and every option of a put by 448 to 592
+# a batch, a delete by 864, every option of a delete by 1,200, a report by 864.
+deletes = ["write_family's own reach of a publisher and its body of what the write brings", "kept_write", "FilterRoom", "lay_body", "a publisher's metadata laid again at each put", "the schema and the attachment kept beside the body they lie in"]
+after = ["LC-9P1c"]

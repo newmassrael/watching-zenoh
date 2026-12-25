@@ -7,6 +7,7 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"
 # The target: seat_wait, SiteFacts::wait, poll_on, wait_rows and placed_wait, in pdef and in api, at or
 # below their bytes at main 9abbb284680, before rxs-K to rxs-M. They grew 843 in pdef and 1,026 in api.
+# Owed here too: a defect fix's growth of seat_wait at 134852079a0, nostd +16, pdef +144, api +144, ship +64, RAM +0.
 # No estimate is made before the design, which is written after rxs-F1.
 deletes = ["the way that puts a wait's entries anew beside the way that keeps them"]
 after = ["rxs-F1"]
