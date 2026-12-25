@@ -21,8 +21,8 @@
 //!
 //! The fold continues only when the capture it stopped in is still a PREFIX of the
 //! capture now: the same lists, nothing trimmed from a list's front, every new
-//! message sorting after the last one folded
-//! ([`Dissection::capture_order_since`](crate::Dissection) says all three), the
+//! message sorting after the last one folded (`Dissection::capture_order_since`
+//! says all three), the
 //! session grouping equal to the one the fold was made against, and the capture's
 //! origin unchanged. The lists are the same by what they are and not by where
 //! they stand: a flow that appears in front of one moves its place, and the
@@ -30,6 +30,16 @@
 //! (`OrderedFold::relist`) and the fold goes on. Any other state starts the fold
 //! again from the first message, which is what every plane always did, so the
 //! fallback is the old cost and cannot be a wrong answer.
+//!
+//! One state that breaks the prefix is ordinary: a stream's message is read when
+//! its last byte arrives, and one behind a lost segment when the wait for that
+//! segment is given up, by when messages of other flows that follow it have been
+//! folded. Where it will stand is known while it waits
+//! (`Dissection::unread_places`), so a walk that passes such a place leaves a
+//! copy of the fold there, and the walk that finds the message goes on from the
+//! copy: it folds the message and what followed it, and not the capture before.
+//! A copy shares what was folded before it ([`crate::overlay_map`],
+//! [`crate::verdict_column`]), so keeping one costs the recent writes.
 //!
 //! A census over its HISTORY (a live handle's, `CensusMemory::over_history`) lifts
 //! the second condition: a front trim leaves what the planes folded in them, and
