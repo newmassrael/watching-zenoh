@@ -118,6 +118,7 @@
 "C1af shm +dissect :: wz-session-core|src/lib.rs|session_actions::bundle_tests::stray_init::an_init_ack_past_the_establishment_merges_none_of_its_extensions" = ""
 "C1af shm +dissect :: wz-session-core|src/lib.rs|session_actions::bundle_tests::stray_init::an_open_ack_past_the_establishment_takes_nothing" = ""
 "C1af shm_auth_segment :: wz-shm-host|src/lib.rs|shm_auth_segment::tests::a_band_past_the_priorities_lowers_nothing" = ""
+"C1af shm_auth_segment :: wz-shm-host|src/lib.rs|shm_auth_segment::tests::a_chunk_is_kept_until_the_peer_acknowledges_it_and_not_after" = ""
 "C1af shm_auth_segment :: wz-shm-host|src/lib.rs|shm_auth_segment::tests::a_counter_at_zero_stays_at_zero" = ""
 "C1af shm_auth_segment :: wz-shm-host|src/lib.rs|shm_auth_segment::tests::a_counter_id_past_the_array_opens_no_handoff" = ""
 "C1af shm_auth_segment :: wz-shm-host|src/lib.rs|shm_auth_segment::tests::a_created_segment_is_reopenable_by_id_and_yields_its_challenge" = ""

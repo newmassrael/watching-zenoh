@@ -255,20 +255,14 @@ fn a_peer_whose_declarations_were_missed_is_not_chosen() {
 /// includes its own and to no other; where none did it is asked of nobody and is over at once. A
 /// peer whose declarations were missed is asked too, as what it lacks is unknown. The CONTROL is
 /// the same peers under a query that asks every one. Turned red by a query sent whichever its target
-/// (`narrow_to_target` not asked), by a choice of the first one alone, or by one that reads a
-/// peer's held rows for all it declared (`RemoteQueryables::misses`
-/// read as no answer).
+/// (`narrow_to_target` not asked), by a choice of the first one alone, by one that reads a
+/// peer's held rows for all it declared (`RemoteQueryables::misses` read as no answer), or by a
+/// Request that leaves its target out.
 #[test]
 fn a_query_of_the_complete_ones_asks_every_peer_that_may_hold_one() {
     let lowers = wz_session_core::limits::SessionLimits::defaults()
         .select_max_remote_decls(Quota::at_most(1))
         .is_ok();
-    // The second peer's own session passes over its incomplete queryable, where the Request carries
-    // the target.
-    let untold = usize::from(
-        wz_session_core::policy::SessionPolicy::defaults().request_target()
-            == wz_session_core::policy::RequestTarget::Omit,
-    );
     const FOUR: [(&str, bool); 4] = [
         (COVERS, true),
         (COVERS, false),
@@ -286,7 +280,9 @@ fn a_query_of_the_complete_ones_asks_every_peer_that_may_hold_one() {
                 0,
                 [0; 4],
             ),
-            (QueryTarget::AllComplete, FOUR, true, 3, [1, untold, 0, 1]),
+            // The second peer is asked, and its session passes over its incomplete queryable, as the
+            // Request says its target.
+            (QueryTarget::AllComplete, FOUR, true, 3, [1, 0, 0, 1]),
         ] {
             if misses && !lowers {
                 // A build whose domain is one value states no lower quota.
@@ -340,11 +336,49 @@ fn a_query_of_the_complete_ones_asks_a_router_that_told_of_none() {
     });
 }
 
+/// A query that states no target reads what its peers declared only where the session has another
+/// to ask: over one link it makes no choice, whether its peer covers the key or not, and over two it
+/// makes one. A query that states a target reads it over one link too. Turned red by a choice made
+/// over one link, which costs each query of such a session the reading of its peer's rows.
+#[test]
+fn a_query_over_one_link_makes_no_choice() {
+    each_seed(|seed| {
+        for (covering, target, links, choices) in [
+            (COVERS, None, 1, 0),
+            (MEETS, None, 1, 0),
+            (COVERS, Some(QueryTarget::AllComplete), 1, 1),
+            (COVERS, None, 2, 1),
+        ] {
+            let sim = Sim::new(seed);
+            let (listener, clients): (_, Vec<_>) = if links == 1 {
+                let (listener, one) = listener_of::<1>(&sim, |_| {});
+                (listener, one.into())
+            } else {
+                let (listener, two) = listener_of::<2>(&sim, |_| {});
+                (listener, two.into())
+            };
+            let _asked = responder(clients[0].holder(), covering, true);
+            sim.turns_to_rest();
+            let mut opts = remote_get();
+            opts.target = target;
+            let made = || listener.takes.get_choices.load(Ordering::Relaxed);
+            let before = made();
+            let (issued, _leg) = ask(&listener, ASKED, &opts, None);
+            assert_eq!(issued, Ok(1), "{covering}, {target:?}, links {links}");
+            assert_eq!(
+                made() - before,
+                choices,
+                "{covering}, {target:?}, links {links}"
+            );
+        }
+    });
+}
+
 /// A group beside a link is asked nothing where the link's peer covers the key: the query is one
 /// peer's. Where that peer only meets the key, the link and the group are both asked. Turned red by
 /// a choice made among the links alone while the group is asked beside it (`asks_groups` set
-/// whatever `narrow_to_target` answers), or by one a single link never makes (`asks_one` read with
-/// a group beside it).
+/// whatever `narrow_to_target` answers), or by one a single link never makes (`another` read
+/// without the group beside it).
 #[cfg(all(
     feature = "group",
     feature = "multicast-beside-unicast",

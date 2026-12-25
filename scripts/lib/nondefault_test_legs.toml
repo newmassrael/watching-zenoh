@@ -4064,6 +4064,12 @@
 "wz-capi-coop:tls::tests:::b3d6faca listen-host-names" = ""
 "wz-capi-coop:tls::tests:::b3d6faca tls-rustls" = ""
 
+# The wall clock a session's own clock tells, by which its node stamps (`wall::tests`, compiled
+# with `node-clock`), through a program's time base too (`time-base`).
+"wz-capi-coop:wall::tests:::2984dcd6" = "wz-capi-coop|hook|wall::tests::|"
+"wz-capi-coop:wall::tests:::2984dcd6 node-clock" = ""
+"wz-capi-coop:wall::tests:::2984dcd6 time-base" = ""
+
 # The two node-config features the zenoh-c ABI turns on: the usrpwd
 # credential machinery and the interceptor chain (`access_control`,
 # `low_pass_filter`, `downsampling`). Both are off here by default, so the
