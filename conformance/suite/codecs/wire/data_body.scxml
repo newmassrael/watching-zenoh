@@ -11,14 +11,14 @@
        xmlns:sce="http://sce.dev/ext"
        sce:kind="codec" sce:default-endian="little" name="data_body">
   <sce:import src="put.scxml" kind="codec" as="put"/>
-  <sce:import src="del.scxml" kind="codec" as="del"/>
+  <sce:import src="msg_del.scxml" kind="codec" as="msg_del"/>
   <datamodel>
     <sce:variant tag="peek.mid">
       <sce:peek-byte id="peek" sce:type="uint8">
         <sce:flag name="mid" bit="0" width="5"/>
       </sce:peek-byte>
       <sce:arm value="0x01" type="put" default="true"/>
-      <sce:arm value="0x02" type="del"/>
+      <sce:arm value="0x02" type="msg_del"/>
       <sce:refuse mask="0x00" value="0x00"/>
     </sce:variant>
   </datamodel>
