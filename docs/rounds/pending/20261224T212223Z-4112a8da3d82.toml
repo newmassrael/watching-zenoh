@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A queryable declared on a session in the program's memory is held to cost what it costs elsewhere. The calls of the C ABI on such a session were counted for a put alone, so whether a declaration kept its rows in that memory, or took any of the heap, was read off the source and shown by nothing.
+'''
+changes = '''
+- wz-capi-pico: `tests/session_region_door.rs` declares and undeclares eight queryables on a linked session in a region and on one in the build's memory: no call takes a block of the heap on either, each key of the first lies in the region and none of the second does, and the region grows by nothing
+- the streams of the tests' world say when they are carrying what a session sent, so the program's own copies are left out of the count, and how many sends were made
+'''
+verification = '''
+- the test and its neighbour in the leg's form: ran 2, passed 2; with `commit-rows` added, before the gate on `queryable` was written: 2 of 2
+- turned red by a declaration made to take one block while a session lies in a region: 1 block read at each of the eight declarations
+- clippy with warnings denied: the plain build, the leg's form, the forms of clock_source_stamps, config_plan_door (no queryable) and the admin space's leg, rc 0
+- the static gates: rc 0
+- not run: the workspace lanes; no image is measured, as test files alone change
+'''
+carry = '''
+- none
+'''
