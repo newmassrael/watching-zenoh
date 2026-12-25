@@ -11458,12 +11458,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.pool().turns_here(self.pooled_at())
     }
 
-    /// Mark the calling thread blocked where it is an owner in a turn of this session, for as
-    /// long as the mark is held (`OwnerPool::block_here`): its other faces go to an owner not in
-    /// a turn.
-    #[cfg(wz_owners)]
-    pub(super) fn block_owner_here(&self) -> Option<super::owners::Blocked> {
-        self.pool().block_here(self.pooled_at())
+    /// How many receive buffers the session's links share where they are fewer than the rows of
+    /// its faces, whose table counts the joined groups' too: `None` where each face has one.
+    #[cfg(all(wz_owners, any(test, feature = "callback-waits")))]
+    pub(super) fn shared_receive_buffers(&self) -> Option<usize> {
+        #[cfg(all(feature = "push", wz_links_lent))]
+        {
+            #[cfg(feature = "group")]
+            let groups = self.direct.group_rows().count();
+            #[cfg(not(feature = "group"))]
+            let groups = 0;
+            let faces = self.direct.len().saturating_sub(groups);
+            let buffers = self.rx_shares.buffers();
+            (buffers < faces).then_some(buffers)
+        }
+        #[cfg(not(all(feature = "push", wz_links_lent)))]
+        None
     }
 
     /// Take the session's faces of the run `run`, of every run with `None`, back from the pool

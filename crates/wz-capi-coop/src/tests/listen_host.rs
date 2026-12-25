@@ -36,6 +36,8 @@ use super::get::{ask, remote_get};
 #[cfg(any(wz_leaders, feature = "reassembly-router"))]
 use super::open_with_under;
 use super::{client_config, config_zid, open_with, Engine};
+#[cfg(wz_owners)]
+use crate::{CallbackWait, CallbackWaitRefused};
 use crate::{CoopConfig, EngineHold};
 use wz_host_test_support::stall::until;
 #[cfg(wz_leaders)]
@@ -3118,7 +3120,7 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
     assert!(SessionDrive::read_task_is_running(&*listener));
 }
 
-/// A callback that marks its wait (`Session::blocking_in_callback`) leaves the other face its
+/// A callback that marks its wait (`mark_wait_in_callback`) leaves the other face its
 /// owner holds to another owner at once, one not in a turn, in a pool two owners wide holding
 /// three faces: two of them are one owner's, which a put on each in turn finds by the thread its
 /// callback ran on; the first of the two waits in its callback for the second's, which runs on the
@@ -3137,7 +3139,7 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
     });
     in_pool(&listener, pool_of(2));
     assert!(
-        !listener.blocking_in_callback().holds(),
+        matches!(listener.mark_wait_in_callback(), CallbackWait::NoOwner),
         "CONTROL: the test's thread is no owner"
     );
     // The engine outlives every callback: the close joins the owners' turns before it goes.
@@ -3174,8 +3176,8 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
                     let engine = unsafe { &*(at as *const Engine) };
                     let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     highest.fetch_max(now, Ordering::SeqCst);
-                    let blocked = engine.blocking_in_callback();
-                    if blocked.holds() {
+                    let blocked = engine.mark_wait_in_callback();
+                    if matches!(blocked, CallbackWait::Marked(_)) {
                         marks.fetch_add(1, Ordering::SeqCst);
                     }
                     let bound = Instant::now() + BOUND;
@@ -3244,13 +3246,13 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
     );
 }
 
-/// A callback that marks its wait in a pool one owner wide leaves its owner's other face waiting:
-/// no owner is made for the wait, as the pool's width stands from the open, and the second face's
-/// callback runs on the same owner once the first returned. The first callback is held at a gate
-/// the test opens once the second put is sent. CONTROL: both puts heard, the mark held the owner,
-/// and one owner ran before the wait. Turned red by an owner made past the
-/// width for a blocked one (`OwnerPool::block_here`, `OwnerPool::choose`): two run, the second
-/// callback runs while the first waits, on a thread of its own.
+/// A callback in a pool one owner wide is refused its mark, told that none may wait, since its wait
+/// leaves its owner's other face waiting: no owner is made for it, as the pool's width stands from
+/// the open, and the second face's callback runs on the same owner once the first returned. The
+/// first callback blocks unmarked at a gate the test opens once the second put is sent. CONTROL:
+/// both puts heard, and one owner ran before the wait. Turned red by a mark given to the only owner
+/// (`OwnerPool::block_here`), or by an owner made past the width (`OwnerPool::choose`): two run,
+/// the second callback runs while the first waits, on a thread of its own.
 #[cfg(wz_owners)]
 #[test]
 fn a_callback_that_marks_its_wait_in_a_pool_one_wide_leaves_its_other_face_to_its_end() {
@@ -3290,8 +3292,9 @@ fn a_callback_that_marks_its_wait_in_a_pool_one_wide_leaves_its_other_face_to_it
                     words.lock().unwrap().push(wz_platform::os::current_word());
                     let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     highest.fetch_max(now, Ordering::SeqCst);
-                    let blocked = engine.blocking_in_callback();
-                    if blocked.holds() {
+                    let blocked = engine.mark_wait_in_callback();
+                    let none = CallbackWaitRefused::Owners { waits: 0 };
+                    if matches!(blocked, CallbackWait::Refused(refused) if refused == none) {
                         marks.fetch_add(1, Ordering::SeqCst);
                         let _ = gate.lock().unwrap().recv_timeout(STALL);
                     }
@@ -3311,7 +3314,7 @@ fn a_callback_that_marks_its_wait_in_a_pool_one_wide_leaves_its_other_face_to_it
     });
     assert_eq!(pool.owners_now(), 1, "CONTROL: one owner before the wait");
     put(&peers[0]);
-    until("the first callback marked its wait", || {
+    until("the first callback refused its mark", || {
         marked.load(Ordering::SeqCst) == 1
     });
     put(&peers[1]);
@@ -3329,7 +3332,7 @@ fn a_callback_that_marks_its_wait_in_a_pool_one_wide_leaves_its_other_face_to_it
     drop(peers);
     assert!(
         marked.load(Ordering::SeqCst) >= 1,
-        "CONTROL: the callback's mark held its owner"
+        "the callback was refused its mark"
     );
     assert_eq!(most.load(Ordering::SeqCst), 1, "one callback ran at a time");
     let ran = ran_on.lock().unwrap().clone();

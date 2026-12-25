@@ -39,6 +39,8 @@ use wz_capi_coop::{CoopDrive, LeaseBesideRead, OpenError, OpenKeyIds, Session};
 #[cfg(any(feature = "internal", feature = "unstable"))]
 use wz_capi_coop::{EngineHandle, EngineHold};
 
+#[cfg(any(unix, feature = "program-driver"))]
+use wz_capi_port::{DrivenRun, DrivenSession};
 use wz_capi_port::{EntityRow, KeyHolds, SessionApi};
 use wz_open_plan::open_plan::{
     EngineBuild, EngineCarries, OpenPlan, SessionReach, StatedEndpoints,
@@ -240,6 +242,50 @@ impl Drop for LeaseTurns {
     }
 }
 
+/// The turns of a session no other thread makes: its reader's in its seat and its keep-alives',
+/// each made with the thread told so, since a callback in one may not wait
+/// (`crate::api::handlers::InEngineTurn`).
+#[cfg(any(unix, feature = "program-driver"))]
+struct SeatTurns(wz_capi_coop::EngineHold<Session<links::Links, SessionClock>>);
+
+#[cfg(any(unix, feature = "program-driver"))]
+impl DrivenSession for SeatTurns {
+    fn turn(
+        &self,
+        run: DrivenRun,
+        most_ms: u32,
+        waits: &mut Vec<wz_capi_port::DriveHandle>,
+    ) -> wz_capi_port::DrivenTurn {
+        let _turn = crate::api::handlers::InEngineTurn::enter();
+        self.0.turn(run, most_ms, waits)
+    }
+
+    fn lease_turn(&self) -> Option<u64> {
+        let _turn = crate::api::handlers::InEngineTurn::enter();
+        self.0.lease_turn()
+    }
+
+    fn pace_batches(&self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Option<u64> {
+        self.0.pace_batches(wake)
+    }
+
+    fn batch_turn(&self) -> bool {
+        self.0.batch_turn()
+    }
+
+    fn end_paced_batches(&self) {
+        self.0.end_paced_batches();
+    }
+
+    fn watch_lease(&self, lease: std::task::Waker) {
+        self.0.watch_lease(lease);
+    }
+
+    fn end(&self, run: DrivenRun) {
+        self.0.end(run);
+    }
+}
+
 /// The keep-alives' turns on Windows: the engine's thread.
 #[cfg(not(unix))]
 type LeaseTurns = LeaseTask;
@@ -286,13 +332,13 @@ fn start_turns(drive: &CoopDrive<links::Links, SessionClock>) -> ZResult<LeaseTu
     // for that end itself.
     drop(
         zenoh_runtime::ZRuntime::RX.spawn(wz_driver_tokio::read_turns(
-            drive.engine_hold().clone(),
+            SeatTurns(drive.engine_hold().clone()),
             run,
             READ_WAIT_MS,
         )),
     );
     Ok(LeaseTurns(zenoh_runtime::ZRuntime::TX.spawn(
-        wz_driver_tokio::lease_turns(drive.engine_hold().clone()),
+        wz_driver_tokio::lease_turns(SeatTurns(drive.engine_hold().clone())),
     )))
 }
 
@@ -338,13 +384,13 @@ pub(super) const SESSION_REACH: SessionReach = SessionReach {
 /// run returns.
 #[cfg(feature = "program-driver")]
 pub(super) struct Driver {
-    engine: wz_capi_coop::EngineHold<Session<links::Links, SessionClock>>,
-    run: wz_capi_port::DrivenRun,
+    engine: SeatTurns,
+    run: DrivenRun,
 }
 
 #[cfg(feature = "program-driver")]
 impl Driver {
-    pub(super) fn run(&self) -> wz_capi_port::DrivenRun {
+    pub(super) fn run(&self) -> DrivenRun {
         self.run
     }
 
@@ -352,43 +398,43 @@ impl Driver {
     /// thread, whatever runtime the thread drives (`InDriverTurn`).
     pub(super) fn turn(
         &self,
-        run: wz_capi_port::DrivenRun,
+        run: DrivenRun,
         most_ms: u32,
         waits: &mut Vec<wz_capi_port::DriveHandle>,
     ) -> wz_capi_port::DrivenTurn {
         let _turn = crate::api::handlers::InDriverTurn::enter();
-        wz_capi_port::DrivenSession::turn(&self.engine, run, most_ms, waits)
+        DrivenSession::turn(&self.engine, run, most_ms, waits)
     }
 
     pub(super) fn lease_turn(&self) -> Option<u64> {
-        wz_capi_port::DrivenSession::lease_turn(&self.engine)
+        DrivenSession::lease_turn(&self.engine)
     }
 
     pub(super) fn pace_batches(&self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Option<u64> {
-        wz_capi_port::DrivenSession::pace_batches(&self.engine, wake)
+        DrivenSession::pace_batches(&self.engine, wake)
     }
 
     pub(super) fn batch_turn(&self) -> bool {
-        wz_capi_port::DrivenSession::batch_turn(&self.engine)
+        DrivenSession::batch_turn(&self.engine)
     }
 
     pub(super) fn end_paced_batches(&self) {
-        wz_capi_port::DrivenSession::end_paced_batches(&self.engine);
+        DrivenSession::end_paced_batches(&self.engine);
     }
 
     pub(super) fn watch_lease(&self, lease: std::task::Waker) {
-        wz_capi_port::DrivenSession::watch_lease(&self.engine, lease);
+        DrivenSession::watch_lease(&self.engine, lease);
     }
 
-    pub(super) fn end(&self, run: wz_capi_port::DrivenRun) {
-        wz_capi_port::DrivenSession::end(&self.engine, run);
+    pub(super) fn end(&self, run: DrivenRun) {
+        DrivenSession::end(&self.engine, run);
     }
 }
 
 #[cfg(feature = "program-driver")]
 impl Drop for Driver {
     fn drop(&mut self) {
-        wz_capi_port::DrivenSession::end(&self.engine, self.run);
+        DrivenSession::end(&self.engine, self.run);
     }
 }
 
@@ -766,7 +812,7 @@ impl CoopSession {
             .arm_driven_reader()
             .map_err(|refused| zerror!("the session was not armed for its driver: {refused:?}"))?;
         Ok(Driver {
-            engine: self.drive.engine_hold().clone(),
+            engine: SeatTurns(self.drive.engine_hold().clone()),
             run,
         })
     }

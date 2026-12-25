@@ -92,6 +92,11 @@ engine-coop = [
     # faces run at once, as upstream runs each link's receive task on the workers of its receive
     # runtime (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`).
     "wz-capi-coop/read-team",
+    # A receive that blocks inside a callback waits as upstream's does: its owner is marked, so the
+    # other faces are read while it waits, and its worker's place in the receive runtime is given to
+    # another thread (`tokio::task::block_in_place`, a call of the runtime of several workers).
+    "wz-capi-coop/callback-waits",
+    "tokio/rt-multi-thread",
     # On Windows each thread of that team waits on a completion port of its own, its faces' sockets
     # moved there (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
     "wz-runtime-posix/owner-ports",
