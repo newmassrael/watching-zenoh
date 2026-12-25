@@ -1893,7 +1893,11 @@ fn a_skipped_number_is_found_wherever_the_numbers_begin() {
             (Fault::CountsFragments, Verdict::Fail),
         ] {
             let (result, _) = recorded_from(&prepared, fault, begins);
-            assert_eq!(result.verdict, verdict, "{fault:?} from {begins}");
+            assert_eq!(
+                result.verdict, verdict,
+                "{fault:?} from {begins}: {:#?}",
+                result.log
+            );
         }
     }
 }
