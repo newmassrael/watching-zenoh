@@ -176,10 +176,11 @@ impl RowTold {
         self.0.get(GOING_BYTES..).unwrap_or(&[])
     }
 
-    /// The byte and the bit of place `at`.
+    /// The byte and the bit of place `at`: a shift of a byte counts the places of one, the rest of
+    /// `at` past them having named the byte.
     fn bit(&self, at: usize) -> Option<(&Cell<u8>, u8)> {
         let byte = self.faces().get(at / u8::BITS as usize)?;
-        Some((byte, 1 << (at % u8::BITS as usize)))
+        Some((byte, 1u8.wrapping_shl(at as u32)))
     }
 
     /// Whether the face at `at` was told the row.
@@ -728,18 +729,22 @@ unsafe impl<const WORDS: usize> ToldState for ToldRows<WORDS> {
 
     fn told(row: &RowTold) -> FaceBits<WORDS> {
         let mut faces = FaceBits::NONE;
-        for (at, byte) in row.faces().iter().enumerate() {
-            if let Some(into) = faces.0.get_mut(at / ROW_BYTES_A_WORD) {
-                *into |= u64::from(byte.get()) << (at % ROW_BYTES_A_WORD * u8::BITS as usize);
+        for (word, bytes) in faces.0.iter_mut().zip(row.faces().chunks(FACE_WORD_BYTES)) {
+            let mut read = [0; FACE_WORD_BYTES];
+            for (to, from) in read.iter_mut().zip(bytes) {
+                *to = from.get();
             }
+            *word = u64::from_le_bytes(read);
         }
         faces
     }
 
     fn tell(row: &RowTold, faces: &FaceBits<WORDS>) {
-        for (at, byte) in row.faces().iter().enumerate() {
-            let from = faces.0.get(at / ROW_BYTES_A_WORD).copied().unwrap_or(0);
-            byte.set((from >> (at % ROW_BYTES_A_WORD * u8::BITS as usize)) as u8);
+        let words = faces.0.iter().copied().chain(core::iter::repeat(0));
+        for (bytes, word) in row.faces().chunks(FACE_WORD_BYTES).zip(words) {
+            for (to, from) in bytes.iter().zip(word.to_le_bytes()) {
+                to.set(from);
+            }
         }
     }
 
@@ -841,7 +846,7 @@ unsafe impl<const WORDS: usize> ToldState for ToldRows<WORDS> {
 
 /// The bytes of a [`RowTold`] a word of a [`FaceBits`] holds.
 #[cfg(feature = "told-rows")]
-const ROW_BYTES_A_WORD: usize = (u64::BITS / u8::BITS) as usize;
+const FACE_WORD_BYTES: usize = core::mem::size_of::<u64>();
 
 /// How a walk tells a face a declaration: as the declaration is made, or again, to a peer whose
 /// link came up and was told nothing, in that link's replay. An entity is named by the

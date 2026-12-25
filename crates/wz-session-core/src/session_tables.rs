@@ -1067,8 +1067,9 @@ struct WentNamed([Cell<u16>; if cfg!(feature = "told-rows") { 2 } else { 0 }]);
 
 impl WentNamed {
     /// Of a row that stands.
-    const STANDS: Self =
-        Self([const { Cell::new(0) }; if cfg!(feature = "told-rows") { 2 } else { 0 }]);
+    const fn stands() -> Self {
+        Self([const { Cell::new(0) }; if cfg!(feature = "told-rows") { 2 } else { 0 }])
+    }
 
     /// The row went, its retraction naming `names`.
     #[cfg(feature = "told-rows")]
@@ -5243,7 +5244,7 @@ fn admit_key<P: Storage>(
         prefix: prefix.map(|(handle, _)| handle),
         named: named.map(|(handle, _)| handle),
         retraction: form.retraction,
-        went: WentNamed::STANDS,
+        went: WentNamed::stands(),
     };
     // One on a set names the key only on the links of its set, so the program, which may name the
     // key on any link, is lent the text alone.
