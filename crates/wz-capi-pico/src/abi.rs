@@ -1280,7 +1280,7 @@ pub(crate) use impl_value_ownership;
 /// The bytes an owned element block (`impl_boxed_element!`) takes: `lp64`, pico's size as its
 /// header measures on a 64-bit host, on a 64-bit target; the handle alone on any other. Every
 /// owned type of this crate that is a handle padded with BYTES to a 64-bit measurement (an error
-/// reply, the advanced publisher and subscriber) is sized by it too: bytes do not halve with the
+/// reply) is sized by it too, and one that holds more by [`element_bytes_holding`]: bytes do not halve with the
 /// word, so a pad of them written for 64 bits would make the type larger than pico's on a 32-bit
 /// host. A type padded with WORDS follows the word on its own.
 ///
@@ -1295,7 +1295,8 @@ pub(crate) const fn element_bytes(lp64: usize) -> usize {
     element_bytes_holding(lp64, core::mem::size_of::<*mut core::ffi::c_void>())
 }
 
-/// [`element_bytes`] of an element whose block holds `least` bytes a program reads on any target:
+/// [`element_bytes`] of an element whose block holds `least` bytes on any target, those a program
+/// reads or this crate does (an advanced publisher's):
 /// `lp64` on a 64-bit target, `least` on any other, which a 32-bit image pins against pico's header
 /// as it pins the handle (`csrc/pico_layout_pins.c`).
 pub(crate) const fn element_bytes_holding(lp64: usize, least: usize) -> usize {
