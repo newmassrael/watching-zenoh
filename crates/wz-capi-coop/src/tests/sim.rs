@@ -463,7 +463,13 @@ struct NetState {
     withheld_datagrams: BTreeSet<SocketAddr>,
     /// The hosts whose sockets refuse their next datagram, each with what the refusal says of it
     /// (`Sim::refuse_next_datagram_of`).
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "udp-listen"
+    ))]
     refused: BTreeMap<IpAddr, DatagramLoss>,
     /// Each datagram sent since `Sim::time_datagrams`: the clock when it was sent, where to, and
     /// its first byte, the header of the transport message it begins with.
@@ -2574,7 +2580,16 @@ pub(super) enum SocketRefused {
     /// The address it was to bind is not to be had.
     Address(AddressHeld),
     /// It sent nothing of the datagram and sends the next.
-    #[cfg(any(feature = "group", all(feature = "push", feature = "udp-listen")))]
+    #[cfg(any(
+        feature = "group",
+        all(
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "udp-listen"
+        )
+    ))]
     Datagram(DatagramLoss),
 }
 
@@ -2659,7 +2674,13 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         if !self.takes_for_group() {
             return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
         }
-        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        #[cfg(all(
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "udp-listen"
+        ))]
         if let Some(loss) = self.net.state().refused.remove(&self.local.ip()) {
             return Err(SocketRefused::Datagram(loss));
         }
@@ -2681,7 +2702,16 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
     fn lost_datagram(error: &SocketRefused) -> Option<DatagramLoss> {
         match error {
             SocketRefused::Address(AddressHeld) => None,
-            #[cfg(any(feature = "group", all(feature = "push", feature = "udp-listen")))]
+            #[cfg(any(
+                feature = "group",
+                all(
+                    feature = "push",
+                    feature = "query",
+                    feature = "queryable",
+                    feature = "threads",
+                    feature = "udp-listen"
+                )
+            ))]
             SocketRefused::Datagram(loss) => Some(*loss),
         }
     }
@@ -4808,14 +4838,26 @@ impl Sim {
 
     /// The next datagram a socket of `host` sends is refused as `loss` says, as a host's stack
     /// refuses one it has no buffer for (`EAGAIN`, `ENOBUFS`) or one too long (`EMSGSIZE`).
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "udp-listen"
+    ))]
     pub(super) fn refuse_next_datagram_of(&self, host: IpAddr, loss: DatagramLoss) {
         self.net.state().refused.insert(host, loss);
     }
 
     /// Whether a refusal [`Self::refuse_next_datagram_of`] set for `host` still waits for its
     /// datagram.
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "udp-listen"
+    ))]
     pub(super) fn owes_a_refusal(&self, host: IpAddr) -> bool {
         self.net.state().refused.contains_key(&host)
     }
