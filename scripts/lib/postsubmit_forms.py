@@ -34,8 +34,9 @@ The static gates (Layer C0) are judged whole at every turn of a set of their own
 
 The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved. A lane is one of them when a landing can break it and nothing else on the way of that
 landing runs it: zenoh on the cooperative engine (E19), C0s, the tests of the static gates with what each reads (C0wv), the
-programs of zenoh-pico and of the conformance suite's upper tester against wz's pico library (E), and the suite's upper
-testers above every library, zenoh-c among them (C1ut).
+programs of zenoh-pico and of the conformance suite's upper tester against wz's pico library (E), the suite's upper
+testers above every library, zenoh-c among them (C1ut), and upstream's own tests over that engine (Z8c), whose hosted night
+has no hour of its own.
 The forms' set (`--plan`) compiles and runs no test, so whether main compiles waits for no leg; the legs' (`--plan-legs`) are
 those of the lanes of `LEG_LANES` and the parts of those of `WAITING_LANES`. Each of the two judges:
 
@@ -141,7 +142,10 @@ SETS = (GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET)
 #: The option that prints the plan of each set planned here.
 PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates"}
 #: The lanes a set of their own judges.
-LANES = ("E19", "C0s", "C0wv", "E", "C1ut")
+LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8c")
+#: What a unit of such a lane leaves beside its answer, by lane: a pass of Z8c says that no file of the suite did less than
+#: its row, and how many tests of each passed stands in the report alone.
+LEFT = {"Z8c": ["target/z8-suite-coop/report.tsv"]}
 #: The lanes a unit of which is a leg of a table, by the table: a landing asks for the legs of the forms it asks for.
 LEG_LANES = {"C1bnl": row_table.LEGS_TABLE}
 #: The lanes whose parts, `<package>.<feature>`, no landing asks for: each is judged when it has waited longest.
@@ -382,7 +386,13 @@ def plan_lanes(tip: str, known: dict[str, Last], lanes: Callable[[list[str]], li
     judged = to_judge(known, {i: ledger.split_id(i)[0] for i in rows}, list(rows),
                       lambda units: {u: str(rows[u]["digest"]) for u in units}, 0)
     tell(f"{len(judged)} of {len(rows)} unit(s) of {', '.join(LANES)} moved since their last answer")
-    return [{**rows[u]["unit"], "stamp": stamp} for u, stamp in judged]
+    return [lane_line(rows[u], stamp) for u, stamp in judged]
+
+
+def lane_line(row: dict, stamp: str) -> dict:
+    """The line of a bx plan that asks a unit of a lane."""
+    left = LEFT.get(ledger.split_id(row["id"])[0])
+    return {**row["unit"], "stamp": stamp, **({"artifacts": left} if left else {})}
 
 
 def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callable[[list[str]], list[dict]],
@@ -506,7 +516,7 @@ def lane_alone(tip: str, unit: str, lanes: Callable[[list[str]], list[dict]], pa
 
 
 def line_alone(tip: str, unit: str, lanes: Callable[[list[str]], list[dict]]) -> list[dict]:
-    return [{**row["unit"], "stamp": str(row["digest"])} for row in rows_of(lanes, [unit], tip)]
+    return [lane_line(row, str(row["digest"])) for row in rows_of(lanes, [unit], tip)]
 
 
 def memory_budget() -> int:
@@ -1278,6 +1288,10 @@ def selftest() -> int:
         expect("with nothing known the lanes' turn asks for every part", sorted(lanes_of("")[0]) == every_lane, lanes_of(""))
         expect("a line of it is the lane's unit with its digest, and says nothing of a cache", plan_lanes(tip, {}, lane_rows)[0]
                == {"name": done, "argv": ["run", done], "stamp": f"d{done}"}, plan_lanes(tip, {}, lane_rows)[0])
+        # Red if the report of upstream's tests stays on the machine that made it, or another lane's unit is asked for one.
+        expect("a unit of the lane whose pass says no number leaves its report, and no other does",
+               {u["name"]: u["artifacts"] for u in plan_lanes(tip, {}, lane_rows) if "artifacts" in u}
+               == {f"Z8c:{part}": ["target/z8-suite-coop/report.tsv"] for part in ("one", "two")}, plan_lanes(tip, {}, lane_rows))
         some = {**answered_all, moved_on: line(moved_on, **pass_at(9, "older")),
                 unanswered: line(unanswered, asked={"commit": based, "state": "unanswered", "stamp": f"d{unanswered}"}),
                 late: line(late, last={"verdict": "fail", "commit": based, "at": 9, "stamp": f"d{late}"}, red_since="x")}
