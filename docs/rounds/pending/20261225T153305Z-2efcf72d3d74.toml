@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The first turn of the gates' set held row_table red for a leg main has carried under its own name. The check compared the table with the merge base of HEAD and origin/main, and the landing queue's clone has moved no origin/main since fetches stopped writing remote-tracking refs on 2026-12-10, so it asked which legs were new since then. Which legs an item adds is a question of the item: the check before a submission now asks it over main's tip and the merge the landing would make, and the lane's check reads its own tree alone.
+'''
+changes = '''
+- row_table.py: --new-legs BASE..HEAD judges the legs a range adds, and says NOT JUDGED (2) where either table is not to be had; --check reads no commit.
+- land_preflight.py: gate rows asks it of an item that moves the table of the feature legs.
+'''
+verification = '''
+- row_table.py --selftest passes 106 cases and --check finds nothing; land_preflight.py --selftest is OK, with an item whose new leg is named by hand refused and one that adds none passed.
+'''
+carry = '''
+- Four more checks of Layer C0 read origin/main of the clone they run in: abi_register.py, capi_manual.py, publish_selector_paths and size_register_gate.py. None is red for it now.
+'''
