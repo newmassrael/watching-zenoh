@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A put sent from its plan reads less of itself. What a sent put came to is answered at once, where every failure of a link was compared with it before. The key of a kept put is named only in a build whose links judge it by an egress gate or count it by its key; elsewhere its text and its declaration were judged again for each put and read by nobody. A leg its link took is settled there, and its fate and its failure are asked of a send that failed. This is step LC-K5 of the put's link choice, a structural replacement, judged with LC-K4 on sixteen bare puts gathered in one thread: 20,358 instructions or under.
+'''
+changes = '''
+- wz-capi-coop room_wait: SendWait::answer returns a sent put's outcome before it asks after any failure
+- wz-session-core session_actions: KeptKey holds a kept put's key where an egress gate or the counters read it, and nothing elsewhere
+- wz-session-core filter_verdicts: a kept key's address is taken as the keep stored it
+- wz-capi-coop put: send_kept_on and send_as settle a leg the link took without leg_sent
+'''
+verification = '''
+- wz-capi-coop room_wait, put_targets, plain_put and leg_failure_tests: ran 85 with --all-features, none failed; in the build of one thread with one send lock ran 42, none failed, before main 61210ec3352 was merged with no conflict
+- wz-session-core a_kept_ and filter_verdicts held: ran 47 with --all-features, none failed; in the build whose links read no key ran 14, none failed, before that merge
+- cargo clippy --all-targets -D warnings exit 0: wz-capi-coop and wz-session-core, each in its default build and with --all-features; two more forms of wz-capi-coop before the last commit
+- Static gates: 17 exit 0; feature_public_surface_census exit 1 on wz-capi-port addressed-tokens, which main brings and another landing repairs
+- Not measured yet: 100 instructions of the sixteen puts are left after LC-K4
+'''
+carry = '''
+- legs_unheld, 192 instructions a put, is the first work of the link choice's lane
+'''
