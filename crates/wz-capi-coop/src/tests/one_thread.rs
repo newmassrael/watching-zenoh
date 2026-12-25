@@ -371,7 +371,7 @@ mod listen {
                     break;
                 }
             }
-            engine.arm_lives_past_the_dial_role();
+            engine.arm_every_life();
             let (turns, _) = counts(engine);
             let _ = wz_capi_port::SessionDrive::read(engine, false);
             (quiet, counts(engine).0 - turns)
@@ -391,12 +391,12 @@ mod listen {
     /// session's lock as their one send place and the put is one leg that reaches both, as
     /// zenoh-pico's put writes every peer under its one transmit lock
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_mutex_lock(`); with it
-    /// each face is sent a leg of its own, the listener's dial role, which holds no link, at rest.
+    /// each face is sent a leg of its own.
     /// CONTROL: the walk of a publish reaches both faces before the put is made. Turned red by a
-    /// put of the shared place that holds the dial role's place alone (the dial role's
-    /// `Session::on_faces`, which answers `Ok(0)` where that place holds no link) or reaches
-    /// its faces through a held wire (`FaceTx::held_wire` answering `Some`): neither client hears
-    /// it. The count of legs is turned red by a shared place that hands each face a leg.
+    /// put of the shared place that holds the first place alone (`Session::on_faces` of a session
+    /// whose one face is the dial role's) or reaches its faces through a held wire
+    /// (`FaceTx::held_wire` answering `Some`): neither client hears it. The count of legs is turned
+    /// red by a shared place that hands each face a leg.
     #[test]
     fn a_put_of_a_listener_of_one_thread_reaches_every_face_it_took() {
         let (listener, endpoint) = listening(0xa1, |_| {});
@@ -1148,9 +1148,10 @@ mod group {
     /// its tables hold in the registry, and a join again builds the session in that same row:
     /// the member steps the group from there, so the members learn each other before and after
     /// the loss. Without `multicast-beside-unicast` the group is the session's transport and its
-    /// place is the first past the dial role's. Turned red by a session kept apart from the face
-    /// table's rows (no row holds it), by one built in another row than its place's, by a join
-    /// again that moves it, or by the transport's group placed elsewhere (`GROUP_PLACE`).
+    /// place is the first past the dial role's (`FIRST_GROUP_PLACE`). Turned red by a session kept
+    /// apart from the face table's rows (no row holds it), by one built in another row than its
+    /// place's, by a join again that moves it, or by the transport's group placed elsewhere
+    /// (`GROUP_PLACE`).
     #[test]
     fn a_groups_session_lies_in_the_row_of_its_place() {
         let network = Arc::new(Network::default());

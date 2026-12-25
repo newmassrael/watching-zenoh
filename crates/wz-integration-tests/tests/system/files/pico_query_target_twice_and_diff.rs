@@ -13,6 +13,7 @@
 use wz_integration_tests::common::{
     wz_capi_pico_cdylib, zenoh_pico_library_dir, zenoh_pico_shared_library,
 };
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
 use super::pico_node_lists_twice_and_diff::{compiled, run};
 
@@ -119,14 +120,33 @@ fn a_gets_target_reaches_the_peer_as_each_library_writes_it() {
     let on_wz = compiled(dir.path(), wz_libdir, "wz_capi_pico", PROBE);
     let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico", PROBE);
 
-    for (target, told_on_wz) in [
-        ("best-matching", None),
-        ("all", Some(1)),
-        ("all-complete", Some(2)),
+    let pico_told = |target| target_told(&run(&on_pico, &pico_libdir, target).1);
+    let wz_told = |target| target_told(&run(&on_wz, wz_libdir, target).1);
+
+    assert_eq!(pico_told("best-matching"), None);
+    assert_eq!(wz_told("best-matching"), None);
+    for (cell, target, told_on_wz) in [
+        (
+            JudgedCell::named("Z_QUERY_TARGET_ALL 0 scene"),
+            "all",
+            Some(1),
+        ),
+        (
+            JudgedCell::named("Z_QUERY_TARGET_ALL_COMPLETE 0 scene"),
+            "all-complete",
+            Some(2),
+        ),
     ] {
-        let (_, said) = run(&on_pico, &pico_libdir, target);
-        assert_eq!(target_told(&said), None, "{target} on zenoh-pico");
-        let (_, said) = run(&on_wz, wz_libdir, target);
-        assert_eq!(target_told(&said), told_on_wz, "{target} on wz");
+        each_its_own(
+            &[cell],
+            Answer {
+                said: pico_told(target),
+                own: None,
+            },
+            Answer {
+                said: wz_told(target),
+                own: told_on_wz,
+            },
+        );
     }
 }

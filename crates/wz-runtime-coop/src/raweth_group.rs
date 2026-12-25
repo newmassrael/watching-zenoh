@@ -214,12 +214,32 @@ impl<D: RawEthDevice + Send + Sync + 'static> DatagramSocket for RawEthSocket<D>
         false
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, GroupSend> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, GroupSend> {
         Ok(None)
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, GroupSend> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, GroupSend> {
         Ok(None)
+    }
+
+    fn lost_cause_of(_: &GroupSend) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
     }
 }
 

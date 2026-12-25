@@ -109,12 +109,11 @@ with 1, or its `Cell` form), with how it treats a count past its bound and a cou
 | `joined_links` | `wz-capi-coop/src/engine/direct.rs` | `fetch_add` at a join | not checked | not checked | ends the face |
 | deliveries `active` | `wz-capi-coop/src/engine/deliveries.rs` | `fetch_add` | not checked | not checked | wakes the waiter |
 | `RowHold` | `wz-session-core/src/row_link.rs` | `hold` (counted before the resolve, given back on a miss) | not checked | not checked | lets a reclaim proceed |
-| linkstate fan `live` | `wz-router-core/src/linkstate_pending.rs` | `branch_started` | not checked | `debug_assert!` only | sends the closing final |
 | `Session` `strong_counter` | `wz-zenoh/src/api/session.rs` | `clone` | not checked | not checked | closes the session (memory stays an `Arc`'s) |
 | posted `owed` | `wz-runtime-posix/src/windows/posted.rs` | posted completions | not checked | not checked | ends the wait |
 
-Fifteen protocols, four overflow policies (saturate, refuse, raise-then-refuse, none), two underflow
-checks (`kept.rs` since the fix, and a debug assertion). Each is a few lines and each was reviewed
+Fourteen protocols, four overflow policies (saturate, refuse, raise-then-refuse, none), one underflow
+check (`kept.rs` since the fix). Each is a few lines and each was reviewed
 on its own; the defect of section 1 was in the most carefully written of them.
 
 ### 2.4 The other unsafe contracts of the ownership class
@@ -175,7 +174,8 @@ since none of them can be built on a path where nothing was taken (3.2).
 ### 3.1 Where it lies
 
 A crate of its own, `crates/wz-own`, layer `sys` (rank 0 of `docs/design/crate-layers-and-hooks.md`),
-`no_std`, no allocator, no feature, no dependency but `portable-atomic` where the target has no native
+`no_std`, no allocator, one feature (`one-thread`: a library whose calls come from one thread at a time
+reads and writes a count apart), no dependency but `portable-atomic` where the target has no native
 atomics and, for its own tests under `cfg(loom)`, loom (a dev-dependency, so no other workspace's
 lock file carries it). Every atomic of the kernel goes through one module, `sync`, which is
 `core`'s (or the polyfill's) in every build and loom's in a test build with `--cfg loom`: the

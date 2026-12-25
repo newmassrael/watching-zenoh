@@ -68,11 +68,19 @@ impl DatagramSocket for Queue {
         false
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn recv_waiting_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 
@@ -88,6 +96,22 @@ impl DatagramSocket for Queue {
             self.inbound.borrow_mut().pop_front();
         }
         Ok(true)
+    }
+
+    fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &()) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
     }
 }
 
@@ -162,7 +186,7 @@ fn an_init_syn_is_offered_and_left_at_the_head_for_the_session_it_opened() {
 
     let again = listener.accept_pass(&mut |_| panic!("a's peer has a session"));
     assert_eq!(again, AcceptPass::default());
-    let (socket, _lane) = admitted.pop().expect("a's session");
+    let (mut socket, _lane) = admitted.pop().expect("a's session");
     let mut buf = [0u8; 8];
     assert_eq!(socket.try_recv(&mut buf), Ok(Some(Received::whole(1, A))));
     assert_eq!(listener.counts().admitted, 1);
@@ -298,7 +322,7 @@ fn a_peer_whose_lane_is_given_back_is_read_by_the_listener_again() {
         held.push(admission.into_link());
         Ok(())
     });
-    let (socket, lane) = held.pop().expect("a's session");
+    let (mut socket, lane) = held.pop().expect("a's session");
     let mut buf = [0u8; 8];
     assert_eq!(
         socket.try_recv(&mut buf),
@@ -347,12 +371,36 @@ impl DatagramSocket for Own {
         false
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn recv_waiting_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         Ok(None)
+    }
+
+    fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &()) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
     }
 }
 
@@ -371,7 +419,7 @@ fn an_admission_beside_another_socket_type_reads_its_lane_into_a_buffer() {
         Ok(())
     });
     assert_eq!(pass.admitted, 1);
-    let (socket, lane) = held.pop().expect("a's session");
+    let (mut socket, lane) = held.pop().expect("a's session");
     assert_eq!(
         <LaneSocket<Queue, Own> as DatagramSocket>::LENT_CAPACITY,
         None

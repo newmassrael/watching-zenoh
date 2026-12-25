@@ -104,6 +104,20 @@ fn refused_of_fallback_or_report(opts: &PublishOptions<'_>) -> Result<(), Statem
     Ok(())
 }
 
+/// Whether a bare write carries out what it asks of the faces it goes to: a report of its sends,
+/// or a list of nodes sent to those reached, each in a build whose faces tell what it reads of
+/// them. A set of nodes sent to all or to none is sent by passes of its own, which its options
+/// state.
+#[cfg(feature = "push")]
+pub(in crate::engine) fn carries_asks(
+    asks: &wz_session_core::publish_options::WriteAsks<'_>,
+) -> bool {
+    (cfg!(wz_kept_reports) || !asks.states_link_report())
+        && asks
+            .names_nodes()
+            .is_none_or(|all_or_none| cfg!(wz_kept_lists) && !all_or_none)
+}
+
 /// Whether the sends of a publish made with `opts` are noted link by link: in a build that
 /// reports them (`link-report`) where each face's leg is sent apart or under the send lock, which
 /// the take that decides the publish notes its faces for and each leg and each group's leg
