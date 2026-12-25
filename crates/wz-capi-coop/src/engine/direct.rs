@@ -20074,13 +20074,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Until when the first row whose link is up rests, as its turn reads it with its life due at
     /// `life_us` (`Self::rests_until`), its due put back after; `None` with no link up.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "listen",
-        feature = "push",
-        not(feature = "quic")
-    ))]
+    #[cfg(all(test, feature = "std", feature = "listen", feature = "push"))]
     pub(crate) fn up_row_rests_until(&self, life_us: u64) -> Option<u64> {
         self.direct
             .walked()
