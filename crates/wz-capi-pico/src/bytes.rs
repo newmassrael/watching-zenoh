@@ -2207,12 +2207,10 @@ unsafe fn slice_from(
                 Makes::SliceView | Makes::StringView => Z_ERR_NULL,
             };
         }
-        // A null source left here counts no bytes.
-        let bytes: &[u8] = if data.is_null() {
-            &[]
-        } else {
-            core::slice::from_raw_parts(data, len)
-        };
+        // A null source left here counts no bytes, so it is read as an empty one.
+        let start = NonNull::new(data.cast_mut()).unwrap_or(NonNull::dangling());
+        // SAFETY: `len` readable bytes, the caller's, or none at a pointer that is not null.
+        let bytes = unsafe { core::slice::from_raw_parts(start.as_ptr(), len) };
         // A payload, a slice and a string are each stored by one body (`store_bytes`); a copy
         // and an alias are already of the form a slice or a string keeps, one piece from the start
         // of a block of its own.
@@ -2227,10 +2225,20 @@ unsafe fn slice_from(
             }
             (makes @ (Makes::Bytes | Makes::Slice | Makes::String), false) => {
                 // Bytes that no deleter releases take no block, and dropping the value does nothing.
-                if matches!(makes, Makes::Bytes) && deleter.is_none() {
-                    // SAFETY: the caller's: `out` is a payload's place, and the bytes live as long
-                    // as any holder reads them.
-                    return unsafe { bytes_from_static_buf(out.cast(), data, len) };
+                if deleter.is_none() {
+                    // SAFETY: the caller's: `out` is the place of a payload, or of a slice or a
+                    // string, which lies as one, and the bytes live as long as any holder reads
+                    // them.
+                    unsafe {
+                        let made = bytes_from_static_buf(out.cast(), start.as_ptr(), len);
+                        // A slice's and a string's views read the extent as a length, so theirs is
+                        // marked as standing only once a payload takes it over
+                        // ([`ByteBuf::taken_over`]).
+                        if !matches!(makes, Makes::Bytes) {
+                            (*out.cast::<ByteBuf>()).extent = len;
+                        }
+                        return made;
+                    }
                 }
                 // A payload's and a slice's deleter is owed on every path, so its release is made
                 // before any refusal; a string's only once the string is made.
@@ -2238,24 +2246,7 @@ unsafe fn slice_from(
                     Makes::String => Release::new(deleter, data as *mut c_void, context),
                     _ => release,
                 };
-                // A null source here is an empty one: a refused null was answered above.
-                let (start, len) = match NonNull::new(data.cast_mut()) {
-                    Some(start) => (start, len),
-                    None => (NonNull::dangling(), 0),
-                };
-                if deleter.is_none() {
-                    // A slice's and a string's views read the extent as a length, so theirs is
-                    // marked as standing only once a payload takes it over
-                    // ([`ByteBuf::taken_over`]). The start is the caller's own pointer, which
-                    // reaches a text's terminator.
-                    Ok(ByteBuf {
-                        start,
-                        extent: len,
-                        block: None,
-                    })
-                } else {
-                    ByteBuf::aliased(start.as_ptr(), len, release)
-                }
+                ByteBuf::aliased(start.as_ptr(), len, release)
             }
             (Makes::SliceView | Makes::StringView, _) => {
                 // A slice's view and a string's are one layout of a start and a length.
