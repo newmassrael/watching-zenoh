@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The gate that holds the ABI filing's declared inputs to what a filing reads ran that reading with the machine's own python, which finds the pinned Kconfig interpreter through bx.toml, and outside an action, where every tool reads the table of its memory budget. A filing does neither, so on a machine of the build fleet the gate named two files no filing opens as missing from the declaration. It now reads the filing as bx runs it: with the interpreter the filing's script uses, and under the action's name. Where that interpreter is absent the gate fails and names it.
+'''
+changes = '''
+- scripts/lib/capi_abi_baseline_gate.py: the filing is audited with the interpreter of the pinned kconfiglib and as the action abi-file
+- scripts/lib/changed_gate_selftests.py: an audit takes the interpreter and the environment the arm is started with
+'''
+verification = '''
+- capi_abi_baseline_gate.py --check on a build machine: PASS, 42 baselines, 0 deferred; --selftest of both modules: rc 0
+- the static gates of the lane: rc 0; land_preflight.py --tip: rc 0
+'''
+carry = '''
+- none
+'''
