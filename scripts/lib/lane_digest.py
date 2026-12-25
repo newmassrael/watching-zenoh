@@ -1621,6 +1621,9 @@ class PyRefs(NamedTuple):
     #: of each top-level function the code reaches, each named parameter: (its function, its
     #: position or None, its name, whether a value given to it is read, and if not, under what)
     params: tuple[tuple[str, int | None, str, bool, frozenset], ...] = ()
+    #: the directories it puts on `sys.path`, relative to its own (`_Reads.searched`): the modules it
+    #: imports are looked for there too
+    searched: tuple[str, ...] = ()
 
 
 #: Cargo subcommands that read the package graph and build nothing: their inputs are
@@ -2609,7 +2612,8 @@ def _refs_doc(refs: PyRefs | None) -> dict | None:
             "environ": list(refs.environ),
             "unread": [[p, r, _conds_doc(c)] for p, r, c in refs.unread],
             "imports_read": [[m, n, r, _conds_doc(c)] for m, n, r, c in refs.imports_read],
-            "params": [[f, i, n, r, _conds_doc(c)] for f, i, n, r, c in refs.params]}
+            "params": [[f, i, n, r, _conds_doc(c)] for f, i, n, r, c in refs.params],
+            "searched": list(refs.searched)}
 
 
 def _refs_of(doc: dict | None) -> PyRefs | None:
@@ -2622,7 +2626,8 @@ def _refs_of(doc: dict | None) -> PyRefs | None:
                   tuple(map(str, doc["environ"])),
                   tuple((str(p), bool(r), _conds_of(c)) for p, r, c in doc["unread"]),
                   tuple((str(m), str(n), bool(r), _conds_of(c)) for m, n, r, c in doc["imports_read"]),
-                  tuple((str(f), i, str(n), bool(r), _conds_of(c)) for f, i, n, r, c in doc["params"]))
+                  tuple((str(f), i, str(n), bool(r), _conds_of(c)) for f, i, n, r, c in doc["params"]),
+                  tuple(map(str, doc["searched"])))
 
 
 #: A condition under which a value a module holds is read from the tree, decided by other texts
@@ -2690,6 +2695,12 @@ def _dotted(node: ast.AST) -> str:
     return ""
 
 
+#: The file of a text itself, as `_Reads._place` says a path from its directory: no path's normal form.
+_OWN_FILE = ""
+#: How deep `_place` reads an expression and the names it is made of, one bound to itself among them.
+_PLACE_DEPTH = 32
+
+
 class _ReadNames(NamedTuple):
     """What each name of a text is, by the scope that holds it and the name: what every question
     asked of the text (`_Reads`) reads alike."""
@@ -2737,7 +2748,8 @@ class _Reads:
     names (`_Flow`). A value flows through what holds it (a name bound to it, a container, a
     string or path made of it, an argument of a function of the text to that parameter's loads, a
     return to the calls of its function) and ends, read by nothing, in a comparison, a test, a
-    print, a raise, or a call of a pure builtin (`_PURE_BUILTINS`), standard function
+    print, a raise, a directory put on `sys.path` that the text says from its own place
+    (`searched`), or a call of a pure builtin (`_PURE_BUILTINS`), standard function
     (`_PURE_MODULES`) or method (`_PURE_METHODS`) whose value it ends in the same way. What
     this text cannot follow (a call of a parameter, a value kept in an attribute, another method)
     is a read. Where the text is a module its importers use, a value its top-level names hold or
@@ -2747,6 +2759,7 @@ class _Reads:
 
     def __init__(self, parsed: _PyText, reached: list[ast.AST] | None, outside: frozenset[str] | None,
                  flow: _Flow) -> None:
+        self.parsed = parsed
         self.parents = parsed.parents
         self.flow = flow
         self.module = parsed.module
@@ -2936,7 +2949,59 @@ class _Reads:
                 return [call] if func.attr == "write" else [_READ]
             if func.attr in _PURE_METHODS:
                 return [call]
+            if self.searched(call):
+                return []
         return [_READ]
+
+    def searched(self, node: ast.AST) -> list[str]:
+        """The directory a call puts on `sys.path`, relative to the text's own; none where the node is no
+        such call or what it is given is not said from the text's own place. An import opens the
+        modules of it that the text names and nothing else there."""
+        if not isinstance(node, ast.Call) or node.keywords:
+            return []
+        at = {"sys.path.insert": 1, "sys.path.append": 0}.get(_dotted(node.func))
+        if at is None or len(node.args) != at + 1 or (id(self.flow.resolve(node, "sys")), "sys") not in self.modules:
+            return []
+        place = self._place(node.args[at], 0)
+        return [] if place in (None, _OWN_FILE) else [place]
+
+    def _place(self, e: ast.AST, depth: int) -> str | None:
+        """The path `e` holds, relative to the directory of the text's file, read off `__file__`;
+        `_OWN_FILE` for the file itself, None where it is not so said."""
+        if depth > _PLACE_DEPTH:
+            return None
+        if isinstance(e, ast.Name):
+            if e.id == "__file__":
+                return _OWN_FILE
+            stores = [n for n in self.parsed.nodes if isinstance(n, ast.Name) and n.id == e.id and not isinstance(n.ctx, ast.Load)]
+            bound = self.parents.get(id(stores[0])) if len(stores) == 1 else None
+            if (not isinstance(bound, ast.Assign) or bound.targets != stores or bound not in self.module.body
+                    or self.flow.resolve(e, e.id) is not self.module):
+                return None
+            return self._place(bound.value, depth + 1)
+        if isinstance(e, ast.Call) and not e.keywords:
+            if isinstance(e.func, ast.Attribute) and e.func.attr in ("resolve", "absolute") and not e.args:
+                return self._place(e.func.value, depth + 1)
+            if len(e.args) == 1 and _dotted(e.func) in ("str", "Path", "pathlib.Path"):
+                return self._place(e.args[0], depth + 1)
+            return None
+        if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Div):
+            left = self._place(e.left, depth + 1)
+            if left in (None, _OWN_FILE) or not (isinstance(e.right, ast.Constant) and isinstance(e.right.value, str)):
+                return None
+            return posixpath.normpath(posixpath.join(left, e.right.value))
+        above, of = 0, None
+        if isinstance(e, ast.Attribute) and e.attr == "parent":
+            above, of = 1, e.value
+        elif (isinstance(e, ast.Subscript) and isinstance(e.value, ast.Attribute) and e.value.attr == "parents"
+              and isinstance(e.slice, ast.Constant) and type(e.slice.value) is int and e.slice.value >= 0):
+            above, of = e.slice.value + 1, e.value.value
+        inner = None if of is None else self._place(of, depth + 1)
+        if inner is None:
+            return None
+        if inner == _OWN_FILE:
+            inner, above = ".", above - 1
+        return posixpath.normpath(posixpath.join(inner, *[".."] * above))
 
     def _module_call(self, mod: str, name: str, slot: int | str | None, call: ast.Call) -> list:
         """A call of `name` of module `mod`: what a standard pure one gives holds the value; one
@@ -3070,7 +3135,8 @@ def python_runs_refs(text: str, runs: frozenset[frozenset[str]] | None,
                   tuple(dict.fromkeys(e for refs in got for e in refs.environ)),
                   _merged_unread(got),
                   tuple(dict.fromkeys(i for refs in got for i in refs.imports_read)),
-                  tuple(dict.fromkeys(p for refs in got for p in refs.params)))
+                  tuple(dict.fromkeys(p for refs in got for p in refs.params)),
+                  tuple(dict.fromkeys(d for refs in got for d in refs.searched)))
 
 
 def _merged_unread(got: list[PyRefs]) -> tuple[tuple[str, bool, frozenset], ...]:
@@ -3209,7 +3275,8 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
     return PyRefs(imports, found, cargo, runs_lane,
                   {mod: (None if names is None else frozenset(names)) for mod, names in uses.items()},
                   tuple(_environ_reads(nodes, parsed.parents, consts)),
-                  tuple((p, s, c) for (p, s), (read, c) in verdicts.items() if not read), imports_read, params)
+                  tuple((p, s, c) for (p, s), (read, c) in verdicts.items() if not read), imports_read, params,
+                  tuple(dict.fromkeys(d for node in nodes for d in reads.searched(node))))
 
 
 # -- a python script's modes -----------------------------------------------------------------------
@@ -4433,11 +4500,14 @@ def _climbed(base: str, candidate: str, path: str, dirs: frozenset[str] | set[st
     return False
 
 
-def _module_paths(tree, base: str, mod: str) -> list[str]:
-    """The files of the tree a python text in `base` imports as `mod`, as `names_in` finds them."""
+def _module_paths(tree, base: str, mod: str, searched: Sequence[str] = ()) -> list[str]:
+    """The files of the tree a python text in `base` imports as `mod`, as `names_in` finds them: beside
+    it, and in each directory it puts on `sys.path` (`PyRefs.searched`), whichever of them comes first
+    in a run."""
     gitlinks = tree.gitlinks()
-    return sorted(p for p in _places(base, posixpath.join(base, mod + ".py"))
-                  if p in tree.entries and p not in gitlinks)
+    places = set(_places(base, posixpath.join(base, mod + ".py")))
+    places |= {posixpath.normpath(posixpath.join(base, d, mod + ".py")) for d in searched}
+    return sorted(p for p in places if p in tree.entries and p not in gitlinks)
 
 
 def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind: str,
@@ -4537,12 +4607,10 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
         # Not python this reader can parse: read it as a shell text reads, which runs more.
         return names_in(text, base, tree, dirs, "shell")
     for mod in refs.imports:
-        candidate = posixpath.join(base, mod + ".py")
         names = refs.uses.get(mod)
-        for path in _places(base, candidate):
-            if path in tree.entries and path not in gitlinks:
-                before = imported.get(path, frozenset())
-                imported[path] = None if names is None or before is None else before | names
+        for path in _module_paths(tree, base, mod, refs.searched):
+            before = imported.get(path, frozenset())
+            imported[path] = None if names is None or before is None else before | names
     pending: list[tuple[frozenset, Named]] = []
     if kind == "python":
         unread = {(p, r): c for p, r, c in refs.unread}
@@ -7886,7 +7954,7 @@ def _apply_named(ctx: Ctx, r: _Reach, named: Named, kind: str, text: str, way: _
                       sub, path, None, names, where, "", _Way(path, (), way, names)))
 
 
-def _translated(tree, where: str, base: str, conds: frozenset) -> frozenset | None:
+def _translated(tree, where: str, base: str, conds: frozenset, searched: Sequence[str] = ()) -> frozenset | None:
     """The conditions of a text at `where` (`Cond`) as the walk keys them: an export by the
     text's path, a call by the path of each file the module may be (any of which may read it);
     None, read, where it is no file of the tree (the standard library, a package installed)."""
@@ -7896,7 +7964,7 @@ def _translated(tree, where: str, base: str, conds: frozenset) -> frozenset | No
             out.add(("export", where, cond[1]))
             continue
         _, mod, fn, slot = cond
-        paths = _module_paths(tree, base, mod)
+        paths = _module_paths(tree, base, mod, searched)
         if not paths:
             return None
         out.update(("call", path, fn, slot) for path in paths)
@@ -7911,14 +7979,14 @@ def _note_reads(tree, r: _Reach, where: str, base: str, refs: PyRefs | None, nam
     if refs is None:
         return
     for conds, part in named.pending:
-        keyed = _translated(tree, where, base, conds)
+        keyed = _translated(tree, where, base, conds, refs.searched)
         r.pending.append((keyed, part, text, way, reading))
     for mod, name, read, conds in refs.imports_read:
-        keyed = None if read else _translated(tree, where, base, conds)
-        for path in _module_paths(tree, base, mod):
+        keyed = None if read else _translated(tree, where, base, conds, refs.searched)
+        for path in _module_paths(tree, base, mod, refs.searched):
             r.exports_in.setdefault((path, name), []).append(keyed)
     for fn, pos, name, read, conds in refs.params:
-        keyed = None if read else _translated(tree, where, base, conds)
+        keyed = None if read else _translated(tree, where, base, conds, refs.searched)
         for slot in ([pos] if pos is not None else []) + [name]:
             r.params.setdefault((where, fn, slot), []).append(keyed)
 
@@ -11602,6 +11670,27 @@ def selftest() -> int:
         want = [w for w in every_arm if how != "runs one arm into the next" or w not in ("glob", "rest")]
         expect(f"a script that {how} is read as written", got_reads == want, got_reads)
     expect("a script given a word that is no literal is read as written", run_with(moding, ("$x",)) == moding)
+
+    # A directory a program puts on `sys.path` is one its imports are looked for in, and is not read.
+    def beside(put: str, more: str = "", base: str = "tools/bench") -> tuple[list[str], list[str]]:
+        text = ("import sys\nfrom pathlib import Path\nimport os\n\nHERE = Path(__file__).resolve().parent\nROOT = HERE.parents[1]\n"
+                f'LIB = ROOT / "tools" / "lib"\n{put}\nimport aid\n{more}\naid.go()\n')
+        named = names_in(text, base, searched_tree, frozenset({"tools", "tools/lib", "tools/bench"}), "python",
+                         used=frozenset())
+        return sorted(named.imported), sorted(named.dirs)
+    searched_tree = lane_graph.MemoryTree({"tools/lib/aid.py": "", "tools/lib/other.py": "", "tools/bench/run.py": ""}, {})
+    # Red if the directory is keyed whole, or if the module found there is not keyed at all.
+    for put in ('sys.path.insert(0, str(ROOT / "tools" / "lib"))', "sys.path.insert(0, str(LIB))",
+                'sys.path.append(str(HERE.parent / "lib"))',
+                'sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))'):
+        expect(f"{put!r} is searched for what the text imports and not read", beside(put) == (["tools/lib/aid.py"], []), beside(put))
+    # Red if a use of the directory beside the search is lost with it, or a path the text does not say from its own
+    # place passes as one searched.
+    for how, got_names in {"listed as well": beside("sys.path.insert(0, str(LIB))", "print(sorted(LIB.glob('*')))"),
+                           "bound twice": beside("LIB = os.environ['X'] or LIB\nsys.path.insert(0, str(LIB))"),
+                           "under a name of the run": beside('sys.path.insert(0, str(Path(os.environ["X"]) / "tools" / "lib"))'),
+                           "given to another list": beside('NOTED = []\nNOTED.insert(0, str(LIB))\nos.listdir(NOTED[0])')}.items():
+        expect(f"a directory {how} is still read whole", got_names[1] == ["tools/lib"], got_names)
 
     runci_reads = [f for f, _ in python_refs(_READER_FIXTURE).found if f == RUNCI]
     narrowed = python_refs(_READER_FIXTURE, frozenset({"read"}))
