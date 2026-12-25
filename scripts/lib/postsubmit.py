@@ -169,7 +169,7 @@ Usage:
     python3 scripts/lib/postsubmit.py record --head <commit> --mode postsubmit|confirm|bisect|reading \\
         --results <results.jsonl> --ids <ids> [--log <file>] [--started <time>]
     python3 scripts/lib/postsubmit.py retry --head <tip> --ids <ids> --results <file> --out <file>
-    python3 scripts/lib/postsubmit.py close --head <tip> [--only <ids>] [--red-out <file>] [--outcomes-out <file>]
+    python3 scripts/lib/postsubmit.py close --head <tip> [--only <ids>] [--red-out <file>]
     python3 scripts/lib/postsubmit.py show --head <tip>
     python3 scripts/lib/postsubmit.py culprit --lane <id> --tip <tip> [--depth N] [--next-out <file>]
     python3 scripts/lib/postsubmit.py rows --head <tip> --write <file>
@@ -1250,10 +1250,9 @@ class Clock(NamedTuple):
 
 
 def close(root: Path, provider, head: str, clock: Clock, red_out: Path | None = None,
-          only: list[str] | None = None, outcomes: Path | None = None) -> int:
+          only: list[str] | None = None) -> int:
     """Each lane's outcome at the tip, said and written as the tip's record; of the units `only`
-    names, said alone, as a tip is judged when every lane of it is. `outcomes` is given the same
-    record, for a caller that asked for those units (`postsubmit_forms.py`). `red_out` names the
+    names, said alone, as a tip is judged when every lane of it is. `red_out` names the
     reds whose landing is to be found: one red at a tip before had its own search there (`red_at`)."""
     head_sha = ledger.resolve(root, head)
     entries = ledger.quarantine_at(root, head_sha)
@@ -1295,8 +1294,6 @@ def close(root: Path, provider, head: str, clock: Clock, red_out: Path | None = 
     if only is not None:
         for lane_id in sorted(i for i, lane in lanes.items() if lane["outcome"] == "pass"):
             print(f"  pass       {lane_id}  digest {lanes[lane_id]['digest'][:12]}")
-    if outcomes is not None:
-        outcomes.write_bytes(ledger.encode(rec))
     if red_out is not None:
         red_out.write_text(",".join(i for i in rec["red"] if lanes[i].get("outcome") == "red"
                                     and "red_at" not in lanes[i]), encoding="utf-8")
@@ -1788,12 +1785,7 @@ def selftest() -> int:
                     got = str(exc)
             return got, said.getvalue()
 
-        kept = root / "outcomes.json"
-        code, said = told(lambda: close(root, provider, tip, clock, red_out, ["Vasan"], kept))
-        read = json.loads(kept.read_text(encoding="utf-8"))
-        expect("who asked for the units is given each one's outcome and the tip",
-               read["tip"] == tip and {i: r["outcome"] for i, r in read["lanes"].items()}
-               == {"Vasan:a.x": "red", "Vasan:b.y": "pass"}, read)
+        code, said = told(lambda: close(root, provider, tip, clock, red_out, ["Vasan"]))
         expect("a lane's id judges every part of it: the red one is red and the other says its pass",
                code == RED and red_out.read_text(encoding="utf-8") == "Vasan:a.x"
                and any(ln.split()[:2] == ["red", "Vasan:a.x"] for ln in said.splitlines())
@@ -1821,11 +1813,11 @@ def selftest() -> int:
         code, _ = told(lambda: plan(root, Moved(), later, ids, ["Vasan"]))
         expect("a plan runs the known red no more at that digest", code == 1 and ids.read_text(encoding="utf-8") == "Vasan:b.y",
                ids.read_text(encoding="utf-8"))
-        told(lambda: close(root, Moved(), later, clock, red_out, ["Vasan"], kept))
-        read = json.loads(kept.read_text(encoding="utf-8"))["lanes"]
+        code, _ = told(lambda: close(root, Moved(), later, clock, red_out, ["Vasan"]))
+        before = reds_before(root, lane_facts(root, Moved(), later, ["Vasan"]), later)
         expect("the known red names the tip it was confirmed at, and the landing of the new one alone is searched for",
-               read["Vasan:a.x"].get("red_at") == tip and "red_at" not in read["Vasan:b.y"]
-               and red_out.read_text(encoding="utf-8") == "Vasan:b.y", read)
+               code == RED and before.get("Vasan:a.x") == tip and not before.get("Vasan:b.y")
+               and red_out.read_text(encoding="utf-8") == "Vasan:b.y", (code, before))
         code, said = told(lambda: close(root, provider, tip, clock, red_out, ["Vasan:b.y"]))
         expect("a red part keeps no other part from green", code == GREEN and not red_out.read_text(encoding="utf-8")
                and "Vasan:a.x" not in said, (code, said))
@@ -1911,7 +1903,6 @@ def main() -> int:
     p.add_argument("--head", default="HEAD")
     p.add_argument("--red-out", type=Path, help="write the ids of the red lanes here, comma-separated")
     p.add_argument("--only", help="the units to say the outcomes of, as `plan` takes them; writes no record")
-    p.add_argument("--outcomes-out", type=Path, help="write what was said here too, as a tip's record is written")
     p = sub.add_parser("retry")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--ids", required=True)
@@ -1970,7 +1961,7 @@ def main() -> int:
         if args.cmd == "culprit":
             return culprit(REPO_ROOT, provider, args.lane, args.tip, args.depth, args.next_out)
         clock = Clock(ledger.today_utc, ledger.now, ledger.recorded_ns)
-        return close(REPO_ROOT, provider, args.head, clock, args.red_out, only, args.outcomes_out)
+        return close(REPO_ROOT, provider, args.head, clock, args.red_out, only)
     except ledger.LedgerError as exc:
         print(f"postsubmit: {exc}", file=sys.stderr)
         return USAGE

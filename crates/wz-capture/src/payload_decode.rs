@@ -2827,7 +2827,6 @@ fn encoding_text(declared: Encoding<'_>) -> Option<String> {
 /// The schema's bytes in lower-case hex when they are not UTF-8, and `None`
 /// for every other declaration, whose schema [`encoding_text`] spells.
 fn schema_hex(declared: Encoding<'_>) -> Option<String> {
-    use core::fmt::Write as _;
     let Encoding::Known {
         schema: Some(schema),
         ..
@@ -2838,10 +2837,8 @@ fn schema_hex(declared: Encoding<'_>) -> Option<String> {
     if core::str::from_utf8(schema).is_ok() {
         return None;
     }
-    let mut hex = String::with_capacity(schema.len() * 2);
-    for byte in schema {
-        let _ = write!(hex, "{byte:02x}");
-    }
+    let mut hex = String::new();
+    wz_session_core::doc_out::hex_onto(schema, &mut hex);
     Some(hex)
 }
 

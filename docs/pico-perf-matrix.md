@@ -529,7 +529,9 @@ time, so how often it waited is how long its process lived and how the host sche
 thirds of the tolerance: one arm's 200-get run had waited 300 times and the other's 274. So the figure held is the
 instructions of an operation outside the wait, which `scripts/lib/opcount_waits.py` reads from the same callgrind
 files (`waits.tsv`), and what is taken out is kept beside it: `none/wait`, the instructions of one wait, is a cell like
-the others, and each row's `waits`, how many an operation made, is read and judged by nothing. Read again so, the
+the others, and each row's `waits`, how many an operation made, is read and judged by nothing. The functions the
+figure is made of, by their own instructions, are left beside it (`functions.tsv`), and what is judged after a landing
+prints the largest moves of a cell that rose. Read again so, the
 files of that pair and of a third run of the same source on another machine are
 
 | cell | line, B and W, and the other machine | outside the waits | apart |

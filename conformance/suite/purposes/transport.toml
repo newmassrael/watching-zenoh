@@ -85,7 +85,7 @@ configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established between the implementation and the LT, and the UT has declared a subscriber on a/b."
 when = "The LT writes, as one batch with its two length bytes, a Frame holding two Pushes on a/b, and splits the batch's bytes over two writes at a point inside the second Push."
-then = "The UT indicates two samples, in the order the Frame holds them."
+then = "The UT indicates two samples, in the order the Frame holds them, and next that of a Push the LT sends in a batch of its own."
 
 [[purpose]]
 id = "TP-BATCH-2"
@@ -134,12 +134,12 @@ then = "The LT reads a Close of reason generic (0x00) whose bit 6 is clear, with
 
 [[purpose]]
 id = "TP-CLOSE-2"
-requirements = ["B-CLOSE-4", "B-CLOSE-3"]
+requirements = ["B-CLOSE-4"]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT", "SESSION-CLOSE"]
 with = "A session is established, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
 when = "The UT puts three payloads on a/b with congestion control block, and closes the session as its next request."
-then = "The LT reads the three Pushes in the order of the puts, the last of them before the Close."
+then = "The LT reads the three Pushes in the order of the puts, and no Close before the last of them. That a Close comes is what TP-CLOSE-1 judges."
 
 [[purpose]]
 id = "TP-CLOSE-3"

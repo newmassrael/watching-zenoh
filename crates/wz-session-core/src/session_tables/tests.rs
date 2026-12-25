@@ -648,7 +648,7 @@ fn a_rows_callback_is_made_once_and_a_refusal_leaves_it_in_the_callers_place() {
             &given_stated(KeyexprRef::default()),
             None,
             crate::limit_binding::Quota::UNBOUNDED,
-            RowAsk::Listener(ask),
+            &mut RowAsk::Listener(ask),
             |parts: EntityCallback<u16, u16, (), u16>| -> ListenerCallback<Calls> {
                 made.set(made.get() + 1);
                 match parts {
@@ -13303,13 +13303,17 @@ fn a_write_filters_plain_way_is_read_off_the_levels_its_word_keeps() {
     };
     assert_ne!(own.plain_params(), levels.plain_params(), "CONTROL: apart");
     assert_eq!(
-        row.plain_params_by(Some(own)),
+        row.plain_params_by(Some(own.to_bits())),
         own.plain_params(),
         "the levels a write states"
     );
     tables.keep_write_filter_plain(filter, None);
     assert_eq!(row.plain_params(), None, "the general way");
-    assert_eq!(row.plain_params_by(Some(own)), None, "whatever it states");
+    assert_eq!(
+        row.plain_params_by(Some(own.to_bits())),
+        None,
+        "whatever it states"
+    );
 }
 
 /// A write filter's row keeps the bytes its entity's ABI asks for, zero at the ask, at one address
@@ -16246,7 +16250,7 @@ fn declare_routed<'k, F: RowCallbacks, P: Storage>(
     evicted: &mut Option<KeyexprGone>,
 ) -> Result<own_key::Made, StepRefused<F>> {
     let mut place;
-    let entity = match entity {
+    let mut entity = match entity {
         Entity::Listener(order) => {
             place = Some(order);
             own_key::RowAsk::Listener(&mut place)
@@ -16266,7 +16270,7 @@ fn declare_routed<'k, F: RowCallbacks, P: Storage>(
             &ask.stated,
             ask.links,
             crate::limit_binding::Quota::UNBOUNDED,
-            entity,
+            &mut entity,
             make,
             |_: ExprId| true,
             side,
@@ -16518,7 +16522,7 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             &own_stated(own_key::OwnPrefix::Whole, None, false),
             None,
             crate::limit_binding::Quota::UNBOUNDED,
-            RowAsk::<OrderOf<Calls>>::Listener(&mut None),
+            &mut RowAsk::<OrderOf<Calls>>::Listener(&mut None),
             |_| unreachable!("no row is made of no order"),
             |_: ExprId| true,
             &mut || false,

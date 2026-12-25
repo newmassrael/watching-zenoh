@@ -175,6 +175,11 @@ impl SendWithoutLink {
     /// ([`Self::refuses_unlinked`]): the build's domain holds `refuse`.
     pub const MAY_REFUSE_UNLINKED: bool =
         <Self as crate::policy_binding::PolicyValue>::DOMAIN.contains_index(Self::Refuse as usize);
+
+    /// Whether a session of this build may answer a write no link took as sent: the build's domain
+    /// holds `accept`.
+    pub const MAY_ACCEPT_UNLINKED: bool =
+        <Self as crate::policy_binding::PolicyValue>::DOMAIN.contains_index(Self::Accept as usize);
 }
 
 impl SnResolution {

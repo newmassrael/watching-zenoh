@@ -188,6 +188,18 @@ impl<T, R: RawMutex> Mutex<T, R> {
         }
     }
 
+    /// The guard of a hold whose own guard was forgotten, made again where the lock lies: for a
+    /// caller that reaches the lock by a reference it keeps already, and keeps no second one in a
+    /// guard beside it.
+    ///
+    /// # Safety
+    /// The lock is held, by a guard of it that was forgotten and that no other call of this made
+    /// again.
+    #[inline]
+    pub unsafe fn held_again(&self) -> MutexGuard<'_, T, R> {
+        MutexGuard::taken(self)
+    }
+
     /// The value, through the only reference there is.
     pub fn get_mut(&mut self) -> &mut T {
         self.value.get_mut()
