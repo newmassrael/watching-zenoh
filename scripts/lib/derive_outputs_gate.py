@@ -640,7 +640,7 @@ def selftest() -> int:
 
     # Red when an action that reads the network and has no key sits in another action's chain: the
     # landed red sheriff's shape, which every run of regen-codegen ran, or refused to serve.
-    regen = '[actions.regen]\nrun = "bash gen.sh"\ninputs = ["deploy/**", "scripts/**"]\noutputs = ["out/**"]\n'
+    regen = '[actions.regen]\nrun = "bash gen.sh"\ninputs = ["deploy/**", "gen.sh"]\noutputs = ["out/**"]\n'
     sheriff = ('[actions.sheriff]\nrun = "python3 sheriff.py"\ninputs = ["scripts/lib/a.py"]\n'
                'outputs = ["deploy/red-lanes.json"]\n')
     filed = bx(exact).replace('outputs = [', 'when = ["docs/rounds/pending/*.toml"]\noutputs = [', 1)
