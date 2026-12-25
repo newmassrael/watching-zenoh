@@ -1352,6 +1352,18 @@
 "wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 wz-platform/tracing-instrument" = ""
 "wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 wz-session-core/limits-zenoh" = ""
 
+# What the checker searches of the pool's marks (`engine::owners::tests::searched`), a callback's
+# mark beside another's among them: the pool's form with the checker (`model`), which its module's
+# legs build without.
+"wz-capi-coop:engine::owners::tests::searched:::60b760da" = "wz-capi-coop|hook|engine::owners::tests::searched::|"
+"wz-capi-coop:engine::owners::tests::searched:::60b760da driven-reader" = ""
+"wz-capi-coop:engine::owners::tests::searched:::60b760da listen" = ""
+"wz-capi-coop:engine::owners::tests::searched:::60b760da model" = ""
+"wz-capi-coop:engine::owners::tests::searched:::60b760da query" = ""
+"wz-capi-coop:engine::owners::tests::searched:::60b760da queryable" = ""
+"wz-capi-coop:engine::owners::tests::searched:::60b760da read-team" = ""
+"wz-capi-coop:engine::owners::tests::searched:::60b760da wz-session-core/limits-zenoh" = ""
+
 # What an open runs of the tasks a path asks (`engine::path_task_admission::`): in the form
 # that runs a receive task (`link-tasks`, beside the listening host's leg) and in one that does
 # not (`link-settings` alone), whose open refuses it.

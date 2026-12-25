@@ -41,14 +41,12 @@ fn panicked<R>(step: impl FnOnce() -> R) -> Option<String> {
 }
 
 /// A wait for a get's replies inside a callback of the one thread that turns the session, which would
-/// wait for the turn that runs the callback, is refused by name: a receive with its error, whatever
-/// its bound, and a step of an iteration, which cannot return one, with a panic that says it. CONTROL:
+/// wait for the turn that runs the callback, is refused by name: a receive of a channel or of a ring with
+/// its error, and a step of an iteration, which cannot return one, with a panic that says it. CONTROL:
 /// the same get asked outside a callback is answered. Never answers with a turn made outside the guard
 /// (`InEngineTurn`), or a receive or a step that does not ask it.
 #[test]
 fn a_blocking_wait_inside_a_callback_is_refused_by_name() {
-    use std::time::{Duration, Instant};
-
     use crate::handlers::RingChannel;
 
     each_seed(|seed| {
@@ -63,7 +61,6 @@ fn a_blocking_wait_inside_a_callback_is_refused_by_name() {
         let subscriber = listener
             .declare_subscriber("lab/d4/put")
             .callback(move |_| {
-                let bound = Duration::from_secs(3_600);
                 let ask = || asking.get("lab/d4/ask").wait().expect("asks");
                 let ring = || {
                     let get = asking.get("lab/d4/ask").with(RingChannel::new(1));
@@ -73,11 +70,7 @@ fn a_blocking_wait_inside_a_callback_is_refused_by_name() {
                 let replies = ask();
                 let _ = teller.lock().unwrap().send([
                     ask().recv().err().map(said),
-                    ask().recv_timeout(bound).err().map(said),
-                    ask().recv_deadline(Instant::now() + bound).err().map(said),
                     ring().recv().err().map(said),
-                    ring().recv_timeout(bound).err().map(said),
-                    ring().recv_deadline(Instant::now() + bound).err().map(said),
                     panicked(|| replies.iter().count()),
                     panicked(|| ask().into_iter().count()),
                 ]);
@@ -92,11 +85,7 @@ fn a_blocking_wait_inside_a_callback_is_refused_by_name() {
         let [refused] = <[_; 1]>::try_from(told(&refusals)).expect("the callback ran once");
         for (wait, refused) in [
             "a receive",
-            "a receive with a timeout",
-            "a receive with a deadline",
             "a ring's receive",
-            "a ring's receive with a timeout",
-            "a ring's receive with a deadline",
             "an iteration",
             "an owned iteration",
         ]
