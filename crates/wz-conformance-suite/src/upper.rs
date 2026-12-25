@@ -639,6 +639,16 @@ mod tests {
         UPPER_TESTERS.replacen(from, to, 1)
     }
 
+    /// The file with the upper tester of wz's zenoh-c library not written.
+    fn with_one_unwritten() -> String {
+        let answers = r#"answers = { file = "answers/wz.toml", abi = "c" }"#;
+        let reads = r#"reads = ["without-unstable", "zenoh-c", "c-api", "every"]"#;
+        edited(
+            &format!("{answers}\n{reads}"),
+            &format!("{answers}\nreads = []"),
+        )
+    }
+
     /// The one violation of the file with `from` made `to`.
     fn refused(from: &str, to: &str, needle: &str) {
         let found = violations(&edited(from, to));
@@ -748,15 +758,15 @@ mod tests {
             "TOKEN-DECLARE is refused (none), and the library's PICS answers say it has it",
         );
         refused(
-            r#""SESSION-OPEN router listen-on", said = { rust = "Ok""#,
-            &format!(r#""SESSION-OPEN router listen-on", said = {{ rust = "{no}""#),
+            r#""SESSION-OPEN router listen-on", said = { every = "Ok""#,
+            &format!(r#""SESSION-OPEN router listen-on", said = {{ every = "{no}""#),
             "zenoh: SESSION-OPEN router listen-on is refused (none)",
         );
     }
 
     #[test]
     fn a_tester_answers_as_the_first_kind_it_reads_that_a_row_has() {
-        let file = UpperTesterFile::committed().unwrap();
+        let file = UpperTesterFile::parse(&with_one_unwritten()).unwrap();
         let said = |tester, asks| {
             let tester = file.tester(tester).unwrap();
             let rows = file.rows_of(tester);
@@ -773,14 +783,14 @@ mod tests {
 
     #[test]
     fn a_request_is_done_refused_by_the_library_or_not_built() {
-        let file = UpperTesterFile::committed().unwrap();
+        let file = UpperTesterFile::parse(&with_one_unwritten()).unwrap();
         let of = |tester, asked| file.ability(file.tester(tester).unwrap(), asked);
         assert_eq!(of("zenoh", "SESSION-ZID"), Ability::Does(vec![]));
         assert_eq!(
             of("zenoh-pico-integration", "PUBLISHER-DELETE"),
             Ability::Does(vec![(
                 "PUBLISHER-DELETE attachment",
-                "attachment: the pico API deletes with none"
+                "attachment: the C API deletes with none"
             )])
         );
         assert_eq!(
@@ -847,7 +857,7 @@ mod tests {
 
     #[test]
     fn what_holds_back_most_purposes_is_owed_first() {
-        let count = Count::committed().unwrap();
+        let count = count_of(&with_one_unwritten());
         let owed = count.owed().unwrap();
         assert!(owed
             .windows(2)
