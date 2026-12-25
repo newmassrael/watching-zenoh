@@ -998,6 +998,7 @@ mod tests {
     use crate::tmp::tmp_req_publisher_undeclare::TmpReqPublisherUndeclarePayload;
     use crate::tmp::tmp_req_session_close::TmpReqSessionClosePayload;
     use crate::tmp::tmp_req_session_open_session_mode::TmpReqSessionOpenSessionMode;
+    use crate::tmp::tmp_req_timestamp_new::TmpReqTimestampNewPayload;
 
     #[derive(Debug, Clone, PartialEq)]
     enum Made {
@@ -1016,6 +1017,9 @@ mod tests {
         statement_breaks: bool,
         now: u64,
         put_fails_at: Option<usize>,
+        deletes: usize,
+        /// The id of the timestamps made; none, and the adapter makes no timestamp.
+        stamps: Option<&'static [u8]>,
         close_fails: bool,
         puts: Vec<(Vec<u8>, u64)>,
     }
@@ -1086,6 +1090,22 @@ mod tests {
             self.puts
                 .push((request.payload.as_slice().to_vec(), self.now));
             Ok(())
+        }
+
+        fn publisher_delete(
+            &mut self,
+            publisher: &mut Made,
+            _request: &TmpReqPublisherDeletePayload<Heap>,
+        ) -> Result<(), Failure> {
+            assert!(matches!(publisher, Made::Publisher(_)));
+            self.deletes += 1;
+            Ok(())
+        }
+
+        fn timestamp_new(&mut self, session: &mut Made) -> Result<(u64, Bytes), Failure> {
+            assert!(matches!(session, Made::Session(_)));
+            let id = self.stamps.ok_or_else(Failure::unsupported)?;
+            Ok((9, Bytes::from_slice(id).unwrap()))
         }
 
         fn subscriber_declare(
@@ -1162,6 +1182,7 @@ mod tests {
             congestion: None,
             express: None,
             reliability: None,
+            advanced: None,
         })
     }
 
@@ -1474,6 +1495,80 @@ mod tests {
     }
 
     #[test]
+    fn a_delete_whose_timestamp_is_not_of_the_form_never_reaches_the_adapter() {
+        let mut executor = with_publisher();
+        let stamped = |time: Option<u64>, id: Option<&[u8]>| {
+            TmpRequest::PUBLISHERDELETE(TmpReqPublisherDeletePayload {
+                publisher: 2,
+                attachment: None,
+                timestamp_time: time,
+                timestamp_id: id.map(|id| Bytes::from_slice(id).unwrap()),
+            })
+        };
+        let refused = confirm(executor.receive(&command(3, stamped(Some(1), None))));
+        assert_eq!(refused.result, TmpResult::InvalidArgument);
+        assert_eq!(executor.adapter().deletes, 0);
+        let done = confirm(executor.receive(&command(4, stamped(Some(1), Some(&[1])))));
+        assert_eq!(done.result, TmpResult::Ok);
+        assert_eq!(executor.adapter().deletes, 1);
+    }
+
+    #[test]
+    fn a_timestamp_made_is_the_confirms_in_the_form_of_the_wire() {
+        let mut executor = with_publisher();
+        let made = |session| TmpRequest::TIMESTAMPNEW(TmpReqTimestampNewPayload { session });
+        let unsupported = confirm(executor.receive(&command(3, made(1))));
+        assert_eq!(unsupported.result, TmpResult::Unsupported);
+        executor.adapter().stamps = Some(&[7, 0, 5, 0, 0]);
+        let answer = confirm(executor.receive(&command(4, made(1))));
+        assert_eq!((answer.result, answer.handle), (TmpResult::Ok, None));
+        let id = answer.timestamp_id.as_ref().map(|id| id.as_slice());
+        assert_eq!((answer.timestamp_time, id), (Some(9), Some(&[7, 0, 5][..])));
+        executor.adapter().stamps = Some(&[0; 16]);
+        let of_no_node = confirm(executor.receive(&command(5, made(1))));
+        assert_eq!(of_no_node.result, TmpResult::Failed);
+        assert!(of_no_node.timestamp_time.is_none() && of_no_node.timestamp_id.is_none());
+        let of_no_session = confirm(executor.receive(&command(6, made(2))));
+        assert_eq!(of_no_session.result, TmpResult::UnknownHandle);
+    }
+
+    #[test]
+    fn a_reply_that_is_not_of_the_form_is_refused_by_what_breaks_it() {
+        use TmpReqQueryReplySampleKind::{Delete, Put};
+        let holds = |is_error, sample_kind, attachment: Option<&[u8]>, payload: &[u8]| {
+            let asked = TmpReqQueryReplyPayload {
+                query: 1,
+                keyexpr: None,
+                payload: Bytes::from_slice(payload).unwrap(),
+                is_error,
+                sample_kind,
+                attachment: attachment.map(|bytes| Bytes::from_slice(bytes).unwrap()),
+            };
+            reply_holds(&asked).map_err(|failure| {
+                assert_eq!(failure.result, TmpResult::InvalidArgument);
+                String::from(failure.detail.expect("why").as_str())
+            })
+        };
+        let refused = |why: &str| Err(String::from(why));
+        assert_eq!(holds(None, None, Some(b"a"), b"x"), Ok(()));
+        assert_eq!(holds(Some(false), Some(Put), Some(b"a"), b"x"), Ok(()));
+        assert_eq!(holds(None, Some(Delete), Some(b"a"), b""), Ok(()));
+        assert_eq!(holds(Some(true), None, None, b"x"), Ok(()));
+        assert_eq!(
+            holds(None, Some(Delete), None, b"x"),
+            refused("payload: a delete has no value")
+        );
+        assert_eq!(
+            holds(Some(true), Some(Put), None, b"x"),
+            refused("sample-kind: an error reply is no sample")
+        );
+        assert_eq!(
+            holds(Some(true), None, Some(b"a"), b"x"),
+            refused("attachment: an error reply has none")
+        );
+    }
+
+    #[test]
     fn an_id_at_its_full_width_loses_the_zeros_at_its_end_alone() {
         let id = |bytes: &[u8]| timestamp_id(bytes).map(|id| id.as_slice().to_vec());
         assert_eq!(id(&[0, 1, 0, 2, 0, 0]), Some(vec![0, 1, 0, 2]));
@@ -1593,6 +1688,8 @@ mod tests {
             keyexpr: None,
             payload: Bytes::new(),
             is_error: None,
+            sample_kind: None,
+            attachment: None,
         });
         assert_eq!(
             confirm(executor.receive(&command(4, answer))).result,

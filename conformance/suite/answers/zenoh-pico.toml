@@ -104,6 +104,14 @@ cites = [
 why = "A build with fragmentation, the default, states patch 1 in its Init."
 
 [[answer]]
+item = "T-QOS"
+answer = "no"
+cites = [
+    '`vendor/zenoh-pico/src/protocol/definitions/transport.c` @ `_z_transport_message_t _z_t_msg_make_init_syn(z_whatami_t whatami, _z_id_t zid) {`',
+]
+why = "The Init a session sends carries no QoS extension, and a unicast session numbers its frames on the two channels of reliability alone."
+
+[[answer]]
 item = "N-QUERY"
 answer = "yes"
 cites = [

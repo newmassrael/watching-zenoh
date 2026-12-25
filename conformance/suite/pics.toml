@@ -113,6 +113,13 @@ status = "o"
 answer = "support"
 reference = ["B-FRAG-3"]
 
+[[item]]
+id = "T-QOS"
+question = "Does the implementation offer channels of priorities (the QoS extension of its Init)?"
+status = "o"
+answer = "support"
+reference = ["B-FRAME-2", "B-INIT-4", "B-SN-1"]
+
 # ---------------------------------------------------------------------------------------------
 # The network services an implementation takes part in
 

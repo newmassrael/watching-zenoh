@@ -92,6 +92,12 @@ map = { "0" = "no", "1" = "yes" }
 
 [[answer]]
 abi = "pico"
+item = "T-QOS"
+fixed = "no"
+why = "The door of the pico ABI states no QoS mode to its engine, so no session offers the extension whatever the build has."
+
+[[answer]]
+abi = "pico"
 item = "N-QUERY"
 capability = "query"
 
@@ -208,6 +214,12 @@ abi = "c"
 item = "T-PATCH"
 fact = "patch"
 map = { "0" = "no", "1" = "yes" }
+
+[[answer]]
+abi = "c"
+item = "T-QOS"
+fixed = "yes"
+why = "The cooperative engine of the ABI is built with the QoS transport in every build, and a session offers it unless its configuration turns it off."
 
 [[answer]]
 abi = "c"
@@ -332,6 +344,12 @@ abi = "rust"
 item = "T-PATCH"
 fixed = "yes"
 why = "Every wz session states the one patch level of its session core, 1."
+
+[[answer]]
+abi = "rust"
+item = "T-QOS"
+fixed = "yes"
+why = "The cooperative engine's feature brings the QoS transport with it, and a session offers it unless its configuration turns it off."
 
 [[answer]]
 abi = "rust"

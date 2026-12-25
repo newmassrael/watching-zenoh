@@ -650,7 +650,7 @@ impl Implementation {
         }
         if holds("hello") {
             let (version, name) = (text("tmp_version"), text("implementation"));
-            let record: [&[u8]; 5] = [&[0xa2], &version, &[4], &name, &text("made")];
+            let record: [&[u8]; 5] = [&[0xa2], &version, &[5], &name, &text("made")];
             self.answers(now, "hello_reply", &record);
         } else if holds("listen_on") {
             self.listens = true;

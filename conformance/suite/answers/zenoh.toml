@@ -108,6 +108,15 @@ cites = [
 why = "A session states patch 1, the patch that marks the first and the dropped fragments."
 
 [[answer]]
+item = "T-QOS"
+answer = "yes"
+cites = [
+    '`commons/zenoh-config/src/defaults.rs` @ `qos: QoSUnicastConf::default(),`',
+    '`io/zenoh-transport/src/unicast/manager.rs` @ `self = self.qos(*config.transport().unicast().qos().enabled());`',
+]
+why = "A session offers the QoS of a unicast session unless its configuration turns it off, which the default one does not."
+
+[[answer]]
 item = "N-QUERY"
 answer = "yes"
 cites = [
