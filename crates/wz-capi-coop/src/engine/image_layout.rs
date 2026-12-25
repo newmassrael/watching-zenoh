@@ -313,7 +313,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("dial_opened", offset_of!(Engine, dial_opened)));
     #[cfg(wz_joins_apart)]
     engine.push(("owes_parts", offset_of!(Engine, owes_parts)));
-    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    #[cfg(all(wz_send_lock, not(wz_in_place)))]
     engine.push(("send_told", offset_of!(Engine, send_told)));
     #[cfg(all(feature = "threads", feature = "udp-listen"))]
     engine.push(("sort_told", offset_of!(Engine, sort_told)));

@@ -1700,6 +1700,7 @@ fn dispatch_unit<
     // and an open session, which takes its data, judges the units that carry none below.
     let at = crate::link_step::LinkStep::of(engine.get_current_state());
     if at != crate::link_step::LinkStep::Open {
+        core::hint::cold_path();
         if let Some(used) = control_unit(unit, ControlRead::Step(at), read_for, engine, on_event) {
             return (DatagramPath::Control, used, false);
         }
@@ -1748,6 +1749,7 @@ fn dispatch_unit<
             (DatagramPath::Refused(refused), ControlRead::Refused(error))
         }
     };
+    core::hint::cold_path();
     // Only a step's verdict passes a unit back unread.
     let used = control_unit(unit, read, read_for, engine, on_event).unwrap_or(unit.len());
     (path, used, false)
@@ -2381,7 +2383,8 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
         &mut uncounted,
     )
     .unlent();
-    crate::driver_loop::walk_lending_requests(&mut walk, on_event)
+    on_event
+        .walk_lent(&mut walk)
         .map_or(payload.len(), |(read, _)| read)
 }
 
@@ -2435,6 +2438,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             // (`commons/zenoh-codec/src/transport/frame.rs` @
             // `impl<R: BacktrackableReader> Drop for FrameReader<'_, R> {`).
             HeadAdmission::Dropped => {
+                core::hint::cold_path();
                 let end = records_at.saturating_add(pass_over_records(
                     read_for.actions.chain_rules(),
                     unit.get(records_at..).unwrap_or_default(),
@@ -2443,7 +2447,10 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
                 return (true, end, false);
             }
             // A refusal that ends the link reads nothing more.
-            HeadAdmission::Ended => return (false, unit.len(), false),
+            HeadAdmission::Ended => {
+                core::hint::cold_path();
+                return (false, unit.len(), false);
+            }
         }
     }
     let carrier = RecordCarrier {
@@ -2478,6 +2485,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // step reads from.
         Ok((read, stopped)) => (false, records_at.saturating_add(read), stopped),
         Err(parse_err) => {
+            core::hint::cold_path();
             end_by(engine, UnitEnd::Unread(parse_err), on_event);
             (false, unit.len(), false)
         }
@@ -2615,7 +2623,7 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     #[cfg(not(feature = "rx-shared-bytes"))]
     let _ = frame;
     let mut walk = walk;
-    crate::driver_loop::walk_frame(&mut walk, on_event)
+    on_event.walk_lent(&mut walk)
 }
 
 /// Whether a fragment is left unread for the host, which takes no Request now: the last of its

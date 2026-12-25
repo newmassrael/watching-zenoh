@@ -13160,7 +13160,7 @@ fn a_facts_word_reads_back_the_levels_and_the_encoding_it_is_made_of() {
 /// reads, asked only for a packed id that says it has one; a delete carries no encoding and asks
 /// for no schema. Turned red by a `FilterFacts::options` that leaves the levels off, lays the
 /// encoding on a delete, or reads the schema of an encoding that has none.
-#[cfg(feature = "pubsub-encoding")]
+#[cfg(all(feature = "alloc", feature = "pubsub-encoding"))]
 #[test]
 fn a_facts_options_are_the_levels_and_the_encoding_it_keeps() {
     use crate::publish_options::QosLevels;
@@ -13203,7 +13203,7 @@ fn a_facts_options_are_the_levels_and_the_encoding_it_keeps() {
 /// a put that carries none, the caller's kept, and none on a delete. Turned red by a
 /// `FilterFacts::lay_word` that lays the encoding over the caller's or on a delete, or leaves the
 /// levels off.
-#[cfg(feature = "pubsub-encoding")]
+#[cfg(all(feature = "alloc", feature = "pubsub-encoding"))]
 #[test]
 fn a_facts_word_is_laid_under_what_a_put_brings() {
     use crate::publish_options::{PublishOptions, QosLevels};
@@ -13326,11 +13326,11 @@ fn a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi() {
         room.as_mut().fill(0xa5);
     }
     assert_eq!(tables.keep_filter_room(with, 40), Ok(room), "room");
-    assert_eq!(
-        tables.write_filters().get(with).unwrap().room(),
-        Some(room),
-        "room"
-    );
+    let row = tables.write_filters().get(with).unwrap();
+    assert_eq!(row.room(), Some(room), "room");
+    // SAFETY: the words are the row's, which stands for this test.
+    let facts = unsafe { FilterFacts::beside_loan(row.key_loan()) };
+    assert_eq!(facts.room(), Some(room), "read beside the loan");
     // SAFETY: as above.
     unsafe { assert_eq!(room.as_ref(), [0xa5; 12], "room") };
     let _ = tables.undeclare_filter_alone(gone);

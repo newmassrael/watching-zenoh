@@ -358,7 +358,8 @@ fn py_names(tree: &Tree, id: usize, population: &BTreeSet<String>) -> BTreeSet<S
 }
 
 /// Which population modules this module runs: a string naming one that reaches the arguments
-/// of a `subprocess` call, written there or bound to a name first.
+/// of a `subprocess` call, written there, bound to a name first, or returned by a function of the
+/// module the arguments name.
 pub fn module_invocations(src: &str, population: &BTreeSet<String>) -> BTreeSet<String> {
     parse(src).map_or_else(
         |_| BTreeSet::new(),
@@ -393,6 +394,16 @@ fn tree_invocations(tree: &Tree, population: &BTreeSet<String>) -> BTreeSet<Stri
                 if !found.is_empty() {
                     if let Some(name) = tree.name_id(*target) {
                         bindings.entry(name.to_string()).or_default().extend(found);
+                    }
+                }
+            }
+            K::FunctionDef { name, .. } => {
+                for sub in tree.walk(id) {
+                    if let K::Return(Some(value)) = tree.kind(sub) {
+                        let found = py_names(tree, *value, population);
+                        if !found.is_empty() {
+                            bindings.entry(name.clone()).or_default().extend(found);
+                        }
                     }
                 }
             }

@@ -11,7 +11,7 @@ owner = "s2stack-1222"
 # the one-thread form, a query answered in its callback, 6,616 B at S2Q-7 (1353706b82f):
 # walk_lending_requests 480, OnUnit 368, receive 320 and take_held 192 to 0; walk_read 192 to about 432,
 # which holds the ask's place; request 752 to about 880, in the one hand of a Request. That is about
-# 5,624, 32 under the 5,656 of S2's target, an estimate: the stack is not read yet.
+# 5,624, 32 under the 5,656 of S2's target, an estimate: 5,504 from 6,376 as read with S2Q-10.
 # Read at cff2245b4f3 with S2Q-7 and S2Q-6b, against their main a7f89afbc80: nostd -48, pdef +128,
 # api +128, ship +192, static RAM 0 in each. Those two alone were +1040, +1648, +1648 and +1616 over main
 # cbb475cae40, so this step takes about 1088, 1520, 1520 and 1424 of that back.

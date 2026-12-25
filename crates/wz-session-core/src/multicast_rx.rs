@@ -832,7 +832,7 @@ where
 /// for an address no member holds), each at the frame's place (`place`: its reliability, SN and
 /// band), through what the group keeps of that member (its scope, its declarations, aliases and
 /// namespace) and the host's admission gate, as the group's receive lends a frame it admitted.
-/// Answers what the walk answers (`driver_loop::walk_frame`), which may stop before a
+/// Answers what the walk answers (`EventSink::walk_lent`), which may stop before a
 /// record the host takes no further where `may_stop`.
 pub(crate) fn lend_member_records<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -912,7 +912,7 @@ where
     #[cfg(feature = "multicast-ingress-gate")]
     let on_event = &mut gated;
     let mut walk = walk;
-    crate::driver_loop::walk_frame(&mut walk, on_event)
+    on_event.walk_lent(&mut walk)
 }
 
 /// The reassembly-aware RX dispatch: [`dispatch_multicast_inbound`] PLUS the
