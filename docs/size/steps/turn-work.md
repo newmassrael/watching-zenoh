@@ -173,7 +173,7 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-5 | the walk of a build of one face reads its link's own due word and asks the session nothing | `ASKS_OUT_OF_BAND` in that build | the 80 B of section 8.1 | open |
 | ST-RX3-6 | the session's answer about a unit goes back to the link by the call's return, and whether the link keeps its input goes with the unit (section 9.2, A) | `SessionDatagramLink::keep`, `read_on` and `keeps_input` for a link of one peer; the asks of `Asked` between them | 2 to 3 lines **E** | made |
 | ST-RX3-7 | the receive answers what it leaves in the link (section 9.2, B) | the two calls of `input_held` and the one of `waits_for_buffer` in a turn | 5 to 6 lines **E** | open |
-| ST-RX3-8 | the turn answers whether its row rests and when it is due (section 9.2, C) | `SiteFacts::turned_to_rest`; the second reading of the row's dues in `turn_marked` | 4 lines **E** | open |
+| ST-RX3-8 | the marked turn folds one instant a row, until when it rests, with 0 where it owes (section 9.2, C) | `SiteFacts::turned_to_rest`; the flag of what is left and the row's facts read apart from its dues in `turn_marked` | 4 lines **E** | made |
 | ST-RX3-9 | the arms no common turn takes are said cold, so they lie behind the bodies (section 9.3) | the arms between the turn's lines | not estimated: the count of the full lines is in 9.3 | made |
 | ST-RX3-10 | the marked turn is a pass of the pump over the rows the marks name, in the one walk of the rows (section 8.2) | `turn_marked` as a body of its own; the second loop over the rows | not estimated; the frames of 8.2 are its measure | open |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | open: made only if a count in the build of threads shows it pays |
@@ -273,7 +273,8 @@ measured on the joined tip.
 | the marked turn and the pump stand in one frame, not on each other | ST-RX3-10, the one body of the rows, `rx-session.md` |
 | `receive`'s frame grew 32 B with the unit's answer returned (ST-RX3-6): 552 to 584 in nostd, 504 to 536 in pdef **R** | made: the link says where its buffer stands while it lends, and the receive reads it back. The frame is main's in both images, 552 and 504 **R** |
 
-The second is repaid by none of ST-RX3-6 to ST-RX3-9: they leave the two bodies as they are. The frames in the third are read
+The second is repaid by none of ST-RX3-6 to ST-RX3-9: they leave the two bodies as they are. The frames under them are in
+section 9.5. The frames in the third are read
 off the images at `cef7f9f5385` and `1b8fb0a3319` against `e898d61c586`, and no stack is painted there. ST-RX3-10 was written once on an older
 tip, whose bodies have changed since: it is written anew over these, and names the four changes it takes the place of.
 
@@ -347,9 +348,13 @@ answer is made, where today they are told a moment later than the ask. A link le
 by the one that gives it back, so this is a search of the model checker before it is code.
 Two bodies leave the turn: 6 to 7 lines, less about one for the answer **E**.
 
-**C. The turn answers its row's rest and due (ST-RX3-8).** `FaceStep::Quiet` carries whether the row rests and the earliest of
-its dues, taken as the walk ends. `row_step` compares that earliest with the clock, and asks for the life's only where it
-came. `turn_marked` folds what it is handed. What another thread writes after the walk is not lost by it: a send that owes
+**C. One instant says until when a row rests (ST-RX3-8, made).** `rests_until` reads one word for the row's facts and its
+three dues, and answers the earliest, or 0 where the row owes: an instant that came, which `step_found` answers `Owed` and
+leaves nothing by, so the flag beside the due is gone. `turn_marked` folds it with the session's. The design had the step
+hand that instant up. Built so, `row_step` answered two words through memory and grew 224 B in pdef, whose
+program makes no step and never reads them **M**; with the life's due alone handed up it grew 115 **M**. So the marked
+turn asks it, and `row_step` is what it was: 0 B in pdef **M**. The reader's stand-up lies in the marked
+turn, as every such turn ends by it. What another thread writes after the walk is not lost by it: a send that owes
 a write, a due that is moved and a link asked to end are read off each row at the next step's door (section 3), before a
 quiet step is answered. About 40 instructions, 4 lines **E**.
 
@@ -465,3 +470,41 @@ By these sums one Put with an encoding, 19.9 behind, and one with a time, 7.4 be
 lines for the encoding. The batches are 33.4 and 20.0 behind. With V1 a batch with an encoding comes down to what a cold plain
 batch misses, 268 to 279, and A to C leave it at 255 to 268 against 252.2: not shown to win without the send's part or
 the fuller lines of 9.3.
+
+### 9.5 What stands under a received message, frame by frame
+
+The build for speed in bytes a frame, as the measuring lane read them **M**: one thread at `6ea73786120`, threads at
+`e898d61c586`. The image is pdef with ST-RX3-8, whose walk of a unit is inside `receive`. "Lives" is what the image reads
+again after the call down the chain, by a backward walk of its code **M**. A value lent down by its address lives as well and
+is named apart: its bytes are the room between it and the next slot **E**.
+
+| frame | one thread | threads | image | lives past the call: read again; lent down | what it is | whose |
+|---|---:|---:|---:|---|---|---|
+| `hand_push_apart`, which lay in `lend_view` of a Push with threads alone | - | 552 | - | not called by a plain put | the hand to a thread that waits: the sample lent, its source, the pinned subscribers | st-rx, made a body of its own |
+| `row_turn`, `row_step` with threads | 272 | 288 | 152 | 21; none | the row's step | st-rx |
+| `walk_read` | 448 | 480 | 488 | 44; nearly all of it | the room of a message kept (`AskPlace`, 224), the sink of the read (128) | s2 |
+| `take_held` | 192 | 192 | 184 | 9; up to 130 | the input's turn, the session's handle | st-rx |
+| `receive` | 336 | 320 | 504 | 320 to 336; up to 60 | the batch's bytes and its unit | st-rx |
+| the call of a unit | 368 | 384 | in `receive` | in `receive` | the unit, the frame's facts, the walk's rules | st-rx |
+| `walk_behind_front` | 576 | 592 | 168 | 60; up to 50 | the cursor and the records' hand | st-rx |
+| `lend_view` of a Declare | 480 | 480 | 472 | 133 to 153; the view | the declaration's view | st-rx |
+| `lend_view` of a Push | 592 | 1,200, about 630 with the first row out **E** | 632 | 40; the view | the Push's view, about 540 | st-rx |
+| `lend_view` of a reply | 784 | 784 | 776 | 41; the view | the reply's view | st-rx |
+| `lend_view` of a Request | 912 | 912 | 808 | 106 to 201; the view | the Request's view | st-rx |
+| `hand_lent_push_held` | 1,008 | 1,104 | 792 | not read | the key's row (264), the sample (176) | s2 |
+
+A Declare in the build of one thread stands on 2,496 before its own work begins: the 96 of `row_turn` that the painting
+counts, and 448, 192, 336, 368, 576 and 480 **M**. The scene that watches allows about 1,000.
+
+**What the steps of this note take from these frames.** ST-RX3-9 lays an arm elsewhere in the same body, so its slots stay: 0.
+ST-RX3-6 gave back the 32 it had cost `receive`. ST-RX3-8 changes `turn_marked`, which is not among them: 0. The body of the
+hand to a waiting thread takes the first row off every put with threads that hands to none: about 552 **E**, to be painted.
+
+**Cutting the five middle frames does not reach that bound.** In the image's own form, whose walk of the records fits in 168
+where the build for speed takes 576, the Declare still stands on about 1,970.
+
+**So a message that is not a repeat leaves them.** A Request already does: the walk keeps the message in the room of its row
+and stops, the frames of the take return, and the reader hands it (`hand_left`). The same way for a first Push and a Declare
+is the step of the one who holds `walk_read`. A Declare then stands on 96, a `walk_read` of about 240 once its message's room
+is the row's, and its own 480: about 816 **E**, 1,680 less. The five stay under a repeated Push alone, whose path is 2,600
+against 2,344 by that owner's count, and this note's steps on them are held to that path.

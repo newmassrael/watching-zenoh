@@ -30,7 +30,8 @@ owner = "st-rx"
 # The stack of a sample taken in a dial: `hand_lent_push_held` is 1,024 B as painted by the measuring lane. It holds the
 # 256 bytes of a `KeyexprRow`, which only a Push whose alias carries a suffix writes. Composed in a body of its own, as
 # `hand_projected_push_held` does a projected key, they leave every other Push's frame: about 264 B by the sizes, not measured.
-# Open besides: the note's ST-RX3-6 to ST-RX3-8 (section 9), what the turn's bodies read twice, 11 to 13 lines estimated.
+# A stack frame by frame, with what lives past each call and whose it is: the note's section 9.5.
+# Open besides: the note's ST-RX3-7 and ST-RX3-10 (sections 9.2 and 8.2).
 estimate = [-400, 200]
 deletes = [
     "the row's gated flag and the placing left, each a word of its own",
