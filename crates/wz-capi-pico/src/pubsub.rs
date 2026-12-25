@@ -2775,23 +2775,19 @@ impl WriteFilter {
         )
     }
 
-    /// The publisher's key, where the filter's row on `engine` keeps it: valid while the
-    /// publisher stands, which outlives the borrow its owner lends it by.
+    /// The publisher's key, where the filter's row keeps it: valid while the publisher stands.
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
-    pub(crate) fn keyexpr<'a>(&'a self, engine: &crate::session::EngineHold) -> &'a str {
-        self.key(engine).map_or("", DeclaredKeyexpr::literal)
+    pub(crate) fn keyexpr(&self) -> &str {
+        self.key().map_or("", DeclaredKeyexpr::literal)
     }
 
-    /// The publisher's key in the words of the filter's row on `engine`, read as a key this crate
+    /// The publisher's key in the words of the filter's row, read as a key this crate
     /// keeps is ([`crate::keyexpr::declared_of`]).
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
-    pub(crate) fn key<'a>(
-        &'a self,
-        engine: &crate::session::EngineHold,
-    ) -> Option<&'a DeclaredKeyexpr> {
+    pub(crate) fn key(&self) -> Option<&DeclaredKeyexpr> {
         // SAFETY: a loan `Self::lend` answers lies in the standing filter's row, written whole at
         // the declaration (`crate::keyexpr::write_row_owner`).
-        unsafe { crate::keyexpr::declared_of(self.lend(engine)) }
+        unsafe { crate::keyexpr::declared_of(self.lend()) }
     }
 
     /// The word of what it sends every write with ([`PublisherBits`]), in its filter's row;
@@ -5729,7 +5725,7 @@ pub(crate) unsafe fn publisher_write(
                     Ok(bytes) => bytes,
                     Err(no_room) => return no_room.code(),
                 };
-                let key = handle.publisher.keyexpr(&handle.engine);
+                let key = handle.publisher.keyexpr();
                 return crate::config_e2e::put_protected(judge, key, &bytes, |frame| {
                     // SAFETY: the frame's bytes stand for the call, which keeps none of them.
                     publish(&unsafe { ByteBuf::lent(frame) })
@@ -5751,7 +5747,8 @@ enum BarePut {
     NotBare,
 }
 
-/// A bare put of `payload` on the publisher at `publisher`, one that brings nothing of its own, sent
+/// A bare put of `payload` on the publisher at `publisher`, one that brings nothing of its own but
+/// the levels `stated` lays over its publisher's, sent
 /// from the plan a take of its filter kept (`SessionApi::publish_kept`), before the write is made
 /// the family's ([`write_family`]) and in the door's own frame: the plan stands for every answer the
 /// family's judgements give such a put. The payload is read where the program holds it and spent
@@ -5763,6 +5760,7 @@ enum BarePut {
 unsafe fn bare_put(
     publisher: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
+    stated: Option<&WriteStatements>,
 ) -> BarePut {
     // SAFETY: the caller's.
     let Some(held) = (unsafe { held_payload(payload) }) else {
@@ -5773,13 +5771,15 @@ unsafe fn bare_put(
         on_plan(publisher, |engine, publisher, facts| {
             // What the publisher carries is read only once no plan of a put of a payload alone
             // stands: one of a publisher whose writes carry more never does.
-            let sent = match held.flat() {
-                Some(run) => engine.publish_kept(publisher.id(), run, facts),
-                None => put_pieces(engine, publisher.id(), held, facts),
+            let word = || facts.word().load(Ordering::Relaxed);
+            let sent = match (stated, held.flat()) {
+                (None, Some(run)) => engine.publish_kept(publisher.id(), run, facts),
+                (stated, _) => {
+                    let levels = stated.map_or(OwnLevels::NONE, |own| own.own_levels(word()));
+                    put_run(engine, publisher.id(), held, facts, levels)
+                }
             };
-            Some(sent.ok_or_else(|| {
-                PublisherBits(facts.word().load(Ordering::Relaxed)).fills(SampleKind::Put)
-            }))
+            Some(sent.ok_or_else(|| PublisherBits(word()).fills(SampleKind::Put)))
         })
     };
     match sent {
@@ -5789,25 +5789,53 @@ unsafe fn bare_put(
             // SAFETY: the caller's payload, let go of once: its bytes were read above and not
             // kept.
             unsafe { crate::bytes::z_bytes_drop(payload) };
-            BarePut::Sent(publish_code(sent))
+            BarePut::Sent(written(FilteredPut::Sent(sent), stated))
         }
         Some(Err(true)) => BarePut::NotBare,
         Some(Err(false)) | None => BarePut::NoPlan,
     }
 }
 
-/// [`bare_put`]'s send of a payload of several pieces, each read where it lies.
+/// [`bare_put`]'s send of a payload of several pieces, each read where it lies, or of one that
+/// rides by `levels` of its own.
 // Out of line: the walk of the pieces is no part of the frame a put of one piece goes through.
 #[inline(never)]
-fn put_pieces(
+fn put_run(
     engine: &crate::session::EngineHold,
     filter: wz_capi_port::FilterId,
     held: &ByteBuf,
     facts: &FilterFacts,
+    levels: OwnLevels,
 ) -> Option<Result<usize, FanoutError>> {
     ByteBuf::lend_run(Some(held), |run| {
-        engine.publish_kept_own(filter, run, facts, &KeptOwn::NONE)
+        engine.publish_kept_own(filter, run, facts, &KeptOwn::riding(levels))
     })
+}
+
+/// A write through a publisher's door, `stated` what a door of `crate::publication` states beside
+/// its options: a put of a payload alone, one that states no more than levels, is asked of the
+/// publisher's plan first ([`bare_put`]), and any other write, or one no plan stands for, is
+/// [`publisher_write`]'s.
+///
+/// # Safety
+/// As [`publisher_write`]'s.
+#[inline(always)]
+pub(crate) unsafe fn publisher_door(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+    mut write: WriteOf,
+    retry: DoorRetry,
+    stated: Option<&WriteStatements>,
+) -> ZResult {
+    let bare = write.kind == SampleKind::Put && write.options.is_null();
+    if bare && stated.is_none_or(WriteStatements::levels_alone) {
+        match bare_put(publisher, payload, stated) {
+            BarePut::Sent(answer) => return answer,
+            BarePut::NoPlan => write.asked = true,
+            BarePut::NotBare => {}
+        }
+    }
+    publisher_write(publisher, payload, write, retry, stated)
 }
 
 /// The payload a put moves in, read where the program holds it; `None` for a null place or one that
@@ -6234,15 +6262,8 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
-    let mut write = WriteOf::publisher_put(options);
-    if options.is_null() {
-        match bare_put(publisher, payload) {
-            BarePut::Sent(answer) => return answer,
-            BarePut::NoPlan => write.asked = true,
-            BarePut::NotBare => {}
-        }
-    }
-    publisher_write(publisher, payload, write, DoorRetry::NONE, None)
+    let write = WriteOf::publisher_put(options);
+    publisher_door(publisher, payload, write, DoorRetry::NONE, None)
 }
 
 crate::abi::retire_doors! {
@@ -7505,11 +7526,15 @@ mod tests {
 
     /// A publisher kept past its session keeps none of its engine: the session's drop drops the
     /// engine, and then a put is refused with `Z_ERR_SESSION_CLOSED` as zenoh-pico's put answers
-    /// with no session, no key is lent, a matching status is refused with `Z_ERR_SESSION_CLOSED`,
+    /// with no session, its key is lent as zenoh-pico's publisher lends its own, and a key made of a
+    /// loan taken before the drop is its text alone, a matching status is refused with
+    /// `Z_ERR_SESSION_CLOSED`,
     /// a matching listener with `Z_ERR_GENERIC` as pico refuses it, its closure let go of, and the
     /// undeclaration answers `Z_OK` and leaves the block null. Turned red by a handle that counts
     /// the engine (`EngineHold::weak` in `EntityHandle::of`): the engine then stands past
-    /// the session's drop.
+    /// the session's drop; by a key lent of a held engine alone (`FilterHandle::loaned_keyexpr`);
+    /// and by a key made of the loan that counts the engine that went
+    /// (`DeclaredKeyexpr::standing_engine`).
     #[cfg(feature = "peer")]
     #[test]
     #[cfg_attr(
@@ -7549,8 +7574,10 @@ mod tests {
                 Z_OK
             );
             let loaned = z_publisher_loan(&publisher);
-            assert!(
-                !z_publisher_keyexpr(loaned).is_null(),
+            let lent = z_publisher_keyexpr(loaned);
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(lent),
+                Some(key),
                 "CONTROL: the publisher lends its key while its session stands"
             );
             let mut status = z_matching_status_t { matching: true };
@@ -7571,7 +7598,11 @@ mod tests {
                 ),
                 Z_ERR_SESSION_CLOSED
             );
-            assert!(z_publisher_keyexpr(loaned).is_null(), "no key is lent");
+            assert_eq!(z_publisher_keyexpr(loaned), lent, "the same loan");
+            assert_eq!(crate::keyexpr::keyexpr_str(lent), Some(key));
+            let mut copy: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
+            assert_eq!(crate::keyexpr::z_keyexpr_clone(&mut copy, lent), Z_OK);
+            assert!(engine.hold().is_none(), "the copy holds no engine");
             assert_eq!(
                 z_publisher_get_matching_status(loaned, &mut status),
                 Z_ERR_SESSION_CLOSED
@@ -7594,6 +7625,12 @@ mod tests {
                 Z_OK
             );
             assert!(publisher.handle.is_null(), "the block is null");
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(crate::keyexpr::z_keyexpr_loan(&copy)),
+                Some(key),
+                "the copy is its own"
+            );
+            crate::keyexpr::z_keyexpr_drop(crate::keyexpr::z_keyexpr_move(&mut copy));
         }
     }
 

@@ -770,7 +770,7 @@ mod in_place;
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-pub use in_place::{KeptNaming, LentPush, NotKept};
+pub use in_place::LentPush;
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")

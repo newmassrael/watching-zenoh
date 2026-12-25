@@ -9406,7 +9406,9 @@ reason = "No key of upstream's configuration states it: zenoh's quic/ link is qu
 # domain of one value holds no byte.
 #
 # `[policy.original_default]` states an original's own behaviour, keyed by the original (zenoh,
-# zenoh-c, zenoh-pico): zenoh-pico's in every policy, its `default`, as wz's defaults are held to it, so a policy
+# zenoh-c, zenoh-pico): zenoh-pico's in every policy, its `default`, as wz's defaults are held to it (but where
+# a cell of deploy/capi-pico-differential judges that value a defect: the policy names the cell in `defect`, and
+# its `default` is what upstream runs, which the pico ABI's sessions open at too), so a policy
 # declared without it is refused (`wz_config.py --check`), and zenoh's and zenoh-c's where theirs is
 # not the `default`. Where a value is not the `default`, that original's defconfig states it, and an
 # ABI that stands in for it opens its sessions at it (`SessionPolicy::of_original`), so a build
@@ -13189,17 +13191,17 @@ mutability = "fixed"
 wire = "visible"
 since = 2
 help = '''
-When a session whose read task does not start with its open opens its links:
-its listeners, its groups and its dials. `at-open` is upstream's and
-zenoh-pico's: the open binds, joins and dials before it returns, and fails
-when the session's links do not come up. `at-first-run` holds them back until
-the read task first runs, and opens them on the thread that runs it: the
-program's run of a task it armed, or the start of the library's read task,
-which then answers what the open would have. A task withdrawn before it runs
-leaves the session with no link, and its close has none to end. What the
-program declared meanwhile goes out in each link's first replay. A session
-whose read task starts with its open, and one the application drives, open
-their links at the open under either value.
+When a session opens its links: its listeners, its groups and its dials.
+`at-open` is upstream's and zenoh-pico's: the open binds, joins and dials
+before it returns, and fails when the session's links do not come up.
+`at-first-run` has the open return before them, once it judged the config and
+took the session's memory: the first step made of the session begins them and
+the steps after it complete them, on the thread that makes each, the library's
+read task, a task the program runs or a step or a read of the program's. Links
+that do not come up then close the session, and the time the config gives its
+connection counts from the first step. A session never stepped, as one whose
+task is withdrawn before it runs, has no link, and its close has none to end.
+What the program declared meanwhile goes out in each link's first replay.
 '''
 
 [policy.original_default]

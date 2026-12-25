@@ -200,6 +200,13 @@ impl wz_capi_coop::arena::ArenaMemory for RegionHead {
         NonNull::new(origin.wrapping_add(offset))
     }
 
+    // The region is the program's again once the session and every entity of it are dropped.
+    wz_capi_coop::goes_back_at_the_drop! {
+        fn goes_back_at_the_drop(&self) -> bool {
+            true
+        }
+    }
+
     unsafe fn release(&self, _base: NonNull<u8>, _layout: Layout) {
         self.held.store(0, Ordering::Release);
         self.tag.fetch_and(!ARENA, Ordering::AcqRel);

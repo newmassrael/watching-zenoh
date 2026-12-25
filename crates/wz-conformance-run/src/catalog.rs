@@ -573,8 +573,11 @@ pub(crate) mod tests {
                 "TP-EXT-2",
                 "TP-BATCH-1",
                 "TP-BATCH-2",
+                "TP-KA-2",
+                "TP-KA-3",
                 "TP-CLOSE-1",
                 "TP-CLOSE-2",
+                "TP-CLOSE-3",
                 "TP-SN-1",
                 "TP-SN-2",
                 "TP-FRAG-1",
@@ -585,19 +588,22 @@ pub(crate) mod tests {
                 "TP-PUSH-2",
                 "TP-DECL-1",
                 "TP-DECL-2",
+                "TP-DECL-3",
+                "TP-DECL-4",
                 "TP-REQ-1",
                 "TP-REQ-2",
                 "TP-INT-1",
                 "TP-KE-1",
                 "TP-ROUTE-1",
                 "TP-ROUTE-2",
+                "TP-ROUTE-3",
             ]
         );
         for case in &listed {
             let one: &[&str] = &["link"];
             let (configuration, links, end, locators) = match case.id.as_str() {
                 "TP-OPEN-2" | "TP-INT-1" => ("CF-UC-LT-DIALS", one, End::Dials, IUT_LOCATORS),
-                "TP-ROUTE-1" | "TP-ROUTE-2" => {
+                "TP-ROUTE-1" | "TP-ROUTE-2" | "TP-ROUTE-3" => {
                     let two: &[&str] = &["lt1", "lt2"];
                     ("CF-ROUTER-TWO", two, End::Dials, IUT_LOCATORS)
                 }

@@ -191,15 +191,40 @@ fn a_bare_put_received_is_stamped_where_the_sessions_role_stamps() {
             sim.reads_until(&engine, "the router to see the subscriber", || {
                 router.seen(|s| s.declares) >= 1
             });
-            router.send(Command::Push("demo/ts/a", b"v"));
-            sim.reads_until(&engine, "the sample", || !seen.lock().unwrap().is_empty());
-            let handed = seen.lock().unwrap()[0].clone();
+            router.send(Command::PushBatch("demo/ts/a", 3));
+            sim.reads_until(&engine, "the samples", || seen.lock().unwrap().len() == 3);
+            #[cfg(wz_push_runs)]
+            assert_eq!(
+                engine
+                    .takes
+                    .repeats
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                2,
+                "CONTROL: each Push after the first was known by its bytes"
+            );
+            let handed = seen.lock().unwrap().clone();
             if stamps {
                 let zid = wz_capi_port::SessionApi::zid(&*engine);
-                let stamp = handed.expect("a bare Put is stamped where the role stamps");
-                assert_eq!(stamp.zid_prefix(), &zid[..], "with the session's id");
+                let stamps: Vec<_> = handed
+                    .iter()
+                    .map(|stamp| {
+                        let stamp = stamp
+                            .as_ref()
+                            .expect("a bare Put is stamped where the role stamps");
+                        assert_eq!(stamp.zid_prefix(), &zid[..], "with the session's id");
+                        stamp.time
+                    })
+                    .collect();
+                assert!(
+                    stamps.is_sorted_by(|one, next| one < next),
+                    "each Put a time of its own: {stamps:?}"
+                );
             } else {
-                assert_eq!(handed, None, "CONTROL: a role that does not stamp");
+                assert_eq!(
+                    handed,
+                    [None, None, None],
+                    "CONTROL: a role that does not stamp"
+                );
             }
         }
     });
