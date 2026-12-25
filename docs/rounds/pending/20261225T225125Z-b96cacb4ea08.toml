@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+One caller at a time hands out the calls of a session's watches of declarations. After its last call it let its claim go and asked again whether anything was owed, since a caller that found the claim taken might have left an event for it: the claim taken a second time, the session with it, and no call found. The claim now ends under the lock that finds nothing owed. An event held before that is handed out by the claim's holder, and one held after it by the caller that held it, which finds the claim free. The session is taken for a call alone, and the round that found nothing is gone.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs, engine/decl_watch.rs: the hand-out ends where it finds nothing owed, under the lock that found it; its tests hold an event left while the claim is taken and one left after it ended
+- docs/size/steps/session-declares.md, deploy/size-steps: section 7 and the row of the step
+'''
+verification = '''
+- On b96cacb4ea0: cargo test -p wz-capi-coop --lib decl_watch, every feature ran 14, the default ran 1; none failed
+- On b96cacb4ea0: clippy --all-targets of wz-capi-coop with warnings denied, the default and every feature, exit 0
+- On b96cacb4ea0: the static gates and the landing preflight, exit 0
+- Not run: the size of the images and the instruction counts
+'''
+carry = '''
+- The instructions of the step are an estimate, 200 of a declaration or an undeclaration that a watch is told; the measurement follows the landing
+- The size of the images is not read yet
+'''
