@@ -93,7 +93,8 @@ before submission: nothing of them has to wait for the integrator.
      it was submitted. The evidence is a kept result of the action for the item's inputs, on this
      machine or at the fleet's site (`kept_results`), or, of out/**, the generated files in the item
      itself, none of them stale (`out_source_hash_gate.py`). With neither the item is refused, with the
-     one command that gives the first. A lookup that cannot be made refuses nothing.
+     one command that gives the first. A lookup that cannot be made refuses nothing, nor one of a
+     generator that reads what another action makes, which finds none of its runs.
   8. what the size register's check finds of the last merge of 1 and 2 that it does not find of the
      tip that merge is made onto (`size_register_gate.py --check-at`, `size_at`). A row of the register
      and the change it names can land in two items, so neither item's range (gate `size`) holds both
@@ -1454,14 +1455,17 @@ def ungenerated(root: Path, changed: list[str], head: str, fleet: str | None, bx
                 within: float = ENDS_SECS, alone: bool = False) -> tuple[list[Ungenerated], str]:
     """The generators of `GENERATORS` that read one of `changed`, the paths `head` changes of what it lands on,
     where nothing shows that they take it, and a note where `fleet` (bx-fleet) and `bx` could not be asked it
-    (`kept_results`, in `within` seconds a question) or, `alone`, are not to be; each empty where there is none."""
+    (`kept_results`, in `within` seconds a question) or, `alone`, are not to be; each empty where there is none.
+
+    That nothing is kept says nothing of a generator that reads what another action makes: the lookup is not given
+    the digest of the product, so it has no key to look by and finds none of the runs that passed (2026-12-25)."""
     if not _text(root, "ls-tree", "--name-only", head, "--", BX_TOML).strip():
         return [], ""
     text = _text(root, "cat-file", "blob", f"{head}:{BX_TOML}")
     try:
         derive = read_decl_toml(bx_section(text, "land")).get("land", {}).get("derive", [])
-        declared = {name: read_decl_toml(bx_section(text, f"actions.{name}")).get("actions", {}).get(name, {})
-                    for name, _ in GENERATORS if name in derive}
+        actions = read_decl_toml(text).get("actions", {})
+        declared = {name: actions.get(name, {}) for name, _ in GENERATORS if name in derive}
     except ValueError:
         return [], ""
     # Here and not above: it imports what every derive files with, which no other item needs.
@@ -1492,7 +1496,16 @@ def ungenerated(root: Path, changed: list[str], head: str, fleet: str | None, bx
     kept, why = kept_results(root, fleet, bx, within, [gen.action for gen in asks])
     if why:
         return [], unasked + why
-    return [gen for gen in asks if gen.action not in kept], ""
+    left, keyless = [], []
+    for gen in asks:
+        if gen.action not in kept:
+            made = [i for i in declared[gen.action].get("inputs", []) if any(
+                may_overlap(i, p) for other in actions.values() for p in other.get("products", []))]
+            (keyless if made else left).append((gen, made))
+    note = "; ".join(f"whether {gen.action} takes what the item changes was not asked, and the integrator's derive "
+                     f"finds out: it reads {' and '.join(made)}, which another action makes, and a lookup finds no "
+                     "result of such an action" for gen, made in keyless)
+    return [gen for gen, _ in left], note
 
 
 def cmd_ahead(root: Path, bx: str | None, head: str = "HEAD", base: str = BASE) -> int:
@@ -2981,6 +2994,19 @@ def selftest() -> int:
         del os.environ[TOOLCHAIN_VAR]
         expect("an item that changes nothing the generator reads is not asked about, nor one no key is kept of",
                asked(other, 1) == ([], "") and asked(keyless, 1) == ([], ""), (asked(other, 1), asked(keyless, 1)))
+        # A generator that reads what another action makes, which the declaration alone says.
+        tool = '\n[actions.tool]\nrun = "z"\ninputs = ["tool/**"]\nproducts = ["products/tool"]\ncache = true\n'
+        for inputs, products, made in (('"src/**", "products/tool"', tool, True), ('"src/**", "products/**"', tool, True),
+                                       ('"src/**"', tool, False), ('"src/**", "products/tool"', "", False)):
+            at(gen)
+            with_tool = fx.commit({BX_TOML: regen.replace('"src/**"', inputs) + products, "src/a": "1\n"})
+            got = asked(with_tool, NOTHING_KEPT)
+            # Red when a lookup that has no key to look by is taken for the generator's refusal.
+            expect(f"nothing kept of a generator of [{inputs}] {'is said, and refuses nothing' if made else 'refuses'}",
+                   got[0] == ([] if made else ["src/a"]) and (got[1] == "") is not made and (
+                       not made or f"whether {REGEN} takes" in got[1] and "derive finds out" in got[1]), got)
+            expect(f"a kept result of a generator of [{inputs}] is the evidence", asked(with_tool, 0) == ([], ""),
+                   asked(with_tool, 0))
         at(other)
         elsewhere = takes(sources)
         expect("nor a commit the folder is not on", elsewhere[0] == [] and "the checkout is not" in elsewhere[1], elsewhere)

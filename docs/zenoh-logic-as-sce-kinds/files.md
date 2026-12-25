@@ -956,6 +956,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/node_role.rs` | S7 | |
 | `crates/wz-open-plan/src/open_facilities.rs` | S7 | |
 | `crates/wz-open-plan/src/open_plan.rs` | S7 | |
+| `crates/wz-open-plan/src/open_plan/document_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-open-plan/src/plugin_search_dirs.rs` | S5 | |
 | `crates/wz-open-plan/src/policy_statement.rs` | S4 | |
 | `crates/wz-open-plan/src/pubkey_identity.rs` | S5 | |

@@ -5769,6 +5769,111 @@
       "carry_forward_bullets": [
         "Upstream options that state only defaults still go through publisher_write, and put_own is not yet put_prepared"
       ]
+    },
+    "Round 7553": {
+      "decision_summary": "The status of the landing queue was 1,093 lines and took 90 seconds: a line or more for each red unit of main, and one for each item the queue had held for days. It is now one table with a line for each cause, so a cause of nineteen units is read once and an answer older than a repair does not stand among main's reds.",
+      "changes_bullets": [
+        "postsubmit_forms.py --show groups the reds by the first error's place, or by the words of one that names none. A line says how many units, the commit last answered and its age, the item the red came in with, the landing that changed the file since, and the command that asks one unit again.",
+        "An answer whose file a landing has changed since stands in a second table below.",
+        "What the judge of the queue's tip knows of main is in the same table. Of its items the open ones that are red or were not judged are said; queue_forms.py --show is gone.",
+        "land.sh --status leaves out bx's line for each red unit and cuts its long lines."
+      ],
+      "verification_bullets": [
+        "The 135 red units of the status text kept on 2026-12-25, given to the new table with that day's turns, make 22 lines in 13 to 16 seconds.",
+        "Selftests pass: postsubmit_forms.py 185 cases, queue_forms.py 40, land_preflight.py. The landing preflight of the tip alone refuses nothing.",
+        "land.sh --status itself was not run against the queue."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A red whose run kept no reason is one line of its lane, 46 units of one lane and 8 of another, until each is asked again."
+      ]
+    },
+    "Round 7554": {
+      "decision_summary": "The log of a run of the conformance suite now says of a message the case sent and no link carried what kept it from leaving, beside the line of its message-sent. Until now such a line looked like any other, and only a separate list of faults told that nothing had left. A run whose test link the implementation never dialled is held to end as a failure of the test system. The row of TP-INIT-3 on wz's library of zenoh-pico's API is pass, since that library ends a refused handshake with a Close that says why.",
+      "changes_bullets": [
+        "wz-conformance-lt: a crossing that was not carried holds the fault that kept it (Crossed::unsent)",
+        "wz-conformance-run: LogRecord::unsent gives that reason of a message-sent; it is none for every other record and in a replay",
+        "wz-integration-tests: conformance_cases_netns.rs prints NOT SENT and the reason on the line of a case that did not pass; TP-INIT-3 on wz-pico is pass by the default of establishment-failure"
+      ],
+      "verification_bullets": [
+        "wz-integration-tests conformance_cases_netns: 2 passed over six libraries, the closing cases, TP-BATCH-1 and the router's two cases among them; the pico side failed before on the one row of TP-INIT-3, whose expected verdict was the old one",
+        "wz-conformance-run: live 11, log 18, interpreted 49, execute 1, records and replay 7 passed; wz-conformance-lt: adapter 21 passed",
+        "live gains a run whose link nobody dialled, which ends with no verdict; log holds the reason to the one send that was not carried",
+        "clippy with -D warnings of wz-conformance-lt, wz-conformance-run and wz-integration-tests is clean",
+        "not run: a build on Windows, Layer C1cc as a lane"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "SCE's ADR 0247 puts an unsent frame in the place of this reason; the field goes when our adapter takes that contract",
+        "A test link the implementation refuses during a run ends it as a failure of the test system here; by ADR 0247 it is conduct of the implementation, and that changes with the adapter",
+        "TP-LEASE-1 and TP-KA-1 wait for a timer whose duration is a module parameter, which our pin of SCE does not have"
+      ]
+    },
+    "Round 7555": {
+      "decision_summary": "- wz-open-plan open_plan/document_tests.rs: what a document decides for an open is held where the open plan lives\nThe engine crate that goes away held 264 tests. Most of what its open_plan.rs asked of a document was asked nowhere else, though the reading itself had moved to wz-open-plan long before.\n\nThirty-five tests now stand beside the plan. They hold the policies and limits a document states, its endpoints and groups, its role, what its sessions offer and apply, the state of each key, and the refusals. Each was seen to fail once under a mutation of what it names.\n\nSome of these, and two older tests of the publication rules, took it for granted that the build reads wildcards and offers every width. They ask the build now.",
+      "changes_bullets": [
+        "wz-open-plan open_plan/document_tests.rs: 35 tests, the promises of wz-capi-core's open_plan.rs that no other test held",
+        "wz-open-plan open_plan.rs: the helpers of its tests are lent to them",
+        "wz-open-plan session_defaults.rs: two tests hold in a build without wildcards",
+        "docs/zenoh-logic-as-sce-kinds/files.md: a row for the new file"
+      ],
+      "verification_bullets": [
+        "open_plan::document_tests:: with every feature of the crate: 35 passed; with open-plan alone: 29 passed",
+        "session_defaults:: in the same two forms: 5 passed in each; with open-plan alone 2 of them failed before",
+        "27 mutations, and each of the 35 failed at its assertion under one; two more for the tests rewritten since",
+        "clippy, all targets, warnings denied, both forms: exit 0",
+        "the static gates and the door's judgement of the tip: exit 0",
+        "not run: the layers"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no leg runs these tests with open-plan alone; the leg of every feature does",
+        "of the 264 tests, 52 still wait for their verdict to be written or their twin to be made"
+      ]
+    },
+    "Round 7556": {
+      "decision_summary": "A unit's key follows what a source's test-only items name only where a build of the unit compiles those tests. A source that only a declared run-time read names is read as text or handed to a build of its own, so it, and what it names in turn, is followed by its kept items alone; a source the build includes is followed whole. A dependency's source that a lane names itself is still listed whole, but what its tests name is not read for that lane.",
+      "changes_bullets": [
+        "scripts/lib/lane_graph.py: named_reach tells a place only a run-time read names from a compiled one",
+        "scripts/lib/lane_graph.py: a source named both ways is followed again, with its test-only items",
+        "scripts/lib/lane_digest.py: _built follows names by the build's own views, before a lane's names"
+      ],
+      "verification_bullets": [
+        "lane_graph selftest 193 cases and lane_digest selftest 577 cases pass",
+        "each of the four rules turned off reddens the case written for it",
+        "a comment in one script moves 572 units, 685 before; three keys lose only files named by tests they do not build",
+        "lanes A3, C1bf and Z hold the same files as before; no key gained a file",
+        "the static gates and land_preflight --tip end 0; no lane was run"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "572 units still move: formal_units.py and fixtures.py name their own directory by a literal, not a read",
+        "upstream_citation_anchor_gate.py names scripts/lib to put it on sys.path"
+      ]
+    },
+    "Round 7557": {
+      "decision_summary": "The landing's door lets by a generator the lookup has no key for\n\nThe door asks for a kept run of the generator an item changes the inputs of, and read none as a\nrefusal. A lookup is given no digest of a product, so it has no key for an action that reads what\nanother action makes and finds none of its runs: an item was refused however often its generation\npassed. The door now says that was not asked and leaves the item to the integrator's derive. Which\naction that is, is read from the declaration of the item: an input that meets another's product.\nA submission is judged by main's copy of the door, so the item that makes the first such action\ncannot bring the repair with it, and this lands by itself before it.",
+      "changes_bullets": [
+        "scripts/lib/land_preflight.py: nothing kept of a generator that reads another action's product is said, not refused"
+      ],
+      "verification_bullets": [
+        "land_preflight selftest: 285 cases, 0 failed, 8 of them new; taking either answer for all generators is red",
+        "The static and ported gates: 0; land_preflight --tip: 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "An item whose document such a generator refuses is found by the integrator's derive, not at the door, until bx's lookup is given the products' digests"
+      ]
     }
   },
   "inventory_entries": {
