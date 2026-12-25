@@ -41,7 +41,7 @@ use crate::gate::{Context, Docstring, Gate, Origin, Reads, Report};
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &[""],
+    paths: &[".github/workflows"],
     env: &[],
     outside: &[],
 };
@@ -248,14 +248,14 @@ pub fn scan(row: &Row, workflows: &[(String, &str)]) -> (Vec<String>, usize) {
 fn workflows(corpus: &Corpus) -> wz_corpus::Result<Vec<(String, &str)>> {
     let prefix = format!("{WORKFLOWS}/");
     let mut out = Vec::new();
-    for (path, entry) in corpus.entries() {
+    for path in corpus.under(WORKFLOWS) {
         let Some(name) = path.strip_prefix(&prefix) else {
             continue;
         };
-        if !entry.is_blob() || name.contains('/') || !name.ends_with(".yml") {
+        if name.contains('/') || !name.ends_with(".yml") {
             continue;
         }
-        if let Some(text) = corpus.text(path)? {
+        if let Some(text) = corpus.text(&path)? {
             out.push((name.to_string(), text));
         }
     }

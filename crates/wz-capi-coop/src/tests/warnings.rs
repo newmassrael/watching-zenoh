@@ -7,6 +7,9 @@
 use wz_session_core::diag::{install, set_level, Level, Logger, Sink, LINK_TARGET, SESSION_TARGET};
 
 std::thread_local! {
+    /// Whether this thread asked for its warnings ([`keep`]): one that did not is kept none, as
+    /// keeping one takes memory of the heap, which a test beside it may be counting.
+    static KEEPS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     /// The warnings of the session's own work this thread wrote since it last read them.
     static WARNED: core::cell::RefCell<Vec<String>> = const { core::cell::RefCell::new(Vec::new()) };
     /// The errors of the session's own work this thread wrote since it last read them.
@@ -16,12 +19,17 @@ std::thread_local! {
         const { core::cell::RefCell::new(Vec::new()) };
 }
 
-/// Keeps each warning and each error for the thread that wrote it, apart: a simulated session is stepped by its
-/// test's thread alone, and the binary's other tests write to the same sink.
+/// Keeps each warning and each error for the thread that wrote it, apart, where that thread asked for
+/// them: a simulated session is stepped by its test's thread alone, and the binary's other tests
+/// write to the same sink.
 struct ByThread;
 
-impl Sink for ByThread {
-    fn write(&self, level: Level, target: &str, args: core::fmt::Arguments<'_>) {
+impl ByThread {
+    /// Keep the record for the thread that writes it, where that thread `asked`.
+    fn keep_where(asked: bool, level: Level, target: &str, args: core::fmt::Arguments<'_>) {
+        if !asked {
+            return;
+        }
         let kept = match (level, target) {
             (Level::Warn, SESSION_TARGET) => &WARNED,
             (Level::Error, SESSION_TARGET) => &ERRED,
@@ -30,12 +38,19 @@ impl Sink for ByThread {
         };
         kept.with(|kept| kept.borrow_mut().push(args.to_string()));
     }
+}
+
+impl Sink for ByThread {
+    fn write(&self, level: Level, target: &str, args: core::fmt::Arguments<'_>) {
+        Self::keep_where(KEEPS.get(), level, target, args);
+    }
 
     fn flush(&self) {}
 }
 
-/// Have the warnings of the process reach the thread that writes them ([`take`]).
+/// Have the warnings this thread writes from now on kept for it ([`take`]).
 pub(super) fn keep() {
+    KEEPS.set(true);
     static LOGGER: Logger<ByThread> = Logger::new(ByThread);
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
@@ -63,4 +78,20 @@ pub(super) fn take_errors() -> Vec<String> {
 #[cfg(feature = "push")]
 pub(super) fn take_of_links() -> Vec<String> {
     LINKS_WARNED.take()
+}
+
+/// A thread that asked for no warnings is kept none, though another test's thread installed the
+/// sink. Turned red by a sink that keeps every thread's, whose text a test that counts what its own
+/// thread takes of the heap would count.
+#[test]
+fn a_thread_that_did_not_ask_is_kept_no_warning() {
+    let kept = |asked: bool| {
+        for target in [SESSION_TARGET, LINK_TARGET] {
+            ByThread::keep_where(asked, Level::Warn, target, format_args!("told"));
+        }
+        ByThread::keep_where(asked, Level::Error, SESSION_TARGET, format_args!("told"));
+        [&WARNED, &ERRED, &LINKS_WARNED].map(|kept| kept.take().len())
+    };
+    assert_eq!(kept(false), [0; 3]);
+    assert_eq!(kept(true), [1; 3], "CONTROL: a thread that asked");
 }

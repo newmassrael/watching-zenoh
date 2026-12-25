@@ -35,9 +35,9 @@ pub type WakeOf<R> = <<R as RouterInbound>::Engine as RouterEngine>::Wake;
 /// the face's seat, which stand as long as the gate does whether or not the router still holds the
 /// face. The seat may be another face's by then, whose gate rings the same wake: a wake says that
 /// the gate is worth another look, and [`RouterInbound::read_gate`] says whose it is.
-pub struct FaceGate<W>(FaceMark<W>);
+pub struct SourceGate<W>(FaceMark<W>);
 
-impl<W> FaceGate<W> {
+impl<W> SourceGate<W> {
     /// The gate of the face whose marks are `marks`.
     pub fn new(marks: FaceMark<W>) -> Self {
         Self(marks)
@@ -53,7 +53,7 @@ impl<W> FaceGate<W> {
     }
 }
 
-impl<W> Deref for FaceGate<W> {
+impl<W> Deref for SourceGate<W> {
     type Target = W;
 
     fn deref(&self) -> &W {
@@ -61,7 +61,7 @@ impl<W> Deref for FaceGate<W> {
     }
 }
 
-impl<W> AsRef<W> for FaceGate<W> {
+impl<W> AsRef<W> for SourceGate<W> {
     fn as_ref(&self) -> &W {
         self
     }
@@ -120,7 +120,7 @@ pub trait RouterInbound {
 
     /// The gate face `id` waits at while it must not read, or `None` when it may read on.
     /// Asked after each event the face's read dispatched.
-    fn read_gate(&self, id: FaceId) -> Option<FaceGate<WakeOf<Self>>>;
+    fn read_gate(&self, id: FaceId) -> Option<SourceGate<WakeOf<Self>>>;
 
     /// The wake the router raises when a link it holds messages for has room; the engine calls
     /// [`woken`](Self::woken) when it is raised.
@@ -164,7 +164,7 @@ mod tests {
     fn a_gate_is_the_routers_wake_and_outlives_the_face() {
         let seats = MarkRun::new(1, || AtomicBool::new(false));
         let face = seats.of(0);
-        let gate = FaceGate::new(face.clone());
+        let gate = SourceGate::new(face.clone());
         let _next = face.leave();
         face.gate().store(true, Ordering::SeqCst);
         drop((face, seats));
