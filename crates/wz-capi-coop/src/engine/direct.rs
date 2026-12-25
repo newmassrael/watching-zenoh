@@ -1354,10 +1354,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             if self.engine.closed.load(Ordering::Acquire) {
                 return None;
             }
-            return Some(self.for_own_link(super::LiveCore::of(held)));
+            return self.for_own_link(Some(super::LiveCore::of(held)));
         }
-        let held = self.engine.live()?;
-        Some(self.for_own_link(held))
+        self.for_own_link(self.engine.live())
     }
 
     /// `held`, the session taken for one record or event of this step's link, with the face's tables
@@ -1366,21 +1365,28 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// that runs no multilink extension joins no link to a face, whose stamp stands
     /// (`registry::ShmStamp`).
     #[cfg(all(feature = "transport-shm", wz_face_joins))]
-    fn for_own_link<'h>(&self, mut held: LiveCore<'h, L, C, Abi>) -> LiveCore<'h, L, C, Abi> {
+    fn for_own_link<'h>(
+        &self,
+        held: Option<LiveCore<'h, L, C, Abi>>,
+    ) -> Option<LiveCore<'h, L, C, Abi>> {
+        let mut held = held?;
         let core = &mut held.0;
         if core.engine.transport.peer_links.is_some() {
             if let Some(handoff) = self.records.answer.shm_handoff() {
                 core.hand().acknowledge_by(self.records.face, handoff);
             }
         }
-        held
+        Some(held)
     }
 
     /// A build that joins no link to a face, or reads no shared memory, has nothing of one link to
     /// write.
     #[cfg(not(all(feature = "transport-shm", wz_face_joins)))]
     #[inline(always)]
-    fn for_own_link<'h>(&self, held: LiveCore<'h, L, C, Abi>) -> LiveCore<'h, L, C, Abi> {
+    fn for_own_link<'h>(
+        &self,
+        held: Option<LiveCore<'h, L, C, Abi>>,
+    ) -> Option<LiveCore<'h, L, C, Abi>> {
         held
     }
 
@@ -2334,9 +2340,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if self.engine.closed.load(Ordering::Acquire) {
             return;
         }
-        let held = self.for_own_link(super::LiveCore::of(held));
-        self.engine
-            .hand_lent_push_held(held, self.records.face, record);
+        if let Some(held) = self.for_own_link(Some(super::LiveCore::of(held))) {
+            self.engine
+                .hand_lent_push_held(held, self.records.face, record);
+        }
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         {
             *self.records.after_pushes = true;
@@ -2797,8 +2804,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // a record's arm: its key's note, its judging and its keeping were done as it was first read.
     #[cfg(wz_owes_answers)]
     fn kept_request(&mut self, record: InPlaceRecord<'_, '_>) {
-        if let Some(held) = self.engine.live() {
-            let held = self.for_own_link(held);
+        if let Some(held) = self.for_own_link(self.engine.live()) {
             self.request(held, &record);
         }
     }
