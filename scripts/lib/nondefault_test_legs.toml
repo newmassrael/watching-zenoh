@@ -5267,6 +5267,11 @@
 "wz-capi-pico:closures::transfer_tests:::fc6e5d0e" = "wz-capi-pico|hook|closures::transfer_tests::|"
 "wz-capi-pico:closures::transfer_tests:::fc6e5d0e transfer-receiver" = ""
 
+# The rows of a config's table that a write of several keys at once takes and frees, which only the
+# table's own module sees: its tests are not among `config::tests::`.
+"wz-capi-pico:config::entries::tests:::f5c1be69" = "wz-capi-pico|hook|config::entries::tests::|"
+"wz-capi-pico:config::entries::tests:::f5c1be69 config-document" = ""
+
 # The config's write of several keys at once (`ConfigEntries::insert_each`), which a document
 # makes, and its refusal of the limits key, a test of `config-limits` too.
 "wz-capi-pico:config::tests:::40fdf50b" = "wz-capi-pico|hook|config::tests::|"
