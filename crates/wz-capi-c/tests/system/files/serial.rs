@@ -119,9 +119,9 @@ impl Drop for Line {
 }
 
 /// A client dials the terminal at its end of a line and reaches the peer that listens at the
-/// other, and a put of several of the link's frames crosses whole. Turned red by links built
-/// without the host's serial lines, by a line opened with its echo or its rewriting on, or by a
-/// link that loses, alters or does not cut what it carries.
+/// other, and a put of several of the link's frames crosses at its whole length. Turned red by
+/// links built without the host's serial lines, or by a link that states no bound of its frame,
+/// whose put is cut into no parts and is dropped.
 #[test]
 fn a_client_reaches_a_peer_over_a_serial_line() {
     let (_line, [listened, dialled_at]) = line();
