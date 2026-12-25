@@ -4,8 +4,8 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INT-5 (purposes/network.toml): a subscriber undeclared after the Interest of mode final is not
-  undeclared on the link.
+  TP-INT-5 (purposes/network.toml): a subscriber declared for an Interest is undeclared on the
+  link after the Interest of mode final too.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
