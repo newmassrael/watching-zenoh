@@ -75,8 +75,11 @@ fn counted<R>(whose: Counting, f: impl FnOnce() -> R) -> R {
     out
 }
 
-/// The frames of `trace` past the release, the guard that made it and the standard library's
-/// glue, each as its function and its place: the take's site.
+/// The files whose functions only take a lock for their caller.
+const LOCK_KINDS: [&str; 2] = ["wz-runtime-coop/src/sync.rs", "wz-platform/src/sync.rs"];
+
+/// The frames of `trace` past the release, the guard that made it, the lock kinds it was taken
+/// through and the standard library's glue, each as its function and its place: the take's site.
 fn site(trace: &Backtrace) -> String {
     let text = trace.to_string();
     let mut frames: Vec<(String, String)> = Vec::new();
@@ -102,6 +105,7 @@ fn site(trace: &Backtrace) -> String {
                 && !name.starts_with("core::")
                 && !name.contains("drop_in_place")
                 && !name.contains("wz_host_sync::")
+                && !LOCK_KINDS.iter().any(|file| at.starts_with(file))
         })
         .take(3)
         .map(|(name, at)| format!("{name} @ {at}"))
