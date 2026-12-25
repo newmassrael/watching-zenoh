@@ -340,7 +340,7 @@ zenoh-pico's read is one body in both of its forms, its mutex calls compiled out
 
 | deleted, in that form | what did its work |
 |---|---|
-| `walk_rows`' own hold and reading of the clock | the pass's reading (`Session::pass_reading`) |
+| `walk_rows`' own hold and reading of the clock | the pass's reading (`Session::pass_at`) |
 | the second body of `Session::end_pass`, a `session_turn` each pass | `Session::session_due_us`, compared once with the pass's clock |
 | the second bodies of `Session::report_read` and `Session::due_us_unheld` | the one `report_read` of 3.7 |
 | `Timing::left_us`, and the ports' time to be listened on again in it | `Session::due_left_us`; `Timing::own_timers_us`, which the word is written from |
@@ -597,6 +597,22 @@ there is not measured yet.
 Of the bodies a message with a new key goes through (one thread, main `39031ca2ecd`, in instructions):
 5b deletes `turn_marked` 229; 5c `row_turn` 145; 5d `walk_read` 94, the call of `OnUnit` 206 and
 `take_held` 51. `lend_view`, `read_push` and `MsgPutView::read_into_with` are no body of this step.
+
+**5c** serves the session's entry from one body, whoever's turns moved it, and leads a pass from one
+body, however many faces the session takes.
+
+| deleted by 5c | what does its work |
+|---|---|
+| `Session::serve_stepped` | `Session::session_turn`, which reaches nothing of the seat's where the read stood up |
+| `Session::pass_reading`, two readings made by hand | `Session::pass_at` |
+| `Session::step_due` | `Session::step_owed`, which answers both |
+| `lead_read` and `step_lent` of a session of one face | the ones of a session of many |
+| `row_turn` as a call in one thread | lines of the pump's loop |
+
+Two bodies the table above gives to 5c stand. `Session::pass_books` is the entry of a build of one
+face, whose pump has no `end_pass`; it and `session_turn` share `serve_ledger`, and no build holds
+both. `Session::lead` keeps a form for one face: the form for many reads the tables of rows such a build
+does not carry (`ReadyRows`, `SessionDue`, the quiet look), which would cost it memory.
 
 ## 7. Risks
 

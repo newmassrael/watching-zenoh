@@ -1251,7 +1251,9 @@ borrowed the view for three of its fields and borrows the frame alone now; the f
 replies are still handed under their read, for what they say does not outlive it: a Put sent as slices, a Response that
 carries a timestamp stack, and a reply a group's member keys by its literal text.
 
-The room does not grow: a build refuses one where `ReplyAsk` is larger than `RequestAsk`. An open writes no page more.
+The room grew by 8 bytes a link on 64 bits, for the kinds it holds had no spare value left to be told apart by; a build
+compared the two asks alone and did not see it. S2Q-18a's base takes it back, and the build now compares the whole of what
+is left with a Query, its record and whether it was kept. An open writes no page more.
 
 | frame, the api image **M** | before | after |
 | --- | ---: | ---: |
@@ -1295,3 +1297,37 @@ its bytes are not worked out.
 | --- | ---: | ---: |
 | S2Q-16, product | 703 | 399 |
 | S2Q-16, tests | 336 | 37 |
+
+### 9.15 S2Q-18a: the place of a stream stays held between two records left in it
+
+S2Q-16 ended a take at each record it left, and each take held the stream's place, read one batch and let go of the place
+again. In the one-thread library a stream of 16 queries, whose replies and ends lie as 32 whole batches in one place, took
+2 takes before it and 32 after, and 212,331 instructions against 193,453 **M**.
+
+The place now stays the link's while another batch lies whole behind the record left there and the walk reads on: the next
+take goes on at `spent`, with no hold and no let go between. It is let go of behind the last whole batch, where the walk ends
+before the link's input did, and where the link is dropped. A link closed meanwhile is read out once the place is let go of.
+The frames a callback stands over are the ones it stood over.
+
+Where the place starts is 8 bytes more of the link's receive half. The buffer's length became a word of 32 bits, what lies
+behind the last batch one byte, and the flag of a batch left there went, so the half is as large as it was on 64 and on 32
+bits, and 8 smaller on 64 where no stream holds places, by the fields' sizes **E**.
+
+| 16 queries, instructions **M** | `1ad0159f047` | before | after | the reference |
+| --- | ---: | ---: | ---: | ---: |
+| query-stream, one thread | 193,453 | 213,035 | 206,344 | 251,643 |
+| stream-query-policy, one thread | 191,045 | 210,591 | 203,900 | 207,291 |
+| stream-querier-policy, one thread | 191,413 | 211,151 | 204,460 | 207,291 |
+| stream-reply-error, one thread | 183,933 | 203,531 | 196,840 | 190,593 |
+| stream-reply-error, threads | 191,551 | 211,453 | 204,762 | 220,913 |
+
+The step gives back 6,691 of the 19,598 lost, 9,455 having been expected of it, and stream-reply-error with one thread still
+loses by 6,247. A take of its own for each record costs what is left on this side: the receive 4,174, `take_held` 1,854 and
+the walk 1,776, against 1,851, 56 and 94. The hand of a record left is the rest. The next step is to take 6,247 of them.
+
+**The images** over `7056f5263f6` **M**: nostd +48, pdef -36, api -36, RAM 0. The nostd holds no place and pays 48 for the
+packed state of its receive.
+
+| | lines added, comments among them | deleted |
+| --- | ---: | ---: |
+| S2Q-18a, with its tests | 249 | 108 |

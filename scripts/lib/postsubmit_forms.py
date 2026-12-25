@@ -33,6 +33,23 @@ do not wait for each other: these five (`--plan-gates`, `--plan-lanes`, `--plan`
 The static gates (Layer C0) are judged whole at every turn of a set of their own (`--plan-gates`), in the few units of
 `gate_turn.py`, so that a gate a landing broke is named within minutes of it. That plan reads no digest and asks no unit what moved.
 
+## What two units share
+
+The units of a turn that one machine takes run in one copy of the tree, beside each
+other wherever nothing says they may not. bx gives a turn a loopback, a `/tmp` and process ids of its own on a machine, so one turn
+does not meet another there; the units of one turn meet in the copy's build directories, on that loopback and in the scouting
+group. `SHARES` names what a unit takes of these, bx runs no two units of a name at once, and each name is its own reason:
+
+* a workspace's target directory: cargo holds it while it builds, so the second build of two waits with its cores taken, and the
+  second leaves the programs of its own features where the first one's tests look for theirs;
+* the scouting group: a program that says nothing of scouting connects to each such peer it hears;
+* a directory one lane's parts all write.
+
+A lane with no row takes the target directory of the repository's workspace. One that builds nothing has to have a row, so
+no lane waits for a directory it does not use (`shares_findings`).
+
+## The sets
+
 The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved. A lane is one of them when a landing can break it and nothing else on the way of that
 landing runs it: zenoh on the cooperative engine (E19), C0s, the tests of the static gates with what each reads (C0wv), the
 programs of zenoh-pico and of the conformance suite's upper tester against wz's pico library (E), the suite's upper
@@ -135,6 +152,7 @@ import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import leg_forms  # noqa: E402
 import postsubmit  # noqa: E402
+import preflight_shapes  # noqa: E402
 import queue_forms  # noqa: E402
 import row_table  # noqa: E402
 import runci_plan  # noqa: E402
@@ -158,12 +176,49 @@ LEFT = {"Z8c": ["target/z8-suite-coop/report.tsv"]}
 LEG_LANES = {"C1bnl": row_table.LEGS_TABLE}
 #: The lanes whose parts, `<package>.<feature>`, no landing asks for: each is judged when it has waited longest.
 WAITING_LANES = ("C1bzr",)
-#: The lanes of the hosted night that it gives no answer of: C1st's job, which holds the C ABI's lanes, reached GitHub's limit
-#: of 360 minutes before that lane's step.
-NIGHT_LEAVES = ("C1st",)
-#: Of the other lanes never judged here, the ones to begin with: the first two had no answer in the five newest nights of ci.yml
-#: that had ended on 2026-12-26, and the others none in the newest. It says nothing of a lane once it has an answer here.
-REST_FIRST = ("C1nh", "C1ns", "B2", "Bc", "C1ay", "C1ba", "C1bb", "C1bc", "C1m", "C1n", "E6c", "E6d")
+#: The lanes of the hosted night that it gives no answer of, each with why.
+NIGHT_LEAVES = {
+    "C1st": "its job, which holds the C ABI's lanes, reached GitHub's limit of 360 minutes before the lane's step",
+    "C1cc": "the night of 2026-12-24 skipped its step, one before it having failed, and it failed in the four before that ran it",
+}
+#: The target directory of the repository's own workspace, by the name that keeps two units of a turn from running at once on
+#: a machine.
+ROOT_TARGET = preflight_shapes.target_key(".")
+#: The group and port zenoh finds its peers by when a program says nothing of it.
+SCOUTING = "scouting-group"
+#: What a unit of a lane shares with the others of its turn on one machine ("What two units share" above), by the unit or its
+#: lane. A lane with no row here shares `ROOT_TARGET` alone.
+SHARES: dict[str, tuple[str, ...]] = {
+    # They read the tree, the gates of tools/wz-verify are built in a store of their own, and C1uw compiles in a temporary
+    # directory.
+    **dict.fromkeys(("A", "A2", "A3", "A4", "A5", "C0b", "C0d", "C0e", "C0f", "C0g", "C0i", "C0s", "C1uw", "D", "U"), ()),
+    # A leg takes a target directory no other process holds (`nondefault_legs.take_slot`).
+    "C1bnl": (),
+    # Their builds are of programs this file does not read: the recipe of a size image, and Zephyr's CMake.
+    **dict.fromkeys(("C1ls", "Qzb"), (ROOT_TARGET,)),
+    "C0wv": (preflight_shapes.target_key("tools/wz-verify"),),
+    "E19": (preflight_shapes.target_key("conformance/differential-coop"),),
+    "E19:upper-tester-upstream": (preflight_shapes.target_key("conformance/ut-zenoh"),),
+    "E19:upper-tester-wz": (preflight_shapes.target_key("conformance/ut-zenoh"),),
+    # The upper testers of zenoh's Rust API are built where their own tests build them (scripts/lib/wz-builds.sh).
+    "C1ut": (ROOT_TARGET, preflight_shapes.target_key("conformance/ut-zenoh")),
+    # Upstream's tests, the examples of zenoh's documentation and some of zenoh-pico's programs open a session of the default
+    # configuration, which scouts: one such peer connects to every other it hears.
+    "C1zen": (ROOT_TARGET, SCOUTING),
+    "E": (ROOT_TARGET, SCOUTING),
+    "Z": (ROOT_TARGET, SCOUTING),
+    # Its parts write one report and build one package.
+    "Z8c": ("z8-suite-coop", SCOUTING),
+}
+_NO_RECORD = "completeness_gate.py reads the tests it ran, and deploy/test-sets holds no record of it"
+_NO_ANSWER = "the newest night of ci.yml that had ended on 2026-12-26 gave no answer of it"
+#: Of the other lanes never judged here, the ones to begin with, each with why. It says nothing of a lane once it has an answer
+#: here.
+REST_FIRST = {
+    **dict.fromkeys(("Z", "C1cc"), _NO_RECORD),
+    **dict.fromkeys(("C1nh", "C1ns"), "none of the five newest nights of ci.yml that had ended on 2026-12-26 gave an answer of it"),
+    **dict.fromkeys(("B2", "Bc", "C1ay", "C1ba", "C1bb", "C1bc", "C1m", "C1n", "E6c", "E6d"), _NO_ANSWER),
+}
 #: How many units a turn of every other lane takes by day, and for each hour left of the night. A first value, to be moved by
 #: what its first turns take: the jobs of those lanes took some 17 hours of hosted machines together (2026-12-24), five
 #: minutes a unit, so eight are a turn of some twenty minutes on two machines.
@@ -410,7 +465,60 @@ def plan_lanes(tip: str, known: dict[str, Last], lanes: Callable[[list[str]], li
 def lane_line(row: dict, stamp: str) -> dict:
     """The line of a bx plan that asks a unit of a lane."""
     left = LEFT.get(ledger.split_id(row["id"])[0])
-    return {**row["unit"], "stamp": stamp, **({"artifacts": left} if left else {})}
+    line = {**row["unit"], "stamp": stamp, **({"artifacts": left} if left else {})}
+    line.pop("exclusive", None)
+    shared = shares_of(row["id"])
+    return {**line, "exclusive": list(shared)} if shared else line
+
+
+def shares_of(unit: str) -> tuple[str, ...]:
+    """What `unit` shares with the others of its turn on one machine (`SHARES`)."""
+    return SHARES.get(unit, SHARES.get(ledger.split_id(unit)[0], (ROOT_TARGET,)))
+
+
+#: A script a text of the shell names, and the scripts that say nothing of what a lane builds: the wrapper of the gates, which
+#: builds in a store of its own, and what every lane runs its legs by.
+SCRIPT = re.compile(r"\bscripts/[\w./-]+\.(?:sh|py)\b")
+NO_BUILD = frozenset({"scripts/wz-verify.sh", "scripts/run-ci.sh", "scripts/lib/leg_output.py"})
+
+
+def builds_nothing(runci: str, lane: str, read: Callable[[str], str | None]) -> bool:
+    """Whether no text the function of `lane` reaches names cargo: the functions of the dispatch script `runci`, and the scripts
+    they name (`read`), a script of the shell with those it names. A Python program names it as a word of an argv."""
+    functions = runci_plan._function_bodies(runci)
+    todo = [next(m.group(2) for m in runci_plan.DISPATCH.finditer(runci) if m.group(1) == lane)]
+    seen: set[str] = set()
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        text = functions.get(name) if name in functions else read(name)
+        if text is None:
+            continue
+        if name.endswith(".py"):
+            if re.search(r"""["']cargo["']""", text):
+                return False
+            continue
+        said = "\n".join(part for part in text.splitlines() if not part.lstrip().startswith("#"))
+        if re.search(r"\bcargo\b", said):
+            return False
+        todo += [word for word in set(re.findall(r"\w+", said)) if word in functions]
+        todo += set(SCRIPT.findall(said)) - NO_BUILD
+    return True
+
+
+def shares_findings(runci: str, lanes: Iterable[str], read: Callable[[str], str | None],
+                    held: dict[str, tuple[str, ...]] | None = None) -> list[str]:
+    """What is wrong with `SHARES` for the lanes `lanes` of the dispatch script `runci`: a lane with no row that builds nothing,
+    which would wait for a target directory it does not use, and a row of no lane."""
+    rows = SHARES if held is None else held
+    here = list(lanes)
+    known = set(runci_plan.lanes(runci))
+    named = {ledger.split_id(unit)[0] for unit in rows}
+    return ([f"{lane} builds nothing and has no row, so its unit waits for {ROOT_TARGET}" for lane in here
+             if lane not in named and builds_nothing(runci, lane, read)]
+            + [f"{lane} is no lane" for lane in sorted(named - known)])
 
 
 def rest_of(declared: Iterable[lane_decl.LaneDecl], night: Iterable[str]) -> list[str]:
@@ -526,7 +634,7 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
         left = sorted((set(own) & set(owed)) - {u for u, _ in judged})
         tell(f"of {len(own)} leg(s) of the packages that changed {sum(u in own for u, _ in judged)} are asked for; {len(left)} asked for "
              f"neither now nor since their package changed" + (f": {', '.join(legs[u].name for u in left)}" if left else ""))
-    return [{**(form_line(forms[u], tree) if u in forms else lines[u]["unit"]), "stamp": stamp} for u, stamp in judged]
+    return [{**form_line(forms[u], tree), "stamp": stamp} if u in forms else lane_line(lines[u], stamp) for u, stamp in judged]
 
 
 def night_left(now: float) -> float:
@@ -1364,7 +1472,24 @@ def selftest() -> int:
         answered_all = {u: line(u, **pass_at(9, f"d{u}")) for u in every_lane}
         expect("with nothing known the lanes' turn asks for every part", sorted(lanes_of("")[0]) == every_lane, lanes_of(""))
         expect("a line of it is the lane's unit with its digest, and says nothing of a cache", plan_lanes(tip, {}, lane_rows)[0]
-               == {"name": done, "argv": ["run", done], "stamp": f"d{done}"}, plan_lanes(tip, {}, lane_rows)[0])
+               == {"name": done, "argv": ["run", done], "stamp": f"d{done}", **({"exclusive": list(shares_of(done))} if shares_of(done) else {})}, plan_lanes(tip, {}, lane_rows)[0])
+        # Red if the planner's one name for every lane reaches a turn's line, a lane that shares nothing waits for another, or
+        # two that share a directory run at once.
+        planned_row = {"id": "C0s", "unit": {"name": "C0s", "argv": ["x"], "exclusive": [runci_plan.EXCLUSIVE]}}
+        expect("a lane that shares nothing waits for no other", "exclusive" not in lane_line(planned_row, "s"), lane_line(planned_row, "s"))
+        expect("nor does a leg, which has a target of its own", "exclusive" not in lane_line({**planned_row, "id": f"{next(iter(LEG_LANES))}:app.x"}, "s"))
+        expect("one with no row holds the workspace's target", lane_line({**planned_row, "id": "C1x"}, "s")["exclusive"] == [ROOT_TARGET])
+        expect("a part's own row is before its lane's", not set(shares_of("E19:upper-tester-wz")) & set(shares_of("E19:zenoh-edges"))
+               and bool(set(shares_of("E19:upper-tester-wz")) & set(shares_of("C1ut"))))
+        expect("each name is one bx takes", all(preflight_shapes.BX_NAME.fullmatch(name) for held in SHARES.values() for name in held), SHARES)
+        runci_text = ("run_layer R layer_r || overall=1\nrun_layer S layer_s || overall=1\nrun_layer T layer_t || overall=1\n"
+                      "layer_r() {\n    # cargo is not run\n    bash scripts/wz-verify.sh g\n    _made\n}\n_made() {\n    bash scripts/a.sh\n}\n"
+                      "layer_s() {\n    cargo test\n}\nlayer_t() {\n    python3 scripts/t.py\n}\n")
+        files = {"scripts/a.sh": "bash scripts/b.sh\n", "scripts/b.sh": "true\n", "scripts/t.py": 'run(["cargo", "test"])\n', "scripts/wz-verify.sh": "cargo build\n"}
+        expect("a lane that builds nothing is asked for its row, and no other is",
+               [f.split()[0] for f in shares_findings(runci_text, ["R", "S", "T"], files.get, {})] == ["R"])
+        expect("what a script it reaches builds is its own", shares_findings(runci_text, ["R"], {**files, "scripts/b.sh": "cargo test\n"}.get, {}) == [])
+        expect("a row says it, and one of no lane is named", shares_findings(runci_text, ["R"], files.get, {"R:part": (), "Q": ()}) == ["Q is no lane"])
         # Red if the report of upstream's tests stays on the machine that made it, or another lane's unit is asked for one.
         expect("a unit of the lane whose pass says no number leaves its report, and no other does",
                {u["name"]: u["artifacts"] for u in plan_lanes(tip, {}, lane_rows) if "artifacts" in u}
@@ -1409,6 +1534,13 @@ def selftest() -> int:
         here = rest_here()
         # Red if a lane named here is no lane of the tree, so that a name says nothing.
         expect("of this tree there are some, the ones named here among them", len(here) > len(LANES) and {*NIGHT_LEAVES, *REST_FIRST} <= set(here), here)
+
+        def script_here(path: str) -> str | None:
+            return (ROOT / path).read_text(encoding="utf-8") if (ROOT / path).is_file() else None
+
+        # Red if a lane of these sets waits for a directory it does not use, or a row outlives its lane.
+        shares_here = shares_findings(runci_plan.RUNCI.read_text(encoding="utf-8"), [*LANES, *here], script_here)
+        expect("each lane judged here that builds nothing has a row of what it shares", shares_here == [], shares_here)
 
         def rest_said(env: dict[str, str], *names: str, now: float = 0.0) -> tuple[int, list[str], str]:
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:

@@ -245,6 +245,55 @@ when = "The LT sends an Interest of mode current and future, restricted to a/**,
 then = "Of the Declares carrying interest id 9 the LT reads one of the subscriber on a/b and none of c/d, then the final declaration."
 
 [[purpose]]
+id = "TP-INT-2"
+asks = [
+    { of = "B-INT-2", words = ["of mode current", "answers with a Declare ... the same id."] },
+    { of = "B-INT-1", words = ["0b01 current", "bit 3 T (tokens)"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-TOKEN"
+primitives = ["SESSION-OPEN", "TOKEN-DECLARE"]
+with = "The UT has opened a peer session that listens, declared liveliness tokens on a/b and c/d, and the LT has established a session with it."
+when = "The LT sends an Interest of mode current, restricted to a/**, for tokens, with interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads one of the token on a/b and none of c/d, then the final declaration."
+
+[[purpose]]
+id = "TP-INT-3"
+asks = [
+    { of = "B-INT-3", words = ["After an Interest of mode future, or current and future ... without an interest id"] },
+    { of = "B-INT-1", words = ["0b10 future"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE"]
+with = "The UT has opened a peer session that listens, the LT has established a session with it and sent an Interest for subscribers restricted to a/**, of mode future, and the implementation has read it."
+when = "The UT declares a subscriber on a/b and undeclares it; then the same on c/d, after an Interest of mode current and future restricted to c/**."
+then = "Each time the LT reads a Declare of the subscriber and then a Declare of the undeclaration of its id, each without an interest id."
+
+[[purpose]]
+id = "TP-INT-4"
+asks = [
+    { of = "B-INT-3", words = ["After an Interest of mode final ... for that Interest."] },
+    { of = "B-INT-1", words = ["0b00 final"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, the LT has established a session with it, sent an Interest for subscribers restricted to a/**, of mode future, with interest id 9, and read the declaration of the subscriber the UT then declared on a/b; the LT has sent an Interest of mode final with interest id 9, and the implementation has read it."
+when = "The UT declares a subscriber on a/c; the LT sends a Request on e/f with request id 8."
+then = "Before the ResponseFinal of request id 8 the LT reads no declaration of a subscriber."
+
+[[purpose]]
+id = "TP-INT-5"
+asks = [
+    { of = "B-INT-3", words = ["After an Interest of mode final with the same id", "It still sends a client ... to it before"] },
+    { of = "B-INT-1", words = ["0b00 final"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE"]
+with = "The UT has opened a peer session that listens, the LT has established a session with it, sent an Interest for subscribers restricted to a/**, of mode current and future, with interest id 9, and read the declaration of the subscriber the UT then declared on a/b; the LT has sent an Interest of mode final with interest id 9, and the implementation has read it."
+when = "The UT undeclares the subscriber; the LT sends a Request on e/f with request id 8."
+then = "Before the ResponseFinal of request id 8 the LT reads a Declare of the undeclaration of the id the subscriber was declared under, without an interest id."
+
+[[purpose]]
 id = "TP-KE-1"
 asks = [
     { of = "B-KE-3", words = ["A key expression ... it matches", 'a chunk "**" ... none included', "Two key expressions intersect when one key is in both sets"] },

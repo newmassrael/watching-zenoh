@@ -377,6 +377,14 @@ where
         }
     }
 
+    // Room is the port's socket's, which every lane sends by.
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        match self {
+            Self::Own(socket) => socket.wait_to_send(timeout_us),
+            Self::Lane { socket, .. } => socket.wait_to_send(timeout_us),
+        }
+    }
+
     // The port's socket is every lane's, so no lane sets its receive timeout.
     fn set_receive_timeout(&self, ms: c_int) -> bool {
         match self {
