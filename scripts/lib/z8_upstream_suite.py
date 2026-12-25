@@ -870,17 +870,15 @@ TOKIO_ENGINE_FEATURE, COOP_ENGINE_FEATURE = "engine-tokio", "engine-coop"
 
 
 def coop_default(manifest_text: str) -> list[str]:
-    """The family's `zenoh` default features with its engine moved to the cooperative one: the build
-    the Rust API's engine swap makes the default (docs/design/tokio-engine-exit.md, T7), so the arm of
-    each engine differs from the other by the engine alone."""
+    """The family's `zenoh` default features, which select the cooperative engine; refused where they
+    do not."""
     default = dict(table_entries(manifest_text, "features")).get("default")
     if default is None:
         raise SystemExit("z8 examples: the family's zenoh manifest states no default features")
     features = quoted(default)
-    if TOKIO_ENGINE_FEATURE not in features:
-        raise SystemExit(f"z8 examples: the family's zenoh default {features} holds no "
-                         f"{TOKIO_ENGINE_FEATURE} to move to {COOP_ENGINE_FEATURE}")
-    return [COOP_ENGINE_FEATURE if f == TOKIO_ENGINE_FEATURE else f for f in features]
+    if COOP_ENGINE_FEATURE not in features:
+        raise SystemExit(f"z8 examples: the family's zenoh default {features} selects no {COOP_ENGINE_FEATURE}")
+    return features
 
 
 def engine_pair_findings(manifest_text: str) -> list[str]:
@@ -2253,14 +2251,14 @@ def selftest() -> int:
         pass
     else:
         raise AssertionError("the cooperative engine on upstream's arm must be refused")
-    assert coop_default('[features]\ndefault = ["engine-tokio", "transport_tcp"]\nengine-tokio = []\n') == [
+    assert coop_default('[features]\ndefault = ["engine-coop", "transport_tcp"]\nengine-coop = []\n') == [
         "engine-coop", "transport_tcp"]
     for manifest in ('[features]\ndefault = ["transport_tcp"]\n', "[features]\nx = []\n"):
         try:
             coop_default(manifest)
         except SystemExit:
             continue
-        raise AssertionError(f"a default with no tokio engine to move must be refused: {manifest!r}")
+        raise AssertionError(f"a default that selects no engine must be refused: {manifest!r}")
     assert engine_pair_findings(
         '[features]\ndefault = ["engine-tokio", "transport_tcp"]\nengine-tokio = []\n') == []
     one_build = engine_pair_findings(
