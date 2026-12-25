@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Tests of zenoh-pico's C ABI that judged an order of threads or an end of a session by the host's clock are judged by the call. The churn of a listener's sessions, a session in two groups, and a log handed on in sessions the application drives run in the simulated world. A teardown beside a peer, a close behind a peer that stopped reading, a queryable dropped or a session closed under its own call, a close with a deadline asked beside a running callback, and a step beside another thread's read run under the model checker, which searches the orders of the two threads and holds a call that must not wait to a clock that stands. One teardown stays on the host's sockets, in the place for tests of the host. No defect of the library was found.
+
+The step beside a read answered from two places, the step that reports and the door, and the test asked only the first: it asks both now.
+
+Two builds the form gate could not read are named. The heap lane builds a profile's row of the lane forms, which the resolver writes and the lane holds to its own answer, and the registry's tests of the C ABI core are built without a session's own queryables, the arm whose one build went when its tests did.
+'''
+changes = '''
+- wz-capi-pico tests/it: churned_sessions, session_groups; local_delivery/{threads,closing} and session_step_beside_a_read under model::check_with (tests/support/model_runs.rs); coop_accept_backlog, coop_tcp_teardown, session_groups_sockets and teardown_drain removed for them
+- wz-capi-pico tests/model_sessions.rs: three teardown and drain searches; tests/system/files/teardown_after_the_peer.rs: the one on the host's sockets
+- wz-capi-pico tests/log_sink.rs, src/drive_mode.rs, src/process_pool.rs, replay_subscriber_ended_session: five waits of the host's clock gone
+- scripts/lib/wz_config.py, lane_forms_derived.toml, scripts/run-ci.sh: the lane form pico-profiles, built by layer C1nh
+- scripts/lib/nondefault_test_legs.toml: two legs for the searches, the model on the close's leg, no local-queryable on the leg of wz-capi-core faces::
+'''
+verification = '''
+- the ten tests of local delivery and the step beside a read: 10 passed; log_sink's two, the lib's five, the replay subscriber, churn, the two groups' four, the three teardown searches and the host's teardown: passed
+- mutations, each seen red: a join that waits for nothing (two tests), a later close that sets a deadline of its own, a second close that joins the wait, a step beside a read refused at the door and in the report, a log that hands nothing on (two), a stepped put that waits, and those of the churn, the teardown, the drain and the two groups
+- not seen red, as each would hang: a number read that takes the lock, a replay subscriber's drop that waits for the close
+- wz-capi-core faces:: without local-queryable: 45 passed; wz_config.py --selftest: 1093 of 1093
+- clippy, all targets, warnings denied: wz-capi-pico in four forms and wz-integration-tests, exit 0; land_preflight.py --tip: exit 0
+- the record of the round trips moved to the world cited a test over this repository as the host test rule's verdict; it is none. The verdict is the door's, whose gate 1n passed on the tip that landed after it
+- not run: the layers, C1nh with the named form among them, the whole suites and the form gate; no size, since only tests and scripts changed
+'''
+carry = '''
+- the census of the three C ABI crates falls from 63 to 55 test modules that touch the host's clock, sockets, threads or processes, counted by hand: 15 ask the host itself, 16 only start and join a thread or match by name, 24 are not moved yet.
+'''
