@@ -164,9 +164,8 @@ pub(in crate::engine) enum PutNamed<'a> {
 pub(in crate::engine) struct PutKey<'p> {
     pub(in crate::engine) keyexpr: &'p str,
     pub(in crate::engine) wire: PutWire<'p>,
-    /// What the put's write filter counts on the key, under `write-filter-scope = link`
-    /// (`filter_scope`): the faces and groups it is sent to are those whose peers declared it.
-    /// `None` for a put no filter names, and under the other scopes.
+    /// What the faces' peers are asked on the key (`FilterMatch::under`), a put no filter names
+    /// among them; `None` where the put goes to every face and every group.
     pub(in crate::engine) matching: Option<FilterMatch<'p>>,
     /// The links its publisher is limited to, as the filter's row keeps them
     /// (`wz_capi_port::SessionApi::limit_write_filter_links`), which a put that states no set of its own goes
@@ -1845,7 +1844,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(wire) => PutWire::Given(wire),
                     None => PutWire::Row(WireKey::literal()),
                 },
-                matching: None,
+                matching: Self::match_on(core, Plane::Subscribers, keyexpr, false),
                 links: RowLinks::ANY,
                 node: None,
                 #[cfg(feature = "link-history-gate")]
@@ -5428,7 +5427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => Some(PutKey {
                     keyexpr: leg.keyexpr(),
                     wire: PutWire::Given(&whole),
-                    matching: None,
+                    matching: Self::match_on(core, Plane::Subscribers, leg.keyexpr(), false),
                     links: RowLinks::ANY,
                     node: None,
                     #[cfg(feature = "link-history-gate")]

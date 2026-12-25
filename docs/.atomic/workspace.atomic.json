@@ -4780,6 +4780,74 @@
         "the stack of the open path with the two new causes is not measured",
         "523 functions are left in not-compared.toml, and 28 values of the options' enums have no scene"
       ]
+    },
+    "Round 7509": {
+      "decision_summary": "The store of zenohd oracles was made one per machine, and bx's view gave each slot of a machine one of its own, so a slot without the routers built them again. The slots share it now, and what a tree copies out of it is held while it is copied.",
+      "changes_bullets": [
+        "oracle_store.py: a copy holds the lock of its product shared from the reading of its key to the last file; replacing or pruning a product holds it alone and judges again once it has it, so a product a copy just took is not pruned.",
+        "The lock is a file beside the products, so it outlives a replacement, and a store that holds no product is not written.",
+        "bx.toml [view] shares .cache/watching-zenoh/oracles/zenohd."
+      ],
+      "verification_bullets": [
+        "oracle_store.py --selftest and --check pass; its new cases say who waits for whom: two copies do not, a replacement and a pruning wait for a copy, and a copy waits for a replacement.",
+        "land_preflight.py --tip passes on the tip; the static gates pass: 14 under scripts/lib and four checks of tools/wz-verify.",
+        "No run in two slots at once was made; the first lanes that need zenohd after the landing show it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The clone of the upstream tag is read without a lock: only a clone that cannot name the pin is removed, and a sealed one names it.",
+        "A run of a commit older than this one takes no lock of a product."
+      ]
+    },
+    "Round 7510": {
+      "decision_summary": "Tests of Layers E and E5 name the build of the demo they spawn\n\nA test that spawned wz-ap-demo took whichever build was last left at target/debug. On a shared\nbuild slot that could be another tree's or another lane's, so the same content could pass or fail.\nEvery leg of Layer E's sweep and of Layer E5 now asks for its form by name, and cargo keeps each\nform current in a directory of its own.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/ap_demo_round_trip.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/ap_demo_switchboard_inbound.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/pico_connectivity_diff.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/pico_keyexpr_declaration_twice_and_diff.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/pico_listen_and_connect_twice_and_diff.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/pico_read_task_twice_and_diff.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_ap_demo_query_timeout.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_batched_frame_to_pico_zsub.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_initiator_to_wz_acceptor.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_initiator_to_zsub.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_keepalive_holds_pico_session.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_liveliness_get_round_trip.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_liveliness_subscriber_round_trip.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_matching_status_driven_by_pico_zsub.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_publisher_aliased_to_zsub.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_publisher_del_to_zsub.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_publisher_to_zsub.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_querier_all_complete_vs_pico_queryable.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_query_reply_round_trip.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_queryable_round_trip.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_remote_declare_round_trip.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_router_forward.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it/files/wz_router_routes_pico_interop.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/it_wz_capi_pico/files/close_frame_on_teardown.rs: names the form of the demo it spawns",
+        "crates/wz-integration-tests/tests/system/files/r300_outbound_keyexpr_gate.rs: names the form of the demo it spawns",
+        "scripts/run-ci.sh: Layers E and E5 make the named form once before their legs"
+      ],
+      "verification_bullets": [
+        "wz_integration_tests_it on the merged tree: 56 legs passed and 4 failed with one form named for all",
+        "The 4 are router legs, refused by the engine-coop demo; that red shows the named build is the one read",
+        "With the node's kind picking the form: 21 passed, 0 failed, the 4 router legs included",
+        "wz_integration_tests_system r300 leg 1 passed; wz_capi_pico teardown leg 1 passed",
+        "clippy of wz-integration-tests, all targets: 0; the static and ported gates: 0; land_preflight --tip: 0",
+        "run-ci.sh was not run and its syntax was not checked by bash -n; both lanes run after landing"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Making the engine-coop form cold took 58 s on 3 cores (pc6) and 108 s on 1 core (pc2)",
+        "Layer E still builds the demo once; the form shares no target directory with the lane's test build",
+        "133 files still read target/debug: 130 test files, 2 host-interop files, 1 example; not moved here"
+      ]
     }
   },
   "inventory_entries": {
