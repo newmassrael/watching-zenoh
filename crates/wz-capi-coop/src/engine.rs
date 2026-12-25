@@ -20537,7 +20537,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A build that tells each change as it is made sends the key and the ask apart either
                 // way, and looks for no token.
                 let owes = !CoopTables::<Abi>::TOLD_KEPT || knows();
-                owes_history = owes.then(|| core.engine.transport.links.next_face_id());
+                // Faces are numbered from one, so the number of the next is never none.
+                owes_history = owes
+                    .then(|| core.engine.transport.links.next_face_id())
+                    .and_then(core::num::NonZeroU64::new);
                 // The key goes with the ask that names it, once the history is handed: an entity the
                 // history's callback declares on it tells it first. A client tells it now, as its one
                 // link's refusal of it fails the declaration whole.
@@ -20715,7 +20718,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(before) = owes_history {
             self.liveliness_subscriber_declared(
                 word,
-                before,
+                before.get(),
                 held_back,
                 #[cfg(feature = "liveliness-to-self")]
                 known,
