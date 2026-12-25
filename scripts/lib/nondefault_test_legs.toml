@@ -1309,8 +1309,9 @@
 # The process's pool of the threads that own faces, and each session's record of which owner
 # holds its faces (`engine::owners`), in the form the team is built in: `read-team` on a listening
 # session that answers queries, with the owners a driver of the program's executor turns
-# (`driven-reader`).
+# (`driven-reader`) and the door by which a callback says it is about to wait (`callback-waits`).
 "wz-capi-coop:engine::owners:::0eda59a7" = "wz-capi-coop|hook|engine::owners::|"
+"wz-capi-coop:engine::owners:::0eda59a7 callback-waits" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 driven-reader" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 listen" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 query" = ""
@@ -2001,6 +2002,7 @@
 # The peer a query is asked of beside a group (`multicast-beside-unicast` with `group`, `push`,
 # `listen`, `query` and `queryable`), which no build of every test has on together.
 "wz-capi-coop:tests::best_matching:::757ebee7" = "wz-capi-coop|hook|tests::best_matching::|"
+"wz-capi-coop:tests::best_matching:::757ebee7 get-asks-answerers" = ""
 "wz-capi-coop:tests::best_matching:::757ebee7 group" = ""
 "wz-capi-coop:tests::best_matching:::757ebee7 listen" = ""
 "wz-capi-coop:tests::best_matching:::757ebee7 multicast-beside-unicast" = ""

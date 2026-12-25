@@ -3517,6 +3517,10 @@ mod tests {
             matches!(pool.block_here(), CallbackWait::NoOwner),
             "the test's thread is no owner"
         );
+        assert!(
+            matches!(crate::mark_wait_in_callback(), CallbackWait::NoOwner),
+            "nor one of the process's pool, by the door a receive asks"
+        );
         let seen = Arc::new(Mutex::new(None));
         let (into, turning, moved) = (seen.clone(), blocking.clone(), other.clone());
         *blocking.first.lock().unwrap() = Some(Box::new(move || {
