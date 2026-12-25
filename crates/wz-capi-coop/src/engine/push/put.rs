@@ -403,6 +403,10 @@ pub(in crate::engine) enum Answer<'p> {
     /// subscribers, as zenoh-pico delivers locally only a put its transport took, and answered
     /// as the link lost (`FanoutError::LinkLost`).
     Unlinked,
+    /// Made inside a call the session's links make into the program (`Session::shut`): sent to no
+    /// link and handed to none of the session's own subscribers, answered as no room for it.
+    #[cfg(feature = "app-transport")]
+    InCall,
 }
 
 /// What a put's first leg that held the session answered (`Session::decide_put`): the key it
@@ -438,6 +442,10 @@ impl<'p> Asked<'p> {
         let answer = self.answer.get();
         #[cfg(feature = "publish-targets")]
         if matches!(answer, Some(Answer::NodesUnreached)) {
+            return true;
+        }
+        #[cfg(feature = "app-transport")]
+        if matches!(answer, Some(Answer::InCall)) {
             return true;
         }
         matches!(
@@ -1652,6 +1660,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "publish-targets")]
             Answer::NodesUnreached => return Self::nodes_unreached(),
             Answer::Unlinked => return self.unlinked(),
+            #[cfg(feature = "app-transport")]
+            Answer::InCall => return FilteredPut::Sent(Err(FanoutError::NoRoom)),
             Answer::Through(keyexpr) => keyexpr,
         };
         #[cfg(not(feature = "local-subscriber"))]
@@ -1663,6 +1673,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "publish-targets")]
             Answer::NodesUnreached => return Self::nodes_unreached(),
             Answer::Unlinked => return self.unlinked(),
+            #[cfg(feature = "app-transport")]
+            Answer::InCall => return FilteredPut::Sent(Err(FanoutError::NoRoom)),
             Answer::Through(_) => {}
         }
         // A put no link took that goes on to the session's own subscribers (`Self::hands_on`) is
@@ -1794,11 +1806,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// What came of a put the session took no part of (`ToPublish::Closed`): nothing sent, and on a
-    /// session open and not to be waited for, its caller inside a call of its links' into the program
-    /// (`Session::shut`), no room.
+    /// What came of a put's leg the session took no part of (`Session::shut`): nothing sent, and on
+    /// one whose caller is inside a call of its links' into the program, no room.
+    #[cfg(any(wz_face_places, wz_send_lock, feature = "local-subscriber"))]
     #[cold]
-    fn taken_by_no_session(&self) -> Result<usize, FanoutError> {
+    pub(in crate::engine) fn taken_by_no_session(&self) -> Result<usize, FanoutError> {
         if self.is_in_program_call() {
             Err(FanoutError::NoRoom)
         } else {
@@ -1812,6 +1824,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A closed session has no face up, so a publish to a set of nodes is judged by its own node
     /// alone.
     pub(in crate::engine) fn closed_answer<'p>(&self, put: &PutOn<'p>) -> Answer<'p> {
+        #[cfg(feature = "app-transport")]
+        if self.is_in_program_call() {
+            return Answer::InCall;
+        }
         #[cfg(feature = "publish-targets")]
         if let PutBy::Options(opts) = put.by {
             let own = self.own_node().under(opts.allowed_destination);
@@ -1990,7 +2006,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> (Answer<'p>, Result<usize, FanoutError>) {
         let on_dial = self.on_dial(|tx: LinkTxOf<'_, C, L>| {
             let Some(fresh) = Fresh::live(self) else {
-                return (self.closed_answer(put), self.taken_by_no_session());
+                return (self.closed_answer(put), Ok(0));
             };
             let (core, goes) = fresh.decide(|state| {
                 Self::decide_put(
@@ -2083,7 +2099,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (answer, sent.failed.map_or(Ok(0), Err))
         });
         let Ok(((answer, sent), refused)) = on_dial else {
-            return (self.closed_answer(put), self.taken_by_no_session());
+            return (self.closed_answer(put), Ok(0));
         };
         // A face with no room for a sender that waits for none (`Self::waits_for_no_room`) drops
         // the put, or refuses one that may not be dropped.
@@ -2242,7 +2258,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ToPublish::Live(fresh) => fresh,
             ToPublish::Closed => {
                 asked.answer_first(self.closed_answer(put));
-                return self.taken_by_no_session();
+                return Ok(0);
             }
             ToPublish::DroppedOn {
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]

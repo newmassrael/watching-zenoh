@@ -446,7 +446,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Ok(0);
         }
         let Some(held) = self.live() else {
-            return Ok(0);
+            return self.taken_by_no_session();
         };
         // The record lends the put's own key, payload and options: nothing is copied for a
         // subscriber that does not keep the sample.
@@ -505,7 +505,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         drop(payload);
         let Some(held) = self.live() else {
-            return Ok(0);
+            return self.taken_by_no_session();
         };
         let sample = opts.loopback_record_shared(keyexpr, &view);
         let mut fan = PinnedFanOut::local(keyexpr);
