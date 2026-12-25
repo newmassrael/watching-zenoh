@@ -20053,6 +20053,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.stirred.stir();
     }
 
+    /// Until when the first row whose link is up rests, as its turn answers it with its life due at
+    /// `life_us` (`Self::rests_until`); `None` with no link up.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "push",
+        not(feature = "quic")
+    ))]
+    pub(crate) fn up_row_rests_until(&self, life_us: u64) -> Option<u64> {
+        self.direct
+            .walked()
+            .find(|face| face.site.facts().read().established)
+            .map(|face| self.rests_until(face, life_us))
+    }
+
     /// When the rows are next due as a wait reads them (`Self::rows_due_us`), the due each row's
     /// link word holds and the earliest of the rows' entries, on the session's clock in
     /// microseconds (`u64::MAX` for a row whose link is not established, and for none). The last
