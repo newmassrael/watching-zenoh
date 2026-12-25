@@ -44,7 +44,8 @@ So one of the four images of the verdict moves at step 1: pdef.
 - **The engine**: 36 files of `crates/wz-capi-coop/src` carry the cfg `wz_on_use`, 694 lines in
   all; `arena.rs` (215) and `engine.rs` (136) hold half of them.
 - **The pico library**: `src/session.rs`, `src/session_places.rs` and `src/keyexpr.rs` read the
-  feature, and four test files (`tests/allocation_faults.rs`, `tests/region_pages.rs`,
+  feature, and four test files (`tests/allocation_faults.rs`,
+  `tests/system/files/region_pages.rs`,
   `tests/subscriber_bound.rs`, `tests/it/files/session_memory_door.rs`).
 - **The gates**: `scripts/lib/wz_config.py` (self test), `capability_cost_gate.py` (two cases, the
   pattern `ON_USE_ROWS`, pdef's `require`), `no_heap_ratchet_gate.py` with its port in
@@ -160,7 +161,7 @@ reading of the coordinator and is not in this note. On a target with no such pag
 and no image of one takes the default (section 1). The api and ship figures are of the Linux layout;
 their images are Windows'.
 
-The counts of the build's limits that make it, from the rows `tests/region_pages.rs` prints with
+The counts of the build's limits that make it, from the rows `tests/system/files/region_pages.rs` prints with
 `session-memory` (which adds 224 B to each block):
 
 | rows | limit | listener, B | dialler, B |
@@ -185,7 +186,7 @@ measurement session read private anonymous memory, KiB, the median of five, base
 | listener | 152 | 164 | 176 | 216 |
 | dialler | 160 | 172 | 176 | 196 |
 
-`the_pages_an_open_and_each_entity_write_measured` (`crates/wz-capi-pico/tests/region_pages.rs`)
+`the_pages_an_open_and_each_entity_write_measured` (`crates/wz-capi-pico/tests/system/files/region_pages.rs`)
 reads the pages of the block: pdef, release, one run of each form, the listener with no face yet,
 then two key expressions, two subscribers and two publishers on each session.
 
@@ -228,7 +229,7 @@ filters' table, and a subscriber's, a queryable's, a token's or a listener's the
 
 ### 6.2 The layout, and the forms of a table's columns compared
 
-Counted for pdef with `AO-head` in the tree, from the rows `tests/region_pages.rs` prints: plans, not
+Counted for pdef with `AO-head` in the tree, from the rows `tests/system/files/region_pages.rs` prints: plans, not
 measurements. The image head is 12,832 B. The open writes its first 3,936 and nothing of the rest,
 arrays the state and the engine hold inline, so it writes page 0 alone. The head ends 544 B into
 page 3, and what is laid right after it has the 3,552 B left of that page.

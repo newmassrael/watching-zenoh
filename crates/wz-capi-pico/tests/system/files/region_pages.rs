@@ -49,7 +49,7 @@
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use std::ffi::CString;
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Read;
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use std::process::{Child, Command, Stdio};
 
@@ -61,10 +61,10 @@ use wz_capi_pico::{
     Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-use wz_host_test_support::{free_port, stall::until};
+use wz_host_test_support::stall::until;
 
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "app-transport"))]
-#[path = "support/pipe_pair.rs"]
+#[path = "../../support/pipe_pair.rs"]
 mod pipe_pair;
 
 /// The bytes of a page, as `/proc/self/pagemap` counts them.
@@ -75,10 +75,6 @@ const PAGE: usize = 4096;
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const CLIENT_OF: &str = "WZ_REGION_PAGES_CLIENT_OF";
 
-/// The line a client prints once its session is open.
-#[cfg(all(target_os = "linux", feature = "link-tcp"))]
-const CLIENT_OPEN: &str = "region-pages-client: open";
-
 /// The clients a run dials at most: each is a process with its links' files open, so a run of
 /// a build's thousand faces would meet the host's bound of open files first.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
@@ -86,7 +82,12 @@ const MOST_CLIENTS: usize = 10;
 
 /// The test's own name, which a client is run as.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-const MEASURED: &str = "a_listening_sessions_resident_pages_measured";
+const MEASURED: &str = "files::region_pages::a_listening_sessions_resident_pages_measured";
+
+/// A port of the host's choosing, which the listener keeps from the moment it has it
+/// ([`listen_read`] reads which).
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+const ANY_PORT: &str = "tcp/127.0.0.1:0";
 
 /// The ranges `maps` names, one `start-end` each, from the lines of `/proc/self/maps`.
 fn ranges(maps: &str) -> Vec<(usize, usize)> {
@@ -432,38 +433,81 @@ fn at_rest() {
     });
 }
 
-/// Wait until `session` holds links to `count` nodes (`z_info_peers_zid`), and what the last of them
-/// sent and was sent is read ([`at_rest`]).
+/// The nodes `session` holds links to (`z_info_peers_zid`).
 ///
 /// # Safety
 /// `session` is open.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-unsafe fn holds(session: &z_owned_session_t, count: usize) {
+unsafe fn faces(session: &z_owned_session_t) -> usize {
     use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid};
     extern "C" fn counted(_: *const z_id_t, seen: *mut std::ffi::c_void) {
         // SAFETY: the context is the count of the frame below, which outlives the call.
         unsafe { *seen.cast::<usize>() += 1 };
     }
+    let mut seen = 0_usize;
+    // SAFETY: the session is the caller's, open; the closure and the count are this frame's, and the
+    // call has run and dropped the closure by its return.
+    unsafe {
+        let mut closure = std::mem::zeroed();
+        let context = std::ptr::from_mut(&mut seen).cast();
+        assert_eq!(
+            z_closure_zid(&mut closure, Some(counted), None, context),
+            Z_OK
+        );
+        let session = wz_capi_pico::z_session_loan(session);
+        assert_eq!(
+            z_info_peers_zid(session, z_closure_zid_move(&mut closure)),
+            Z_OK
+        );
+    }
+    seen
+}
+
+/// Wait until `session` holds links to `count` nodes ([`faces`]), and what the last of them sent and
+/// was sent is read ([`at_rest`]).
+///
+/// # Safety
+/// `session` is open.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn holds(session: &z_owned_session_t, count: usize) {
     until(format_args!("the session to hold {count} faces"), || {
-        let mut seen = 0_usize;
-        // SAFETY: the session is the caller's, open; the closure and the count are this frame's, and
-        // the call has run and dropped the closure by its return.
-        unsafe {
-            let mut closure = std::mem::zeroed();
-            let context = std::ptr::from_mut(&mut seen).cast();
-            assert_eq!(
-                z_closure_zid(&mut closure, Some(counted), None, context),
-                Z_OK
-            );
-            let session = wz_capi_pico::z_session_loan(session);
-            assert_eq!(
-                z_info_peers_zid(session, z_closure_zid_move(&mut closure)),
-                Z_OK
-            );
-        }
-        seen == count
+        // SAFETY: the session is the caller's, open.
+        unsafe { faces(session) == count }
     });
     at_rest();
+}
+
+/// The ports `table` (`/proc/self/net/tcp`) lists as listened at by one of the sockets `own`, each by
+/// its inode.
+fn listened_ports(table: &str, own: &[String]) -> Vec<u16> {
+    const LISTENS: &str = "0A";
+    table
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let (local, state, inode) = (fields.get(1)?, fields.get(3)?, fields.get(9)?);
+            if *state != LISTENS || !own.iter().any(|socket| socket == inode) {
+                return None;
+            }
+            u16::from_str_radix(local.split_once(':')?.1, 16).ok()
+        })
+        .collect()
+}
+
+/// The ports the sockets of this process listen at now.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn own_ports() -> Vec<u16> {
+    let own: Vec<String> = std::fs::read_dir("/proc/self/fd")
+        .expect("the process's files")
+        // The directory's own file is closed before its link is read.
+        .filter_map(|file| std::fs::read_link(file.ok()?.path()).ok())
+        .filter_map(|link| {
+            let socket = link.to_str()?.strip_prefix("socket:[")?;
+            Some(socket.strip_suffix(']')?.to_owned())
+        })
+        .collect();
+    let table = std::fs::read_to_string("/proc/self/net/tcp").expect("the host's TCP sockets");
+    listened_ports(&table, &own)
 }
 
 /// The process's mappings now, as `/proc/self/maps` lists them.
@@ -522,6 +566,20 @@ struct Opened {
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 unsafe fn open_read(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> Opened {
     unsafe { open_read_with(|| config(mode, key, endpoint)) }
+}
+
+/// [`open_read`] of a peer that listens at a port of the host's choosing, and where it is dialled.
+/// The caller is [`alone`], so the port the process listens at past those before is the peer's.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn listen_read() -> (Opened, String) {
+    let before = own_ports();
+    let peer = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, ANY_PORT) };
+    let mut ports = own_ports();
+    ports.retain(|port| !before.contains(port));
+    let [port] = ports[..] else {
+        panic!("the peer listens at one port: {ports:?}");
+    };
+    (peer, format!("tcp/127.0.0.1:{port}"))
 }
 
 /// Open a session of the config `made` makes and start its read task, reading the process's
@@ -753,26 +811,25 @@ unsafe fn read_task(session: &mut z_owned_session_t) {
     );
 }
 
-/// The client's part, in a process of its own: open a client session of `endpoint`, say so, and
-/// hold it until the peer's process closes this one's input.
+/// The client's part, in a process of its own: open a client session of `endpoint` and hold it until the peer's process closes this one's input.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn be_a_client(endpoint: &str) {
     // SAFETY: the handles are this process's, made and used on this thread.
     let opened = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, endpoint) };
     report("open", 1, opened.reservation, opened.written_before);
-    println!("{CLIENT_OPEN}");
-    let _ = std::io::stdout().flush();
     let mut rest = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut rest);
     unsafe { close(opened.session) };
 }
 
-/// Run this test again as a client of `endpoint`, and give it back once its session is open, what
-/// it read of its own process told here when `tell`; none when its open was refused (the peer
-/// holds every face it admits).
+/// Run this test again as a client of `endpoint`, and give it back once `peer` holds its face, the
+/// `count`th; none when its open was refused (the peer holds every face it admits), which ends it.
+///
+/// # Safety
+/// `peer` is open.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-fn dial(endpoint: &str, tell: bool) -> Option<Child> {
-    let mut child = Command::new(std::env::current_exe().expect("the test's executable"))
+unsafe fn dial(endpoint: &str, peer: &z_owned_session_t, count: usize) -> Option<Child> {
+    let mut client = Command::new(std::env::current_exe().expect("the test's executable"))
         .args([
             "--ignored",
             "--exact",
@@ -786,23 +843,22 @@ fn dial(endpoint: &str, tell: bool) -> Option<Child> {
         .stderr(Stdio::null())
         .spawn()
         .expect("a client process");
-    let out = child.stdout.take().expect("the client's output");
-    let opened = BufReader::new(out)
-        .lines()
-        .map_while(Result::ok)
-        .any(|line| {
-            // The harness opens the test's first line, so a reading is found within its line.
-            if let Some((_, read)) = line.split_once("region-pages: ").filter(|_| tell) {
-                println!("region-pages: dialler: {read}");
-            }
-            line.contains(CLIENT_OPEN)
-        });
-    if opened {
-        Some(child)
-    } else {
-        let _ = child.wait();
-        None
-    }
+    let joined = until("the client's face, or its end", || {
+        // Asked before the faces, so one it held before it ended is found.
+        let ended = client.try_wait().expect("the client's state").is_some();
+        // SAFETY: the session is the caller's, open.
+        let held = unsafe { faces(peer) } == count;
+        (held || ended).then_some(held)
+    });
+    joined.then_some(client)
+}
+
+/// Let `client` go and give back what it read of its own process, once it ended.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn let_go(client: Child) -> String {
+    // Its input is closed first, which is what it holds its session until.
+    let out = client.wait_with_output().expect("the client's end");
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 /// Close `session` and let its handle go.
@@ -823,14 +879,14 @@ fn a_listening_sessions_resident_pages_measured() {
         return;
     }
     let _alone = alone();
-    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
     // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
+    let (opened, endpoint) = unsafe { listen_read() };
     let Opened {
         session: mut peer,
         reservation,
         beside,
         written_before,
-    } = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
+    } = opened;
     report("open", 0, reservation, written_before);
     // A second session of the same process, dialling the first: what one more session takes of
     // the pools both lie beside and of its own reservation.
@@ -862,11 +918,11 @@ fn a_listening_sessions_resident_pages_measured() {
     unsafe { holds(&peer, 0) };
     let mut clients = Vec::new();
     while clients.len() < wz_session_core::caps::MAX_FACES.min(MOST_CLIENTS) {
-        let Some(client) = dial(&endpoint, clients.is_empty()) else {
+        let Some(client) = (unsafe { dial(&endpoint, &peer, clients.len() + 1) }) else {
             break;
         };
         clients.push(client);
-        unsafe { holds(&peer, clients.len()) };
+        at_rest();
         if clients.len() == 1 {
             report("one-face", 1, reservation, written_before);
         }
@@ -874,9 +930,16 @@ fn a_listening_sessions_resident_pages_measured() {
     assert!(!clients.is_empty(), "the peer admits a face");
     report("max-faces", clients.len(), reservation, written_before);
     beside.report("max-faces");
-    for mut client in clients {
-        drop(client.stdin.take());
-        let _ = client.wait();
+    for (at, client) in clients.into_iter().enumerate() {
+        let read = let_go(client);
+        // The harness opens the test's first line, so a reading is found within its line.
+        for (_, read) in read
+            .lines()
+            .filter(|_| at == 0)
+            .filter_map(|line| line.split_once("region-pages: "))
+        {
+            println!("region-pages: dialler: {read}");
+        }
     }
     unsafe { holds(&peer, 0) };
     report("all-left", 0, reservation, written_before);
@@ -1040,9 +1103,8 @@ unsafe fn subscribe(
 #[ignore = "a measurement of the pages an entity writes; run with --ignored --nocapture"]
 fn the_pages_an_open_and_each_entity_write_measured() {
     let _alone = alone();
-    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
     // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
-    let listener = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
+    let (listener, endpoint) = unsafe { listen_read() };
     let before = listener.written_before;
     report("listener-open", 0, listener.reservation, before);
     let dialler = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, &endpoint) };
@@ -1130,9 +1192,8 @@ const OUTSIDE_THE_BLOCK: &[&str] = &[
 #[test]
 fn the_session_memory_door_states_the_bytes_the_open_mapped() {
     let _alone = alone();
-    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
-    // SAFETY (both unsafe calls): the handles are this test's, made and used on this thread.
-    let listener = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
+    // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
+    let (listener, endpoint) = unsafe { listen_read() };
     let dialler = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, &endpoint) };
     for (opened, which) in [(&listener, "the listener"), (&dialler, "the dialler")] {
         let (held, rows) = stated(&opened.session);
@@ -1199,6 +1260,19 @@ fn a_stack_and_a_reservation_mapped_together_are_told_apart() {
         [Some((0x21000, 0x31000)), Some((0x8000, 0xc000))],
         "room that grants no access is no reservation, however large"
     );
+}
+
+/// A port is read of a socket that listens and is this process's own. Turned red by a socket of
+/// another process or a link's taken for a listener, or the port read in the wrong base.
+#[test]
+fn the_ports_of_the_processs_own_listeners_are_read() {
+    let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+                 0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000 0 71 1\n\
+                 1: 0100007F:1F91 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000 0 72 1\n\
+                 2: 0100007F:1F92 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000 0 73 1\n";
+    let own = ["71", "73"].map(String::from);
+    assert_eq!(listened_ports(table, &own), [0x1F90]);
+    assert!(listened_ports(table, &[]).is_empty());
 }
 
 /// The size of a thread's stack is the soft limit, and a process without one states none. Turned

@@ -315,7 +315,8 @@ reference product's pico form has not (the e2e protection, the transfer endpoint
 groups, TLS): its block is 697,696 B (dial) and 735,744 B (listen) larger than the pico form's,
 under the same twelve `WZ_LIMIT_*` lines. The targets are read in the pico form alone (the
 coordinator, 2026-12-22): `wz-capi-pico` with the features of `configs/profiles/host-peer-admin.conf`
-and those twelve lines, by `tests/region_pages.rs` (`a_listening_sessions_resident_pages_measured`
+and those twelve lines, by `tests/system/files/region_pages.rs`
+(`a_listening_sessions_resident_pages_measured`
 with `object-pool,session-memory`, its rows as the library reports them). A listener, open, no
 face; the bytes written on each page are read by the same test on the branch `rss-c1-1221`
 (`docs/design/rss-parity.md` section 10.2 there):

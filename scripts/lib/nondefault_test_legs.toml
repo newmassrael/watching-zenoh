@@ -6378,7 +6378,7 @@
 # The most memory a session holds (`zext_session_get_memory`, `_row`): the unit tests of the
 # process's rows and of how a row is handed over (`session_memory::`), and the doors over a
 # listener and a session that dials it (`files::session_memory_door::`) and against what an open
-# maps of the host (`tests/region_pages.rs`): the filter names them all.
+# maps of the host (`tests/system/files/region_pages.rs`): the filter names them all.
 # With the document door, a session whose document lowers the batch size reports the lowered
 # size.
 "wz-capi-pico:session_memory:b337b76f" = "wz-capi-pico|hook|session_memory|"

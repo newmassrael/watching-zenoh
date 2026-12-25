@@ -2432,11 +2432,11 @@ required-features = [
 name = "client_put_heap"
 required-features = ["os-host", "peer", "multi-thread"]
 
-# The resident pages of a listening session's reservation as faces come and go: the measurement a
-# change of the open's layout (the region form against the lent one) is kept by. Its test is
-# `#[ignore]`d.
+# The tests whose subject is the host itself (`docs/design/system-test-place.md`), a process of
+# their own: the pages a session's open and its faces write.
 [[test]]
-name = "region_pages"
+name = "wz_capi_pico_system"
+path = "tests/system/main.rs"
 required-features = ["os-host", "peer", "multi-thread"]
 
 # A session that states no limit holds its build's bound of subscribers, and the one past it is
