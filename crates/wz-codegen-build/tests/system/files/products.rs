@@ -16,10 +16,12 @@ use wz_codegen_build::{checkout_root, sce_codegen_store_entry};
 
 use super::provenance::{git, init_sce_fixture};
 
-const SCRIPTS: [&str; 7] = [
+const SCRIPTS: [&str; 9] = [
     "scripts/build-sce.sh",
     "scripts/build-codec-gen.sh",
     "scripts/regen-codegen.sh",
+    "scripts/formal/regen-transport-models.sh",
+    "scripts/formal/formal-units.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/build-evidence.sh",
     "scripts/lib/sce-codegen-oracle.sh",
@@ -35,6 +37,26 @@ const XTASK: [&str; 6] = [
     "xtask/src/forge.rs",
     "xtask/src/bin/codec_gen.rs",
 ];
+
+/// What the scripts of docs/formal read of the tree: the feature model the chart's selection is taken
+/// from, with every feature they name, and the reader of the judge's list, which here says the judge.
+const FORMAL: [(&str, &str); 2] = [
+    (
+        "sources/features/wz-session-core.scxml",
+        r#"<features xmlns="http://sce.dev/ext">
+<feature name="face-departures"/><feature name="lease-expiry-close"/><feature name="rx-control"/>
+<feature name="rx-push"/><feature name="rx-response"/><feature name="session-multicast"/>
+<feature name="session-unicast-accept"/><feature name="transport-keepalive"/>
+</features>"#,
+    ),
+    (
+        "scripts/lib/formal_units.py",
+        "import sys\nat = sys.argv.index\nopen(sys.argv[at('--out') + 1], 'w').write(sys.argv[at('--bin') + 1])\n",
+    ),
+];
+
+/// What a spawn of the generator names of the submodule.
+const SCE: [&str; 2] = ["schemas/sce-forge.xsd", "tools/codegen/templates/a.jinja2"];
 
 /// Builds the program its arguments name, runs none, and says each call in `$CARGO_LOG`.
 const CARGO: &str = r#"#!/usr/bin/env bash
@@ -82,8 +104,15 @@ impl Checkout {
         for file in XTASK {
             put(&root.join(file), file.as_bytes());
         }
+        for (file, text) in FORMAL {
+            put(&root.join(file), text.as_bytes());
+        }
         git(&root, &["init", "--quiet"]);
         init_sce_fixture(&made.sce());
+        for file in SCE {
+            put(&made.sce().join(file), file.as_bytes());
+        }
+        made.commit_sce();
         let cargo = made.host().join("bin/cargo");
         put(&cargo, CARGO.as_bytes());
         std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -103,6 +132,24 @@ impl Checkout {
 
     fn sce(&self) -> PathBuf {
         self.root().join("vendor/sce")
+    }
+
+    /// Commit what the submodule holds.
+    fn commit_sce(&self) {
+        git(&self.sce(), &["add", "--all"]);
+        git(
+            &self.sce(),
+            &[
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "user.name=fixture",
+                "commit",
+                "--quiet",
+                "-m",
+                "move",
+            ],
+        );
     }
 
     /// The machine's own store, which no action reads or writes.
@@ -156,6 +203,14 @@ impl Checkout {
             "scripts/build-codec-gen.sh",
             &["--product", "products/codec-gen"],
         )
+    }
+
+    fn write_models(&self, action: Option<&str>) -> Output {
+        self.run(action, "scripts/formal/regen-transport-models.sh", &[])
+    }
+
+    fn list_units(&self, action: Option<&str>) -> Output {
+        self.run(action, "scripts/formal/formal-units.sh", &["units.json"])
     }
 
     fn regenerate(&self, action: Option<&str>) -> Output {
@@ -285,20 +340,7 @@ fn the_action_refuses_where_a_generator_of_this_pin_is_not_laid() {
     checkout.cargo_calls();
 
     std::fs::write(checkout.sce().join("README"), b"another revision\n").expect("edit");
-    git(
-        &checkout.sce(),
-        &[
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "user.name=fixture",
-            "commit",
-            "--quiet",
-            "--all",
-            "-m",
-            "move",
-        ],
-    );
+    checkout.commit_sce();
     refused(&checkout.regenerate(Some("regen-codegen")), none_laid);
     assert_eq!(checkout.cargo_calls(), [""; 0]);
 }
@@ -319,6 +361,46 @@ fn a_regeneration_by_hand_builds_what_is_not_laid_and_keeps_it() {
     passed(&checkout.regenerate(None));
     assert_eq!(checkout.cargo_calls(), calls[2..]);
     assert!(!checkout.root().join("products").exists());
+}
+
+/// The chart's models and the units of the lane that checks them are written by the laid generator as
+/// well: their actions build none, and refuse where none is laid.
+#[test]
+fn the_models_and_the_units_take_the_laid_generator_and_build_none() {
+    let checkout = Checkout::new();
+    let (models, units) = (Some("formal-transport-models"), Some("formal-units"));
+    let none_laid = "holds no build of this tree's pin";
+    refused(&checkout.write_models(models), none_laid);
+    refused(&checkout.list_units(units), none_laid);
+    assert_eq!(checkout.cargo_calls(), [""; 0]);
+
+    passed(&checkout.make_sce_codegen());
+    checkout.cargo_calls();
+    passed(&checkout.write_models(models));
+    passed(&checkout.list_units(units));
+    assert_eq!(checkout.cargo_calls(), [""; 0]);
+    let written = tree(&checkout.root().join("docs/formal/transport"));
+    assert_eq!(written.len(), 6, "{written:?}");
+    for (module, _) in written {
+        assert_eq!(
+            std::fs::read_to_string(&module).expect("a module"),
+            "a program\n"
+        );
+    }
+    let judge =
+        std::fs::read_to_string(checkout.root().join("units.json")).expect("the judge taken");
+    assert!(Path::new(&judge).starts_with(checkout.sce_product()));
+
+    std::fs::write(checkout.sce().join("README"), b"another revision\n").expect("edit");
+    checkout.commit_sce();
+    refused(&checkout.write_models(models), none_laid);
+    refused(&checkout.list_units(units), none_laid);
+    assert_eq!(checkout.cargo_calls(), [""; 0]);
+
+    // By hand, one build serves both.
+    passed(&checkout.write_models(None));
+    passed(&checkout.list_units(None));
+    assert_eq!(checkout.cargo_calls(), ["build sce-codegen"]);
 }
 
 /// A product is named by a revision, so a submodule with changes of its own makes none.
