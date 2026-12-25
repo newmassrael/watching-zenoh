@@ -58,6 +58,21 @@ fn placed<T: ZeroEmpty>() -> Box<T> {
 /// a subscriber named by it, each owed to those faces as the engine marks a declaration it makes.
 fn tables() -> (Box<Tables>, DeclaredRow) {
     let mut tables = placed::<Tables>();
+    limit(&mut tables);
+    tables.forget_told(0);
+    tables.forget_told(1);
+    let key = tables.declare_keyexpr("demo/k").expect("a key");
+    tables.owe_declared(DeclaredRow::of(key.handle));
+    let sub = tables
+        .declare_subscriber("demo/k/a", Locality::Any, KeyForm::default(), Quiet)
+        .expect("a subscriber");
+    let row = DeclaredRow::of(sub.handle);
+    tables.owe_declared(row);
+    (tables, row)
+}
+
+/// Limit `tables` to the build's bound of the rows the tests here declare.
+fn limit(tables: &mut Tables) {
     tables.limit_to(&TableRows {
         keyexprs: caps::MAX_DECLARED_KEYEXPRS,
         subscribers: caps::MAX_SUBSCRIPTIONS,
@@ -73,16 +88,6 @@ fn tables() -> (Box<Tables>, DeclaredRow) {
         pending_snapshots: 0,
         held_replies: 0,
     });
-    tables.forget_told(0);
-    tables.forget_told(1);
-    let key = tables.declare_keyexpr("demo/k").expect("a key");
-    tables.owe_declared(DeclaredRow::of(key.handle));
-    let sub = tables
-        .declare_subscriber("demo/k/a", Locality::Any, KeyForm::default(), Quiet)
-        .expect("a subscriber");
-    let row = DeclaredRow::of(sub.handle);
-    tables.owe_declared(row);
-    (tables, row)
 }
 
 /// What a test's link is handed: the kind of each change, and how many more it takes.
@@ -121,7 +126,7 @@ impl Link {
         &mut self,
         owed: Owed,
         change: &Change<&str, NamedKey<'_>>,
-        beside: Option<&Change<&str, NamedKey<'_>>>,
+        beside: Option<&KeyMessage<'_>>,
     ) -> Wrote {
         if beside.is_some() && !self.holds_two {
             return Wrote::Apart;
@@ -135,16 +140,18 @@ impl Link {
         }
         self.room -= 1;
         self.frames += 1;
-        let ahead = beside.filter(|key| matches!(key, Change::Keyexpr(..)));
-        let behind = beside.filter(|_| ahead.is_none());
-        for change in ahead.into_iter().chain([change]).chain(behind) {
-            self.written.push(match change {
-                Change::Keyexpr(..) => "keyexpr",
-                Change::Entity { .. } => "entity",
-                Change::EntityGone { .. } => "entity gone",
-                Change::KeyexprGone(_) => "keyexpr gone",
-                _ => "other",
-            });
+        if matches!(beside, Some(KeyMessage::Declared(..))) {
+            self.written.push("keyexpr");
+        }
+        self.written.push(match change {
+            Change::Keyexpr(..) => "keyexpr",
+            Change::Entity { .. } => "entity",
+            Change::EntityGone { .. } => "entity gone",
+            Change::KeyexprGone(_) => "keyexpr gone",
+            _ => "other",
+        });
+        if matches!(beside, Some(KeyMessage::Retracted(_))) {
+            self.written.push("keyexpr gone");
         }
         Wrote::Took
     }
@@ -261,6 +268,64 @@ fn a_key_and_the_entity_on_it_are_handed_as_one() {
     let mut link = Link::holding_two(8);
     assert_eq!(write(&mut tables, 0, 1, &mut link), WriteEnd::Spent);
     assert_eq!(link.written, ["keyexpr"], "a budget of one");
+}
+
+/// A key expression owed before another is handed alone, as itself, and the second goes with the
+/// entity made on it, whether the link's frame holds two or one. The CONTROL is the order of the
+/// three. Turned red by a walk that read the next change over the one it hands and did not put it
+/// back.
+#[test]
+fn a_key_expression_no_change_follows_on_is_handed_as_itself() {
+    let [first, second] = ["demo/a", "demo/b"];
+    for holds_two in [true, false] {
+        let mut tables = placed::<Tables>();
+        limit(&mut tables);
+        tables.forget_told(0);
+        for key in [first, second] {
+            let declared = tables.declare_keyexpr(key).expect("a key");
+            tables.owe_declared(DeclaredRow::of(declared.handle));
+        }
+        let sub = tables
+            .declare_subscriber("demo/b/c", Locality::Any, KeyForm::default(), Quiet)
+            .expect("a subscriber");
+        tables.owe_declared(DeclaredRow::of(sub.handle));
+        let mut texts: Vec<std::string::String> = Vec::new();
+        let ended = write_owed(
+            &mut tables,
+            0,
+            LINK,
+            Telling::AsMade,
+            usize::MAX,
+            None,
+            &mut |_, _, change, beside| {
+                if beside.is_some() && !holds_two {
+                    return Wrote::Apart;
+                }
+                if let Some(KeyMessage::Declared(_, key)) = beside {
+                    texts.push((*key).into());
+                }
+                texts.push(match change {
+                    Change::Keyexpr(_, key) => (*key).into(),
+                    Change::Entity { .. } => "entity".into(),
+                    _ => "other".into(),
+                });
+                Wrote::Took
+            },
+        );
+        assert_eq!(ended, WriteEnd::Done);
+        assert_eq!(texts, [first, second, "entity"], "holds two: {holds_two}");
+        assert!(!tables.owes_face(0));
+    }
+}
+
+/// A key expression's message is held in its text and its id, not in the room of a whole change: a
+/// walk holds one of those. Turned red by a `KeyMessage` that holds a [`Change`].
+#[test]
+fn a_keys_message_takes_no_room_of_a_change() {
+    assert_eq!(
+        core::mem::size_of::<Option<KeyMessage<'_>>>(),
+        3 * core::mem::size_of::<usize>()
+    );
 }
 
 /// An entity's retraction and that of the key expression it let go of are handed the link as one,

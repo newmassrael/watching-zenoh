@@ -110,15 +110,15 @@ fn resynced<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     true
 }
 
-/// Send `change` to the link of the face at `at` through `legs`, which waits for the link's room
-/// in the send as a message that may not be dropped does. An operation waited for it before its
-/// take (`Session::wait_links_room`), so this one waits for a frame past the operation's first,
-/// and for a replay's, and sends nothing to a link that wait was spent on. A link that took no
-/// change stands, as zenoh-pico's declaration whose send fails leaves its link
-/// (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_declare(`): ending it would
-/// end a link that carries every other send of the session for one change. What the change given
-/// up on costs is the session's expiry policy's, settled where the wait was spent
-/// (`room_waited`), as for every message that may not be dropped.
+/// Send `change`, or the end of its transfer where there is none, to the link of the face at `at`
+/// through `legs`, which waits for the link's room in the send as a message that may not be dropped
+/// does. An operation waited for it before its take (`Session::wait_links_room`), so this one waits
+/// for a frame past the operation's first, and for a replay's, and sends nothing to a link that
+/// wait was spent on. A link that took no change stands, as zenoh-pico's declaration whose send
+/// fails leaves its link (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t
+/// _z_send_declare(`): ending it would end a link that carries every other send of the session for
+/// one change. What the change given up on costs is the session's expiry policy's, settled where
+/// the wait was spent (`room_waited`), as for every message that may not be dropped.
 // Out of line: a row's declaration and a retraction are sent by this one body.
 #[cfg(wz_in_place)]
 #[inline(never)]
@@ -126,7 +126,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     core: &EngineState<L, C, Abi>,
     at: usize,
     legs: &Legs<'_, C, L, Abi>,
-    change: &Delta<'_>,
+    change: Option<&Delta<'_>>,
     push_id: PushId,
 ) -> Sent {
     let Some(wire) = core
@@ -167,8 +167,9 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     }
 }
 
-/// Send `change` to the face's link through `legs`, waiting for the link's room as a
-/// message that may not be dropped does, with the hold kept: no one else is held up by it.
+/// Send `change`, or the end of its transfer where there is none, to the face's link through
+/// `legs`, waiting for the link's room as a message that may not be dropped does, with the hold
+/// kept: no one else is held up by it.
 // Out of line: a row's declaration and a retraction are sent by this one body.
 #[cfg(not(wz_in_place))]
 #[inline(never)]
@@ -176,7 +177,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     core: &EngineState<L, C, Abi>,
     at: usize,
     legs: &Legs<'_, C, L, Abi>,
-    change: &Delta<'_>,
+    change: Option<&Delta<'_>>,
     push_id: PushId,
 ) -> Sent {
     let Some(wire) = legs.tx.alone_wire() else {
@@ -257,7 +258,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
             if left == 0 {
                 return (from, Walked::Spent, most);
             }
-            match send(core, at, legs, change, push_id) {
+            match send(core, at, legs, Some(change), push_id) {
                 Sent::Took => left = left.saturating_sub(1),
                 Sent::Refused => return (from, Walked::Refused, most.saturating_sub(left)),
                 Sent::SendsEnded => return (from, Walked::SendsEnded, most.saturating_sub(left)),
@@ -304,7 +305,7 @@ pub(super) fn tell<
                 && place.replay.asks().asked(row, change)
         });
         if told {
-            let sent = send(core, at, legs, change, PushId::NONE);
+            let sent = send(core, at, legs, Some(change), PushId::NONE);
             #[cfg(feature = "declaration-refusal-excludes")]
             if matches!(sent, Sent::Refused)
                 // A client's one link refusing fails the declaration whole, which takes it back.
@@ -414,8 +415,8 @@ pub(super) fn transfer<
             replay.finish(&mut core.engine.replays_under_way);
             // The end of the transfer, its `DeclareFinal` where the link is owed one.
             #[cfg(wz_initial_final)]
-            if let Some(end) = replay.take_end() {
-                let _ = send(core, at, legs, &end, push_id);
+            if replay.take_end() {
+                let _ = send(core, at, legs, None, push_id);
             }
         }
         Walked::Spent => replay.goes_on(told, now_ms, pacing),
