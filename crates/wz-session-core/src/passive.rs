@@ -2110,14 +2110,33 @@ impl PassiveFrame {
             .saturating_add(self.decompressed.as_ref().map_or(0, Vec::len))
     }
 
-    /// Let go of what the message carried, records and all: the end of a row
-    /// whose unit cannot be read again without its bodies. Says how many bytes
-    /// of content went, `0` for a message that carried none.
+    /// Let go of what the message carried, records and all but its
+    /// declarations: the end of a row whose unit cannot be read again without its
+    /// bodies. A declaration has no body, and what the rows after it are read by
+    /// is what it said: without it an id would go on under the key it had. Says how
+    /// many bytes of content went, `0` for a message that carried none.
     pub(crate) fn let_go_of_body(&mut self) -> u64 {
-        fn emptied() -> BatchParse {
+        fn declares(message: &crate::network_message::NetworkMessage) -> bool {
+            #[cfg(feature = "codec-declare")]
+            let declares = matches!(message, crate::network_message::NetworkMessage::Declare(_));
+            #[cfg(not(feature = "codec-declare"))]
+            let declares = {
+                let _ = message;
+                false
+            };
+            declares
+        }
+        fn declarations_of(batch: &mut BatchParse) -> BatchParse {
+            let messages = core::mem::take(&mut batch.messages);
+            let spans = core::mem::take(&mut batch.spans);
+            let (messages, spans) = messages
+                .into_iter()
+                .zip(spans)
+                .filter(|(message, _)| declares(message))
+                .unzip();
             BatchParse {
-                messages: Vec::new(),
-                spans: Vec::new(),
+                messages,
+                spans,
                 halt: None,
                 unparsed_bytes: 0,
                 next_message_at: None,
@@ -2140,13 +2159,13 @@ impl PassiveFrame {
         };
         let content = match &mut self.carried {
             Carried::Batch(batch) => {
-                *batch = emptied();
+                *batch = declarations_of(batch);
                 content
             }
             // The joined message, whose last piece the frame above held.
             #[cfg(feature = "reassembly")]
             Carried::Reassembled { batch, joined, .. } => {
-                *batch = emptied();
+                *batch = declarations_of(batch);
                 core::mem::take(joined).len()
             }
             _ => content,

@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A row that cannot be read again without its bodies was emptied whole by the byte ceiling, its declarations with it, so an id it had declared anew went on under the key it had before and the messages after it were read under a wrong key. Such a row now keeps its declarations: they have no body, and what the rows after it are read by is what they said. Its other records still go.
+'''
+changes = '''
+- crates/wz-session-core/src/passive.rs: PassiveFrame::let_go_of_body keeps the Declare records and their spans, of a batch and of a joined message. crates/wz-capture/src/let_go_tests.rs: one test, a frame batched behind an Init on a group link, which no list entry stands for.
+'''
+verification = '''
+- Red first, on the code before: seven messages sent as demo/b were counted under demo/a, eight in all, with nothing unresolved. The test asserts beforehand that the row exists, that its Init is no message of the link, and that its bytes went. After the fix 476 named wz-capture tests passed, and 170 passive tests of wz-session-core passed on the same session-core source; both before the last merge of main. After it clippy is clean for wz-session-core (default, all features, and two leg forms, one without the declaration codec) and wz-capture (all features, and no default feature with all targets). Not run: the images' sizes, the C consumer.
+'''
+carry = '''
+- Debt: the kept declarations are not bounded in bytes and not counted. One is 328 bytes and its key, so a 64 KB batch of undeclares let go of this way holds about 7.16 MB, bounded by the number of rows alone. The next item moves them to the history beside the list and empties the row again. An alias whose base another link declared is still unresolved for a reader that begins after both rows went.
+'''

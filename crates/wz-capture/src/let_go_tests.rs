@@ -14,11 +14,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use crate::datagram_tests::{push, sender_space};
+use crate::census_json::{census_json_where, census_json_where_resumable};
+use crate::datagram_tests::{frame_carrying, push, sender_space, udp_packet};
 use crate::e2e_row_tests::{self, Link, Wire, LINKS};
+use crate::exchange::tests::declare_kexpr;
 use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
 use crate::fields_json::fields_json_where_coordinated;
 use crate::filter::Filter;
+use crate::link::LINKTYPE_ETHERNET;
 use crate::node::tests::init_wire;
 use crate::payload::formats::FormatMap;
 use crate::payload_decode::Declarations;
@@ -27,7 +30,7 @@ use crate::selection_json::{
     SelectionWindow,
 };
 use crate::selection_since_tests::Numbering;
-use crate::{Dissection, DissectionLimits, E2eMemory};
+use crate::{CensusMemory, Dissection, DissectionLimits, E2eMemory};
 
 /// A payload whose bytes are most of its message.
 const BIG: usize = 2_000;
@@ -395,6 +398,62 @@ fn the_last_steps_bodies_are_readable_and_a_body_gone_has_no_value() {
             .collect();
         assert_eq!(words(&doc, "state"), want, "{link:?}: {doc}");
         assert_eq!(words(&doc, "typed_value").len(), 3, "{link:?}: {doc}");
+    }
+}
+
+/// An id declared anew in a row that no entry stands for, a frame batched with an
+/// Init on a group link, whose bytes went before any door read it: the messages
+/// after it are read under the new key, and never under the one the id had.
+#[test]
+fn a_declaration_beside_a_body_let_go_of_still_names_what_follows() {
+    let mut tap = Tap::new(Link::Udp, Some(CEILING));
+    let send = |tap: &mut Tap, unit: &[u8]| {
+        let packet = udp_packet([10, 0, 0, 1], 7446, [224, 0, 0, 224], 7446, unit);
+        let ns = tap.sent as u64 * 1_000_000;
+        let d = &mut tap.wire.d;
+        d.push_packet_at(LINKTYPE_ETHERNET, tap.sent, Some(ns), &packet);
+        tap.sent += 1;
+        tap.numbering.drain(&tap.wire.d);
+    };
+    let put = |n| frame_carrying(&push(sender_space(7, None), &payload(n)));
+    let puts = |doc: &str, key: &str| {
+        let row = format!("{{\"keyexpr\":\"{key}\",\"a_to_b\":{{\"puts\":");
+        let (_, after) = doc.split_once(&row)?;
+        after.split(',').next()?.parse::<usize>().ok()
+    };
+    let mut memory = CensusMemory::new();
+    send(&mut tap, &frame_carrying(&declare_kexpr(7, "demo/a")));
+    send(&mut tap, &put(0));
+    let first = census_json_where_resumable(&tap.wire.d, &Filter::any(), &mut memory);
+    assert_eq!(puts(&first, "demo/a"), Some(1), "{first}");
+
+    // Behind a KeepAlive: a group's datagram that begins as an Init does is a Scout.
+    let mut unit = vec![wz_session_core::wire_const::T_MID_KEEP_ALIVE];
+    unit.extend_from_slice(&init_wire(&[0x0A; 4]));
+    unit.extend_from_slice(&frame_carrying(&declare_kexpr(7, "demo/b")));
+    send(&mut tap, &unit);
+    for n in 1..MESSAGES {
+        send(&mut tap, &put(n));
+    }
+    // After the first declaration and the first message, the unit's three.
+    let (_, list) = tap.wire.d.message_lists().next().expect("the flow's list");
+    let read: Vec<_> = list
+        .iter()
+        .skip(2)
+        .take(3)
+        .map(|row| (row.inadmissible_on_link, row.body.is_let_go()))
+        .collect();
+    assert_eq!(
+        read,
+        [(false, false), (true, false), (false, true)],
+        "the Init is no message of this link, and the declaration's bytes went"
+    );
+    let went_on = census_json_where_resumable(&tap.wire.d, &Filter::any(), &mut memory);
+    let begun = census_json_where(&tap.wire.d, &Filter::any());
+    for doc in [&went_on, &begun] {
+        assert_eq!(puts(doc, "demo/b"), Some(MESSAGES - 1), "{doc}");
+        assert_eq!(puts(doc, "demo/a"), Some(1), "{doc}");
+        assert!(doc.contains("\"declarations\":2,"), "{doc}");
     }
 }
 
