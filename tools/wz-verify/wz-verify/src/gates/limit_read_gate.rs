@@ -178,7 +178,17 @@ pub const ALLOWED: &[Site] = &[
     Site::new(
         "crates/wz-capi-coop/src/engine/parked.rs",
         "REQUEST_MOST",
-        "a constant that sizes the room the store of kept Requests keeps past its batch (KEPT_BYTES) for the one Request a read hands before it is asked again: its head, the build's longest key (MAX_KEYEXPR_BYTES) and its longest message, a batch or one rejoined from the build's PICO_FRAG_MAX_BYTES",
+        "a constant that sizes the room the store of kept Requests keeps past its batch (KEPT_BYTES) for the one Request a read hands before it is asked again: its head, the build's longest key (MAX_KEYEXPR_BYTES) and its longest message (MESSAGE_MOST)",
+    ),
+    Site::new(
+        "crates/wz-capi-coop/src/engine/parked.rs",
+        "MESSAGE_MOST",
+        "the longest message that room is sized for: a batch, or one rejoined from the build's PICO_FRAG_MAX_BYTES; a longer one is left in its stream (too_long), so no session's limits are read here",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/shared_key_ids.rs",
+        "make_room",
+        "the most rows a dictionary reserves before its entries are read, so that a text that only seems a list takes no more; a document is read before any session, and a session that holds fewer refuses the dictionary at its open",
     ),
     Site::new(
         "crates/wz-session-core/src/face.rs",
