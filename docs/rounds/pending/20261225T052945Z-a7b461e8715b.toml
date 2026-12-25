@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open of a name that resolves to several addresses ends within the one open timeout it was given, and an address that answers nothing keeps it from none of the others. Each address had the whole timeout, so an open took as many of them as its host had addresses. In zenoh's dialect an address is now given an even part of the time left as it is begun, and the last one all of it. Upstream bounds the whole by one timeout but spends it on the first silent address; here the bound is the same and the second address is reached. zenoh-pico tries every address in turn with no bound of its own on each, and a session of its dialect keeps giving each the whole timeout.
+'''
+changes = '''
+- The life of a dial is told how many addresses its host has left, and gives the one under way its share of the time left.
+- The handshake has what every dial before it left of the open's time.
+- The count and the shares are held only in a build with link-times.
+'''
+verification = '''
+- In the simulated world an open of 50 ms over a silent address and an answering one is up at 25 ms, and over two silent ones ends at 50 ms; in zenoh-pico's dialect they take 50 and 100 ms.
+- A face dialled beside the session's own reaches the second address at the same half.
+- Turned red by an address given the whole time, by a dial placed with its addresses untold, and by the time renewed at each address.
+- The nostd, api and pdef images are the same size in flash and RAM.
+- Clippy is clean on the changed crates with the switch and without it, and the landing preflight refuses nothing.
+'''
+carry = '''
+- Addresses are tried one after another, not side by side: an open whose first address is silent waits out that address's share before the next is begun.
+'''
