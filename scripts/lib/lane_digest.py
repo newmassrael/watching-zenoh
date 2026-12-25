@@ -75,6 +75,7 @@
                                        why the unit moves or not: its key's parts that differ,
                                        and of each input that moved what made it one (`_origin`)
     python3 scripts/lib/lane_digest.py --select --base B [--head H]       one unit id a line
+    python3 scripts/lib/lane_digest.py --range A..B       what a change of job_reads.toml breaks (rc 1)
     python3 scripts/lib/lane_digest.py --plan-for-paths PATH... [--rev R] [--from F]
                                        the units a change to those paths alone moves, one a
                                        line, and how many of how many on stderr (`plan_for_paths`)
@@ -225,7 +226,9 @@ importers call (`_lib_reached`): its top-level statements but its `__main__` gua
 inert values no reached code names (a table of literals, a path `ROOT / "crates"`:
 `_inert_bindings`), the functions a standard wrapper decorates that no reached code names
 (`_WRAPPERS`), and the definitions and values its importers use (`mod.name`, `from mod import
-name`) and those name, transitively.
+name`) and those name, transitively. A name a function, a lambda or a comprehension binds itself (an
+argument, a loop's variable, an assignment) is that scope's and names no definition of the module
+(`_own_names`): in both, a variable spelled as a function reaches nothing of it.
 So a config reader whose selftest imports a builder lends a lane that calls the reader none of the
 builder's cargo calls. A module whose use is not read (the module passed as a value, `import *`,
 `import_module`) or that can reach a definition by a name no code spells (`globals()`,
@@ -373,6 +376,10 @@ EnvReader = Callable[[str | None], dict[str, str]]
 
 class DigestError(RuntimeError):
     """The tree's digest for the lane cannot be computed; the message says what is missing."""
+
+
+class NoJob(DigestError):
+    """The tree has no job of the name asked for."""
 
 
 # -- canonical bytes -----------------------------------------------------------------------------
@@ -2124,6 +2131,89 @@ def _read_inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
     return out
 
 
+#: `_own_names` of each module some reader still holds.
+_OWN: "weakref.WeakKeyDictionary[ast.Module, frozenset[int]]" = weakref.WeakKeyDictionary()
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _bound_by(body: list[ast.AST]) -> tuple[set[str], set[str]]:
+    """The names the statements of a scope bind there, and those they declare `global`: not what a
+    function, a class or a comprehension in them binds in its own, but a `:=` in a comprehension."""
+    bound: set[str] = set()
+    declared: set[str] = set()
+    stack: list[tuple[ast.AST, bool]] = [(n, False) for n in body]
+    while stack:
+        node, inner = stack.pop()
+        if isinstance(node, ast.NamedExpr):
+            bound.add(node.target.id)
+        elif isinstance(node, ast.Name) and not inner and not isinstance(node.ctx, ast.Load):
+            bound.add(node.id)
+        elif isinstance(node, ast.Global):
+            declared.update(node.names)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bound.update(a.asname or a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+            continue
+        elif isinstance(node, ast.Lambda):
+            continue
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound.add(node.rest)
+        inner = inner or isinstance(node, _COMPREHENSIONS)
+        stack.extend((c, inner) for c in ast.iter_child_nodes(node))
+    return bound - declared, declared
+
+
+def _own_names(module: ast.Module) -> frozenset[int]:
+    """The ids of the names in a module that a function, a lambda or a comprehension around them
+    binds, once while the module lives: none of them is the module's name of the same spelling, as
+    the compiler decides it. A name whose scope this does not decide (a type parameter, a `:=` in a
+    default) is left out, and so read as the module's."""
+    if module in _OWN:
+        return _OWN[module]
+    own: set[int] = set()
+    # (a node, the names bound around it, those a function in it sees: a class's body binds names
+    # no function of it sees, and may read one it binds from the module).
+    stack: list[tuple[ast.AST, frozenset[str], frozenset[str]]] = [(s, frozenset(), frozenset()) for s in module.body]
+    while stack:
+        node, here, seen = stack.pop()
+        if isinstance(node, ast.Name):
+            if node.id in here:
+                own.add(id(node))
+        elif isinstance(node, _FUNCTIONS):
+            a = node.args
+            args = [*a.posonlyargs, *a.args, *a.kwonlyargs, *(x for x in (a.vararg, a.kwarg) if x)]
+            body = [node.body] if isinstance(node, ast.Lambda) else node.body
+            bound, declared = _bound_by(body)
+            within = (seen - declared) | bound | {x.arg for x in args}
+            stack.extend((b, within, within) for b in body)
+            outside = [*a.defaults, *(d for d in a.kw_defaults if d), *(x.annotation for x in args if x.annotation)]
+            if not isinstance(node, ast.Lambda):
+                outside += [*node.decorator_list, *([node.returns] if node.returns else [])]
+            stack.extend((x, here, seen) for x in outside)
+        elif isinstance(node, ast.ClassDef):
+            bound, declared = _bound_by(node.body)
+            stack.extend((b, here - bound - declared, seen) for b in node.body)
+            stack.extend((x, here, seen) for x in [*node.decorator_list, *node.bases, *(k.value for k in node.keywords)])
+        elif isinstance(node, _COMPREHENSIONS):
+            targets = {n.id for g in node.generators for n in ast.walk(g.target)
+                       if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+            within = seen | targets
+            # The first iterable is evaluated around the comprehension, the rest of it inside.
+            stack.append((node.generators[0].iter, here, seen))
+            stack.extend((c, within, within) for g in node.generators for c in [g.target, *g.ifs])
+            stack.extend((g.iter, within, within) for g in node.generators[1:])
+            made = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+            stack.extend((c, within, within) for c in made)
+        else:
+            stack.extend((c, here, seen) for c in ast.iter_child_nodes(node))
+    _OWN[module] = frozenset(own)
+    return _OWN[module]
+
+
 def _postpones_annotations(module: ast.Module) -> bool:
     """Whether the module imports `annotations` from `__future__`: its annotations stay strings,
     so loading it evaluates none and names nothing they spell."""
@@ -2189,6 +2279,7 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
             roots.append(stmt)
     for name in sorted(used):
         enter(name)
+    own = _own_names(module)
     out: list[ast.AST] = []
     while roots:
         node = roots.pop()
@@ -2199,7 +2290,8 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
             n = getattr(node, "lineno", 0)
             if node.id == "__file__" and 0 < n <= len(lines) and _PY_SPAWN.search(lines[n - 1]):
                 return None
-            enter(node.id)
+            if id(node) not in own:
+                enter(node.id)
         roots.extend(ast.iter_child_nodes(node))
     return out
 
@@ -3640,6 +3732,7 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
     # are; unless a reached node can name it by a computed name.
     values = _inert_bindings(module)
     deferred = {id(s) for stmts in values.values() for s in stmts}
+    own_names = _own_names(module)
     # While no reached code runs the script again with other options, the run is this one alone:
     # an option it is given holds, so the `else` of a test of it is not reached.
     alone = True
@@ -3714,7 +3807,7 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
             out.append(node)
             dynamic = dynamic or _dynamic(node)
             if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in values
-                    and node.id not in valued):
+                    and node.id not in valued and id(node) not in own_names):
                 valued.add(node.id)
                 roots.extend(s.value for s in values[node.id] if s.value is not None)
             test = node.test if isinstance(node, ast.If) else None
@@ -3737,7 +3830,8 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
                 roots.append(test)
                 roots.extend(block(node.body))
                 continue
-            if isinstance(node, ast.Name) and node.id in defs and node.id not in named:
+            if (isinstance(node, ast.Name) and node.id in defs and node.id not in named
+                    and id(node) not in own_names):
                 enter(defs[node.id])
             elif (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in consts
                   and id(node) not in declared):
@@ -8495,14 +8589,14 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
     path = f"{WORKFLOW_DIR}/{workflow}"
     text = tree.text(path)
     if text is None:
-        raise DigestError(f"{path} is not in the tree of {tree.commit[:12]}")
+        raise NoJob(f"{path} is not in the tree of {tree.commit[:12]}")
     try:
         doc = yaml.safe_load(text) or {}
     except yaml.YAMLError as err:
         raise DigestError(f"{path} at {tree.commit[:12]} does not parse: {err}") from err
     job = (doc.get("jobs") or {}).get(job_id) if isinstance(doc, dict) else None
     if not isinstance(job, dict):
-        raise DigestError(f"{path} at {tree.commit[:12]} has no job {job_id}")
+        raise NoJob(f"{path} at {tree.commit[:12]} has no job {job_id}")
     definition = json.loads(json.dumps({"env": doc.get("env"), "defaults": doc.get("defaults"), "job": job},
                                        sort_keys=True, default=str))
     matrix = _matrix_values(job)
@@ -8704,6 +8798,42 @@ def job_findings(root: Path, rev: str, units: Iterable[str]) -> list[str]:
         elif not _job_analysis(ctx, unit, declared=False)[0].opaque:
             found.append(f"JOBREADS {JOB_DECL}: the reader reads job {job} whole without its entry; take it out")
     return found
+
+
+def _row_findings(ctx: Ctx, job: str) -> dict[str, str]:
+    """What is wrong with the entry of `JOB_DECL` `job` has at a tree, or with its having none, by kind."""
+    decl = job_decls(ctx.tree.text(JOB_DECL))[0].get(job)
+    unit = job_unit(*job.split(":", 1))
+    found: dict[str, str] = {}
+    try:
+        opaque = _job_analysis(ctx, unit)[0].opaque
+        if opaque:
+            found["opaque"] = (f"job {job} cannot be read {'with' if decl else 'without'} "
+                               f"{'the' if decl else 'an'} entry: {'; '.join(opaque)}")
+        if decl and not _job_analysis(ctx, unit, declared=False)[0].opaque:
+            found["needless"] = f"the reader reads job {job} whole without its entry; take it out"
+    except NoJob as err:
+        if decl:
+            found["no job"] = f"the entry {job} names no job: {err}; take it out"
+    return found
+
+
+def changed_row_findings(root: Path, base: str, head: str) -> tuple[list[str], int]:
+    """What a change of `JOB_DECL` from `base` to `head` breaks, and how many jobs it was asked of: those
+    whose entry it adds, takes out or gives other packages, and no other. A job whose entry stands
+    while a script it runs changed is not asked here: `job_findings` asks every job of the ledger,
+    in Layer C0, after the landing. What `base` already holds of a job is not the change's."""
+    old, new = context(root, base), context(root, head)
+    (was, broken), (now, breaks) = (job_decls(ctx.tree.text(JOB_DECL)) for ctx in (old, new))
+    found = [line for line in breaks if line not in broken]
+    asked = sorted(job for job in was.keys() | now.keys()
+                   if (was[job].packages if job in was else None) != (now[job].packages if job in now else None))
+    for job in asked:
+        got = _row_findings(new, job)
+        # The base costs as much to read again, so it is read only where there is something to excuse.
+        held = _row_findings(old, job) if got else {}
+        found += [f"JOBREADS {JOB_DECL}: {said}" for kind, said in got.items() if kind not in held]
+    return found, len(asked)
 
 
 def _job_record(ctx: Ctx, lane_id: str) -> dict:
@@ -9945,6 +10075,37 @@ def selftest() -> int:
                    and [f for f in found_d if "computed" in f] == []
                    and any("w.yml:plain" in f and "without its entry" in f for f in found_s)
                    and any("w.yml:gone" in f and "names no job" in f for f in found_s), (found, found_d, found_s))
+
+            def row_change(files: dict[str, str | None], since: str) -> tuple[list[str], int, str]:
+                at = fxj.commit(files)
+                return *changed_row_findings(fxj.root, since, at), at
+
+            # Red if a landing may take out a row a job is unreadable without, or is told of no way there.
+            got_r, asked_r, gone_row = row_change({JOB_DECL: decl_text.split("[[job]]")[0]}, jdecl)
+            expect("a row taken out that its job still needs is the change's finding, with where",
+                   asked_r == 1 and len(got_r) == 1 and "job w.yml:computed cannot be read without an entry" in got_r[0]
+                   and "through a variable" in got_r[0], (got_r, asked_r))
+            # Red if a red main holds is charged to a change of another row, or that change goes unjudged.
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text.replace("computed", "plain")}, gone_row)
+            expect("a row added that its job does not need is the change's, and an unreadable job of main is not",
+                   asked_r == 1 and len(got_r) == 1 and "job w.yml:plain whole without its entry" in got_r[0],
+                   (got_r, asked_r))
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text.replace("computed", "win")}, gone_row)
+            expect("a job main could not read either is no finding of the row that does not help it",
+                   (got_r, asked_r) == ([], 1), (got_r, asked_r))
+            got_r, asked_r, again_row = row_change({JOB_DECL: decl_text}, gone_row)
+            expect("a row that makes its job readable passes", (got_r, asked_r) == ([], 1), (got_r, asked_r))
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text.replace("run time", "a later time")}, again_row)
+            expect("a row given another reason alone asks nothing", (got_r, asked_r) == ([], 0), (got_r, asked_r))
+            got_r, asked_r, no_job = row_change({JOB_DECL: decl_text.replace("computed", "nowhere")}, again_row)
+            expect("a row renamed asks both jobs, and one that names no job is a finding",
+                   asked_r == 2 and len(got_r) == 2 and any("w.yml:nowhere names no job" in f for f in got_r)
+                   and any("w.yml:computed cannot be read" in f for f in got_r), (got_r, asked_r))
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text}, no_job)
+            expect("and taking out the row of no job passes", (got_r, asked_r) == ([], 2), (got_r, asked_r))
+            got_r, asked_r, _ = row_change({JOB_DECL: decl_text + "\n[[job]]\nid = 3\n"}, again_row)
+            expect("a row that does not read is the change's finding", asked_r == 0 and len(got_r) == 1
+                   and "entry 2 is not an `id`" in got_r[0], (got_r, asked_r))
         listed = digests(root, first, env_reader=reader, tables=tables)
         # Red if `digests` leaves a unit out, orders it apart from G(t), or gives it another digest
         # than `digest`: the parity of the Rust port would compare other digests than the plan's.
@@ -11450,6 +11611,30 @@ def selftest() -> int:
     expect("a python pattern names no file and a plain string does",
            pattern is not None and [f for f, _ in pattern.found if f.startswith(".github")] == [".github/workflows"],
            pattern and pattern.found)
+    # What a manifest names of a dependency: the directory of its own dependency, and its test targets by their roots.
+    with Fixture() as fxd:
+        deeper = fxd.commit({**FIXTURE,
+            "scripts/run-ci.sh": _RUNCI_FIXTURE.replace("    _fixture_helper\n", "    _fixture_helper\n    cat crates/leaf/tests/named.rs\n"),
+            "crates/core/Cargo.toml": (FIXTURE["crates/core/Cargo.toml"].replace("[dependencies]\n", '[dependencies]\nleaf = { path = "../leaf" }\n')
+                                       + '\n[[test]]\nname = "core_it"\npath = "tests/deep/main.rs"\n'),
+            "crates/core/tests/deep/main.rs": "mod more;\n", "crates/core/tests/deep/more.rs": "#[test]\nfn m() {}\n",
+            "crates/leaf/Cargo.toml": FIXTURE["crates/leaf/Cargo.toml"] + '\n[[test]]\nname = "t"\npath = "tests/t.rs"\n',
+            "crates/leaf/src/lib.rs": 'pub const R: &str = include_str!("../tests/read.txt");\n',
+            "crates/leaf/tests/read.txt": "r\n", "crates/leaf/tests/t.rs": "#[test]\nfn t() {}\n",
+            "crates/leaf/tests/named.rs": "#[test]\nfn n() {}\n"}, lane_graph.FIXTURE_LINKS)
+        below = {f[0]: f[2] for f in record(fxd.root, deeper, "C", env_reader=reader)["inputs"]["files"]}
+        # Red if a manifest that names a dependency's directory, or a test target's root, brings the tests back.
+        expect("a dependency's manifest brings back no test, its own or its dependency's",
+               not {"crates/core/tests/deep/main.rs", "crates/core/tests/deep/more.rs", "crates/leaf/tests/t.rs"} & set(below)
+               and "crates/leaf/src/lib.rs" in below, sorted(below))
+        # Red if what a compiled source reads below a tests directory, or what the lane's own text names there, is
+        # left out with the rest: the lane would keep its verdict over a change of it.
+        read_there = {p: fxd.commit({p: text}, None) for p, text in (("crates/leaf/tests/read.txt", "s\n"),
+                                                                     ("crates/leaf/tests/named.rs", "#[test]\nfn n() {\n}\n"))}
+        said = [digest(fxd.root, rev, "C", env_reader=reader) for rev in (deeper, *read_there.values())]
+        expect("a test file a compiled source includes, or the lane names, is its input and moves it",
+               set(read_there) <= set(below) and len(set(said)) == 3
+               and not below["crates/leaf/tests/named.rs"].startswith(lane_graph.TEST_FREE), (sorted(below), said))
     # A package a lane builds only as a dependency: its tests, benches and examples, its test-only
     # modules and its test-only items are no input of the lane, unless a file the lane compiles
     # names one; a lane that builds the package's own tests reads them all.
@@ -12168,6 +12353,61 @@ def selftest() -> int:
     expect("loading wz_package.py reaches no packaging rule",
            loaded is not None and not any(isinstance(n, ast.Attribute) and n.attr == "ship_remap" for n in loaded),
            "the whole text" if loaded is None else "ship_remap")
+    # A name a function binds itself is not the module's: `tool` runs a program, `f` binds or calls
+    # its name. Each form is asked of a module's import (for `f`) and of a script's run.
+    def reaches_tool(body: str) -> tuple[bool, bool]:
+        module = ast.parse('import subprocess\n\n\ndef tool():\n    subprocess.run(["make-it"])\n\n\n' + body)
+        lines_of = ast.unparse(module).splitlines()
+
+        def made(nodes: list[ast.AST] | None) -> bool:
+            return nodes is None or any(isinstance(n, ast.Constant) and n.value == "make-it" for n in nodes)
+
+        opts = py_options(body)
+        assert opts is not None
+        run = ast.parse(ast.unparse(module) + "\n\nf(())\n")
+        return made(_lib_reached(module, frozenset({"f"}), lines_of)), made(_py_reached(run, opts, frozenset()))
+
+    # Red if any of these reads as a call of the module's function.
+    bound_forms = {
+        "a for's variable": "def f(xs):\n    for tool in xs:\n        print(tool)\n",
+        "an argument": "def f(tool):\n    print(tool)\n",
+        "a keyword argument and the rest": "def f(*tool, **kw):\n    print(tool, kw)\n",
+        "an assignment after the read": "def f(xs):\n    while xs:\n        print(tool)\n        tool = xs\n",
+        "a with": "def f(x):\n    with x as tool:\n        print(tool)\n",
+        "an except": "def f(x):\n    try:\n        x()\n    except OSError as tool:\n        print(tool)\n",
+        "a list comprehension": "def f(xs):\n    return [tool for tool in xs if tool]\n",
+        "a set comprehension": "def f(xs):\n    return {tool for tool in xs}\n",
+        "a dict comprehension": "def f(xs):\n    return {tool: tool for tool in xs}\n",
+        "a generator's second loop": "def f(xs):\n    return sorted(y for tool in xs for y in tool)\n",
+        "a lambda's argument": "def f(xs):\n    return sorted(xs, key=lambda tool: tool)\n",
+        "a := in a comprehension": "def f(xs):\n    return [y for y in xs if (tool := y)], tool\n",
+        "an import": "def f(x):\n    import json as tool\n    return tool\n",
+        "a function inside": "def f(x):\n    def tool():\n        return x\n    return tool\n",
+        "a function around it": "def f(tool):\n    def g():\n        return tool\n    return g\n",
+        "a nonlocal": "def f(tool):\n    def g():\n        nonlocal tool\n        tool = 1\n    return g\n",
+        "a match": "def f(x):\n    match x:\n        case [tool, *_]:\n            print(tool)\n",
+    }
+    got = {form: reaches_tool(body) for form, body in bound_forms.items()}
+    for form, reached_ in got.items():
+        expect(f"a name {form} binds is not the module's", reached_ == (False, False), reached_)
+    # Red if a name that is the module's is taken for one a function binds: its build would be in no key.
+    module_forms = {
+        "a call": "def f(x):\n    tool()\n",
+        "one declared global": "def f(x):\n    global tool\n    tool()\n    tool = x\n",
+        "one declared global inside a function that binds it":
+            "def f(tool):\n    def g():\n        global tool\n        tool()\n    return g\n",
+        "a comprehension's first iterable": "def f(x):\n    return [tool for tool in tool()]\n",
+        "an argument's default": "def f(x):\n    def g(tool=tool):\n        return tool\n    return g\n",
+        "a read beside another function's binding": "def f(x):\n    g(x)\n    tool()\n\n\ndef g(tool):\n    return tool\n",
+        "a method's call beside a method of its name":
+            "def f(x):\n    class C:\n        def tool(self):\n            return 1\n\n"
+            "        def g(self):\n            return tool()\n    return C\n",
+        "a class's own read of a name it binds": "def f(x):\n    class C:\n        tool = tool()\n    return C\n",
+        "a read after a comprehension bound it": "def f(xs):\n    ys = [tool for tool in xs]\n    return tool(), ys\n",
+    }
+    got = {form: reaches_tool(body) for form, body in module_forms.items()}
+    for form, reached_ in got.items():
+        expect(f"the module's name is read as its own: {form}", reached_ == (True, True), reached_)
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
@@ -13462,13 +13702,14 @@ def main() -> int:
     group.add_argument("--tests", metavar="ID",
                        help="the tests of the unit the change moves (narrow): package|target|prefix lines")
     group.add_argument("--select", action="store_true")
+    group.add_argument("--range", metavar="A..B", help=f"what a change of {JOB_DECL} from A to B breaks")
     group.add_argument("--plan-for-paths", nargs="+", metavar="PATH")
     ap.add_argument("--plan-for-diff", metavar="A..B",
                     help="plan the change A..B applied to --rev; with --explain, explain the unit there")
     args = ap.parse_args()
     if args.plan_for_diff and not (args.explain or args.tests) and any(
             (args.selftest, args.check, args.lanes, args.keyed is not None, args.digest, args.digests, args.record,
-             args.select, args.plan_for_paths)):
+             args.select, args.range, args.plan_for_paths)):
         ap.error("--plan-for-diff goes alone, with --explain or with --tests")
     if args.selftest:
         with wz_jobs.fixed(2):
@@ -13479,9 +13720,10 @@ def main() -> int:
         finally:
             print(report(), file=sys.stderr)
     if not any((args.selftest, args.check, args.lanes, args.keyed is not None, args.digest, args.digests,
-                args.record, args.explain, args.tests, args.select, args.plan_for_paths, args.plan_for_diff)):
+                args.record, args.explain, args.tests, args.select, args.range, args.plan_for_paths,
+                args.plan_for_diff)):
         ap.error("say what to do: --selftest, --check, --lanes, --keyed, --digest, --digests, --record, --explain, "
-                 "--tests, --select, --plan-for-paths or --plan-for-diff")
+                 "--tests, --select, --range, --plan-for-paths or --plan-for-diff")
     if ((args.explain or args.tests) and not args.plan_for_diff or args.select) and not args.base:
         ap.error("--explain, --tests and --select compare two trees: give --base (or --plan-for-diff with "
                  "--explain or --tests)")
@@ -13506,6 +13748,15 @@ def main() -> int:
                 print(lane_id, value)
         elif args.record:
             print(json.dumps(record(args.root, args.rev, args.record), sort_keys=True, indent=1))
+        elif args.range:
+            start, sep, end = args.range.partition("..")
+            if not sep or not start or not end:
+                ap.error("--range takes a range A..B")
+            found, asked = changed_row_findings(args.root, start, end)
+            for line in found:
+                print(line)
+            print(f"lane_digest: {asked} job(s) whose entry of {JOB_DECL} changed, {len(found)} finding(s)")
+            return 1 if found else 0
         elif args.tests:
             if args.plan_for_diff:
                 start, sep, end = args.plan_for_diff.partition("..")

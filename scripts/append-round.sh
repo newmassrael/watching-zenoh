@@ -137,19 +137,9 @@ elif [[ ${starts[0]} -ne 0 ]]; then
     exit 1
 fi
 
-# What each part took, said at the end: the number that says which one to make faster.
-took=()
-part() { # <name> <command...>
-    local name="$1" began="${EPOCHREALTIME//[!0-9]/}" rc=0
-    shift
-    "$@" || rc=$?
-    took+=("$name $(((${EPOCHREALTIME//[!0-9]/} - began) / 1000)) ms")
-    return "$rc"
-}
-say_took() {
-    local IFS=';'
-    echo "append-round: took: ${took[*]}"
-}
+# What each part took, said at the end.
+# shellcheck source=scripts/lib/ledger-round.sh
+source "$repo_root/scripts/lib/ledger-round.sh"
 
 if [[ $saw_impact -lt ${#starts[@]} ]]; then
     echo "append-round: FAIL no --impact given" >&2
@@ -301,7 +291,7 @@ if (( check_only == 0 )) || (( ${#prose_files[@]} > 0 )); then
 fi
 
 if [[ $refused -ne 0 ]]; then
-    say_took
+    say_took append-round
     echo "append-round: REFUSED -- nothing was appended." >&2
     echo "  Fix each line named above in the prose file and re-run: this is the" >&2
     echo "  last moment it is editable." >&2
@@ -309,7 +299,7 @@ if [[ $refused -ne 0 ]]; then
 fi
 
 if [[ $check_only -eq 1 ]]; then
-    say_took
+    say_took append-round
     echo "append-round: OK ${#asked[@]} impact ref(s) resolve; --check-only, nothing appended"
     exit 0
 fi
@@ -328,5 +318,5 @@ append_all() {
 }
 rc=0
 part "${#starts[@]} append(s)" append_all || rc=$?
-say_took
+say_took append-round
 exit "$rc"

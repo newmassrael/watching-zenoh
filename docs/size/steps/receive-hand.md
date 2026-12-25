@@ -15,7 +15,10 @@ M is measured, D derived from machine code, E an estimate. Every figure of a for
 | B4-2 | the sample's marshal and its cell written by two bodies | 10 to 15 (E) | not begun |
 | B2 | the questions and the moves between a lent unit and its frame | 63 to 93 by the count of section 4 (E) | not begun |
 | B4-3 | the two locked counts of a call begun and ended | - | not to be built (section 5) |
-| R1 | a batch read in its stream's place, by the receive that reads a buffer | 8 to 12 lines of code (E) | built, not measured (section 6) |
+| R1 | a batch read in its stream's place, by the receive that reads a buffer | 64 in the lent form (`placed-reads`) alone (M) | built (section 6) |
+
+B2 and B4-2 are what this table still owes. R1 changes no body of a build without `placed-reads`, so none of the
+cells below moves by it.
 
 A receive of one batch by the threaded library whose build keeps repeated Pushes, which is this path's best case (M):
 
@@ -126,3 +129,29 @@ One thing is told later than before. A unit that cannot be read, behind a batch 
 ends the link at the next receive and not at that one.
 
 What is deleted: the eight asks, and the place's hold, let-go and cut among the buffer's.
+
+## 7. A message on a key the one before it was not on
+
+Sixteen Frames of one receive, one thread, 8 B, a different key of thirteen bytes in each and one subscriber
+on a wildcard (M, at d1ca3bd473b): 4,179 instructions a message, where a repeat of the key costs 1,050. None of
+it is built; it comes after the step that reads a link's bytes where they lie.
+
+| what a new key pays | instructions (M) | what the code asks | what may go |
+|---|---:|---|---|
+| the key and the pattern walked (`keyexpr_walk`, `relate`, `keyexpr_chunk_relate`) | 859 | a pattern with a wildcard always walks (`keyexpr_intersects_asked`) | see below |
+| `from_utf8` | 246 | the key's bytes are proved text twice, 123 each | 123 |
+| the key's record read (`WireexprView`) | 122 | twice, 61 each | 61 |
+| the facts of the key (`KeyFacts::of`) | 143 | once | only where no pattern asks |
+| the Push kept for its repeats (`RepeatedPush::keep`) | 139 | once for each new key, though the next is new again | not counted |
+
+- **Two texts with no wildcard are not walked.** Equal, one compare of bytes answers; unequal, the facts of the
+  key are read once a message to learn that it holds no wildcard, which is the 143. So a declaration on a plain
+  key costs no walk today, and what the 859 buys is the pattern of the measured case alone.
+- **The key is read and proved twice by one receive**: by the read of the whole Push (`read_push`), and again by
+  `front_of`, which reads past the key only to learn where the Push's body begins. The first read holds the
+  key's own bytes, so where they end in the wire is a subtraction. That is 184 of the 4,179 (D), for every
+  message a repeat does not answer, one alone in its receive too.
+- The pattern's walk is 859 for thirteen bytes against twelve: three bodies for a pattern whose one wildcard is
+  its last chunk. A pattern read once, at its declaration, into the plain bytes before its first wildcard would
+  refuse or pass most keys by a compare; what it holds is to be laid beside the facts the table keeps already,
+  and not in a second plan.

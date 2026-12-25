@@ -73,6 +73,8 @@ pub struct UpperTester {
     pub abi: Option<String>,
     /// The library's answers to the PICS, where the suite has them.
     pub answers: Option<AnswersOf>,
+    /// Why it has none, where it has none: no purpose is judged above such a library.
+    pub unanswered: Option<String>,
     /// The test fixture (`scripts/lib/fixtures.toml`) that builds the program, where it is written.
     pub fixture: Option<String>,
     /// The kinds of library it answers as, the first a row has deciding; none when the upper
@@ -526,6 +528,11 @@ impl fmt::Display for Count {
                 of(&|row| row.runs(at)),
             )?;
         }
+        for tester in &self.file.testers {
+            if let Some(why) = &tester.unanswered {
+                writeln!(f, "\n{} has no PICS answers: {why}", tester.id)?;
+            }
+        }
         writeln!(f, "\n| not built | purposes | testers |\n|---|---|---|")?;
         for owed in self.owed().map_err(|_| fmt::Error)? {
             let join = |names: &BTreeSet<String>| {
@@ -558,8 +565,9 @@ fn worded(name: &str) -> String {
 /// Every violation of the upper testers' file: a row asks for a name of the protocol, once, and
 /// says a result of it, a refusal of the library with its reason; what a tester reads some row
 /// says, and what a row says some tester reads; a tester that is written names a fixture of its own
-/// and one that is not names none; every library the suite has PICS answers of has a tester; and no upper tester refuses, as what its library has no place for, a request the PICS
-/// answers say the library has.
+/// and one that is not names none; a tester has PICS answers or says why its library has none;
+/// every library the suite has PICS answers of has a tester; and no upper tester refuses, as what
+/// its library has no place for, a request the PICS answers say the library has.
 pub fn check_upper_testers(
     suite: &Suite,
     structure: &Structure,
@@ -632,6 +640,15 @@ pub fn check_upper_testers(
                 out.push(format!("{id}: names no fixture that builds it"));
             }
             _ => {}
+        }
+        let why = tester.unanswered.as_deref().map(str::trim);
+        match (&tester.answers, why) {
+            (Some(_), None) => {}
+            (None, Some(why)) if !why.is_empty() => {}
+            (None, _) => out.push(format!("{id}: has no PICS answers for no reason")),
+            (Some(_), Some(_)) => {
+                out.push(format!("{id}: has PICS answers, and a reason to have none"));
+            }
         }
     }
     let wz = AnswerFile::committed_wz()?;
@@ -818,6 +835,69 @@ mod tests {
     }
 
     #[test]
+    fn a_tester_has_pics_answers_or_says_why_it_has_none() {
+        let answers = r#"answers = { file = "answers/zenoh-c.toml" }"#;
+        let none = "zenoh-c: has no PICS answers for no reason";
+        refused(answers, "", none);
+        refused(answers, r#"unanswered = " ""#, none);
+        refused(
+            answers,
+            &format!("{answers}\nunanswered = \"none is read\""),
+            "zenoh-c: has PICS answers, and a reason to have none",
+        );
+        let found = violations(&edited(answers, r#"unanswered = "none is read""#));
+        assert_eq!(
+            found,
+            ["answers/zenoh-c.toml : is the answers of no tester"]
+        );
+    }
+
+    /// The answers of zenoh-pico are cited of its default build. Each build of it that has them, a
+    /// header arm of `scripts/lib/pico_header_arms.toml` by the tail of its tester's id, sets no
+    /// CMake variable an answer cites; the build of zenoh-pico's own tests sets three.
+    #[test]
+    fn a_build_of_zenoh_pico_answers_as_the_default_build_when_it_moves_nothing_cited() {
+        let arms = wz_codegen_build::data("scripts/lib/pico_header_arms.toml");
+        let arms = std::fs::read_to_string(arms).unwrap();
+        let arms: BTreeMap<String, String> = toml::from_str(&arms).unwrap();
+        let cited = CitedAnswers::committed().unwrap();
+        let pico = "answers/zenoh-pico.toml";
+        let (_, cited) = cited.iter().find(|(file, _)| *file == pico).unwrap();
+        let moved = |arm: &str| -> Vec<String> {
+            let head = format!("arm {arm} ");
+            let set: Vec<String> = arms
+                .keys()
+                .filter_map(|key| key.strip_prefix(&head))
+                .map(|variable| format!("`set({variable} "))
+                .collect();
+            assert!(!set.is_empty(), "{arm} is a header arm");
+            let moves = |cite: &String| set.iter().any(|set| cite.contains(set.as_str()));
+            let rows = cited.answers.iter();
+            let rows = rows.filter(|row| row.cites.iter().any(moves));
+            rows.map(|row| row.item.clone()).collect()
+        };
+        let none: [&str; 0] = [];
+        let file = UpperTesterFile::committed().unwrap();
+        let answered = |tester: &&UpperTester| {
+            let answers = tester.answers.as_ref();
+            answers.is_some_and(|of| of.file == pico)
+        };
+        let arms_of = file.testers.iter().filter(answered).map(|tester| {
+            let arm = tester.id.strip_prefix("zenoh-pico").unwrap();
+            arm.strip_prefix('-').unwrap_or("default")
+        });
+        let arms_of: Vec<&str> = arms_of.collect();
+        assert_eq!(arms_of, ["default", "reference"]);
+        for arm in arms_of {
+            assert_eq!(moved(arm), none, "{arm}");
+        }
+        assert_eq!(
+            moved("integration"),
+            ["T-BATCH-UNICAST", "T-BATCH-MCAST", "T-FRAG-MAX"]
+        );
+    }
+
+    #[test]
     fn a_library_with_pics_answers_has_a_tester() {
         refused(
             r#"answers = { file = "answers/zenoh.toml" }"#,
@@ -931,20 +1011,31 @@ mod tests {
             Selected::No(vec!["T-ROLE-ROUTER".into()])
         );
         assert_eq!(
-            standing_of(&count, "TP-REQ-1", "zenoh-pico-reference"),
+            standing_of(&count, "TP-REQ-1", "zenoh-pico-integration"),
             stands(Selected::Unanswered)
         );
-        for purpose in ["TP-REQ-1", "TP-ROUTE-1"] {
-            assert_eq!(
-                standing_of(&count, purpose, "wz-zenoh"),
-                stands(Selected::Yes)
-            );
+        for tester in ["wz-zenoh", "zenoh-c", "wz-zenoh-c"] {
+            for purpose in ["TP-REQ-1", "TP-ROUTE-1"] {
+                let stood = standing_of(&count, purpose, tester);
+                assert_eq!(stood, stands(Selected::Yes), "{tester} {purpose}");
+            }
         }
-        assert_eq!(
-            standing_of(&count, "TP-JOIN-1", "wz-zenoh").pics,
-            Selected::No(vec!["T-MCAST".into()]),
-            "the build the upper tester links has no multicast link"
+        let group = r#"    { asks = "SESSION-OPEN peer listen-on group", said = { every = "Ok" } },
+"#;
+        let alone = count_of(&edited(group, ""));
+        let opening = (
+            "SESSION-OPEN peer listen-on group".into(),
+            Ability::NotBuilt,
         );
+        let lacks = Standing {
+            pics: Selected::Yes,
+            lacks: vec![opening],
+        };
+        for tester in ["zenoh", "wz-zenoh", "zenoh-pico"] {
+            let joins = standing_of(&count, "TP-JOIN-1", tester);
+            assert_eq!(joins, stands(Selected::Yes), "{tester}");
+            assert_eq!(standing_of(&alone, "TP-JOIN-1", tester), lacks, "{tester}");
+        }
         let mute = count_of(&edited(
             r#"    { asks = "GET target consolidation query-timeout payload", said = { every = "Ok" } },
 "#,
@@ -982,10 +1073,17 @@ mod tests {
             let rows = rows.iter().filter(|row| row.runs(at));
             rows.map(|row| row.purpose.id.clone()).collect()
         };
-        assert_eq!(runs(&count, "zenoh-pico"), ["TP-OPEN-1"]);
-        assert_eq!(runs(&count, "wz-zenoh"), ["TP-OPEN-1", "TP-ROUTE-1"]);
+        assert_eq!(runs(&count, "zenoh-pico"), ["TP-OPEN-1", "TP-JOIN-1"]);
+        assert_eq!(
+            runs(&count, "wz-zenoh"),
+            ["TP-OPEN-1", "TP-JOIN-1", "TP-ROUTE-1"]
+        );
         let none: [&str; 0] = [];
-        assert_eq!(runs(&count, "zenoh-pico-reference"), none);
+        assert_eq!(
+            runs(&count, "zenoh-pico-reference"),
+            runs(&count, "zenoh-pico")
+        );
+        assert_eq!(runs(&count, "zenoh-pico-integration"), none);
         assert_eq!(runs(&count, "wz-zenoh-c"), none);
         let printed = count.to_string();
         let row = |id: &str| {
@@ -997,9 +1095,11 @@ mod tests {
         assert!(row("TP-OPEN-1").any(|rest| rest.starts_with("yes |")));
         assert!(row("TP-REQ-1").any(|rest| rest.starts_with("NONE |")));
         assert!(
-            row("wz-zenoh").any(|rest| rest.ends_with("| 3 | 2 |")),
+            row("zenoh-pico").any(|rest| rest.ends_with("| 3 | 2 |")),
             "{printed}"
         );
+        let why = "zenoh-pico-integration has no PICS answers: ";
+        assert!(printed.lines().any(|line| line.starts_with(why)));
         count.ats.purposes.clear();
         assert_eq!(runs(&count, "wz-zenoh"), none);
     }

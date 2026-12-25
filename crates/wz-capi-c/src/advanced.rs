@@ -2299,7 +2299,7 @@ mod tests {
         /// declared. CONTROL: the same options with no gate are declared. Turned red by the wait not
         /// handed to the host (the cacheless form would declare), or the cache check missing
         /// (`Z_EGENERIC` or a declaration).
-        #[cfg(feature = "peer")]
+        #[cfg(all(feature = "peer", feature = "listen-in-background"))]
         #[test]
         #[cfg_attr(
             miri,
@@ -2367,10 +2367,10 @@ mod tests {
 
     /// A miss closure that does nothing — only its MEMBERSHIP in the set is
     /// graded below, never a call.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     unsafe extern "C" fn ignore_miss(_miss: *const ze_miss_t, _ctx: *mut c_void) {}
 
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     fn moved_miss_closure() -> ze_moved_closure_miss_t {
         ze_moved_closure_miss_t {
             _this: ze_owned_closure_miss_t {
@@ -2390,8 +2390,8 @@ mod tests {
     ///
     /// Making `ListenerSet::insert` clear the map first (the one-slot shape
     /// this replaced) reds the count after the second owned listener.
-    // The test opens a peer that listens, which a build does with `peer`.
-    #[cfg(feature = "peer")]
+    // The test opens a peer with nothing to open, which only `listen-in-background` starts.
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     #[test]
     #[cfg_attr(
         miri,
@@ -2478,13 +2478,13 @@ mod tests {
     }
 
     /// How many detections and drops the detection closure below saw.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     static DETECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     static DETECTION_DROPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// A detection callback that counts the tokens it is told of.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     unsafe extern "C" fn count_detection(
         _sample: *const crate::abi::z_loaned_sample_t,
         _context: *mut c_void,
@@ -2493,7 +2493,7 @@ mod tests {
     }
 
     /// A detection closure's drop that counts its runs.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     unsafe extern "C" fn count_detection_drop(_context: *mut c_void) {
         DETECTION_DROPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
@@ -2507,7 +2507,7 @@ mod tests {
     /// but the engine's row.
     // The test opens a peer that listens, which a build does with `peer`;
     // a session opened by the doors tells its own subscribers of its own tokens.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     #[test]
     #[cfg_attr(
         miri,

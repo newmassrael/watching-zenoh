@@ -201,11 +201,7 @@ mod lent_rows {
             let standing = open(&sim, beside, sim.entropy())
                 .unwrap_or_else(|refused| panic!("CONTROL: the open is refused: {refused:?}"));
             let rows = lent();
-            assert_eq!(
-                rows > 0,
-                cfg!(not(wz_on_use)),
-                "CONTROL: a session whose tables are laid out lends its links' rows"
-            );
+            assert!(rows > 0, "CONTROL: a session lends its links' rows");
 
             let refused = memory();
             assert_eq!(
@@ -382,11 +378,7 @@ mod lent_rows {
                 }))
             );
             let rows = lent.lock().unwrap().expect("the waits are asked");
-            assert_eq!(
-                rows > 0,
-                cfg!(not(wz_on_use)),
-                "the rows stand lent as the waits are taken, where tables are laid out"
-            );
+            assert!(rows > 0, "the rows stand lent as the waits are taken");
             assert_eq!(*memory.asked.lock().unwrap(), 1, "CONTROL");
             assert_eq!(
                 memory.reached.lock().unwrap().as_slice(),
