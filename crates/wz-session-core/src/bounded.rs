@@ -1009,7 +1009,14 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     /// [`Self::bytes`] keeps bytes under. Each policy makes its keys itself: where its keys are
     /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never
     /// made of bytes kept for something else.
-    fn key(&self, text: &str) -> Result<K, KeyUnkept>;
+    #[inline]
+    fn key(&self, text: &str) -> Result<K, KeyUnkept> {
+        self.key_beside(text, None)
+    }
+
+    /// [`Self::key`] for a caller that holds `beside`, a key of these the text may be: where the
+    /// policy's keys are shared ones and it is, the key is that one, with no search of them.
+    fn key_beside(&self, text: &str, beside: Option<&K>) -> Result<K, KeyUnkept>;
 
     /// What the policy finds of a text ([`Self::lookup`]): of its own type, so a find compares
     /// each row's key as the policy's keys are compared, and by nothing else.
@@ -1088,7 +1095,7 @@ impl KeyMaker<String> for InlineKeys {
         Ok(held)
     }
 
-    fn key(&self, text: &str) -> Result<String, KeyUnkept> {
+    fn key_beside(&self, text: &str, _: Option<&String>) -> Result<String, KeyUnkept> {
         Ok(String::from(text))
     }
 
@@ -1117,7 +1124,11 @@ impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
         Ok(held)
     }
 
-    fn key(&self, text: &str) -> Result<heapless::String<N>, KeyUnkept> {
+    fn key_beside(
+        &self,
+        text: &str,
+        _: Option<&heapless::String<N>>,
+    ) -> Result<heapless::String<N>, KeyUnkept> {
         let mut held = heapless::String::new();
         held.push_str(text).map_err(|_| KeyUnkept::TooLong)?;
         Ok(held)

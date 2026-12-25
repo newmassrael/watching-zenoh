@@ -69,7 +69,7 @@ SLOW = ("lane_verdicts", "tool_memory_gate", "verdict_ledger", "apt_package_cens
 #: once as it has cores.
 ROOM = {ASKED: (12, 6)}
 ROOM_OF_LEGS = (8, 10)
-#: The characters of a line bx keeps (its `REASON_WIDTH`).
+#: The characters bx keeps of the line a run tells its reason in.
 SAID_CHARS = 240
 CODE_LENGTH = 4
 #: How much of what a red gate said is printed: its end, which holds its verdict.
