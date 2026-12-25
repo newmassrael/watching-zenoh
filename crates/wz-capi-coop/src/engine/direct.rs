@@ -15956,7 +15956,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Write the face at `at` what it is owed through `actions` (`Session::tell_owed_on`), for the
     /// plan in `slot` where the write is a plan's: the plan's declaration that fails whole
-    /// (`Plan::whole`) refused by the link is noted on the slot (`PlanSlot::note_refused_whole`),
+    /// (`HeldPlan::whole`) refused by the link is noted on the slot (`PlanSlot::note_refused_whole`),
     /// the operation's to take back, as one its legs' write refused is. Whether the face is owed
     /// anything still.
     #[cfg(wz_plans)]

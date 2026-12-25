@@ -1442,7 +1442,7 @@ A page is a line below, with the bytes in it that are not zero as the sessions s
 | the first transmit slot | 26 / | 24 / 24 | packed |
 | the first slot of what a peer declares (`take_span_slot`) | 10 / 13 | 42 / 42 | a page's other half |
 | the list of rows published (`RowList::write`) | 12 / | | a page's other half |
-| the first plan's slot (`Plan::init_at`) | 1 / | 1 / | its three words to the room's head |
+| the first plan's slot (`Plan::init_at`) | 1 / | 1 / | its three words to the operation's hold |
 | a program's link rows (`write_row`) | 59 / 55 | 7, 168 and 100 / 156, 103 and 16 | packed |
 | the application's first row and key | 166 / 171 | 94 / 95 | stays |
 | **a session** | **15 / 12** | **15 / 14** | |
@@ -1476,7 +1476,7 @@ stops it is not bytes, which come to under 7,000 for the two sessions, but two t
 | the first link's bytes are read where the queue holds them | the receive buffer is written only where a frame wraps round the queue's end | 2,064 B of the run, and a copy of each batch |
 | the pools' first slot ends where the run starts, and the queue starts where the run ends | the run's two ends each take a table | a page a session |
 | the application's rows end where the keys start | as now | |
-| a plan's three words lie in the room's head, one set a slot | the slot itself is written by an operation that says something | a page a session, several threads |
+| a plan's three words lie in the hold of the operation that took its slot | the slot itself is written by an operation that says something | a page a session, several threads |
 | a field the open leaves zero lies past the run | rule 3 of section 8.18 | about 1,000 B |
 
 The run's bytes, where a page is 4,096:
@@ -1514,7 +1514,7 @@ of three stays the step after it. The fields to go for it are named one by one b
 |---|---|---:|
 | the walk of the rows ends at the last one made (built) | this lane | 0, and eight faults |
 | the pools' head on one page, the clocks' places unwritten, the first engines' rows static (built) | this lane | 3 / 3 |
-| the plan's three words in the room's head; the get's bit not written | this lane | 3 / 1 |
+| the plan's three words in the operation's hold (built); the get's bit not written | this lane | 3 / 1 |
 | the first queue in the block (`ALLOC-link-rows`) | the open's lane | 2 / 2 |
 | the engine's and the state's tables past their heads, and the limits' copies out | this lane | the packing |
 | row 0 of the faces apart from row 1 | the open's lane | the packing |

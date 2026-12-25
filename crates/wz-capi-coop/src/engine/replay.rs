@@ -122,7 +122,7 @@ use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
 #[cfg(all(wz_plans, feature = "group"))]
-use super::plan::{Plan, Span};
+use super::plan::{HeldPlan, Span};
 use super::{EngineHalf, EngineState};
 
 #[cfg(wz_told_at_once)]
@@ -3538,7 +3538,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
 #[cfg(all(wz_plans, feature = "group"))]
 pub(super) type Kept = Change<Span, (Span, KeyShape)>;
 
-/// One message of a plan ([`super::plan::Plan`]): a change the groups are told, its texts copied
+/// One message of a plan ([`super::plan::HeldPlan`]): a change the groups are told, its texts copied
 /// into the plan so it borrows nothing of the session's state, or the operation's own message.
 #[cfg(wz_plans)]
 #[derive(Clone, Copy)]
@@ -3554,7 +3554,7 @@ pub(super) enum Told {
 
 /// A change's texts copied into a plan: `None` where the plan has no room for one.
 #[cfg(all(wz_plans, feature = "group"))]
-struct Copying<'p>(&'p mut Plan);
+struct Copying<'p>(&'p mut HeldPlan);
 
 #[cfg(all(wz_plans, feature = "group"))]
 impl<'t> Texts<&'t str, NamedKey<'t>> for Copying<'_> {
@@ -3580,7 +3580,7 @@ impl<'t> Texts<&'t str, NamedKey<'t>> for Copying<'_> {
 
 /// A change's texts read back off the plan that copied them.
 #[cfg(all(wz_plans, feature = "group"))]
-struct Reading<'p>(&'p Plan);
+struct Reading<'p>(&'p HeldPlan);
 
 #[cfg(all(wz_plans, feature = "group"))]
 impl<'p> Texts<Span, (Span, KeyShape)> for Reading<'p> {
@@ -3608,7 +3608,7 @@ impl<'p> Texts<Span, (Span, KeyShape)> for Reading<'p> {
 /// the tables name no more, or where the plan has no room for its texts. One entry is told to
 /// every group (`Legs::tell_group`).
 #[cfg(all(wz_plans, feature = "group"))]
-fn told_of(plan: &mut Plan, delta: &Delta<'_>) -> Option<Told> {
+fn told_of(plan: &mut HeldPlan, delta: &Delta<'_>) -> Option<Told> {
     delta.in_form(&mut Copying(plan)).map(Told::Change)
 }
 
@@ -3616,7 +3616,7 @@ fn told_of(plan: &mut Plan, delta: &Delta<'_>) -> Option<Told> {
 impl Told {
     /// The change it tells a group, read off `plan`, which copied it: `None` for the
     /// operation's own message, and [`Change::Unnamed`] for a key its copy names no more.
-    pub(super) fn delta<'p>(&self, plan: &'p Plan) -> Option<Delta<'p>> {
+    pub(super) fn delta<'p>(&self, plan: &'p HeldPlan) -> Option<Delta<'p>> {
         match self {
             Self::Change(change) => Some(
                 change
