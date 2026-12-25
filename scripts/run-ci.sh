@@ -1266,7 +1266,8 @@ _runci_leg() {
 # read stream goes into a file the reader follows, not a pipe: a process the leg leaves behind
 # with it open neither keeps the leg waiting nor dies writing to a pipe nobody reads; where both
 # streams go to one place they share one file, so their order is the order written. The command is
-# given none of the descriptors the ledger holds its own streams on. Returns the
+# given none of the descriptors the ledger holds its own streams on. A command that ends this shell
+# ends the reader too, by `--shell`: the reader holds the run's log. Returns the
 # command's status, and sets `_RUNCI_LEG_READ` to `over` for a leg past its budget (the reader's
 # status 3, `leg_output.OVER`), `unread` for one whose output the reader did not pass, else empty.
 #   _runci_leg_read <lane> <leg> <stdout read: 0|1> <stderr read: 0|1> <command...>
@@ -1293,7 +1294,7 @@ _runci_leg_read() {
         return "$_rl_rrc"
     fi
     _rl_rhow=(--follow --lane "$_rl_rlane" --leg "$_rl_rleg" --budget "$_RUNCI_LEGS_BUDGET"
-              --done "$_rl_rdir/done")
+              --done "$_rl_rdir/done" --shell "$BASHPID")
     if [[ -n "${_RUNCI_LANE_DIAGNOSTICS:-}" ]]; then
         _rl_rhow+=(--diagnostics "$_RUNCI_LANE_DIAGNOSTICS")
     fi
