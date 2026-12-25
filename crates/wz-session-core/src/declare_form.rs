@@ -93,6 +93,24 @@ impl RetractionKey {
         }
     }
 
+    /// The names in two words of two bytes, the declaration's id and the length of the rest, for a row
+    /// that keeps them past its going: a rest longer than a word counts is named whole.
+    #[cfg(feature = "told-rows")]
+    pub(crate) const fn words(self) -> [u16; 2] {
+        if self.rest_len > u16::MAX as usize {
+            return [0; 2];
+        }
+        [self.mapping_id, self.rest_len as u16]
+    }
+
+    /// The names `words` keep ([`Self::words`]).
+    pub(crate) const fn of_words([mapping_id, rest_len]: [u16; 2]) -> Self {
+        Self {
+            mapping_id,
+            rest_len: rest_len as usize,
+        }
+    }
+
     /// What the retraction names of `keyexpr`, the entity's own key: the declaration's id and the
     /// rest of the key past it, or `0` and the whole key. A key the rest does not end (shorter
     /// than it, or cut by it inside a character) is not the key this was made for, and is named
@@ -230,6 +248,36 @@ impl InterestForm {
 #[cfg(test)]
 mod retraction_tests {
     use super::RetractionKey;
+
+    /// The two words a row keeps a retraction's names in read back as them: a declaration with the
+    /// longest rest a word counts, one with none, and a literal; a rest past that is named whole. The
+    /// CONTROL is the key itself. Turned red by a length cut to its low bytes.
+    #[cfg(feature = "told-rows")]
+    #[test]
+    fn a_retractions_names_are_kept_in_two_words() {
+        let kept = |names: RetractionKey| RetractionKey::of_words(names.words());
+        let longest = std::string::String::from("/a").repeat(32_767) + "/";
+        assert_eq!(longest.len(), usize::from(u16::MAX));
+        let key = std::string::String::from("demo") + &longest;
+        for names in [
+            RetractionKey::declared(7, &longest),
+            RetractionKey::declared(u16::MAX, ""),
+            RetractionKey::literal(),
+        ] {
+            assert_eq!(kept(names).names(&key), names.names(&key), "{names:?}");
+        }
+        let longer = longest + "b";
+        let key = std::string::String::from("demo") + &longer;
+        assert_eq!(
+            kept(RetractionKey::declared(7, &longer)),
+            RetractionKey::literal()
+        );
+        assert_eq!(
+            RetractionKey::declared(7, &longer).names(&key),
+            (7, &longer[..]),
+            "CONTROL"
+        );
+    }
 
     /// A literal names the whole key; a declaration names its id and the end of the key it was
     /// made from, read against the key it is handed with, an empty rest included.

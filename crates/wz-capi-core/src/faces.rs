@@ -2188,7 +2188,7 @@ impl RowCallbacks for CoreRows {
     type LivelinessPresence = wz_session_core::session_tables::Present;
     type FilterPresence = wz_session_core::session_tables::Present;
     type GetPresence = wz_session_core::session_tables::Present;
-    type Told<K> = wz_session_core::session_tables::told::Untold<K>;
+    type Told = wz_session_core::session_tables::told::Untold;
     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
     type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
@@ -2690,7 +2690,7 @@ const _: () = assert!(
 // borrow of the tables reaches. Left to the refusal above in a graph that refuses the policy.
 const _: () = assert!(
     wz_session_core::slot_map::HEAP_TABLES_REFUSED
-        || wz_session_core::session_tables::Keyexprs::<CoreRows, Heap>::ROWS_STAY_APART,
+        || wz_session_core::session_tables::Keyexprs::<Heap>::ROWS_STAY_APART,
     "a key's hold reads its row at its address: the faces' tables keep their rows apart from them"
 );
 
@@ -8568,14 +8568,14 @@ impl SharedSession {
                 continue;
             }
             if held.tokens.contains_key(&id) {
-                state.note_told(slot);
+                state.note_told(slot.map_or(0, |slot| 1 << slot.get()));
             } else {
                 state.owed = true;
             }
         }
         #[cfg(feature = "multicast-transport")]
         if !entry.links.is_restricted() && Self::token_told_to_a_group(&guard, id) {
-            state.note_told(None);
+            state.note_told(0);
         }
         Some(state)
     }

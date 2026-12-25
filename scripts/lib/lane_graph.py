@@ -87,9 +87,11 @@ read as cargo reads it laid out: a path under its `wz/` is that path of this tre
                                                    their test-only items (`rust_scan`); and of a
                                                    package built itself, the tests, benches and
                                                    examples no build of it names (`untargeted`)
-    gated_off(tree, files, features, named) -> paths
+    gated_off(tree, files, features, named[, roots]) -> paths
                                                    of a package's sources, those a `cfg` of a
-                                                   feature a build does not turn on keeps out of it
+                                                   feature a build does not turn on keeps out of it;
+                                                   with its targets' roots, those never opened
+    target_roots(tree, directory) -> paths         the root of every target of a package
     rust_scan(text) -> RustScan                    a Rust source's test-only items, `mod`
                                                    declarations, their `cfg`s and string literals
     scan_of(tree, path) -> RustScan                `rust_scan` of a commit's blob, made once and
@@ -2514,13 +2516,33 @@ def cfg_features(tree, files: list[str]) -> frozenset[str]:
     return frozenset(out)
 
 
-def gated_off(tree, files: list[str], features: frozenset[str], named: set[str] | frozenset[str]) -> set[str]:
+def target_roots(tree, d: str) -> frozenset[str]:
+    """The root of every target of the package in `d`: those `package_targets_of` finds, and the library's, the
+    binaries' and the build script's where cargo looks for them or the manifest says."""
+    _, roots = package_targets_of(tree, d)
+    text = tree.text(_join(d, "Cargo.toml")) or ""
+    for header, body in _sections(text):
+        m = re.search(r'(?m)^\s*build\s*=\s*"([^"]+)"', body) if header == "package" else None
+        if m:
+            roots.update(_root_places(d, m.group(1))[:1])
+    base = _join(d, "src") + "/"
+    own = re.compile(re.escape(_join(d, "")) + r"(build|src/(lib|main|bin/[^/]+|bin/[^/]+/main))\.rs")
+    roots.update(p for p in (_join(d, "build.rs"), *tree.under(base[:-1])) if own.fullmatch(p) and p in tree.entries)
+    return frozenset(roots)
+
+
+def gated_off(tree, files: list[str], features: frozenset[str], named: set[str] | frozenset[str],
+              roots: frozenset[str] | None = None) -> set[str]:
     """Of `files`, the Rust sources of one package a build reads, those it does not compile when
-    its features are among `features` (the section above), but the ones in `named`."""
+    its features are among `features` (the section above), but the ones in `named`.
+
+    With `roots`, the targets' (`target_roots`), those the compiler opens none of. That is fewer: a `#![cfg]` is read in
+    the file that holds it, so the root of a target and a module that a compiled source loads are opened whatever
+    they ask; what such a file loads is not."""
     held = set(files)
     scans = {p: _scan_of(tree, p) for p in files}
     closed = {p for p in files if not _needs_met(scans[p].own_cfg, features)}
-    off = set(closed)
+    off = set(closed) if roots is None else set()
     for p in files:
         for name, needs in scans[p].mod_cfgs:
             if _needs_met(needs, features):
@@ -2531,9 +2553,8 @@ def gated_off(tree, files: list[str], features: frozenset[str], named: set[str] 
                      if f"{s}.rs" in held or f"{s}/mod.rs" in held]
             if len(stems) == 1:
                 off.update(q for q in files if q == stems[0] + ".rs" or q.startswith(stems[0] + "/"))
-    back = sorted(off & set(named))
-    off.difference_update(back)
-    work = [p for p in files if p not in off]
+    off.difference_update(set(named) | (roots or set()))
+    work = [p for p in files if p not in off and (roots is None or p not in closed)]
     while work:
         p = work.pop()
         for name, needs in scans[p].mod_cfgs:
@@ -2542,9 +2563,10 @@ def gated_off(tree, files: list[str], features: frozenset[str], named: set[str] 
             for base in (posixpath.dirname(p), p[:-3]):
                 stem = _join(base, name)
                 for q in (f"{stem}.rs", f"{stem}/mod.rs"):
-                    if q in off and q not in closed:
+                    if q in off and (roots is not None or q not in closed):
                         off.discard(q)
-                        work.append(q)
+                        if q not in closed:
+                            work.append(q)
     return off
 
 
@@ -3180,6 +3202,34 @@ def selftest() -> int:
     ]:
         got_off = gated_off(gated_tree, gated_files, features, {"g/src/said.rs"})
         expect(f"the sources {sorted(features)} leaves out", got_off == want, sorted(got_off))
+    opened_tree = MemoryTree({
+        "o/Cargo.toml": '[package]\nname = "o"\nbuild = "gen/make.rs"\n[[test]]\nname = "far"\npath = "far/root.rs"\n',
+        "o/gen/make.rs": '#![cfg(feature = "x")]\n', "o/far/root.rs": '#![cfg(feature = "x")]\n',
+        "o/src/lib.rs": '#[cfg(feature = "x")]\nmod bin;\n#[cfg(feature = "x")]\nmod gone;\nmod shut;\n'
+                        '#[cfg(feature = "x")]\nmod both;\n',
+        "o/src/bin.rs": "", "o/src/bin/tool.rs": "", "o/src/bin/big/main.rs": "", "o/src/bin/big/part.rs": "",
+        "o/src/gone.rs": '#![cfg(feature = "x")]\nmod under;\n', "o/src/gone/under.rs": "",
+        "o/src/shut.rs": '#![cfg(feature = "x")]\n#[cfg(feature = "x")]\nmod deep;\nmod both;\n',
+        "o/src/shut/deep.rs": "", "o/src/both.rs": "",
+        "o/tests/it.rs": '#![cfg(feature = "x")]\n#[cfg(feature = "x")]\nmod help;\n', "o/tests/help/mod.rs": "",
+        "o/tests/dir/main.rs": '#![cfg(feature = "x")]\n', "o/examples/e.rs": '#![cfg(feature = "x")]\n',
+        "o/benches/b.rs": '#![cfg(feature = "x")]\n',
+    })
+    o_roots = target_roots(opened_tree, "o")
+    # Red if a kind of target has a root that is not one, or a file of a target that is not its root is.
+    expect("the roots of a package's targets", o_roots == {
+        "o/gen/make.rs", "o/far/root.rs", "o/src/lib.rs", "o/src/bin/tool.rs", "o/src/bin/big/main.rs",
+        "o/tests/it.rs", "o/tests/dir/main.rs", "o/examples/e.rs", "o/benches/b.rs"}, sorted(o_roots))
+    o_files = sorted(p for p in opened_tree.entries if p.endswith(".rs"))
+    for features, want in [
+        (frozenset(), {"o/src/bin.rs", "o/src/bin/big/part.rs", "o/src/gone.rs", "o/src/gone/under.rs", "o/src/shut/deep.rs",
+                       "o/src/both.rs", "o/tests/help/mod.rs"}),
+        (frozenset({"x"}), set()),
+    ]:
+        got_off = gated_off(opened_tree, o_files, features, frozenset(), o_roots)
+        # Red if a root or a loaded module that a `#![cfg]` of its own turns off is said not to be opened, or if
+        # what such a file loads, or a module no kept source loads, is said to be.
+        expect(f"the sources a compile with {sorted(features)} opens none of", got_off == want, sorted(got_off))
     modules = MemoryTree({
         "t/it/main.rs": "mod files;\nmod gone;\n",
         "t/it/files.rs": "mod t;\nmod both;\nmod none;\n",

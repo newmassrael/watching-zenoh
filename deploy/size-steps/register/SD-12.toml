@@ -1,0 +1,13 @@
+title = "a listener is told where its filter is judged"
+design = "docs/size/steps/session-declares.md"
+section = "6"
+status = "branch"
+branch = "drx-listener-told-1226"
+change = "Ida04da8fbd625c3b72263bd55bce5a6c512f5541"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["SD-4"]
+# A step for instructions: a build without filters holds neither the pass nor the telling.
+estimate = [-256, 128]
+deletes = ["the walk that read each matching listener's status in the session's own entry", "the count of the faces' tables' writes the ledger kept"]
