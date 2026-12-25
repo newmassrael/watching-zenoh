@@ -373,7 +373,7 @@ pub(crate) trait RecordActions {
     /// Whether the face's peer is a client the session holds south of it, which a session that
     /// asks its faces tells only what the FUTURE Interests it keeps ask for
     /// (`EngineHalf::asks_faces`), and so keeps them of.
-    #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
+    #[cfg(feature = "interest-answer")]
     fn holds_client_south(&self) -> bool;
 
     /// Note on the face's session what `record`, a Declare of its peer's, says of the end of the
@@ -438,7 +438,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
         LinkActions::hold_replies(self)
     }
 
-    #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
+    #[cfg(feature = "interest-answer")]
     fn holds_client_south(&self) -> bool {
         LinkActions::holds_client_south(self)
     }
@@ -523,7 +523,7 @@ where
         }
     }
 
-    #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
+    #[cfg(feature = "interest-answer")]
     fn holds_client_south(&self) -> bool {
         match self {
             FaceSink::Link(link) => link.holds_client_south(),
@@ -1882,13 +1882,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Interest if self.group.is_some() => return self.answer_member(record),
             // A link whose session answers no peer's Interest (a build without `interest-answer`,
             // or the session's policy of that name off) drops it unread, the session not taken,
-            // as zenoh-pico's unicast session answers none; a build that routes keeps a client's
-            // FUTURE half of it all the same, unanswered, for its router (`Self::keep_client_interest`).
-            RecordKind::Interest if !self.engine.answers_link_interests() => {
-                #[cfg(feature = "keeps-client-interests")]
-                self.keep_client_interest(record);
-                return false;
-            }
+            // as zenoh-pico's unicast session answers none.
+            RecordKind::Interest if !self.engine.answers_link_interests() => return false,
             // A link's Interest is answered under the face's send place, which is taken before the
             // session's lock.
             #[cfg(all(feature = "interest-answer", wz_place_waits))]
@@ -2228,19 +2223,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             None => *owed = super::replay::OwedAnswers::default(),
         }
         self.tell_answer_owed();
-    }
-
-    /// A client's Interest of a link whose session answers none, its FUTURE half kept unanswered
-    /// for the router the session may make (`EngineHalf::keeps_client_interests`), under the
-    /// session's lock alone, since nothing of it is written to the link. A closed session keeps
-    /// nothing.
-    #[cfg(feature = "keeps-client-interests")]
-    #[inline(never)]
-    fn keep_client_interest(&mut self, record: &InPlaceRecord<'_, '_>) {
-        let engine = self.engine;
-        if let Some(mut held) = self.take_session() {
-            engine.keep_client_interest(&mut held, &self.records, record);
-        }
     }
 
     /// A peer's Interest in key expressions read into what its link keeps of them
@@ -16663,22 +16645,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held.0
             .hand()
             .step_link_answer(face, read, owed, keeps, sink);
-    }
-
-    /// A client's Interest of the face `records` reads, which the session answers none of, kept
-    /// under the hold `held` through the face's actions (`Dispatch::keep_client_interest`): its
-    /// FUTURE half where the face's peer is a client of a session that may route
-    /// (`EngineHalf::keeps_client_interests`), and nothing of any other face's.
-    #[cfg(feature = "keeps-client-interests")]
-    fn keep_client_interest<X: RecordActions>(
-        &self,
-        held: &mut LiveCore<'_, L, C, Abi>,
-        records: &RecordsLent<'_, X, Abi>,
-        record: &InPlaceRecord<'_, '_>,
-    ) {
-        if held.0.engine.keeps_client_interests() && records.answer.holds_client_south() {
-            held.0.hand().keep_client_interest(records.face, record);
-        }
     }
 
     /// A peer's Interest of the face `records` reads, read under the hold `held` into what the

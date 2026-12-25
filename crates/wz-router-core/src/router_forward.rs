@@ -612,24 +612,49 @@ fn keyless_declaration(
         .map(|declare| NetworkMessage::Declare(Box::new(declare)))
 }
 
-/// Whether a queryable declared on `declared`, held in the hat of `region`, meets a querier's key
-/// `keyexpr`. The session counts its own queryables that intersect the key, or the complete ones
-/// that include it when the querier asks for those (`zenoh/src/api/session.rs` @
-/// `fn matching_status_local`); the hat counts the queryables of the faces by inclusion, complete
-/// or not.
-fn queryable_meets(
-    region: Region,
-    declared: &str,
-    keyexpr: &str,
-    complete: bool,
+/// Which queryables a querier's key counts, read off what is asked of the tables
+/// ([`QueryableRule::of`]).
+#[derive(Clone, Copy)]
+struct QueryableRule {
+    /// Only a complete one that includes the key.
     complete_required: bool,
-) -> bool {
-    let covers = if region == Region::Local && !complete_required {
-        keyexpr_intersects(declared, keyexpr)
-    } else {
-        wz_session_core::keyexpr_match::keyexpr_includes(declared, keyexpr)
-    };
-    covers && (!complete_required || complete)
+    /// Of another node's, only one that includes the key.
+    includes: bool,
+}
+
+impl QueryableRule {
+    /// The rule `plane` counts by under the node's `policy`, `None` for one that counts no
+    /// queryable. The session counts its own queryables that intersect the key, or the complete
+    /// ones that include it when the querier asks for those (`zenoh/src/api/session.rs` @
+    /// `fn matching_status_local`). Those of the faces a matching status counts as
+    /// `querier-matching-includes` says: on, by inclusion, complete or not, as zenoh's hats do
+    /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`); off, as the
+    /// session's own.
+    fn of(plane: MatchPlane, policy: &wz_session_core::policy::SessionPolicy) -> Option<Self> {
+        match plane {
+            MatchPlane::Subscribers => None,
+            MatchPlane::Queryables { complete_required } => Some(Self {
+                complete_required,
+                includes: policy.querier_matching_includes(),
+            }),
+            MatchPlane::Answering { complete_required } => Some(Self {
+                complete_required,
+                includes: false,
+            }),
+        }
+    }
+
+    /// Whether the queryable declared on `declared`, `complete` or not, held in the hat of
+    /// `region`, counts for `keyexpr`.
+    fn counts(self, region: Region, declared: &str, complete: bool, keyexpr: &str) -> bool {
+        let by_inclusion = self.complete_required || (self.includes && region != Region::Local);
+        let covers = if by_inclusion {
+            wz_session_core::keyexpr_match::keyexpr_includes(declared, keyexpr)
+        } else {
+            keyexpr_intersects(declared, keyexpr)
+        };
+        covers && (!self.complete_required || complete)
+    }
 }
 
 /// The region a router's CLIENTS land in, which a broker hat serves. It has no
@@ -3300,13 +3325,18 @@ pub enum LocalFaceEvent {
     Changed,
 }
 
-/// Which declarations a watch of the node's own face counts: the subscribers that intersect a
-/// key (a publisher), or the queryables that do (a querier), those that include the key when the
-/// querier asks for completeness (a target of `AllComplete`).
+/// Which declarations a watch of the node's own face counts. A querier that asks for completeness
+/// (a target of `AllComplete`) counts only a complete queryable that includes its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchPlane {
+    /// The subscribers that intersect a key, a publisher's.
     Subscribers,
+    /// The queryables a matching status of a querier counts, which the `querier-matching-includes`
+    /// policy of the node says.
     Queryables { complete_required: bool },
+    /// The queryables a get on a key is sent to: every one that intersects it, whatever a matching
+    /// status counts.
+    Answering { complete_required: bool },
 }
 
 /// What receives what the router tells its own `Local` face (see
@@ -5785,7 +5815,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     pub(crate) fn counts_own(&self, plane: MatchPlane) -> bool {
         match plane {
             MatchPlane::Subscribers => self.policy.local_subscriber(),
-            MatchPlane::Queryables { .. } => self.policy.local_queryable(),
+            MatchPlane::Queryables { .. } | MatchPlane::Answering { .. } => {
+                self.policy.local_queryable()
+            }
         }
     }
 
@@ -14282,49 +14314,38 @@ impl<
         keyexpr: &str,
     ) -> bool {
         let declared_by = |by: &Zid| state.runtime.peer_zid.as_ref() == Some(by);
+        let queryables = QueryableRule::of(plane, &self.policy);
         self.tables.hats.iter().any(|(region, hat)| {
             region != Region::Local
-                && match (hat, plane) {
-                    (Hat::Mesh(hat), MatchPlane::Subscribers) => hat
+                && match (hat, queryables) {
+                    (Hat::Mesh(hat), None) => hat
                         .subs
                         .on(&self.tables.keys)
                         .matching_entries(keyexpr, None)
                         .iter()
                         .any(|(_, by, _)| declared_by(by)),
-                    (Hat::Mesh(hat), MatchPlane::Queryables { complete_required }) => {
+                    (Hat::Mesh(hat), Some(rule)) => {
                         let declared = hat.qabls.on(&self.tables.keys);
                         declared.matching_entries(keyexpr, None).iter().any(
                             |(declared, by, info)| {
                                 declared_by(by)
-                                    && queryable_meets(
-                                        region,
-                                        declared,
-                                        keyexpr,
-                                        info.complete,
-                                        complete_required,
-                                    )
+                                    && rule.counts(region, declared, info.complete, keyexpr)
                             },
                         )
                     }
-                    (Hat::Broker(hat), MatchPlane::Subscribers) => hat
+                    (Hat::Broker(hat), None) => hat
                         .subs
                         .on(&self.tables.keys)
                         .keys_intersecting(keyexpr)
                         .into_iter()
                         .any(|(_, holders)| holders.faces().any(|holder| holder == face)),
-                    (Hat::Broker(hat), MatchPlane::Queryables { complete_required }) => {
+                    (Hat::Broker(hat), Some(rule)) => {
                         let declared = hat.qabls.on(&self.tables.keys);
                         declared.keys_intersecting(keyexpr).into_iter().any(
                             |(declared, holders)| {
                                 holders.declarations().any(|(holder, info)| {
                                     holder == face
-                                        && queryable_meets(
-                                            region,
-                                            declared,
-                                            keyexpr,
-                                            info.complete,
-                                            complete_required,
-                                        )
+                                        && rule.counts(region, declared, info.complete, keyexpr)
                                 })
                             },
                         )
@@ -14627,11 +14648,8 @@ impl<
     /// admits: those of the node's own face (the `Local` region's hat) are the session's own, and
     /// those of every other region are remote ones, as upstream's matching status counts them
     /// (`zenoh/src/api/session.rs` @ `matching_status_local`, `matching_status_remote`). A
-    /// subscriber matches a publisher's key when the two intersect. A queryable of a face matches
-    /// a querier's key only when its own key INCLUDES it, complete or not
-    /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`), a queryable of
-    /// the session itself when the two intersect, and a querier that asks for complete queryables
-    /// is met by a complete one that includes its key in both.
+    /// subscriber matches a publisher's key when the two intersect, and a queryable a querier's as
+    /// [`MatchPlane`] and the node's `querier-matching-includes` say.
     pub fn matching(
         &self,
         plane: MatchPlane,
@@ -14640,9 +14658,7 @@ impl<
     ) -> bool {
         let wire = self.fwd.wire_key(keyexpr);
         let keyexpr = &*wire;
-        let meets = |region: Region, declared: &str, complete: bool, complete_required: bool| {
-            queryable_meets(region, declared, keyexpr, complete, complete_required)
-        };
+        let queryables = QueryableRule::of(plane, &self.policy);
         self.tables.hats.iter().any(|(region, hat)| {
             let admitted = if region == Region::Local {
                 locality.allows_local() && self.counts_own(plane)
@@ -14650,29 +14666,25 @@ impl<
                 locality.allows_remote()
             };
             admitted
-                && match (hat, plane) {
-                    (Hat::Mesh(hat), MatchPlane::Subscribers) => {
-                        hat.subs.on(&self.tables.keys).backs(keyexpr, true)
-                    }
-                    (Hat::Mesh(hat), MatchPlane::Queryables { complete_required }) => {
+                && match (hat, queryables) {
+                    (Hat::Mesh(hat), None) => hat.subs.on(&self.tables.keys).backs(keyexpr, true),
+                    (Hat::Mesh(hat), Some(rule)) => {
                         let declared = hat.qabls.on(&self.tables.keys);
                         declared.matching_entries(keyexpr, None).iter().any(
                             |(declared, _, info)| {
-                                meets(region, declared, info.complete, complete_required)
+                                rule.counts(region, declared, info.complete, keyexpr)
                             },
                         )
                     }
-                    (Hat::Broker(hat), MatchPlane::Subscribers) => {
-                        hat.subs.on(&self.tables.keys).backs(keyexpr, true)
-                    }
+                    (Hat::Broker(hat), None) => hat.subs.on(&self.tables.keys).backs(keyexpr, true),
                     // A key that includes the querier's intersects it, so the keys the index
                     // finds intersecting are every key either rule can count.
-                    (Hat::Broker(hat), MatchPlane::Queryables { complete_required }) => {
+                    (Hat::Broker(hat), Some(rule)) => {
                         let declared = hat.qabls.on(&self.tables.keys);
                         declared.keys_intersecting(keyexpr).into_iter().any(
                             |(declared, holders)| {
                                 holders.declarations().any(|(_, info)| {
-                                    meets(region, declared, info.complete, complete_required)
+                                    rule.counts(region, declared, info.complete, keyexpr)
                                 })
                             },
                         )
@@ -34953,13 +34965,27 @@ mod tests {
         );
     }
 
+    /// A router whose policies are zenoh's own.
+    fn under_zenohs_policies(self_zid: Zid) -> RouterForwarder {
+        RouterForwarder::for_node(
+            WhatAmI::Router,
+            self_zid,
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        )
+    }
+
     /// What the router's tables hold for a key is counted by the locality that admits it: a
     /// declaration of a face is a remote one, a queryable the node hosts is the session's own,
-    /// and a queryable of a face matches a querier only when its key includes the querier's.
+    /// and a queryable of a face matches a querier, under zenoh's policies, only when its key
+    /// includes the querier's.
     #[test]
     fn matching_counts_the_declarations_the_locality_admits() {
         use wz_session_core::locality::Locality;
-        let fwd = RouterForwarder::new(zid(0x01));
+        let fwd = under_zenohs_policies(zid(0x01));
         let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
         fwd.register(FaceId(0), &client);
         fwd.tick();
@@ -35026,6 +35052,58 @@ mod tests {
         assert!(!fwd.matching(MatchPlane::Subscribers, "demo/p/x", Locality::Any));
     }
 
+    /// A matching status counts another node's queryable as the node's `querier-matching-includes`
+    /// says, whether a client the node brokers or a peer of a mesh declared it: on, one narrower
+    /// than the querier's key does not match, off, it does; where a get on the key is sent, it is
+    /// under either value. A querier that asks for complete queryables is matched only by a
+    /// complete one that includes its key, whatever is asked. Turned red by
+    /// `QueryableRule::of` that reads no policy for a matching status, or that reads it for where
+    /// a get goes.
+    #[test]
+    fn matching_counts_a_faces_queryable_as_the_nodes_policy_says() {
+        use wz_session_core::locality::Locality;
+        use wz_session_core::policy::{QuerierMatchingIncludes, SessionPolicy};
+        for includes in [false, true] {
+            for whatami in [WIRE_CLIENT, WIRE_PEER] {
+                let mut policy = SessionPolicy::defaults();
+                if policy
+                    .select_querier_matching_includes(QuerierMatchingIncludes::from(includes))
+                    .is_err()
+                {
+                    continue;
+                }
+                let fwd = RouterForwarder::for_node(
+                    WhatAmI::Router,
+                    zid(0x01),
+                    wz_node_time::node_clock::TimestampingEnabled::default(),
+                    &policy,
+                    &wz_session_core::limits::RuntimeLimits::BUILD,
+                );
+                let (remote, _sink) = face(zid(0xAA), whatami);
+                fwd.register(FaceId(0), &remote);
+                fwd.tick();
+                forward_one(&fwd, FaceId(0), declare_qabl("demo/q/part", true));
+                let asked = |plane: MatchPlane, key: &str| {
+                    let every = fwd.matching(plane, key, Locality::Remote);
+                    let one = fwd.matching_to(plane, key, zid(0xAA).as_slice());
+                    assert_eq!(every, one, "{plane:?} on {key} of its one node");
+                    every
+                };
+                for complete_required in [false, true] {
+                    let status = MatchPlane::Queryables { complete_required };
+                    let answering = MatchPlane::Answering { complete_required };
+                    assert!(asked(status, "demo/q/part") && asked(answering, "demo/q/part"));
+                    assert_eq!(
+                        asked(status, "demo/q/**"),
+                        !includes && !complete_required,
+                        "includes {includes}, complete {complete_required}"
+                    );
+                    assert_eq!(asked(answering, "demo/q/**"), !complete_required);
+                }
+            }
+        }
+    }
+
     /// A Put the node's own session addresses to one node goes to that node's face alone, and only
     /// where that node declared a subscriber that matches: C, a client that declared the key, is
     /// sent the one addressed to it and B, which declared it too, is not; a node that declared
@@ -35039,7 +35117,7 @@ mod tests {
     #[test]
     fn a_put_addressed_to_one_node_goes_to_that_nodes_face_alone() {
         use wz_session_core::locality::Locality;
-        let fwd = RouterForwarder::new(zid(0x01));
+        let fwd = under_zenohs_policies(zid(0x01));
         let (b, sink_b) = face(zid(0xBB), WIRE_CLIENT);
         let (c, sink_c) = face(zid(0xCC), WIRE_CLIENT);
         let (d, sink_d) = face(zid(0xDD), WIRE_CLIENT);

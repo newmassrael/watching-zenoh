@@ -391,60 +391,39 @@ fn an_interest_asked_before_the_router_is_made_is_answered_by_the_router() {
         policy
             .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
             .expect("a build carrying interest-answer admits it on");
-        let hub = handed_hub(
+        let (hub, hub_at) = handed_hub(
             &sim,
             sim.open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
                 .expect("the hub opens"),
         );
-        an_interest_asked_before_the_router_is_made(&sim, hub);
-    });
-}
-
-/// [`an_interest_asked_before_the_router_is_made_is_answered_by_the_router`] of a hub under the
-/// policies its configuration resolves to, which answer no peer's Interest (`interest-answer`
-/// off): the session that routes kept the FUTURE half of C's Interest all the same, unanswered,
-/// and the router answers it. Turned red by a build that routes and drops a client's Interest
-/// unread under the policy off (`keeps-client-interests`, `Dispatch::keep_client_interest`).
-#[test]
-fn a_clients_interest_unanswered_before_the_router_is_made_is_kept_for_it() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let hub = hub(&sim);
-        an_interest_asked_before_the_router_is_made(&sim, hub);
-    });
-}
-
-/// C, a client of `hub`, declares a write filter on [`KEY`] that asks the hub's subscribers
-/// before the hub's router is made; once the router holds C's face, the subscriber the hub
-/// declares opens the filter. CONTROL: before the router is made the filter stays shut.
-fn an_interest_asked_before_the_router_is_made(sim: &Sim, (hub, hub_at): (HandedSession, String)) {
-    let c = client(sim, 4, 0xc3, &hub_at);
-    sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
-    let filter = c
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            KEY,
-            &WireKey::literal(),
-            Some(InterestAsk {
-                mapping_id: 0,
-                suffix: Some(KEY),
-                aggregate: false,
-            }),
-            Locality::Remote,
-            None,
-        )
-        .expect("C declares the filter")
-        .id;
-    sim.turns_to_rest();
-    assert!(
-        c.write_filter_active(filter),
-        "CONTROL: no subscriber is on the key, so C's filter stays shut"
-    );
-    assert_eq!(hub.route_faces(), 1, "the router holds the face");
-    sim.turns_to_rest();
-    hearing(&hub, KEY);
-    sim.turns_until("the hub's subscriber to open C's filter", || {
-        !c.write_filter_active(filter)
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+        let filter = c
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(KEY),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("C declares the filter")
+            .id;
+        sim.turns_to_rest();
+        assert!(
+            c.write_filter_active(filter),
+            "CONTROL: no subscriber is on the key, so C's filter stays shut"
+        );
+        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+        sim.turns_to_rest();
+        hearing(&hub, KEY);
+        sim.turns_until("the hub's subscriber to open C's filter", || {
+            !c.write_filter_active(filter)
+        });
     });
 }
 
@@ -2098,6 +2077,81 @@ mod routed_queries {
             )
             .expect("the engine has queryables in this build")
             .id
+    }
+
+    /// The matching status and the matching listener of a routing session count a client's
+    /// queryable as the session's `querier-matching-includes` says, though its router answers
+    /// them: on, one that covers a part of the key asked about does not match it, off, it does. A
+    /// querier's own filter opens on it under either value, as the querier's get is sent to it, and
+    /// on the queryable's own key both match (the CONTROLs). Turned red by a router that counts
+    /// one way whatever the policy (`QueryableRule::of`), or that is asked one question for a
+    /// status and for a filter (`Session::filter_keys`, `Peers::matching_declares`).
+    #[cfg(feature = "key-matching-listener")]
+    #[test]
+    fn a_routing_sessions_matching_counts_a_queryable_as_its_policy_says() {
+        use wz_capi_port::MatchingSink;
+        use wz_session_core::policy::QuerierMatchingIncludes;
+        const WIDE: &str = "demo/**";
+        let plane = FilterPlane::Queryables {
+            complete_required: false,
+        };
+        for includes in [false, true] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let config = hub_config().with(|config| CoopConfig {
+                    node_at_south: Some(node_ask()),
+                    ..config
+                });
+                let mut policy = crate::engine::resolve_policy(&config);
+                policy
+                    .select_querier_matching_includes(QuerierMatchingIncludes::from(includes))
+                    .expect("the build holds both values");
+                let (hub, hub_at) = handed_hub(
+                    &sim,
+                    sim.open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
+                        .expect("the hub opens"),
+                );
+                let c = client(&sim, 4, 0xc3, &hub_at);
+                sim.turns_until("the hub to become a node", || {
+                    hub.router_gated_faces().is_some()
+                });
+                let told = Arc::new(Mutex::new(Vec::<bool>::new()));
+                let into = told.clone();
+                hub.declare_matching_listener_in(
+                    plane,
+                    WIDE,
+                    MatchingSink::shared(move |matching: bool| into.lock().unwrap().push(matching)),
+                    Locality::Remote,
+                )
+                .expect("the session declares the listener");
+                let querier = hub
+                    .declare_write_filter(
+                        plane,
+                        WIDE,
+                        &WireKey::literal(),
+                        Some(InterestAsk {
+                            mapping_id: 0,
+                            suffix: Some(WIDE),
+                            aggregate: false,
+                        }),
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("the querier's filter is declared")
+                    .id;
+                assert!(hub.write_filter_active(querier), "nothing answers yet");
+                answering_as(&c, "c", Locality::Any);
+                sim.turns_until("CONTROL: the querier's filter to open", || {
+                    !hub.write_filter_active(querier)
+                });
+                sim.turns_to_rest();
+                let status = |key: &str| hub.matching_status(plane, key, Locality::Remote);
+                assert_eq!(status(ASKED), Some(true), "CONTROL: on its own key");
+                assert_eq!(status(WIDE), Some(!includes), "includes {includes}");
+                let listened: &[bool] = if includes { &[] } else { &[true] };
+                assert_eq!(*told.lock().unwrap(), listened, "includes {includes}");
+            });
+        }
     }
 
     /// The payloads of the replies a get of `session` on `key` is handed, in the order it is
