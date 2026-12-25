@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test helper is compiled exactly where a test calls it
+
+The helper peers_answering of the cooperative engine's tests was compiled in forms none of whose tests call it, so the forms check read it as dead code and failed. It now stands under the one condition its callers stand under, wz_host_listen_tests of the build script.
+'''
+changes = '''
+- peers_answering of wz-capi-coop's engine tests is compiled under wz_host_listen_tests, the condition of the tests that call it.
+'''
+verification = '''
+- The form of leg ff695d0c passes app_step, 13 tests, and its clippy of all targets says nothing.
+- The form with threads and face-send-places, whose tests call the helper, passes a_listener_hears_and_asks_every_client.
+- land_preflight --tip passes. Sizes were not measured: the change is of a test's body alone.
+'''
+carry = '''
+- None from this item.
+'''
