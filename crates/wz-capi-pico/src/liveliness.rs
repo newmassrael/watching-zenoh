@@ -218,7 +218,7 @@ pub(crate) static TOKEN: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_liveliness_token_t>(),
     declare: crate::door::Declare::Entity(TOKEN_FACTS),
-    background: false,
+    handle: crate::door::Handle::Owned,
 };
 
 // A token's block holds its handle, whose one release both `z_liveliness_undeclare_token` and the
@@ -346,7 +346,7 @@ pub(crate) static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
     declare: crate::door::Declare::Entity(LIVELINESS_SUBSCRIBER_FACTS),
-    background: false,
+    handle: crate::door::Handle::OwnedOrBackground,
 };
 
 /// The background liveliness subscriber door's row: no handle will undeclare it, and the row keeps
@@ -356,7 +356,7 @@ pub(crate) static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow =
         takes_closure: true,
         out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
         declare: crate::door::Declare::Entity(LIVELINESS_SUBSCRIBER_FACTS),
-        background: true,
+        handle: crate::door::Handle::Background,
     };
 
 /// The liveliness subscriber's order: the moved sample closure adopted into the row's sink, which

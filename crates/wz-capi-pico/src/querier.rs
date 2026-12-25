@@ -387,7 +387,7 @@ pub(crate) static QUERIER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_querier_t>(),
     declare: crate::door::Declare::Entity(QUERIER_FACTS),
-    background: false,
+    handle: crate::door::Handle::Owned,
 };
 
 /// A querier's facts: pico declares its whole key

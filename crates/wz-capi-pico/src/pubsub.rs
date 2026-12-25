@@ -56,9 +56,9 @@ use crate::bytes::{Block, ByteBuf, NoRoom};
 use crate::door_links::{DoorLinks, DoorRetry};
 use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
+use crate::keyexpr::wire_key_of;
 #[cfg(any(feature = "advanced", feature = "config-e2e"))]
 use crate::keyexpr::DeclaredKeyexpr;
-use crate::keyexpr::{keyexpr_str, wire_key_of};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
 use crate::option_fields::{field, field_at, unstable_option_fields};
 use crate::publication::WriteStatements;
@@ -4358,8 +4358,8 @@ mod put_options_tests {
     }
 
     /// A session's put consumes its payload and its options' moved attachment on every path, as
-    /// pico's drops all three whatever the write answered: refused for no session, and refused
-    /// for no payload, the attachment is spent either way.
+    /// pico's drops all three whatever the write answered: with no session it is refused, handed a
+    /// payload or none, and the attachment is spent either way.
     #[test]
     fn a_refused_put_spends_its_payload_and_its_attachment() {
         use super::{z_put, z_put_options_default, z_put_options_t};
@@ -4397,15 +4397,14 @@ mod put_options_tests {
                 core::ptr::null_mut(),
                 &options,
             );
-            assert_eq!(rc, Z_ERR_NULL, "no payload");
+            assert_eq!(rc, Z_ERR_NULL, "no session, no payload");
             assert!(attachment._this.handle.is_null(), "the attachment is spent");
         }
     }
 
     /// A session's delete and a publisher's put and delete, each a jump to the body it shares with
     /// its sibling, refuse what names no session or no publisher; a publisher's put spends its
-    /// payload before it reads the handle, and refuses a missing payload before that. Turned red
-    /// by the publisher's body reading the handle before the payload.
+    /// payload before it reads the handle. Turned red by the publisher's body reading the handle before the payload.
     #[test]
     fn the_shared_write_bodies_refuse_a_missing_session_or_publisher() {
         use super::{
@@ -4461,14 +4460,14 @@ mod put_options_tests {
             assert_eq!(
                 z_publisher_put(core::ptr::null(), core::ptr::null_mut(), core::ptr::null()),
                 Z_ERR_NULL,
-                "no payload"
+                "no publisher, no payload"
             );
         }
     }
 
     /// A publisher's put spends its options' moved attachment on every path, as a session's does
     /// (`a_refused_put_spends_its_payload_and_its_attachment`) and pico's drops it whatever the
-    /// write answered: refused for no publisher, and refused for no payload. Turned red by a
+    /// write answered: refused for no publisher, handed a payload or none. Turned red by a
     /// publisher's write that refuses before it takes what its options moved in.
     #[test]
     fn a_refused_publisher_put_spends_its_attachment() {
@@ -4502,7 +4501,7 @@ mod put_options_tests {
             let mut attachment = moved(b"attachment");
             options.attachment = &mut attachment;
             let rc = z_publisher_put(core::ptr::null(), core::ptr::null_mut(), &options);
-            assert_eq!(rc, Z_ERR_NULL, "no payload");
+            assert_eq!(rc, Z_ERR_NULL, "no publisher, no payload");
             assert!(attachment._this.handle.is_null(), "the attachment is spent");
         }
     }
@@ -5355,10 +5354,9 @@ pub(crate) unsafe fn write_family(
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
         }
+        // A put of no payload is one of no bytes, as zenoh-pico's is.
         let buf = match taken {
-            Ok(Some(buf)) => Some(buf),
-            Ok(None) if write.kind == SampleKind::Put => return Z_ERR_NULL,
-            Ok(None) => None,
+            Ok(buf) => buf,
             Err(no_room) => return no_room.code(),
         };
         let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
@@ -5502,8 +5500,9 @@ unsafe fn send_on_session<'a>(
     }
     #[cfg(not(feature = "publish-retry"))]
     let _ = retry;
-    let Some(state) = session_handle(zs) else {
-        return Z_ERR_NULL;
+    let state = match crate::session::session_of(zs) {
+        Ok(state) => state,
+        Err(code) => return code,
     };
     // What the write states beside its options (`crate::publication`), admitted by the session it
     // is made on and laid over what the options folded. The session's policy is read only where a
@@ -5524,8 +5523,9 @@ unsafe fn send_on_session<'a>(
         }
         stated.apply(opts);
     }
-    let Some(held) = keyexpr_str(keyexpr) else {
-        return Z_EINVAL;
+    let held = match crate::keyexpr::key_of(keyexpr) {
+        Ok(held) => held,
+        Err(code) => return code,
     };
     let engine = engine_ref(state);
     // A session closed by `z_close`, or whose close has begun, is refused as closed, a write
@@ -5807,7 +5807,7 @@ pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_publisher_t>(),
     declare: crate::door::Declare::Entity(PUBLISHER_FACTS),
-    background: false,
+    handle: crate::door::Handle::Owned,
 };
 
 /// A publisher's facts: pico declares its whole key, then takes its id and makes its write filter
@@ -6108,7 +6108,7 @@ pub(crate) static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow 
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
     declare: crate::door::Declare::Entity(SUBSCRIBER_FACTS),
-    background: false,
+    handle: crate::door::Handle::OwnedOrBackground,
 };
 
 /// The background subscriber door's row.
@@ -6116,7 +6116,7 @@ pub(crate) static BACKGROUND_SUBSCRIBER: crate::door::DeclareRow = crate::door::
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
     declare: crate::door::Declare::Entity(SUBSCRIBER_FACTS),
-    background: true,
+    handle: crate::door::Handle::Background,
 };
 
 /// Adopt a moved sample closure and null its block, as pico does (`_z_closure_sample_t closure =
@@ -6519,6 +6519,7 @@ pub unsafe extern "C" fn z_sample_clone(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keyexpr::keyexpr_str;
 
     /// The kept sample `keep_sample` makes of the sample the cell `src` lends, by the handle an
     /// owned sample names it with, or the code of its refusal.
@@ -9072,9 +9073,8 @@ mod tests {
 
     /// Both subscriber doors run one body, which takes the moved closure first: a refused
     /// declaration on no session runs the closure's drop once and leaves the caller's closure
-    /// null, through either door. The owned door with no place to write its subscriber refuses
-    /// before taking the closure, which stays the caller's, and a missing closure is refused by
-    /// both.
+    /// null, through either door, and through the owned one with no place to write its subscriber,
+    /// which is the background door's form. A missing closure is refused by both.
     #[test]
     fn both_subscriber_doors_take_the_closure_and_refuse_alike() {
         let mut out = z_owned_subscriber_t::null_value();
@@ -9125,9 +9125,12 @@ mod tests {
                 core::ptr::null(),
             )
         };
-        assert_eq!(rc, Z_ERR_NULL, "no subscriber to write");
-        assert_eq!(drops, 0, "the closure is still the caller's");
-        assert!(closure._this.drop.is_some());
+        assert_eq!(rc, Z_ERR_NULL, "no session");
+        assert_eq!(
+            drops, 1,
+            "a door handed no subscriber to write took the closure as the background one does"
+        );
+        assert!(closure._this.drop.is_none());
         // SAFETY: the caller's closure, dropped once.
         unsafe { z_closure_sample_drop(&mut closure) };
         assert_eq!(drops, 1);

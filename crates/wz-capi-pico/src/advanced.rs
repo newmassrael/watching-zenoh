@@ -1538,6 +1538,7 @@ pub(crate) unsafe fn declare_advanced_subscriber(
     #[cfg(feature = "link-history-gate")] link_history: bool,
 ) -> ZResult {
     if subscriber.is_null() || callback.is_null() {
+        crate::pubsub::z_closure_sample_drop(callback);
         return Z_ERR_NULL;
     }
     *subscriber = ze_owned_advanced_subscriber_t::null_value();
@@ -2311,7 +2312,9 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
     callback: *mut z_moved_closure_sample_t,
     options: *mut crate::liveliness::z_liveliness_subscriber_options_t,
 ) -> ZResult {
-    detect_publishers_on(subscriber, Some(liveliness_subscriber), callback, options)
+    // A null handle asks for the background form, as pico's own null one does.
+    let out = (!liveliness_subscriber.is_null()).then_some(liveliness_subscriber);
+    detect_publishers_on(subscriber, out, callback, options)
 }
 
 /// What both detection doors declare, the form as data: a liveliness subscriber on the
@@ -2328,7 +2331,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
 ///
 /// # Safety
 /// As the doors': `subscriber` null or a live loaned advanced subscriber, `callback` null or a
-/// valid moved closure, `options` null or valid, `out`'s handle null or writable.
+/// valid moved closure, `options` null or valid, `out`'s handle writable.
 unsafe fn detect_publishers_on(
     subscriber: *const ze_loaned_advanced_subscriber_t,
     out: Option<*mut z_owned_subscriber_t>,
@@ -2344,9 +2347,6 @@ unsafe fn detect_publishers_on(
         let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
         *owned = z_owned_closure_sample_t::null_value();
 
-        if out.is_some_and(|handle| handle.is_null()) {
-            return Z_ERR_NULL;
-        }
         // The engine held for the call; a subscriber whose session went was retired with it.
         let (state, engine) = match reach_block::<AdvSubState>(subscriber.cast()) {
             Reached::Vacant => return Z_ERR_ENTITY_UNKNOWN,
@@ -5650,7 +5650,8 @@ mod tests {
                     &mut callback,
                     core::ptr::null_mut(),
                 ),
-                Z_ERR_NULL
+                Z_ERR_ENTITY_UNKNOWN,
+                "a null handle asks for the background form"
             );
             assert_eq!(drops.load(Ordering::SeqCst), 2);
 

@@ -1120,6 +1120,18 @@ pub(crate) unsafe fn session_handle<'a>(
     held_at(val)
 }
 
+/// The session a door is handed, or the code the door refuses it with: `Z_ERR_NULL` for a null
+/// pointer and `Z_EINVAL` for a value that holds no session.
+///
+/// # Safety
+/// As [`session_handle`].
+pub(crate) unsafe fn session_of<'a>(
+    zs: *const z_loaned_session_t,
+) -> Result<&'a PicoSessionHandle, ZResult> {
+    // SAFETY: the caller's.
+    unsafe { session_handle(zs) }.ok_or_else(|| crate::abi::vacant_code(zs, Z_EINVAL))
+}
+
 /// What a door that declares an entity does with a session that is closed.
 #[derive(Clone, Copy)]
 pub(crate) enum OnClosed {
@@ -1205,11 +1217,11 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
         &mut wz_session_core::link_restriction::LinkRestriction,
     ),
 ) -> Result<(&'a PicoSessionHandle, &'k str), ZResult> {
-    let handle = session_handle(zs).ok_or(Z_ERR_NULL)?;
+    let handle = session_of(zs)?;
     if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
-    let key = crate::keyexpr::keyexpr_str(keyexpr).ok_or(Z_EINVAL)?;
+    let key = crate::keyexpr::key_of(keyexpr)?;
     let engine: &Engine = engine_held(handle);
     if engine.declaration_unlinked() {
         let whole = crate::keyexpr::declared_of(keyexpr)
@@ -1476,7 +1488,9 @@ pub(crate) unsafe fn open_before_links(
 
 /// The config [`z_open`] is moved, taken out of the caller's place, or the code `z_open` answers
 /// when it is handed none: `*zs` is written null before anything fallible, and a config handed is
-/// consumed whatever the open does with it.
+/// consumed whatever the open does with it. A null `config` answers zenoh-pico's own refusal
+/// (`vendor/zenoh-pico/src/api/api.c` @ `_Z_ERROR("A valid config is missing.");`), and one that
+/// holds nothing `Z_EINVAL` (cell `z_open 2 gravestone`).
 ///
 /// # Safety
 /// As [`z_open`]'s: `zs` and `config` are each null or valid.
@@ -1484,23 +1498,20 @@ unsafe fn taken_config(
     zs: *mut z_owned_session_t,
     config: *mut z_moved_config_t,
 ) -> Result<crate::object_slot::Placed<ConfigState>, ZResult> {
-    if zs.is_null() || config.is_null() {
+    if zs.is_null() {
+        crate::z_config_drop(config);
         return Err(Z_ERR_NULL);
     }
     // Always-initialize the out-param (pico contract) before any fallible
     // work, so a caller reading `*zs` on an error path sees a null session.
     *zs = z_owned_session_t::null_value();
-    let cfg_handle = (*config)._this.handle;
-    if cfg_handle.is_null() {
-        return Err(Z_ERR_NULL);
+    if config.is_null() {
+        return Err(Z_ERR_GENERIC);
     }
     // z_open consumes the config: take ownership and null the source so a
-    // defensive later `z_config_drop` is a safe no-op. Its slot is given back when `cfg` drops.
-    let Some(cfg) = crate::object_slot::Placed::from_raw(cfg_handle as *mut ConfigState) else {
-        return Err(Z_ERR_NULL);
-    };
-    (*config)._this = z_owned_config_t::null_value();
-    Ok(cfg)
+    // defensive later `z_config_drop` is a safe no-op. Its slot is given back when it drops.
+    let taken = core::mem::replace(&mut (*config)._this, z_owned_config_t::null_value());
+    crate::object_slot::Placed::from_raw(taken.handle as *mut ConfigState).ok_or(Z_EINVAL)
 }
 
 /// The code [`z_open`] refuses `cfg` with when its document asks for the program's transport
@@ -8295,20 +8306,18 @@ pub unsafe extern "C" fn zp_start_read_task(
     zs: *mut z_loaned_session_t,
     _options: *const c_void,
 ) -> ZResult {
-    guarded(|| match session_handle(zs) {
+    guarded(|| match session_of(zs) {
         // No thread of the library drives a session the application drives.
-        Some(handle) if handle.drive_thread.is_some() => crate::result::ZEXT_ERR_APP_DRIVEN,
+        Ok(handle) if handle.drive_thread.is_some() => crate::result::ZEXT_ERR_APP_DRIVEN,
         // Links held back to the task's first run (`link-activation` `at-first-run`) are opened
         // here, before the task starts, and a refusal answers as the open would have.
         // A prepared session starts no read task before its start (`zext_session_start`).
-        Some(handle) if handle.drive.waits_for_start() => {
-            crate::result::ZEXT_ERR_SESSION_NOT_STARTED
-        }
-        Some(handle) => match &handle.drive.open_held_links() {
+        Ok(handle) if handle.drive.waits_for_start() => crate::result::ZEXT_ERR_SESSION_NOT_STARTED,
+        Ok(handle) => match &handle.drive.open_held_links() {
             Ok(()) => read_task_start_code(handle.drive.start_read_task()),
             Err(refused) => walk_answer(handle.passed_over, coop_open_refusal(refused)),
         },
-        None => Z_ERR_NULL,
+        Err(code) => code,
     })
 }
 
@@ -10937,13 +10946,13 @@ mod session_holder_tests {
     use crate::config::{z_config_default, z_config_drop, z_config_move};
     use crate::result::{Z_ERR_NULL, Z_OK};
 
-    /// An open handed no session, or no config, answers `Z_ERR_NULL` and takes nothing: a config
-    /// handed beside no session stays its caller's, and a config already moved out of its block
-    /// leaves the session written null, as the open writes it before it reads the config. Turned
-    /// red by an open that consumes a config it refused, or one that leaves the caller's session
-    /// as it found it once it read the config.
+    /// An open handed no session answers `Z_ERR_NULL` and lets go of the config it was moved; one
+    /// handed no config answers zenoh-pico's `_Z_ERR_GENERIC`; and one handed a config already
+    /// moved out of its block `Z_EINVAL`, the session written null, as the open writes it before
+    /// it reads the config. Turned red by an open that leaves a config it refused with its caller,
+    /// or one that leaves the caller's session as it found it once it read the config.
     #[test]
-    fn an_open_handed_no_session_or_no_config_answers_null_and_takes_nothing() {
+    fn an_open_handed_no_session_or_no_config_is_refused_by_what_it_lacks() {
         // SAFETY: every pointer is null or to a live owned value of this frame, and the config is
         // dropped once below, by its caller.
         unsafe {
@@ -10958,13 +10967,13 @@ mod session_holder_tests {
                 Z_ERR_NULL
             );
             assert!(
-                !config.handle.is_null(),
-                "the open refused for want of a session left the config its caller's"
+                config.handle.is_null(),
+                "the open refused for want of a session let go of the config"
             );
             let mut session = z_owned_session_t::null_value();
             assert_eq!(
                 z_open(&mut session, core::ptr::null_mut(), core::ptr::null()),
-                Z_ERR_NULL
+                Z_ERR_GENERIC
             );
             let mut moved = z_owned_config_t::null_value();
             session = z_owned_session_t {
@@ -10973,7 +10982,7 @@ mod session_holder_tests {
             };
             assert_eq!(
                 z_open(&mut session, z_config_move(&mut moved), core::ptr::null()),
-                Z_ERR_NULL
+                Z_EINVAL
             );
             assert!(
                 session._val.is_null(),

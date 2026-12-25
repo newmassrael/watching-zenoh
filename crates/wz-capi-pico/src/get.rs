@@ -1428,18 +1428,22 @@ unsafe fn taken_token(at: MovedAt) -> Option<TokenRef> {
     }
 }
 
-/// The selector parameters `parameters` points at, `len` bytes; none for a null pointer.
+/// The selector parameters `parameters` points at, `len` bytes; none for a null pointer of no
+/// length, and `Z_EINVAL` for one with a length, which each get answers where zenoh-pico does
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (parameters == NULL && parameters_len > 0) {`).
 ///
 /// # Safety
 /// `parameters` must be null or readable for `len` bytes, for as long as the slice is used.
 pub(crate) unsafe fn parameters_in<'a>(
     parameters: *const core::ffi::c_char,
     len: usize,
-) -> &'a [u8] {
-    if parameters.is_null() || len == 0 {
-        &[]
+) -> Result<&'a [u8], ZResult> {
+    if len == 0 {
+        Ok(&[])
+    } else if parameters.is_null() {
+        Err(Z_EINVAL)
     } else {
-        core::slice::from_raw_parts(parameters.cast::<u8>(), len)
+        Ok(core::slice::from_raw_parts(parameters.cast::<u8>(), len))
     }
 }
 
@@ -1525,9 +1529,9 @@ impl OnSession {
         let target_peer = self.addressed?;
         let links = self.links.admitted_links()?;
         // SAFETY: the caller's: a live loan or null.
-        let handle = unsafe { crate::session::session_handle(self.zs) }.ok_or(Z_ERR_NULL)?;
+        let handle = unsafe { crate::session::session_of(self.zs) }?;
         // SAFETY: the caller's: a live loan or null.
-        let keyexpr = unsafe { crate::keyexpr::keyexpr_str(self.keyexpr) }.ok_or(Z_EINVAL)?;
+        let keyexpr = unsafe { crate::keyexpr::key_of(self.keyexpr) }?;
         Ok(AskedOn {
             target_peer,
             node_fallback: self.fallback,
@@ -1610,7 +1614,7 @@ fn door_refused(ext: crate::get_end::GetExt) -> Result<(), ZResult> {
 pub(crate) unsafe fn get_on_session(
     on: OnSession,
     options: *mut z_get_options_t,
-    parameters: &[u8],
+    parameters: Result<&[u8], ZResult>,
     callback: *mut z_moved_closure_reply_t,
     ext: crate::get_end::GetExt,
 ) -> ZResult {
@@ -1640,6 +1644,7 @@ pub(crate) unsafe fn get_on_session(
     or_answer!(door_refused(ext));
     // SAFETY: the caller's.
     let asked = or_answer!(unsafe { on.asked() });
+    let parameters = or_answer!(parameters);
     // SAFETY: the caller's: a live loan.
     let wire = unsafe { wire_key_of(&*on.keyexpr, EngineHold::as_ref(asked.engine)) };
     write_query(query, parameters);
@@ -1696,7 +1701,7 @@ pub(crate) unsafe fn get_on_session(
 pub(crate) unsafe fn get_on_querier(
     querier: *const crate::querier::z_loaned_querier_t,
     options: *mut crate::querier::z_querier_get_options_t,
-    parameters: &[u8],
+    parameters: Result<&[u8], ZResult>,
     callback: *mut z_moved_closure_reply_t,
 ) -> ZResult {
     // SAFETY: the caller's: null or a live struct of this door.
@@ -1709,6 +1714,7 @@ pub(crate) unsafe fn get_on_querier(
     // SAFETY: the caller's: a live loaned querier or null.
     let handle = or_answer!(unsafe { crate::querier::querier_of(querier) });
     let engine = or_answer!(handle.asked());
+    let parameters = or_answer!(parameters);
     let querier = handle.entity();
     // SAFETY: the querier stands for the call, on the session `engine` holds.
     let wire = unsafe { querier.wire(&engine) };
@@ -3624,7 +3630,7 @@ mod tests {
                 core::ptr::null_mut(),
             )
         };
-        assert_eq!(code, Z_ERR_NULL, "an empty slot is no session");
+        assert_eq!(code, Z_EINVAL, "an empty slot is no session");
         assert_eq!(DROPS.load(Ordering::SeqCst), 2, "its closure let go once");
 
         // SAFETY: the session is live and owned here, and given up by this call.
@@ -4185,16 +4191,18 @@ mod tests {
         assert_eq!(in_use(), before - 1);
     }
 
-    /// The parameters a get reads: none for a null pointer or a zero length, the bytes otherwise.
+    /// The parameters a get reads: none for a zero length, the bytes otherwise, and a refusal for a
+    /// null pointer with a length. Turned red by `parameters_in` reading that one as none.
     #[test]
     fn a_gets_parameters_are_read_where_they_lie() {
         let text = b"a=1;b=2\0";
         let ptr = text.as_ptr().cast::<core::ffi::c_char>();
         // SAFETY: `text` is NUL-terminated and readable for its length.
         unsafe {
-            assert_eq!(parameters_in(core::ptr::null(), 3), b"");
-            assert_eq!(parameters_in(ptr, 0), b"");
-            assert_eq!(parameters_in(ptr, 3), b"a=1");
+            assert_eq!(parameters_in(core::ptr::null(), 3), Err(Z_EINVAL));
+            assert_eq!(parameters_in(core::ptr::null(), 0), Ok(&b""[..]));
+            assert_eq!(parameters_in(ptr, 0), Ok(&b""[..]));
+            assert_eq!(parameters_in(ptr, 3), Ok(&b"a=1"[..]));
         }
     }
 

@@ -51,6 +51,17 @@ pub(crate) unsafe fn keyexpr_str<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'
     Some(unsafe { core::str::from_utf8_unchecked(bytes) })
 }
 
+/// The text of the key a door is handed ([`keyexpr_str`]), or the code the door refuses it with:
+/// `Z_ERR_NULL` for a null pointer and `Z_EINVAL` for a key of no text, as a key expression is
+/// never empty.
+///
+/// # Safety
+/// As [`keyexpr_str`].
+pub(crate) unsafe fn key_of<'a>(ke: *const z_loaned_keyexpr_t) -> Result<&'a str, ZResult> {
+    // SAFETY: the caller's.
+    unsafe { keyexpr_str(ke) }.ok_or_else(|| crate::abi::vacant_code(ke, Z_EINVAL))
+}
+
 // A door sends the text a key holds and judges no form, so a build that states the policy off has
 // no body that would keep such a text: it is refused here by name, and not read as on.
 const _: () = assert!(
