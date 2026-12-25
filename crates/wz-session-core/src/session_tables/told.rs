@@ -2153,13 +2153,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) {
         type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
         let told = |table: ToldTable, place: usize, generation: u16| {
-            <T<F, P> as ToldState<P::Key>>::has(&self.told.told(table, place, generation), at)
+            <T<F, P> as ToldState<P::Key>>::has(&self.told.told(self, table, place, generation), at)
         };
         for (table, place) in self.told.debts().places() {
-            let generation = self.told.generation(table, place);
+            let generation = self.told.generation(self, table, place);
             let Some(gone) = self
                 .told
-                .gone(table, place, generation)
+                .gone(self, table, place, generation)
                 .filter(|_| told(table, place, generation))
             else {
                 continue;
