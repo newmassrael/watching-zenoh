@@ -1926,6 +1926,17 @@
 "wz-capi-coop:tests::app_step:::b145e275 app-transport-lend" = ""
 "wz-capi-coop:tests::app_step:::b145e275 listen" = ""
 
+# The same steps where one thread runs the sessions and a queryable answers: a reply or a query's end
+# made from inside the program's own transport's send, on the locks of a build of one thread.
+"wz-capi-coop:tests::app_step:::ff695d0c" = "wz-capi-coop|hook|tests::app_step::|"
+"wz-capi-coop:tests::app_step:::ff695d0c -default" = ""
+"wz-capi-coop:tests::app_step:::ff695d0c app-transport" = ""
+"wz-capi-coop:tests::app_step:::ff695d0c listen" = ""
+"wz-capi-coop:tests::app_step:::ff695d0c push" = ""
+"wz-capi-coop:tests::app_step:::ff695d0c query" = ""
+"wz-capi-coop:tests::app_step:::ff695d0c queryable" = ""
+"wz-capi-coop:tests::app_step:::ff695d0c std" = ""
+
 # What a session lays out, and when a link takes its memory, where its links take their buffers of
 # their pipeline (`link-pipeline`) and one thread steps it: `tests::arena` and `tests::arena_supply`.
 "wz-capi-coop:tests::arena:5b89fa93" = "wz-capi-coop|hook|tests::arena|"

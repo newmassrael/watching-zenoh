@@ -22564,6 +22564,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .with_holds(|holds| holds.end_turn(generation, rid, kept, keep))
     }
 
+    /// Whether the calling thread is inside a call the session's own stack makes into the program, a
+    /// send over the program's transport among them. What made that call holds the session's lock (a
+    /// put), a face's place (the write of what a link is owed) or the link's transmit half alone (a
+    /// KeepAlive), and an answer's write that takes any of them there waits on itself for good.
+    #[cfg(all(feature = "app-transport", feature = "queryable"))]
+    fn is_in_program_call(&self) -> bool {
+        use wz_runtime_coop::session_drive::LinkWaits;
+        let alone = !cfg!(feature = "threads");
+        self.rooms.waits().calls_program_here(alone)
+    }
+
     /// The end of one turn of an answer on the place its query came by (`Self::answer`): the turn's
     /// hold is let go of (`Self::end_hold`), and a Final this leaves due stays in its row until the
     /// link took it.
@@ -22576,6 +22587,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         replies: bool,
     ) {
         let due = |keep: bool| self.end_hold(generation, rid, release, keep);
+        // A Final this leaves due stays in its query's row, its face marked as owed it. Such a turn
+        // holds no replies, each made there being refused.
+        #[cfg(feature = "app-transport")]
+        if self.is_in_program_call() {
+            debug_assert!(
+                !replies,
+                "a turn made inside the program's own call held its link's replies"
+            );
+            if let (Some(at), Some(_)) = due(true) {
+                self.mark_row_at(at);
+                // No room of the link's says when it is sent, as its link was asked for none: the
+                // next look at the face sends it, so that look is due at once.
+                if let Some(face) = self.direct.get(at) {
+                    self.arm_life(face, 0);
+                }
+            }
+            return;
+        }
         // The Final joins the frame the turn's replies were held in, and the hold the turn raised is
         // let go of after it, so the replies and the Final leave in one send: the operation's own
         // message, written to the query's face. Whether the Final is owed, and the place it goes
