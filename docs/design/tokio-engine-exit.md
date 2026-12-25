@@ -29,9 +29,8 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 
 - `wz-capi-core`: `zenoh` alone (`crates/wz-zenoh/Cargo.toml:494`).
 - `wz-runtime-tokio`: `zenoh` (`crates/wz-zenoh/Cargo.toml:522`), `wz` (`crates/wz/Cargo.toml:106`),
-  `wz-capi-core` (`crates/wz-capi-core/Cargo.toml:1125`), `wz-runtime-tokio-test-support`
-  (`crates/wz-runtime-tokio-test-support/Cargo.toml:59`) and `wz-runtime-tokio-multicast-tests`
-  (`crates/wz-runtime-tokio-multicast-tests/Cargo.toml:46`).
+  `wz-capi-core` (`crates/wz-capi-core/Cargo.toml:1125`) and `wz-runtime-tokio-test-support`
+  (`crates/wz-runtime-tokio-test-support/Cargo.toml:59`).
 - Outside the manifests, `wz_config.py` reads the capability model from `wz-capi-core`'s
   (`scripts/lib/wz_config.py:387`), so the crate cannot go before the model moves. Until it does, a
   build that picks `wz-capi-coop`'s features directly is held by no implication of
@@ -194,7 +193,7 @@ yet are built by step T0, before any engine code moves.
     `engine-tokio` (`:179`), which its default no longer names.
   - `wz-runtime-tokio` is also a dependency of `wz` (`crates/wz/Cargo.toml:100`), `wz-rest` (`:51`),
     `wz-mesh-client` (`:29`), `wz-integration-tests`
-    (`:327`), `wz-runtime-tokio-multicast-tests` (`:46`) and `wz-runtime-tokio-test-support` (`:59`).
+    (`:327`) and `wz-runtime-tokio-test-support` (`:59`).
     Its test support is a dependency of seven crates, each for the tokio engine's session
     fixtures or its in-memory group; the port pickers and the TLS fixtures, which name no engine,
     are `wz-host-test-support`'s (row test-support-split of 3.11).
@@ -520,7 +519,7 @@ The size columns are estimates unless a cell is 0 by construction; section 3.1 g
 | **T6** | `wz-capi-c`'s client and peer builds onto the cooperative engine: every capic case without `router-node` built there, C1cc graded there (A3); its default follows with the router's swap (T5, or T8 if a router cell is not won), and C1cc's router legs with it | at T6, `wz-capi-c`'s tokio arm for every build without `router-node`, the tokio multicast form's remaining rows (section 4) and `rx-callback-offload`'s tokio body; at the router's swap, the rest of the arm and its dependencies at `Cargo.toml:451` and `:502`, and `TOKIO_ENGINE` leaves `capic-client`'s require list (`capability_cost_gate.py:1671`) for every capic case's forbid list | C1cc whole (24 programs and the drop-in legs); every `wz-capi-c` test; the Windows legs (A7); the zenoh-c performance cells (A5) | T3, T4; not the router (decision 5) | 0 at T6 (it holds `router-node`); -10% to -30% at the router's swap | 0 at T6; at its swap | 0 |
 | **T7** | `wz-zenoh` onto the cooperative engine with driver C (2.3); its `engine-tokio` feature and the 13 others that reach the tokio crates move to the cooperative engine | `wz-zenoh`'s tokio arm; **`wz-capi-core`, whole**, since this was its last consumer (pico left at T2, zenoh-c with the router's swap) | E18 `zenoh_api_session` (25) and the router-ordering legs; Z8 tests and examples (A3); the D4 rule's test (a blocking get inside a callback); the fan-in lane (A5) | T4 (namespace, shared memory, QoS); the router's swap (T5, or T8), since `wz-zenoh`'s default holds `router-node`; D3-8 helps but does not block | 0 | 0 | 0 |
 | **T8** | the router on the pool of owners (decision 6): the routed differential with a wz router (3.9, row 1), the A5 reading of the router cells on both engines (`bx --checks router-engines`, section 3.9 row 2), and, for each cell that reading loses, a design of its cause | the intermediate's single engine as the router default | the router's performance cells; the routing layers again | T5; U1 S1 to S3 | 0 to +2% | +1% to +5% | 0 |
-| **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself. | **`wz-runtime-tokio`**, all but the driver of 2.5; `wz-runtime-tokio-multicast-tests`; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
+| **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself. | **`wz-runtime-tokio`**, all but the driver of 2.5; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
 
 T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` dependency, `fixed-by-engine-tokio` is gone from `wz-session-core`, `wz_config.py` states the cooperative engine for every pico build, and the pico lanes of `scripts/run-ci.sh` build the cooperative library without `std` alone.
 
@@ -1505,7 +1504,7 @@ uses. Every other row starts now.
 | tool-footprint-probe | `wz-footprint-probe`, the binary Layer F measures the facade's codec catalog on, onto the cooperative engine, Layer F's baseline read again in the same commit | the baseline's reading | no |
 | tool-e2e-binaries | `wz-e2e-harness` and the `wz-e2e-*` binaries Layer E2 runs, each an acceptor over the tokio session's doors, onto the cooperative engine | tool-footprint-probe | no |
 | facade-runtime-tokio | the facade's `runtime-tokio` and its forwards, once the demo and the tools above name none of them | every demo row, demo-router-modes among them, and the tool rows | yes |
-| multicast-tests | `wz-runtime-tokio-multicast-tests` | 3.8 row 25; T6's group rows | no |
+| multicast-tests | the crate that ran a group session of the tokio engine apart from the workspace, and its lane | done: `wz-capi-coop`'s group tests hold what its four tests held, a put as one write (`a_put_on_a_group_session_is_one_write`) and a put and a wire put once each to a subscriber (`a_put_on_a_group_reaches_the_sessions_own_subscriber_and_the_groups_once_each`), and the crate and the lane are gone | no |
 | crate-down-to-driver | `wz-runtime-tokio` deleted but the driver of 2.5 | T6's router half and T7, both on the router's swap; every row above | yes |
 
 **The namespace of the two runs differs, and the tokio run's is the defect.** `--namespace` on the

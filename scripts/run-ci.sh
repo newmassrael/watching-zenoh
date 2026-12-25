@@ -9013,16 +9013,11 @@ layer_c1_cargo_test() {
     # R311mi — wz-mcu-multicast-e2e (the MCU multicast e2e SSOT) depends on the
     # same facade session-lwip funnel, so it carries the same hazard; excluded
     # here and tested ISOLATED in C1r.
-    # R311mo — wz-runtime-tokio-multicast-tests reaches the multicast-only
-    # Session API (gated `not(transport-unicast)`), which the workspace's
-    # transport-unicast feature unification would gate out; excluded here and
-    # tested ISOLATED in C1s.
     # R2940 — the no_std-forcing set is DERIVED (the `nostd_workspace_members` gate:
     # a member whose own build switches `sce-rust-runtime/no_std` on). It was
     # this hand list, twice (here and C2), and R2916 gave wz-runtime-zephyr a
     # no_std `wz-session-core` without adding it, so C1 did not compile at all
-    # (hosted run 36338677128). The multicast-tests exclude stays by name: its
-    # reason is transport-unicast unification, not no_std.
+    # (hosted run 36338677128).
     #
     # Open-debt item 940 — and SHARDS, which are a different kind of exclusion:
     # a member that builds in this graph and whose tests run in a lane of their
@@ -9042,7 +9037,7 @@ layer_c1_cargo_test() {
     nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
     for member in $nostd; do excludes+=(--exclude "$member"); done
     _runci_guarded_test "C1 workspace" cargo test --workspace "${excludes[@]}" "${sharded_out[@]}" \
-        --exclude wz-runtime-tokio-multicast-tests --features "$kept" --no-fail-fast --quiet
+        --features "$kept" --no-fail-fast --quiet
 }
 
 # ─── Layer C1cap — the wz-capture shard of Layer C1 ─────────────────
@@ -9083,7 +9078,7 @@ layer_c1cap_capture_shard() {
     # exclusions and the features it asks by name. Its exclusion of wz-capture
     # is what this lane is about, so it is not in the selection.
     _runci_form_of kept c1-kept workspace || return 1
-    selection+=(--exclude wz-runtime-tokio-multicast-tests --exclude zenoh --exclude zenoh-ext --features "$kept")
+    selection+=(--exclude zenoh --exclude zenoh-ext --features "$kept")
 
     # One line per resolved package, `name version (source)|features`, as a
     # sorted set. ` (*)` marks a node cargo printed in full elsewhere; it depends
@@ -16187,46 +16182,6 @@ layer_c1ns_nostd_members_isolated() {
     _runci_legs_close
 }
 
-# ─── Layer C1s — wz-runtime-tokio-multicast-tests isolated test + clippy ─
-#
-# R311mo (Level B). The multicast-only Session API (Session::new_multicast,
-# gated `not(transport-unicast)`; and the R311nb-unified transport-agnostic
-# Session::publish exercised against a multicast transport) is unreachable from
-# wz-runtime-tokio's OWN `cargo test`: its wz-runtime-tokio-test-support
-# dev-dependency forces transport-unicast ON via feature unification, gating
-# the multicast-only constructor out.
-# wz-runtime-tokio-multicast-tests pulls wz-runtime-tokio with ONLY
-# transport-multicast,codec-push (no test-support, no unicast), so — built
-# ISOLATED here via `-p`, excluded from the C1/C2 `--workspace` unification —
-# the multicast Session surface is reachable. The test is the RUNTIME PROOF
-# that the multicast Session::publish builds a Put and enqueues exactly one
-# MulticastTxItem::Push onto the TX seam; the drive loop's framing of that
-# queued item is covered by C1p/C1q (drive_loop_frames_queued_push). The crate
-# has a single fixed feature config, so one test + one clippy pass cover it.
-#
-# R311y414 — the crate carries exactly ONE test target (src/lib.rs, 4 cases;
-# the second summary line is the empty doctest target), so an exact guard is
-# practical here where it is not for a multi-binary whole-crate lane: the whole
-# point of the crate is that `transport-unicast` stays OUT of the feature
-# unification, and a dev-dependency edit that pulls it back in cfg's
-# `new_multicast` away — which a bare run would report as green.
-layer_c1s_runtime_tokio_multicast_tests() {
-    _c1s_cargo() {
-        (cd crates && cargo "$@")
-    }
-    _runci_legs_open C1s || return 1
-    # R311y414 review — `--lib`-scoped for the same reason as C1r: an unscoped
-    # guard is satisfied by ANY summary line in the run, so it would survive the
-    # arrival of a second target printing the same count. The whole-crate run
-    # below still covers everything the crate grows.
-    _runci_leg lib -- _runci_guarded_test C1s cargo test -p wz-runtime-tokio-multicast-tests --lib --quiet
-    _runci_leg test-runtime-tokio-multicast-tests -- \
-        _runci_guarded_test "C1s test-runtime-tokio-multicast-tests" cargo test -p wz-runtime-tokio-multicast-tests --no-fail-fast --quiet
-    _runci_leg clippy-runtime-tokio-multicast-tests-alltargets -- \
-        _c1s_cargo clippy -p wz-runtime-tokio-multicast-tests --all-targets --quiet -- -D warnings
-    _runci_legs_close
-}
-
 # ─── Layer C2 — cargo clippy --deny warnings ────────────────────────
 #
 # R311bo: mirror the gate to deploy/mcu-qemu-demo (standalone
@@ -19458,9 +19413,7 @@ layer_c2_cargo_clippy() {
     # is in Layer C1m). Stage 5 — exclude wz-mcu-session-acceptor for the
     # same reason (isolated clippy in C1n). R311mi — exclude
     # wz-mcu-multicast-e2e for the same reason (isolated clippy in C1r).
-    # R311mo — wz-runtime-tokio-multicast-tests for the transport-unicast
-    # feature-unification reason (isolated clippy in C1s). Same rationale as
-    # the C1 exclude, and since R2940 the same derived no_std set.
+    # Same rationale as the C1 exclude, and since R2940 the same derived no_std set.
     # `zenoh` and `zenoh-ext` are left out as C1 leaves them out (Layer C1zen's
     # header), with the features they turned on elsewhere asked by name, and
     # each is linted below in the build C1zen tests.
@@ -19511,7 +19464,7 @@ layer_c2_cargo_clippy() {
     _runci_legs_open C2 || return 1
     _runci_leg nostd-members -- _c2_excludes
     _runci_leg clippy-workspace --after nostd-members -- \
-        _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --exclude wz-runtime-tokio-multicast-tests \
+        _c2_cargo clippy --workspace --all-targets "${excludes[@]}" \
         --exclude zenoh --exclude zenoh-ext --features "$kept" --quiet -- -D warnings
     _runci_leg clippy-zenoh -- \
         _c2_cargo clippy -p zenoh --all-targets --features "$zenoh_feats" --quiet -- -D warnings
@@ -31368,7 +31321,6 @@ run_layer C1m layer_c1m_session_lwip || overall=1
 run_layer C1n layer_c1n_mcu_session_acceptor || overall=1
 run_layer C1r layer_c1r_mcu_multicast_e2e || overall=1
 run_layer C1ns layer_c1ns_nostd_members_isolated || overall=1
-run_layer C1s layer_c1s_runtime_tokio_multicast_tests || overall=1
 run_layer C1o layer_c1o_keyexpr_gating_behavior || overall=1
 run_layer C1p layer_c1p_multicast || overall=1
 run_layer C1q layer_c1q_multicast_glue || overall=1

@@ -4874,10 +4874,8 @@ impl McastSocketConfig<'_> {
     ///
     /// R311y833 — gated on `transport-link-udp` as well as this impl's own
     /// `any(scouting-active, transport-multicast)`, because its callers are `UdpDriver`'s binds
-    /// and `UdpDriver`'s whole impl block carries the udp gate. The union
-    /// `wz-runtime-tokio-multicast-tests` forces — multicast ON, `transport-link-udp` OFF under
-    /// `--no-default-features` — would leave this method compiled and uncalled, which Layer C1cf
-    /// reads as dead code.
+    /// and `UdpDriver`'s whole impl block carries the udp gate. A build with the group and no
+    /// UDP link would leave this method compiled and uncalled.
     #[cfg(feature = "transport-link-udp")]
     fn neutral(&self) -> wz_host_net::multicast::SocketConfig<'_> {
         wz_host_net::multicast::SocketConfig {
