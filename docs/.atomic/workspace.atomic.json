@@ -5858,6 +5858,22 @@
         "572 units still move: formal_units.py and fixtures.py name their own directory by a literal, not a read",
         "upstream_citation_anchor_gate.py names scripts/lib to put it on sys.path"
       ]
+    },
+    "Round 7557": {
+      "decision_summary": "The landing's door lets by a generator the lookup has no key for\n\nThe door asks for a kept run of the generator an item changes the inputs of, and read none as a\nrefusal. A lookup is given no digest of a product, so it has no key for an action that reads what\nanother action makes and finds none of its runs: an item was refused however often its generation\npassed. The door now says that was not asked and leaves the item to the integrator's derive. Which\naction that is, is read from the declaration of the item: an input that meets another's product.\nA submission is judged by main's copy of the door, so the item that makes the first such action\ncannot bring the repair with it, and this lands by itself before it.",
+      "changes_bullets": [
+        "scripts/lib/land_preflight.py: nothing kept of a generator that reads another action's product is said, not refused"
+      ],
+      "verification_bullets": [
+        "land_preflight selftest: 285 cases, 0 failed, 8 of them new; taking either answer for all generators is red",
+        "The static and ported gates: 0; land_preflight --tip: 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "An item whose document such a generator refuses is found by the integrator's derive, not at the door, until bx's lookup is given the products' digests"
+      ]
     }
   },
   "inventory_entries": {
