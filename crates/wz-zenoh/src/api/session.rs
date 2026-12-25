@@ -14819,10 +14819,8 @@ mod tests {
             assert!(held(&session, id));
             session.close().wait().expect("closes");
             assert_eq!(session.0.publishers().len(), 0);
-            assert!(
-                session.0.engine.write_filter_active(id),
-                "a closed session matches nothing"
-            );
+            let matched = publisher.matching_status().wait().expect("answers");
+            assert!(!matched.matching(), "a closed session matches nothing");
             let error = publisher.put("v").wait().expect_err("a closed session");
             assert!(error.downcast_ref::<SessionClosedError>().is_some());
             let error = session
