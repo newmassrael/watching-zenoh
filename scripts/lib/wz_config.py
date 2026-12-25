@@ -155,7 +155,7 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   and each upstream defconfig resolves to its original's values
     --check-equivalence           the pinned kconfiglib and the copy Zephyr runs give the same
                                   configuration from the defaults and every registered profile
-    --check                       hold every derived file, caps.rs and the three manifests to it
+    --check                       hold every derived file, caps.rs and the manifests to it
     --selftest                    drive the reader, the derivations and the check on what can be wrong
 
 ## Presets (re-validated strictly; a registered profile is a versioned contract)
@@ -168,10 +168,10 @@ defaults in the order given, strictly. A symbol the tree does not have, a value 
 range refuses, an assignment its dependencies do not allow and a header of another catalogue
 are each an error, not a warning.
 
-## Why a declaration and not three manifests and a Rust row
+## Why a declaration and not two manifests and a Rust row
 
-wz-capi-core, wz-capi-pico and wz-capi-c each spell the same capability graph by hand in
-`[features]`. Three hand-kept copies drift: `peer-scouting` implies `scout`, and a manifest that
+wz-capi-pico and wz-capi-c each spell the same capability graph by hand in `[features]`. Hand-kept
+copies drift: `peer-scouting` implies `scout`, and a manifest that
 forgot it would build a listener that cannot answer a Scout and say nothing. The declaration is the one
 place the graph is written; `--check` is what makes the manifests follow it. The manifests are
 checked, not generated, on purpose: Cargo cannot include a fragment, and each carries, beside the
@@ -190,9 +190,11 @@ limit and binds the name the code uses to the generated value.
      restricted to the capabilities the crate has; it forwards nothing to `wz-capi-core`: each
      ABI's sessions run on the cooperative engine, which takes nothing from the core, and a line
      naming the core's engine is what `tokio_exit_ratchet.py` refuses.
-  3. For the core: the same capabilities are features, their edges are a SUBSET of the declared
-     `implies` (the core is the model; it does not repeat an ABI's rule), and the default set
-     is the base plus every capability that is on by default.
+  3. The model is the declaration and no crate's: an engine has a feature only for a capability
+     whose code it carries, and its feature of that name turns on what its own code needs. A crate
+     that opens an original's sessions straight on the engine, with no ABI crate between (the Rust
+     API), is held by no manifest of rule 2, so what it turns on of the engine is closed under the
+     declared `implies`, as far as the engine has a feature for it (`straight_engine_findings`).
   4. The default features of each ABI crate are its base plus every capability it has that is
      on by default. A capability is on by default unless declared `default = "off"`, which is
      for a switch the reference library itself leaves off (pico's local delivery, its admin
@@ -224,10 +226,7 @@ limit and binds the name the code uses to the generated value.
      wz-session-core, and the capability's feature of each ABI crate (pico, c) that has it forwards
      it: the policy's generated domain reads it, and allows upstream's value alone without it. So
      does the feature of the same name of each engine crate (`CARRIER_ENGINES`), whose own tests
-     of the value could otherwise never select it and would pass on nothing. The core ABI's
-     capability features name the capability alone, as its engine runs most of them one way, but
-     one forwards it where the core's original runs the policy at a value other than upstream's:
-     a build of that original's preset states that value, and its build would refuse it.
+     of the value could otherwise never select it and would pass on nothing.
  12. The capability features of an ABI crate that forward `wz-session-core/policy-selection` are
      `POLICY_SELECTION_CAPS`, which the Kconfig reads as `WZ_POLICY_RUN_TIME_SELECTION`.
  13. Each original that gives a policy its own value has the feature `original-<original>` in
@@ -384,7 +383,6 @@ CAPS_RS =ROOT / "crates" / "wz-session-core" / "src" / "caps.rs"
 # (docs/target-build-contract.md T9), held to this declaration by `--check`.
 OPEN_FACILITIES_RS = ROOT / "crates" / "wz-session-core" / "src" / "facilities.rs"
 MANIFESTS = {
-    "core": ROOT / "crates" / "wz-capi-core" / "Cargo.toml",
     "pico": ROOT / "crates" / "wz-capi-pico" / "Cargo.toml",
     "c": ROOT / "crates" / "wz-capi-c" / "Cargo.toml",
 }
@@ -1042,9 +1040,10 @@ def abi_lib_sources(abis: list[str]) -> dict[str, str]:
     """The lib.rs of each ABI crate of `abis`, by ABI, as the tree holds it."""
     out = {}
     for abi in abis:
-        lib = MANIFESTS[abi].parent / "src" / "lib.rs"
-        if lib.is_file():
-            out[abi] = lib.read_text(encoding="utf-8")
+        if abi in MANIFESTS:
+            lib = MANIFESTS[abi].parent / "src" / "lib.rs"
+            if lib.is_file():
+                out[abi] = lib.read_text(encoding="utf-8")
     return out
 
 
@@ -9951,17 +9950,13 @@ def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
             continue
         edges = {x for x in feats[cid] if x in caps}
         declared = set(caps[cid]["implies"]) & mine
-        if abi == "core":
-            if not edges <= set(caps[cid]["implies"]):
-                out.append(f"core: `{cid}` implies {sorted(edges - set(caps[cid]['implies']))}, "
-                           f"which the declaration does not")
-        elif edges != declared:
+        if edges != declared:
             out.append(f"{abi}: `{cid}` implies {sorted(edges)}, declared {sorted(declared)}")
         # An ABI's sessions run on the cooperative engine (`statement_engine`), which takes nothing
         # from the core: a forward to it (`wz-capi-core?/<cid>`) names the tokio engine and hands
         # a build of the ABI nothing it runs.
         forwards = {f"wz-capi-core/{cid}", f"wz-capi-core?/{cid}"} & set(feats[cid])
-        if abi != "core" and statement_engine(abi) == "coop" and forwards:
+        if statement_engine(abi) == "coop" and forwards:
             out.append(f"{abi}: `{cid}` forwards {sorted(forwards)[0]}, and the ABI's sessions run "
                        "on the cooperative engine, which takes nothing from the core")
         for feat in caps[cid].get("off_features", {}).get(abi, []):
@@ -9978,9 +9973,40 @@ def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
     return out
 
 
+def straight_engine_findings(caps: dict, package: dict, engine: str, engine_feats: dict) -> list[str]:
+    """Where a build of `package`, a crate that opens sessions straight on the crate `engine`
+    (its `[features]`, `engine_feats`), turns on a capability of the engine and not one the
+    declaration (`caps`) says it implies, of those the engine has a feature for. Each feature of
+    the package is judged beside the ones that turn the engine on: an implication has one
+    capability before it, so features each closed under it are closed together."""
+    own = package["features"]
+    out: list[str] = []
+    for dep in package["dependencies"]:
+        if dep["name"] != engine or dep["kind"] is not None:
+            continue
+        key = dep.get("rename") or dep["name"]
+        line = list(dep["features"]) + (["default"] if dep["uses_default_features"] else [])
+        opens = [feat for feat in own if f"dep:{key}" in own[feat]]
+
+        def lacking(start: list[str]) -> set[str]:
+            named = [entry.split("/", 1)[1] for feat in enabled_features(own, start) for entry in own[feat]
+                     if "/" in entry and entry.split("/", 1)[0].rstrip("?") == key]
+            on = enabled_features(engine_feats, line + named)
+            return (closure(caps, on & set(caps)) & set(engine_feats)) - on
+
+        base = lacking(opens)
+        if base:
+            out.append(f"{package['name']}: its engine is built without {sorted(base)}, which what it "
+                       f"turns on of {engine} implies")
+        for feat in sorted(own):
+            if found := lacking([*opens, feat]) - base:
+                out.append(f"{package['name']}: `{feat}` turns on of {engine} what implies "
+                           f"{sorted(found)}, and leaves that off")
+    return out
+
+
 def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dict],
-                          engine_feats: dict[str, dict] | None = None,
-                          original_feats: dict[str, dict] | None = None) -> list[str]:
+                          engine_feats: dict[str, dict] | None = None) -> list[str]:
     """The features that say what a build carries and selects, against the manifests:
     `core_feats`, the `[features]` of the crate the policies are generated into
     (wz-session-core), `abi_feats`, each ABI crate's by its ABI, and `engine_feats`, each
@@ -9994,14 +10020,7 @@ def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dic
     forwards it too: an engine built alone, as its own tests build it, would otherwise allow only
     upstream's value, and a test of the other value would find nothing to select. A capability
     feature of an ABI crate forwards `wz-session-core/policy-selection` exactly when it is one of
-    `POLICY_SELECTION_CAPS`, which the Kconfig reads as the stage after the build.
-
-    `original_feats` are the features of each ABI crate whose capability features may name the
-    capability alone (the core's, whose engine runs most of them one way whatever is named), by
-    its ABI: there a capability's feature forwards the carrier where the ABI's original
-    (`ORIGINAL_OF_ABI`) runs the policy at a value other than upstream's, as a build of that
-    original's preset states the value (`unstated_policy_value` reads the capability's name as
-    carrying it) and a build that does not carry it allows its first value alone."""
+    `POLICY_SELECTION_CAPS`, which the Kconfig reads as the stage after the build."""
     crate = LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)
     out: list[str] = []
     for pol in decl["policies"]:
@@ -10021,14 +10040,6 @@ def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dic
                            f"does not forward wz-session-core/{feature}, so no build of the engine "
                            f"alone turns policy `{pol['id']}` on and its tests of that value select "
                            f"nothing")
-        for abi, feats in sorted((original_feats or {}).items()):
-            original = ORIGINAL_OF_ABI[abi]
-            own = original_policy_default(pol, original)
-            if (own != pol["default"] and own != policy_values(pol)[0] and pol["capability"] in feats
-                    and f"wz-session-core/{feature}" not in feats[pol["capability"]]):
-                out.append(f"{abi}: `{pol['capability']}` does not forward wz-session-core/{feature}, "
-                           f"and {original} runs policy `{pol['id']}` at {own}, so a build of "
-                           f"{original}'s preset states a value its build refuses")
     selection = f"wz-session-core/{POLICY_SELECTION_FEATURE}"
     for abi, feats in sorted(abi_feats.items()):
         forwarding = {cid for cid in decl["caps"] if selection in feats.get(cid, [])}
@@ -11442,9 +11453,14 @@ def cmd_check() -> int:
         findings += check_limit_capability_features(decl, manifest_features)
         findings += check_policy_carriers(
             decl, core_feats,
-            {abi: manifest_features(path) for abi, path in MANIFESTS.items() if abi != "core"},
-            {engine: manifest_features(path) for engine, path in CARRIER_ENGINES.items()},
-            {"core": manifest_features(MANIFESTS["core"])})
+            {abi: manifest_features(path) for abi, path in MANIFESTS.items()},
+            {engine: manifest_features(path) for engine, path in CARRIER_ENGINES.items()})
+        for crate in sorted(set(ORIGINAL_STAND_INS.values())
+                            - {path.parent.name for path in MANIFESTS.values()}):
+            for path in CARRIER_ENGINES.values():
+                findings += straight_engine_findings(
+                    decl["caps"], manifest_package(ROOT / "crates" / crate / "Cargo.toml"),
+                    path.parent.name, manifest_features(path))
         findings += host_reach_findings(*host_graph())
         findings += check_original_features(
             decl, core_feats, {crate: stand_in_of(crate) for crate in ORIGINAL_STAND_INS.values()})
@@ -15411,21 +15427,35 @@ Close early.
            == ["coop engine: `a` carries the capability's code and does not forward "
                "wz-session-core/carries-a, so no build of the engine alone turns policy "
                "`eager-flush` on and its tests of that value select nothing"])
-    odecl = {**cpdecl, "policies": [{**p, "default": "off",
-                                      ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off",
-                                                             ORIGINAL_OF_ABI["core"]: "on"}}
-                                     if p.get("capability") == "a" else p for p in cpdecl["policies"]]}
-    expect("a core capability that names the capability alone forwards its carrier where the core's "
-           "original runs the policy at a value other than its default that runs the capability's "
-           "code, and is held to nothing where the original runs the first value, which runs none",
-           check_policy_carriers(cpdecl, {"carries-a": []}, {}, {}, {"core": {"a": []}}) == []
-           and check_policy_carriers(odecl, {"carries-a": []}, {}, {},
-                                     {"core": {"a": ["wz-session-core/carries-a"]}}) == []
-           and check_policy_carriers(odecl, {"carries-a": []}, {}, {}, {"core": {"b": []}}) == []
-           and check_policy_carriers(odecl, {"carries-a": []}, {}, {}, {"core": {"a": []}})
-           == [f"core: `a` does not forward wz-session-core/carries-a, and {ORIGINAL_OF_ABI['core']} "
-               f"runs policy `eager-flush` at on, so a build of {ORIGINAL_OF_ABI['core']}'s preset "
-               "states a value its build refuses"])
+
+    def straight(features: dict, line: dict | None = None, engine: dict | None = None) -> list[str]:
+        """The findings of an opener of a toy engine, whose capability `a` implies `b` and `door`,
+        the second of which the engine has no feature for."""
+        toy = {"a": {"implies": ["b", "door"]}, "b": {"implies": []}, "door": {"implies": []}}
+        dep = {"name": "engine", "kind": None, "rename": None, "optional": True, "features": [],
+               "uses_default_features": False, **(line or {})}
+        return straight_engine_findings(toy, {"name": "api", "features": features, "dependencies": [dep]},
+                                        "engine", engine or {"default": ["b"], "a": [], "b": []})
+
+    expect("a crate that opens sessions straight on an engine is refused where a feature of it turns "
+           "a capability of the engine on and leaves off one the declaration says it implies",
+           straight({"open": ["dep:engine"], "gate": ["engine?/a"]})
+           == ["api: `gate` turns on of engine what implies ['b'], and leaves that off"]
+           and straight({"open": ["dep:engine", "engine/a"], "gate": ["engine?/a"]})
+           == ["api: its engine is built without ['b'], which what it turns on of engine implies"])
+    expect("the implied capability named by the feature, by one it selects, by the ones that turn the "
+           "engine on, by the dependency's line or default, or by the engine's own feature is enough, "
+           "and one the engine has no feature for is asked of nobody",
+           straight({"open": ["dep:engine"], "gate": ["engine?/a", "engine?/b"]}) == []
+           and straight({"open": ["dep:engine"], "more": ["engine?/b"], "gate": ["more", "engine?/a"]}) == []
+           and straight({"open": ["dep:engine", "engine/b"], "gate": ["engine?/a"]}) == []
+           and straight({"open": ["dep:engine"], "gate": ["engine?/a"]}, {"features": ["b"]}) == []
+           and straight({"open": ["dep:engine"], "gate": ["engine?/a"]}, {"uses_default_features": True}) == []
+           and straight({"open": ["dep:engine"], "gate": ["engine?/a"]}, None, {"a": ["b"], "b": []}) == [])
+    expect("a renamed dependency is read by its key, and a dev-dependency opens no session of a build",
+           straight({"open": ["dep:e"], "gate": ["e?/a"]}, {"rename": "e"})
+           == ["api: `gate` turns on of engine what implies ['b'], and leaves that off"]
+           and straight({"gate": ["engine/a"]}, {"kind": "dev", "optional": False}) == [])
     expect("a procedural macro whose dependencies reach the session core is found with its path, "
            "one that reaches only the matcher is not, and the workspace's own host compilations "
            "hold no session core",
@@ -16724,12 +16754,11 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    "WZ_POLICY_SCOUT_WILDCARD_ASK" not in examples_env
                    and "WZ_POLICY_TLS_MATERIAL_AT_LINK" not in examples_env)
             examples_carries = stand_in_session_core("wz-zenoh", examples_coop, "zenoh")
-            over_read = {f.removeprefix(CARRIER_FEATURE_PREFIX) for of, f in reached_features(
-                "wz-zenoh", ["", *examples_coop]) if of == SESSION_CORE and f.startswith(CARRIER_FEATURE_PREFIX)}
+            over_read = examples_carries | {"keyexpr-declare-on-interest", "scout-wildcard-ask", "tls-material-at-link"}
             over_findings = stand_in_domain_findings(
                 decl, "core", examples_carries,
                 env_of_lines(carried_build_env(decl, zenoh_kconf, "core", over_read)))
-            expect("an environment read from the over-read graph is found where the build it is given "
+            expect("an environment read from a graph wider than the build is found where that build "
                    "stops: each policy it states of code the build lacks, with its default outside",
                    stand_in_domain_findings(decl, "core", examples_carries, examples_env) == []
                    and sorted(f.split(":", 1)[0] for f in over_findings)
