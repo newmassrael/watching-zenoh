@@ -9141,6 +9141,24 @@
       "carry_forward_bullets": [
         "A udp scouting locator whose interface opens no socket still answers success from z_scout."
       ]
+    },
+    "Round 7710": {
+      "decision_summary": "Name a sample frame only where a repeat is handed on",
+      "changes_bullets": [
+        "SampleRef::lie_in carries the cfg of its one caller, repeated_push",
+        "the link-less session-core form names no frame type it does not build"
+      ],
+      "verification_bullets": [
+        "clippy of wz-session-core rc 0: default and no default features",
+        "both forms were linted with every target; no test was run",
+        "the 18 static gates and the tip preflight ended rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none; the size was not measured, for callers keep the same body"
+      ]
     }
   },
   "inventory_entries": {
