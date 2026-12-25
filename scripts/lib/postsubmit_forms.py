@@ -31,8 +31,8 @@ main's newest tip:
 2. The red forms, every owed one, and those of the package one of whose forms has gone longest without an answer,
    which no landing may ever ask for, are compiled as one set.
 3. A form that compiled over the same command and the same inputs (`leg_forms.read_key`, the derivation its bx unit
-   is given) is answered by that verdict and compiled no more. One whose run read past those inputs answers no
-   other tree (`leg_forms.judged_key`). The verdicts are this tier's receipts, beside its
+   is given) is answered by that verdict and compiled no more. One whose run read past those inputs answers its own
+   tree and no other (`leg_forms.judged_key`). The verdicts are this tier's receipts, beside its
    others in the clone's store; bx's own cache is not asked and not changed.
 
 A turn has no count and no clock. How many units run at once is what bx finds free, and it holds no landing back: its
@@ -79,10 +79,12 @@ fails and says both numbers, and the next derivation under it has one that passe
 
 ## A red form
 
-It is charged to the landing it starts failing at: the landings between the last commit it compiled at, or the
-last tip read before main asked for it, and the tip are halved (`queue_forms.starts_failing`). One that fails at the first
-of them already is older than what the tier knows, and is said to be. A failure in which the compiler named no
-error is the machine's and is no verdict. It stays red until it compiles, or no leg names it.
+It is charged by git alone: of the landings after the last commit it compiled at, those that changed a file it reads. One
+is the landing it starts failing at; of several each is said, the newest `SUSPECTS_NAMED`. No commit between is compiled:
+the turn that halved them held the next landing's forms back for over an hour, a set of one form at a time (2026-12-25).
+One the tier never saw compile is charged to nobody, and the landings since main asked for it are said. A failure in
+which the compiler named no error is the machine's and is no verdict. It stays red until it compiles, or no leg names
+it; once main has changed a file it reads, `--show` says it is to be asked again (`to_ask_again`), as no red.
 
 ## A hole is red
 
@@ -159,6 +161,8 @@ MEMORY_UNIT, MEMORY_TOOL = "postsubmit-forms:memory", "nondefault_legs.py"
 GRACE_SECS = 3600
 #: How many tips' results are kept, and how far back on main's first parents they are looked for.
 TIPS_KEPT = 200
+#: How many of the landings that may have broken a form are said, the newest.
+SUSPECTS_NAMED = 5
 #: What separates a row's command from the compiler's error in its note.
 NOTE = " -- does not compile on main: "
 
@@ -218,16 +222,18 @@ def wanted(doc: dict, every: dict[str, leg_forms.Form]) -> list[str]:
 
 
 def choose(doc: dict, every: dict[str, leg_forms.Form], tip: str, now: float,
-           key_of: Callable[[leg_forms.Form], str]) -> Chosen:
-    """The `wanted` forms to compile; one a kept verdict of its key answers is answered by it."""
+           key_of: Callable[[leg_forms.Form], str], whole_of: Callable[[leg_forms.Form], str]) -> Chosen:
+    """The `wanted` forms to compile; one a kept verdict of its key answers is answered by it, and so is one a verdict
+    of this very tree does (`leg_forms.tree_key`): what its run read past its inputs is the same here."""
     run: list[tuple[leg_forms.Form, str]] = []
     kept = 0
     for unit in wanted(doc, every):
         key = key_of(every[unit])
+        answered = {key, whole_of(every[unit])}
         passed = doc["passed"].get(unit)
-        if doc["red"].get(unit, {}).get("key") == key:
+        if doc["red"].get(unit, {}).get("key") in answered:
             kept += 1
-        elif unit not in doc["red"] and passed is not None and passed["key"] == key:
+        elif unit not in doc["red"] and passed is not None and passed["key"] in answered:
             passed.update(commit=tip, at=now)
             kept += 1
         else:
@@ -513,29 +519,67 @@ def landed_item(root: Path, landing: str) -> tuple[str, str]:
     return change, f"the item {item[:12]} ({subject})" + (f", branch {', '.join(branches)}" if branches else "")
 
 
-def blame(root: Path, doc: dict, tip: str, broke: list[tuple[leg_forms.Form, str, str]], run) -> None:
-    """Write each form that broke at the tip as red, with the landing it starts failing at (the module's words)."""
-    known: dict[str, list[leg_forms.Form]] = {}
-    for form, _, _ in broke:
-        unit = form.unit_id()
-        low = doc["passed"].get(unit, {}).get("commit", "") or doc["owed"].get(unit, {}).get("after", "")
-        if low and low != tip and ledger.is_ancestor(root, low, tip):
-            known.setdefault(low, []).append(form)
-    where: dict[str, tuple[str, str]] = {}
-    for low, forms in known.items():
-        tips = [low, *_first_parents(root, low, tip)]
-        for unit, (good, bad) in queue_forms.starts_failing(root, tips, forms, run).items():
-            where[unit] = (tips[good] if good >= 0 else "", tips[bad])
+def _changed(root: Path, before: str, after: str) -> list[str]:
+    return [p for p in git(root, "diff", "--name-only", "--no-renames", "-z", before, after).decode().split("\0") if p]
+
+
+def reads_any(patterns: list[str], paths: Iterable[str]) -> bool:
+    """Whether a form of those bx input patterns (`leg_forms.patterns`; none where they could not be said, which is
+    every file) reads what one of the files `paths` holds. A directory whose names alone it takes is none of them."""
+    held = {p for p in patterns if not p.startswith(leg_forms.LOOK)}
+    return any(not held or path in held or any(f"{path[:i]}/**" in held for i, c in enumerate(path) if c == "/")
+               for path in paths)
+
+
+def reads_of(form: leg_forms.Form | None, tree: GitTree) -> list[str]:
+    try:
+        return leg_forms.inputs(form, tree) if form is not None else []
+    except leg_forms.Unread:
+        return []
+
+
+def blame(root: Path, doc: dict, tip: str, broke: list[tuple[leg_forms.Form, str, str]]) -> None:
+    """Write each form that broke at the tip as red, with the landings that may have broken it (the module's words).
+    Nothing is compiled for it."""
+    tree = GitTree(root, tip)
+    # Of each commit a form last had an answer at, or was asked for after: its tree, and what each landing since changed.
+    since: dict[str, tuple[GitTree, dict[str, list[str]]]] = {}
     for form, key, error in broke:
         unit = form.unit_id()
-        good, bad = where.get(unit, ("", tip))
-        # Only two neighbours name a landing: with a tip between them that was not measured it is one of several.
-        named = bool(good) and git(root, "rev-parse", f"{bad}^1").decode().strip() == good
-        change, owner = landed_item(root, bad) if named else ("", "")
-        doc["red"][unit] = {"command": form.command(), "error": error, "key": key, "tip": bad, "good": good,
-                            "named": named, "change": change, "owner": owner}
+        good = doc["passed"].get(unit, {}).get("commit", "")
+        low = good or doc["owed"].get(unit, {}).get("after", "")
+        reads = reads_of(form, tree)
+        found: list[str] = []
+        if low and low != tip and ledger.is_ancestor(root, low, tip):
+            if low not in since:
+                since[low] = GitTree(root, low), {x: _changed(root, f"{x}^1", x) for x in _first_parents(root, low, tip)}
+            before, landings = since[low]
+            # A file taken away since is read where it stood: the tip's reads do not name it.
+            both = [*reads, *reads_of(queue_forms.at_tree(form, before), before)] if reads else []
+            found = [x for x, paths in landings.items() if reads_any(both, paths)]
+        named = bool(good) and len(found) == 1
+        change, owner = landed_item(root, found[0]) if named else ("", "")
+        doc["red"][unit] = {"command": form.command(), "error": error, "key": key, "tip": found[0] if named else tip,
+                            "good": good, "named": named, "change": change, "owner": owner, "judged": tip, "reads": reads,
+                            "among": len(found),
+                            "suspects": [] if named else [f"{x[:12]}, {landed_item(root, x)[1]}" for x in found[-SUSPECTS_NAMED:]]}
         doc["passed"].pop(unit, None)
         doc["owed"].pop(unit, None)
+
+
+def to_ask_again(root: Path, doc: dict, main: str) -> set[str]:
+    """The red forms of which `main` changed a file they read since they failed: what they give now nobody knows."""
+    out: set[str] = set()
+    since: dict[str, list[str]] = {}
+    for unit, row in doc["red"].items():
+        judged = row.get("judged", "")
+        if not judged or not ledger.is_ancestor(root, judged, main):
+            continue
+        if judged not in since:
+            since[judged] = _changed(root, judged, main)
+        if reads_any(row["reads"], since[judged]):
+            out.add(unit)
+    return out
 
 
 def judge(root: Path, tip: str, doc: dict, now: float, run=leg_forms.bx_run,
@@ -552,7 +596,8 @@ def judge(root: Path, tip: str, doc: dict, now: float, run=leg_forms.bx_run,
     doc["forms"] = sorted(every)
     for part in ("passed", "owed", "red"):
         doc[part] = {unit: row for unit, row in doc[part].items() if unit in every}
-    chosen = choose(doc, every, tip, now, lambda form: leg_forms.read_key(form, tree))
+    chosen = choose(doc, every, tip, now, lambda form: leg_forms.read_key(form, tree),
+                    lambda form: leg_forms.tree_key(form, tree))
     save(doc)
     got = {"at": int(now), "kept": chosen.kept, "passed": 0, "failed": 0, "unmeasured": 0, "why": ""}
     if chosen.run:
@@ -571,12 +616,12 @@ def judge(root: Path, tip: str, doc: dict, now: float, run=leg_forms.bx_run,
                 got["failed"] += 1
                 # One red already keeps the landing it was charged to.
                 if unit in doc["red"]:
-                    doc["red"][unit].update(key=key, error=errors[unit])
+                    doc["red"][unit].update(key=key, error=errors[unit], judged=tip, reads=reads_of(form, tree))
                 else:
                     broke.append((form, key, errors[unit]))
             else:
                 got["unmeasured"] += 1
-        blame(root, doc, tip, broke, run)
+        blame(root, doc, tip, broke)
         if got["unmeasured"]:
             got["why"] = f"{got['unmeasured']} of {len(chosen.run)} form(s) were not measured, and the set ended {ran.status}"
     elif not chosen.kept:
@@ -723,7 +768,9 @@ def lane_lines(doc: dict, now: float) -> list[str]:
     return out
 
 
-def show(doc: dict, chain: list[tuple[str, int]], now: float) -> list[str]:
+def show(doc: dict, chain: list[tuple[str, int]], now: float, moved: set[str] = frozenset()) -> list[str]:
+    """The tier's words. A form of `moved` (`to_ask_again`) failed at a commit main has gone on from: it is said to
+    be asked again, and as no red."""
     out = [f"RED: {line}" for line in holes(doc, chain, now)]
     if doc["last"]:
         # A red form was answered; what neither passed nor failed has none.
@@ -731,14 +778,19 @@ def show(doc: dict, chain: list[tuple[str, int]], now: float) -> list[str]:
         oldest = min((row["at"] for row in doc["passed"].values()), default=now)
         got = doc["tips"][doc["last"]]
         out.append(f"{len(doc['forms'])} form(s): {len(doc['passed'])} compiled, the oldest answer {_span(now - oldest)} old, "
-                   f"{len(doc['red'])} red, {none} never answered; {len(doc['owed'])} asked for by a landing and waiting; "
+                   f"{len(set(doc['red']) - moved)} red, {len(moved)} failed and to be asked again, {none} never answered; {len(doc['owed'])} asked for by a landing and waiting; "
                    f"at {doc['last'][:12]} {got['passed'] + got['failed']} compiled, {got['kept']} kept"
                    + (f"; {got['why']}" if got["why"] else ""))
     for unit, row in sorted(doc["red"].items()):
+        if unit in moved:
+            out.append(f"to be asked again: {unit} failed at {row['judged'][:12]}, and main changed what it reads since")
+            continue
         since = f"since {row['tip'][:12]}, {row['owner']}" if row["named"] else \
             f"since a landing after {row['good'][:12]}, up to {row['tip'][:12]}" if row["good"] else \
             f"already at {row['tip'][:12]}, the first commit it was compiled at"
-        out += [f"red {unit} {since}", f"    command: {row['command']}", f"    first error: {row['error']}"]
+        among, suspects = row.get("among", 0), row.get("suspects", [])
+        out += [f"red {unit} {since}", *([f"    {among} landing(s) changed what it reads, the newest:"] if suspects else []),
+                *(f"      {x}" for x in reversed(suspects)), f"    command: {row['command']}", f"    first error: {row['error']}"]
     return out
 
 
@@ -858,9 +910,14 @@ def selftest() -> int:
         expect("a landing no form reads moves no form, and the tip is answered",
                asked == [] and answers(doc["tips"][note]) == 2 and doc["passed"][plain]["commit"] == note, (asked, doc))
         noted.add(extra)
-        wide = turn_at(note, turn_at(note, {**fresh(), "passed": {app: {**doc["passed"][app], "at": 1e9}}}))
+        wide = turn_at(note, {**fresh(), "passed": {app: {**doc["passed"][app], "at": 1e9}}})
+        same = turn_at(note, wide)
+        # Red if a run that read past its inputs is asked again of the very tree it answered.
+        expect("a form whose run read past its inputs is answered at that commit", asked == [] and extra in same["passed"],
+               (asked, same))
+        turn_at(fx.commit({"docs/x.md": "others\n"}), same)
         # Red if a verdict taken over the whole tree answers for the files the form was declared to read.
-        expect("a form whose run read past its inputs is compiled again", asked == [(note, [extra])], (asked, wide))
+        expect("and is compiled again at another", [names for _, names in asked] == [[extra]], asked)
         noted.clear()
         old = {**doc, "passed": {**doc["passed"], extra: {**doc["passed"][extra], "at": 1}}}
         turn_at(fx.commit({"w/engine/src/lib.rs": "//! one\n" + lib}), old, asks={})
@@ -873,10 +930,23 @@ def selftest() -> int:
         git(root, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--amend", "-m",
             f"fix: Take the table\n\nChange-Id: I{'c' * 40}", env=FIXTURE_COMMIT_ENV)
         breaks = git(root, "rev-parse", "HEAD").decode().strip()
-        later = fx.commit({"w/engine/README.md": "words\n"})
-        red = turn_at(later, doc)
+        later = fx.commit({"docs/y.md": "words\n"})
+
+        def compiled_at(tip: str) -> dict:
+            return {**doc, "passed": {**doc["passed"], app: {**doc["passed"][app], "commit": tip}}}
+
+        several = turn_at(later, compiled_at(git(root, "rev-parse", f"{quiet}^1").decode().strip()))["red"][app]
+        # Red if a commit between is compiled, which holds the next landing's forms back, or if one of two is blamed.
+        expect("a red form two landings may have broken is charged to neither, and both are said",
+               [tip for tip, _ in asked] == [later] and not several["named"] and several["owner"] == ""
+               and several["tip"] == later and several["among"] == 2 and several["suspects"][1].startswith(breaks[:12])
+               and "fix: Take the table" in several["suspects"][1] and quiet[:12] in several["suspects"][0], (asked, several))
+        expect("and what is shown names both, the newest first",
+               [i for i, x in enumerate(show({**fresh(), "red": {app: several}}, [], 1.0)) if quiet[:12] in x or breaks[:12] in x]
+               == [3, 4], show({**fresh(), "red": {app: several}}, [], 1.0))
+        red = turn_at(later, compiled_at(quiet))
         got = red["red"].get(app, {})
-        expect("a red form is charged to the landing it starts failing at, with its item",
+        expect("a red form one landing may have broken is charged to it, with its item",
                set(red["red"]) == {app} and got["named"] and got["tip"] == breaks and got["good"] == quiet
                and got["change"] == "I" + "c" * 40 and "fix: Take the table" in got["owner"] and "table" in got["error"],
                (red["red"], asked))
@@ -890,9 +960,16 @@ def selftest() -> int:
                asked == [] and still["red"] == red["red"] and still["tips"][later]["kept"] > red["tips"][later]["kept"],
                (asked, still))
         # Another file of its inputs moves and it still fails: it keeps the landing it was charged to.
-        moved = turn_at(fx.commit({"w/app/src/lib.rs": "//! more\n" + use}), red)
+        words = fx.commit({"docs/x.md": "more\n"})
+        more = fx.commit({"w/app/src/lib.rs": "//! more\n" + use})
+        # Red if the answer of a commit main has gone on from is said to be main's, or if one no file of its is.
+        expect("a red whose files main changed since is to be asked again, and one no landing touched is red",
+               to_ask_again(root, red, words) == set() and to_ask_again(root, red, more) == {app}
+               and any(x.startswith(f"to be asked again: {app}") for x in show(red, [(more, 0)], 1.0, {app}))
+               and not any(x.startswith("red ") for x in show(red, [(more, 0)], 1.0, {app})), red["red"])
+        moved = turn_at(more, red)
         expect("a red that fails again keeps its landing", len(asked) == 1 and moved["red"][app]["tip"] == breaks
-               and moved["red"][app]["key"] != got["key"], (asked, moved["red"]))
+               and moved["red"][app]["key"] != got["key"] and to_ask_again(root, moved, more) == set(), (asked, moved["red"]))
         back = turn_at(fx.commit({"w/engine/src/lib.rs": lib}), moved)
         expect("a red form that compiles is red no more", back["red"] == {} and app in back["passed"], back)
 
@@ -901,12 +978,13 @@ def selftest() -> int:
         unknown = turn_at(broken, fresh())["red"][app]
         expect("a form red where it is first compiled is charged to nobody", not unknown["named"] and unknown["owner"] == ""
                and unknown["tip"] == broken, unknown)
-        # The same with a landing that asked for it: it is compiled at that landing's parent.
+        # The same with a landing that asked for it: whether it compiled before that landing nobody knows.
         parent = git(root, "rev-parse", f"{broken}^1").decode().strip()
         owed = turn_at(broken, {**fresh(), "read": parent, "passed": {plain: {"at": 1, "key": "", "commit": ""}}},
                        asks={f"{parent}..{broken}": [app]})
-        expect("a form main asked for is compiled beside the longest unanswered, and at the last tip read when it fails",
-               owed["red"][app]["named"] and owed["red"][app]["tip"] == broken and asked[0] == (broken, sorted([app, plain, extra]))
+        expect("a form main asked for is compiled beside the longest unanswered, and its landing is said and not charged",
+               not owed["red"][app]["named"] and owed["red"][app]["among"] == 1 and broken[:12] in owed["red"][app]["suspects"][0]
+               and asked == [(broken, sorted([app, plain, extra]))]
                and owed["owed"] == {} and owed["read"] == broken, (owed, asked))
         every = {u: leg_forms.Form("w", "", package, ()) for u, package in
                  (("r", "p"), ("o", "q"), ("b1", "b"), ("b2", "b"), ("c1", "c"), ("c2", "c"))}
@@ -1282,7 +1360,12 @@ def main(argv: list[str]) -> int:
         print(f"postsubmit-forms: main could not be read: {err}", file=sys.stderr)
         return EXIT_USAGE
     known = read(home(ROOT))
-    for line in show(known, chain, time.time()) + lane_lines(known, time.time()):
+    try:
+        moved = to_ask_again(ROOT, known, chain[0][0]) if chain else set()
+    except (GitError, ledger.LedgerError) as err:
+        print(f"postsubmit-forms: what main changed since the red forms failed could not be read: {err}", file=sys.stderr)
+        moved = set()
+    for line in show(known, chain, time.time(), moved) + lane_lines(known, time.time()):
         print(f"postsubmit-forms: {line}")
     return EXIT_OK
 
