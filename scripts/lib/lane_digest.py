@@ -4180,6 +4180,31 @@ def _places(base: str, candidate: str) -> set[str]:
     return {p for p in options if not (p.startswith("../") or p in (".", ".."))}
 
 
+def _climbed(base: str, candidate: str, path: str, dirs: frozenset[str] | set[str]) -> bool:
+    """Whether `candidate`, read as `_places` reads it in `base`, may open as the directory `path`.
+    One that ends by climbing does where each `..` of it climbs out of a directory of the tree:
+    `docs/..` beside a script with no `docs` opens nothing, though its normal form is the script's
+    own directory. One that goes on after its `..` does, since a run may make what it climbs out of
+    (`build/../docs`)."""
+    parts = candidate.split("/")
+    if parts[-1] != "..":
+        return True
+    for start in ("", base):
+        for i in range(max(1, len(parts) - 1)):
+            at = start
+            for part in parts[i:]:
+                if part == "..":
+                    if not at or at not in dirs:
+                        break
+                    at = posixpath.dirname(at)
+                elif part not in ("", "."):
+                    at = f"{at}/{part}" if at else part
+            else:
+                if at == path:
+                    return True
+    return False
+
+
 def _module_paths(tree, base: str, mod: str) -> list[str]:
     """The files of the tree a python text in `base` imports as `mod`, as `names_in` finds them."""
     gitlinks = tree.gitlinks()
@@ -4233,7 +4258,8 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
             links.update(got_links)
             return
         for path in _places(base, candidate):
-            put(path, runs)
+            if path not in dirs or path in tree.entries or path in gitlinks or _climbed(base, candidate, path, dirs):
+                put(path, runs)
 
     if kind == "shell":
         body = executed(text)
@@ -13440,6 +13466,16 @@ def selftest() -> int:
                          "git diff HEAD -- .", "git -C docs diff HEAD -- .", 'git -C "$dir" diff HEAD -- docs')}
     expect("a dot pathspec under a directory the caller gives names nothing, every other what it named",
            list(dots.values()) == [set(), set(), {"scripts/lib"}, {"scripts/lib"}, {"docs"}], dots)
+    # Red if a literal that climbs out of a directory the tree does not have names the script's own (a
+    # refused case a selftest spells put all of scripts/lib in the key of every unit that runs it), or
+    # if one that does climb out of one, or goes on to another directory, names nothing.
+    climb_tree = git_tree.MemoryTree({"scripts/lib/a.py": "", "scripts/lib/sub/b.py": "", "docs/notes/x.md": ""})
+    climb_dirs = frozenset({"scripts", "scripts/lib", "scripts/lib/sub", "docs", "docs/notes"})
+    climbs = {path: names_in(f'open("{path}")\n', "scripts/lib", climb_tree, climb_dirs, "python").dirs
+              for path in ("docs/..", "sub/..", "sub/../..", "docs/../..", "docs/notes/..", "build/../docs")}
+    expect("a literal that ends by climbing names a directory where it climbs out of one of the tree",
+           climbs == {"docs/..": set(), "sub/..": {"scripts/lib"}, "sub/../..": {"scripts"}, "docs/../..": set(),
+                      "docs/notes/..": {"docs"}, "build/../docs": {"docs"}}, climbs)
     expect("a pathspec glob is matched as git matches it",
            bool(pathspec_regex("*.md").fullmatch("docs/notes/a.md"))
            and bool(pathspec_regex("a[!b]c").fullmatch("axc")) and not pathspec_regex("a[!b]c").fullmatch("abc")
