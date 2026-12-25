@@ -27,9 +27,9 @@ use std::{
 };
 
 use wz_ext_pubsub::advanced_publisher::{
-    host::PublisherEntities, AdvancedPublisherError, AdvancedPublisherOptions, AdvancedPutOptions,
-    MissDetectionConfig as HostMissDetection, PublisherBlock, PublisherPlan,
-    Sequencing as HostSequencing,
+    clock_proposal, host::PublisherEntities, AdvancedPublisherError, AdvancedPublisherOptions,
+    AdvancedPutOptions, MissDetectionConfig as HostMissDetection, ProposesStamp, PublisherBlock,
+    PublisherPlan, Sequencing as HostSequencing,
 };
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use zenoh::{
@@ -399,6 +399,16 @@ impl IntoFuture for AdvancedPublisherBuilder<'_, '_, '_> {
 struct Stamps {
     block: PublisherBlock,
     host: SessionHost,
+}
+
+/// The node's clock of the session a sample is put on, and where the node holds none the wall clock
+/// the session reads.
+struct SessionClock<'a>(&'a SessionHost);
+
+impl ProposesStamp for SessionClock<'_> {
+    fn proposed_stamp(self) -> Result<u64, PublishError> {
+        Ok(clock_proposal(self.0.clock())?.unwrap_or_else(|| self.0.wall_ntp64()))
+    }
 }
 
 /// The extension to a [`Publisher`](zenoh::pubsub::Publisher) providing advanced functionalities.
@@ -865,12 +875,12 @@ impl Wait for AdvancedPublisherPutBuilder<'_> {
         }
         let (mut failed, given) = (None, self.given);
         let builder = self.builder;
-        let sent =
-            self.stamps
-                .block
-                .put_with(self.stamps.host.clock(), &payload, options, |_, wire| {
-                    send(builder, &wire, given, &mut failed)
-                });
+        let sent = self.stamps.block.put_with(
+            SessionClock(&self.stamps.host),
+            &payload,
+            options,
+            |_, wire| send(builder, &wire, given, &mut failed),
+        );
         outcome(sent, failed)
     }
 }
@@ -886,7 +896,7 @@ impl Wait for AdvancedPublisherDeleteBuilder<'_> {
         let sent = self
             .stamps
             .block
-            .delete_at(self.stamps.host.clock(), kept, |_, wire| {
+            .delete_at(SessionClock(&self.stamps.host), kept, |_, wire| {
                 send(builder, &wire, given, &mut failed)
             });
         outcome(sent, failed)

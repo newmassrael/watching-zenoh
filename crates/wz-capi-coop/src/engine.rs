@@ -2958,25 +2958,28 @@ fn node_clock_bound(
 /// The node clock of the session opened with `config`, whose zid is `zid`, under `policy`, over
 /// the bound the open resolved (`bound`, [`node_clock_bound`]): the one its config asks for, over
 /// the zid as the session's ABI reads it (`wz_capi_port::SessionApi::zid`), or a disabled one where
-/// it asks for none.
+/// it asks for none. It stamps by the wall clock the session's own `clock` tells, where it tells
+/// one, and by the host's otherwise.
 #[cfg(feature = "node-clock")]
-fn node_clock_of(
+fn node_clock_of<C: ClockSource + Clone>(
+    clock: &C,
     config: &CoopConfig,
     zid: &SessionZid,
     policy: &SessionPolicy,
     bound: Option<wz_node_time::node_clock::NodeClockBound>,
 ) -> wz_node_time::node_clock::PlacedNodeHlc {
-    match (config.node_clock, bound) {
-        (Some(ask), Some(bound)) => wz_node_time::node_clock::PlacedNodeHlc::for_node_bounded(
-            &zid.to_padded(),
-            config.whatami,
-            ask.enabled,
-            policy,
-            bound,
-        )
-        .with_drop_future_timestamp(ask.drop_future_timestamp),
-        _ => wz_node_time::node_clock::PlacedNodeHlc::disabled(),
+    use wz_node_time::node_clock::PlacedNodeHlc;
+    let (Some(ask), Some(bound)) = (config.node_clock, bound) else {
+        return PlacedNodeHlc::disabled();
+    };
+    let (zid, whatami, enabled) = (zid.to_padded(), config.whatami, ask.enabled);
+    match crate::wall::told_by(clock) {
+        None => PlacedNodeHlc::for_node_bounded(&zid, whatami, enabled, policy, bound),
+        Some(wall) => {
+            PlacedNodeHlc::for_node_over_source_bounded(&zid, whatami, enabled, wall, policy, bound)
+        }
     }
+    .with_drop_future_timestamp(ask.drop_future_timestamp)
 }
 
 /// Sixteen random bytes as a zid; sixteen zero bytes, an id that names nothing, are
@@ -3711,6 +3714,10 @@ pub(crate) struct Takes {
     /// (`Session::issue_order`).
     #[cfg(feature = "query")]
     pub(crate) get_face_walks: core::sync::atomic::AtomicUsize,
+    /// The queries whose issue read what its faces' peers declared to choose whom to ask
+    /// (`narrow_to_target`).
+    #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+    pub(crate) get_choices: core::sync::atomic::AtomicUsize,
     /// The takes that read the faces up off the face table, the kept set being of a generation the
     /// links left (`Session::faces_reached`).
     #[cfg(wz_reached_faces)]
@@ -8077,8 +8084,8 @@ impl BlockedOwner {
 }
 
 /// What the write filters' verdicts are read off, as one hold leaves it (`Declarations::publish_verdicts`):
-/// what their plans stand on ([`PlanInputs`]); the count of the session's own declarations, which
-/// moves at every entity and every filter declared or undeclared; whether the session holds a
+/// what their plans stand on ([`PlanInputs`]); the count of the session's own declarations a verdict
+/// reads, which moves at every subscriber, queryable and filter declared or undeclared; whether the session holds a
 /// group the filters do not ask; and whether the session speaks for itself on its faces, where a
 /// router may come to speak for it. The policy that scopes them is fixed at the open. Equal at two
 /// holds, the verdicts published at the first are the verdicts at the second.
@@ -8293,6 +8300,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// How many let-goes wrote the verdicts and the due, which the tests count.
     #[cfg(all(test, feature = "std"))]
     let_go_runs: core::cell::Cell<usize>,
+    /// How often the write filters' verdicts were judged and written, which the tests count.
+    #[cfg(all(test, feature = "std"))]
+    verdict_writes: core::cell::Cell<usize>,
     /// Where the endpoints the session dials besides its dial role's settled one stand
     /// ([`DialSet::Every`]).
     #[cfg(feature = "listen")]
@@ -9936,14 +9946,16 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 
 /// Send `interest` open over `actions`, for what is declared now and what is declared later,
 /// naming its key as the link's key-wire form says: whether the link took it.
+/// `beside` goes in its frame, where it has one.
 fn send_interest<C: ClockSource + 'static, D: ?Sized + DynSink>(
     interest: FilterInterest<'_>,
+    beside: Option<wz_session_core::session_actions::KeyBeside<'_>>,
     actions: &LinkActions<C, D>,
 ) -> bool {
     let own = (interest.mapping_id, interest.suffix);
     let (mapping_id, suffix) = names_on_link(actions, interest.key, own);
     actions
-        .send_interest_kinds(
+        .send_interest(
             u64::from(interest.id),
             wz_session_core::session_actions::InterestAsk {
                 kinds: kinds(interest.kind),
@@ -9953,6 +9965,7 @@ fn send_interest<C: ClockSource + 'static, D: ?Sized + DynSink>(
             },
             mapping_id,
             suffix,
+            beside,
         )
         .is_ok()
 }
@@ -10795,26 +10808,15 @@ type AskedFaces = DroppedOn;
 ))]
 type AskedFaces = registry::LinkLegs;
 
-/// Whether `asked` names one place alone, of its first word: what the get of a session with one
-/// link up reads of the choice of a peer.
-#[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-#[inline(always)]
-fn asks_one(asked: &AskedFaces) -> bool {
-    #[cfg(wz_request_after_take)]
-    let words = asked.held();
-    #[cfg(not(wz_request_after_take))]
-    let words = asked.words();
-    matches!(words, [word, rest @ ..] if word.is_power_of_two() && rest.iter().all(|word| *word == 0))
-}
-
-/// Narrow `asked`, the faces a query on `keyexpr` reaches, to those its target asks, by what
-/// their peers told unasked: whether one peer was chosen for it, which is then the only one asked.
+/// Narrow `asked`, the faces a query on `keyexpr` reaches, to those `target` asks, the target it
+/// states, by what their peers told unasked: whether one peer was chosen for it, which is then the
+/// only one asked. A query of all of them is asked of each.
 ///
 /// A query that asks the `complete` ones is asked of every face but those whose peers are known to
 /// have declared no complete queryable whose key includes `keyexpr`, as upstream asks a face whose
 /// declarations it does not hold whole (`zenoh/src/net/routing/dispatcher/queries.rs` @
-/// `.filter(|q| q.info.is_none_or(|info| info.complete) && filter(q))`). Any other states no target
-/// and is asked of the first face whose peer covers the key, the peers of a session lying at one
+/// `.filter(|q| q.info.is_none_or(|info| info.complete) && filter(q))`). One that states no target
+/// is asked of the first face whose peer covers the key, the peers of a session lying at one
 /// distance (the same file @
 /// `.find(|q| q.info.is_some_and(|info| info.complete) && filter(q))`), and of every face where no
 /// peer is known to.
@@ -10823,9 +10825,15 @@ fn asks_one(asked: &AskedFaces) -> bool {
 fn narrow_to_target<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
     keyexpr: &str,
-    complete: bool,
+    target: Option<wz_session_core::query_mode::QueryTarget>,
     asked: &mut AskedFaces,
 ) -> bool {
+    use wz_session_core::query_mode::QueryTarget;
+    let complete = match target {
+        None => false,
+        Some(QueryTarget::AllComplete) => true,
+        Some(QueryTarget::All) => return false,
+    };
     asked.narrow(!complete, |at| {
         core.faces.face(at).is_some_and(|face| {
             let told = face.row.peer.remote_queryables();
@@ -13266,6 +13274,11 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     ) where
         C: Clone;
 
+    /// Whether the session knows a token the liveliness subscriber `handle` hears of a face its
+    /// links admit: what its history hands it, one at least, before the peers are asked.
+    #[cfg(feature = "liveliness")]
+    fn owes_history(&self, handle: LivelinessSubscriberHandle) -> bool;
+
     /// Hold the liveliness subscriber `row` as told to every face that is up, where the tables keep
     /// what each face was told: one that asks the peers once its history is handed, which no writer
     /// of what a face is owed asks before (`Self::ask_liveliness_subscriber`). A face that comes up
@@ -13365,6 +13378,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
 
     #[inline(never)]
     fn write_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>) {
+        #[cfg(all(test, feature = "std"))]
+        self.engine
+            .verdict_writes
+            .set(self.engine.verdict_writes.get() + 1);
         self.engine.verdicts_at.set(Some(inputs));
         // Published under a hold, the verdicts stand at what this reads, which the let-go after it
         // may read otherwise: it reads its inputs anew and publishes again where they differ.
@@ -13613,6 +13630,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // Where the tables keep what each face was told, every face is owed the ask from here on.
         tables_mut(&mut self.app).tell_again(DeclaredRow::of(handle));
         self.announce(DeclaredRow::of(handle), false, legs);
+    }
+
+    #[cfg(feature = "liveliness")]
+    fn owes_history(&self, handle: LivelinessSubscriberHandle) -> bool {
+        let subscribers = tables(&self.app).liveliness_subscribers();
+        subscribers.get(handle).is_some_and(|row| {
+            let reads = registry::KnownTokens::of_faces(row.key().as_str(), row.links());
+            let mut before_the_first = registry::HistoryCursor::default();
+            registry::next_known_token(&self.app, &self.faces, reads, &mut before_the_first)
+                .is_some()
+        })
     }
 
     #[cfg(feature = "liveliness")]
@@ -16210,6 +16238,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.let_go_at).write(core::cell::Cell::new(None));
             #[cfg(all(test, feature = "std"))]
             left_empty(addr_of_mut!((*at).engine.let_go_runs));
+            #[cfg(all(test, feature = "std"))]
+            left_empty(addr_of_mut!((*at).engine.verdict_writes));
             #[cfg(all(test, any(feature = "listen", feature = "group")))]
             left_empty(addr_of_mut!((*at).engine.due_readings));
             #[cfg(test)]
@@ -16356,6 +16386,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let_go_at: _,
                         #[cfg(all(test, feature = "std"))]
                             let_go_runs: _,
+                        #[cfg(all(test, feature = "std"))]
+                            verdict_writes: _,
                         #[cfg(feature = "listen")]
                             besides: _,
                         #[cfg(feature = "lease-beside-read")]
@@ -16786,6 +16818,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).zid).write(wire);
             #[cfg(feature = "node-clock")]
             addr_of_mut!((*at).node_clock).write(node_clock_of(
+                &core.engine.clock,
                 &core.engine.config,
                 &wire,
                 &core.engine.policy,
@@ -17894,6 +17927,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn faces_written(&self) -> u64 {
         self.lock().0.matching.written()
+    }
+
+    /// How often the write filters' verdicts were judged and written since the open
+    /// (`Declarations::write_verdicts_at`). Read under the lock, uncounted as a take.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn verdict_writes(&self) -> usize {
+        self.lock().0.engine.verdict_writes.get()
     }
 
     /// How often the session's own due was read since the open (`Timing::quiet_due_us`): what a test
@@ -20268,6 +20308,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // session is told of keys (`Self::tell_history`).
         #[cfg(feature = "liveliness-to-self")]
         let mut known = None;
+        // Whether a liveliness subscriber is handed tokens before the peers are asked for the rest.
+        #[cfg(feature = "liveliness")]
+        let mut owes_history = false;
         // Whether the entity is a subscriber standing on an aggregate, which the router does not
         // host, and the aggregate's row made with it, which it does.
         #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -20439,15 +20482,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if interest && history {
                 known = core.known_keys(u64::from(declared.id));
             }
+            // A history with no token to hand asks at once, as no history does: its key's
+            // declaration and the ask are then told together.
             #[cfg(feature = "liveliness")]
-            if let Some(handle) = row.handle().filter(|_| interest && !history) {
-                core.ask_liveliness_subscriber(handle, legs);
-            }
-            // One that asks after its history is handed is held told to the faces up now, so no
-            // writer of what a face is owed asks before then (`Self::liveliness_subscriber_declared`).
-            #[cfg(feature = "liveliness")]
-            if interest && history && CoopTables::<Abi>::TOLD_KEPT {
-                core.hold_unasked(row);
+            if let Some(handle) = row.handle().filter(|_| interest) {
+                #[cfg(not(feature = "liveliness-to-self"))]
+                let knows = || core.owes_history(handle);
+                #[cfg(feature = "liveliness-to-self")]
+                let knows = || match &known {
+                    Some(known) => known.len() > 0,
+                    None => core.owes_history(handle),
+                };
+                // A build that tells each change as it is made sends the two apart either way, and
+                // looks for no token.
+                owes_history = history && (!CoopTables::<Abi>::TOLD_KEPT || knows());
+                if !owes_history {
+                    core.ask_liveliness_subscriber(handle, legs);
+                } else if CoopTables::<Abi>::TOLD_KEPT {
+                    // One that asks after its history is handed is held told to the faces up now,
+                    // so no writer of what a face is owed asks before then
+                    // (`Self::liveliness_subscriber_declared`).
+                    core.hold_unasked(row);
+                }
             }
             // A matching listener that counts the session's own entities of its kind may now
             // match: it is told, outside the lock.
@@ -20521,18 +20577,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A liveliness subscriber is handed its history now, past the lock.
         #[cfg(feature = "liveliness")]
-        let word = match made.0.table {
-            DeclaredTable::LivelinessSubscribers => {
-                self.liveliness_subscriber_declared(
-                    Declared { id: word },
-                    history,
-                    #[cfg(feature = "liveliness-to-self")]
-                    known,
-                )?
-                .id
-            }
-            _ => word,
-        };
+        if owes_history {
+            self.liveliness_subscriber_declared(
+                word,
+                #[cfg(feature = "liveliness-to-self")]
+                known,
+            )?;
+        }
         Ok((word, entity.loan))
     }
 
@@ -21460,33 +21511,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // none goes to the one peer that covers its key, where the session knows of one and
                 // has another to ask, and to nobody more where that peer goes before it answers.
                 #[cfg(any(feature = "listen", feature = "group"))]
-                let chosen = {
+                let mut chosen = false;
+                #[cfg(any(feature = "listen", feature = "group"))]
+                if let Some(query) = query {
+                    let stated = query.parts.target;
                     #[cfg(wz_request_after_take)]
                     let asked = &mut after;
                     #[cfg(not(wz_request_after_take))]
                     let asked = &mut reached;
-                    let one = asks_one(asked);
+                    let another = asked.names_several();
                     #[cfg(feature = "group")]
-                    let one = one && (!beside || reach.addresses_a_node());
-                    let target = query.map(|query| query.parts.target);
-                    let narrows = match target {
-                        Some(None) => !one,
-                        Some(Some(target)) => {
-                            target == wz_session_core::query_mode::QueryTarget::AllComplete
-                        }
-                        None => false,
-                    };
-                    narrows
-                        && narrow_to_target(core, keyexpr, target != Some(None), asked)
-                };
+                    let another = another || (beside && !reach.addresses_a_node());
+                    if another || stated.is_some() {
+                        #[cfg(test)]
+                        self.takes.get_choices.fetch_add(1, Ordering::Relaxed);
+                        chosen = narrow_to_target(core, keyexpr, stated, asked);
+                    }
+                }
                 #[cfg(all(feature = "listen", not(feature = "group")))]
                 let _ = chosen;
+                #[cfg(not(wz_request_after_take))]
+                let mut entry = None;
                 #[cfg(wz_request_after_take)]
                 let next = |from| after.next_from(from);
                 #[cfg(not(wz_request_after_take))]
                 let next = |from| reached.next_owed(from);
-                #[cfg(not(wz_request_after_take))]
-                let mut entry = None;
                 let mut from = 0;
                 while let Some(at) = next(from) {
                     from = at.saturating_add(1);
@@ -23643,35 +23692,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// A liveliness subscriber the port's declaration of the kind made (`declared`,
-    /// [`Self::declare_row`]), handed the tokens the session knows first with `history`.
+    /// Hand the liveliness subscriber `declared` names ([`Self::declare_row`]) the tokens the
+    /// session knows, and then ask the peers for the rest.
     #[cfg(feature = "liveliness")]
     fn liveliness_subscriber_declared(
         &self,
-        declared: Declared<EntityRow>,
-        history: bool,
+        declared: EntityRow,
         #[cfg(feature = "liveliness-to-self")] known: Option<pinned::KnownKeys>,
-    ) -> Result<Declared<EntityRow>, DeclareRefusal> {
+    ) -> Result<(), DeclareRefusal> {
         let gone = DeclareRefusal::Entity(Declined::Closed);
         // The row is a liveliness subscriber's, named by its handle's bits.
-        let handle: LivelinessSubscriberHandle = row_of(declared.id.row_id()).ok_or(gone)?;
-        // With `history`, the subscriber is handed the tokens the session already knows before
+        let handle: LivelinessSubscriberHandle = row_of(declared.row_id()).ok_or(gone)?;
+        // The subscriber is handed the tokens the session already knows before
         // the peers are asked for the rest, as zenoh-pico's is
         // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_z_liveliness_subscription_trigger_history`):
         // on this thread, one at a time, with the session let go of while each is handed. A token
         // a peer's answer repeats is not handed again: the first declaration of an id wins.
-        if history {
-            self.tell_history(
-                handle,
-                #[cfg(feature = "liveliness-to-self")]
-                known,
-            );
-            self.planned(|core, legs| core.ask_liveliness_subscriber(handle, legs))
-                .ok_or(gone)?;
-        }
-        // A subscriber its own history's callback undeclared has no row left, whose loan the door
-        // then finds none of, as for a subscriber already gone.
-        Ok(declared)
+        self.tell_history(
+            handle,
+            #[cfg(feature = "liveliness-to-self")]
+            known,
+        );
+        // A subscriber its own history's callback undeclared has no row left: it asks nothing.
+        self.planned(|core, legs| core.ask_liveliness_subscriber(handle, legs))
+            .ok_or(gone)
     }
 }
 
@@ -25977,6 +26021,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.node_clock.view().clock_stamp()
     }
 
+    /// The session's [`SessionApi::wall_ntp64`]. Asked of the clock's type first, so a session
+    /// whose clock tells none takes no lock.
+    #[cfg(feature = "node-clock")]
+    #[inline(always)]
+    pub(crate) fn wall_ntp64(&self) -> Option<u64> {
+        use wz_session_core::epoch::EpochSource;
+        if !C::tells_the_wall() {
+            return None;
+        }
+        let told = crate::wall::told_by(&self.lock().0.engine.clock)?;
+        told.try_now_ntp64().ok().map(|now| now.as_word())
+    }
+
     /// A member's key is its group's face's place and its row of the group's member table, which
     /// names it while it stands: a walk reads each member that stands throughout it once,
     /// whatever comes or goes meanwhile, in the order of the places and of the rows.
@@ -26932,9 +26989,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: FilterId,
         payload: &[u8],
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: wz_session_core::qos::OwnLevels,
     ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
-        Session::publish_kept(self, filter, payload, facts, own)
+        Session::publish_kept(self, filter, payload, facts)
+    }
+
+    #[cfg(feature = "push")]
+    #[inline(always)]
+    fn publish_kept_own(
+        &self,
+        filter: FilterId,
+        payload: &wz_session_core::byte_run::RunRef<'_>,
+        facts: &wz_session_core::session_tables::FilterFacts,
+        own: &wz_session_core::publish_options::WriteOwn<'_>,
+    ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
+        Session::publish_kept_own(self, filter, payload, facts, own)
     }
 
     #[cfg(feature = "push")]
@@ -27058,6 +27126,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
         Session::node_timestamp(self)
+    }
+
+    #[cfg(feature = "node-clock")]
+    #[inline(always)]
+    fn wall_ntp64(&self) -> Option<u64> {
+        Session::wall_ntp64(self)
     }
 
     #[cfg(feature = "resource-snapshot")]
