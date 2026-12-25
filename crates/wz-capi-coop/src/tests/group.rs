@@ -4851,6 +4851,82 @@ mod alive {
         });
     }
 
+    /// A member's token the session has no row for has its publisher's cache asked for over the
+    /// group, as a link's peer's has, and a liveliness subscriber of the program is told of the
+    /// token held alone. The CONTROLs are the quiet between the two tokens and the row the first
+    /// takes. Turned red by a group's refused token told to nobody (`registry::lend_token` past the
+    /// member's rows), or by one told to the program's subscriber.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_members_token_with_no_row_has_its_publishers_cache_asked_for() {
+        use wz_ext_pubsub::advanced_subscriber::{
+            AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+        };
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            let limits = crate::tests::entity_tables::lowered(|limits| {
+                limits.select_max_remote_decls(wz_session_core::limit_binding::Quota::at_most(1))
+            });
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP).under(limits))
+                .expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
+            let asked = Arc::new(Mutex::new(0_usize));
+            let count = asked.clone();
+            first
+                .declare_entity_on_wire(
+                    "demo/data/@adv/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        wz_session_core::locality::Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&first, move |_query, _out| {
+                            *count.lock().unwrap() += 1;
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            let (_told_by, told) = subscribe(&second, "demo/data/@adv/pub/**", false);
+            let options = AdvancedSubscriberOptions::default()
+                .with_history(HistoryConfig::new().detect_late_publishers());
+            let _subscriber = EngineSubscriber::declare(&second, "demo/data", options, |_| {})
+                .expect("the subscriber declares on the cooperative engine");
+            let asks = || *asked.lock().unwrap();
+            turns.until("the startup get", || asks() == 1);
+            let announce = |key: &str| {
+                first
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the engine has liveliness");
+            };
+            announce("demo/data/@adv/pub/3/7/_");
+            turns.until("the held publisher's get", || asks() == 2);
+            turns.for_ms(200);
+            assert_eq!(asks(), 2, "CONTROL: nothing else asks");
+            announce("demo/data/@adv/pub/4/7/_");
+            turns.until("the get for the token with no row", || asks() == 3);
+            assert_eq!(
+                *told.lock().unwrap(),
+                [(
+                    LivelinessSampleKind::Put,
+                    "demo/data/@adv/pub/3/7/_".to_owned()
+                )]
+            );
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
+    }
+
     /// A liveliness subscriber's ask of the group's tokens ends on the group with the subscriber:
     /// one datagram of the member's leaves at its declaration, its Interest, and one at its
     /// undeclaration, the Interest's Final, told by the walk that retracts it from the faces once
