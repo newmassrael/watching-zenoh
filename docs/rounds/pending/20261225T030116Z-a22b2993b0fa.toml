@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link whose path runs a task that hands its samples says how many of them that task's lane lost. The question read the path by the number of the link's row, where the paths are kept by the place of the link's face. The two agree only where the faces stand at the first places with none free between them and no face has more than one row. The place of the face a session dials is the first and is kept for it, so a session that only listens has none there, and its first link read no path at all: a lane that had refused 24 samples said it had no lane. Another shape of session would have read another link's lane.
+
+The reader of a row now says where the row lies, and the path is read there, in the hold of the session that read the row. Read after it, the place could already be another link's. The count itself is read past the hold, as every lane is.
+
+A member of a group has no path of its own and still says none.
+'''
+changes = '''
+- wz-capi-coop src/engine/told.rs: the facts of a link come with where its row lies; RowAt::face gives the face's place
+- wz-capi-coop src/engine.rs: the path is read by that place, in the same hold
+- wz-capi-coop src/engine/path_tasks/dispatch.rs: a lane's losses are asked by the path, no longer by a row
+- wz-capi-coop src/tests/listen_host.rs: the test of a lane that refuses asks the link's facts too
+- scripts/lib/nondefault_test_legs.toml: the leg of the dispatch lane builds link-facts
+'''
+verification = '''
+- red first, on the link count's step with the test alone changed: the link's facts said no lane where 24 samples were lost
+- on 23848f2b2b5: the dispatch lane's leg with link-facts in it, 2 passed; wz-capi-coop with every feature, the tests named link_facts, multilink_join, links_lost and tests::group::a_member, 36 passed
+- on 23848f2b2b5: clippy of wz-capi-coop, all targets and warnings denied, exit 0 in the leg's form, with link-facts, listen and router, and with every feature; 18 static and ported gates, exit 0
+- not tested: another link taking the place between the two reads, which the code no longer allows
+- not run: whole suites, sizes. The images the verdict judges have link-facts off, and every line changed but one method's visibility is compiled with it alone
+'''
+carry = '''
+- The question of the losses alone still loses to the reference by 47 instructions with threads and 177 in one thread: the next step of this lane.
+'''
