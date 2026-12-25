@@ -15466,17 +15466,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<Probed, SendWireError> {
         let mut stage = ask.stage();
         loop {
-            let mut owner_asks = true;
-            let left = match sent {
-                Ok(Dispatched::NoRoom) if asked != RoomAsk::Waits => Err(self.refused_for_room()),
-                #[cfg(feature = "transport-fragmentation")]
-                Ok(Dispatched::Chain) if asked != RoomAsk::Waits => {
-                    owner_asks = false;
-                    Ok(Dispatched::Chain)
-                }
-                sent => sent.and_then(|left| self.push_left(message, express).map(|()| left)),
-            };
-            if owner_asks {
+            #[cfg(feature = "transport-fragmentation")]
+            let goes_round = asked != RoomAsk::Waits && sent == Ok(Dispatched::Chain);
+            #[cfg(not(feature = "transport-fragmentation"))]
+            let goes_round = false;
+            if !goes_round {
+                let left = match sent {
+                    Ok(Dispatched::NoRoom) if asked != RoomAsk::Waits => {
+                        Err(self.refused_for_room())
+                    }
+                    sent => sent.and_then(|left| self.push_left(message, express).map(|()| left)),
+                };
                 match (left, ask) {
                     #[cfg(feature = "transport-fragmentation")]
                     (Ok(Dispatched::Chain), PutAsk::Asked(PushAsk::Pass)) => {}
@@ -15495,7 +15495,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 stage = DispatchStage::Fresh;
             }
             let pass;
-            (pass, asked) = self.asked_pass(stage, owner_asks);
+            (pass, asked) = self.asked_pass(stage, !goes_round);
             sent = self.dispatch_network_message_in(pass, message);
         }
     }
