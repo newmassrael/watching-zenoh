@@ -546,13 +546,13 @@ def run_check(tree, owed: bool = False) -> int:
     if stale_files and owed and not unjudged:
         print(f"{PROG}: {len(stale_files)} of {checked} generated files are written again by the landing: "
               f"{', '.join(stale_files)}", file=sys.stderr)
-        print("  bx --action regen-codegen writes them here now, and says whether the generator takes the documents",
+        print("  bx --actions -- regen-codegen writes them here now, and says whether the generator takes the documents",
               file=sys.stderr)
         return 0
     if stale_files and not owed:
         print(f"{PROG}: FAIL: regen needed for {len(stale_files)} of {checked} generated files: "
               f"{', '.join(stale_files)}", file=sys.stderr)
-        print("  run scripts/regen-codegen.sh (bx --action regen-codegen) and stage out/**",
+        print("  run scripts/regen-codegen.sh (bx --actions -- regen-codegen) and stage out/**",
               file=sys.stderr)
         return 1
     if unjudged:

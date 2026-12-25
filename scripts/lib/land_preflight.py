@@ -623,7 +623,7 @@ class Report:
         for gen in self.ungenerated:
             out.append(f"  NOT GENERATED: it changes {_some(gen.reads)}, which {gen.action} reads, and no "
                        "result kept on this machine or at the fleet's site says the generator takes it")
-            out.append(f"  to land it: bx --action {gen.action}, once; where it passes, git restore -- "
+            out.append(f"  to land it: bx --actions -- {gen.action}, once; where it passes, git restore -- "
                        f"{shlex.join(gen.writes)} (the integrator writes it){' or commit it' if gen.held else ''}, "
                        "and land again")
         for finding in self.sized:
@@ -3016,7 +3016,7 @@ def selftest() -> int:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as why:
             rc = run_check(root, str(binder), False, False, sources, gen, (), str(fleet))
         expect("the check refuses it, and gives the command", rc == EXIT_FAIL and "NOT GENERATED: it changes src/a" in
-               why.getvalue() and f"bx --action {REGEN}" in why.getvalue(), (rc, why.getvalue()))
+               why.getvalue() and f"bx --actions -- {REGEN}," in why.getvalue(), (rc, why.getvalue()))
         # Two generators, each asked by its own name of what it reads. Red when the second is not asked, when one
         # kept result speaks for both, or when the files of one that cannot be told stale are taken for evidence.
         at(gen)
@@ -3028,7 +3028,7 @@ def selftest() -> int:
             [Ungenerated(chart, ["src/shared/x"], ["tla/A.tla", "tla/B C.tla"], False)], ""), got)
         said_so = Report(gen, both, ungenerated=got[0]).lines()
         expect("and what to do is said by its own files, which nobody commits", any(
-            ln == f"  to land it: bx --action {chart}, once; where it passes, git restore -- tla/A.tla 'tla/B C.tla' "
+            ln == f"  to land it: bx --actions -- {chart}, once; where it passes, git restore -- tla/A.tla 'tla/B C.tla' "
                   "(the integrator writes it), and land again" for ln in said_so), said_so)
         Path(f"{fleet}.end.{chart}").write_text("3\n", encoding="utf-8")
         got = takes(both)
