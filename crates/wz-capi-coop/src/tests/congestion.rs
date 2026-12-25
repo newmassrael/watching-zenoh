@@ -3071,6 +3071,112 @@ mod stalled_link {
         });
     }
 
+    /// A declaration one face's link has no room for is told to the other face as it is made, and to
+    /// the first once its link has room, once each. CONTROL: the second face's peer has heard it
+    /// before the first link is given room. Turned red by a face marked owed what another face's
+    /// link had no room for, or one that took it told it again (`Replays::tell_made_faces`,
+    /// `Replays::owe_made`).
+    #[cfg(all(feature = "listen", not(wz_told_at_once)))]
+    #[test]
+    fn a_declaration_one_face_has_no_room_for_is_told_to_the_other_as_it_is_made() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xce);
+            sender
+                .attach_face(&format!("tcp/{SECOND_AT}"))
+                .expect("the second stand-in is dialled");
+            sim.steps_until(&sender, 0, "both faces to be up", || sender.faces_up() == 2);
+            sim.rest(&sender);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let heard =
+                || [&stalled, &reading].map(|peer| peer.seen(|seen| seen.subscribers.len()));
+            let before = heard();
+            subscribe(&sender, "demo/stall/two").expect("the subscriber is declared");
+            sim.turn();
+            assert_eq!(
+                heard(),
+                [before[0], before[1] + 1],
+                "CONTROL: the link with room is told it as it is made (seed {seed:#x})"
+            );
+            assert!(rested_with_room(&sim, &sender), "the session is kept");
+            assert_eq!(
+                heard(),
+                before.map(|heard| heard + 1),
+                "each is told it once (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// A declaration made while its face still owes an earlier one goes after it, though the link
+    /// has room again by then and the face was not read in between. CONTROL: the link had no room
+    /// for the first. Turned red by a face that owes something told a new declaration straight
+    /// (`Replays::takes_changes` read for no debt in `Replays::tell_made_faces`).
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_declaration_behind_an_owed_one_goes_after_it() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xcf);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let before = peer.seen(|seen| seen.subscribers.len());
+            subscribe(&sender, "demo/stall/first").expect("the first is declared");
+            assert_eq!(
+                peer.seen(|seen| seen.subscribers.len()),
+                before,
+                "CONTROL: the first is owed (seed {seed:#x})"
+            );
+            sim.give_room(STAND_IN_AT);
+            subscribe(&sender, "demo/stall/second").expect("the second is declared");
+            sim.rest(&sender);
+            let told = peer.seen(|seen| seen.subscribers[before..].to_vec());
+            assert_eq!(
+                told.len(),
+                2,
+                "each is told once: {told:?} (seed {seed:#x})"
+            );
+            assert!(
+                told[0] < told[1],
+                "in the order they were made: {told:?} (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// A declaration each link takes as it is made leaves no face owing, so no face is walked for
+    /// what it is owed. CONTROL: one whose link has no room is owed, and walked for. Turned red by
+    /// a declaration marked owed before it is offered to a link (`Replays::hand_declared`).
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_declaration_its_link_takes_is_walked_for_by_none() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xd1);
+            let walks = || sender.takes.owed_walks.load(Relaxed);
+            let before = (walks(), peer.seen(|seen| seen.subscribers.len()));
+            subscribe(&sender, "demo/stall/taken").expect("the subscriber is declared");
+            assert_eq!(walks(), before.0, "none is owed anything (seed {seed:#x})");
+            sim.rest(&sender);
+            assert_eq!(
+                peer.seen(|seen| seen.subscribers.len()),
+                before.1 + 1,
+                "the peer is told it (seed {seed:#x})"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let before = walks();
+            subscribe(&sender, "demo/stall/owed").expect("the subscriber is declared");
+            assert!(walks() > before, "CONTROL: it is owed (seed {seed:#x})");
+            assert!(rested_with_room(&sim, &sender), "the session is kept");
+        });
+    }
+
     /// A retraction whose link has no room for it waits for none, in every form, as a declaration:
     /// the subscriber declared while the link had room is retracted with no room, the face is owed
     /// the retraction, and the peer reads it once the link has room again. CONTROL: the declaration

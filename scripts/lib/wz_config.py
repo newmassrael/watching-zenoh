@@ -382,6 +382,10 @@ CAPS_RS =ROOT / "crates" / "wz-session-core" / "src" / "caps.rs"
 # The configuration-aware derivation's own spelling of the vocabulary and of `[os] always`
 # (docs/target-build-contract.md T9), held to this declaration by `--check`.
 OPEN_FACILITIES_RS = ROOT / "crates" / "wz-session-core" / "src" / "facilities.rs"
+#: Where the headers of wz's own C doors live (`zext.h`, its `zext/` headers, `zext_spi.h` and
+#: `zext_testing.h`), a path from the root: the one name the tools read it by. A shell script finds
+#: it with `scripts/lib/zext-include.sh`.
+ZEXT_INCLUDE = "crates/wz-capi-port/include"
 MANIFESTS = {
     "pico": ROOT / "crates" / "wz-capi-pico" / "Cargo.toml",
     "c": ROOT / "crates" / "wz-capi-c" / "Cargo.toml",
@@ -4269,7 +4273,7 @@ ZEXT_LIMIT_PREFIX = "ZEXT_LIMIT_"
 ZEXT_LIMIT_DEFINE_RE = re.compile(r"^\s*#\s*define\s+(ZEXT_LIMIT_[A-Z0-9_]+)\b", re.M)
 ZEXT_LIMIT_TOKEN_RE = re.compile(r"\bZEXT_LIMIT_[A-Z0-9_]*[A-Z0-9]\b")
 
-#: wz's test hooks, the doors of `crates/wz-capi-core/include/zext_testing.h` (rule H4 of
+#: wz's test hooks, the doors of `crates/wz-capi-port/include/zext_testing.h` (rule H4 of
 #: docs/design/zext-conventions.md): every capability of a test door implies it, and no package has it.
 TEST_DOORS = "testing-doors"
 #: The feature a crate hands its test world or its test hooks to the tests above it by, in every

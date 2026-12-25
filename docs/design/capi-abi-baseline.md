@@ -394,7 +394,7 @@ readings of the same facts that drift apart.
 
 | Field | Meaning | The core's value |
 |---|---|---|
-| `roots` | include directories searched in order; a declaration in them is the population's | `vendor/zenoh-pico/include`, `crates/wz-capi-core/include` |
+| `roots` | include directories searched in order; a declaration in them is the population's | `vendor/zenoh-pico/include`, `crates/wz-capi-port/include` |
 | `overlay` | generated headers, written ahead of the roots and counted with them | the arm's `zenoh-pico/config.h` |
 | `search` | include directories searched after the roots; their declarations are not the population's | none |
 | `entries` | the headers a program includes, in order | `zenoh-pico.h`, `zext.h`, `zext_spi.h` |
@@ -404,7 +404,7 @@ readings of the same facts that drift apart.
 | `std`, `flags` | the language standard and any other compile flag | `gnu11`, none |
 | `target` | one of the gate's targets (section 3), with its flags | each target in turn |
 | `prelude` | text before the entries | the Windows target's system headers and its `__asm__` rename |
-| `rule_roots` | the directories whose headers the header rules (section 9) hold | `crates/wz-capi-core/include` |
+| `rule_roots` | the directories whose headers the header rules (section 9) hold | `crates/wz-capi-port/include` |
 
 Every place the probe read a fixed prefix now reads the population's; the baseline's own rules (the
 erratum's public types, the header rules) keep the core's. The AST dump's filter is the
