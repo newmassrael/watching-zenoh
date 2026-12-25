@@ -9288,6 +9288,80 @@
       "carry_forward_bullets": [
         "scripts/pico-compare.sh reads a failed build of its own beside build-evidence.sh, unread here"
       ]
+    },
+    "Round 7718": {
+      "decision_summary": "Records that lie whole in one place of a stream are read on there: the place is held once and let go of once, and not once for each reply. The frames under a callback do not move, and the images take no more static memory.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/stream_link.rs: a receive goes on in the place the last one left a batch in, and a link dropped or closed meanwhile lets go of it or waits for it",
+        "crates/wz-session-core/src/face_read/walk.rs: a record is let go of with whether the walk reads on, and a walk that ends before the link's input did says so once",
+        "docs/size/steps/session2-stack.md: section 9.15, and 9.14's sentence on the row's room corrected"
+      ],
+      "verification_bullets": [
+        "the tip is 7cd403794a9 over 7056f5263f6, its code at 29c6441c7ad",
+        "measured by the measuring lane at 29c6441c7ad, 74 cells of the default form: 56 down, 16 the same, 2 up by 5; no peak of the stack moves against 7056f5263f6",
+        "one thread, 16 queries: query-stream 213,035 to 206,344; stream-query-policy and stream-querier-policy win again; stream-reply-error 196,840 still loses to 190,593",
+        "images over 7056f5263f6: nostd +48, pdef -36, api -36, static RAM 0",
+        "tests by name filter: wz-runtime-coop stream_link 124 passed with all features; wz-session-core face_read rc 0 with all features",
+        "wz-capi-coop tests:: with its default features and the full set of mine: 1,745 passed, 1 failed, a_round_trip_costs_each_side_one_wait_one_read_and_one_write, which failed before this step too",
+        "the same without its default features: 1,558 passed, 1 failed, a_filter_and_a_listener_count_the_peers_of_every_face, which asks for a listener that form does not build",
+        "clippy of wz-runtime-coop with all features, rc 0; the static gates 0; land_preflight rc 0",
+        "not run: clippy of wz-session-core and wz-capi-coop, the lend-only form of the core, the narrow form of wz-capi-coop, and the new tests against a changed line"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "stream-reply-error with one thread loses by 6,247 instructions, and session 2's peak is 64 and 96 bytes over 1ad0159f047's; both are the next steps' of section 9.15."
+      ]
+    },
+    "Round 7719": {
+      "decision_summary": "What an Interest of mode final ends depends on who sent it, and B-INT-3 says so now. No new\ndeclaration follows it. A client is still sent the undeclaration of what was declared to it before,\nwhich a peer is not. The definition stops both for all; the pinned implementation does it as said\nhere, and for a reason: a client that read no undeclaration would go on holding the id of an entity\nthat has ended. TP-INT-5 asks for that undeclaration instead of its absence, and all six libraries\nsend it.",
+      "changes_bullets": [
+        "B-INT-3: the undeclaration after mode final parts by role; its issue names the lines of the pinned implementation for each.",
+        "TP-INT-5: passes on the undeclaration of the declared id, with no interest id; its records are of that verdict.",
+        "unasked.toml: the rule for a peer, as the lower tester of the cases is a client.",
+        "The records test asks for a passing record of every case again.",
+        "The made implementation holds what it told past the Interest; the fault that forgets it fails."
+      ],
+      "verification_bullets": [
+        "The live run of all 54 cases on six libraries, over a main with the taken-over router's mend: 2 passed.",
+        "cargo test -p wz-conformance-suite tests: 163 passed; -p wz-conformance-run tests: 73 passed; the records: 4 passed.",
+        "clippy -D warnings of wz-conformance-run; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "zenoh-pico's libraries are to be left out of the cases of an Interest by a PICS item, not failed; it comes with version 5 of the test management protocol, which carries the item.",
+        "No case asks as a peer."
+      ]
+    },
+    "Round 7720": {
+      "decision_summary": "A session holds a bounded number of declarations of each kind from a peer. One past them was refused and counted, and nothing said so; for a liveliness token that also cost a history: an advanced subscriber that asks late publishers for theirs was never told of the publisher, so it neither asked nor said that it had not. Both are paid here. A build with the log says a refused declaration by its kind, with what the session then does without it, at the first and at each doubling. And a refused token whose key can be read is told to the advanced subscribers it reaches, and to nobody else: each owes one get of every publisher's history, the debt a get refused for want of a row already makes, so however many tokens are refused while that get is out, one more get after it answers them all. A liveliness subscriber of the program is still told of the tokens held only, since a refused token's going could not be told to it.",
+      "changes_bullets": [
+        "Dropped::Declaration: the log names a declaration a face's rows refused, by kind, with what follows from it",
+        "column::Entry::TokenMissed: the cooperative engine tells an advanced subscriber's machine of a token it has no row for; the machine owes one get of every history",
+        "The reading stands in the cooperative engine's lend_token under the advanced plane, so a build without it pays nothing",
+        "The advanced subscriber ends a get that was not asked by one body, finish_get, where two were written"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, features advanced,ticker,query,queryable,liveliness,push: tests::dropped, tests::advanced, tests::liveliness, tests::column and get_room, 44 passed",
+        "wz-ext-pubsub, all features: advanced_subscriber, 191 passed",
+        "wz-session-core, all features: dropped, liveliness_subscriber, slot_observer and peer_tables, 157 passed, on the commit before the last, which does not touch that crate",
+        "clippy with -D warnings, all targets, rc 0: wz-capi-coop in the forms with read-team and listen, with all features and with liveliness,push,ticker; wz-ext-pubsub with all features; on the commit before the last, wz-capi-coop by default and wz-session-core by default and with all features",
+        "Sizes against the merge base: nostd 0, pico default 0, api +344, ship +384 bytes of flash; RAM 0 in all four",
+        "The static gates and the landing preflight of the tip pass",
+        "Not run: the new tests under a mutation of the lines they name; the entities form of the fact owner gate, which this tree does not know"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A token whose key is longer than a row's text, or names an alias the session does not hold, reaches no subscriber: the first is told in the log, the second is only marked as missed",
+        "A publisher whose token was refused is not marked alive, so its going is not noticed as one held is",
+        "The rows of a peer's declarations are still a fixed number of the build; sizing them at the open is the next step of this lane",
+        "No test drives a refused token from a member of a multicast group"
+      ]
     }
   },
   "inventory_entries": {
