@@ -2714,3 +2714,7 @@ change = "I3ab0ec8ea9f3efd94c5a657d2eb9e7969feee085"
 [[landed]]
 step = "LC-K9"
 change = "I8e735d9fcffe4d1879e810158cf61924a4db4c14"
+
+[[landed]]
+step = "cfg-L2"
+change = "Ibffad68a3254c44a9091bf845fdf3a113cf34139"
