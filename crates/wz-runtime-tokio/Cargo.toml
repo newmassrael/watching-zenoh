@@ -2477,8 +2477,8 @@ wz-session-core = { path = "../wz-session-core", features = [
     "carries-interest-answer",
     "carries-zenoh-session-rules",
 ] }
-# R311oa — generate a self-signed cert + key pair for the TLS loopback e2e
-# (tests/tls_e2e.rs): the acceptor's rustls ServerConfig needs a cert chain +
+# R311oa — generate a self-signed cert + key pair for the secure links' loopback
+# tests: the acceptor's rustls ServerConfig needs a cert chain +
 # private key, and the dialer's ClientConfig must trust that cert (added to a
 # fresh root store, server name "localhost"). Production cert material for the
 # encrypted links comes from the app. R2798 — the ONE exception is the reliable

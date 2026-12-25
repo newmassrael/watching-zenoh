@@ -55,7 +55,7 @@ use wz_session_core::locator::parse_any_locator;
 
 const USER: &[u8] = b"alice";
 const PASSWORD: &[u8] = b"s3cret";
-/// Iteration cap for the real-TCP open loops (matches accept_and_open_session.rs).
+/// Iteration cap for the real-TCP open loops.
 const ITER_CAP_OPEN: usize = 64;
 
 /// The initiator's parameters: the fixture's, of another node than the responder's, which refuses
@@ -550,8 +550,7 @@ async fn usrpwd_bad_password_rejects_and_tears_down_the_responder() {
 /// `connect_and_open_session_with_auth`, both with a matching usrpwd dispatch.
 /// This closes the review's C1: the responder auth path is no longer
 /// test-double-only — the actual production accept seam authenticates a real
-/// initiator over a real socket. Mirrors `accept_and_open_session.rs`'s
-/// happy-path pairing, with auth on both sides.
+/// initiator over a real socket. Auth is on both sides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn usrpwd_production_open_seams_authenticate_over_real_tcp() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

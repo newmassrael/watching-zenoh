@@ -718,8 +718,7 @@ impl RefusingPort {
 
 /// R311of — the loopback TLS config pair: one self-signed `localhost` cert the
 /// server presents and the client trusts (added to a fresh root store). The
-/// SSOT for every wz-runtime-tokio TLS e2e — `tls_e2e` and the
-/// `session_reconnect_e2e` `tls_reconnect` module — which previously copy-pasted this 26-line cert-generation block. Both
+/// `tls_reconnect` module of wz-runtime-tokio's `session_reconnect_e2e` dials under it. Both
 /// configs pin the `ring` crypto provider explicitly so the test does not
 /// depend on a process-default provider being installed. Returns pure rustls
 /// types and touches no wz type, so it carries no wz-runtime-tokio feature;
