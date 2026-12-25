@@ -4206,8 +4206,9 @@ impl<
         self.moves
     }
 
-    /// Count one reach of a face or a port to change it ([`Self::moves`]).
-    fn moved(&mut self) {
+    /// Count one reach of a face or a port to change it ([`Self::moves`]): an owner that reached a
+    /// face uncounted, and left it something a reader of the count follows, says so here.
+    pub fn moved(&mut self) {
         self.moves = self.moves.wrapping_add(1);
     }
 

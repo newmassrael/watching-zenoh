@@ -109,7 +109,23 @@ mod host {
             Entropy,
         >;
     pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
+    /// The host's clock.
+    #[cfg(not(all(
+        any(test, feature = "test-support"),
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    )))]
     pub(super) type Clock = wz_runtime_posix::host::Clock;
+    /// The tests' own in a build that has their simulated world: the host's clock but for a
+    /// session of the world, which stamps by the world's.
+    #[cfg(all(
+        any(test, feature = "test-support"),
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    pub(super) type Clock = crate::api::sim_world::Clock;
     /// The host's random source, which the session's links draw from.
     #[cfg(not(all(
         any(test, feature = "test-support"),
@@ -149,8 +165,24 @@ mod host {
             .waited_by_owner()
     }
 
+    #[cfg(not(all(
+        any(test, feature = "test-support"),
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    )))]
     pub(super) fn clock() -> Clock {
         wz_runtime_posix::host::Clock
+    }
+
+    #[cfg(all(
+        any(test, feature = "test-support"),
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    pub(super) fn clock() -> Clock {
+        crate::api::sim_world::Clock::of_the_open()
     }
 
     #[cfg(not(all(
@@ -1320,6 +1352,11 @@ impl CoopSession {
         SessionApi::node_timestamp(self.drive.engine_ref())
             .as_ref()
             .and_then(port_glue::timestamp_from)
+    }
+
+    /// The wall clock's time the session's own clock tells, or `None` where it is the host's.
+    pub(super) fn wall_time(&self) -> Option<uhlc::NTP64> {
+        SessionApi::wall_ntp64(self.drive.engine_ref()).map(uhlc::NTP64)
     }
 
     /// What holds the engine, which a host of zenoh-ext's entities declares them on
