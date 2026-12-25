@@ -59,7 +59,7 @@
 #                                             opprofile's counts on a machine shared with other work: the same runs,
 #                                             with a run whose count ended past its time tried again and never
 #                                             taken (THE COUNT ON ANY MACHINE, opprofile below); the run's record,
-#                                             per-op.tsv, waits.tsv, functions.tsv and report also left under
+#                                             per-op.tsv, waits.tsv, functions.tsv, parts.tsv and report also left under
 #                                             target/pico-compare/opcount-last/<host>/, which
 #                                             scripts/host-bench/opcount_agree.py reads two of
 #   scripts/pico-compare.sh opcount-pair <commit> [ops] [size]
@@ -2713,6 +2713,12 @@ subprofile_c() {
 # same library. The smaller count of the get is 400 for that, a get every 50 ms, so that no wait of its span ends by
 # its time.
 #
+# THE PARTS OF AN OPEN. An open's line holds the call, the close, and what the session's read task did beside them, so
+# a close that costs more moved the figure of the open. Beside the line each arm's is cut in the three
+# (opprofile_parts): the call and the close are what the program's thread executed inside the one function of
+# op_probe.c each is, read from the same two callgrind files, and `beside` is the rest, the read task and the loop. The
+# parts add up to the line. Left as parts.tsv and in report.txt.
+#
 # THE COUNT ON ANY MACHINE (opcount). callgrind counts the instructions a program executed and not the time they
 # took: valgrind runs the program's threads one at a time and gives it a CPUID of its own, one of a few fixed tables
 # chosen by flags of the host (valgrind_cpuid in record.txt), so a neighbour on the machine moves no count by being
@@ -2730,7 +2736,7 @@ subprofile_c() {
 # what the tolerance of scripts/host-bench/opcount_agree.py is for, which reads two runs of one tree, on two
 # machines, against each other cell by cell. record.txt names the instrument a count depends on besides the tree:
 # the C library, valgrind, the CPUID class, the compilers and each counted binary's SHA-256. opcount leaves the
-# run's record.txt, per-op.tsv, waits.tsv, functions.tsv and report.txt under target/pico-compare/opcount-last/<host>/,
+# run's record.txt, per-op.tsv, waits.tsv, functions.tsv, parts.tsv and report.txt under target/pico-compare/opcount-last/<host>/,
 # emptied at its start, which `bx --command pico-opcount` brings back beside the other machines' runs.
 #
 # THE PAIR OF COUNTS (opcount-pair). A count says what a change cost only beside one read with the same instrument, and
@@ -3193,6 +3199,7 @@ opprofile_role() {
         return 0
     fi
     opprofile_waits "$op" "$variant" op "$ops" "$lo.callgrind" "$hi.callgrind" "$run"
+    [ "$op" != open ] || opprofile_parts "$op" "$variant" "$ops" "$lo.callgrind" "$hi.callgrind" "$run"
     echo "  op=$op arm=$variant role=op: top 20 functions by Ir per operation, self (inclusive=no):"
     opprofile_tables "$ops" "$lo" "$hi" "$lo.callgrind" "$hi.callgrind"
     return 0
@@ -3209,6 +3216,16 @@ opprofile_waits() {
     python3 -I "$root/scripts/lib/opcount_waits.py" --lo "$lo" --hi "$hi" --ops "$ops" --op "$op" --arm "$variant" \
         --role "$role" --tsv "$run/waits.tsv" --functions "$run/functions.tsv" 2>&1 \
         || echo "  op=$op arm=$variant role=$role: its waits were not read, so it has no row in waits.tsv"
+}
+
+# opprofile_parts <op> <variant> <ops> <lo file> <hi file> <run>: the op role's line of one arm, any of them, by part
+# (THE PARTS OF AN OPEN above), appended to <run>/parts.tsv. A reading aid beside the line, which is the parts' sum: a
+# read the reader refuses is said and changes no exit status.
+opprofile_parts() {
+    local op="$1" variant="$2" ops="$3" lo="$4" hi="$5" run="$6"
+    python3 -I "$root/scripts/lib/opcount_waits.py" --lo "$lo" --hi "$hi" --ops "$ops" --op "$op" --arm "$variant" \
+        --parts "$run/parts.tsv" 2>&1 \
+        || echo "  op=$op arm=$variant role=op: its parts were not read, so it has no row in parts.tsv"
 }
 
 # opprofile_threads <op> <variant> <lo stem> <hi stem> <ops> <base> <count> <run>: the op role's line of one arm by
@@ -3536,6 +3553,7 @@ opprofile() {
     : >"$run/per-op.tsv"
     : >"$run/waits.tsv"
     : >"$run/functions.tsv"
+    : >"$run/parts.tsv"
     last="$WZ_ARTIFACTS/target/pico-compare/opcount-last/$(hostname)"
     if opprofile_count_only; then
         rm -rf "$last"
@@ -3615,10 +3633,10 @@ opprofile() {
         fi
     done
     opprofile_summary "$run/per-op.tsv" | tee -a "$run/report.txt"
-    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, functions.tsv, each run's files)"
+    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, functions.tsv, parts.tsv, each run's files)"
     if opprofile_count_only; then
-        cp "$run/record.txt" "$run/per-op.tsv" "$run/waits.tsv" "$run/functions.tsv" "$run/report.txt" "$last/"
-        echo "pico-compare: opcount: record.txt, per-op.tsv, waits.tsv, functions.tsv and report.txt also in $last"
+        cp "$run/record.txt" "$run/per-op.tsv" "$run/waits.tsv" "$run/functions.tsv" "$run/parts.tsv" "$run/report.txt" "$last/"
+        echo "pico-compare: opcount: record.txt, per-op.tsv, waits.tsv, functions.tsv, parts.tsv and report.txt also in $last"
     fi
     return "$status"
 }
@@ -5234,6 +5252,17 @@ selftest() {
     held="$(opprofile_waits get W op 2 "$dir/calls.callgrind" "$dir/waits-14.callgrind" "$dir" | tail -n 1)"
     selftest_check "opprofile_waits: a run that does not read is said and leaves no row" \
         "$held/$(wc -l <"$dir/waits.tsv")" "  op=get arm=W role=op: its waits were not read, so it has no row in waits.tsv/1"
+    for n in 2 4; do
+        printf '%s\n' 'events: Ir' "summary: $((100 * n))" 'fn=(1) op_open' "0 $((5 * n))" 'cfn=(2) opens_session' \
+            "calls=$n 0" "0 $((60 * n))" 'cfn=(3) closes_session' "calls=$n 0" "0 $((25 * n))" 'fn=(2)' "0 $((60 * n))" \
+            'fn=(3)' "0 $((25 * n))" 'fn=(4) read_task' "0 $((10 * n))" >"$dir/parts-$n.callgrind"
+    done
+    held="$(opprofile_parts open P 2 "$dir/parts-2.callgrind" "$dir/parts-4.callgrind" "$dir")"
+    selftest_check "opprofile_parts: an open's call, its close and what lies beside them, of any arm" \
+        "$(tr '\t\n' ' /' <"$dir/parts.tsv")" "open P call 60.0/open P close 25.0/open P beside 15.0/"
+    held="$(opprofile_parts open W 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir" | tail -n 1)"
+    selftest_check "opprofile_parts: a run that entered no part of it is said and leaves no row" \
+        "$held/$(wc -l <"$dir/parts.tsv")" "  op=open arm=W role=op: its parts were not read, so it has no row in parts.tsv/3"
     printf '%s\n' 'op_probe: ready' 'op_probe op=get done=3' '==7== I   refs:      12' >"$dir/said"
     selftest_check "bench_said reads a program's own last line past valgrind's" \
         "$(bench_said "$dir/said")" "op_probe op=get done=3"
