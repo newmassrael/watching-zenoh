@@ -350,7 +350,9 @@ A lane of `ci.yml` alone is answered by a run of that workflow or by nothing. Of
 push runs on main 58 were cancelled by the next landing's and the other two had not ended, and
 a push run holds the jobs of the push tier alone. The others are its night's: of its seven
 nights since 2026-12-14 four were cancelled, and of the 48 jobs of the newest (51561790474,
-32 hours old) 9 were cancelled. Fifteen of its lanes had no answer in any run that was looked at.
+32 hours old) 9 were cancelled. Of the lanes no fleet set asked for, twelve had no answer in that
+night (B2, Bc, C1ay, C1ba, C1bb, C1bc, C1m, C1n, C1nh, C1ns, E6c, E6d), and C1nh and C1ns had none
+in any of the five newest nights that ended.
 
 **The set.** `[checks.postsubmit-rest]` judges the lanes that no other set after a landing
 judges and `nightly.yml` does not run: 169 of the 221, `mutation.yml`'s one among them, and C1st,
@@ -359,7 +361,8 @@ whose night job reaches GitHub's limit before its step. They are read from `lane
 them with no list to write it in. The lanes of class S are left out, since one run is no
 answer of theirs.
 
-**A turn.** The lanes that waited longest, one never judged first, each whole, until 8 units
+**A turn.** The lanes that waited longest, one never judged first (of those the twelve above
+first, `REST_FIRST`), each whole, until 8 units
 moved since their last answer; between 01:00 and 07:00 in Korea 8 for each hour left. What
 moved is said by the lane's digest, and what was answered by bx's account, so no record of its
 own is kept. A red waits its turn as a pass does: it is asked for at once by its name.

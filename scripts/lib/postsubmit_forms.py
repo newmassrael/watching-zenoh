@@ -38,7 +38,7 @@ landing runs it: zenoh on the cooperative engine (E19), C0s, the tests of the st
 programs of zenoh-pico and of the conformance suite's upper tester against wz's pico library (E), the suite's upper
 testers above every library, zenoh-c among them (C1ut), upstream's own tests over that engine (Z8c), whose hosted night
 has no hour of its own, and the two shards of Layer C1 that its run leaves out: the tests of `zenoh` and `zenoh-ext` (C1zen)
-and those of `wz-capture` (C1cap), which the change run alone judged.
+and those of `wz-capture` (C1cap), which no push run judges.
 Every other lane that `nightly.yml` does not run goes round in a set of its own (`--plan-rest`, `rest_of`): `ci.yml` alone judged
 them, whose last 60 push runs ended without an answer on 2026-12-26 and whose night ended three times in the two weeks before. A turn takes the lanes that have
 waited longest, one never judged first, each whole, until `REST` of their units moved since their last answer, and by night as
@@ -161,6 +161,9 @@ WAITING_LANES = ("C1bzr",)
 #: The lanes of the hosted night that it gives no answer of: C1st's job, which holds the C ABI's lanes, reached GitHub's limit
 #: of 360 minutes before that lane's step.
 NIGHT_LEAVES = ("C1st",)
+#: Of the other lanes never judged here, the ones to begin with: the first two had no answer in the five newest nights of ci.yml
+#: that had ended on 2026-12-26, and the others none in the newest. It says nothing of a lane once it has an answer here.
+REST_FIRST = ("C1nh", "C1ns", "B2", "Bc", "C1ay", "C1ba", "C1bb", "C1bc", "C1m", "C1n", "E6c", "E6d")
 #: How many units a turn of every other lane takes by day, and for each hour left of the night. A first value, to be moved by
 #: what its first turns take: the jobs of those lanes took some 17 hours of hosted machines together (2026-12-24), five
 #: minutes a unit, so eight are a turn of some twenty minutes on two machines.
@@ -428,7 +431,7 @@ def rest_here() -> list[str]:
 
 
 def plan_rest(tip: str, known: dict[str, Last], rest: list[str], lanes: Callable[[list[str]], list[dict]], places: int,
-              tell: Callable[[str], None] = lambda _: None) -> list[dict]:
+              tell: Callable[[str], None] = lambda _: None, first: Iterable[str] = REST_FIRST) -> list[dict]:
     """The units of a turn of the set of the lanes `rest` at `tip`, as the lines of a bx plan: the lanes that waited longest, each
     whole, until `places` units or more moved since their last answer."""
     # A lane's last answer is the latest of its units': one the tree no longer has would keep its lane the oldest for good.
@@ -436,7 +439,8 @@ def plan_rest(tip: str, known: dict[str, Last], rest: list[str], lanes: Callable
     for unit, of_unit in known.items():
         lane = ledger.split_id(unit)[0]
         last[lane] = max(last.get(lane, 0.0), of_unit.at)
-    waiting = sorted(rest, key=lambda lane: last.get(lane, 0.0))
+    order = {lane: n for n, lane in enumerate(first)}
+    waiting = sorted(rest, key=lambda lane: (last.get(lane, 0.0), order.get(lane, len(order))))
     tell(f"{sum(not last.get(lane) for lane in rest)} of {len(rest)} lane(s) never judged here")
     out: list[dict] = []
     look = places
@@ -1385,6 +1389,9 @@ def selftest() -> int:
         old = "\n".join(line(u, **pass_at(at, "older")) for u, at in aged.items())
         expect("of the other lanes those never judged are first, a parted one whole, and no more are read than have room",
                rest_turn("", 2) == (["R1", "R2:a", "R2:b", "R2:c"], [["R1", "R2"]], "4 of 4 lane(s) never judged here"), rest_turn("", 2))
+        expect("of those never judged the named ones begin, in their order, and a name is none before an older answer",
+               [plan_rest(tip, known_units(text), list(of_rest), rest_rows, 1, first=("R4", "R3"))[0]["name"] for text in ("", old)] == ["R4", "R4"]
+               and plan_rest(tip, known_units(old), list(of_rest), rest_rows, 1, first=("R3",))[0]["name"] == "R4")
         expect("then the one whose last answer is oldest", rest_turn(old, 1)[0] == ["R4"] and rest_turn(old, 2)[0] == ["R4", "R2:a", "R2:b", "R2:c"],
                rest_turn(old, 2))
         expect("a unit the tree lost does not hold its lane the oldest", rest_turn(old + "\n" + line("R3:gone", **pass_at(0.5, "older")), 1)[0] == ["R4"])
@@ -1400,7 +1407,8 @@ def selftest() -> int:
         expect("the other lanes are those no set here and no night answers", rest_of(every_kind, ["R3", *NIGHT_LEAVES]) == ["R1", *NIGHT_LEAVES],
                rest_of(every_kind, ["R3", *NIGHT_LEAVES]))
         here = rest_here()
-        expect("of this tree there are some, the ones the night leaves among them", len(here) > len(LANES) and set(NIGHT_LEAVES) <= set(here), here)
+        # Red if a lane named here is no lane of the tree, so that a name says nothing.
+        expect("of this tree there are some, the ones named here among them", len(here) > len(LANES) and {*NIGHT_LEAVES, *REST_FIRST} <= set(here), here)
 
         def rest_said(env: dict[str, str], *names: str, now: float = 0.0) -> tuple[int, list[str], str]:
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
