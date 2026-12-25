@@ -501,14 +501,16 @@ impl Rows<'_> {
     }
 }
 
-/// Asks everything of the upper tester `program`, and holds its answers, row by row, to those the
-/// suite's file states of the tester `of`. The answers, a line a row, are handed back for a test
-/// that has two of them.
-pub fn holds(of: &str, program: &Path) -> Vec<String> {
+/// Asks everything of the upper tester `of` of the suite's file, the program its fixture builds, and
+/// holds its answers, row by row, to those the file states of it. The answers, a line a row, are
+/// handed back for a test that has two of them.
+pub fn holds(of: &str) -> Vec<String> {
     let file = UpperTesterFile::committed().expect("the suite's file of the upper testers");
     let tester = file.tester(of).expect("a tester the suite's file names");
     let expected = file.rows_of(tester);
-    let upper = UpperTester::started(program, &tester.implementation, tester.abi.as_deref());
+    let fixture = tester.fixture.as_deref().expect("a tester that is written");
+    let program = wz_codegen_build::ensure_fixture(fixture);
+    let upper = UpperTester::started(&program, &tester.implementation, tester.abi.as_deref());
     let seen = every_primitive(of, upper);
     for ((what, said), (held_what, held)) in seen.iter().zip(&expected) {
         assert_eq!(what, held_what);

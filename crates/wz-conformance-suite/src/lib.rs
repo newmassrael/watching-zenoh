@@ -48,6 +48,7 @@ pub mod ats;
 mod check;
 pub mod documents;
 pub mod names;
+pub mod programs;
 mod selection;
 pub mod structure;
 pub mod tmp_codec;
@@ -110,7 +111,7 @@ pub const WZ_RUST_MANIFEST: &str = include_str!("../../wz-zenoh/Cargo.toml");
 
 /// The manifest of the suite's upper tester above that crate, which names the build it links.
 pub const WZ_RUST_UPPER_TESTER_MANIFEST: &str =
-    include_str!("../../../conformance/ut-zenoh-wz/Cargo.toml");
+    include_str!("../../../conformance/ut-zenoh/ut-zenoh-wz/Cargo.toml");
 
 /// The format names and the one version of each this crate reads.
 pub const REQUIREMENTS_FORMAT: &str = "wz-conformance-requirements";

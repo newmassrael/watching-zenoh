@@ -29160,6 +29160,14 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}each_primitive_on_zenoh_c_and_on_wz"
+    # The one call that builds every upper tester of the suite and says where each is, which a test
+    # system reads: here, where both of upstream's C libraries are at hand.
+    wz_test_args wz-integration-tests upper_tester_programs
+    _runci_leg upper-tester-programs --after upper-tester-on-zenoh-c-and-on-wz -- _runci_guarded_test \
+        "C1cc one_call_builds_every_upper_tester_and_says_where_it_is" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}one_call_builds_every_upper_tester_and_says_where_it_is"
     # R3064 -- which nodes hold a clock: a peer holds none unless the config says so, a router
     # holds one unless it says not, and `false` wins over a router's default, spelled as the key
     # a C program names or as the `timestamping/enabled` document. Nine rows, five of them
@@ -30089,9 +30097,9 @@ layer_e19_zenoh_on_the_cooperative_engine() {
     # protocol, each answer held to its row and to what an upstream node saw.
     _runci_leg upper-tester-upstream -- _runci_guarded_test "Layer E19 (the upper tester above upstream's zenoh)" \
         cargo test --locked --manifest-path ../conformance/ut-zenoh/Cargo.toml
-    # The same program above wz's crate of that API (`conformance/ut-zenoh-wz`), held to the same rows.
+    # The same program above wz's crate of that API (`conformance/ut-zenoh/ut-zenoh-wz`), held to the same rows.
     _runci_leg upper-tester-wz -- _runci_guarded_test "Layer E19 (the upper tester above wz's zenoh)" \
-        cargo test --locked --manifest-path ../conformance/ut-zenoh-wz/Cargo.toml
+        cargo test --locked --manifest-path ../conformance/ut-zenoh/ut-zenoh-wz/Cargo.toml
     _runci_legs_close
 }
 
