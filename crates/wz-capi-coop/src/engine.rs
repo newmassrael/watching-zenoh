@@ -2958,25 +2958,28 @@ fn node_clock_bound(
 /// The node clock of the session opened with `config`, whose zid is `zid`, under `policy`, over
 /// the bound the open resolved (`bound`, [`node_clock_bound`]): the one its config asks for, over
 /// the zid as the session's ABI reads it (`wz_capi_port::SessionApi::zid`), or a disabled one where
-/// it asks for none.
+/// it asks for none. It stamps by the wall clock the session's own `clock` tells, where it tells
+/// one, and by the host's otherwise.
 #[cfg(feature = "node-clock")]
-fn node_clock_of(
+fn node_clock_of<C: ClockSource + Clone>(
+    clock: &C,
     config: &CoopConfig,
     zid: &SessionZid,
     policy: &SessionPolicy,
     bound: Option<wz_node_time::node_clock::NodeClockBound>,
 ) -> wz_node_time::node_clock::PlacedNodeHlc {
-    match (config.node_clock, bound) {
-        (Some(ask), Some(bound)) => wz_node_time::node_clock::PlacedNodeHlc::for_node_bounded(
-            &zid.to_padded(),
-            config.whatami,
-            ask.enabled,
-            policy,
-            bound,
-        )
-        .with_drop_future_timestamp(ask.drop_future_timestamp),
-        _ => wz_node_time::node_clock::PlacedNodeHlc::disabled(),
+    use wz_node_time::node_clock::PlacedNodeHlc;
+    let (Some(ask), Some(bound)) = (config.node_clock, bound) else {
+        return PlacedNodeHlc::disabled();
+    };
+    let (zid, whatami, enabled) = (zid.to_padded(), config.whatami, ask.enabled);
+    match crate::wall::told_by(clock) {
+        None => PlacedNodeHlc::for_node_bounded(&zid, whatami, enabled, policy, bound),
+        Some(wall) => {
+            PlacedNodeHlc::for_node_over_source_bounded(&zid, whatami, enabled, wall, policy, bound)
+        }
     }
+    .with_drop_future_timestamp(ask.drop_future_timestamp)
 }
 
 /// Sixteen random bytes as a zid; sixteen zero bytes, an id that names nothing, are
@@ -16785,6 +16788,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).zid).write(wire);
             #[cfg(feature = "node-clock")]
             addr_of_mut!((*at).node_clock).write(node_clock_of(
+                &core.engine.clock,
                 &core.engine.config,
                 &wire,
                 &core.engine.policy,
@@ -25974,6 +25978,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.node_clock.view().clock_stamp()
     }
 
+    /// The session's [`SessionApi::wall_ntp64`]. Asked of the clock's type first, so a session
+    /// whose clock tells none takes no lock.
+    #[cfg(feature = "node-clock")]
+    #[inline(always)]
+    pub(crate) fn wall_ntp64(&self) -> Option<u64> {
+        use wz_session_core::epoch::EpochSource;
+        if !C::tells_the_wall() {
+            return None;
+        }
+        let told = crate::wall::told_by(&self.lock().0.engine.clock)?;
+        told.try_now_ntp64().ok().map(|now| now.as_word())
+    }
+
     /// A member's key is its group's face's place and its row of the group's member table, which
     /// names it while it stands: a walk reads each member that stands throughout it once,
     /// whatever comes or goes meanwhile, in the order of the places and of the rows.
@@ -27066,6 +27083,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
         Session::node_timestamp(self)
+    }
+
+    #[cfg(feature = "node-clock")]
+    #[inline(always)]
+    fn wall_ntp64(&self) -> Option<u64> {
+        Session::wall_ntp64(self)
     }
 
     #[cfg(feature = "resource-snapshot")]

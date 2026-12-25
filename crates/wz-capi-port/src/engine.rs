@@ -1279,6 +1279,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         None
     }
 
+    /// The wall clock's time as the session's own clock tells it, an NTP64 word: what a reader of
+    /// the time asks where no stamp of the node's clock is its answer. `None`, the provided
+    /// answer, from an engine whose wall clock is the host's, which the reader then reads itself.
+    fn wall_ntp64(&self) -> Option<u64> {
+        None
+    }
+
     /// What the session's receive path has counted: the transport messages and how they were
     /// spaced, over every link under it, for the node's resource snapshot. `None` from an engine
     /// built without the `resource-snapshot` feature, which is the provided answer, and from one
