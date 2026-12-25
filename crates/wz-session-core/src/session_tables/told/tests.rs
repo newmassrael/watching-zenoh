@@ -6,7 +6,7 @@ use crate::built_tables::{of_build, Built};
 use crate::locality::Locality;
 use crate::session_tables::{
     kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, KeyexprStage, Plane, Present, TableRows,
-    Unpublished, Watching,
+    Unpublished, Watching, RETIRES,
 };
 
 /// Callbacks of tables that keep what each face was told: one word of faces.
@@ -485,6 +485,44 @@ fn a_told_keys_retraction_is_owed_to_its_faces_and_it_goes_once_they_took_it() {
             .is_none(),
         "every face took it"
     );
+}
+
+/// A told key's slot is kept as its row goes whichever way it goes: let go of by its last hold,
+/// retracted whatever holds it, and taken out as a retired one. The CONTROL is the same key told to
+/// no face, whose slot is free as the row goes. Turned red by a way that asks the told set of
+/// nothing (`keep_if_told`), whose slot the next key takes with the retraction owed.
+#[test]
+fn a_told_keys_slot_is_kept_whichever_way_its_row_goes() {
+    type Ends = fn(&mut Tables, &KeyexprDeclared);
+    let let_go: Ends = |tables, key| {
+        let _ = tables.let_go_of_keyexpr(key.handle, KeyGoes::WithRow);
+    };
+    let retract: Ends = |tables, key| {
+        assert_eq!(tables.retract_keyexpr(key.handle), Some(key.id));
+        let _ = tables.let_go_of_keyexpr(key.handle, KeyGoes::WithRow);
+    };
+    let evict: Ends = |tables, key| {
+        let row = tables.keyexpr(key.handle).expect("the row");
+        row.row().stage.set(KeyexprStage::Retired);
+        assert!(tables.evict_retired_keyexpr().is_some());
+    };
+    let ways = [let_go, retract, evict];
+    for ends in ways.into_iter().take(if RETIRES { 3 } else { 2 }) {
+        let slots = |tables: &Tables| tables.slots_of(DeclaredTable::Keyexprs).len();
+        let mut tables = faces_up();
+        let untold = declare_key(&mut tables, "demo/untold");
+        ends(&mut tables, &untold);
+        assert_eq!(slots(&tables), 0, "CONTROL");
+        let told = declare_key(&mut tables, "demo/told");
+        tell_all(&mut tables, 0);
+        ends(&mut tables, &told);
+        assert!(tables.keyexpr(told.handle).is_none(), "the row went");
+        assert_eq!(slots(&tables), 1, "its slot is kept");
+        let owed = Owed::Retraction(DeclaredRow::of(told.handle));
+        assert_eq!(owed_to(&tables, 0), Some(owed));
+        tables.settle_owed(0, owed);
+        assert_eq!(slots(&tables), 0, "let go of once told");
+    }
 }
 
 /// A face whose link came up again holds nothing: it is owed every declaration that stands and

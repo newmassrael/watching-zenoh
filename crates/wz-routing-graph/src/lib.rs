@@ -75,6 +75,9 @@
 
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 use alloc::string::{String, ToString};

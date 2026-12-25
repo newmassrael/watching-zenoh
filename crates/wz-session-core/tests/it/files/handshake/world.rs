@@ -138,6 +138,7 @@ impl SessionRuntime for TestRuntime {
     type LinkSink = TestSink;
     type Driver = dyn BoxedLinkDriver;
     type Shared<U> = Arc<U>;
+    type Settings = wz_session_core::session_settings::OwnSettings;
     type IterationWork = ();
     type KernelPeer = wz_session_core::peer_row::PeerCommon<AtomicU64>;
     type EntropyDraw = Counting;

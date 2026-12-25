@@ -119,6 +119,7 @@ zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-co
 tempfile = "3"
 # The seeds a world of the tests runs under.
 wz-host-test-support = { path = "../wz-host-test-support" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

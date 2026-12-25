@@ -61,7 +61,7 @@ fleet (BX_PRIORITY), below the integrator's judgment.
 
 The judging is main's own code. A submission's worktree moves to another commit as soon as the next item is made in
 it, and a judgment may wait an hour for its turn. So what is started there says when it is loaded (`started`),
-reads nothing of that tree after it, and hands the judging to a worktree of its own, moved to main (`own_copy`, locked so
+reads nothing of that tree after it, and hands the judging to a worktree of its own, moved to main (`preflight.own_copy`, locked so
 that no sweep takes it). Main is read again once the queue is: an item that landed in between is in neither, and
 the judging then ends 7 and is asked again at the main that holds it.
 
@@ -110,9 +110,8 @@ EXIT_OK, EXIT_USAGE, EXIT_RED, EXIT_MOVED = 0, 2, 5, 7
 #: The directory of the verdicts in the clone's common git directory, and its files.
 HOME = preflight.MAIN_RED[0]
 VERDICTS, LOG, RUNNING, WAITING, TOLD = "verdicts.json", "log", "running.lock", "waiting.lock", "told"
-#: Where the worktrees the judges run in are, below the clone's main checkout, and this one's name there. scripts/land.sh
-#: asks its `--watch`.
-COPIES, COPY = (".claude", "worktrees"), "queue-forms"
+#: The name of the worktree the judge runs in (`preflight.own_copy`). scripts/land.sh asks its `--watch`.
+COPY = "queue-forms"
 #: The descriptor a judgment started apart says it is loaded on, and how long who started it waits for the word.
 LOADED_ENV, LOADED_SECS = "WZ_FORMS_LOADED_FD", 20.0
 #: How often a judgment is asked again for a main that moved under it.
@@ -244,6 +243,8 @@ def at_tree(form: leg_forms.Form, tree: GitTree) -> leg_forms.Form | None:
             has = set(model.features) | {d.name for d in model.deps if d.optional}
             if any("/" not in f and f not in has for f in form.features):
                 return None
+        if form.run and form.run not in {f.run for f in leg_forms.shipped_forms(tree, form.root, space)}:
+            return None
         return dataclasses.replace(form, key=key)
     return None
 
@@ -335,10 +336,10 @@ def judge(root: Path, base: str, queue: list[Queued], doc: dict, now: float, clo
         for step in stacked.new:
             say(step.item, PASSED, f"{len(got.chosen)} form(s)")
         return out
-    # Asked of the preflight without a program to ask further: what it cannot say is that out/** is not whole.
+    # What the landing generates of the change is not in this tree.
     with scratch_objects(root):
         changed = sorted(preflight._touched(root, base, stacked.tip, {}))
-    stale = bool(preflight.ungenerated(root, changed, stacked.tip, None, None)[1])
+    stale = bool(preflight.to_generate(root, changed, stacked.tip))
     tips = [stacked.start, *(s.commit for s in stacked.new)]
     where = starts_failing(root, tips, [f for _, f, _ in got.broke], run)
     blamed: dict[int, list[dict]] = {}
@@ -450,37 +451,6 @@ def turn(at: Path) -> Iterator[bool]:
         yield True
 
 
-def submodules_of(copy: Path) -> None:
-    """The submodules of the worktree `copy` at the commits its checkout records, as bx lays a commit out from it."""
-    program = preflight.find_bx("bx-wt")
-    if program is None:
-        raise GitError("no bx-wt on PATH or in ~/.local/bin: it moves the submodules with the commit")
-    done = subprocess.run([program, "submodules", "--owned", str(copy)], stdin=subprocess.DEVNULL, capture_output=True,
-                          text=True, check=False)
-    if done.returncode != 0:
-        raise GitError(f"bx-wt submodules --owned {copy} ended {done.returncode}: {(done.stderr or done.stdout).strip()[-300:]}")
-
-
-def own_copy(root: Path, name: str, tip: str, submodules: Callable[[Path], None] = submodules_of) -> Path:
-    """The worktree `name` of the clone at `tip`: made the first time, moved after that, and made again where git cannot
-    move it (a move that was ended leaves its lock). Who holds the `turn` it is the copy of alone moves it."""
-    common = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip())
-    copy = common.parent.joinpath(*COPIES, name)
-    unhooked = ("-c", "core.hooksPath=/dev/null")
-    try:
-        if not (copy / ".git").is_file():
-            raise GitError("no worktree is there")
-        git(copy, *unhooked, "checkout", "-q", "--detach", "--force", tip)
-    except GitError:
-        shutil.rmtree(copy, ignore_errors=True)
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        # Twice: over the entry of a worktree that is gone, and over that entry's lock.
-        git(root, *unhooked, "worktree", "add", "-q", "--force", "--force", "--detach", "--lock", "--reason",
-            f"the copy the {name} judge runs in (scripts/lib/queue_forms.py, own_copy)", str(copy), tip)
-    submodules(copy)
-    return copy
-
-
 def fetched_main(root: Path, ref: str) -> str:
     """Main as its remote holds it now, kept under `ref`."""
     git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE,
@@ -488,7 +458,7 @@ def fetched_main(root: Path, ref: str) -> str:
     return git(root, "rev-parse", ref).decode().strip()
 
 
-def ask(root: Path, submodules: Callable[[Path], None] = submodules_of) -> int:
+def ask(root: Path, submodules: Callable[[Path], None] = preflight.submodules_of) -> int:
     """Wait for the turn, and have the queue judged by main's own copy of this file."""
     at = home(root)
     at.mkdir(exist_ok=True)
@@ -500,7 +470,7 @@ def ask(root: Path, submodules: Callable[[Path], None] = submodules_of) -> int:
         for _ in range(TRIES):
             try:
                 base = fetched_main(root, MAIN_REF)
-                copy = own_copy(root, COPY, base, submodules)
+                copy = preflight.own_copy(root, COPY, base, submodules)
             except (GitError, OSError) as err:
                 print(f"queue-forms: the queue's tip was not judged: {err}", file=sys.stderr)
                 return EXIT_USAGE
@@ -820,6 +790,10 @@ def selftest() -> int:
         expect("a form whose feature is not there yet has nothing to fail, and is not compiled",
                compiled(root, main, [form], fleet) == {form.unit_id(): True} and asked == []
                and compiled(root, fresh, [form], fleet) == {form.unit_id(): True} and len(asked) == 1, asked)
+        # Red if a commit whose program cannot check the shipped library is charged with it.
+        ships = leg_forms.Form("w", "", "engine", (), run=("python3", leg_forms.SHIPPED_PROGRAM, "--type-check-shipped", "p"))
+        expect("so has a build of the shipped library at a commit whose program does not make it",
+               compiled(root, fresh, [ships], fleet) == {ships.unit_id(): True} and len(asked) == 1, asked)
 
         # The clone's file, who is told of it, and whose turn it is.
         at = home(root)
@@ -886,7 +860,7 @@ def selftest() -> int:
         tip, code, words = asked_at("0")
         # Red if the tree of a submission, which moves on, judges the queue.
         expect("the queue is judged by main's program, in the judge's own copy of it",
-               (code, words) == (EXIT_OK, [f"--judge {tip} True"]) and laid == [root.joinpath(*COPIES, COPY)]
+               (code, words) == (EXIT_OK, [f"--judge {tip} True"]) and laid == [root.joinpath(*preflight.COPIES, COPY)]
                and git(root, "rev-parse", "HEAD").decode().strip() == main, (code, words, laid))
         tip, code, words = asked_at(f"{EXIT_MOVED} if said.read_text().count('judge') < 3 else 0")
         expect("a main that moved under a judging is asked again", (code, words) == (EXIT_OK, [f"--judge {tip} True"] * 3), (code, words))
@@ -894,7 +868,7 @@ def selftest() -> int:
         expect("and not without end", (code, len(words)) == (EXIT_USAGE, TRIES), (code, words))
         expect("how a judging ended is said", asked_at(str(EXIT_USAGE))[1] == EXIT_USAGE)
         # Red if a copy left with a file changed, or by a move that was ended, is judged by or ends every judging after it.
-        copy = root.joinpath(*COPIES, COPY)
+        copy = root.joinpath(*preflight.COPIES, COPY)
         (copy / "scripts/lib/queue_forms.py").write_text("raise SystemExit(9)\n", encoding="utf-8")
         tip, code, words = asked_at("0")
         expect("a copy moves to main whatever it was left with", (code, words) == (EXIT_OK, [f"--judge {tip} True"]), (code, words))

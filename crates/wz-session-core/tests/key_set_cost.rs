@@ -14,6 +14,8 @@
     feature = "keyexpr-dollar-star"
 ))]
 
+use wz_test_panics as _;
+
 // The generated table is a module of its own (`key_set`) that a file includes, as a node's
 // generated `declared.rs` does.
 mod fixture {

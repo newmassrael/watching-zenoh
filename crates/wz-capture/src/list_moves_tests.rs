@@ -177,7 +177,6 @@ const SELECTORS: [&str; 3] = ["closed == no", "key == demo/temp", "e2e == error"
 pub(crate) struct Readings {
     selections: [SelectionMemory; 3],
     census: CensusMemory,
-    history: CensusMemory,
     nodes: NodeMemory,
     judge: E2eMemory,
     pub(crate) fields: FieldsMemory,
@@ -189,7 +188,6 @@ impl Readings {
         Self {
             selections: Default::default(),
             census: CensusMemory::new(),
-            history: CensusMemory::over_history(),
             nodes: NodeMemory::new(),
             judge: E2eMemory::new(),
             fields: FieldsMemory::new(),
@@ -242,9 +240,8 @@ impl Readings {
             out.push((selector, document));
         }
         let any = Filter::any();
-        for (name, memory) in [("census", &mut self.census), ("history", &mut self.history)] {
-            out.push((name, census_json_where_resumable(&c.d, &any, memory)));
-        }
+        let census = census_json_where_resumable(&c.d, &any, &mut self.census);
+        out.push(("census", census));
         out.push(("nodes", alloc::format!("{:?}", self.nodes.nodes(&c.d))));
         let fields = fields_json_since_judged(
             &c.d,
@@ -299,9 +296,7 @@ impl Readings {
             .zip(&self.selections)
             .map(|(selector, memory)| folded(selector, memory.work().fold, 1))
             .collect();
-        for (name, memory) in [("census", &self.census), ("history", &self.history)] {
-            out.push(folded(name, memory.stats(), 4));
-        }
+        out.push(folded("census", self.census.stats(), 4));
         let nodes = self.nodes.stats();
         out.push(("nodes", nodes.restarts, nodes.messages_folded));
         out.push(folded("judge", self.judge.stats(), 1));
@@ -342,7 +337,7 @@ fn every_kept_reading_goes_on_behind_forty_reconnections() {
         );
         assert_eq!(
             alloc::format!("{:?}", nodes(&c.d)),
-            ours[SELECTORS.len() + 2].1,
+            ours[SELECTORS.len() + 1].1,
             "after {step} connections: the nodes of the capture"
         );
         cursor = c.numbering.issued;

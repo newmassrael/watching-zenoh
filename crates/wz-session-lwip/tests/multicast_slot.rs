@@ -28,6 +28,8 @@
 //!
 //! Host-test level: no board runs it, and the stack the pump takes is not measured.
 
+use wz_test_panics as _;
+
 use wz_link_lwip::rx_sockets::{bind_session_multicast_rx_in, SessionMulticastRxPool};
 use wz_link_lwip::LwipLink;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, RuntimeCell};

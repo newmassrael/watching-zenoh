@@ -1180,9 +1180,15 @@ impl Told {
         }
     }
 
-    /// The code the declaration of this kind answers where nothing can be sent, the key declared
-    /// whole on the session where `whole`: `None` for a send it does not make.
-    const fn unsent(self, whole: bool) -> Option<ZResult> {
+    /// The code the declaration of this kind on the key `declared` keeps (`None` for a view)
+    /// answers where nothing can be sent on the session of `engine`: `None` for a send it does not
+    /// make.
+    pub(crate) fn unsent(
+        self,
+        declared: Option<&crate::keyexpr::DeclaredKeyexpr>,
+        engine: &Engine,
+    ) -> Option<ZResult> {
+        let whole = declared.is_some_and(|declared| declared.declared_whole_on(engine));
         match (self, whole) {
             (Self::Key, true) => None,
             (Self::Filter, true) => Some(Z_ERR_GENERIC),
@@ -1196,7 +1202,8 @@ impl Told {
 /// place, in that order: the session as [`session_of`] reads it, a closed one refused as
 /// `on_closed` says, then the key as [`crate::keyexpr::key_of`] reads it, then a declaration the
 /// session cannot tell its links
-/// (`wz_capi_coop::Session::declaration_unlinked`) refused as `told` says; and, in a build
+/// (`wz_capi_coop::Session::declaration_unlinked`) refused as `told` says, `None` where the
+/// session asks it under the declaration's own take (`KeyStated::needs_link`); and, in a build
 /// whose closed key set names an entity's set (`entity-link-table`), the set the entity is
 /// declared on: `entity` holds its kind (`None` for one the key set declares no row of) and the
 /// set its door stated, which a door that stated none finds replaced by the set its own row names
@@ -1211,7 +1218,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     zs: *const z_loaned_session_t,
     keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     on_closed: OnClosed,
-    told: Told,
+    told: Option<Told>,
     #[cfg(feature = "entity-link-table")] entity: (
         Option<wz_session_core::key_gate::EntityKind>,
         &mut wz_session_core::link_restriction::LinkRestriction,
@@ -1222,12 +1229,12 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
         return Err(Z_ERR_SESSION_CLOSED);
     }
     let key = crate::keyexpr::key_of(keyexpr)?;
-    let engine: &Engine = engine_held(handle);
-    if engine.declaration_unlinked() {
-        let whole = crate::keyexpr::declared_of(keyexpr)
-            .is_some_and(|declared| declared.declared_whole_on(engine));
-        if let Some(code) = told.unsent(whole) {
-            return Err(code);
+    if let Some(told) = told {
+        let engine: &Engine = engine_held(handle);
+        if engine.declaration_unlinked() {
+            if let Some(code) = told.unsent(crate::keyexpr::declared_of(keyexpr), engine) {
+                return Err(code);
+            }
         }
     }
     #[cfg(feature = "entity-link-table")]
@@ -2223,7 +2230,7 @@ unsafe fn prologue_of_no_entity<'a, 'k>(
             zs,
             keyexpr,
             on_closed,
-            Told::Declaration,
+            Some(Told::Declaration),
             #[cfg(feature = "entity-link-table")]
             (
                 None,
@@ -6478,10 +6485,9 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         listed,
     );
     let endpoints = unicast_endpoints(&reading.endpoints.dials, &reading.endpoints.listens, groups);
-    let judged = endpoints.judge(
-        #[cfg(feature = "link-settings")]
+    let judged = endpoints.judge(wz_capi_coop::open_source::TextBatch::of(
         pico_unicast_batch(limits),
-    );
+    ));
     let write_config = |at: *mut CoopConfig| {
         wz_session_core::write_fields!(at, CoopConfig {
             endpoints: *dial_list,
@@ -6598,22 +6604,20 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         });
     };
     dial_from.keep();
+    // The engine's config, written where the caller gave it a place: the session's own, or one the
+    // open moves it to the session from.
+    // SAFETY: `write_config` names every field, or it does not compile, and writes each at the
+    // pointer it is given; the one it leaves was written there and kept.
+    let config = unsafe { config_at.write_with(write_config) };
     Ok(place.write(wz_capi_coop::open_source::OpenInput {
-        // The engine's config, written where the caller gave it a place: the session's own, or one
-        // the open moves it to the session from.
-        // SAFETY: `write_config` names every field, or it does not compile, and writes each at the
-        // pointer it is given; the one it leaves was written there and kept.
-        config: unsafe { config_at.write_with(write_config) },
-        // The session limits the config states, which the engine's tables are held to, where
-        // the reading stated them: the open writes them once, into the session.
-        limits,
-        endpoints,
         // What each link states apart from the session's, which the session holds and reads
         // where it makes each link and joins each group.
         #[cfg(feature = "link-settings")]
         link_settings: reading.link_settings.take(),
-        judged,
         ahead,
+        // Under the session limits the config states, which the engine's tables are held to, where
+        // the reading stated them: the open writes them once, into the session.
+        ..wz_capi_coop::open_source::OpenInput::judged(config, limits, endpoints, judged)
     }))
 }
 

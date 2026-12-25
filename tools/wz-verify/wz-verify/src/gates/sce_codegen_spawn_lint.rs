@@ -371,8 +371,7 @@ fn door_findings(tree: &Tree, report: &mut Report) -> Result<Vec<String>, String
 /// `population`: the files under the six roots the lint reads, `crates/target` left out.
 pub fn population(corpus: &Corpus) -> Vec<String> {
     corpus
-        .files()
-        .iter()
+        .files_in(&ROOTS.map(|root| format!("{root}/**")))
         .map(|f| f.path())
         .filter(|rel| {
             ROOTS

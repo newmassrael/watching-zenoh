@@ -47,5 +47,8 @@ model = ["dep:wz-host-sync", "wz-host-sync/model"]
 wz-runtime-core = { path = "../wz-runtime-core", default-features = false }
 wz-host-sync = { path = "../wz-host-sync", optional = true }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

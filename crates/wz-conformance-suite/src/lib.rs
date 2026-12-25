@@ -48,6 +48,9 @@
 //! the PICS in a [`CitedAnswers`] file instead: each answer cites, by anchor, the upstream source
 //! that shows it, and [`check_cited_answers()`] holds the file to the proforma.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod ac;
 mod answer;
 pub mod ats;

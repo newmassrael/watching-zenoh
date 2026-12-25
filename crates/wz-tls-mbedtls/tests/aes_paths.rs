@@ -8,6 +8,8 @@
 //! channel links, and the library's own sources built with the tables alone.
 #![cfg(all(feature = "vendored", target_os = "linux"))]
 
+use wz_test_panics as _;
+
 use std::ffi::c_int;
 
 use wz_tls_mbedtls::channel::start;

@@ -42,6 +42,10 @@
 //!
 //! The `AdvancedPublisher` and `AdvancedSubscriber` provide advanced pub/sub
 //! functionalities, including support for message history, recovery, and more.
+
+#[cfg(test)]
+use wz_test_panics as _;
+
 #[cfg(feature = "unstable")]
 mod advanced_cache;
 #[cfg(feature = "unstable")]

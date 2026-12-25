@@ -2625,6 +2625,7 @@ wz-app-frame = { path = "../wz-app-frame", features = ["fixtures"] }
 # against (`tests/system/files/pico_abi_option_layout.rs`), through their one resolver, which grades
 # each root's provenance.
 wz-codegen-build = { path = "../wz-codegen-build" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The stacks of the other threads a load test reports when its sessions stop moving on a Windows
 # host with no debugger (`src/link_stability_tests/thread_stacks.rs`): the thread list, each

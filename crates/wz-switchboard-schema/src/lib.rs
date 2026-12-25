@@ -34,6 +34,9 @@
 //!
 //! [`wz-switchboard-codegen`]: https://docs.rs
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 use alloc::string::String;

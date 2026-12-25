@@ -1255,6 +1255,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "publish-fallback",
     "link-report",
 ] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

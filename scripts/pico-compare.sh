@@ -3893,6 +3893,7 @@ parity_build_rust_arm() {
     # The package's directory is the last line printed (a first clone of the tree may print before it).
     pkg="${pkg##*$'\n'}"
     [ -f "$pkg/Cargo.toml" ] || parity_fail "the $name examples package is not at '$pkg'"
+    # lane-digest: builds zenoh in pkg -- the wz arms patch the family in, all of it in zenoh's graph; P builds none
     (cd "$pkg" && env "${build_env[@]}" cargo build --release --target-dir "$pkg/target" "${programs[@]}") \
         >"$dir/build-rust-$name.log" 2>&1 \
         || parity_fail_log "$dir/build-rust-$name.log" "the $name examples did not build (see $dir/build-rust-$name.log)"

@@ -39,15 +39,15 @@ import time
 from typing import Callable, Iterable, NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from derive_outputs_gate import covers  # noqa: E402 -- after the path insert
+from bx_patterns import covers  # noqa: E402 -- after the path insert
 from derived_merge import _input_files, read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BX_TOML = "bx.toml"
 #: The derives not rehearsed, each with why.
 LEFT = {
-    "regen-codegen": "it builds the generator; land_preflight.py asks whether a kept run took the item",
-    "formal-transport-models": "it builds the generator; land_preflight.py asks whether a kept run took the item",
+    "regen-codegen": "its generators are laid by other actions; scripts/land.sh has a machine run it",
+    "formal-transport-models": "its generator is laid by another action; scripts/land.sh has a machine run it",
     "abi-file": "gate `abi` says what its records add",
     "file-round": "land.sh runs file-round.sh --check over the round it writes",
     "feature-models": "gate `model` asks it",

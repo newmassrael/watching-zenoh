@@ -92,13 +92,21 @@ meeting once one of them is used up, so `deploy/*/Cargo.toml` of `cargo-locks` m
 through one of them, before `regen-codegen`: from 2026-12-25 every landing that carried a round
 generated the code again, 122 to 521 s each.
 
+And an action declares each manifest it is run by. The locks' actions resolve each lock by some
+(`cargo_locks.undeclared_findings`), and cargo, building the generators in the tree, opens those of every
+package the xtask leads to, the ones its crates' tests link among them (`cargo_findings`). bx refuses a run
+that looks at a file its inputs do not declare, so a crate that comes to depend on another one returned its
+item from the landing after the wait for it, on 2026-12-25. `--order` asks this too, so the item is told
+where it is submitted.
+
 No action writes a source an item edits: a round and a revision are written as rows of files
 the actions write whole (docs/design/derived-values-in-derived-files.md), so every path under
 scripts/lib and the C ABIs' source directories is out of the 4.5a rule: a conflict there is the
 item's.
 
   python3 scripts/lib/derive_outputs_gate.py --check
-  python3 scripts/lib/derive_outputs_gate.py --order      the order of the actions alone, of bx.toml
+  python3 scripts/lib/derive_outputs_gate.py --order      what is read of bx.toml and the manifests alone:
+      the order of the actions, and the manifests each declares
   python3 scripts/lib/derive_outputs_gate.py --selftest
 """
 
@@ -107,6 +115,7 @@ from __future__ import annotations
 import posixpath
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -124,11 +133,13 @@ import opcount_lowered  # noqa: E402
 import sce_feature_model  # noqa: E402
 import size_register_gate  # noqa: E402
 import test_sets  # noqa: E402
+from bx_patterns import covers, may_overlap, minimal, problem  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 #: What the arm that builds nothing reads (changed_gate_selftests.py), so a submission that moves the
 #: declaration is told before it lands: bx.toml, and a module its imports read out of scripts/lib.
-ARM_READS = {"--order": ("bx.toml", "scripts/host-bench/opcount_agree.py")}
+ARM_READS = {"--order": ("bx.toml", "scripts/host-bench/opcount_agree.py", "**/Cargo.toml", "**/Cargo.lock",
+                         "vendor/sce")}
 
 ROOT = Path(__file__).resolve().parents[2]
 BX_TOML = Path("bx.toml")
@@ -150,9 +161,13 @@ OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 COUNTS_FILE_RUN = held_counts.FILE_RUN
 HOSTED_READ_RUN = hosted_artifacts.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
+CODEC_GEN_RUN = "bash scripts/build-codec-gen.sh --product products/codec-gen"
 GENERATE_RUN = derived_merge.GENERATE_RUN
 TRANSPORT_MODELS = "scripts/formal/regen-transport-models.sh"
 TRANSPORT_MODELS_RUN = f"bash {TRANSPORT_MODELS}"
+
+#: The runs that have cargo build a workspace of the tree where it stands, and that workspace.
+CARGO_RUNS = {REGEN_RUN: "xtask", CODEC_GEN_RUN: "xtask"}
 
 Read = Callable[[Path], str]
 #: The files the generators of a tree write, from its root (derived_merge.generated_paths).
@@ -176,70 +191,6 @@ class Unreadable(Exception):
 def rel(path: Path) -> str:
     """'path' from the repository's root, as a pattern names it."""
     return (path.relative_to(ROOT) if path.is_absolute() else path).as_posix()
-
-
-# The patterns, as bx reads them (bx_agent::glob): a component is a literal, has `*` (any run of
-# characters but `/`) or `?` (one character), or is `**` (any number of whole components,
-# none included); a pattern covers a path it matches or a path under one it matches.
-
-def problem(pattern: str) -> str | None:
-    """Why 'pattern' is not a pattern bx takes, or None."""
-    if not pattern or pattern.startswith("/") or any(c in pattern for c in "\n\\[]{}"):
-        return "is empty, absolute or holds a character a pattern does not"
-    for c in pattern.split("/"):
-        if c in ("", ".", ".."):
-            return "has an empty, `.` or `..` component"
-        if "**" in c and c != "**":
-            return f"has `{c}`: `**` stands for whole components and is written alone"
-    return None
-
-
-def _component(pattern: str) -> re.Pattern[str]:
-    return re.compile("".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in pattern))
-
-
-def _matches(pattern: list[str], path: list[str]) -> bool:
-    if not pattern:
-        return not path
-    head, rest = pattern[0], pattern[1:]
-    if head == "**":
-        return any(_matches(rest, path[n:]) for n in range(len(path) + 1))
-    return bool(path) and bool(_component(head).fullmatch(path[0])) and _matches(rest, path[1:])
-
-
-def covers(pattern: str, path: str) -> bool:
-    """Whether 'pattern' covers the concrete 'path': matches it or a directory above it."""
-    parts, comps = pattern.split("/"), path.split("/")
-    return any(_matches(parts, comps[:n]) for n in range(1, len(comps) + 1))
-
-
-def is_wild(pattern: str) -> bool:
-    return "*" in pattern or "?" in pattern
-
-
-def may_overlap(a: str, b: str) -> bool:
-    """Whether some path could be covered by both patterns, as bx reads two (bx_agent::glob::may_overlap):
-    component by component, two literals meet when equal, a literal and a wildcard when the wildcard
-    matches it, two wildcards always, and `**` meets anything; once one pattern is used up the two
-    meet, since it covers what is under it. It errs toward saying two meet."""
-    for x, y in zip(a.split("/"), b.split("/")):
-        if x == "**" or y == "**":
-            return True
-        if is_wild(x) and is_wild(y):
-            continue
-        if is_wild(x) or is_wild(y):
-            wild, literal = (x, y) if is_wild(x) else (y, x)
-            if not _component(wild).fullmatch(literal):
-                return False
-        elif x != y:
-            return False
-    return True
-
-
-def minimal(patterns: list[str]) -> list[str]:
-    """'patterns' without repeats and without a literal path another of them covers."""
-    unique = sorted(set(patterns))
-    return [p for p in unique if is_wild(p) or not any(q != p and covers(q, p) for q in unique)]
 
 
 def writes(pairs: list[tuple[str, str]]) -> Writes:
@@ -492,6 +443,29 @@ def chain_findings(actions: dict, consumed: dict[str, set[str]]) -> list[str]:
     return findings
 
 
+def cargo_findings(actions: dict, root: Path) -> list[str]:
+    """What cargo looks at of the packages an action's run builds and the action does not declare: the
+    manifests, the files cargo reads beside them, and each package's library."""
+    out = []
+    for name, action in actions.items():
+        workspace = CARGO_RUNS.get(str(action.get("run") or "").strip()) if isinstance(action, dict) else None
+        if workspace is None:
+            continue
+        inputs = action.get("inputs") or []
+        looked = cargo_locks.reached(root, workspace, looked=True)
+        libraries = [f"{at}/src/lib.rs" for at in sorted(looked) if (root / at / "src/lib.rs").is_file()]
+        out += [f"[actions.{name}] inputs: {path!r} is not among them, and cargo looks at it to build {workspace}: "
+                "bx refuses the run, and the landing returns the item"
+                for path in [*cargo_locks.undeclared(root, inputs, looked),
+                             *(lib for lib in libraries if not any(covers(i, lib) for i in inputs))]]
+    return out
+
+
+def manifest_findings(actions: dict, root: Path) -> list[str]:
+    """The manifests the actions are run by and do not declare."""
+    return cargo_locks.undeclared_findings(root, actions, cargo_locks.locks(root)) + cargo_findings(actions, root)
+
+
 def cycle_findings(actions: dict) -> list[str]:
     """The first cycle of the order bx puts the actions in (its `action_graph::edges`): one runs after
     each it names in `deps` and each whose outputs or products its inputs can meet, its own left out. bx
@@ -531,6 +505,7 @@ def run_check(root: Path) -> int:
         return 1
     findings = check(bx_text, tree_read(root), segments, lambda: derived_merge.generated_paths(root),
                      lambda: cargo_locks.locks(root))
+    findings += manifest_findings(read_decl_toml(bx_text).get("actions") or {}, root)
     if findings:
         print("derive-outputs: FAIL", file=sys.stderr)
         for f in findings:
@@ -543,17 +518,19 @@ def run_check(root: Path) -> int:
 
 
 def run_order(root: Path) -> int:
-    """`--order`: the order of the actions alone, in a moment, for a submission that moves bx.toml."""
+    """`--order`: what bx.toml and the manifests alone say, in a moment, for a submission that moves one."""
     try:
         decl = read_decl_toml((root / BX_TOML).read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
         print(f"derive-outputs: FAIL bx.toml cannot be read: {err}", file=sys.stderr)
         return 1
-    findings = order_findings(decl.get("actions") or {}, (decl.get("land") or {}).get("derive") or [])
+    actions = decl.get("actions") or {}
+    findings = order_findings(actions, (decl.get("land") or {}).get("derive") or []) + manifest_findings(actions, root)
     if findings:
         print("derive-outputs: FAIL\n" + "\n".join(f"  - {f}" for f in findings), file=sys.stderr)
         return 1
-    print("derive-outputs: each action runs after those that write what it reads, and after no other")
+    print("derive-outputs: each action runs after those that write what it reads, and after no other, and "
+          "declares the manifests it is run by")
     return 0
 
 
@@ -716,6 +693,25 @@ def selftest() -> int:
     expect("a cycle through deps is one",
            len(cycle_findings({"a": {"deps": ["b"]}, "b": {"deps": ["c"]}, "c": {"deps": ["a"]}})) == 1)
     tree_decl = read_decl_toml(tree_read(ROOT)(BX_TOML))
+    # Red if a crate of the workspace an action builds is not asked for, one its crates' tests alone link
+    # among them, or the action that generates the code is not read as one that runs cargo.
+    with tempfile.TemporaryDirectory(prefix="wz-derive-outputs-") as made:
+        for at, deps in (("xtask", '[dependencies]\nlib = { path = "../crates/lib" }\n[workspace]\n'),
+                         ("crates/lib", '[dev-dependencies]\nhook = { path = "../hook" }\n'), ("crates/hook", "")):
+            (Path(made) / at / "src").mkdir(parents=True)
+            (Path(made) / at / "src/lib.rs").touch()
+            (Path(made) / at / "Cargo.toml").write_text(f'[package]\nname = "{posixpath.basename(at)}"\n{deps}', "utf-8")
+        builds = {"g": {"run": REGEN_RUN, "inputs": ["xtask/**", "crates/lib/**"]}, "o": {"run": "bash x.sh"}}
+        found = cargo_findings(builds, Path(made))
+        expect("a crate the tests of a built package link is one its action declares, whole",
+               [f.partition("'")[2].partition("'")[0] for f in found]
+               == ["crates/hook/Cargo.toml", "crates/hook/src/lib.rs"] and all(f.startswith("[actions.g]") for f in found),
+               found)
+        builds["g"]["inputs"].append("crates/hook/**")
+        expect("an action that declares each passes", cargo_findings(builds, Path(made)) == [],
+               cargo_findings(builds, Path(made)))
+    built = sorted(name for name, action in tree_decl["actions"].items() if action.get("run") in CARGO_RUNS)
+    expect("the tree's actions that build the xtask are read as such", len(built) == len(CARGO_RUNS), built)
     count = [tree_decl["actions"][name] for name in tree_decl["land"]["derive"]
              if tree_decl["actions"][name].get("run", "").strip() == CENSUS_COUNT_RUN]
     # Red if a landing that adds a leg and nothing pending leaves the census's count behind: bx calls a

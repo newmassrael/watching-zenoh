@@ -1,0 +1,13 @@
+title = "a declaration under one take of its session: the lost link asked and the key lent inside it"
+design = "docs/size/steps/one-declaration-take.md"
+section = "3"
+status = "branch"
+branch = "one-declaration-1225"
+change = "Ie2ef1a27da5bbfe560a565e4b923b0ba3aadddb9"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-declaration-1225"
+# Step 1 of 4 of the replacement ODT. For two declarations before a peer is up, 6,510 instructions at
+# 7b92df0fe0d against the reference's 2,987 (measured): two of a declaration's three takes and the
+# handle's own look-up of its row, about 235 of each (an estimate, not a reading).
+deletes = ["keyexpr::write_row_owner", "EntityHandle::keyless", "EntityFacts::lends_key"]

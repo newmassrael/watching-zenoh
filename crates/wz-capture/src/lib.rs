@@ -29,6 +29,9 @@
 //! `no_std` + `alloc`, with no third-party dependencies. Every format read
 //! here is a fixed-layout header out of a byte slice.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 // R311y612 — the measurement tests PRINT their corpora's accept rates, so the
@@ -338,6 +341,9 @@ pub mod selection_json;
 pub mod field_values;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod field_values_tests;
+// The same door over a list a ceiling trims at every step. Documents itself.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod field_values_trim_tests;
 // Fixed key ids, and the values door over messages sent in pieces.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod key_binding_tests;
@@ -1467,9 +1473,8 @@ pub(crate) fn list_continuations(
 pub(crate) struct ListMark {
     pub(crate) flow: link::FlowKey,
     pub(crate) origin: MessageListOrigin,
-    /// The produced-index of the oldest message held when the fold stopped. A
-    /// list whose oldest message moved had its front trimmed, and a trim is the
-    /// one event a fold cannot continue across.
+    /// The produced-index of the oldest message held when the fold stopped: a
+    /// list that holds an earlier one now is another list.
     pub(crate) first_produced: u64,
     /// Messages ever appended when the fold stopped.
     pub(crate) produced: u64,
@@ -1894,37 +1899,6 @@ enum TotalList {
     Scouting,
     /// A datagram flow's recovered RFC 9221 datagrams.
     QuicDatagram,
-}
-
-/// What a fold that remembers where it stopped does when a list's FRONT was
-/// trimmed since, which [`Dissection::capture_order_since`] must be told.
-///
-/// The two answers are two different folds, and which one a caller has is a fact
-/// about what its answer means, not a preference:
-///
-/// * a fold that must equal the fold over the messages the capture HOLDS NOW (a
-///   census of a capture read whole, or one kept by a memory made with
-///   `CensusMemory::new`, each held byte for byte to the whole-capture door's)
-///   cannot go on, because it already counted the trimmed message and the door that
-///   reads the capture afresh does not;
-/// * a fold that keeps the HISTORY of what it has taken (the state a since-document
-///   writes rows from: the keyexpr table, the exchange pairing, the chain
-///   identities; and a live handle's census, `CensusMemory::over_history`)
-///   loses nothing by a trim. A record whose declaration a ceiling took still has
-///   the key it was declared under, and a fold over what is held would report it
-///   unresolved for a reason that is the holding limit's and not the traffic's.
-///   Refusing to go on would also make every call after the first trim cost the
-///   whole holding, which is the cost a ceiling exists to remove.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum TrimPolicy {
-    /// A trim from a list's front ends the point: the fold begins again.
-    #[default]
-    Restart,
-    /// A trim is not a reason to begin again: the fold takes the messages that
-    /// arrived and the ones it already took stay folded. Only the readers the
-    /// field layer carries keep a history.
-    #[cfg(feature = "dissect")]
-    Continue,
 }
 
 /// R2205 (open-debt item 560) — WHY a decoded message's own bytes cannot be
@@ -9079,9 +9053,12 @@ impl Dissection {
     ///   appeared among the stream flows moves every datagram list's, and the fold
     ///   renames what it keeps by position before it takes another message
     ///   ([`Self::goes_on_since`]).
-    /// * **Nothing was trimmed from a list's front.** A trim renumbers the
-    ///   positions behind it, and a fold that already counted the trimmed message
-    ///   is a fold over a list that no longer exists.
+    /// * **None of them holds an earlier message than it did.** One that does is
+    ///   another list standing where the mark's was. A list whose FRONT was
+    ///   trimmed is the same list: what was folded stays folded, and the new
+    ///   messages begin where the walk stopped, or at the oldest one held where a
+    ///   ceiling took some before the walk reached them
+    ///   ([`Self::trimmed_unwalked`]).
     /// * **Nothing is held that was not produced.** `produced` only grows.
     /// * **Every new message sorts AFTER the last one folded**, by the key the walk
     ///   sorts on (packet, list, position), the list being where it stands now. A
@@ -9097,7 +9074,7 @@ impl Dissection {
         &self,
         prev: Option<&OrderMarks>,
     ) -> Option<(OrderedFrames<'_>, OrderMarks)> {
-        self.new_messages_since(prev, TrimPolicy::Restart)
+        self.new_messages_since(prev)
             .filter(|new| new.late.is_none())
             .map(|new| (new.frames, new.marks))
     }
@@ -9127,30 +9104,33 @@ impl Dissection {
     /// front trim took before any walk reached them: for a list `prev` names,
     /// the ones between where that walk stopped and the oldest message held now;
     /// for a list it does not name (one that appeared since), every one no
-    /// longer held. 0 when the lists are not the ones `prev` was taken over,
-    /// which no walk from it goes on across.
-    #[cfg(feature = "dissect")]
-    pub(crate) fn trimmed_unwalked(&self, prev: &OrderMarks) -> u64 {
+    /// longer held. By the list's place now, and only the lists that lost some;
+    /// none when the lists are not the ones `prev` was taken over, which no walk
+    /// from it goes on across.
+    pub(crate) fn trimmed_unwalked(&self, prev: &OrderMarks) -> alloc::vec::Vec<(usize, u64)> {
         let current: alloc::vec::Vec<(FlowKey, MessageListOrigin, messages::Messages<'_>)> =
             self.message_lists_with_origin().collect();
         let Some(continues) = list_continuations(&current, Some(&prev.lists)) else {
-            return 0;
+            return alloc::vec::Vec::new();
         };
         current
             .iter()
             .zip(&continues)
-            .map(|((_, _, frames), at)| {
+            .enumerate()
+            .map(|(list, ((_, _, frames), at))| {
                 let first_held = frames.produced() - frames.len() as u64;
-                match at {
+                let gone = match at {
                     Some(at) => {
                         let mark = &prev.lists[*at];
                         let taken = mark.also.partition_point(|&at| at < first_held);
                         first_held.saturating_sub(mark.produced + taken as u64)
                     }
                     None => first_held,
-                }
+                };
+                (list, gone)
             })
-            .sum()
+            .filter(|(_, gone)| *gone > 0)
+            .collect()
     }
 
     /// Whether every message of the list at `list` that the walk which left
@@ -9196,9 +9176,13 @@ impl Dissection {
     /// `marks` is where it stopped and `was` the session grouping it read the
     /// messages under, `now` the grouping as it is; `moving` and `regroups` say
     /// what it read of them ([`node::SessionGrouping::goes_on_as`]; the places of
-    /// the lists it took a message of are asked here, where the marks are), and
-    /// `trims` what a front trim is to it: under [`TrimPolicy::Continue`] the
-    /// second condition of [`Self::capture_order_since`] is lifted.
+    /// the lists it took a message of are asked here, where the marks are).
+    ///
+    /// A front trim is no reason to begin again, for any reader: what is kept is
+    /// the HISTORY of the messages taken. A record whose declaration a ceiling
+    /// took still has the key it was declared under, and a reader that began again
+    /// would call it unresolved for a reason that is the holding limit's and not
+    /// the traffic's, at the cost of the whole holding for every call at the limit.
     ///
     /// The answer names the lists and the sessions as they stand now, and what
     /// the memory keeps names them as they stood: a memory whose
@@ -9211,7 +9195,6 @@ impl Dissection {
         now: &node::SessionGrouping,
         moving: filter::MovingFacts,
         regroups: bool,
-        trims: TrimPolicy,
     ) -> Option<GoingOn<'_>> {
         let lists = {
             let current: alloc::vec::Vec<_> = self.message_lists_with_origin().collect();
@@ -9230,7 +9213,7 @@ impl Dissection {
         let moves = was.goes_on_as(now, lists, moving, regroups, |list| {
             self.walked_only_transport(list, marks)
         })?;
-        let new = self.new_messages_since(Some(marks), trims)?;
+        let new = self.new_messages_since(Some(marks))?;
         Some(GoingOn { new, moves })
     }
 
@@ -9238,11 +9221,7 @@ impl Dissection {
     /// take in capture order, or `None` where the lists are not the ones it
     /// walked: [`Self::capture_order_since`] without its last condition, which
     /// [`NewMessages::late`] answers.
-    pub(crate) fn new_messages_since(
-        &self,
-        prev: Option<&OrderMarks>,
-        trims: TrimPolicy,
-    ) -> Option<NewMessages<'_>> {
+    pub(crate) fn new_messages_since(&self, prev: Option<&OrderMarks>) -> Option<NewMessages<'_>> {
         let current: alloc::vec::Vec<(FlowKey, MessageListOrigin, messages::Messages<'_>)> =
             self.message_lists_with_origin().collect();
         let continues = list_continuations(&current, prev.map(|p| p.lists.as_slice()))?;
@@ -9265,11 +9244,10 @@ impl Dissection {
                 Some(m) => {
                     // A list that holds an EARLIER first message than the mark
                     // saw is another list standing where the mark's was (its
-                    // counter began again), whatever the policy says of a trim.
+                    // counter began again).
                     if m.flow != flow
                         || m.origin != origin
                         || first_produced < m.first_produced
-                        || (trims == TrimPolicy::Restart && m.first_produced != first_produced)
                         || m.end() > frames.produced()
                     {
                         return None;
