@@ -48,6 +48,7 @@ use wz_session_core::decl_watch::{
 };
 use wz_session_core::declare::MatchingReport;
 use wz_session_core::key_arena::KeyRef;
+use wz_session_core::keyexpr_match::KeyFacts;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::placed::PlacedRef;
@@ -56,7 +57,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf};
 
 use super::lock;
-use super::registry::FaceRow;
+use super::registry::{FaceRow, HeldFace};
 use super::KeyStore;
 
 /// The watch events the dispatch of one message makes at most: the one declaration or retraction
@@ -94,18 +95,22 @@ pub(super) const fn hears(plane: DeclPlane) -> bool {
 fn reaches(kind: DeclEventKind, plane: DeclPlane, keyexpr: &str, watch: &Watch) -> bool {
     match kind {
         DeclEventKind::Declared | DeclEventKind::Initial | DeclEventKind::Undeclared => {
-            plane == watch.plane && watched(&watch.key).admits(keyexpr)
+            plane == watch.plane && admits(&watch.key, keyexpr)
         }
         DeclEventKind::Synced => true,
         DeclEventKind::Lost => false,
     }
 }
 
-/// The key `key` a watch holds, in the port's words.
-fn watched(key: &Option<RowKey>) -> DeclWatchKey<'_> {
-    DeclWatchKey {
-        keyexpr: key.as_ref().map(|held| &*held.0),
-    }
+/// Whether a watch that holds `key` is told of `keyexpr`, as the port says
+/// ([`DeclWatchKey::admits_known`]).
+fn admits(key: &Option<RowKey>, keyexpr: &str) -> bool {
+    key.as_ref().is_none_or(|held| {
+        DeclWatchKey {
+            keyexpr: Some(&held.text),
+        }
+        .admits_known(held.facts, keyexpr)
+    })
 }
 
 /// The event in the port's words, borrowed for the sink's call.
@@ -354,8 +359,11 @@ impl<W: DeclWatchCallback> WatchCall<W> {
 /// it.
 type WatchKeyText = KeyRef;
 
-/// A watch's key as its row holds it.
-struct RowKey(WatchKeyText);
+/// A watch's key as its row holds it, with what its text is, read once as the watch is declared.
+struct RowKey {
+    text: WatchKeyText,
+    facts: KeyFacts,
+}
 
 // SAFETY: the key's block and its count lie in the session's store of keys, which only a holder of
 // the session's lock touches. A row's key is made, read and let go of only by a holder of that lock
@@ -368,9 +376,11 @@ unsafe impl Sync for RowKey {}
 
 /// `text` kept in the session's store of keys, `None` when the store has no room for it.
 fn kept_key(keys: &KeyStore, text: &str) -> Option<RowKey> {
-    {
-        keys.key(text).ok().map(RowKey)
-    }
+    let kept = keys.key(text).ok()?;
+    Some(RowKey {
+        text: kept,
+        facts: KeyFacts::of(text),
+    })
 }
 
 /// One watch: the kind of entity it is of, the key it is narrowed to, what it lost, and whether it
@@ -384,9 +394,9 @@ struct Watch {
     lost: u64,
     /// Owed what the peers hold, told before any live event, which it is not told meanwhile.
     catching_up: bool,
-    /// How many of the declarations its catch-up reads off the peers' tables, in the order they
-    /// hand them, it was already told: what a catch-up told in parts goes on from.
-    told: usize,
+    /// The declaration its catch-up told last, by its face and its id ([`next_held`]): what a
+    /// catch-up told in parts goes on from, `None` before its first.
+    read: Option<(HeldFace, u64)>,
 }
 
 /// A row: the watch it holds, if any, and the cell its sink lies in. The watch is the table's,
@@ -598,31 +608,15 @@ fn rows_under<const CEILING: usize>(value: Quota) -> Result<usize, LendRefused> 
         })
 }
 
-/// What the peer of `tables` holds of `plane` now on a key `key` admits, each declaration handed
-/// to `each` with its id, its key and the block of the session's key arena its row keeps the key
-/// in. Tokens hold none, as the port says.
-fn held_of(
-    plane: DeclPlane,
-    key: DeclWatchKey<'_>,
-    tables: &FaceRow,
-    mut each: impl FnMut(u64, &str, Option<&KeyRef>),
-) {
+/// What the peer of `tables` holds of `plane` now, each declaration handed to `each` with its id and
+/// its key, in no order a caller may rely on. Tokens hold none, as the port says.
+fn held_of(plane: DeclPlane, tables: &FaceRow, mut each: impl FnMut(u64, &str)) {
     match plane {
-        DeclPlane::Subscribers => {
-            for (declared, keyexpr, held) in tables.peer.remote_subscribers().iter_declared_held() {
-                if key.admits(keyexpr) {
-                    each(declared, keyexpr, held);
-                }
-            }
-        }
+        DeclPlane::Subscribers => (tables.peer.remote_subscribers().iter_declared())
+            .for_each(|(declared, keyexpr)| each(declared, keyexpr)),
         #[cfg(any(feature = "query", feature = "queryable"))]
-        DeclPlane::Queryables => {
-            for (declared, keyexpr, held) in tables.peer.remote_queryables().iter_declared_held() {
-                if key.admits(keyexpr) {
-                    each(declared, keyexpr, held);
-                }
-            }
-        }
+        DeclPlane::Queryables => (tables.peer.remote_queryables().iter_declared())
+            .for_each(|(declared, keyexpr)| each(declared, keyexpr)),
         // Refused before it is told anything ([`hears`]).
         #[cfg(not(any(feature = "query", feature = "queryable")))]
         DeclPlane::Queryables => {}
@@ -697,18 +691,21 @@ impl Told {
     }
 }
 
-/// An event the dispatch held for the watches of `plane`.
+/// The rows of a table an event is still to be handed to, each at its place.
+type Reached = [bool; Table::ROWS];
+
+/// An event the dispatch held, and the rows whose watch it reached as it was heard: no watch is
+/// asked of it again as it is handed out. A row's watch may have gone since, and a watch that took
+/// the row is owed its catch-up while the room holds anything, by which it is told apart.
 struct Heard {
-    plane: DeclPlane,
+    reached: Reached,
     told: Told,
 }
 
-/// The events the dispatch of one record held, in the order it held them, and the row the first
-/// is handed to next.
+/// The events the dispatch of one record held, in the order it held them.
 struct Room {
     heard: [Heard; HEARD_EVENTS],
     len: usize,
-    row: usize,
 }
 
 impl Room {
@@ -716,19 +713,18 @@ impl Room {
     fn empty() -> Self {
         Self {
             heard: core::array::from_fn(|_| Heard {
-                plane: DeclPlane::Subscribers,
+                reached: [false; Table::ROWS],
                 told: Told::default(),
             }),
             len: 0,
-            row: 0,
         }
     }
 
-    /// Hold `kind` of `plane`, the declaration `id` on `keyexpr` from `peer`, after what the
-    /// room holds: whether it took it, which it does not when full or for a key past its bytes.
+    /// Hold `kind` of the declaration `id` on `keyexpr` from `peer`, for the rows `reached`, after what
+    /// the room holds: whether it took it, which it does not when full or for a key past its bytes.
     fn hold(
         &mut self,
-        plane: DeclPlane,
+        reached: Reached,
         kind: DeclEventKind,
         id: u64,
         keyexpr: &str,
@@ -740,56 +736,79 @@ impl Room {
         if !slot.told.set(kind, id, keyexpr, peer) {
             return false;
         }
-        slot.plane = plane;
+        slot.reached = reached;
         self.len = self.len.saturating_add(1);
         true
     }
 
     /// The event handed out now, while the room holds one.
-    fn first(&self) -> Option<&Heard> {
-        self.heard.get(..self.len)?.first()
+    fn first(&mut self) -> Option<&mut Heard> {
+        self.heard.get_mut(..self.len)?.first_mut()
     }
 
-    /// The first event was handed to every row it reaches: the next is handed from the first row.
+    /// The first event was handed to every row it reached: the next is handed out from now on.
     fn handed(&mut self) {
         if let Some(held) = self.heard.get_mut(..self.len) {
             held.rotate_left(1);
         }
         self.len = self.len.saturating_sub(1);
-        self.row = 0;
     }
 
     /// Let go of every event the room holds.
     fn clear(&mut self) {
         self.len = 0;
-        self.row = 0;
     }
 }
 
-/// Copy into `told`, as its face's peer's, the declaration of `plane` at `at` in the order the
-/// peers of `faces` hand theirs: whether its key fits, `None` past the last one.
-fn nth_held<'f, I>(
+/// A declaration a catch-up found ([`next_held`]).
+struct CaughtUp {
+    /// The face whose peer holds it, and its id.
+    read: (HeldFace, u64),
+    /// Whether its key fits the place it was copied into.
+    fits: bool,
+    /// Whether the peers hold another the catch-up has not read, on whatever key.
+    more: bool,
+}
+
+/// Copy into `told`, as its face's peer's, the declaration of `plane` a catch-up tells next: on the
+/// first of `faces`, in the order of their places, whose peer holds one on a key `key` admits, that of
+/// the lowest id above the last one told (`read`), as the walk of a token's history reads them
+/// (`registry::next_known_token`). So a declaration that comes or goes between two calls moves no
+/// other past the walk or before it. `None` where none is left.
+fn next_held<'f, I>(
     plane: DeclPlane,
-    key: DeclWatchKey<'_>,
+    key: &Option<RowKey>,
     faces: &impl Fn() -> I,
-    at: usize,
+    read: Option<(HeldFace, u64)>,
     told: &mut Told,
-) -> Option<bool>
+) -> Option<CaughtUp>
 where
-    I: Iterator<Item = (&'f FaceRow, Option<SessionZid>)>,
+    I: Iterator<Item = (HeldFace, &'f FaceRow, Option<SessionZid>)>,
 {
-    let mut seen: usize = 0;
-    let mut found = None;
-    for (tables, peer) in faces() {
-        held_of(plane, key, tables, |id, keyexpr, _| {
-            if found.is_none() && seen == at {
-                found = Some(told.set(DeclEventKind::Initial, id, keyexpr, peer));
+    let mut found: Option<CaughtUp> = None;
+    for (face, tables, peer) in faces() {
+        let after = match read {
+            Some((last, _)) if face.at() < last.at() => continue,
+            Some((last, id)) if face == last => Some(id),
+            _ => None,
+        };
+        held_of(plane, tables, |id, keyexpr| {
+            if after.is_some_and(|after| id <= after) {
+                return;
             }
-            seen = seen.saturating_add(1);
+            let sooner = found
+                .as_ref()
+                .is_none_or(|found| found.read.0 == face && id < found.read.1);
+            if sooner && admits(key, keyexpr) {
+                found = Some(CaughtUp {
+                    read: (face, id),
+                    fits: told.set(DeclEventKind::Initial, id, keyexpr, peer),
+                    more: found.is_some(),
+                });
+            } else if let Some(found) = found.as_mut().filter(|_| !sooner) {
+                found.more = true;
+            }
         });
-        if found.is_some() {
-            break;
-        }
     }
     found
 }
@@ -809,19 +828,17 @@ fn heard<W>(
     let Some(Hearing { peer }) = table.hearing else {
         return;
     };
-    let reached = |watch: &Watch| !watch.catching_up && reaches(kind, plane, keyexpr, watch);
     let Table { held, room, .. } = &mut *table;
-    if !watches.watches(held).any(reached) {
+    let mut reached: Reached = [false; Table::ROWS];
+    for ((watch, _), reached) in watches.each(held).zip(&mut reached) {
+        *reached = (watch.as_ref())
+            .is_some_and(|watch| !watch.catching_up && reaches(kind, plane, keyexpr, watch));
+    }
+    if !reached.contains(&true) || room.hold(reached, kind, id, keyexpr, peer) {
         return;
     }
-    if room.hold(plane, kind, id, keyexpr, peer) {
-        return;
-    }
-    for watch in watches
-        .each_mut(held)
-        .filter_map(|(watch, _)| watch.as_mut())
-    {
-        if reached(watch) {
+    for ((watch, _), _) in (watches.each_mut(held).zip(reached)).filter(|(_, reached)| *reached) {
+        if let Some(watch) = watch {
             watch.lost = watch.lost.saturating_add(1);
         }
     }
@@ -1001,7 +1018,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
             key,
             lost: 0,
             catching_up: true,
-            told: 0,
+            read: None,
         });
         Ok(id)
     }
@@ -1048,7 +1065,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         Abi: EngineCallbacks,
     {
         let faces = move || {
-            faces.placed().filter_map(move |(_, place)| {
+            faces.placed().filter_map(move |(at, place)| {
                 place.link.placed()?;
                 let up = super::FaceRec::up(place).is_some();
                 let peer = named(|| {
@@ -1058,7 +1075,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
                         .filter(|_| up)
                         .and_then(|facts| facts.peer)
                 });
-                Some((&*place.row, peer))
+                Some((HeldFace::new(at, place.id), &*place.row, peer))
             })
         };
         self.next_call(faces, told)
@@ -1068,42 +1085,41 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     /// lock held: first what the dispatch of the last record held, to each watch it reaches in the
     /// order the rows lie; then the losses, which came after all of it, as the room took no event
     /// once it was full and a key the session holds never passes its bytes; then, to each watch
-    /// still owed its catch-up, the next declaration of its kind the peers of `faces` hold, in the
-    /// order their tables hand them, each named as its face's peer. `None` once nothing is owed.
+    /// still owed its catch-up, the next declaration of its kind the peers of `faces` hold, the
+    /// faces in the order of their places and each peer's by their ids ([`next_held`]), each named as its
+    /// face's peer. `None` once nothing is owed.
     ///
     /// The room is handed out before any catch-up goes on, and a watch owed one is reached by none
-    /// of it: what the room holds is in the tables the catch-up reads already. The read reads no
-    /// record until nothing is owed, so the tables a catch-up is read off a declaration at a time
-    /// hold still between its calls.
+    /// of it: what the room holds is in the tables the catch-up reads already. A record
+    /// another thread's read dispatches between two calls of a catch-up moves the peers' tables under
+    /// it: one it binds past the last id told is told by the catch-up, as the watch hears no event of
+    /// it.
     pub(super) fn next_call<'f, I>(
         &self,
         faces: impl Fn() -> I,
         told: &mut Told,
     ) -> Option<WatchCall<W>>
     where
-        I: Iterator<Item = (&'f FaceRow, Option<SessionZid>)>,
+        I: Iterator<Item = (HeldFace, &'f FaceRow, Option<SessionZid>)>,
     {
         let mut table = lock(&self.table);
         let Table { held, room, .. } = &mut *table;
         while let Some(heard) = room.first() {
-            let (kind, plane, keyexpr) = (heard.told.kind, heard.plane, heard.told.event().keyexpr);
-            let reached = self
-                .each(held)
-                .enumerate()
-                .skip(room.row)
-                .find(|(_, (watch, _))| {
-                    watch.as_ref().is_some_and(|watch| {
-                        !watch.catching_up && reaches(kind, plane, keyexpr, watch)
-                    })
-                })
-                .map(|(at, (_, cell))| (at, cell));
-            let Some((at, cell)) = reached else {
+            let next =
+                (self.each(held).zip(&mut heard.reached)).find_map(|((watch, cell), reached)| {
+                    let owed = core::mem::take(reached)
+                        && watch.as_ref().is_some_and(|watch| !watch.catching_up);
+                    owed.then_some(cell)
+                });
+            if next.is_some() {
+                told.take_in(&heard.told);
+            }
+            if !heard.reached.contains(&true) {
                 room.handed();
-                continue;
-            };
-            told.take_in(&heard.told);
-            room.row = at.saturating_add(1);
-            return Some(WatchCall::begun(cell));
+            }
+            if let Some(cell) = next {
+                return Some(WatchCall::begun(cell));
+            }
         }
         for (watch, cell) in self.each_mut(held) {
             if let Some(watch) = watch.as_mut().filter(|watch| watch.lost != 0) {
@@ -1116,18 +1132,19 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
             let Some(watch) = watch.as_mut().filter(|watch| watch.catching_up) else {
                 continue;
             };
-            while let Some(fits) =
-                nth_held(watch.plane, watched(&watch.key), &faces, watch.told, told)
-            {
-                watch.told = watch.told.saturating_add(1);
-                if fits {
+            while watch.catching_up {
+                let caught = next_held(watch.plane, &watch.key, &faces, watch.read, told);
+                watch.catching_up = caught.as_ref().is_some_and(|caught| caught.more);
+                let Some(caught) = caught else {
+                    break;
+                };
+                watch.read = Some(caught.read);
+                if caught.fits {
                     return Some(WatchCall::begun(cell));
                 }
                 // Told as a loss by the next call.
                 watch.lost = watch.lost.saturating_add(1);
             }
-            watch.catching_up = false;
-            watch.told = 0;
         }
         None
     }
@@ -1442,7 +1459,7 @@ mod tests {
     }
 
     /// No face: a session whose link is not up yet.
-    fn no_faces() -> core::iter::Empty<(&'static FaceRow, Option<SessionZid>)> {
+    fn no_faces() -> core::iter::Empty<(HeldFace, &'static FaceRow, Option<SessionZid>)> {
         core::iter::empty()
     }
 
@@ -1556,6 +1573,33 @@ mod tests {
             .chain(told_of(2, "other/a"))
             .collect();
         assert_eq!(*lock(&every_log), every_told);
+    }
+
+    /// An event is handed to the watches it reached as it was heard and to no other, each once, with
+    /// two of them held and their watches told apart. Turned red by a room that keeps one event's rows
+    /// for another's, or lets an event go before its last watch was handed it.
+    #[test]
+    fn each_event_of_the_room_goes_to_the_watches_it_reached() {
+        let watches = watches_of(caps::MAX_DECL_WATCHES);
+        let mut app = SlotObserver::new();
+        let mut log_of = |keyexpr| {
+            let (sink, log) = recording();
+            let key = DeclWatchKey { keyexpr };
+            added_on(watches, &mut app, DeclPlane::Subscribers, key, sink);
+            log
+        };
+        let (a, b, every) = (log_of(Some("demo/a")), log_of(Some("demo/b")), log_of(None));
+        watches.hear_link(|| None);
+        declared(watches, DeclPlane::Subscribers, 1, "demo/b");
+        retracted(watches, 2, "demo/a");
+        watches.heard_all();
+        assert_eq!(hand_all(watches), 4, "two watches for each event");
+        let [declared_b, _] = told_of(1, "demo/b");
+        let [_, retracted_a] = told_of(2, "demo/a");
+        assert_eq!(*lock(&b), [declared_b.clone()]);
+        assert_eq!(*lock(&a), [retracted_a.clone()]);
+        assert_eq!(*lock(&every), [declared_b, retracted_a]);
+        assert!(!watches.owes());
     }
 
     /// A keyed watch of tokens is refused by name and a key past the session's bytes as too
