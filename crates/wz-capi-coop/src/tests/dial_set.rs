@@ -919,6 +919,36 @@ fn an_open_of_a_name_shares_its_one_timeout_among_the_addresses() {
     }
 }
 
+/// A face dialled beside the session's own shares its time among the addresses of its host as the
+/// open's dial does, though its dial is begun before it is placed: with the first silent the second
+/// is reached at half the open timeout. The CONTROL is a name whose first address answers. Turned
+/// red by a dial placed with its addresses untold (`LinkSupervisor::put_dial`).
+#[cfg(all(feature = "link-times", feature = "listen"))]
+#[test]
+fn a_face_dialled_beside_shares_its_time_among_the_addresses() {
+    let silent = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), SECOND_AT.port());
+    for (first, up_ms) in [(silent, 25..30), (SECOND_AT, 0..5)] {
+        let sim = Sim::new(0x5eed_d1b1);
+        let _own = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        sim.name_host("router.example", &[first.ip(), SECOND_AT.ip()]);
+        let dials = Dials::new();
+        let engine = Lists::Client
+            .open(&sim, vec![format!("udp/{STAND_IN_AT}")], &dials)
+            .expect("the session's own stand-in answers");
+        dials.plan_to(Locator::udp(silent), DialPlan::Unanswered);
+        let began = sim.clock().now_us();
+        engine
+            .attach_face(&format!("udp/router.example:{}", SECOND_AT.port()))
+            .expect("the face is dialled");
+        sim.steps_with_time(&engine, 1, "the face beside to be up", || {
+            engine.faces_up() == 2
+        });
+        let ms = (sim.clock().now_us() - began) / 1_000;
+        assert!(up_ms.contains(&ms), "{first}: up after {ms} ms");
+    }
+}
+
 /// A port that states no first wait is listened on once whatever the ports beside it wait, as
 /// zenoh binds it: refused, it has no next try under a retry without end. The CONTROL waits. Turned
 /// red by a retry the ports of a list share (`OpenPersistence::listen_next`).
