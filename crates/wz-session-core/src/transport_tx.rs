@@ -4733,11 +4733,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// Whether a frame may stand open in a conduit: a window is open, a drain of one just closed
     /// is under way, or a place keeps a batch its link had no room to begin. Otherwise each
     /// message left in the call that sent it, and a walk of the conduits finds nothing.
-    #[cfg(all(
-        feature = "transport-batching",
-        feature = "transport-qos",
-        wz_data_send
-    ))]
+    #[cfg(all(feature = "transport-qos", wz_express_drain))]
     pub(crate) fn may_hold_open(&self) -> bool {
         #[cfg(wz_link_keeps)]
         let kept = self.kept();
