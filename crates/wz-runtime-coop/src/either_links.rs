@@ -1379,7 +1379,7 @@ mod tests {
     use crate::ip_stack::OwnedHeapLink;
     use crate::link_cells::{CellOwner, CellRc};
     use crate::session_drive::{
-        AfterUnit, Dialled, HeapBody, HeldDial, OnUnit, OpenedLink, SessionDatagramLink,
+        AfterUnit, Dialled, HeapBody, HeldDial, HeldUnit, OpenedLink, SessionDatagramLink,
     };
 
     const AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7)), 7447);
@@ -1389,15 +1389,18 @@ mod tests {
     /// A link that sends through, lends its tag as the one datagram it reads, and holds input
     /// exactly when the first stack opened it, so a test reads which stack's link it was handed
     /// through any handle on it.
-    struct Held(u8);
+    struct Held([u8; 1]);
     impl SessionDatagramLink for Held {
         fn service(&self) {}
-        fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-            f(&[self.0]);
-            true
+        fn next_unit(&self) -> Option<HeldUnit> {
+            // SAFETY: the tag is the link's, never written.
+            Some(unsafe { HeldUnit::at(&self.0, 0) })
+        }
+        fn unit_over(&self, _unit: HeldUnit, _after: AfterUnit) -> bool {
+            self.holds_input()
         }
         fn holds_input(&self) -> bool {
-            self.0 == LEFT
+            self.0 == [LEFT]
         }
     }
     impl BoxedLinkDriver for Held {
@@ -1411,7 +1414,7 @@ mod tests {
     /// A link tagged `tag` as a stack opens it: held by its sink, its one owner, read behind the
     /// table of the session's link.
     fn made(tag: u8) -> OpenedLink<OwnedHeapLink> {
-        let whole = CellRc::try_boxed(Held(tag)).expect("the heap has room");
+        let whole = CellRc::try_boxed(Held([tag])).expect("the heap has room");
         let Ok(opened) = crate::ip_link::owned_behind_tables(whole) else {
             panic!("a link made just now has one handle");
         };
@@ -1729,7 +1732,7 @@ mod tests {
             place: &mut dyn BodyPlace<HeapBody>,
         ) -> Result<(), LinkOpenError> {
             First::dials(to)?;
-            HeapBody::write(place, Held(LEFT))
+            HeapBody::write(place, Held([LEFT]))
         }
         fn begin_initiator_in(
             &self,
@@ -1766,7 +1769,7 @@ mod tests {
             if !core::mem::replace(&mut self.0, false) {
                 return None;
             }
-            Some(HeapBody::write(place, Held(LEFT)))
+            Some(HeapBody::write(place, Held([LEFT])))
         }
     }
 
@@ -1806,7 +1809,7 @@ mod tests {
             _port: u16,
             place: &mut dyn BodyPlace<HeapBody>,
         ) -> Result<(), LinkOpenError> {
-            HeapBody::write(place, Held(RIGHT))
+            HeapBody::write(place, Held([RIGHT]))
         }
         fn open_initiator_in(
             &self,
@@ -1831,7 +1834,7 @@ mod tests {
             if !self.1.replace(false) {
                 return Taken::Nothing;
             }
-            Taken::written(HeapBody::write(place, Held(RIGHT)))
+            Taken::written(HeapBody::write(place, Held([RIGHT])))
         }
         fn links_wait(&self) -> Option<WaitOn> {
             Some(WaitOn::Socket(7))
@@ -1900,14 +1903,6 @@ mod tests {
                     tag = Some(*only);
                 }
             }));
-            let mut thin = None;
-            assert!(opened
-                .pump()
-                .lend(OnUnit::new(&mut |bytes: &[u8], _: bool| {
-                    thin = bytes.first().copied();
-                    AfterUnit::Passed
-                })));
-            assert_eq!(thin, tag, "both entries of the link lend the one datagram");
             tag
         }
         let dialled = left()

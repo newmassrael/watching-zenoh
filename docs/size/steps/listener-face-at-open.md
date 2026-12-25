@@ -1188,6 +1188,39 @@ row's going; a write filter's slot has no head and keeps it. At that bound a slo
 to 184 B for a key, from 192 to 400 for an entity and from 168 to 312 for a filter, the state loses
 109,888 B, and the block's rows end 800 B lower than before.
 
+**The row itself, `AO-told-row`.** The slots' part cost what the columns did not: a column is written
+where a row is told, and a slot's step is taken by every row made. In the library's form a key's slot
+grew by 16 B, an entity's by 88 and a filter's by 24, whether a face was told the row or not, so a
+session of 100 subscribers and 100 keys with no face held 10,400 B more. Two things in the part were
+copies: what a retraction says, which the row says while it stands, and the set's own words, where the
+row had bytes to spare.
+
+So the row that went stays in its slot until its retraction was taken, retired and pinned as one a
+call of which runs, and the retraction is read off it. The told set lies in the row, six bytes in the
+library's form (`RowTold`), where the entities' key keeps its `KeyFacts` and a filter's verdict lost
+its padding. The slot's part, the record of a retraction's words (`Debt`), the state of a slot kept
+with no row, and the walk that dropped the debts as the tables end are deleted.
+
+What the rows' tables take more than the same tables with no told set, in bytes, by the sizes of the
+types in the library's form. The rows are entities and as many keys; the columns are what a session
+wrote of them, of the 29,696 it reserved.
+
+| faces told | rows of each | columns, written | the slots' part | the row |
+|---:|---:|---:|---:|---:|
+| 0 | 1 | 0 | 104 | 0 |
+| 0 | 100 | 0 | 10,400 | 0 |
+| 0 | 232 | 0 | 24,128 | 0 |
+| 1 | 1 | 32 | 104 | 0 |
+| 1 | 100 | 3,200 | 10,400 | 0 |
+| 1 | 232 | 7,424 | 24,128 | 0 |
+| 10 | 1 | 32 | 104 | 0 |
+| 10 | 100 | 3,200 | 10,400 | 0 |
+| 10 | 232 | 7,424 | 24,128 | 0 |
+
+The count of faces moves none of them: a set has a bit for each place of the face table. The text of a
+key or a filter that went is held until its retraction was taken, where before it went with the row.
+At 1,000 faces a set is some 130 B of each row. The pages a session holds are not measured.
+
 **The engine does not fit, by about 140 B.**
 
 | part | in the head |
@@ -1449,7 +1482,7 @@ A page is a line below, with the bytes in it that are not zero as the sessions s
 | place, and who writes it first | dialler, several / one | listener, several / one | goes by |
 |---|---:|---:|---|
 | the state's heads (`take_block`) | 88 / 88 | 86 / 86 | packed |
-| the faces told of the first subscriber (`ToldRows::tell`, by `get_legs::set_bit`) | 2 / 2 | | the row's slot (`AO-told-tail`) |
+| the faces told of the first subscriber (`ToldRows::tell`, by `get_legs::set_bit`) | 2 / 2 | | the row itself (`AO-told-row`) |
 | the engine's fields, first page (`write_laid_out`) | 85 / 101 | 157 / 95 | packed |
 | the engine's fields, second page (its lock, its state) | 50 / 138 | 40 / 124 | packed |
 | the engine's fields, third page (`place_in`) | 980 / 847 | 979 / 849 | packed |
@@ -1537,7 +1570,7 @@ of three stays the step after it. The fields to go for it are named one by one b
 | the owners' marks past the first eight and the rooms of faces no link took, written by no open (built, `AO-late-marks`) | this lane | the packing |
 | the first queue in the block (`ALLOC-link-rows`) | the open's lane | 2 / 2 |
 | the engine's and the state's tables past their heads, and the limits' copies out | this lane | the packing |
-| the told sets of a table's rows in the rows' slots (built, `AO-told-tail`) | this lane | the packing |
+| the told sets of a table's rows in the rows (built, `AO-told-tail`, `AO-told-row`) | this lane | the packing |
 | the faces' rows down from the run's lower end | the open's lane | the packing |
 | the first link read from its queue | this lane | with the run's third page |
 | the test of section 8.17, by place | whoever lands last | 0 |

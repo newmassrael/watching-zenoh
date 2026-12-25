@@ -1691,6 +1691,42 @@ fn a_link_joins_a_face_only_with_both_rows_places_free() {
     });
 }
 
+/// A thread that keeps the program's hold of every link's transmit steps the session at each turn of
+/// a link's join to a face and of its loss: each step answers at once and reads nothing, and the
+/// turns made with the hold let go of join the link and lose it. Turned red by a step made under
+/// the hold (`Session::read_direct`): its look waits for a place that thread holds, to join a link
+/// (`Session::hold_joining`), to lose one (`Session::hold_parting`) or to answer a handshake, which
+/// a debug build fails.
+#[cfg(all(wz_joins_apart, wz_transmit_hold))]
+#[test]
+fn a_step_under_its_threads_own_hold_waits_on_no_link() {
+    use wz_capi_port::{SessionDrive, StepRefused};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let engine: &IpEngine = &client;
+        let turns_until = |what: &str, joined: usize| {
+            sim.turns_until(what, || {
+                assert_eq!(SessionDrive::hold_transmit(engine, true, 0), Ok(()));
+                assert_eq!(
+                    SessionDrive::step_once(engine, 0),
+                    Err(StepRefused::ReadUnderWay)
+                );
+                assert_eq!(SessionDrive::hold_transmit(engine, false, 0), Ok(()));
+                client.joined_links() == joined && listener.joined_links() == joined
+            });
+        };
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        turns_until("the second link to join at both ends", 1);
+        sim.end_stream_at(newest_link(&sim, &endpoint));
+        turns_until("each end to lose the joined link", 0);
+        hold(&listener, &client, (0, 0));
+    });
+}
+
 /// The program's batch window steps the batches of a face of two links under that face's place
 /// alone: a put of another thread on the face takes them under it, so a window stepped after under
 /// the joined row's place would take them under no lock the two share, which a debug build stops
