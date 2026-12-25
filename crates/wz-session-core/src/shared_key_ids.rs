@@ -406,7 +406,8 @@ impl Entry {
 /// What a list may take beside its keys, for each entry, and still be kept as the dictionary's
 /// text: what an entry whose key is a block of its own takes, the block's header and its place in
 /// the order by key counted, past what one takes here. A list written wider than that is kept as
-/// its keys alone, so knowing a list again never costs a session memory.
+/// its keys alone, but for one that lies in a place it does not fill, so knowing a list again never
+/// costs a session memory.
 #[cfg(feature = "shared-key-ids")]
 const BESIDE_A_KEY: usize =
     (size_of::<(ExprId, String)>() + 2 * size_of::<usize>()).saturating_sub(size_of::<Entry>());
@@ -645,7 +646,7 @@ impl<'a> Placing<'a> {
     fn made(mut self, read: usize) -> Option<KeyIds> {
         let ids = self.ids.as_mut()?;
         match self.list.and_then(|list| list.get(..read)) {
-            Some(list) if read <= widest(ids.rows()) => {
+            Some(list) if read <= widest(ids.rows()).max(ids.place_for_text()) => {
                 ids.push_text(list)?;
                 ids.text_is_list();
             }
@@ -745,7 +746,8 @@ impl KeyIds {
     #[cfg(feature = "process-runtime")]
     fn place_in(&self, document: &str, stated: usize) -> Option<u32> {
         let list = self.list()?;
-        if document.len().saturating_add(stated) > widest(self.entries()) {
+        let room = widest(self.entries()).max(self.0.place_for_text());
+        if document.len().saturating_add(stated) > room {
             return None;
         }
         document
@@ -3779,8 +3781,9 @@ mod document_tests {
     #[cfg(feature = "process-runtime")]
     #[test]
     fn a_dictionary_kept_with_its_document_is_known_by_the_document() {
-        let whole = format!("{{ note: ['x'], zext: {{ \"key-ids\": {{ dictionary: {LIST} }} }} }}");
-        let other = format!("{{ zext: {{ \"key-ids\": {{ dictionary: {LIST} }} }} }}");
+        // No wider than a dictionary of three entries may be kept with.
+        let whole = format!("{{a:[1],d:{LIST}}}");
+        let other = format!("{{d:{LIST}}}");
         // Another test's member may be read in between, so each of what follows is asked of a
         // dictionary found live.
         let known = (0..1024).any(|_| {
@@ -3824,8 +3827,9 @@ mod document_tests {
         );
     }
 
-    /// The last holder of a dictionary read of a document gives back all it takes, its block with
-    /// the counts of its holders too. Turned red by a reference of the process's left holding it.
+    /// The last holder of a dictionary read of a document gives back all it takes: its block, which
+    /// is no more than an eighth wider than what it holds. Turned red by a reference of the
+    /// process's left holding it, or a block kept as wide as it was guessed.
     #[cfg(all(feature = "process-runtime", not(feature = "heap-tables-refused")))]
     #[test]
     fn the_last_holder_of_a_dictionary_gives_back_its_block() {
@@ -3834,12 +3838,9 @@ mod document_tests {
         // Another test's reader may hold the dictionary for a moment, and lets go of it then.
         let given_back = (0..1024).any(|_| {
             let read = lexed(&member, 16).and_then(|read| read.ids);
-            read.is_some()
-                && crate::test_heap::weighed(|| drop(read)).1
-                    == crate::test_heap::Weight {
-                        given_back: whole,
-                        ..Default::default()
-                    }
+            let ((), weight) = crate::test_heap::weighed(|| drop(read));
+            assert_eq!(weight.blocks, 0, "{weight:?}");
+            (whole..=whole + whole / 8).contains(&weight.given_back)
         });
         assert!(given_back);
     }

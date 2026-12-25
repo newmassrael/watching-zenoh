@@ -93,6 +93,9 @@ struct Head {
     list: u32,
     /// How many bytes past the text are what a document states beside its list.
     stated: u32,
+    /// Whether the door answered more bytes than were asked for: a place of its own size, which a
+    /// smaller block would not spare it.
+    placed: bool,
 }
 
 // A row lies where the head ends.
@@ -198,6 +201,16 @@ impl Block {
         }
     }
 
+    /// How many bytes a text beside the rows may be and take no more memory than the block is: what
+    /// a place of its own size has past them, and 0 for a block of the bytes asked for.
+    pub(super) fn place_for_text(&self) -> usize {
+        let head = self.head();
+        if !head.placed {
+            return 0;
+        }
+        text_room(head.bytes, head.rows as usize).map_or(0, |room| room as usize)
+    }
+
     /// Whether `other` holds the same block.
     pub(super) fn is(&self, other: &Self) -> bool {
         self.0.at() == other.0.at()
@@ -214,12 +227,7 @@ impl fmt::Debug for Block {
 }
 
 /// A block being written, by its one holder.
-pub(super) struct Making {
-    block: Block,
-    /// Whether the door answered more bytes than were asked for: a place of its own size, which a
-    /// smaller block would not spare it.
-    placed: bool,
-}
+pub(super) struct Making(Block);
 
 impl Making {
     /// A block with room for `rows` rows and `text` bytes of text at least, of `door`.
@@ -248,51 +256,50 @@ impl Making {
                 list_at: 0,
                 list: 0,
                 stated: 0,
+                placed: bytes != asked,
             });
             Block(Owed::from_raw(head))
         };
-        Some(Self {
-            block,
-            placed: bytes != asked,
-        })
+        Some(Self(block))
     }
 
     /// The block of `block`, to be written again by its one holder; `block` where it has more.
     #[cfg(feature = "process-runtime")]
     pub(super) fn again(block: Block) -> Result<Self, Block> {
         if live::taken_alone(&block) {
-            Ok(Self {
-                block,
-                placed: true,
-            })
+            Ok(Self(block))
         } else {
             Err(block)
         }
     }
 
     pub(super) fn rows(&self) -> &[Entry] {
-        self.block.rows()
+        self.0.rows()
     }
 
     pub(super) fn text(&self) -> &str {
-        self.block.text()
+        self.0.text()
+    }
+
+    pub(super) fn place_for_text(&self) -> usize {
+        self.0.place_for_text()
     }
 
     fn head_mut(&mut self) -> &mut Head {
         // SAFETY: this is the block's one holder, borrowed for as long as the head is.
-        unsafe { self.block.0.at().as_mut() }
+        unsafe { self.0 .0.at().as_mut() }
     }
 
     pub(super) fn rows_mut(&mut self) -> &mut [Entry] {
-        let rows = self.block.head().rows as usize;
+        let rows = self.0.head().rows as usize;
         // SAFETY: that many rows are written, and this is the block's one holder, borrowed for as
         // long as they are.
-        unsafe { core::slice::from_raw_parts_mut(self.block.rows_at().as_ptr(), rows) }
+        unsafe { core::slice::from_raw_parts_mut(self.0.rows_at().as_ptr(), rows) }
     }
 
     /// Put `row` at the place `at`, those from there on one place further.
     pub(super) fn insert(&mut self, at: usize, row: Entry) -> Option<()> {
-        let head = self.block.head();
+        let head = self.0.head();
         let (rows, room) = (head.rows as usize, head.row_room as usize);
         let after = rows.checked_sub(at)?;
         if rows == room {
@@ -304,7 +311,7 @@ impl Making {
         }
         // SAFETY: `at` is at most the count of the rows, and the room has one more than they are.
         unsafe {
-            let place = self.block.rows_at().as_ptr().add(at);
+            let place = self.0.rows_at().as_ptr().add(at);
             core::ptr::copy(place, place.add(1), after);
             place.write(row);
         }
@@ -314,7 +321,7 @@ impl Making {
 
     /// Put `text` at the end of the text.
     pub(super) fn push_text(&mut self, text: &str) -> Option<()> {
-        let head = self.block.head();
+        let head = self.0.head();
         let (held, room) = (head.text as usize, head.text_room as usize);
         let whole = held.checked_add(text.len())?;
         if whole > room {
@@ -326,7 +333,7 @@ impl Making {
         // SAFETY: the room holds the text held and this after it, and this is the block's one
         // holder, so `text` is none of it.
         unsafe {
-            let end = self.block.text_at().as_ptr().add(held);
+            let end = self.0.text_at().as_ptr().add(held);
             core::ptr::copy_nonoverlapping(text.as_ptr(), end, text.len());
         }
         self.head_mut().text = u32::try_from(whole).ok()?;
@@ -353,13 +360,13 @@ impl Making {
             u32::try_from(document.len()).ok()?,
             u32::try_from(stated.len()).ok()?,
         );
-        if whole > self.block.head().text_room as usize {
+        if whole > self.0.head().text_room as usize {
             let rows = self.rows().len();
             if !self.redivided(rows, whole) {
                 *self = self.moved(rows, whole)?;
             }
         }
-        let from = self.block.head().list_at;
+        let from = self.0.head().list_at;
         for row in self.rows_mut() {
             // Within the text, whose length a place in it was just read as.
             row.at = row.at.saturating_sub(from).saturating_add(list_at);
@@ -367,7 +374,7 @@ impl Making {
         // SAFETY: the room holds both, one after the other, and this is the block's one holder, so
         // neither is any of it.
         unsafe {
-            let at = self.block.text_at().as_ptr();
+            let at = self.0.text_at().as_ptr();
             core::ptr::copy_nonoverlapping(document.as_ptr(), at, document.len());
             core::ptr::copy_nonoverlapping(stated.as_ptr(), at.add(document.len()), stated.len());
         }
@@ -381,13 +388,13 @@ impl Making {
     /// The block as it was written, to be shared.
     #[cfg(feature = "process-runtime")]
     pub(super) fn written(self) -> Block {
-        self.block
+        self.0
     }
 
     /// Divide the block's bytes anew, for `rows` rows and at least `text` bytes of text, neither fewer
     /// than are held; whether it has them.
     fn redivided(&mut self, rows: usize, text: usize) -> bool {
-        let head = self.block.head();
+        let head = self.0.head();
         let held = head.text as usize;
         let (Some(text_room), Ok(row_room)) = (text_room(head.bytes, rows), u32::try_from(rows))
         else {
@@ -396,19 +403,19 @@ impl Making {
         if (text_room as usize) < text {
             return false;
         }
-        let from = self.block.text_at();
+        let from = self.0.text_at();
         let head = self.head_mut();
         head.row_room = row_room;
         head.text_room = text_room;
         // SAFETY: the text's bytes lie in the block at both places, and this is its one holder.
-        unsafe { core::ptr::copy(from.as_ptr(), self.block.text_at().as_ptr(), held) };
+        unsafe { core::ptr::copy(from.as_ptr(), self.0.text_at().as_ptr(), held) };
         true
     }
 
     /// Another block of the door's with room for `rows` rows and `text` bytes of text, neither fewer
     /// than are held, and what this one holds in it.
     fn moved(&self, rows: usize, text: usize) -> Option<Self> {
-        let from = self.block.head();
+        let from = self.0.head();
         let mut to = Self::taken(from.door, rows, text)?;
         // Within the room, so neither moves again.
         for (at, row) in self.rows().iter().enumerate() {
@@ -428,14 +435,14 @@ impl Making {
         let used = size_of::<Head>()
             .saturating_add(rows.saturating_mul(size_of::<Entry>()))
             .saturating_add(text);
-        let spare = self.block.head().bytes.saturating_sub(used);
-        if !self.placed && spare > used / 8 {
+        let spare = self.0.head().bytes.saturating_sub(used);
+        if !self.0.head().placed && spare > used / 8 {
             // Refused, the wider block stands.
             if let Some(fits) = self.moved(rows, text) {
                 self = fits;
             }
         }
-        self.block
+        self.0
     }
 }
 
@@ -623,6 +630,10 @@ mod tests {
         assert_eq!(ids(block.rows()), [1, 2, 3, 4]);
         assert_eq!(block.text(), "texttexttexttext");
         assert_eq!(OUT.with(Cell::get), (PLACE, 1));
+        assert_eq!(
+            block.place_for_text(),
+            PLACE - size_of::<Head>() - 4 * size_of::<Entry>()
+        );
         assert!(Making::taken(&PLACED, 40, 0).is_none(), "past the place");
     }
 }
