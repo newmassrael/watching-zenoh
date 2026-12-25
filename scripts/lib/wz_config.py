@@ -292,6 +292,7 @@ Usage:
 
 from __future__ import annotations
 
+import collections
 import functools
 import hashlib
 import importlib
@@ -10299,7 +10300,44 @@ def zephyr_kconfiglib_module():
     return module
 
 
-def resolve(fragments: list[pathlib.Path], kconfiglib=None, original: str | None = None):
+class _Kept(NamedTuple):
+    """A resolved configuration a process asks for again, and what it stated when it was resolved."""
+
+    kconf: object
+    stated: tuple
+
+
+#: How many of them a process holds: a gate resolves the one or two builds it is about over and over.
+RESOLVED_KEPT = 8
+_RESOLVED: collections.OrderedDict[tuple, _Kept] = collections.OrderedDict()
+
+
+def _stated(kconf) -> tuple:
+    return tuple(sym.user_value for sym in kconf.unique_defined_syms)
+
+
+def resolve(fragments: list[pathlib.Path], kconfiglib=None, original: str | None = None, own: bool = False):
+    """The configuration `resolved_anew` gives, one answer a process for one content of the declaration, the
+    generated Kconfig and the fragments: reading the Kconfig is most of what a resolution takes. No caller
+    changes it, which is asked each time it is given again; one that sets a value over it asks for its `own`."""
+    kconfiglib = kconfiglib or kconfiglib_module()
+    if own or kconfiglib is None:
+        return resolved_anew(fragments, kconfiglib, original)
+    read = [DECL, *sorted(KCONFIG_ROOT.parent.glob("Kconfig*")), *sorted(CONFIGS.glob("*_defconfig")), *fragments]
+    key = (id(kconfiglib), original, os.environ.get(UNJUDGED_ENV), *((p.name, p.read_bytes()) for p in read))
+    held = _RESOLVED.get(key)
+    if held is None:
+        kconf = resolved_anew(fragments, kconfiglib, original)
+        held = _RESOLVED[key] = _Kept(kconf, _stated(kconf))
+        if len(_RESOLVED) > RESOLVED_KEPT:
+            _RESOLVED.popitem(last=False)
+    elif _stated(held.kconf) != held.stated:
+        raise AssertionError("a resolved configuration was changed by a caller that did not ask for its own")
+    _RESOLVED.move_to_end(key)
+    return held.kconf
+
+
+def resolved_anew(fragments: list[pathlib.Path], kconfiglib=None, original: str | None = None):
     """The configuration the generated Kconfig gives when `fragments` are merged in order onto
     its defaults, a later fragment overriding an earlier one, read by `kconfiglib` (the pinned
     interpreter when not given).
@@ -10829,12 +10867,12 @@ def resolved_build(decl: dict, abi: str, kconf,
             + session_profiles_env(resolved_session_profiles(kconf)))
 
 
-def configuration_of(abi: str, presets: list[pathlib.Path]):
+def configuration_of(abi: str, presets: list[pathlib.Path], own: bool = False):
     """The resolved configuration of the build of `abi` the presets name, or with none of its
     original's defconfig alone: a build that names no preset is the ABI's own preset, never the
     host defaults of its limits. A caller that needs the feature list as well as the build reads
     it from this same configuration (`resolved_features`)."""
-    return resolve(presets) if presets else resolve([], original=ORIGINAL_OF_ABI[abi])
+    return resolve(presets, own=own) if presets else resolve([], original=ORIGINAL_OF_ABI[abi], own=own)
 
 
 def with_capabilities(decl: dict, kconf, turn_on: list[str]):
@@ -10860,8 +10898,8 @@ def build_of(decl: dict, abi: str, presets: list[pathlib.Path],
              turn_on: list[str] | None = None) -> tuple[list[str], list[str]]:
     """The build of `abi` the presets name (`resolved_build` of `configuration_of`), with the
     capabilities of `turn_on` turned on over it (`with_capabilities`)."""
-    return resolved_build(decl, abi, with_capabilities(decl, configuration_of(abi, presets), turn_on or []),
-                          presets)
+    kconf = configuration_of(abi, presets, own=bool(turn_on))
+    return resolved_build(decl, abi, with_capabilities(decl, kconf, turn_on or []), presets)
 
 
 # The conformance statement of one build, in the
@@ -16619,6 +16657,23 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             expect("a preset of another catalogue is refused",
                    refused([preset(d, "old.conf", "", head.replace(
                        f"catalog: {decl['catalog_version']}", "catalog: 0"))], "catalogue"))
+            # Red if a fragment is answered by its name, an answer is made twice, or a caller's own is another's.
+            named = preset(d, "named.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=4\n")
+            four = resolve([named])
+            shared, its_own = resolve([named]) is four, resolve([named], own=True)
+            its_own.syms["WZ_LIMIT_MAX_TASKS"].set_value("9")
+            shared &= resolve([named]) is four and four.syms["WZ_LIMIT_MAX_TASKS"].str_value == "4"
+            preset(d, "named.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=5\n")
+            expect("a configuration is resolved once a content of its fragments, and a caller's own is its alone",
+                   shared and resolve([named]).syms["WZ_LIMIT_MAX_TASKS"].str_value == "5")
+            resolve([named]).syms["WZ_LIMIT_MAX_TASKS"].set_value("7")
+            try:
+                resolve([named])
+                changed = "given"
+            except AssertionError:
+                changed = "refused"
+            _RESOLVED.clear()
+            expect("one a caller changed without asking for its own is given to no other", changed == "refused")
             first = preset(d, "first.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=4\n")
             later = preset(d, "later.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=6\n")
             # A limit with a pico preset is stated at its default too: the pico ABI's build
