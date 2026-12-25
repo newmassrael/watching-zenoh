@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A turn that tells a link the declarations already standing holds one whole change on its stack in place of two. The key expression's message sent beside a change is an id and a text, and the end of a transfer is the send given no change, so Change::Final is gone. This is step S2R-1, for the open of a second session with one thread.
+'''
+changes = '''
+- crates/wz-session-control: write_owed hands a KeyMessage beside a change, an id and a text; Change::Final is deleted
+- crates/wz-session-core: SessionTables::key_retraction_after answers the row and the id it was declared as
+- crates/wz-capi-coop: a made row told straight to a face names its key by a KeyMessage; Replay::take_end answers whether the end is owed, and send_change given no change sends the DeclareFinal
+- docs/size/steps/session2-stack.md section 9.12 and the size-step row S2R-1
+'''
+verification = '''
+- the tip is 30eff23f9d0, merged with main 50cb40bbcc9; the code was tested and measured at 1688835ef4d, and what follows it is documents
+- images over 50cb40bbcc9: nostd -4, pdef -32, api -48, static RAM 0; none of the three has the frames the step is for
+- wz-session-control 16 passed in a build that sends a key beside its change; wz-session-core told 118 passed in the lend-only form
+- wz-capi-coop narrow form 297 passed; full form 824 passed, 1 failed: a_group_join_under_way_with_no_open_timeout_is_waited_on, red at main 50cb40bbcc9 alone too
+- two lines changed on a branch since deleted: a KeyMessage that holds a Change turned a_keys_message_takes_no_room_of_a_change red (128 B against 24), and a retraction handed as a declaration turned a_retraction_and_that_of_its_key_are_handed_as_one red
+- clippy rc 0 for wz-session-control and wz-capi-coop in two forms; the one-thread library form was checked by the compiler, and its stack is not read
+- land_preflight.py --tip rc 0; the static gates rc 0 but logic_census_coverage_gate, rc 1 for zext_headers.rs, which is red at main 50cb40bbcc9 alone and has its row on main since
+'''
+carry = '''
+- The frames of write_owed and Replays::tell_owing in the one-thread library, and the peak of its second session's open, are to be read by the measuring lane.
+'''
