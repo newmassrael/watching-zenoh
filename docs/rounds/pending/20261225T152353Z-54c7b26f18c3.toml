@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session keeps its limits and its policy in one place, written by the open, and each link's kernel reads them there through a handle instead of carrying a copy.
+'''
+changes = '''
+- A session runtime names how a link holds the session's settings: a value of its own, or a handle on the session's one place.
+- The placed session engine writes the limits and the policy once in a room of its own and lends that room to its state and to every link.
+- The handshake, the drive and the init params read the two settings through the hold, whichever it is; a runtime that counts its sessions keeps values as before.
+- The row of a face is shorter by the copies its link no longer holds; the design note of the session's settings names the one step left.
+'''
+verification = '''
+- Tests of the hold: owned settings are the values handed, every hold reads the one place, limits read into the room stay where they lie, a session of one link takes no more than before.
+- A test of the engine's face table: every link of a session reads the one place of its settings.
+- Lints of each touched crate in its default and full form, and of the library in its host and single-thread forms.
+'''
+carry = '''
+- The report of what a session's memory holds is still kept as a copy beside the settings; its removal is the last step of the replacement.
+- The pages and the instructions of an open with this step are not measured.
+'''
