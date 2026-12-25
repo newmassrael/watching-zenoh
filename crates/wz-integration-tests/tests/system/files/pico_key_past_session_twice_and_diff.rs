@@ -13,6 +13,7 @@
 use wz_integration_tests::common::{
     wz_capi_pico_cdylib, zenoh_pico_library_dir, zenoh_pico_shared_library,
 };
+use wz_integration_tests::two_libraries::lines_agree;
 
 use super::pico_node_lists_twice_and_diff::{compiled, run};
 
@@ -97,11 +98,12 @@ fn an_entity_kept_past_its_session_lends_its_key_on_both_libraries() {
     let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico", PROBE);
     let on_wz = compiled(dir.path(), wz_libdir, "wz_capi_pico", PROBE);
     for mode in ["client", "peer"] {
-        assert_eq!(
-            run(&on_pico, &pico_libdir, mode).0,
-            KEYS,
-            "zenoh-pico as {mode}"
+        let (pico, _) = run(&on_pico, &pico_libdir, mode);
+        let (wz, _) = run(&on_wz, wz_libdir, mode);
+        assert_eq!(pico, KEYS, "zenoh-pico as {mode}");
+        lines_agree(
+            &wz.lines().collect::<Vec<_>>(),
+            &pico.lines().collect::<Vec<_>>(),
         );
-        assert_eq!(run(&on_wz, wz_libdir, mode).0, KEYS, "wz as {mode}");
     }
 }
