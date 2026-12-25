@@ -7840,6 +7840,111 @@
       "carry_forward_bullets": [
         "A peer that sends an InitSyn from an address it does not have holds one accept until its deadline, as under every held value and as zenoh-pico's; the accept it holds opens for no OpenSyn it can write"
       ]
+    },
+    "Round 7649": {
+      "decision_summary": "A unit of the static gates that stands still is ended by itself and says which leg hangs and what its processes wait in. In three turns running, one of the five units was ended by the fleet for saying nothing, and the line kept of it was that of a leg that had passed, so the verdicts of its other 124 legs were lost and the leg at fault was not named. The unit now watches what its run prints and the CPU its processes use; five minutes of neither ends it, the legs that ended are judged as they said, the one that hangs is red with the commands it waits in, and a leg not reached is red as not judged.",
+      "changes_bullets": [
+        "scripts/lib/gate_turn.py: call_watching ends a run that stands still, and hung_reds says each leg's verdict",
+        "docs/deterministic-tests/python-system-layer.tsv: a row for its selftest, whose subject is a run on the host"
+      ],
+      "verification_bullets": [
+        "gate_turn selftest: 46 cases pass, a run that sleeps ended and named among them",
+        "the static gates a branch runs before it lands: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Why the leg runci_legs_runtime hangs in the fleet and not on a hosted runner is not known; the next turn's line says what it waits in"
+      ]
+    },
+    "Round 7650": {
+      "decision_summary": "The selftest of land_preflight.py is the longest part of the check of each landing's scripts. Where its time went was measured: 110 s, 10,661 processes started, 9,489 of them git, 73 checkouts of a small tree. Of the 110 s, 88 are the arms that run scripts/land.sh, 53 times, and of those runs the largest step was not the judging but the door: each call took main's scripts out of its commit again, 26 MB, and compiled the preflight again.\n\nland.sh now keeps what it took out, in the clone's git directory, named by the tree of main's scripts. A call that meets the same tree reads it from there. Of the last 347 submissions of this clone 225 met a tree an earlier one had taken out. A call holds a lock on the one it reads, and what nobody took for an hour is removed under the same lock, so none goes from under a reader.\n\nThe preflight asked git one process for each question where one process answers them all: whether the merge holds the script of each gate, whether the clone holds the commit of each open item, and where the checkout is. Each is now one call.",
+      "changes_bullets": [
+        "scripts/land.sh keeps main's preflight under wz-land-doors by the tree of its scripts, with a lock for its readers",
+        "land_preflight.py and queue_forms.py ask of the commits of all open items in one git call, and the preflight of the scripts of all gates",
+        "git_tree.py has top_of and common_dir_of, asked of git once in a process, and merge_keeps_parents_gate.py uses them"
+      ],
+      "verification_bullets": [
+        "land_preflight.py --selftest passes its 286 cases, two of them new: the preflight kept by its tree with an old one removed and a read one left, and a later call reading the kept one",
+        "Its seconds before and after, at a load between 35 and 50: 111 to 144 before, 78 and 68 after",
+        "The selftests of git_tree.py, merge_keeps_parents_gate.py and queue_forms.py exit 0",
+        "land_preflight.py --tip exits 0 with every gate judged",
+        "Not run: Layer C0, and a submission by the new land.sh to the real queue"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The 53 runs of scripts/land.sh are still most of the selftest's seconds"
+      ]
+    },
+    "Round 7651": {
+      "decision_summary": "A subscriber that asks late publishers for their history lost one silently whenever the session had no free row for its get: the get was refused, its end was read as an answer of nothing, and the publisher was never asked again. It takes no more than several publishers that appear at once while other gets hold the rows. A refused history is now owed. One get of every publisher's history pays for all that were refused, whichever publishers they were, once a get leaves the table; the session's bookkeeping tells its subscribers of the free row in the reader's turn. Until then the subscriber holds live samples back as it does while a history is out, so a late history is not older than what was delivered, and it gives up at the deadline the refused get would have had. The one get covers a publisher whose key spells no identity, one the subscriber has no row left for, the history of one link's node, and the get of the subscriber's own start. A recovery of missed samples refused for want of a row stays as it was: the hole is told as a miss.",
+      "changes_bullets": [
+        "SessionApi::tells_get_room and column::Entry::GetRoom: an engine that refused a machine a get tells it once there is a row, or that none came in time; an engine that does not tell keeps today's behaviour",
+        "wz-capi-coop keeps one word for it (engine/get_room.rs), owed at the end of a get and told by the session's bookkeeping",
+        "The advanced subscriber owes one get of every publisher's history, asked when told; the startup get goes the same way",
+        "While such a get is out, a source something of which was delivered keeps its row, so its history is not handed on twice"
+      ],
+      "verification_bullets": [
+        "wz-ext-pubsub all features, advanced_subscriber::, 190 passed; clippy with -D warnings, all targets, all features and std,advanced-recovery, rc 0",
+        "wz-capi-coop, features advanced,ticker,query,queryable,liveliness,push: tests::advanced:: get_room tests::column:: owners, 28 passed; clippy with -D warnings, all targets, rc 0",
+        "Mutation, on the first commit's content: an engine that does not tell of room makes the test of publishers past the table of gets red",
+        "Size against the merge base, on the last commit that moves code: nostd +0, pdef +0, api +1428 B, ship +1472 B, RAM +0 in all four",
+        "Clippy with -D warnings on the first commit's content, not run again since: wz-capi-coop default, wz-capi-port all features, wz-session-core default, wz-ext-pubsub default, all rc 0",
+        "The static gates and the landing preflight of the tip pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A peer that holds more tokens open on one link than MAX_REMOTE_DECLS (16 at zenoh-pico's defaults) has the rest refused and counted before any subscriber is told, so a late publisher past them is not seen at all",
+        "A source with no row, while a get of every history is out, has its live samples delivered in the order they arrive",
+        "An engine that does not tell of room (the tokio engine, the router's node) still loses a history refused for want of a row"
+      ]
+    },
+    "Round 7652": {
+      "decision_summary": "The close of a session with two links to one peer wrote on the second link while a put on the same face could write on it too. A face's sends write on every link of the face holding the face's send place; the close, which reaches each link through its own row, held the joined row's place and the session's lock, and neither is a lock the put holds. The lockset check failed the take, and where each face keeps a send place of its own the two writes could meet in fact. A view of a joined link now holds the place of the face it joined for every write it makes: the tell of the close, its turns, the write of what the link owes, and what a send is lent.",
+      "changes_bullets": [
+        "SiteRow::face_site names the place a joined link is written under, hold_face takes it by a try that waits for nothing, and on_written_link is the one door the view's writes pass. No lock is added.",
+        "A close that finds the face's place held is left to the look that loses the link, which waits for that place with nothing of the session held and tells the link there; the holder of the place reaches the face's own link alone.",
+        "A row whose link joined no face names no such place, and a build without transport-multilink compiles none of it: the four images are unchanged."
+      ],
+      "verification_bullets": [
+        "The failing test of the zenoh crate over the cooperative engine (api::session::coop_engine::tests::multilink): red once on main at a6fc667ba8b with the sentence of the lockset check, passed after the change and again merged onto 20d3f506206.",
+        "wz-capi-coop tests::multilink_join: 23 passed with each face's own send place and 23 with the shared send lock; the tests of a close, 59 passed. The first of the two new tests, run alone on main's code, fails with the same sentence.",
+        "wz-runtime-coop a_joined_link_is_written_under_the_place_of_its_face passed.",
+        "clippy --all-targets -D warnings exits 0: wz-capi-coop in its default form, with --all-features and with the multilink features, wz-runtime-coop with listen and transport-multilink. The --all-features run was before the last commit, one line of a test.",
+        "Flash and RAM of the four images against the merge base: +0 in each.",
+        "Not run here: the other feature forms the change selects, and clippy of wz-runtime-coop with --all-features, which does not compile on main (N_MID_REQUEST is read in session-core's drive.rs in a build without codec-request)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The program's batch window (Session::step_face_windows) still holds each row's own place as it writes a joined link; the lane joined-link-place-1226 moves it to the same door.",
+        "The KeepAlive a program asks for (Session::write_leg) on a joined link does the same, and is mended in the same lane."
+      ]
+    },
+    "Round 7653": {
+      "decision_summary": "Two branches on a policy's value read it by the build's domain where they branch, which the gate of folded reads asks of each: a scout's ask socket folds its loopback in the function that matches it, and a link's key form is judged inside the hold that reads it. The gate's table loses the row of a file the tree no longer holds. It gains none.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/scout.rs: `loopback_set` folds the value it matches; its caller hands the value on as it is, and its test asks each value the build's domain holds",
+        "crates/wz-session-core/src/session_actions.rs: `keeps_together` compares the link's key form in the closure that reads it, by the accessor that folds it",
+        "deploy/policy_fold_ratchet.json: the row of crates/wz-runtime-tokio/src/session/offload.rs is out"
+      ],
+      "verification_bullets": [
+        "cargo clippy -D warnings, all targets, passes on both crates by default and in the form that builds each branch; the scout's loopback test and 12 tests of retraction naming pass there",
+        "The no_std image is unchanged: flash +0, RAM +0",
+        "The gate's own judgment of the tree was not run here; the branches were found by a reading written from its rules"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Six sites of that table still branch on a value the build's domain does not fold; this change does not touch them"
+      ]
     }
   },
   "inventory_entries": {
