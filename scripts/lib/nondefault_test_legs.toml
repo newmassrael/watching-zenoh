@@ -3781,6 +3781,23 @@
 "wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc interest-answer" = ""
 "wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc router" = ""
 
+# What the peers of a session are told as it becomes a node, one that told its clients as their
+# Interests ask among them (`interest-answer` with `router`).
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee" = "wz-capi-coop|hook|tests::router_role::becomes::|"
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee connectivity" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee get-to-peer" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee interest-answer" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee liveliness" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee liveliness-get" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee local-queryable" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee publish-target" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee pubsub-ts-stack" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee query" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee queryable" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee replay-cache" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee router" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee routing-namespace" = ""
+
 # What is put and declared on a thread of its own as a peer's first client has it become a node, in
 # every schedule the model checker searches (`model`), 70 s of the module's 71: each reaches a peer
 # that stood there once (`tests::router_role::becomes::searches::`).

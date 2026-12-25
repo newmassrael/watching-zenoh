@@ -9201,9 +9201,10 @@ fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
 /// one by its declaration under its own key once, at the first subscriber that meets it, and its
 /// retraction after the last that met it went; a declaration its frame had no room for is held
 /// untold, for the next subscriber to tell. A subscriber neither meets is asked for by none. The
-/// CONTROL is a subscriber off both keys. Turned red by an aggregated declaration told again for
-/// each subscriber, held as told when it was not, retracted while one still meets it, or a plain
-/// Interest not asking.
+/// CONTROL is a subscriber off both keys. What the peer holds is read back so: a subscriber itself
+/// where the plain one asks for it, and the aggregated declaration while it stands. Turned red by an
+/// aggregated declaration told again for each subscriber, held as told when it was not, retracted
+/// while one still meets it, or a plain Interest not asking.
 #[cfg(all(
     feature = "alloc",
     feature = "declare-subscriber",
@@ -9238,6 +9239,15 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
         );
     }
     assert_eq!(peer.interest_count(&keys,), 2, "both are kept");
+    let aggregates = |peer: &SubscriberPeer| {
+        let mut held = Vec::new();
+        peer.each_aggregate_told(&keys, &mut |id, key| {
+            held.push((id, std::string::String::from(key)));
+        });
+        held
+    };
+    assert!(!peer.tells_itself(&keys, "b/x"), "CONTROL: asked by none");
+    assert!(peer.tells_itself(&keys, "a/b/c"), "the plain one asks");
     let mut told = Vec::new();
     let mut declare = |peer: &mut SubscriberPeer, key: &str, room: bool| {
         let plain = peer.ask_declared(&keys, key, &mut |id, at| {
@@ -9253,12 +9263,18 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     );
     let untold = declare(&mut peer, "a/b", false);
     assert_eq!(untold.1.len(), 1, "the aggregated one is asked to be told");
+    assert_eq!(
+        aggregates(&peer),
+        Vec::new(),
+        "what had no room is not held"
+    );
     let first = declare(&mut peer, "a/b", true);
     assert_eq!(first.1, untold.1, "what had no room is told by the next");
     assert!(first.0, "the plain Interest asks for it");
     assert_eq!(first.1.len(), 1, "the aggregated one is told once");
     let (aggregate_id, key) = first.1[0].clone();
     assert_eq!(key, "a/*", "under its own key");
+    assert_eq!(aggregates(&peer), first.1, "and is held from then on");
     assert_eq!(
         declare(&mut peer, "a/c", true),
         (true, Vec::new()),
@@ -9286,6 +9302,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
         true
     }));
     assert_eq!(gone, [aggregate_id], "retracted after the last that met it");
+    assert_eq!(aggregates(&peer), Vec::new(), "and held no more");
 }
 
 /// Tables told to keep no peer's Interest (the `interest-future` policy off) answer a subscriber
