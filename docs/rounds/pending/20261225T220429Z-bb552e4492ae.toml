@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The process lets go of a key-id dictionary when the last session that shares it closes, the weak reference with it, and the rows and the text of the dictionary are taken at once by an estimate from the width of the first row.
+'''
+changes = '''
+- crates/wz-session-core/src/shared_key_ids.rs: the last holder of a dictionary clears the reference the process kept, so nothing of it stays allocated after the last close.
+- crates/wz-session-core/src/shared_key_ids.rs: the row places and the key text are sized from the first row, and a vector is cut to its length only where more than an eighth of it is free.
+'''
+verification = '''
+- Session-core tests with shared-key-ids and process-runtime: 60 passed, exit 0; one of them counts four blocks for a list of 24 rows, and none where a live session holds the dictionary. Clippy of session-core with all features: exit 0.
+- The allocation counts of the C library and the sizes of this step were not measured when it was sent.
+'''
+carry = '''
+- The dictionary still takes four blocks where the first session opens; the next step makes it one block in a place its caller lends.
+'''
