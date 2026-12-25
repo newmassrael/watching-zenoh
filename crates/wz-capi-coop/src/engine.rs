@@ -7508,7 +7508,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The hold `core`, a take of the session's lock its maker made itself, as an operation's
     /// hold: a step made under the session's lock (a group's, and a link's in the one-lock form)
     /// hands the hold it is made under to the record or event it dispatches.
-    #[cfg(feature = "threads")]
+    #[inline(always)]
     fn of(core: CoreGuard<'a, L, C, Abi>) -> Self {
         Self {
             core: core::mem::ManuallyDrop::new(core),
