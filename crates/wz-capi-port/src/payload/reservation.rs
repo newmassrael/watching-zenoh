@@ -232,7 +232,7 @@ impl<M: PayloadMemory> Reservation<M> {
     /// The bytes the reservation took from the arena: its span's head and room.
     #[cfg(any(test, feature = "test-doors"))]
     pub fn span_bytes(&self) -> usize {
-        HEAD + self.span.room()
+        HEAD.saturating_add(self.span.room())
     }
 }
 

@@ -52,13 +52,12 @@ pub fn blocks_refused<R>(f: impl FnOnce() -> R) -> R {
 ///
 /// # Panics
 /// Where `bytes` hold no arena, or a block of it is still held.
-pub fn blocks_of_an_arena<R>(bytes: usize, f: impl FnOnce(usize) -> R) -> R {
+pub fn blocks_of_an_arena(bytes: usize, f: impl FnOnce(usize)) {
     let own = laid(bytes);
-    let Some(room) = own.arena.area_bytes().checked_sub(HEAD) else {
-        panic!("the arena holds no block");
-    };
-    ARENA.set(Some(own));
-    let out = with_blocks(Blocks::Arena, || f(room));
+    let area = own.as_ref().map_or(0, |own| own.arena.area_bytes());
+    assert!(area > HEAD, "{bytes} bytes hold an arena of a block");
+    ARENA.set(own);
+    with_blocks(Blocks::Arena, || f(area.saturating_sub(HEAD)));
     if let Some(own) = ARENA.take() {
         assert_eq!(
             own.arena.free_bytes(),
@@ -69,18 +68,14 @@ pub fn blocks_of_an_arena<R>(bytes: usize, f: impl FnOnce(usize) -> R) -> R {
         // one to reach.
         unsafe { std::alloc::dealloc(own.span.as_ptr(), own.layout) };
     }
-    out
 }
 
-/// An arena over `bytes` bytes of the heap, its control at their start.
-fn laid(bytes: usize) -> OwnArena {
+/// An arena over `bytes` bytes of the heap, its control at their start, or `None` where they hold
+/// none.
+fn laid(bytes: usize) -> Option<OwnArena> {
     let control = PayloadArena::control_bytes(bytes);
-    let (Ok(layout), Some(area)) = (
-        core::alloc::Layout::from_size_align(bytes, 16),
-        bytes.checked_sub(control),
-    ) else {
-        panic!("{bytes} bytes hold no arena");
-    };
+    let area = bytes.checked_sub(control)?;
+    let layout = core::alloc::Layout::from_size_align(bytes, 16).ok()?;
     // SAFETY: a layout of some bytes, as they hold the control.
     let Some(span) = NonNull::new(unsafe { std::alloc::alloc(layout) }) else {
         std::alloc::handle_alloc_error(layout);
@@ -88,13 +83,15 @@ fn laid(bytes: usize) -> OwnArena {
     // SAFETY: the span is this arena's alone until its owner gives it back after the arena: its
     // control at its start, its blocks after it.
     let Some(arena) = (unsafe { PayloadArena::new(span, span.add(control), area) }) else {
-        panic!("{bytes} bytes hold the control and no block");
+        // SAFETY: the span taken just now, which no arena holds.
+        unsafe { std::alloc::dealloc(span.as_ptr(), layout) };
+        return None;
     };
-    OwnArena {
+    Some(OwnArena {
         arena,
         span,
         layout,
-    }
+    })
 }
 
 /// The answer to a take of `bytes` bytes marked `kind` where this thread states where its blocks
@@ -166,7 +163,9 @@ unsafe impl super::PayloadMemory for TestMemory {
             return answer;
         }
         let mut shared = shared();
-        let own = shared.0.get_or_insert_with(|| laid(1 << 20));
+        let own = shared
+            .0
+            .get_or_insert_with(|| laid(1 << 20).expect("an arena"));
         own.arena.take_holding(bytes, kind).map(|(at, _)| at)
     }
 

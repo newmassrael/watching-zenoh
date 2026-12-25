@@ -932,7 +932,9 @@ impl<M: PayloadMemory> ByteBuf<M> {
     /// The bytes of a payload of one piece or none, for a test that reads one.
     #[cfg(any(test, feature = "test-doors"))]
     pub fn as_slice(&self) -> &[u8] {
-        self.flat().expect("a payload of one piece")
+        let flat = self.flat();
+        assert!(flat.is_some(), "a payload of one piece");
+        flat.unwrap_or_default()
     }
 
     /// Copy the payload's bytes from `at` to `out`, at most `max` of them, piece after piece, and
