@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test of the core's write filters read the head a plain way states again and expected a QoS byte in it. A build that leaves the QoS byte out of its messages has none, and the way then states the default level, as the code that makes the way does. The test's premise was wrong there and the product right: the test now asks for the byte where the build has it, and checks the restated head in both. It was red on main in two legs that stand already; they had not run to an end since the test landed.
+'''
+changes = '''
+- crates/wz-session-core/src/session_tables/tests.rs: a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds expects a QoS byte only where pubsub-qos is built, and compares the restated head at the default level where it is not
+'''
+verification = '''
+- cargo test by name, none failed: wz-session-core in the form of the standing leg that sends without a QoS byte ran 265 on 5fd91a99d2e, which holds main c1f7a59a090; on 2bc907e4807 the write filters' tests ran 14 in the lent-send form and 14 in the same form with pubsub-qos
+- The same test failed on main 4eaeb3c1b3b in the first of those forms
+- cargo clippy --all-targets with warnings denied, exit 0: wz-session-core default on 5fd91a99d2e, and every feature on 2bc907e4807
+'''
+carry = '''
+- No product code changed, and no leg was added: the two legs that build this form name the test by its module.
+'''

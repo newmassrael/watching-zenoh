@@ -14404,10 +14404,11 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
 
 /// A write filter's plain way let go of is stated again as its declaration kept it, from the
 /// levels the row's word holds by then: named by the declaration the row holds, with the head of
-/// the new QoS, and once the levels are what they were with the head it was declared with. A row
-/// that holds no declaration keeps none. Turned red by a way stated from other levels than the
-/// word's or named by another declaration (`SessionTables::state_write_filter_plain`), or one
-/// stated for a row that names its key whole. A build with no Push codec keeps no way.
+/// the new QoS, and once the levels are what they were with the head it was declared with. A build
+/// with no QoS byte (`pubsub-qos`) writes one head for every level. A row that holds no declaration
+/// keeps none. Turned red by a way stated from other levels than the word's or named by another
+/// declaration (`SessionTables::state_write_filter_plain`), or one stated for a row that names its
+/// key whole. A build with no Push codec keeps no way.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[test]
 fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
@@ -14462,9 +14463,11 @@ fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
             .store(levels.to_bits(), Ordering::Relaxed);
         tables.state_write_filter_plain(filter);
         let qos = levels.plain_params().and_then(|params| params.qos);
+        assert_eq!(qos.is_some(), cfg!(feature = "pubsub-qos"), "{levels:?}");
+        let qos = qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
         assert_eq!(
             head(),
-            crate::lent_push::PutHead::new(own.id, qos.expect("a QoS byte")),
+            crate::lent_push::PutHead::new(own.id, qos),
             "{levels:?}"
         );
         assert_eq!(row.plain_params(), levels.plain_params());
