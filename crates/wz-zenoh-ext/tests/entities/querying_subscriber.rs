@@ -112,6 +112,33 @@ fn a_querying_subscriber_is_handed_the_history_then_what_is_published() {
     });
 }
 
+/// What comes with no timestamp while a query runs is held with the time it came, by the clock of
+/// the session, here the world's. CONTROL: the node that put it holds no clock. Turned red by a
+/// time read off the host's clock.
+#[test]
+fn an_unstamped_sample_beside_a_query_is_held_with_the_time_it_came() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [writer, reader] = pair(&world);
+        let key = "zext/qs/unstamped";
+        let _history = history(&writer, key, 1);
+        world.turns_to_rest();
+        let subscriber = reader
+            .declare_subscriber(key)
+            .querying()
+            .wait()
+            .expect("a querying subscriber is declared");
+        let at = world.wall_time();
+        reader.put(key, "beside").wait().expect("put");
+        let samples = handed(&world, &subscriber);
+        assert_eq!(texts(&samples), ["1", "beside"]);
+        let stamp = samples[1].timestamp().expect("it is held with a time");
+        assert_eq!(stamp.get_id().to_le_bytes(), reader.zid().to_le_bytes());
+        let time = *stamp.get_time();
+        assert!(at <= time && time <= world.wall_time(), "{time:?}");
+    });
+}
+
 /// A querying subscriber asks the selector it was told and takes the replies it was told to: an
 /// answer on a key the selector does not match reaches one that accepts any key, and is refused at
 /// the queryable for one that accepts its selector's alone. Turned red by a builder that drops

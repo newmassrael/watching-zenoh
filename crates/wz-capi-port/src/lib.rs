@@ -1733,7 +1733,7 @@ pub enum BatchStep {
 pub enum FilteredWrite<'a> {
     /// Options of its own: the write goes the general way, sent and judged by them.
     Options(&'a wz_session_core::publish_options::PublishOptions<'a>),
-    /// Nothing of its own: a put sent as its filter's row keeps it, the plain way where the row
+    /// Nothing of its own but, where it brings one, its body (the second field): a write sent as its filter's row keeps it, the plain way where the row
     /// keeps one ([`crate::SessionApi::keep_write_filter_plain`]) and the put is plain on the
     /// node, and answered [`FilteredPut::NotPlain`] otherwise. The facts are the row's, which its caller reads where they lie
     /// ([`FilterFacts::beside_loan`]); they say how the put rides, which the engine judges before
@@ -1741,13 +1741,16 @@ pub enum FilteredWrite<'a> {
     /// room, as zenoh-pico's write is handed its publisher's congestion control and tries its
     /// transmit lock by it (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). An
-    /// entity whose writes carry more than its row's facts (a time, a retry, metadata) states it
-    /// in options of its own.
+    /// entity whose writes carry more than its row's facts, or a write that states more than
+    /// `WriteOwn` holds (a retry, a set of links), states it in options of its own.
     ///
-    /// `OwnLevels::NONE` beside them for a put that rides as they say, and the levels it rides by
-    /// for a put that states its own, which its caller makes of the facts' with what the put states laid
-    /// over: their destination is the facts'. The plain way the row keeps stays the entity's.
-    Bare(&'a FilterFacts, wz_session_core::qos::OwnLevels),
+    /// `WriteOwn::NONE` beside them for a put of its payload alone that rides as they say. Levels of
+    /// the write's own are the facts' with what the write states laid over: their destination is the
+    /// facts'. The plain way the row keeps stays the entity's.
+    Bare(
+        &'a FilterFacts,
+        wz_session_core::publish_options::WriteOwn<'a>,
+    ),
 }
 
 /// What a put through a write filter did.
