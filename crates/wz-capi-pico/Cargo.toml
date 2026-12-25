@@ -427,8 +427,13 @@ query = ["wz-capi-coop?/query"]
 # the engine and in the port's order of an entity (`wz-capi-port`'s `queryable`).
 queryable = ["wz-capi-port/queryable", "wz-capi-coop?/queryable"]
 # `liveliness`: the token and the subscriber, both kinds turned on in the port's order
-# (`wz-capi-port`'s `liveliness`).
-liveliness = ["wz-capi-port/liveliness", "wz-capi-coop?/liveliness"]
+# (`wz-capi-port`'s `liveliness`), and the session's own tokens told to its own subscribers and
+# gets beside its peers' (the engine's `liveliness-to-self`), each token told.
+liveliness = [
+    "wz-capi-port/liveliness",
+    "wz-capi-coop?/liveliness",
+    "wz-capi-coop?/liveliness-to-self",
+]
 # `liveliness-get`: the snapshot get of the liveliness plane. It is a query, so it needs the
 # requesting end of one, whose deadline the engine's every step sweeps. It holds the
 # get's cancellation token, which needs no `std`, as `query`'s does not.

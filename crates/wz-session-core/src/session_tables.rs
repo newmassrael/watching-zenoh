@@ -4748,6 +4748,8 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
             answerer: None,
+            #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
+            own_tokens: false,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival,
             owner,
@@ -8264,6 +8266,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// The session's own tokens answer the snapshot `handle` names beside its peers', as one
+    /// addressed to another node is not: read by the row
+    /// ([`GetRow::answered_by_own_tokens`]) as a peer's answer arrives.
+    #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
+    pub fn answer_by_own_tokens(&mut self, handle: PendingGetHandle) {
+        if let Some(row) = self.kept_pending_get_mut(handle) {
+            row.own_tokens = true;
+        }
+    }
+
     /// A Final of the get `handle` names came from the face at place `at`: one of its legs ends
     /// when that face owes it one ([`crate::get_legs::LegColumn::answer`]), a group's member taking
     /// one from its group's count. What is left of the get, `None` for a stray Final: of a face the
@@ -10117,7 +10129,7 @@ impl<'k> PinnedFanOut<'k> {
     /// This walk, of the session's own token declared under `id` and pinned under a later hold: a
     /// row declared since holds a later id, found the token standing, and is reached by its history
     /// alone, so no row hears the token twice.
-    #[cfg(feature = "liveliness-by-key")]
+    #[cfg(feature = "liveliness-subscriber")]
     pub fn declared_as(mut self, id: EntityId) -> Self {
         self.place.fence = id;
         self

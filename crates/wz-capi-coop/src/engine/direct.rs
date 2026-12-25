@@ -2411,7 +2411,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         #[cfg(feature = "threads")]
         self.tells_run(false);
-        #[cfg(any(feature = "liveliness-get", feature = "liveliness-to-self"))]
+        #[cfg(any(feature = "liveliness-get", feature = "liveliness-by-key"))]
         let face = self.records.face;
         match room.lent {
             #[cfg(feature = "liveliness-get")]
@@ -2422,12 +2422,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             TokenLent::News => {
                 // Read under the hold that bound the token or let go of it, so of two faces' news
                 // on one key one alone is the first or the last.
-                #[cfg(feature = "liveliness-to-self")]
+                #[cfg(feature = "liveliness-by-key")]
                 let holders = held.0.news_holders(&room.news, face.at());
                 self.engine.hand_peer_token(
                     held,
                     &room.news,
-                    #[cfg(feature = "liveliness-to-self")]
+                    #[cfg(feature = "liveliness-by-key")]
                     holders,
                     false,
                 );

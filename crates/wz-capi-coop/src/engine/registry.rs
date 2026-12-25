@@ -1427,8 +1427,9 @@ impl KnownWalk {
         }
     }
 
-    /// Read the next token of `known` ([`next_known_token`]) into the walk, of the session's own
-    /// view each key once ([`first_on_its_key`]): whether there was one.
+    /// Read the next token of `known` ([`next_known_token`]) into the walk, for a snapshot that
+    /// reads the session's own tokens too each key once ([`first_on_its_key`]): whether there was
+    /// one.
     // Out of line: a history's pin and a snapshot's hand-out both step by it.
     #[inline(never)]
     pub(super) fn step<Abi: EngineCallbacks>(
@@ -1439,8 +1440,10 @@ impl KnownWalk {
     ) -> bool {
         while let Some(key) = next_known_token(app, faces, known, &mut self.at) {
             #[cfg(wz_own_snapshot)]
-            if known.own && !first_on_its_key(app, faces, known, self.at, key) {
-                continue;
+            if let Some(asked) = known.beside_own {
+                if !first_on_its_key(app, faces, known, asked, self.at, key) {
+                    continue;
+                }
             }
             // A token's key is held to the same bound as the buffer: one past it is no token.
             if self.hold(key) {
@@ -1452,7 +1455,7 @@ impl KnownWalk {
 
     /// Take the token `token_id` on `key`, read of the keys a history was given as its subscriber
     /// was declared, as the one read last: whether its key was held.
-    #[cfg(feature = "liveliness-to-self")]
+    #[cfg(feature = "liveliness-by-key")]
     pub(super) fn take(&mut self, token_id: u64, key: &str) -> bool {
         self.at.after = Some(token_id);
         self.hold(key)
@@ -1480,7 +1483,7 @@ impl KnownWalk {
 const OWN_TOKENS: usize = usize::MAX;
 
 /// The token a piece of news tells of, as `EngineState::key_holders` passes it over.
-#[cfg(feature = "liveliness-to-self")]
+#[cfg(feature = "liveliness-by-key")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TokenAt {
     /// The one the peer of the face at this place holds under this id.
@@ -3271,8 +3274,8 @@ pub(super) struct KnownTokens<'a> {
     pub(super) pattern: &'a str,
     /// The links whose faces' tokens are read.
     pub(super) links: wz_session_core::link_restriction::RowLinks,
-    /// The last entity id handed out before the reader's own: a peer's token bound after a later
-    /// one reaches the reader as news, so its walk reads none of them. `EntityId::MAX` for a
+    /// The last entity id handed out before the reader's own: a token bound after a later one, a
+    /// peer's or the session's own, reaches the reader as news, so its walk reads none of them. `EntityId::MAX` for a
     /// reader told no news.
     pub(super) given: wz_session_core::wire_id::EntityId,
     /// The places of the faces whose tokens alone are read; every face's for none.
@@ -3281,6 +3284,10 @@ pub(super) struct KnownTokens<'a> {
     /// Whether the session's own tokens are read, after every face's.
     #[cfg(feature = "liveliness-to-self")]
     pub(super) own: bool,
+    /// The Interest id of a snapshot the session's own tokens answer first, which is handed each
+    /// key once ([`first_on_its_key`]); `None` for a reader handed each token.
+    #[cfg(wz_own_snapshot)]
+    pub(super) beside_own: Option<wz_session_core::wire_id::EntityId>,
 }
 
 #[cfg(feature = "liveliness")]
@@ -3298,6 +3305,8 @@ impl<'a> KnownTokens<'a> {
             places: None,
             #[cfg(feature = "liveliness-to-self")]
             own: false,
+            #[cfg(wz_own_snapshot)]
+            beside_own: None,
         }
     }
 }
@@ -3349,6 +3358,13 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
         let own = app
             .tables
             .tokens_for(known.pattern)
+            .filter(|(_, row)| {
+                #[cfg(wz_own_snapshot)]
+                if known.beside_own.is_some_and(|asked| row.id() > asked) {
+                    return false;
+                }
+                row.id() <= known.given
+            })
             .map(|(_, row)| (u64::from(row.id()), row.key().as_str()))
             .filter(|&(id, _)| after.is_none_or(|after| id > after))
             .min_by_key(|&(id, _)| id);
@@ -3361,9 +3377,10 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
     None
 }
 
-/// Whether the token on `key` a walk of `known` read at `at` is the first of that walk on it: what
-/// a session told of keys (`CoopConfig::liveliness_to_self`) hands a snapshot, each key once, as
-/// zenoh's tables answer one from the set of the keys they hold
+/// Whether the token on `key` a walk of `known` read at `at`, for the snapshot asked under `asked`, is
+/// the first of that walk on it, and none of the session's own answered the snapshot on it before:
+/// what a session told its own tokens (`CoopConfig::liveliness_to_self`) hands a snapshot, each key
+/// once, as zenoh's tables answer one from the set of the keys they hold
 /// (`zenoh/src/net/routing/dispatcher/interests.rs` @ `.collect::<HashSet<_>>();`). Read again
 /// from the tables, so nothing is kept of what was handed.
 #[cfg(wz_own_snapshot)]
@@ -3371,9 +3388,13 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
     app: &App<Abi>,
     faces: &impl FaceSets,
     known: KnownTokens<'_>,
+    asked: wz_session_core::wire_id::EntityId,
     at: HistoryCursor,
     key: &str,
 ) -> bool {
+    if at.place != OWN_TOKENS && own_token_stood(app, asked, key) {
+        return false;
+    }
     let on_key = KnownTokens {
         pattern: key,
         ..known
@@ -3385,6 +3406,18 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
         }
     }
     true
+}
+
+/// Whether a token of the session's own declared before the entity `asked` was, by the ids handed
+/// out in order, stands on `key` in `app`'s tables.
+#[cfg(wz_own_snapshot)]
+pub(super) fn own_token_stood<Abi: EngineCallbacks>(
+    app: &App<Abi>,
+    asked: wz_session_core::wire_id::EntityId,
+    key: &str,
+) -> bool {
+    let mut own = app.tables.tokens().iter();
+    own.any(|(_, row)| row.id() < asked && row.key().as_str() == key)
 }
 
 /// Drop the application's tables: the one body every drop of their hold runs, whichever crate
