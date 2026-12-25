@@ -16,7 +16,7 @@
 //!
 //! The single-threaded arm drives such a session with the same step. Its library takes one call
 //! at a time, so its own calls that drive a session (`zp_read`, `zp_spin_once`,
-//! `zp_send_keep_alive`, `zp_send_join`) are the drive thread's too ([`drive_call`]); another
+//! `zp_send_keep_alive`, `zp_send_join`) are the drive thread's too (`drive_call`); another
 //! thread's other calls, made in turn, reach the program's transport as they do in the
 //! multi-threaded arm, held for the drive thread's next step.
 

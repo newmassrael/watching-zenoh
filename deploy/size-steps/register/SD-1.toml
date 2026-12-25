@@ -1,0 +1,18 @@
+title = "a history walks the faces by their places, each place once"
+design = "docs/size/steps/session-declares.md"
+section = "1"
+status = "branch"
+branch = "history-by-place-1225"
+change = "I6cbb57987c0e4e58c175996749bd22e00b0eb5b7"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "router-swap-1223"
+# A step for instructions, held to no growth of an image. Read at c066e15c18d over main 2e0bf05d7b8.
+# Static RAM 0 in each.
+# The cell it is for, a history that meets no token with one thread, is not read yet.
+measured = ["nostd=+0", "pdef=-64", "api=+0", "ship=-96"]
+estimate = [-100, 0]
+deletes = [
+    "FaceSets::next_id, a walk of every face for each face a history reads",
+    "the face looked up by its number for each it reads, and the number kept beside its place",
+]

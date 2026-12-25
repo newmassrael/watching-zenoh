@@ -6815,7 +6815,7 @@ _runci_c0wv_holds() {
     _runci_fixture zenoh-c-opaque-tables || return 1
     _runci_guarded_test "Layer C0wv (each gate held to what it declares it reads)" \
         cargo test --locked --profile hold --manifest-path ../tools/wz-verify/wz-verify/Cargo.toml \
-        --bin wz-verify over_this_repository:: -- --ignored
+        --bin wz-verify reads_only_what_it_declares:: -- --ignored
 }
 
 layer_c0wv_gate_tests() {
@@ -9296,21 +9296,16 @@ layer_c1c_cargo_test_codec_declare() {
 # R311nv: the lane now ALSO covers the host tty BACKEND
 # (`wz-runtime-tokio::serial_pipeline`, the 2nd layer of the SERIAL split):
 # the `serial_pipeline` lib unit tests (PTY-pair handshake + data-frame
-# round-trip), the `serial_pty_e2e` integration test (wz<->wz over an
-# openpty serial pair: link handshake -> zenoh transport Established ->
-# Push byte-exact), and a clippy gate on the `transport-link-serial` cfg
+# round-trip), the `serial_link_e2e` integration test (wz<->wz over an
+# in-memory pair and an openpty pair: link handshake -> zenoh transport
+# Established -> Push byte-exact), and a clippy gate on the `transport-link-serial` cfg
 # (NOT in default features, so the global clippy lane does not reach it).
 # Both serial test files gate `#![cfg(feature = "transport-link-serial")]`,
 # so Layer C1's `cargo test --workspace` skips them — this lane is where
 # the runtime serial backend is exercised.
 #
-# R311nw: the lane gains a SECOND `serial_pty_e2e` invocation adding
-# `transport-fragmentation`, which unlocks the `#[cfg(transport-fragmentation)]`
-# oversize-Put test (a > SERIAL_MTU payload fragments at the transport
-# layer to chunks the serial frame can carry, then reassembles byte-exact).
-# The frag-OFF invocation stays — it proves the serial backend composes in
-# a minimal build with no reassembly subsystem. A matching frag-ON clippy
-# gate lints the otherwise cfg'd-out fragmentation test.
+# A put longer than one serial frame is the cooperative engine's test
+# (`wz-capi-coop` `tests::host_serial`), in the serial-host leg.
 #
 # R311y413 — HOSTED on ci.yml's feature-gates job (completes the link-kind
 # e2e family: all 10 transport-link-* kinds now gate hosted). openpty PTY
@@ -9327,14 +9322,10 @@ layer_c1t_cargo_test_serial() {
     _runci_leg serial-pipeline -- _runci_guarded_test "C1t serial_pipeline" cargo test -p wz-runtime-tokio --features transport-link-serial --lib serial_pipeline --quiet
     wz_test_args wz-runtime-tokio serial_link_e2e
     _runci_leg serial-link-e2e -- _runci_guarded_test "C1t serial_link_e2e" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio serial_link_e2e
-    _runci_leg serial-link-e2e-transport-fragmentation -- _runci_guarded_test "C1t serial_link_e2e +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-link-serial,transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio link_endpoints_pairing
     _runci_leg link-endpoints-pairing -- _runci_guarded_test "C1t link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-link-serial -- \
         _c1t_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-serial --quiet -- -D warnings
-    _runci_leg clippy-runtime-tokio-alltargets.transport-link-serial.transport-fragmentation -- \
-        _c1t_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-serial,transport-fragmentation --quiet -- -D warnings
     _runci_legs_close
 }
 
@@ -12043,7 +12034,10 @@ layer_c1pc_capi_pico_engines() {
     # reserving through it the share of the programs it runs in one process
     # (`crates/wz-capi-pico/Cargo.toml`). The runs above leave it out, so the library and the other
     # targets are tested in the forms that ship; it runs here, with the door.
-    _runci_leg it-cooperative-engine -- _runci_guarded_test "C1pc wz-capi-pico it, the cooperative engine" \
+    # Two of its tests send through the stock router, whose recipe fetches: they run in the isolated
+    # network, which reaches nothing past its stack, so a leg of the lane makes the router first.
+    _runci_leg router -- _runci_fixture zenohd
+    _runci_leg it-cooperative-engine --after router -- _runci_guarded_test "C1pc wz-capi-pico it, the cooperative engine" \
         cargo test -p wz-capi-pico --features object-pool --test wz_capi_pico_it --no-fail-fast
     _runci_leg clippy-capi-pico-it.object-pool -- _c1pc_cargo clippy -p wz-capi-pico --features object-pool --test wz_capi_pico_it --quiet \
         -- -D warnings
@@ -14564,8 +14558,11 @@ layer_c1p32_pico_i686() {
     coop+=",advanced,unstable-api,connectivity,app-transport"
     _runci_legs_open C1p32 || return 1
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
+    # The stock router, which tests of `it` send through: its recipe fetches and they run in the
+    # isolated network, so a leg of the lane makes it first.
+    _runci_leg router -- _runci_fixture zenohd
     # Every test target of the profile's build: `it` requires the pools' door, which its form may name.
-    _runci_leg pico-profile --after kconfig -- pico_host_profile_tests C1p32 \
+    _runci_leg pico-profile --after kconfig,router -- pico_host_profile_tests C1p32 \
         --target "$target" --features object-pool --tests
     _runci_leg pico-coop -- _runci_guarded_test "C1p32 pico cooperative engine" \
         cargo test -p wz-capi-pico --target "$target" --no-default-features --features "$coop" --lib \
@@ -17825,12 +17822,14 @@ layer_c1bs_live_capture() {
         # own with CAP_NET_RAW over it, which is what a build machine with neither
         # gives (bx names that facility `userns-netns`). Its `lo` is its own and
         # bwrap brings it up, so every read below, the tests' probe packets and the
-        # live arm's feeder, has to run inside the same wrapper.
+        # live arm's feeder, has to run inside the same wrapper. Whether sudo takes a
+        # command is asked of the two the legs run: a hosted runner took `sudo -n true`
+        # and asked a password for the test binary.
     _c1bs_choose_runner() {
         local sandbox_rc=0
         if "$bin" --list >/dev/null 2>&1 && _c1bs_has_net_raw; then
             runner=()
-        elif sudo -n true 2>/dev/null; then
+        elif sudo -n "$bin" --list >/dev/null 2>&1 && sudo -n bash -c true 2>/dev/null; then
             runner=(sudo -n)
         else
             (source scripts/lib/netns-topology.sh && netns_sandbox_probe) || sandbox_rc=$?
@@ -23867,14 +23866,17 @@ layer_z_zenohd_interop() {
     # `upstream_feature_census.py`'s upstream arm is here: it needs a zenoh
     # SOURCE tree, and this is the lane that provisions one. C0 grades the FORM
     # (buckets and budgets, which measure identically with or without a
-    # checkout) and prints that it deferred this half.
+    # checkout) and prints that it deferred this half. The anchors that cite
+    # zenoh-c resolve in the source tree of the `zenoh-c` fixture, which a leg
+    # makes first; the declared commander's witness below compiles against it.
+    _runci_leg zenoh-c.fixture -- _runci_zenoh_c_fixture
     _z_upstream_citation_anchor() {
         if ! bash scripts/wz-verify.sh upstream_citation_anchor_gate --check --resolve; then
             echo "  Layer Z FAIL: an upstream citation no longer resolves at the pin" >&2
             return 1
         fi
     }
-    _runci_leg upstream-citation-anchor -- _z_upstream_citation_anchor
+    _runci_leg upstream-citation-anchor --after zenoh-c.fixture -- _z_upstream_citation_anchor
     # R3553 -- the RESOLUTION arm of the family notice gate: each `Derived from` statement of a
     # family file names a file that is at the pin, and keeps that file's copyright line.
     _z_family_notice() {
@@ -25482,10 +25484,9 @@ layer_z_zenohd_interop() {
     # session from deploy/clients/commander.json5, makes the verbs' keys and reads the replies with
     # the library. The library is built with the two doors it calls, both off by default: the
     # `wz-capi-c-lifecycle` test fixture, the one the test asks for itself. The witness compiles
-    # against zenoh-c's headers, the `zenoh-c` fixture, whose recipe fetches: it is made by a leg
-    # before the tests, which run in a stack that reaches nothing past it.
+    # against zenoh-c's headers, the `zenoh-c` fixture, whose recipe fetches: the lane's leg above
+    # makes it before the tests, which run in a stack that reaches nothing past it.
     _runci_leg capi-c.lifecycle -- _runci_fixture wz-capi-c-lifecycle
-    _runci_leg zenoh-c.fixture -- _runci_zenoh_c_fixture
     wz_test_args wz-integration-tests wz_declared_commander_zenohd_interop
     _runci_leg zcmd --after capi-c.lifecycle,zenoh-c.fixture -- _runci_guarded_test Zcmd env WZ_ZENOHD_BIN="$zenohd" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
@@ -30068,6 +30069,14 @@ layer_e19_zenoh_on_the_cooperative_engine() {
     _runci_leg zenoh-relinked -- _runci_guarded_test "Layer E19 (the cooperative engine's relinked dialler)" \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
         --test zenoh_relinked
+    # The conformance suite's upper tester of zenoh's Rust API above upstream's crate
+    # (`conformance/ut-zenoh`): every service primitive asked of the program over the test management
+    # protocol, each answer held to its row and to what an upstream node saw.
+    _runci_leg upper-tester-upstream -- _runci_guarded_test "Layer E19 (the upper tester above upstream's zenoh)" \
+        cargo test --locked --manifest-path ../conformance/ut-zenoh/Cargo.toml
+    # The same program above wz's crate of that API (`conformance/ut-zenoh-wz`), held to the same rows.
+    _runci_leg upper-tester-wz -- _runci_guarded_test "Layer E19 (the upper tester above wz's zenoh)" \
+        cargo test --locked --manifest-path ../conformance/ut-zenoh-wz/Cargo.toml
     _runci_legs_close
 }
 

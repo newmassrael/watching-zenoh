@@ -40,7 +40,7 @@
 use core::ffi::{c_char, c_void, CStr};
 
 use wz_app_frame::segment_sender::{Rollover, SegmentSender, Split, SplitError};
-use wz_host_sync::{Mutex, MutexGuard};
+use wz_host_sync::{ThreadsMutex, ThreadsMutexGuard};
 use wz_session_core::sentence;
 
 use crate::abi::{z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t};
@@ -180,7 +180,7 @@ impl zext_owned_segment_sender_t {
 
     fn adopt(sender: SegmentSender) -> Self {
         Self {
-            handle: Box::into_raw(Box::new(Mutex::new(sender))).cast::<c_void>(),
+            handle: Box::into_raw(Box::new(ThreadsMutex::for_threads(sender))).cast::<c_void>(),
         }
     }
 }
@@ -191,7 +191,7 @@ impl zext_owned_segment_sender_t {
 /// `this_` is null or a loaned sender of this library.
 unsafe fn sender_of<'a>(
     this_: *const zext_loaned_segment_sender_t,
-) -> Option<&'a Mutex<SegmentSender>> {
+) -> Option<&'a ThreadsMutex<SegmentSender>> {
     if this_.is_null() {
         return None;
     }
@@ -199,12 +199,12 @@ unsafe fn sender_of<'a>(
     if handle.is_null() {
         return None;
     }
-    Some(&*handle.cast::<Mutex<SegmentSender>>())
+    Some(&*handle.cast::<ThreadsMutex<SegmentSender>>())
 }
 
 /// The host's lock, taken as a panic left it: a panic inside a call was caught at the door, and
 /// the sender's number moves only after a message is admitted.
-fn locked(sender: &Mutex<SegmentSender>) -> MutexGuard<'_, SegmentSender> {
+fn locked(sender: &ThreadsMutex<SegmentSender>) -> ThreadsMutexGuard<'_, SegmentSender> {
     sender.lock()
 }
 
@@ -632,7 +632,7 @@ pub unsafe extern "C" fn zext_segment_sender_drop(this_: *mut zext_moved_segment
 /// # Safety
 /// `handle` is a live handle of the type, let go of once.
 unsafe fn free_segment_sender(handle: *mut c_void) {
-    drop(Box::from_raw(handle.cast::<Mutex<SegmentSender>>()));
+    drop(Box::from_raw(handle.cast::<ThreadsMutex<SegmentSender>>()));
 }
 
 crate::abi::impl_type_facts!(

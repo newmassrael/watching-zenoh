@@ -167,8 +167,8 @@ pub(crate) unsafe fn take_sender(sender: *mut zext_moved_e2e_sender_t) -> Option
     if raw.is_null() {
         return None;
     }
-    let held: crate::e2e::Mutex<StreamSender> =
-        *alloc::boxed::Box::from_raw(raw.cast::<crate::e2e::Mutex<StreamSender>>());
+    let held: crate::e2e::ThreadsMutex<StreamSender> =
+        *alloc::boxed::Box::from_raw(raw.cast::<crate::e2e::ThreadsMutex<StreamSender>>());
     Some(crate::e2e::unlocked(held))
 }
 

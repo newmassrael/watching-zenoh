@@ -108,6 +108,8 @@ impl wz_session_core::reply_sink::ReplySink for NoopReplySink {
 
 struct NoopDeclSink;
 impl wz_session_core::decl_sink::DeclSink for NoopDeclSink {
+    type Own = ();
+
     fn on_declared(&mut self, _decl: &dyn wz_session_core::decl_sink::DeclView) {}
 }
 

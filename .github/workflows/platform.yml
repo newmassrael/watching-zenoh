@@ -12,11 +12,11 @@
 # lane asks only that question.
 #
 # What it runs is exactly the leg `scripts/lib/platform_surface_matrix.py`
-# declares for the host: the integration-test targets that exercise each link
-# the pin serves there, each package's built once under its union feature set and
-# run one at a time on their own deadline. It is the SAME gate as the `portability` job's
-# last step, not a second definition of the leg, so the two cannot disagree
-# about what a host owes. `nightly.yml` stays the proof lane; this one is where a
+# declares for the host: the tests that exercise each link the pin serves there,
+# each package's built once under its union feature set and run one target at a
+# time on its own deadline. It is the SAME gate as the `portability` job's last
+# step, not a second definition of the leg, so the two cannot disagree about
+# what a host owes. `nightly.yml` stays the proof lane; this one is where a
 # red on a host is read, narrowed (`only`) and, when a target stalls, looked at
 # (the gate samples the stalled process before it kills it).
 #
@@ -1230,7 +1230,8 @@ jobs:
           # so the leg is judged by the tests its listing names (scripts/lib/guarded-test.sh).
           # Every build holds its locks in place, so the one build is the whole of it.
           sync=FAIL
-          _runci_guarded_test "capi-coop wz-host-sync on $RUNNER_OS" cargo test -p wz-host-sync --lib && sync=PASS
+          _runci_guarded_test "capi-coop wz-host-sync on $RUNNER_OS" \
+              cargo test -p wz-host-sync --lib --test wz_host_sync_system && sync=PASS
           verdict "the host's locks, threads and clocks without std (wz-host-sync):" "$sync"
           [ "$sync" = PASS ] || overall=FAIL
           heap=FAIL
@@ -1269,18 +1270,19 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
             features=os-host,peer,transport_serial
+            target=(--lib)
             set -- a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line
           else
             features=os-host,peer,transport_serial,transport_unixpipe
-            set -- a_serial_listener_opens_on_a_tty_and_refuses_what_is_none \
-              a_client_reaches_a_peer_over_unixpipe
+            target=(--test wz_capi_c_system)
+            set -- files::serial:: files::unixpipe::
           fi
           source scripts/lib/guarded-test.sh
           links=PASS
           links_log="$(mktemp)"
           for filter in "$@"; do
             _runci_guarded_test "capi-coop wz-capi-c $filter on $RUNNER_OS" \
-              cargo test -p wz-capi-c --no-default-features --features "$features" --lib -- "$filter" \
+              cargo test -p wz-capi-c --no-default-features --features "$features" "${target[@]}" -- "$filter" \
               >> "$links_log" 2>&1 || links=FAIL
           done
           cat "$links_log"

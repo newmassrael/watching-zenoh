@@ -183,11 +183,14 @@ mod tests {
                 under += usize::from(want);
             }
         }
-        // Both answers were given both ways, so agreement says something.
-        assert!(found > 5 && under > 5, "{found} {under}");
+        // Both answers were given both ways, so agreement says something. A
+        // build without wildcards answers from the names under a key alone.
+        let wild = cfg!(feature = "filter-wildcards");
+        let least = if wild { 5 } else { 1 };
+        assert!(found > least && under > least, "{found} {under}");
         assert_eq!(
             names.first("demo/a", "1").map(|at| names.at(at)),
-            Some("star-one")
+            Some(if wild { "star-one" } else { "a-one" })
         );
     }
 
@@ -210,11 +213,14 @@ mod tests {
     fn a_key_is_asked_of_its_own_names_and_not_of_every_other_keys() {
         let names = many(1000, 1000);
         assert_eq!(names.first("db/key7", "2"), Some(1 + 2 * 7 + 1));
-        assert_eq!(
-            names.first("db/key7", "1"),
-            Some(0),
-            "the wildcard is first"
-        );
+        // The wildcard is declared first, and is no name of the key where the
+        // build matches none.
+        let first = if cfg!(feature = "filter-wildcards") {
+            0
+        } else {
+            1 + 2 * 7
+        };
+        assert_eq!(names.first("db/key7", "1"), Some(first));
         // The steps a key's name takes are the same beside ten keys and ten
         // wildcards as beside a thousand of each.
         let steps = |names: &FieldNames| {
