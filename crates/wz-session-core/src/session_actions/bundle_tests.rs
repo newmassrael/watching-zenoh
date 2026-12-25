@@ -10531,6 +10531,51 @@ mod link_stamps {
         );
     }
 
+    /// A request from outside the link's loop has the link's due at once from the raise until the
+    /// loop took it, whoever reads the deadlines meanwhile, so a driver that reads the due alone
+    /// services it; the step after holds the lease's wake again. The CONTROL is the due the step
+    /// held before the raise. Turned red by a raise that re-arms nothing
+    /// (`SessionLinkActions::owe_request`), or by a reading of the deadlines that holds the lease's
+    /// while the request stands (`TransportTimers::read_due`).
+    #[test]
+    fn a_request_from_outside_is_due_at_once_until_it_is_taken() {
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link) = bundle();
+        let mut engine = machine(&actions);
+        establish(&actions.link);
+        actions.link.fact_established_at(|slot| *slot = Some(100));
+        let wake = crate::drive::lease_wake_deadline(&*actions);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert_eq!(
+            actions.link.held_due_ms(),
+            wake,
+            "CONTROL: the lease's wake"
+        );
+        let at_once = |actions: &Actions| {
+            crate::transport_timers::due_ms(actions, 100).is_some_and(|due| due <= 100)
+        };
+        assert!(!at_once(&actions), "CONTROL: nothing is due yet");
+        actions.request_congestion_close();
+        assert!(at_once(&actions), "the raise has it due");
+        let read = timers.due_ms(&mut engine, &actions, 100);
+        assert!(
+            read.is_some_and(|due| due <= 100) && at_once(&actions),
+            "a reading of the deadlines leaves it due"
+        );
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert!(at_once(&actions), "and so does a step that took none");
+        assert!(actions.take_congestion_close());
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert_eq!(
+            actions.link.held_due_ms(),
+            wake,
+            "taken, it is due no longer"
+        );
+    }
+
     /// A peer is lost when its last receipt has the build's rule lose it, and not before, whenever
     /// the receipt came: the held due comes, the deadlines are read again and the time left
     /// is held. Turned red by a check that judges the due it held without reading the receipt, or
@@ -14709,8 +14754,9 @@ mod group_tx_tests {
     /// The frame a batch window held, given up at the flush for want of room, is each of its
     /// messages dropped once: their senders were answered as they wrote, so the place charges
     /// them, and the socket's refusal of the frame is not charged beside them. Turned red by the
-    /// frame charged as one drop or as none, or by its messages not counted lost on the link.
-    #[cfg(feature = "transport-batching")]
+    /// frame charged as one drop or as none, or by its messages not counted lost on the link. A
+    /// build that sends to no group gives no frame up (`RouteGroup`).
+    #[cfg(all(feature = "session-multicast", feature = "transport-batching"))]
     #[test]
     fn a_window_frame_given_up_for_room_at_its_flush_drops_each_message_once() {
         let (group, socket) = group();
@@ -14743,8 +14789,9 @@ mod group_tx_tests {
     /// A message that does not fit the frame a window holds sends that frame first. Given up there
     /// for want of room, the frame's one message is dropped once, charged by the place, and the
     /// message behind it, never written, is answered congested, its sender's to count. Turned red
-    /// by the frame sent ahead charged as nothing, or by the message behind it charged as well.
-    #[cfg(feature = "transport-batching")]
+    /// by the frame sent ahead charged as nothing, or by the message behind it charged as well. A
+    /// build that sends to no group gives no frame up (`RouteGroup`).
+    #[cfg(all(feature = "session-multicast", feature = "transport-batching"))]
     #[test]
     fn a_frame_sent_ahead_and_given_up_for_room_drops_its_message_once() {
         // Past what the open frame has left of its budget, within a frame of its own.

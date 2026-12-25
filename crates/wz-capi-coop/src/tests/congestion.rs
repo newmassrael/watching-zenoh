@@ -2638,17 +2638,29 @@ mod stalled_link {
     /// as its entity's levels did when its door read them: another thread may have changed them,
     /// and kept the put, in between. On a link with no room a put kept to be dropped is, and leaves
     /// the session open, though its door read levels that wait; CONTROL: one kept to wait does, past
-    /// the deadline that closes the session, though its door read levels that drop. Turned red by a
-    /// kept put judged by what its door read (`Session::put_prepared`).
+    /// the deadline that closes the session, though its door read levels that drop. One that states
+    /// levels of its own waits by those, whatever it was kept with. Turned red by a kept put judged
+    /// by what its door read (`Session::put_prepared`), or one of its own levels by what the plan
+    /// keeps (`Session::kept_drops`).
     #[cfg(wz_face_places)]
     #[test]
     fn a_kept_put_waits_for_room_as_the_put_kept_says() {
         use std::sync::atomic::Ordering::SeqCst;
         use wz_session_core::publish_options::QosLevels;
         each_seed(|seed| {
-            for (kept, read) in [
-                (CongestionControl::Drop, CongestionControl::Block),
-                (CongestionControl::Block, CongestionControl::Drop),
+            for (kept, read, own) in [
+                (CongestionControl::Drop, CongestionControl::Block, None),
+                (CongestionControl::Block, CongestionControl::Drop, None),
+                (
+                    CongestionControl::Block,
+                    CongestionControl::Block,
+                    Some(CongestionControl::Drop),
+                ),
+                (
+                    CongestionControl::Drop,
+                    CongestionControl::Drop,
+                    Some(CongestionControl::Block),
+                ),
             ] {
                 let sim = Sim::new(seed);
                 let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
@@ -2668,10 +2680,18 @@ mod stalled_link {
                 sim.withhold_room(STAND_IN_AT);
                 fill_until_a_send_waits(&sim, &publisher, seed);
                 let sent = publisher.takes.prepared.load(SeqCst);
-                let params = publish(read).plain_put_params().expect("a plain put");
-                let facts = crate::tests::facts_of(QosLevels::of_plain(&params));
+                let levels = |congestion| {
+                    let params = publish(congestion).plain_put_params();
+                    QosLevels::of_plain(&params.expect("a plain put"))
+                };
+                let facts = crate::tests::facts_of(levels(read));
                 let started = sim.clock().now_us();
-                let answer = publisher.publish_kept(filter, b"second", facts);
+                let answer = publisher.publish_kept(
+                    filter,
+                    b"second",
+                    facts,
+                    wz_session_core::qos::OwnLevels::of(own.map(levels)),
+                );
                 let took_us = sim.clock().now_us() - started;
                 assert!(answer.is_some(), "a kept put stands (seed {seed:#x})");
                 assert_eq!(
@@ -2679,11 +2699,11 @@ mod stalled_link {
                     1,
                     "CONTROL: the put is sent as kept (seed {seed:#x})"
                 );
-                let waits = kept == CongestionControl::Block;
+                let waits = own.unwrap_or(kept) == CongestionControl::Block;
                 assert_eq!(
                     (took_us >= CLOSE_WAIT_US, took_us < NOT_HELD_US),
                     (waits, !waits),
-                    "kept as {kept:?}, read as {read:?}: {answer:?} in {took_us} us \
+                    "kept as {kept:?}, read as {read:?}, own {own:?}: {answer:?} in {took_us} us \
                      (seed {seed:#x})"
                 );
                 if waits {
@@ -4394,7 +4414,11 @@ mod stalled_link {
             let dropped = |kept| {
                 publisher.keep_write_filter_plain(filter, Some((levels(kept), wire.declared())));
                 publisher.with_session_sending(0, || {
-                    publisher.put_as_door(filter, b"dropped", FilteredWrite::Bare(judged))
+                    publisher.put_as_door(
+                        filter,
+                        b"dropped",
+                        FilteredWrite::Bare(judged, wz_session_core::qos::OwnLevels::NONE),
+                    )
                 })
             };
             assert_eq!(

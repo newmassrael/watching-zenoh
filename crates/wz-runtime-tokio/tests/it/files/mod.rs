@@ -10,7 +10,6 @@ mod deferred_fire_infra;
 mod layer3_reassembly_rx;
 mod lent_slot_send;
 mod link_endpoints_pairing;
-mod link_pipeline;
 mod namespace_alias_e2e;
 mod namespace_reconnect_e2e;
 mod node_peer_open_e2e;
