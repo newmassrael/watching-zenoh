@@ -554,7 +554,6 @@ wz-capi-pico:files::key_ids:::ecab29a3 20  # carried from wz-capi-pico:files::ke
 wz-capi-pico:files::lease_door:::6775da02 0  # wz-capi-pico --features <2> files::lease_door::
 wz-capi-pico:files::link_facts_doors:::37120f9b 0  # wz-capi-pico --features <3> files::link_facts_doors::
 wz-capi-pico:files::listen_set_peers:::a2c0f848 0  # wz-capi-pico --features <6> files::listen_set_peers::
-wz-capi-pico:files::listen_set_sockets:::091e8a33 20  # wz-capi-pico --features <3> files::listen_set_sockets::
 wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 0  # wz-capi-pico --features <8> files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber
 wz-capi-pico:files::local_delivery::closing:::80880267 0  # wz-capi-pico --features <10> files::local_delivery::closing::
 wz-capi-pico:files::matching_listener_refused:::6775da02 0  # wz-capi-pico --features <2> files::matching_listener_refused::
@@ -873,7 +872,7 @@ wz-session-core:group_locator:::4bf4d7a9 0  # wz-session-core --features <15> gr
 wz-session-core:handed:::a443a241 0  # wz-session-core --features <1> handed::
 wz-session-core:handshake_encode:::41cdb491 0  # wz-session-core --features <12> handshake_encode::
 wz-session-core:held_slab::tests:::dcf82938 0  # wz-session-core --features <1> held_slab::tests::
-wz-session-core:held_tick::tests:::dc630f1e 0  # wz-session-core --features <1> held_tick::tests::
+wz-session-core:held_tick::tests:::122e058d 0  # carried from wz-session-core:held_tick::tests:::dc630f1e
 wz-session-core:inbound::control_read_tests:::b3e96542 0  # wz-session-core --features <30> inbound::control_read_tests::
 wz-session-core:inbound::join_unit_tests:::cb22bda1 0  # wz-session-core --features <9> inbound::join_unit_tests::
 wz-session-core:initial_sn:::9843d809 0  # wz-session-core --features <2> initial_sn::

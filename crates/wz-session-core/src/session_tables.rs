@@ -64,10 +64,13 @@ use core::fmt;
 // is updated by a loop.
 #[cfg(all(feature = "alloc", not(target_has_atomic = "32")))]
 use crate::atomic_update::TryUpdate;
-#[cfg(target_has_atomic = "32")]
+#[cfg(all(target_has_atomic = "32", not(feature = "model")))]
 use core::sync::atomic::AtomicU32;
 #[cfg(not(target_has_atomic = "32"))]
 use portable_atomic::AtomicU32;
+// The word the model checker searches the accesses of.
+#[cfg(feature = "model")]
+use crate::atomic::AtomicU32;
 
 use crate::bounded::KeyPlans;
 use crate::bounded::{
@@ -10597,5 +10600,81 @@ pub mod told;
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// A retracted declaration's slot reached by a holder on another thread while the tables write
+/// their own, read by the interpreter alone (the `miri` lane), which runs its threads one at a time
+/// by a seeded order and tells a byte two of them reach with nothing between them: a fact of the
+/// memory the model checker, which sees the atomics and not the bytes, cannot see. Clippy compiles
+/// it too, so it is kept.
+#[cfg(test)]
+#[cfg(any(miri, clippy))]
+mod interpreted {
+    use super::tests::{placed, Calls, GivenBack, PLACED_KEY_BYTES};
+    use super::{KeyHold, KeyexprFacts, Region, SessionTables};
+    use crate::built_tables::rows;
+
+    const ROUNDS: usize = 8;
+
+    /// Turned red by a key or a length written in place while a reader reads it.
+    #[test]
+    fn a_retracted_hold_is_read_beside_no_write_of_its_slot() {
+        let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
+        let key = "demo/stale";
+        let first = tables.declare_keyexpr(key).unwrap();
+        // SAFETY: the declaration's own hold, at the address of its row, in tables that keep their
+        // rows apart from themselves and stand past the scope that reads it.
+        let stale = unsafe { KeyHold::taken(first.handle, first.at) };
+        assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let at = stale.row_address().expect("a hold the tables placed");
+                for _ in 0..ROUNDS {
+                    // SAFETY: the tables stand past the scope, and the hold keeps the row's slot.
+                    assert_eq!(unsafe { stale.mapping_id() }, 0, "names none");
+                    // SAFETY: as above.
+                    let held = unsafe { SessionTables::<Calls, Region>::row_held(at) };
+                    assert_eq!(held.key(), key, "its own key");
+                    assert_eq!(held.head().key_len(), key.len(), "and its length");
+                }
+            });
+            for _ in 0..ROUNDS {
+                let later = tables.declare_keyexpr("demo/stale/later").unwrap();
+                assert_eq!(tables.retract_keyexpr(later.handle), Some(later.id));
+                assert_eq!(tables.undeclare_keyexpr(later.handle), None);
+            }
+        });
+        stale.release(&GivenBack::default());
+        assert_eq!(tables.undeclare_keyexpr(first.handle), None);
+    }
+
+    /// Turned red by a count kept in the row's value, which the table writes whole as it puts a
+    /// row.
+    #[test]
+    fn a_hold_given_back_beside_the_tables_races_no_write_of_them() {
+        let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
+        let first = tables.declare_keyexpr("demo/race/first").unwrap();
+        // SAFETY: the row lies where it was put while a hold counts it, in tables that stand past
+        // the scope.
+        let count = unsafe { KeyexprFacts::count_at(first.at) };
+        for _ in 0..ROUNDS {
+            assert_eq!(count.retain(first.handle), Ok(()));
+        }
+        assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..ROUNDS {
+                    assert!(count.release_shared(first.handle));
+                }
+            });
+            for _ in 0..ROUNDS {
+                let again = tables.declare_keyexpr("demo/race/again").unwrap();
+                assert!(tables.retract_keyexpr(again.handle).is_some());
+                assert_eq!(tables.undeclare_keyexpr(again.handle), None);
+            }
+        });
+        assert_eq!(tables.undeclare_keyexpr(first.handle), None);
+        assert!(tables.keyexprs().is_empty(), "the last hold freed the slot");
+    }
+}
 #[cfg(test)]
 mod went;

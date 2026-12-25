@@ -616,7 +616,7 @@ pub const CENSUS_ROWS: &[CensusRow] = &[
     ),
     (
         "WZ_DEPLOY_REPORT_REQUIRE",
-        "wz-session-core/tests/it/files/session_slot_pool_deploy.rs",
+        "wz-session-core/tests/system/files/session_slot_pool_deploy.rs",
         &[("program", "python3"), ("python-module", "yaml")],
     ),
     (
