@@ -8,7 +8,10 @@ families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"
 # LC-K3 MEASURED at bdadc5c814e: sixteen deletes with a report with threads 57,241, back under 57,547; sixteen bare
-# puts in one thread 20,746 against 20,358, 24 a put over. LC-K4 is estimated at 20 of them, this step at the 4 to
-# 5 left. Not measured yet.
-deletes = ["the comparisons of a sent put's answer with each link failure in SendWait::answer"]
+# puts in one thread 20,746 against 20,358. LC-K4 MEASURED at 450dcbcadcd: the same puts 20,458 in one thread and
+# 21,349 with threads (26,831), the deletes 56,821, one put 2,868 to 2,785 and 3,177 to 3,124. So 100 are left for
+# this step, 6 a put. Not measured yet.
+# Images of 450dcbcadcd over main c1f7a59a090, every step of the branch under it: nostd +2,244, pdef +4,192, api
+# +4,144, ship +4,588, RAM 0.
+deletes = ["the comparisons of a sent put's answer with each link failure in SendWait::answer", "a kept put's key named, its text and its declaration judged again, in a build whose links read no key of it"]
 after = ["LC-K4"]

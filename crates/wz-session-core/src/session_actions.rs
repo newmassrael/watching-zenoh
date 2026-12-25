@@ -2995,6 +2995,32 @@ pub struct KeptPut<'a, B = ()> {
     parts: KeptParts<'a>,
 }
 
+/// The key a kept Put is on, for a link that reads it: one that judges the Put by its egress gate or
+/// counts it by its key. Nothing where the build has no such link, and then nothing names it.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[derive(Clone, Copy)]
+pub struct KeptKey<'a> {
+    #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+    key: crate::named_key::NamedKey<'a>,
+    _lent: core::marker::PhantomData<&'a str>,
+}
+
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+impl<'a> KeptKey<'a> {
+    /// The key `named` answers, asked only in a build whose links read it; `None` where it then
+    /// answers none.
+    #[inline(always)]
+    pub fn of(named: impl FnOnce() -> Option<crate::named_key::NamedKey<'a>>) -> Option<Self> {
+        #[cfg(not(any(wz_egress_gate, feature = "transport-stats")))]
+        let _ = named;
+        Some(Self {
+            #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+            key: named()?,
+            _lent: core::marker::PhantomData,
+        })
+    }
+}
+
 /// What a kept Put is made of ([`KeptPut::parts`]).
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
@@ -3090,7 +3116,7 @@ impl<'a, B> KeptPut<'a, B> {
     // would be a body of its own beside each of them.
     #[inline(always)]
     pub fn of(
-        key: crate::named_key::NamedKey<'a>,
+        key: KeptKey<'a>,
         put: &'a HeadPut<'a>,
         whole: &'a Option<HeadWrite<'a>>,
         send: SendAs,
@@ -3121,7 +3147,7 @@ impl<'a, B> KeptPut<'a, B> {
             express: send.express,
             #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
             parts: KeptParts {
-                key,
+                key: key.key,
                 put,
                 body: whole.as_ref().map(|whole| whole.body),
             },

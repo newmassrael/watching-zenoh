@@ -384,7 +384,8 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         };
         let text = slice_from_raw_parts_mut(key, key_len) as *mut str;
         Some(Kept {
-            key: NonNull::new(text)?,
+            // SAFETY: a keep stored the words loaded above, the address of a `str` as the key's.
+            key: unsafe { NonNull::new_unchecked(text) },
             rides,
             goes,
             reached,

@@ -11,7 +11,7 @@ use wz_session_core::atomic_tx::{LegRoom, Rooms};
 use wz_session_core::byte_run::RunRef;
 use wz_session_core::publish_options::{WriteBody, WriteOwn};
 #[cfg(wz_prepared_puts)]
-use wz_session_core::session_actions::{HeadPut, KeptPut};
+use wz_session_core::session_actions::{HeadPut, KeptKey, KeptPut};
 #[cfg(any(wz_prepared_group_puts, wz_promises))]
 use wz_session_core::session_tables::Presence;
 
@@ -2416,13 +2416,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         kept: &Kept,
         way: Option<PlainPutParams>,
     ) -> Option<(
-        NamedKey<'k>,
+        KeptKey<'k>,
         lent_push::KeptHead,
         wz_session_core::session_actions::SendAs,
     )> {
-        // SAFETY: the caller's contract.
-        let named = unsafe { kept.named() }?;
         let head = kept.head()?;
+        // SAFETY: the caller's contract.
+        let named = KeptKey::of(|| unsafe { kept.named() })?;
         Some(match way {
             None => (named, head, kept.send()),
             Some(way) => (named, head.riding(way.qos)?, way.send()),
