@@ -2706,6 +2706,7 @@ fn filter_asking(engine: &IpEngine, key: &'static str, aggregate: Option<bool>) 
 /// reads every filter by intersection (`Peers::declares_asked`), a session whose filters do not
 /// read its policy (`Declarations::peers`), or a peer's tables that do not take a stamped answer for
 /// one (`RemoteDeclPeer::interest_named`).
+#[cfg(feature = "declare")]
 #[test]
 fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_equals() {
     each_seed(|seed| {

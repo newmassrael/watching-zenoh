@@ -4709,6 +4709,7 @@ mod tests {
         second.discard(&mut under_way);
         assert!(under_way.none(), "both ended");
     }
+    #[cfg(feature = "declare")]
     use wz_session_core::session_tables::Retracting;
 
     /// What a paced replay tells ahead of its turns has the face owing it at once, one row alone; a
@@ -4832,6 +4833,7 @@ mod tests {
     /// told to no group. The CONTROL is the subscribers' table, which every build keeps. Turned
     /// red by an arm of `entity_kind` that names another kind or names one for a table of no
     /// entities, and by `retraction_of` dropping the kind or ending no ask of the groups.
+    #[cfg(feature = "declare")]
     #[test]
     fn each_table_of_entities_is_told_and_retracted_by_its_kind_alone() {
         // No facts: a row whose key no retraction was handed for.
@@ -4903,6 +4905,7 @@ mod tests {
     /// key whole, the form the peers were told it by and the traffic the entity took. The CONTROL
     /// is the kind and the id. Turned red by `retraction_of` dropping the names or the group's
     /// facts, or by `end_entity` reading them after the declaration went.
+    #[cfg(feature = "declare")]
     #[test]
     fn a_retraction_is_told_from_the_facts_its_row_handed_as_it_went() {
         use wz_capi_port::SubscriberSink;
@@ -6184,6 +6187,7 @@ mod tests {
     /// none, and so does the row once it is undeclared. The CONTROL is the subscriber read while
     /// it stands. Turned red by an arm of `SessionTables::declared_as` that reads another table's
     /// row, drops the row's id or kind, or reads a row the tables hold no more.
+    #[cfg(feature = "declare")]
     #[test]
     fn a_row_is_read_into_its_declaration_by_its_own_table_alone() {
         use wz_capi_port::SubscriberSink;
