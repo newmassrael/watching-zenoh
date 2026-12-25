@@ -19471,14 +19471,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.answer(generation, query.rid, query::Release::Hold, false);
     }
 
+    /// Whether the session's router speaks for it on its faces, sending its publishes and asking its
+    /// gets by its own tables on every face they name: it limits none to a set of links, offers
+    /// none again to a face with no room, and promises room on all of them for none. A session that
+    /// took such a statement would keep it by nothing, so it refuses each by name.
+    #[cfg(any(feature = "link-sets", feature = "push"))]
+    fn routes_its_own(&self) -> bool {
+        #[cfg(feature = "router")]
+        {
+            self.router().is_some()
+        }
+        #[cfg(not(feature = "router"))]
+        {
+            false
+        }
+    }
+
     /// Whether this session refuses a set of links by name: a build without `link-sets` always,
-    /// and a session opened with its `entity-link-restriction` off. A closed session refuses none
-    /// here, the call that states one being answered as every call on a closed session is.
+    /// a session its router speaks for (`Self::routes_its_own`), and a session opened with its
+    /// `entity-link-restriction` off. A closed session refuses none here, the call that states one
+    /// being answered as every call on a closed session is.
     fn refuses_links(&self) -> bool {
         #[cfg(feature = "link-sets")]
         {
-            self.live()
-                .is_some_and(|core| !core.0.engine.policy.entity_link_restriction())
+            self.routes_its_own()
+                || self
+                    .live()
+                    .is_some_and(|core| !core.0.engine.policy.entity_link_restriction())
         }
         #[cfg(not(feature = "link-sets"))]
         {
@@ -20337,9 +20356,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the read task has stopped: the order goes back with the refusal, before anything of the
         // session is taken.
         let closing = self.is_closing();
-        // A rule this build reads not is refused by name before anything is taken, as a set the
-        // session does not honour is.
-        if !closing && link_sets::refuses_rule(links) {
+        // A set the session does not honour is refused by name before anything of the declaration
+        // is taken, and so is a rule this build reads not. Judged here, where every kind's
+        // declaration passes.
+        if !closing
+            && ((links.is_restricted() && self.refuses_links()) || link_sets::refuses_rule(links))
+        {
             return Err(not_taken(Unnamed::SetNotHonoured));
         }
         // What the tables refused or a declaration that failed whole once made took back, the
@@ -23909,11 +23931,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         retraction: Option<RetractionKey>,
         order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
         // A kind this build keeps no row of leaves the place empty, which the tables refuse.
         let mut place = built_ask::<Abi>(order);
         self.declare_row(
@@ -24205,11 +24222,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: wz_capi_port::FilterOrder<'_>,
         links: EntityLinks,
     ) -> Result<Declared<FilterId>, Declined> {
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
         let wz_capi_port::FilterOrder {
             plane,
             keyexpr,

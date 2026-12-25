@@ -1,0 +1,14 @@
+title = "a document's tokens and sets walked with nothing beside the text"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.6"
+status = "branch"
+branch = "open-config-once-1225"
+change = "I49d78c5879b3019ba54057788eab295b114ae96e"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 1,200 instructions of an open's 27,158, estimated of the bodies the design names. Measured:
+# not yet.
+estimate = [-100, 200]
+# At caa93bb8a9 against its merge base ca25261a06, static RAM 0. No body of the step is in an image.
+measured = ["nostd=+0", "api=+0", "pdef=+0", "ship=+0"]

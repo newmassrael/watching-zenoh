@@ -6041,11 +6041,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether this session refuses an admission retry: a build that cannot carry one out
-    /// ([`crate::CARRIES_ADMISSION_RETRY`]) always, and a session opened with its
-    /// `publisher-admission-retry` off. A closed session refuses none here, as
-    /// `Self::refuses_links` says.
+    /// ([`crate::CARRIES_ADMISSION_RETRY`]) always, a session its router speaks for
+    /// (`Self::routes_its_own`), and a session opened with its `publisher-admission-retry` off. A
+    /// closed session refuses none here, as `Self::refuses_links` says.
     fn refuses_retry(&self) -> bool {
         !crate::CARRIES_ADMISSION_RETRY
+            || self.routes_its_own()
             || self
                 .live()
                 .is_some_and(|core| !core.0.engine.policy.publisher_admission_retry())
@@ -6053,14 +6054,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether this session refuses the all-or-none form of a publish: a build that cannot carry it
     /// out ([`crate::CARRIES_ATOMIC_TX`]) always, a session that joins a group, whose rows the form
-    /// does not promise room on, and a session opened with its `multi-route-atomic-tx` off. A
-    /// closed session refuses none here, as `Self::refuses_links` says.
+    /// does not promise room on, a session its router speaks for (`Self::routes_its_own`), and a
+    /// session opened with its `multi-route-atomic-tx` off. A closed session refuses none here, as
+    /// `Self::refuses_links` says.
     fn refuses_atomic(&self) -> bool {
         #[cfg(feature = "group")]
         if self.joins_groups {
             return true;
         }
         !crate::CARRIES_ATOMIC_TX
+            || self.routes_its_own()
             || self
                 .live()
                 .is_some_and(|core| !core.0.engine.policy.multi_route_atomic_tx())
