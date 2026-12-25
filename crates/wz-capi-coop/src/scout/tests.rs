@@ -301,6 +301,19 @@ fn the_window_over_one_datagram_socket_finds_who_answers() {
     assert_eq!(responder.scouts(), 1, "one Scout for the window");
 }
 
+/// Two nodes that answer: one whose Hello is followed by a chain of the one entry `entry`, and a
+/// plain one beside it.
+fn chained_beside_plain(entry: u8) -> Responder {
+    let mut chained = hello_datagram(0, &[0x11; 4], &["udp/10.0.0.1:7447"]);
+    // Z: a chain follows the body.
+    chained[0] |= 0x80;
+    chained.push(entry);
+    Responder::start(vec![
+        chained,
+        hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
+    ])
+}
+
 /// A window reads past a Hello's unknown mandatory extension only where its host asks (the
 /// session's `scouting-ext-read-past` policy): under `Refuse`, as zenoh-pico's scout reads the
 /// chain, such a Hello is not taken and the plain one beside it is; under `ReadPast` both are.
@@ -308,14 +321,8 @@ fn the_window_over_one_datagram_socket_finds_who_answers() {
 /// (`scout_datagram::window`, `HelloTable::stage`).
 #[test]
 fn a_window_reads_past_a_hellos_mandatory_extension_only_where_its_host_asks() {
-    let mut mandatory = hello_datagram(0, &[0x11; 4], &["udp/10.0.0.1:7447"]);
-    // Z: a chain follows the body, of one entry: id 5, unit, mandatory, the last.
-    mandatory[0] |= 0x80;
-    mandatory.push(0x15);
-    let responder = Responder::start(vec![
-        mandatory,
-        hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
-    ]);
+    // Id 5, unit, mandatory, the last.
+    let responder = chained_beside_plain(0x15);
     for chains in [ScoutingExtRule::Refuse, ScoutingExtRule::ReadPast] {
         let mut seen = Vec::new();
         crate::scout_datagram::run_scout::<host::UdpSocket, _>(
@@ -342,14 +349,8 @@ fn a_window_reads_past_a_hellos_mandatory_extension_only_where_its_host_asks() {
 /// than its ask's (`scout_datagram::window`, `HelloTable::read_chains_by`).
 #[test]
 fn a_window_judges_a_hellos_chain_by_the_rules_its_host_asks() {
-    let mut reserved = hello_datagram(0, &[0x11; 4], &["udp/10.0.0.1:7447"]);
-    // Z: a chain follows the body, of one entry: id 15, the reserved encoding, the last.
-    reserved[0] |= 0x80;
-    reserved.push(0x6F);
-    let responder = Responder::start(vec![
-        reserved,
-        hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
-    ]);
+    // Id 15, the reserved encoding, the last.
+    let responder = chained_beside_plain(0x6F);
     for chain_rules in [ChainRules::PICO, ChainRules::BUILD] {
         let mut seen = Vec::new();
         crate::scout_datagram::run_scout::<host::UdpSocket, _>(
