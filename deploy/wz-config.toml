@@ -1703,11 +1703,11 @@ abis = ["core", "pico"]
 implies = ["link-facts"]
 help = "Two counts of a loss's detail beside a session's link facts: the data messages lost after a frame took them, and the links lost once their peer was being told the declarations (zext_session_get_links, a wz-own door)."
 
-# The link accessors zenoh-pico leaves as stubs (`z_link_interfaces`, `z_link_group`,
-# `z_link_reliability`, `z_link_auth_identifier`, `z_link_priorities`) answer what the link said:
-# its NICs, the common name of the certificate a `tls/` or `quic/` peer presented and the band its
-# handshake settled, asked back of the session while the link stands, a member's group, a unicast
-# link's reliability. Off in the pico preset, where each answers as zenoh-pico's stub does; no door
+# The link accessors zenoh-pico leaves as stubs (`z_link_interfaces`, `z_link_reliability`,
+# `z_link_auth_identifier`, `z_link_priorities`) answer what the link said: its NICs, the common
+# name of the certificate a `tls/` or `quic/` peer presented and the band its handshake settled,
+# asked back of the session while the link stands, a unicast link's reliability. A member's group
+# (`z_link_group`) is answered with or without it. Off in the pico preset, where each answers as zenoh-pico's stub does; no door
 # is added, and the link value keeps nothing beyond zenoh-pico's layout. zenoh-c answers its
 # `z_link_auth_identifier` and `z_link_priorities` (`src/info.rs`), so its preset has them: the
 # link's value keeps the name and the band.
@@ -1720,7 +1720,7 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = ["connectivity"]
-help = "Each link's NICs, auth identifier, priorities, group and reliability, answered from the link's facts (z_link_interfaces, z_link_auth_identifier, z_link_priorities, z_link_group, z_link_reliability)."
+help = "Each link's NICs, auth identifier, priorities and reliability, answered from the link's facts (z_link_interfaces, z_link_auth_identifier, z_link_priorities, z_link_reliability)."
 
 # pico's admin space (`Z_FEATURE_ADMIN_SPACE`, off in upstream's default and in the reference
 # build): `zp_start_admin_space` / `zp_stop_admin_space`, a queryable answering pico's

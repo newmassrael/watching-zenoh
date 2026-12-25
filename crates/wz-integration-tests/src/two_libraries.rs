@@ -10,6 +10,7 @@
 //! library to an answer of its own and takes the cell that says so. `capi_pico_differential.py --check`
 //! reads the cell each [`JudgedCell`] names and refuses one whose row does not judge two answers.
 
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 
 /// The key of a row of `cells.toml` whose verdict is that the two libraries answer apart. Written as
@@ -61,9 +62,91 @@ pub fn lines_agree(wz: &[&str], pico: &[&str]) {
     );
 }
 
+/// What a `link{...}` line of upstream's `z_info.c` says the link starts at and is of.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MemberEnds {
+    pub src: String,
+    /// Empty where the line names no group.
+    pub group: String,
+}
+
+impl MemberEnds {
+    pub fn of(src: &str, group: &str) -> Self {
+        Self {
+            src: src.to_owned(),
+            group: group.to_owned(),
+        }
+    }
+}
+
+/// The lines `z_info.c` printed of a group's member with what the two libraries answer apart taken
+/// out of each `link{...}` line, and what was taken out. A text of a raweth endpoint holds commas,
+/// so each is read up to the name of the field the program prints next.
+#[track_caller]
+pub fn member_ends_apart(lines: &BTreeSet<String>) -> (BTreeSet<String>, BTreeSet<MemberEnds>) {
+    let mut ends = BTreeSet::new();
+    let rest = lines
+        .iter()
+        .map(|line| {
+            if !line.starts_with("link{") {
+                return line.clone();
+            }
+            let read = || {
+                let (zid, after) = line.split_once(", src=")?;
+                let (src, after) = after.split_once(", dst=")?;
+                let (dst, after) = after.split_once(", interfaces=[")?;
+                let (dst, group) = dst.split_once(", group=").unwrap_or((dst, ""));
+                Some((
+                    format!("{zid}, dst={dst}, interfaces=[{after}"),
+                    MemberEnds::of(src, group),
+                ))
+            };
+            let (rest, end) =
+                read().unwrap_or_else(|| panic!("no link line of z_info.c: {line:?}"));
+            ends.insert(end);
+            rest
+        })
+        .collect();
+    (rest, ends)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{each_its_own, lines_agree, Answer, JudgedCell};
+    use super::{
+        each_its_own, lines_agree, member_ends_apart, Answer, BTreeSet, JudgedCell, MemberEnds,
+    };
+
+    /// Two lines that say the same of a member but for its source and its group read as one rest
+    /// and two ends, commas of an endpoint's own kept, and a transport's line is left as it is.
+    #[test]
+    fn a_members_ends_are_read_out_of_its_line() {
+        let line = |ends: &str, group: &str| {
+            BTreeSet::from([
+                format!(
+                    "link{{zid=01, src={ends}, dst=, {group}interfaces=[], mtu=1514, is_streamed=false}}"
+                ),
+                "transport{zid=01, is_multicast=true}".to_owned(),
+            ])
+        };
+        let (rest, ends) = member_ends_apart(&line("reth/a#iface=lo;whitelist=b,", "group=g,c, "));
+        let (other, bare) = member_ends_apart(&line("reth/aiface=lo;whitelist=b,", ""));
+        assert_eq!(rest, other);
+        assert_eq!(rest.len(), 2);
+        assert_eq!(
+            ends,
+            BTreeSet::from([MemberEnds::of("reth/a#iface=lo;whitelist=b,", "g,c")])
+        );
+        assert_eq!(
+            bare,
+            BTreeSet::from([MemberEnds::of("reth/aiface=lo;whitelist=b,", "")])
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "no link line of z_info.c")]
+    fn a_link_line_of_another_form_is_told() {
+        member_ends_apart(&BTreeSet::from(["link{zid=01}".to_owned()]));
+    }
 
     const CELL: JudgedCell = JudgedCell::named("z_put 0 scene-unnamed-congestion");
 

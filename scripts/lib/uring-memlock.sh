@@ -33,6 +33,10 @@
 # the same shape as R2136's, and the reason the knowledge had to move out of the
 # lane rather than be copied into the second one.
 #
+# The ring tests are C1br's alone for a second reason: a raised limit gives
+# nothing to a machine whose kernel refuses `io_uring_setup`, and the wide leg,
+# which asks its machine for nothing, ran them there to an ENOSYS.
+#
 # ## Contract
 #
 # Source this file, then call `uring_memlock_provision`. It raises the limit as
@@ -63,7 +67,7 @@
 # FALLS from 32 x 1 MiB to 64 x 65600, about 33.5 MB to about 4.2 MB. A box that
 # was told it could not run this lane may now be able to.
 #
-# `$1` is the repo root, because the two callers stand in different directories.
+# `$1` is the repo root: the caller states it rather than its directory being read.
 uring_memlock_dims() {
     local root="$1"
     python3 - "$root" <<'PY'
@@ -150,12 +154,12 @@ uring_raise_memlock() {
 #
 # ⚠ The limit is a property of THIS PROCESS and its children, so a caller that
 # provisions in one shell and runs cargo in another has provisioned nothing.
-# Both callers run the tests from the same shell that calls this, and that is
+# The caller runs the tests from the same shell that calls this, and that is
 # not incidental.
 #
 # shellcheck disable=SC2034  # URING_MEMLOCK_WHY is this file's OUTPUT: it is
-# read by the two sourcing callers (run-ci.sh's C1br and
-# nondefault-tests-gate.sh), which shellcheck cannot see from here. Returning it
+# read by the sourcing caller (run-ci.sh's C1br), which shellcheck cannot see
+# from here. Returning it
 # on stdout instead would collide with the probe's own output and force every
 # caller to parse; a named variable beside a return code is the contract the
 # header states.
@@ -211,8 +215,8 @@ uring_memlock_provision() {
     # and not the kernel's.
     #
     # What this probe does NOT measure, said so it is not read as covered: two
-    # registrations LIVE AT ONCE, which `nondefault-tests-gate.sh`'s wide leg
-    # can produce because it does not serialize. That needs twice the ceiling
+    # registrations LIVE AT ONCE, which a run that does not serialize the ring
+    # tests produces. That needs twice the ceiling
     # and is what the `unlimited` raise above is for.
     python3 - "$count" "$size" <<'PY'
 import ctypes, os, sys
