@@ -330,6 +330,95 @@ fn under_peer_told_a_peer_that_subscribes_later_is_sent_the_next_put() {
     });
 }
 
+/// Under `link` a bare put is kept for the faces whose peers declared a match, as under any other
+/// scope, and decided again once that moved: the peer that subscribes later is sent the next put,
+/// the one that retracted its subscriber none after, and a filter its entity lifted lets every
+/// face have it. Turned red by a decision that keeps no put its filter sends to some faces alone
+/// (`Session::decide_put`), or a kept put a peer's declaration or the lift leaves standing.
+#[test]
+fn under_link_a_put_is_kept_until_what_its_faces_declared_moves() {
+    each_seed(|seed| {
+        let scope = WriteFilterScope::Link;
+        let sim = Sim::new(seed);
+        let peers = (WhatAmI::Peer, WhatAmI::Peer);
+        let (nodes, engine, filter) = on_two_nodes(&sim, peers, scope, true);
+        // The put no filter names goes to every face under `link`, the others to `second`'s where
+        // it is to have them.
+        let sent = |second: bool| {
+            // The put `kept_for` made is read before the next are counted.
+            sim.rest(&engine);
+            let before = pushes_of(&nodes);
+            let puts = put_each_way(&engine, filter, scope);
+            let to_second = if second { puts } else { 1 };
+            assert_eq!(
+                sent_since(&sim, &engine, &nodes, before),
+                [puts, to_second],
+                "the second is sent the filtered puts: {second}"
+            );
+        };
+        sent(false);
+        kept_for(&engine, filter, true);
+        nodes[1].send(Command::DeclareSubscriber(3, "demo/scope/*"));
+        sim.rest(&engine);
+        kept_for(&engine, filter, false);
+        sent(true);
+        kept_for(&engine, filter, true);
+        nodes[1].send(Command::PushThenUndeclareSubscriber(3, "demo/other", b"v"));
+        sim.rest(&engine);
+        kept_for(&engine, filter, false);
+        sent(false);
+        kept_for(&engine, filter, true);
+        assert!(engine.lift_write_filter(filter), "the filter is held");
+        kept_for(&engine, filter, false);
+        sent(true);
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// Under `link` which faces a put is sent to follows the key a peer's subscriber was declared on,
+/// not the id that named it: an id alone subscribes to nothing, a subscriber declared by it opens
+/// the peer's face to the next put, the id bound to another key, or to the put's, moves nothing,
+/// and the retraction closes the face, with a put kept for the faces before at each step. Turned
+/// red by a match that reads a subscriber's key by its id when the put is made, or a kept put the
+/// subscriber or its retraction leaves standing (`MatchingRead::written`).
+#[test]
+fn under_link_a_put_follows_the_key_a_subscriber_named_and_not_its_id() {
+    each_seed(|seed| {
+        let scope = WriteFilterScope::Link;
+        let sim = Sim::new(seed);
+        let peers = (WhatAmI::Peer, WhatAmI::Peer);
+        let (nodes, engine, filter) = on_two_nodes(&sim, peers, scope, true);
+        // What the second is sent of a put decided or kept before, and of the puts after `told`.
+        let after = |told: Option<Command>, second: bool, what: &str| {
+            if let Some(told) = told {
+                nodes[1].send(told);
+            }
+            sim.rest(&engine);
+            let before = pushes_of(&nodes);
+            let puts = put_each_way(&engine, filter, scope);
+            let to_second = if second { puts } else { 1 };
+            assert_eq!(
+                sent_since(&sim, &engine, &nodes, before),
+                [puts, to_second],
+                "{what}"
+            );
+            kept_for(&engine, filter, true);
+        };
+        after(None, false, "the second declared nothing on the key");
+        let id = Command::DeclareKeyexpr(9, "demo/scope/*");
+        after(Some(id), false, "an id is no subscriber");
+        let by_id = Command::DeclareSubscriberById(9, 3);
+        after(Some(by_id), true, "subscribed by the id");
+        let away = Command::RebindKeyexpr(9, "demo/other");
+        after(Some(away), true, "the id names another key");
+        let gone = Command::PushThenUndeclareSubscriber(3, "demo/other", b"v");
+        after(Some(gone), false, "the subscriber is retracted");
+        let back = Command::RebindKeyexpr(9, KEY);
+        after(Some(back), false, "the id names the put's key");
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// Only two peers tell each other all they hold: under `peer-told` a peer sends every put to a
 /// router, and a client to either, whatever they declared or ended, as under `session`. Turned
 /// red by a rule that asks the end alone (`UpFacts::meets_as_peers`, `Session::match_on`).

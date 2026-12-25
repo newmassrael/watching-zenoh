@@ -235,6 +235,26 @@ Where the table differs from the graph on purpose:
   takes them in the order of its hash map, and writes a node's links in that order, the table
   in the order of its rows.
 
+### 4.8 A new gateway is told what the peer declares after the older ones know of it
+
+What crosses into a region of peers reaches a peer by one of the gateways it is linked to, and each
+gateway works out which by the links it knows of the peer. An older gateway that has not read the
+list naming a newer one reads itself the peer's only gateway, so once the newer one holds the
+peer's declarations both carry one message. No message orders two links; a link orders its own.
+
+So the peer asks each older gateway, behind the list that names the new link, for the tokens alive on
+a key no node declares one on, and the Final that ends the answer says the list was handled. The new
+link's declarations wait for each older gateway's Final, or for the gateway to go, and at most a
+second (`wz_router_core::handled_lists`). Reading is never held, so no two nodes wait for each other.
+In a session the face's row carries the numbers and its replay waits (`Replay::wait_for_gateways`);
+in a node the router holds the declarations back
+(`router_forward/behind_gateways.rs`), and goes on waiting where the session it was made of
+waited. A gateway that is a peer's first, a second link to one gateway and a link to a peer wait
+for nothing. A peer that runs the link-state extension declares along a tree and is left as it was.
+
+Its proofs are `tests::router_role::two_gateways` of `wz-capi-coop`, which has the network hold what
+the older gateway is to read.
+
 ## 5. Sizing
 
 Estimates from the row shapes, about 17 KiB a session that gossips. The landing of steps 3 and

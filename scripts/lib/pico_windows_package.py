@@ -2449,7 +2449,9 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
         "zenoh-pico's",
         f"(version {pico['version']}, commit {pico['commit']}), under Apache-2.0 OR EPL-2.0:",
         f"`{pico['dir']}/LICENSE` and `{pico['dir']}/NOTICE.md`. `include/zenoh-pico/config.h` is",
-        "rendered from zenoh-pico's `config.h.in` for this library's build.",
+        "rendered from zenoh-pico's `config.h.in` for this library's build, and",
+        f"`include/{GENERIC_MACROS_HEADER.as_posix()}` is changed: in C its generic macros take every type its C++",
+        "overloads take.",
         "",
     ]
     return "\n".join(out)
@@ -2793,13 +2795,100 @@ def pico_version_header(template: str, version: str) -> str:
     return PICO_NAME_RE.sub(value, template)
 
 
+# The generic macros of zenoh-pico's header, which a C program reads as a `_Generic` over the types it
+# lists and a C++ one as the overloads of a function by the same name.
+GENERIC_MACROS_HEADER = pathlib.PurePath("zenoh-pico", "api", "macros.h")
+GENERIC_OPEN_RE = re.compile(r"^#define (z_\w+)\([^)]*\)[ \\\n]*_Generic\(\(\w+\),[ ]*(?:\\\n)?", re.MULTILINE)
+GENERIC_ARM_RE = re.compile(r"((?:const )?\w+)\s*(\*?)\s*:\s*(\w+)")
+GENERIC_SHARED_RE = re.compile(r"^#define (_Z_GENERIC_\w+) \\\n((?:.*\\\n)*.*)\n", re.MULTILINE)
+OVERLOAD_RE = re.compile(
+    r"^inline [\w\s*]*?\b(z_\w+)\(((?:const )?\w+)\s*([&*])\s*\w+[^(){}]*\)\s*\{\s*(?:return )?(\w+)\(", re.MULTILINE)
+CHANGED_NOTICE = ("// Changed in this copy: in C, a generic macro below takes every type its C++ overloads take. Each\n"
+                  "// arm added or named again stands first in its macro.\n\n")
+
+
+@dataclass(frozen=True)
+class GenericUse:
+    """One type a generic macro of zenoh-pico's takes in C++: the macro, the type of its argument as
+    `_Generic` names it, and the function the overload calls."""
+    macro: str
+    type: str
+    function: str
+    conditional: bool = False
+
+
+def generic_uses(text: str) -> list[GenericUse]:
+    """The uses the C++ half of zenoh-pico's `macros.h` declares of the macros its C half spells with
+    `_Generic`, in order, each with whether it stands under a condition of the preprocessor."""
+    c_half, found, cpp_half = text.partition("\n#else  // __cplusplus\n")
+    macros = {m.group(1) for m in GENERIC_OPEN_RE.finditer(c_half)}
+    if not found or not macros:
+        raise Refusal("zenoh-pico's macros.h has no C half of _Generic macros before its C++ one")
+    uses = []
+    for m in OVERLOAD_RE.finditer(cpp_half):
+        macro, ty, by, function = m.groups()
+        if macro in macros:
+            before = cpp_half[:m.start()]
+            conditional = len(re.findall(r"^#if", before, re.MULTILINE)) > len(re.findall(r"^#endif", before, re.MULTILINE))
+            uses.append(GenericUse(macro, ty.removeprefix("const ") if by == "&" else f"{ty}*", function, conditional))
+    return uses
+
+
+def complete_generic_arms(text: str) -> str:
+    """zenoh-pico's `macros.h` with every C macro taking the types its C++ overloads take: a type no arm
+    of the macro names gets one, first in the macro, and an arm that gives the overload's function to
+    another type leaves it to that one. A program in C could otherwise not loan an encoding mutably, nor
+    use `z_take_from_loaned` at all, one of whose arms names no type. The text unchanged where nothing is
+    missing, and a type taken under a condition alone refused, since the arms here stand under none."""
+    shared = {m.group(1): m.group(2) for m in GENERIC_SHARED_RE.finditer(text)}
+    uses, changed = generic_uses(text), False
+    for opened in reversed(list(GENERIC_OPEN_RE.finditer(text.partition("\n#else  // __cplusplus\n")[0]))):
+        end = text.index("\n\n", opened.end())
+        body = text[opened.end():end]
+        spelled = "\n".join([body] + [arms for name, arms in shared.items() if name in body])
+        arms = {f"{ty}{star}": function for ty, star, function in GENERIC_ARM_RE.findall(spelled)}
+        missing = [use for use in uses if use.macro == opened.group(1) and use.type not in arms]
+        if not missing:
+            continue
+        gated = [use.type for use in missing if use.conditional]
+        if gated:
+            raise Refusal(f"zenoh-pico's C++ overloads of {opened.group(1)} take {', '.join(gated)} under a condition "
+                          "its C macro does not state, so an arm for it here would name what a build may not declare")
+        for use in missing:
+            body = re.sub(rf"^.*:\s*{use.function}\b\s*,?[ ]*\\\n", "", body, flags=re.MULTILINE)
+        # The arm before the shared ones closes the list: a comma its successor took with it goes.
+        body = re.sub(r",(\s*\\\n\s*(?:_Z_GENERIC_\w+\s*\\\n\s*)?\))", r" \1", body)
+        added = "".join(f"                  {use.type} : {use.function}, \\\n" for use in missing)
+        text, changed = text[:opened.end()] + added + body + text[end:], True
+    return text.replace("#ifndef ZENOH_PICO_API_MACROS_H\n", CHANGED_NOTICE + "#ifndef ZENOH_PICO_API_MACROS_H\n", 1) \
+        if changed else text
+
+
+def generic_uses_program(text: str) -> str:
+    """A program that hands each macro each type it takes in C++ (`generic_uses`), which a C compiler
+    accepts only of a header whose C macros take them too."""
+    second = {"z_take": "NULL", "z_clone": "NULL", "z_take_from_loaned": "NULL", "z_recv": "NULL", "z_try_recv": "NULL",
+              "z_call": "NULL"}
+    lines = ['#include "zenoh-pico.h"', ""]
+    for n, use in enumerate(generic_uses(text)):
+        by_value = not use.type.endswith("*")
+        rest = f", {second[use.macro]}" if use.macro in second else ""
+        ty = use.type.rstrip("*")
+        lines.append(f"void use{n}({ty} *x);")
+        lines.append(f"void use{n}({ty} *x) {{ (void){use.macro}({'*x' if by_value else 'x'}{rest}); }}"
+                     if use.macro not in ("z_drop", "z_internal_null", "z_call")
+                     else f"void use{n}({ty} *x) {{ {use.macro}({'*x' if by_value else 'x'}{rest}); }}")
+    return "\n".join(lines) + "\n"
+
+
 def stage_pico_headers(tree: pathlib.Path, include: pathlib.Path) -> None:
     """zenoh-pico's headers as its CMake `install` lays them out (`vendor/zenoh-pico/CMakeLists.txt`
     @ `install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/zenoh-pico`), written under
     `include` from the source `tree`: `zenoh-pico.h` rendered from its template
     (`pico_version_header`) and every file under `include/zenoh-pico` but `config.h`, which the
     install leaves out and the package writes for its own build; a header with a byte outside ASCII
-    is given the byte order mark (`cl_read_alike`), its bytes kept. Made from the source and not by
+    is given the byte order mark (`cl_read_alike`), its bytes kept, and the generic macros take in C
+    what they take in C++ (`complete_generic_arms`). Made from the source and not by
     building zenoh-pico: the headers are text the build only copies, and the build of the bindings
     beside it needs a C parser (libclang) a host that packages the DLL has no other use for."""
     source = tree / "include"
@@ -2814,6 +2903,9 @@ def stage_pico_headers(tree: pathlib.Path, include: pathlib.Path) -> None:
         rel = src.relative_to(source)
         if rel != pathlib.PurePath("zenoh-pico", "config.h"):
             (copy_header if src.suffix == ".h" else copy)(src, include / rel)
+    macros = include / GENERIC_MACROS_HEADER
+    if macros.is_file():
+        macros.write_bytes(complete_generic_arms(macros.read_text(encoding="utf-8")).encode("utf-8"))
 
 
 def pick(files: list[str], suffix: str) -> pathlib.Path | None:
@@ -10240,6 +10332,34 @@ def selftest() -> int:
                (include / "zenoh-pico" / "api" / "author.h").read_bytes() == UTF8_BOM + author
                and (include / "zenoh-pico" / "notes.md").read_bytes() == author)
         expect("the staged headers are read alike in every code page", header_encoding_findings(include, include) == [])
+        macros = "// h\n#ifndef ZENOH_PICO_API_MACROS_H\n#define ZENOH_PICO_API_MACROS_H\n#define _Z_GENERIC_MORE \\\n" \
+            "    , \\\n    z_owned_c_t* : z_c_take\n#define z_loan(x) _Generic((x), \\\n    z_owned_a_t : z_a_loan \\\n" \
+            "    )(&x)\n\n#define z_take(this_, x)  \\\n    _Generic((this_),  \\\n    z_owned_a_t *: z_a_take, \\\n" \
+            "    z_b_t* : z_b_take \\\n    _Z_GENERIC_MORE \\\n    )(this_, x)\n\n#else  // __cplusplus\n" \
+            "inline const z_loaned_a_t* z_loan(const z_owned_a_t& x) { return z_a_loan(&x); }\n" \
+            "inline const z_loaned_b_t* z_loan(const z_view_b_t& x) { return z_view_b_loan(&x); }\n" \
+            "inline void z_take(z_owned_a_t* this_, z_moved_a_t* x) {\n    z_a_take(this_, x);\n}\n" \
+            "inline void z_take(z_owned_b_t* this_, z_moved_b_t* x) {\n    z_b_take(this_, x);\n}\n" \
+            "#if Z_FEATURE_MORE == 1\ninline void z_take(z_owned_c_t* this_, z_moved_c_t* x) { z_c_take(this_, x); }\n#endif\n"
+        path = tree / "include" / GENERIC_MACROS_HEADER
+        path.write_text(macros, encoding="utf-8")
+        stage_pico_headers(tree, include)
+        staged = (include / GENERIC_MACROS_HEADER).read_text(encoding="utf-8")
+        expect("a type a macro takes in C++ and not in C has an arm of the overload's function in the staged header, "
+               "and an arm that gives that function to another type leaves it",
+               staged == complete_generic_arms(macros)
+               and "z_view_b_t : z_view_b_loan, \\\n    z_owned_a_t : z_a_loan \\\n" in staged
+               and "z_owned_b_t* : z_b_take, \\\n    z_owned_a_t *: z_a_take  \\\n    _Z_GENERIC_MORE" in staged
+               and "z_b_t* : z_b_take \\\n" not in staged.replace("z_owned_b_t*", ""))
+        expect("a changed header says it is changed, and one that lacks nothing is staged as it is",
+               CHANGED_NOTICE in staged and complete_generic_arms(staged) == staged)
+        for text, words in ((macros.replace("z_owned_c_t* : z_c_take", "z_owned_d_t* : z_d_take"), "z_owned_c_t* under"),
+                            (macros.replace("#else  // __cplusplus", "#else"), "no C half")):
+            try:
+                complete_generic_arms(text)
+                expect(f"a header no arm can be told from is refused ({words})", False)
+            except Refusal as err:
+                expect(f"a header no arm can be told from is refused ({words})", words in str(err))
         (tree / "version.txt").unlink()
         try:
             stage_pico_headers(tree, pathlib.Path(tmp) / "again")

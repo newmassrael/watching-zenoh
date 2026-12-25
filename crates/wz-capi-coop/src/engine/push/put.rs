@@ -43,11 +43,6 @@ pub(in crate::engine) struct PutBody<'a> {
     /// record borrows nothing of the frame that decided it.
     pub(in crate::engine) meta: PushMetadata<'a>,
     pub(in crate::engine) send: wz_session_core::session_actions::SendAs,
-    /// The Put's head the plain way of the publisher's write filter wrote at its declare, read with
-    /// the filter's answer (`Session::decide_put`): the plan the take keeps is made of it
-    /// (`Session::keep_plan`). `None` for a publish no publisher made, or a way that keeps no head.
-    #[cfg(wz_prepared_puts)]
-    pub(in crate::engine) head: Option<lent_push::PutHead>,
     /// The buffer the payload lies in ([`PutOn::shm`]).
     pub(in crate::engine) shm: InShm<'a>,
     /// The faces and groups the publish is sent to (`filter_scope`): those of its set of links,
@@ -309,16 +304,14 @@ impl<'a> PutOn<'a> {
         }
     }
 
-    /// The record of this put, which its take decided to send on `key` from `facts`: `head` the
-    /// Put's head its plain way wrote, where a take keeps a put (`HeldPuts`), `planned` the plan
-    /// that names its key while it stands, where none does, and `plans` whether it plans its way
+    /// The record of this put, which its take decided to send on `key` from `facts`: `planned` the
+    /// plan that names its key while it stands, and `plans` whether it plans its way
     /// (`Session::decide_put`).
     #[inline(always)]
     pub(in crate::engine) fn decided(
         &self,
         key: PutKey<'a>,
         facts: PutFacts<'a>,
-        #[cfg(wz_prepared_puts)] head: Option<lent_push::PutHead>,
         planned: Option<wz_session_core::session_tables::PlannedPut<'a>>,
         plans: bool,
     ) -> Decided<'a> {
@@ -359,8 +352,6 @@ impl<'a> PutOn<'a> {
                     kind,
                     meta,
                     send,
-                    #[cfg(wz_prepared_puts)]
-                    head,
                     shm: self.shm,
                     #[cfg(not(wz_face_places))]
                     reach,
@@ -1261,8 +1252,6 @@ impl LinkLeg<'_> {
             kind: _,
             meta: _,
             send,
-            #[cfg(wz_prepared_puts)]
-                head: _,
             shm,
             #[cfg(not(wz_face_places))]
                 reach: _,
@@ -4731,15 +4720,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Plan the plain way of `put`'s write filter, its put sent with its key named `named`, as its
     /// leg named it (`Self::leg_of`), under the take that decided it: kept when that is the
-    /// filter's key and every link names it as the session does, by the head's declaration alone
-    /// (`WriteFilterRow::keep_plan`), so a plan is never made of a key the put was not sent on.
-    /// `tx` is the deciding
+    /// filter's key and every link names it whole by one id its peer knows, whatever the form that
+    /// gave the key that id (`WriteFilterRow::keep_plan`), so a plan is never made of a key the put
+    /// was not sent on. `tx` is the deciding
     /// take's, which holds no face's place: a link whose place another sender holds is not asked,
     /// nor waited for under the lock, so no plan is kept and the next bare put plans again. Where a
     /// put is sent as a take kept it (`Self::put_prepared`) the plan is that put (`HeldPuts::keep`),
-    /// kept for the faces `reached` this take found, and no row keeps one beside it: its key and its
-    /// head are `record`'s, which the take that decided the put read off the row, and it rides as
-    /// the record says, or as the entity's puts do (`Self::entity_way`) where `put` states levels
+    /// kept for the faces `reached` this take found, and no row keeps one beside it: its key is
+    /// `record`'s, which the take that decided the put read off the row, and it rides as the
+    /// record says, or as the entity's puts do (`Self::entity_way`) where `put` states levels
     /// of its own, which are that put's alone.
     pub(in crate::engine) fn keep_plan(
         &self,
@@ -4750,39 +4739,84 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_prepared_puts)] reached: &DroppedOn,
         tx: LinkTxOf<'_, C, L>,
     ) {
-        // Where a link names a key its own way, each link up is asked how it names this one, and
-        // the way is planned only when every one names it as the plan does: as the session does,
-        // or, for a key the session names whole and the build's key table lists, by its id there,
-        // as every link whose peer holds the same table names it (`put_key_on_link`). Without the
-        // key-wire forms every link names a key the table does not list as the session does, and
-        // without them or the table every key, so what is left to check is the row's own: no
-        // link is asked. A link whose face's place another put's leg holds goes unasked
-        // (`ask_through`), and the way is left for a later put to plan.
-        #[cfg(feature = "static-key-ids")]
-        let planned = match named.wire().id() {
-            0 => NamedKey::by_key_table(named.text()).unwrap_or(named),
-            _ => named,
+        // What refuses the way whatever the links answer is read before any is asked: a put of no
+        // filter, a key the links name by no one id (`HeldPuts::name_apart`), and a session that
+        // rewrites the keys it originates, which writes its Puts from the owned message and keeps
+        // none (`SessionLinkActions::rewrites_originated_keys`).
+        #[cfg(wz_prepared_puts)]
+        let Some(filter) = put
+            .filter()
+            .and_then(row_of)
+            .filter(|filter| !self.prepared.named_apart(*filter))
+        else {
+            return;
         };
-        #[cfg(not(feature = "static-key-ids"))]
-        let planned = named;
-        #[cfg(any(feature = "key-wire-forms", feature = "static-key-ids"))]
-        if (cfg!(feature = "key-wire-forms") || planned.wire() != named.wire())
-            && !core.up_wires_at().all(|(_, wire)| {
-                #[cfg(all(test, feature = "std"))]
-                core.engine.plan_links.set(core.engine.plan_links.get() + 1);
-                ask_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                    // A link under `on-use` may owe a declaration before a key, which only a send
-                    // made then can pay, so no way is planned past it.
-                    #[cfg(feature = "keyexpr-declare-on-use")]
-                    if actions.declares_on_use() {
-                        return false;
-                    }
-                    put_key_on_link(actions, named).wire() == planned.wire()
-                }) == Some(true)
-            })
+        #[cfg(all(wz_prepared_puts, feature = "routing-namespace"))]
+        if core
+            .engine
+            .config
+            .link_namespace(&core.engine.namespace)
+            .is_some()
         {
             return;
         }
+        // Where a link names a key its own way, each link the put goes to is asked how it names this
+        // one, and the way is planned only when every one names it alike and owes its peer nothing first
+        // (`put_key_known_on_link`): by the session's declaration its peer was told, by an id of
+        // the dictionary or by one of the build's key table. Without the key-wire forms every link
+        // names a key the table does not list as the session does, and without them or the table
+        // every key, so what is left to check is the row's own: no link is asked. A link whose
+        // face's place another put's leg holds goes unasked (`ask_through`), and the way is left
+        // for a later put to plan.
+        #[cfg(feature = "key-wire-forms")]
+        let asks = true;
+        #[cfg(all(feature = "static-key-ids", not(feature = "key-wire-forms")))]
+        let asks = named.wire().id() == 0 && NamedKey::by_key_table(named.text()).is_some();
+        #[cfg(any(feature = "key-wire-forms", feature = "static-key-ids"))]
+        let planned = if asks {
+            let alike = core::cell::Cell::new(None);
+            // Whether two links name the key apart, or the one asked names it by no id alone: an
+            // answer that stands as long as the links do.
+            #[cfg(wz_prepared_puts)]
+            let apart = core::cell::Cell::new(false);
+            let wires = core.up_wires_at();
+            // A kept put goes to the faces it was kept for, and a hold that moves which those are
+            // forgets it, so a link it does not reach, which may never be told its key, has no say.
+            #[cfg(wz_prepared_puts)]
+            let mut wires = wires.filter(|(at, _)| reached.contains(*at));
+            #[cfg(not(wz_prepared_puts))]
+            let mut wires = wires;
+            let known = wires.all(|(_, wire)| {
+                #[cfg(all(test, feature = "std"))]
+                core.engine.plan_links.set(core.engine.plan_links.get() + 1);
+                ask_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                    let Some(known) = put_key_known_on_link(actions, named) else {
+                        return false;
+                    };
+                    let first: NamedKey<'_> = alike.get().unwrap_or(known);
+                    alike.set(Some(first));
+                    let one = first.wire() == known.wire();
+                    #[cfg(wz_prepared_puts)]
+                    let one =
+                        one && matches!(known.wire(), wz_session_core::wire_key::WireKey::Id(_));
+                    #[cfg(wz_prepared_puts)]
+                    apart.set(!one);
+                    one
+                }) == Some(true)
+            });
+            if !known {
+                #[cfg(wz_prepared_puts)]
+                if apart.get() {
+                    self.prepared.name_apart(filter);
+                }
+                return;
+            }
+            alike.get().unwrap_or(named)
+        } else {
+            named
+        };
+        #[cfg(not(any(feature = "key-wire-forms", feature = "static-key-ids")))]
+        let planned = named;
         #[cfg(not(any(feature = "key-wire-forms", feature = "static-key-ids")))]
         let _ = (core, tx);
         #[cfg(not(wz_prepared_puts))]
@@ -4790,20 +4824,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             row.keep_plan(planned);
         }
         #[cfg(wz_prepared_puts)]
-        if let Some(filter) = put.filter().and_then(row_of) {
+        {
             // Every link of the session writes a plain Put alike, so the head is judged once, by
-            // the Push's form; a session that rewrites the keys it originates writes its Puts from
-            // the owned message and keeps none (`SessionLinkActions::rewrites_originated_keys`).
-            #[cfg(feature = "routing-namespace")]
-            if core
-                .engine
-                .config
-                .link_namespace(&core.engine.namespace)
-                .is_some()
-            {
-                return;
-            }
-            // The row's head states its entity's QoS, so it is judged by the entity's metadata.
+            // the Push's form. The kept head states the entity's QoS, so it is judged by the entity's metadata.
             let entitys;
             let mut meta = &record.body.meta;
             let mut send = record.body.send;
@@ -4820,11 +4843,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 value: wz_session_core::byte_run::RunRef::of(record.body.payload),
                 meta,
             };
-            let kept = record
-                .body
-                .head
-                .and_then(|head| parts.kept_head(planned, head));
-            let Some(head) = kept else {
+            let Some(head) = parts.kept_head(planned) else {
                 return;
             };
             let bodied = Self::carries_body(core, put);
@@ -5542,8 +5561,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             kind: opts.kind,
                             meta,
                             send,
-                            #[cfg(wz_prepared_puts)]
-                            head: None,
                             shm: InShm::default(),
                             reach,
                         },
@@ -6169,6 +6186,20 @@ fn put_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions.named_by_key_table(key_on_link(actions, key))
 }
 
+/// [`put_key_on_link`] with nothing sent: `None` where the link owes its peer a declaration first
+/// (`key_known_on_link`), as what a plan of the puts asks of each link.
+#[cfg(any(feature = "key-wire-forms", feature = "static-key-ids"))]
+#[inline(always)]
+fn put_key_known_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    key: NamedKey<'k>,
+) -> Option<NamedKey<'k>> {
+    let known = key_known_on_link(actions, key)?;
+    #[cfg(feature = "static-key-ids")]
+    let known = actions.named_by_key_table(known);
+    Some(known)
+}
+
 /// A build without a key table names a put's key as any key (`key_on_link`).
 #[cfg(not(feature = "static-key-ids"))]
 #[inline(always)]
@@ -6254,14 +6285,7 @@ mod put_record_tests {
         opts.attachment = Some(b"at");
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Options(&opts));
-        let decided = put.decided(
-            key(),
-            PutFacts::Options(&opts),
-            #[cfg(wz_prepared_puts)]
-            None,
-            None,
-            false,
-        );
+        let decided = put.decided(key(), PutFacts::Options(&opts), None, false);
         let body = &decided.put.body;
         let meta = opts.push_metadata();
         assert_eq!(body.kind, SampleKind::Del);
@@ -6276,8 +6300,6 @@ mod put_record_tests {
             }
         );
         assert_eq!(decided.put.keyexpr, "a/b");
-        #[cfg(wz_prepared_puts)]
-        assert!(body.head.is_none());
         #[cfg(not(wz_prepared_puts))]
         assert!(decided.planned.is_none());
         assert!(!decided.plans);
@@ -6298,14 +6320,7 @@ mod put_record_tests {
         };
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Plain(params));
-        let decided = put.decided(
-            key(),
-            PutFacts::Plain(params),
-            #[cfg(wz_prepared_puts)]
-            None,
-            None,
-            true,
-        );
+        let decided = put.decided(key(), PutFacts::Plain(params), None, true);
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Put);
         assert_eq!(body.meta.qos, params.qos);
@@ -6343,14 +6358,7 @@ mod put_record_tests {
             ..WriteOwn::NONE
         };
         let put = put_on(&wire, PutBy::Bare(facts, own));
-        let decided = put.decided(
-            key(),
-            PutFacts::Plain(params),
-            #[cfg(wz_prepared_puts)]
-            None,
-            None,
-            true,
-        );
+        let decided = put.decided(key(), PutFacts::Plain(params), None, true);
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Del);
         assert_eq!(body.meta.qos, params.qos);
