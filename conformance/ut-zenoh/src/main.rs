@@ -102,9 +102,9 @@ fn unsupported(why: &str) -> Failure {
     Failure::with_detail(TmpResult::Unsupported, why)
 }
 
-/// The answer of an ending that took its entity whatever it said.
-fn over(ended: zenoh::Result<()>) -> Result<(), Kept<Entity>> {
-    ended.map_err(|why| (None, failed(why)))
+/// Why an ending that took its entity all the same failed.
+fn over(why: zenoh::Error) -> Kept<Entity> {
+    (None, failed(why))
 }
 
 fn key_of(keyexpr: &SceString<1024, Heap>) -> Result<KeyExpr<'static>, Failure> {
@@ -307,7 +307,7 @@ impl Adapter for ApiAdapter {
         let Entity::Keyexpr(session, keyexpr) = keyexpr else {
             unreachable!("{KIND}");
         };
-        over(session.undeclare(keyexpr).wait())
+        session.undeclare(keyexpr).wait().map_err(over)
     }
 
     fn publisher_declare(
@@ -343,7 +343,7 @@ impl Adapter for ApiAdapter {
         let Entity::Publisher(publisher) = publisher else {
             unreachable!("{KIND}");
         };
-        over(publisher.undeclare().wait())
+        publisher.undeclare().wait().map_err(over)
     }
 
     fn publisher_put(
@@ -438,7 +438,7 @@ impl Adapter for ApiAdapter {
         let Entity::Subscriber(subscriber) = subscriber else {
             unreachable!("{KIND}");
         };
-        over(subscriber.undeclare().wait())
+        subscriber.undeclare().wait().map_err(over)
     }
 
     fn queryable_declare(
@@ -460,7 +460,7 @@ impl Adapter for ApiAdapter {
         let Entity::Queryable(queryable) = queryable else {
             unreachable!("{KIND}");
         };
-        over(queryable.undeclare().wait())
+        queryable.undeclare().wait().map_err(over)
     }
 
     fn query_reply(
@@ -543,7 +543,7 @@ impl Adapter for ApiAdapter {
         let Entity::Token(token) = token else {
             unreachable!("{KIND}");
         };
-        over(token.undeclare().wait())
+        token.undeclare().wait().map_err(over)
     }
 }
 
