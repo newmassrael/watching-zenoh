@@ -1185,7 +1185,7 @@ mod tests {
         let mut chain =
             crate::bytes::ChainWriter::of(crate::bytes::ByteBuf::copy_of(b"ab").expect("room"));
         chain
-            .append(&crate::bytes::ByteBuf::copy_of(b"cd").expect("room"))
+            .append(crate::bytes::ByteBuf::copy_of(b"cd").expect("room"))
             .expect("room");
         let mut payload = crate::abi::z_owned_bytes_t::null_value();
         let stale = 0u8;

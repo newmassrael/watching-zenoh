@@ -35,7 +35,7 @@ use wz_session_core::queryable_info::QueryableInfo;
 use crate::declared_rows::DeclaredRows;
 pub use crate::declared_rows::{Held, Holders};
 use crate::face::FaceId;
-use crate::key_tree::{KeyTree, TreeKey};
+use crate::key_tree::{AskedKey, KeyTree, TreeKey};
 
 /// How many changed keys the log keeps. A cache consulted by every message is never this far behind;
 /// one that is drops its routes instead.
@@ -165,7 +165,7 @@ impl<V: Held> ClientStore<V> {
         keys: &mut KeyTree,
         face: FaceId,
         id: u64,
-        keyexpr: &str,
+        keyexpr: &(impl AskedKey + ?Sized),
         value: V,
     ) -> Option<TreeKey> {
         let (key, displaced) = self.rows.insert(keys, face, id, keyexpr, value);
@@ -178,8 +178,12 @@ impl<V: Held> ClientStore<V> {
 
     /// Withdraw `id` of `face`, returning the key it named.
     pub fn remove_id(&mut self, keys: &mut KeyTree, face: FaceId, id: u64) -> Option<TreeKey> {
-        let removed = self.rows.remove_id(keys, face, id)?;
-        self.record(removed.clone());
+        self.remove(keys, face, id).map(|(removed, _)| removed)
+    }
+
+    fn remove(&mut self, keys: &mut KeyTree, face: FaceId, id: u64) -> Option<(TreeKey, bool)> {
+        let removed = self.rows.remove(keys, face, id)?;
+        self.record(removed.0.clone());
         Some(removed)
     }
 
@@ -188,10 +192,7 @@ impl<V: Held> ClientStore<V> {
     /// The router's broker hat withdraws a subscriber by id and asks this; the peer withdraws by id and
     /// asks which key it named ([`remove_id`](Self::remove_id)).
     pub fn remove_id_leaving_key(&mut self, keys: &mut KeyTree, face: FaceId, id: u64) -> bool {
-        let Some(removed) = self.remove_id(keys, face, id) else {
-            return false;
-        };
-        !self.on(keys).face_names(face, &removed)
+        self.remove(keys, face, id).is_some_and(|(_, last)| last)
     }
 
     /// Withdraw every declaration of `face`, saying whether it held any.
