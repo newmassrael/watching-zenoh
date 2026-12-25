@@ -3,7 +3,7 @@
 
 //! `codec-gen`: the codecs of the set its command line names ([`CodecSet::from_args`]),
 //! generated with SCE's library. It holds no list of wz's, so a document added to the set does not
-//! rebuild it; `scripts/build-codec-gen.sh` keeps it built for the SCE pin, and the xtask built
+//! rebuild it; `scripts/build-xtask.sh` keeps it built for the SCE pin, and the xtask built
 //! without its `forge` feature runs it.
 
 use xtask::codec_set::CodecSet;

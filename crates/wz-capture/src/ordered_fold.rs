@@ -433,18 +433,18 @@ impl<F: OrderedFold> Resumable<F> {
             .map(|saved| &saved.fold)
     }
 
-    /// The fold as it stands, naming the lists and the sessions as `dissection`
-    /// does now, for an owner that begins another and hands it something this one
-    /// learnt. `None` where it could not have gone on.
+    /// The fold as the last call left it, with where the lists it names stand in
+    /// `dissection` now, for an owner that begins another and hands it something
+    /// this one learnt. `None` where it could not go on.
     #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-    pub(crate) fn into_fold_named_as_now(
-        self,
+    pub(crate) fn fold_and_moves_since(
+        &self,
         dissection: &Dissection,
         grouping: &SessionGrouping,
-    ) -> Option<F> {
-        self.saved?
-            .named_as_now(dissection, grouping, dissection.capture_origin_ms())
-            .map(|saved| saved.fold)
+    ) -> Option<(&F, ListMoves)> {
+        let saved = self.saved.as_ref()?;
+        let going = saved.goes_on(dissection, grouping, dissection.capture_origin_ms())?;
+        Some((&saved.fold, going.moves))
     }
 
     /// The rows an earlier call took that the last one folded again, their lists

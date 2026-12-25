@@ -465,11 +465,11 @@ impl<R: SessionRuntime> core::future::Future for OutOfBandSignalled<'_, R> {
 ))]
 const HANDSHAKE_LANE: Priority = Priority::Control;
 
-/// What the cookie-nonce slot holds under a held `handshake-cookie` (`fixed` or `unchecked`)
-/// between the InitAck and the OpenSyn admitted after it: no nonce is minted there, and the slot
-/// says that an accept is pending, so one OpenSyn is admitted per InitAck and none after the
-/// establishment (the admission spends the slot as it spends a nonce).
-#[cfg(feature = "session-unicast-accept")]
+/// What the cookie-nonce slot holds under a held `handshake-cookie` that draws none (`fixed` or
+/// `unchecked`) between the InitAck and the OpenSyn admitted after it: no nonce is minted there, and
+/// the slot says that an accept is pending, so one OpenSyn is admitted per InitAck and none after
+/// the establishment (the admission spends the slot as it spends a nonce).
+#[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
 const FIXED_COOKIE_PENDING: u64 = 0;
 
 /// `SessionLinkActions::peer_sync_bits`: this node accepted the link.
@@ -2966,23 +2966,23 @@ impl PushParts<'_> {
         None
     }
 
-    /// `head`, the head its publisher's plain way wrote, kept for every write of that publisher on
-    /// `key` that brings no more than its body ([`SessionLinkActions::send_kept`]), judged once by a
-    /// Push of the publisher's: `None` for a head that does not name `key` by its declaration alone
-    /// or carries another QoS byte, for a Push the build does not write from its parts, and for one
-    /// that starts a timestamp stack, which lies before the body. A session that rewrites the keys it
-    /// originates ([`SessionLinkActions::rewrites_originated_keys`]) writes none from a head, which
-    /// its caller asks of the session.
+    /// The head kept for every write of a publisher on `key`, as the links it reaches name it,
+    /// that brings no more than its body ([`SessionLinkActions::send_kept`]), judged once by a Push
+    /// of the publisher's: `None` for a key an id does not name whole, for a Push the build does not
+    /// write from its parts, and for one that starts a timestamp stack, which lies before the body.
+    /// A session that rewrites the keys it originates
+    /// ([`SessionLinkActions::rewrites_originated_keys`]) writes none from a head, which its caller
+    /// asks of the session.
     pub fn kept_head(
         &self,
         key: crate::named_key::NamedKey<'_>,
-        head: crate::lent_push::PutHead,
     ) -> Option<crate::lent_push::KeptHead> {
         self.form()?;
-        let own = head.names(key.wire())
-            && head.qos() == push_qos(self.meta.qos)
-            && self.meta.carries_no_ts_stack();
-        own.then_some(crate::lent_push::KeptHead(head))
+        if !self.meta.carries_no_ts_stack() {
+            return None;
+        }
+        crate::lent_push::PutHead::on(key.wire(), push_qos(self.meta.qos))
+            .map(crate::lent_push::KeptHead)
     }
 }
 
@@ -14719,8 +14719,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(wz_key_beside)]
         {
             #[cfg(feature = "key-wire-forms")]
-            if self.with_facts(|facts| facts.link_keys.form())
-                != crate::policy::KeyWireForm::Declared
+            if self
+                .with_facts(|facts| facts.link_keys.form() != crate::policy::KeyWireForm::Declared)
             {
                 return false;
             }
@@ -17056,12 +17056,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         key: crate::named_key::NamedKey<'k>,
     ) -> crate::named_key::NamedKey<'k> {
+        let known = self.known_on_link(key);
         #[cfg(feature = "keyexpr-declare-on-use")]
-        if let Some(named) = self.named_on_use(key) {
-            return named;
-        }
+        return known.unwrap_or_else(|| self.named_on_use(key));
+        #[cfg(not(feature = "keyexpr-declare-on-use"))]
+        known.unwrap_or(key)
+    }
+
+    /// [`Self::named_on_link`] with nothing sent: `None` where the link owes its peer the
+    /// declaration `key` is named by first, which only a send made then can pay (`on-use`). What
+    /// every put of the key names it by on this link until the link is told otherwise, so what a
+    /// plan of those puts asks.
+    #[cfg(feature = "key-wire-forms")]
+    pub fn known_on_link<'k>(
+        &self,
+        key: crate::named_key::NamedKey<'k>,
+    ) -> Option<crate::named_key::NamedKey<'k>> {
         let text = key.text();
-        match self.key_wire_on_link(text) {
+        let wire = self.with_facts(|facts| {
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            if facts.link_keys.declares_on_use() {
+                let id = key.wire().id();
+                let told = id == 0 || facts.own_keyexprs.was_told(id);
+                return told.then_some(crate::shared_key_ids::KeyWire::Declared);
+            }
+            let to_router = facts.handshake.peer_whatami == Some(0);
+            Some(facts.link_keys.key_wire(text, to_router))
+        })?;
+        Some(match wire {
             crate::shared_key_ids::KeyWire::Declared => key,
             crate::shared_key_ids::KeyWire::Literal => {
                 crate::named_key::NamedKey::literal(text).unwrap_or(key)
@@ -17079,7 +17101,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     })
                     .unwrap_or(key)
             }
-        }
+        })
     }
 
     /// What an entity's retraction names on this link, `names` being what it names as the session
@@ -17118,23 +17140,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// `key` as a link under `on-use` names it, `None` on a link of another form: as the session
-    /// names it, the declaration it is named by sent first where the link was not told it yet,
-    /// so the peer holds the declaration before the message that names it; whole where that
-    /// declaration cannot be sent. Called only by a send that names the key next.
+    /// `key` as a link under `on-use` that was not told the declaration it is named by names it:
+    /// as the session names it, that declaration sent first, so the peer holds it before the
+    /// message that names it; whole where it cannot be sent. Called only by a send that names the
+    /// key next.
     #[cfg(feature = "keyexpr-declare-on-use")]
     fn named_on_use<'k>(
         &self,
         key: crate::named_key::NamedKey<'k>,
-    ) -> Option<crate::named_key::NamedKey<'k>> {
+    ) -> crate::named_key::NamedKey<'k> {
         let id = key.wire().id();
-        let on_use = self.with_facts(|facts| facts.link_keys.declares_on_use());
-        if !on_use {
-            return None;
-        }
-        if id == 0 || self.told_on_link(id) {
-            return Some(key);
-        }
         let text = key.text();
         let rest = key.wire().suffix().map_or(0, str::len);
         let declared = text
@@ -17143,14 +17158,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Under `south-on-interest` a node south of this one is told only what it asked for.
         #[cfg(feature = "keyexpr-declare-on-interest")]
         if !self.asked_for_on_link(declared) {
-            return Some(crate::named_key::NamedKey::literal(text).unwrap_or(key));
+            return crate::named_key::NamedKey::literal(text).unwrap_or(key);
         }
         // Told by the send itself, where its frame went (`Self::told_if_sent`): a declaration a
         // replay under way keeps for its turn is not told yet, and the key goes whole meanwhile.
         if self.send_declare_keyexpr(id, declared).is_ok() && self.told_on_link(id) {
-            return Some(key);
+            return key;
         }
-        Some(crate::named_key::NamedKey::literal(text).unwrap_or(key))
+        crate::named_key::NamedKey::literal(text).unwrap_or(key)
     }
 
     /// Whether this link's peer holds the session's declaration under `id`: under every form but
@@ -20784,18 +20799,8 @@ pub struct SessionActionsBinding<R: SessionRuntime, T: TimeSource> {
     /// session's links ([`SessionRuntime::EntropyDraw`]): what every InitAck this
     /// binding sends draws its cookie nonce and its challenges from. The link's
     /// bundle keeps none. Only an acceptor draws, so a build without the accept path
-    /// holds none, nor does one whose acceptor draws nothing: it holds each accept
-    /// itself (no `accept-cookie`) and issues no challenge (no `session-extauth`, no
-    /// `transport-multilink`).
-    #[cfg(all(
-        feature = "codec-init-body",
-        feature = "session-unicast-accept",
-        any(
-            feature = "accept-cookie",
-            feature = "session-extauth",
-            feature = "transport-multilink"
-        )
-    ))]
+    /// holds none.
+    #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
     entropy: R::EntropyDraw,
 }
 
@@ -20808,27 +20813,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
     /// test can drive an individual action method directly (the
     /// engine-free successor of the retired `dispatch_script` shim).
     pub fn new(actions: R::ActionsHandle<T>, entropy: R::EntropyDraw) -> Self {
-        #[cfg(not(all(
-            feature = "codec-init-body",
-            feature = "session-unicast-accept",
-            any(
-                feature = "accept-cookie",
-                feature = "session-extauth",
-                feature = "transport-multilink"
-            )
-        )))]
+        #[cfg(not(all(feature = "codec-init-body", feature = "session-unicast-accept")))]
         let _ = entropy;
         Self {
             inner: actions,
-            #[cfg(all(
-                feature = "codec-init-body",
-                feature = "session-unicast-accept",
-                any(
-                    feature = "accept-cookie",
-                    feature = "session-extauth",
-                    feature = "transport-multilink"
-                )
-            ))]
+            #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
             entropy,
         }
     }
@@ -21292,22 +21281,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             // final HERE, which is what makes this the right site and not an
             // earlier one: each capability above is staged from the
             // post-InitSyn merge, and the comments on those lines say so.
-            // A held `handshake-cookie` (`fixed` or `unchecked`): no cookie is minted. The
-            // InitAck carries the session's configured cookie (the `None` below falls back to
-            // it), nothing carried is released after the send, and the nonce slot marks the
-            // accept as pending until an OpenSyn is admitted, so no second OpenSyn is admitted
-            // after it.
+            // A held `handshake-cookie` (`drawn`, `fixed` or `unchecked`): no cookie is minted.
+            // The InitAck carries the bytes drawn for the link, or the session's configured
+            // cookie (the `None` below falls back to it), nothing carried is released after the
+            // send, and the nonce slot marks the accept as pending until an OpenSyn is admitted,
+            // so no second OpenSyn is admitted after it (`SessionLinkActions::hold_accept`).
             //
             // The minting half is the stateless acceptor's (`accept-cookie`); a build without it
             // holds every accept, below, as `fixed` does.
             #[cfg(feature = "accept-cookie")]
             let fixed_cookie = a.fixed_cookie();
             #[cfg(feature = "accept-cookie")]
-            if fixed_cookie {
-                a.fact_cookie_nonce(|slot| *slot = Some(FIXED_COOKIE_PENDING));
+            let held_cookie = if fixed_cookie {
+                a.hold_accept(&mut self.entropy)
             } else {
                 a.draw_cookie_nonce(&mut self.entropy);
-            }
+                None
+            };
             #[cfg(feature = "accept-cookie")]
             let nonce: Option<u64> = if fixed_cookie {
                 None
@@ -21328,7 +21318,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                 // cookie, as the lend-only arm below answers it.
                 let encoded = a.encode_init_with_role(
                     /*is_ack=*/ true,
-                    cookie_bytes.as_deref(),
+                    cookie_bytes
+                        .as_deref()
+                        .or(held_cookie.as_ref().map(<[u8; 8]>::as_slice)),
                     ExtChainRole::InitAck,
                 );
                 #[cfg(feature = "transport-stats")]
@@ -21366,7 +21358,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                 };
                 // "Only when a carrying cookie WENT OUT", below: a refused send
                 // carried nothing, so the state it would have released stays.
-                a.send_init_lent(/*is_ack=*/ true, cookie, ExtChainRole::InitAck)
+                let sent = cookie.or(held_cookie.as_ref().map(<[u8; 8]>::as_slice));
+                a.send_init_lent(/*is_ack=*/ true, sent, ExtChainRole::InitAck)
                     .is_ok()
                     && cookie.is_some()
             };
@@ -21396,19 +21389,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             }
             // Without the stateless acceptor (`accept-cookie`, off in the zenoh-pico preset)
             // every accept is held, `handshake-cookie = stateless` as `fixed`
-            // (`SessionLinkActions::fixed_cookie`): nothing is drawn and nothing minted, the
-            // InitAck carries the session's configured cookie, empty unless the configuration
-            // states one, as zenoh-pico's acceptor answers with an empty cookie
+            // (`SessionLinkActions::fixed_cookie`): nothing is minted, and the InitAck carries the
+            // bytes drawn for the link under `drawn`, else the session's configured cookie, empty
+            // unless the configuration states one, as zenoh-pico's acceptor answers with an empty one
             // (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
             // `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`), the negotiated state stays in
             // this session until its OpenSyn, and the nonce slot marks the accept as pending.
             #[cfg(not(feature = "accept-cookie"))]
             {
-                a.fact_cookie_nonce(|slot| *slot = Some(FIXED_COOKIE_PENDING));
+                let held_cookie = a.hold_accept(&mut self.entropy);
+                let cookie = held_cookie.as_ref().map(<[u8; 8]>::as_slice);
                 #[cfg(not(feature = "tx-lend-only"))]
                 {
-                    let encoded =
-                        a.encode_init_with_role(/*is_ack=*/ true, None, ExtChainRole::InitAck);
+                    let encoded = a.encode_init_with_role(
+                        /*is_ack=*/ true,
+                        cookie,
+                        ExtChainRole::InitAck,
+                    );
                     #[cfg(feature = "transport-stats")]
                     if encoded.is_err() {
                         a.tx.stats
@@ -21425,7 +21422,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                     }
                 }
                 #[cfg(feature = "tx-lend-only")]
-                let _ = a.send_init_lent(/*is_ack=*/ true, None, ExtChainRole::InitAck);
+                let _ = a.send_init_lent(/*is_ack=*/ true, cookie, ExtChainRole::InitAck);
             }
         }
     }
@@ -21672,8 +21669,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.params.policy.declare_qos_ext()
     }
 
-    /// Whether this session answers an InitSyn with its configured cookie and holds what it
-    /// negotiated itself (`handshake-cookie = fixed` or `unchecked`), from the snapshot it was
+    /// Whether this session holds what it negotiated itself and mints no cookie that carries it
+    /// (`handshake-cookie = drawn`, `fixed` or `unchecked`), from the snapshot it was
     /// handed. Always, whatever the snapshot states, in a build without the stateless acceptor
     /// (`accept-cookie`, off in the zenoh-pico preset), which mints and reads no cookie.
     pub fn fixed_cookie(&self) -> bool {
@@ -21684,26 +21681,42 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             )
     }
 
+    /// Mark this link's accept held and pending, and what its InitAck carries as its cookie: under
+    /// `handshake-cookie = drawn` eight bytes drawn from `entropy` for the link, which the slot
+    /// keeps, and under every other held value `None`, the session's configured cookie. A source
+    /// that gives none leaves no accept pending, so no OpenSyn is admitted.
+    #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+    fn hold_accept<E: EntropySource + ?Sized>(&self, entropy: &mut E) -> Option<[u8; 8]> {
+        if matches!(
+            self.params.policy.handshake_cookie(),
+            crate::policy::HandshakeCookie::Drawn
+        ) {
+            self.draw_cookie_nonce(entropy);
+            return self.cookie_nonce().map(u64::to_le_bytes);
+        }
+        self.fact_cookie_nonce(|slot| *slot = Some(FIXED_COOKIE_PENDING));
+        None
+    }
+
     /// `cookie_valid` of a held accept: an accept is pending (its InitAck went out and no
-    /// OpenSyn has been admitted since), and under `handshake-cookie = fixed` the OpenSyn's
-    /// cookie is exactly the configured one, an absent cookie reading as an empty one. Under
+    /// OpenSyn has been admitted since), and under `handshake-cookie = drawn` or `fixed` the
+    /// OpenSyn's cookie is exactly the one the InitAck carried, the bytes drawn for the link or
+    /// the configured one, an absent cookie reading as an empty one. Under
     /// `unchecked` the pending accept is enough, as zenoh-pico's acceptor reads no cookie off
     /// its OpenSyn. Nothing is decoded: the acceptor holds the state the cookie would have
     /// carried.
     #[cfg(feature = "session-unicast-accept")]
     fn fixed_cookie_echoed(&self) -> bool {
-        let pending = self.fact_cookie_nonce(|slot| *slot == Some(FIXED_COOKIE_PENDING));
-        if !pending {
+        let Some(pending) = self.fact_cookie_nonce(|slot| *slot) else {
             return false;
-        }
-        if matches!(
-            self.params.policy.handshake_cookie(),
-            crate::policy::HandshakeCookie::Unchecked
-        ) {
-            return true;
-        }
-        let configured: &[u8] = &self.params.cookie;
-        self.fact_inbound_opensyn_cookie(|echoed| echoed.as_deref().unwrap_or(&[]) == configured)
+        };
+        let drawn = pending.to_le_bytes();
+        let sent: &[u8] = match self.params.policy.handshake_cookie() {
+            crate::policy::HandshakeCookie::Unchecked => return true,
+            crate::policy::HandshakeCookie::Drawn => &drawn,
+            _ => &self.params.cookie,
+        };
+        self.fact_inbound_opensyn_cookie(|echoed| echoed.as_deref().unwrap_or(&[]) == sent)
     }
 
     /// R57 placeholder constant (`true`) pending the per-source

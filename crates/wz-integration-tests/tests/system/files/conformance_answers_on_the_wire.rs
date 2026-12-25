@@ -180,7 +180,7 @@ fn wz_does_as_upstream(all: &[(&Tester, Vec<String>)]) {
 /// Every library with answers states on the wire the values it answers with.
 // wz-proves: none -- grades the PICS answers of every library, upstream's and wz's, against its own messages
 #[test]
-#[ignore = "builds every upper tester with answers, above upstream's libraries too; run by run-ci Layer C1cc"]
+#[ignore = "builds every upper tester with answers, above upstream's libraries too; run by run-ci Layer C1ut"]
 fn every_library_states_on_the_wire_what_its_pics_answers() {
     let suite = Suite::committed().expect("the suite");
     let defaults = configured_by_default().expect("the values upstream takes unconfigured");
@@ -238,7 +238,7 @@ fn every_library_states_on_the_wire_what_its_pics_answers() {
 /// Every library with answers rejoins a message as long as its limit and loses one a byte longer.
 // wz-proves: none -- grades the PICS answers of every library, upstream's and wz's, against what each delivers
 #[test]
-#[ignore = "builds every upper tester with answers, above upstream's libraries too; run by run-ci Layer C1cc"]
+#[ignore = "builds every upper tester with answers, above upstream's libraries too; run by run-ci Layer C1ut"]
 fn every_library_rejoins_a_message_as_long_as_its_limit_and_no_longer() {
     let suite = Suite::committed().expect("the suite");
     let file = UpperTesterFile::committed().expect("the suite's file of the upper testers");

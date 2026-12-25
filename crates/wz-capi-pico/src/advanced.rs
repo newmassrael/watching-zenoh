@@ -2470,17 +2470,16 @@ const _: () = {
 ///
 /// # Safety
 /// `pub_` must be null or a live loaned advanced publisher; `options` must be null or a valid
-/// delete-options struct, of which nothing is read.
+/// delete-options struct, its timestamp null or a live one.
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_publisher_delete(
     pub_: *const ze_loaned_advanced_publisher_t,
     options: *const ze_advanced_publisher_delete_options_t,
 ) -> ZResult {
-    let _ = options;
     crate::pubsub::write_family(
         WriteSource::Advanced(pub_),
         core::ptr::null_mut(),
-        WriteOf::advanced_delete(),
+        WriteOf::advanced_delete(options),
         DoorRetry::NONE,
         None,
     )

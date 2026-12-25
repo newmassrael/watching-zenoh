@@ -96,6 +96,9 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     /// The block the config was read into, which the session lies in where it is the one the lend
     /// asks.
     pub(in crate::engine) ahead: Option<crate::open_ahead::AheadRef<'a>>,
+    /// What the plan is read again from, which the engine keeps for the report of its memory.
+    #[cfg(feature = "memory-rows")]
+    pub(in crate::engine) plan_again: crate::arena::PlanAgain<&'a crate::arena::LaidConfig>,
 }
 
 /// What the open's lend hands back ([`lend_session`]), the open's last refusal behind it: the

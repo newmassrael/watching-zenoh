@@ -7399,16 +7399,43 @@ def parts_selftest(expect, refused) -> None:
            {n for _, n in played} == {str(len(played))}
            and [k for k, _ in played] == [str(k) for k in range(1, len(played) + 1)]
            and f"_runci_legs_at_once {len(played)} " in lane, played)
-    # Red when the night builds a router another job has built, or looks for that job's cache entry under
-    # other paths or another key than it was saved with, or a part is left to provide a router of its own.
-    flows = {name: (WORKFLOWS / name).read_text(encoding="utf-8") for name in ("ci.yml", "nightly.yml")}
-    night = flows["nightly.yml"][flows["nightly.yml"].index("\n  pico-upstream-linux:\n"):]
+    # Red when the night builds a router another job has built, or a job looks for the entry the interop job
+    # saves under other paths or another key than it was saved with, or a part is left to provide a router of
+    # its own.
+    flows = {name: (WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8") for name in ("ci", "nightly")}
+    night = flows["nightly"][flows["nightly"].index("\n  pico-upstream-linux:\n"):]
     night = night[:night.index("--layer Zpu")]
-    entry = re.compile(r"uses: actions/cache/restore@v4\n        with:\n(?: +#.*\n)*          path: \|\n"
-                       r"((?: {12}target/\S+\n)+)(?: +#.*\n)*          key: (zenohd-\S+-src-.*)\n")
-    saved, read = entry.findall(flows["ci.yml"]), entry.findall(night)
-    expect("the night's lane restores the router the interop job saved, by its paths and its key",
-           len(saved) == 1 and read == saved, (saved, read))
+    # What a cache step is given: its paths, and its key.
+    given = r"        with:\n(?: +#.*\n)*          path: \|\n((?: {12}target/\S+\n)+)(?: +#.*\n)*          key: "
+    restore = r"uses: actions/cache/restore@v4\n" + given + r"(.+)\n"
+    made = re.compile(r"        id: (\S+)\n(?: +#.*\n)*        " + restore)
+    save = re.compile(r"uses: actions/cache/save@v4\n" + given
+                      + r"\$\{\{ steps\.(\S+)\.outputs\.cache-primary-key \}\}\n")
+
+    def routers(text: str) -> list[tuple[str, str]]:
+        """The router's entries `text` restores, by the router's own path or by its key."""
+        return [(paths, key) for paths, key in re.findall(restore, text)
+                if "            target/zenohd\n" in paths or re.match(r"zenohd-\S+-src-", key)]
+
+    def misread(ci: str, nightly: str) -> list[tuple[str, str]]:
+        """The router's entries a job of either workflow restores that are not of the paths and the key the
+        interop job saves its own by: every one where it saves none."""
+        interop = ci[ci.index("\n  interop:\n") + 1:]
+        interop = interop[:re.search(r"\n  [a-z0-9-]+:\n", interop).start()]
+        saved = [(paths, key) for step, paths, key in made.findall(interop)
+                 if routers(interop) == [(paths, key)] and (paths, step) in save.findall(interop)]
+        return [read for read in routers(ci) + routers(nightly) if [read] != saved]
+
+    found = misread(**flows)
+    expect("the night's lane, as every job that restores the router the interop job saved, looks for it by its "
+           "paths and its key", len(routers(night)) == 1 and not found, found)
+    # Each path and each key with a part of it taken out, the interop job's own save among them.
+    parts = [(flow, part.span()) for flow, text in flows.items()
+             for part in re.finditer(r" {12}target/zenohd-build/zenoh-src\n|(?<=[0-9])-src(?=-ubuntu)", text)]
+    passed = [part for part in parts
+              if not misread(**(flows | {part[0]: flows[part[0]][:part[1][0]] + flows[part[0]][part[1][1]:]}))]
+    expect("a job that looks for the router by other paths or another key than it was saved with is told",
+           len(parts) > 2 and not passed, passed)
     expect("where no entry is restored the night's lane has the channel the router's release names to build it with",
            "upstream_release_distance.py --toolchain eclipse-zenoh/zenoh" in night
            and 'rustup toolchain install "$channel"' in night)
@@ -9642,6 +9669,24 @@ def selftest() -> int:
                                           encoding="utf-8", errors="replace")
                     if done.returncode != 0:
                         unread.append(f"{path}: {done.stdout[:1500]}")
+                macros = pwp.PICO_TREE / "include" / pwp.GENERIC_MACROS_HEADER
+                uses = pathlib.Path(tmp) / "uses.c"
+                uses.write_text(pwp.generic_uses_program(macros.read_text(encoding="utf-8")), encoding="utf-8")
+                as_they_are = pathlib.Path(tmp) / "unchanged"
+                shutil.copytree(real, as_they_are)
+                shutil.copyfile(macros, as_they_are / pwp.GENERIC_MACROS_HEADER)
+
+                def refuses(compiler: list[str], include: pathlib.Path) -> str:
+                    done = subprocess.run([*compiler, "-D_GNU_SOURCE", "-DZENOH_LINUX", "-Wall", "-Werror", "-fsyntax-only",
+                                           "-I", str(include), str(uses)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                          encoding="utf-8", errors="replace")
+                    return done.stdout[:1500] if done.returncode != 0 else ""
+
+                in_c, in_cpp = ["cc", "-std=c11"], ["c++", "-std=c++17", "-x", "c++"]
+                # Red when the headers are staged without the arms zenoh-pico's C macros lack.
+                expect("a program of the staged headers hands every generic macro in C each type it takes in C++",
+                       refuses(in_c, real) == "" and refuses(in_cpp, real) == "", refuses(in_c, real))
+                expect("CONTROL: zenoh-pico's own header refuses that program in C", refuses(in_c, as_they_are) != "")
                 # Red when a pin's header declares the two calls otherwise than the unit that stands at them.
                 expect("zenoh-pico's own headers declare the calls the units stand at as the units do, in C and C++",
                        not unread, unread)
