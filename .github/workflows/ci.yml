@@ -2791,6 +2791,25 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
+
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` saves: the router Layer C1p32 asks for is then the tree's
+        # own, and is built only where none is kept.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
+
       - name: Cache Cargo registry + build artifacts
         # A READER of the `ci` job's entry (class `rust-ci`); see there. Its registry is the one
         # this job reads; the i686 builds are in no entry.
@@ -5211,6 +5230,25 @@ jobs:
       # a real proof into a continuously enforced one.
       # (R2778 — C1bi, the first of the two, runs in `feature-gates-peel-3` now,
       # peeled for this job's budget; see that job.)
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
+
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` saves: the router Layer C1pc asks for is then the tree's
+        # own, and is built only where none is kept.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
+
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
