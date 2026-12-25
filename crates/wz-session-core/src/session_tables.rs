@@ -7282,8 +7282,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Put `row` in the one table of entities, a row of the listeners' kind under their bound,
     /// counted on its filter's row: written as every kind is (`Self::write_listener`), on an empty
-    /// key and numbered by no id, as no peer is told of it. Refused, the callback written to `left`,
-    /// with [`RegisterError::OwnerGone`] where the tables hold no such filter.
+    /// key and numbered by no id, as no peer is told of it.
     fn attach_listener(
         &mut self,
         row: Matching<F>,
@@ -7291,13 +7290,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<MatchingListenerHandle, RegisterError> {
         let filter = row.filter;
         #[cfg(feature = "filter-listeners")]
-        let fits = self.listeners_fit(filter, None);
-        #[cfg(not(feature = "filter-listeners"))]
-        let fits = self
-            .kept_write_filter(filter)
-            .map(|_| ())
-            .ok_or(RegisterError::OwnerGone);
-        if let Err(why) = fits {
+        if let Err(why) = self.listeners_fit(filter, None) {
             *left = Some(TakenRow::Matching(row.callback));
             return Err(why);
         }
@@ -7345,7 +7338,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         left: &mut Option<TakenRow<F>>,
     ) -> Result<Watching<kind::MatchingListener>, RegisterError> {
         let why = match on {
-            MatchingOn::Filter(filter) => {
+            MatchingOn::Filter(filter) if self.kept_write_filter(filter).is_some() => {
                 return self
                     .attach_listener(MatchingRow::on(filter, callback), left)
                     .map(|handle| Watching {
@@ -7353,6 +7346,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         interest: None,
                     });
             }
+            MatchingOn::Filter(_) => RegisterError::OwnerGone,
             #[cfg(feature = "key-matching-listener")]
             MatchingOn::Key {
                 plane,
@@ -7721,29 +7715,25 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// listeners declared on it or those reserved for it, whichever are more: `filter` with
     /// `reserved` reserved, or with one more declared on it where that is `None`. Read off the
     /// filters alone, as each counts the listeners that stand on it and none stands on no filter.
-    /// [`RegisterError::OwnerGone`] where the tables hold no such filter.
+    /// The tables hold `filter`, as the callers looked it up.
     #[cfg(feature = "filter-listeners")]
     fn listeners_fit(
         &self,
         filter: WriteFilterHandle,
         reserved: Option<u16>,
     ) -> Result<(), RegisterError> {
-        let filters = self.kept_write_filters().ok_or(RegisterError::OwnerGone)?;
-        let (mut needed, mut held) = (0usize, false);
+        let filters = self.kept_write_filters().ok_or(RegisterError::TableFull)?;
+        let mut needed = 0usize;
         for (handle, row) in filters.iter() {
             let mut stand = usize::from(row.listeners);
             let mut kept = row.reserved_listeners();
             if handle == filter {
-                held = true;
                 match reserved {
                     Some(count) => kept = count,
                     None => stand = stand.saturating_add(1),
                 }
             }
             needed = needed.saturating_add(stand.max(usize::from(kept)));
-        }
-        if !held {
-            return Err(RegisterError::OwnerGone);
         }
         if !Self::keeps(ListenerKind::Matching)
             || needed > self.subscriber_bounds.of_kind(ListenerKind::Matching)
