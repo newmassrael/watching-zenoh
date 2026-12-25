@@ -779,7 +779,8 @@ pub enum LinkKey {
     /// [`TOUT_KEY`], taken whatever its value, which the zenoh-pico library reads and no engine.
     Tout,
     /// `iface` (`crate::group_locator::IFACE_KEY`): the interface a `udp/` dial's socket is
-    /// placed on, whose value that dial reads where it places the socket.
+    /// placed on, and with `link-socket-place` every link's of [`SOCKET_PLACE_KEYS`], whose value
+    /// the dial or the listener reads where it places the socket.
     Iface,
     /// [`SO_SNDBUF`].
     SoSndbuf,
@@ -875,8 +876,8 @@ impl LinkKey {
         (Self::Batching, cfg!(feature = "link-settings")),
         (Self::Join, true),
         (Self::Ttl, GROUP_KEYS),
-        (Self::Bind, GROUP_KEYS),
-        (Self::Dscp, GROUP_KEYS),
+        (Self::Bind, GROUP_KEYS || PLACE_KEYS),
+        (Self::Dscp, GROUP_KEYS || PLACE_KEYS),
         (Self::RetryPeriodInitMs, cfg!(feature = "link-times")),
         (Self::RetryPeriodMaxMs, cfg!(feature = "link-times")),
         (
@@ -1156,6 +1157,15 @@ impl LinkKeys {
     };
 }
 
+/// The keys of an endpoint's config that say where the socket of its link is bound and how its
+/// packets are marked (`link-socket-place`): the NIC, a dial's own address and the traffic class,
+/// which upstream's tcp, tls, udp and quic links read (`io/zenoh-link-commons/src/lib.rs` @
+/// `pub const BIND_SOCKET: &str = "bind";`).
+pub const SOCKET_PLACE_KEYS: LinkKeys = LinkKeys::NONE
+    .with(LinkKey::Iface)
+    .with(LinkKey::Bind)
+    .with(LinkKey::Dscp);
+
 /// The keys a link's statement reads of its endpoint (`link-settings`): its batch and whether it
 /// batches at all.
 pub const BATCH_KEYS: LinkKeys = LinkKeys::NONE
@@ -1272,6 +1282,10 @@ fn key_name_at(at: usize) -> &'static str {
 /// that reading goes past a key it does not know and would drop them unrefused.
 const GROUP_KEYS: bool = cfg!(feature = "multicast-locator-keys")
     || matches!(PairRule::OF_THE_BUILD.unknown, UnknownKey::PassOver);
+
+/// Whether the links of the build place their sockets as their endpoints state
+/// ([`SOCKET_PLACE_KEYS`]).
+const PLACE_KEYS: bool = cfg!(feature = "link-socket-place");
 
 /// Whether the build has a link made of a `tls/` endpoint's material.
 const TLS_KEYS: bool = cfg!(feature = "carries-tls-material-at-link");

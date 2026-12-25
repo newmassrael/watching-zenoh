@@ -3114,15 +3114,15 @@ impl LinksShape {
     }
 }
 
-/// What a stack that hands no part of a dial's `endpoint` on but its locator refuses of it: a size
-/// of the stream it states (`stream-socket-buffers`), as the stack sizes no stream by one, and a
-/// NIC it names, as the stack binds no socket to one. Nothing of a dial no endpoint names.
+/// What a stack that hands no part of a dial's `endpoint` on but its locator refuses of it: an
+/// option of the link's socket it states (`crate::stream_link::refuse_stated_options`), as the stack
+/// applies none, and a NIC it names, as the stack binds no socket to one. Nothing of a dial no
+/// endpoint names.
 ///
 /// Absent under `session-slot`, with [`SessionLinks`], whose dials ask it.
 #[cfg(not(feature = "session-slot"))]
 pub(crate) fn refuse_unread_endpoint(endpoint: &str) -> Result<(), LinkOpenError> {
-    #[cfg(feature = "stream-socket-buffers")]
-    crate::stream_link::refuse_stated_buffers(endpoint)?;
+    crate::stream_link::refuse_stated_options(endpoint)?;
     if crate::udp_link::endpoint_interface(endpoint).is_some() {
         return Err(LinkOpenError::Unsupported);
     }
@@ -3548,18 +3548,16 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// [`Self::open_listener`] on `at` for `endpoint`, the text the session listens on: what the
     /// session calls for every port, as [`Self::begin_initiator_for`] is for a dial. A stack that
     /// listens on a stream it sizes by the endpoint hands the text on
-    /// (`StreamDial::listen_for`); the provided form refuses an endpoint that states a buffer
-    /// (`stream-socket-buffers`), as a stack that hands no text on sizes nothing by it.
+    /// (`StreamDial::listen_for`); the provided form refuses an endpoint that states an
+    /// option of its socket (`crate::stream_link::refuse_stated_options`), as a stack that hands no
+    /// text on applies none.
     #[cfg(feature = "alloc")]
     fn open_listener_for(
         &self,
         at: Locator,
         endpoint: &str,
     ) -> Result<Self::Listener, LinkOpenError> {
-        #[cfg(feature = "stream-socket-buffers")]
-        crate::stream_link::refuse_stated_buffers(endpoint)?;
-        #[cfg(not(feature = "stream-socket-buffers"))]
-        let _ = endpoint;
+        crate::stream_link::refuse_stated_options(endpoint)?;
         self.open_listener(at)
     }
 
