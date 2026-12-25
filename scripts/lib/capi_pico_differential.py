@@ -1703,7 +1703,9 @@ static void @_dials(z_owned_config_t *c) {
     zp_config_insert(z_config_loan_mut(c), Z_CONFIG_MODE_KEY, "client");
     zp_config_insert(z_config_loan_mut(c), Z_CONFIG_CONNECT_KEY, where);
     // The id of a session that names none is random, so what tells it would differ from run to run.
-    zp_config_insert(z_config_loan_mut(c), Z_CONFIG_SESSION_ZID_KEY, "c0c1c2c3-c4c5-c6c7-c8c9-cacbcccdcecf");
+    // zenoh-pico counts the fourth dash of the id's text two digits early (`_z_uuid_to_bytes`), so it
+    // reads the tenth byte's digits one place late; that byte is 09 here, which both read as 9.
+    zp_config_insert(z_config_loan_mut(c), Z_CONFIG_SESSION_ZID_KEY, "c0c1c2c3-c4c5-c6c7-c809-cacbcccdcecf");
 }
 static z_result_t @_puts(const z_loaned_session_t *s, const char *key) {
     z_view_keyexpr_t k;
