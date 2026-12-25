@@ -234,7 +234,7 @@ mod ready_set {
     }
 
     /// Read the datagram `near` holds.
-    fn take(near: &PosixUdpSocket) {
+    fn take(near: &mut PosixUdpSocket) {
         let mut buf = [0u8; 8];
         assert!(near.try_recv(&mut buf).expect("no error").is_some());
     }
@@ -246,7 +246,7 @@ mod ready_set {
     #[test]
     fn a_held_link_is_answered_by_its_key_while_it_holds_input() {
         let set = set();
-        let (near, far) = (socket(), socket());
+        let (mut near, far) = (socket(), socket());
         let link = on(&near).on;
         assert!(set.hold(link, 5, false));
         let mut keys = [0usize; 4];
@@ -255,7 +255,7 @@ mod ready_set {
         assert_eq!(set.wait(&mut keys, LONG_MS), 1);
         assert_eq!(keys[0], 5, "answered by the key it was held under");
         assert_eq!(set.wait(&mut keys, 0), 1, "level: still unread");
-        take(&near);
+        take(&mut near);
         assert_eq!(set.wait(&mut keys, 0), 0, "read: quiet again");
         far.send_to(near.local(), b"2").expect("a send");
         near.wait_readable(-1);
@@ -344,14 +344,14 @@ mod ready_set {
     fn the_sets_handle_is_ready_while_a_held_link_or_its_wake_is() {
         let set = set();
         let handle = set.handle().expect("a kernel set names its descriptor");
-        let (near, far) = (socket(), socket());
+        let (mut near, far) = (socket(), socket());
         assert!(set.hold(on(&near).on, 3, false));
         assert!(!readable(handle, 0), "CONTROL: nothing ready");
         far.send_to(near.local(), b"1").expect("a send");
         assert!(readable(handle, -1), "a held link's input");
         let mut keys = [0usize; 4];
         assert_eq!(set.wait(&mut keys, 0), 1, "the wait takes the link");
-        take(&near);
+        take(&mut near);
         assert!(!readable(handle, 0), "quiet once the input is read");
         set.wake();
         assert!(readable(handle, -1), "the wake");

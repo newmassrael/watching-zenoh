@@ -52,7 +52,7 @@ wz-capi-c:config::tests::wz_member:::821ad718 55 wz-capi-c:ea27de3e
 wz-capi-c:fbcb5121 8
 wz-capi-c:publisher::congestion_tests:::dcea5959 21 wz-capi-c:bf78413e
 wz-capi-c:serde::tests:::7a87c73a 48 wz-capi-c:7d47c63a
-wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff 40 wz-capi-c:fececa9f
+wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 40 wz-capi-c:fececa9f
 wz-capi-c:time_base:0a17fd74 46 wz-capi-c:cba372aa
 wz-capi-coop:*:65147ded 33 wz-capi-coop:533ac636
 wz-capi-coop:*:6788cc2e 43 wz-capi-coop:0dd52448

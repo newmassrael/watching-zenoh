@@ -1,0 +1,24 @@
+title = "the rows of a program's links in the run the open writes, and the first link's queue in the block"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.11"
+status = "branch"
+branch = "links-row-1225"
+change = "I40b08d3972a2a0120f62e60643d8d16d35dba390"
+families = ["open-close"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# Laying the queue in the block gives no page: the pages come from writing no row but the one a link
+# takes, and from the table lying in the run the open writes. Counted for the memory reading of two
+# sessions, 50 pages to 45 or 46; read in the test's process, joined over a program's transport, 34
+# to 30 (listener 19 to 17, dialler 13 to 13, queues mapped apart 2 to 0). To be matched with the
+# measuring session's table of pages at the next main: at 705ac2c67ac it holds pages 1,748 to 1,750
+# of the listener, 249 of the dialler and the two queues' mappings.
+# None of the four images takes a program's transport, so each is asked 0 of it.
+# Stays: `reserved_over`, as which end the arena has is known at the open by its memory;
+# `queues_apart`, the memory report's cell of what lies outside the block.
+# Owed: a link past the first takes its queue as it comes, and is refused then where the memory has
+# none. What pays it is a limit of the links that hold a queue at once, a ruling of the owner's
+# (section 6.11 states what 4, 16 and 64 take).
+estimate = [0, 0]
+deletes = ["take_block", "give_back_block", "over_rows", "table_bytes", "queues_at", "write_row", "every row of the links' table written at the lend", "a queue mapped apart for a session's first link"]
+after = ["AO-face-front"]

@@ -30,10 +30,13 @@
 //!
 //! The grammar has no types and the reader follows no value out of its function: a clock handed in
 //! as an argument, a method of a helper whose type a file does not name, and what a macro's
-//! expansion makes are not seen. The guard has no bound, so it does not test that something comes at once:
+//! expansion makes are not seen. A helper's type is told from another of its name by the file that
+//! defines it, which the `use`s of the test code lead to; where they lead to none, any type of that
+//! name is taken for it. The guard has no bound, so it does not test that something comes at once:
 //! a test that holds so reads the event that says so.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
@@ -165,8 +168,8 @@ struct Read {
     sites: Vec<Site>,
     functions: Vec<Function>,
     calls: Vec<Call>,
-    /// Every name the module's file writes, by which a helper's type is known to it.
-    names: HashSet<String>,
+    /// What the module's file names, by which a helper's type is known to it.
+    file: Arc<Names>,
 }
 
 /// The path a `use` binds each name to, a file's scopes read as one.
@@ -205,11 +208,32 @@ pub(crate) fn aliases_of(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mu
     }
 }
 
-/// Every name a syntax writes, those in a macro's tokens too, and the `use`s of it.
-#[derive(Default)]
+/// Every path a `use` takes all the names of.
+fn globs_of(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+    match tree {
+        syn::UseTree::Path(p) => {
+            prefix.push(p.ident.to_string());
+            globs_of(&p.tree, prefix, out);
+            prefix.pop();
+        }
+        syn::UseTree::Glob(_) => out.push(prefix.clone()),
+        syn::UseTree::Group(g) => {
+            for tree in &g.items {
+                globs_of(tree, prefix, out);
+            }
+        }
+        syn::UseTree::Name(_) | syn::UseTree::Rename(_) => {}
+    }
+}
+
+/// Every name a syntax writes, those in a macro's tokens too, the types it defines, and the `use`s
+/// of it.
+#[derive(Clone, Debug, Default)]
 struct Names {
     names: HashSet<String>,
+    types: HashSet<String>,
     aliases: Aliases,
+    globs: Vec<Vec<String>>,
 }
 
 impl Names {
@@ -238,7 +262,21 @@ impl<'ast> Visit<'ast> for Names {
 
     fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
         aliases_of(&node.tree, &mut Vec::new(), &mut self.aliases);
+        globs_of(&node.tree, &mut Vec::new(), &mut self.globs);
         visit::visit_item_use(self, node);
+    }
+
+    fn visit_item(&mut self, node: &'ast syn::Item) {
+        let defined = match node {
+            syn::Item::Struct(i) => Some(&i.ident),
+            syn::Item::Enum(i) => Some(&i.ident),
+            syn::Item::Union(i) => Some(&i.ident),
+            syn::Item::Trait(i) => Some(&i.ident),
+            syn::Item::Type(i) => Some(&i.ident),
+            _ => None,
+        };
+        self.types.extend(defined.map(ToString::to_string));
+        visit::visit_item(self, node);
     }
 }
 
@@ -1216,6 +1254,7 @@ fn read_file(
         .map_err(|e| format!("{path}: line {}: {e}", e.span().start().line))?;
     let mut names = Names::default();
     names.visit_file(&file);
+    let names = Arc::new(names);
     let mut found = Vec::new();
     let mut modules: Vec<(String, &[syn::Item])> = Vec::new();
     if whole {
@@ -1253,7 +1292,7 @@ fn read_file(
         read.sites.append(&mut reader.sites);
         read.functions.append(&mut reader.functions);
         read.calls.append(&mut reader.calls);
-        read.names.extend(names.names.iter().cloned());
+        read.file = Arc::clone(&names);
     }
     drop((file, found));
     proc_macro2::extra::invalidate_current_thread_spans();
@@ -1275,23 +1314,128 @@ fn stem(path: &str) -> &str {
     bare.rsplit('/').next().unwrap_or(bare)
 }
 
+/// The directory a file's module keeps the files of its own modules in.
+fn inside(path: &str) -> &str {
+    path.strip_suffix("/mod.rs")
+        .or_else(|| path.strip_suffix("/main.rs"))
+        .or_else(|| path.strip_suffix("/lib.rs"))
+        .or_else(|| path.strip_suffix(".rs"))
+        .unwrap_or(path)
+}
+
+/// The directory of the module a file's `super` is.
+fn outside(path: &str) -> &str {
+    let own = path.strip_suffix("/mod.rs").unwrap_or(path);
+    own.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
 /// Whether `inner`'s `super`s and globs can reach `outer`: the same file, or one whose module holds it.
 fn holds(outer: &str, inner: &str) -> bool {
     let (outer, inner) = (file_of(outer), file_of(inner));
-    let dir = outer
-        .strip_suffix("/mod.rs")
-        .or_else(|| outer.strip_suffix("/main.rs"))
-        .or_else(|| outer.strip_suffix("/lib.rs"))
-        .or_else(|| outer.strip_suffix(".rs"))
-        .unwrap_or(outer);
-    outer == inner || inner.starts_with(&format!("{dir}/"))
+    outer == inner || inner.starts_with(&format!("{}/", inside(outer)))
+}
+
+/// The files of one crate's test code, by which a name one of them writes for a type is followed to
+/// the file that defines it: two types of one name are two types.
+#[derive(Default)]
+struct Types<'r> {
+    files: BTreeMap<&'r str, &'r Names>,
+}
+
+impl<'r> Types<'r> {
+    /// The files that may define the type `file` calls by `path`, the last of whose names is the
+    /// type's: those its definitions and `use`s lead to, and where they lead to none (a module of
+    /// the product, one mounted from another place, a macro's), every file that defines the name.
+    fn homes(&self, file: &str, path: &[String]) -> BTreeSet<&'r str> {
+        let mut found = BTreeSet::new();
+        let Some(name) = path.last() else {
+            return found;
+        };
+        let mut seen = HashSet::new();
+        if path.len() > 1 {
+            self.step(file, path, &mut seen, &mut found);
+        } else {
+            self.follow(file, name, &mut seen, &mut found);
+        }
+        if found.is_empty() {
+            let defines = self.files.iter().filter(|(_, n)| n.types.contains(name));
+            found.extend(defines.map(|(file, _)| *file));
+        }
+        found
+    }
+
+    fn follow(
+        &self,
+        file: &str,
+        name: &str,
+        seen: &mut HashSet<(String, String)>,
+        found: &mut BTreeSet<&'r str>,
+    ) {
+        let Some((file, names)) = self.files.get_key_value(file) else {
+            return;
+        };
+        if !seen.insert((file.to_string(), name.to_string())) {
+            return;
+        }
+        if names.types.contains(name) {
+            found.insert(file);
+            return;
+        }
+        // A type taken under another name is still the type a method's owner is called by.
+        let taken: Vec<&Vec<String>> = match names.aliases.get(name) {
+            Some(path) => vec![path],
+            None => {
+                let of_it = |path: &&Vec<String>| path.last().is_some_and(|last| last == name);
+                names.aliases.values().filter(of_it).collect()
+            }
+        };
+        if taken.is_empty() {
+            for glob in &names.globs {
+                let path: Vec<String> = glob.iter().cloned().chain([name.to_string()]).collect();
+                self.step(file, &path, seen, found);
+            }
+        }
+        for path in taken {
+            self.step(file, path, seen, found);
+        }
+    }
+
+    /// The last name of `path`, written in `file`, looked for in the module the name before it is.
+    fn step(
+        &self,
+        file: &str,
+        path: &[String],
+        seen: &mut HashSet<(String, String)>,
+        found: &mut BTreeSet<&'r str>,
+    ) {
+        let [.., module, name] = path else {
+            return;
+        };
+        let is_module = |other: &str| match module.as_str() {
+            "self" => other == file,
+            "super" => other != file && inside(other) == outside(file),
+            "crate" => {
+                ["/lib.rs", "/main.rs"]
+                    .iter()
+                    .any(|root| other.ends_with(root))
+                    && holds(other, file)
+            }
+            _ => stem(other) == module,
+        };
+        for other in self.files.keys().filter(|other| is_module(other)) {
+            self.follow(other, name, seen, found);
+        }
+    }
 }
 
 /// The calls of helpers that keep a deadline of their own, each a site of [`HELPER`].
 fn helper_sites(reads: &BTreeMap<String, Read>, crates: &[String]) -> Vec<(String, usize)> {
     let mut keepers: HashMap<(String, &str), Vec<(&str, &Function)>> = HashMap::new();
+    let mut types: HashMap<String, Types> = HashMap::new();
     for (module, read) in reads {
         let krate = layer::owner(module, crates);
+        let known = types.entry(krate.clone()).or_default();
+        known.files.insert(file_of(module), &read.file);
         for function in read.functions.iter().filter(|f| f.timed) {
             keepers
                 .entry((krate.clone(), function.name.as_str()))
@@ -1327,18 +1471,31 @@ fn helper_sites(reads: &BTreeMap<String, Read>, crates: &[String]) -> Vec<(Strin
                 let within = from.clone().unwrap_or_else(|| krate.clone());
                 keepers.get(&(within, name.as_str()))
             };
+            // Whether `path`, as this module writes it, is the type the helper at `at` is a method of.
+            let is_owner = |path: &[String], at: &str, owner: &String| {
+                let Some(types) = types.get(&krate).filter(|_| from.is_none()) else {
+                    return true;
+                };
+                let theirs = types.homes(file_of(at), std::slice::from_ref(owner));
+                let ours = types.homes(file_of(module), path);
+                theirs.is_empty() || ours.is_empty() || !theirs.is_disjoint(&ours)
+            };
             let helper = match (call.path.len(), candidates) {
                 (_, None) => false,
                 // A name the module itself gives is its own.
                 (1, Some(_)) if !own.is_empty() => own.iter().all(|f| f.timed),
                 (1, Some(found)) => found.iter().any(|(at, f)| match &f.owner {
-                    Some(owner) => call.method && read.names.contains(owner),
+                    Some(owner) => {
+                        call.method
+                            && read.file.names.contains(owner)
+                            && is_owner(std::slice::from_ref(owner), at, owner)
+                    }
                     None => !call.method && holds(at, module),
                 }),
                 (n, Some(found)) => {
                     let holder = call.path[n - 2].as_str();
                     found.iter().any(|(at, f)| match &f.owner {
-                        Some(owner) => owner == holder,
+                        Some(owner) => owner == holder && is_owner(&call.path[..n - 1], at, owner),
                         None => {
                             from.is_some()
                                 || stem(file_of(at)) == holder
@@ -1891,7 +2048,7 @@ impl Gate for HostTestRule {
 }
 
 /// The selftest's sources: what each line's sites are is in its comment, none where it has none.
-const FIXTURE: [(&str, &str); 9] = [
+const FIXTURE: [(&str, &str); 15] = [
     (
         "crates/a/tests/waits.rs",
         r#"use std::io::{BufRead, BufReader, Read};
@@ -2133,6 +2290,53 @@ type After = std::sync::Mutex<u8>; // unmodeled
 type Off = std::sync::Mutex<u8>;
 #[cfg(test)]
 mod tests { use super::*; fn t() { let _ = Mutex::new(0); } }
+"#,
+    ),
+    // Two types of one name, one of which keeps a deadline of its own.
+    (
+        "crates/a/tests/it/bounded.rs",
+        r#"pub struct Relay;
+impl Relay {
+    pub fn to(port: u16) -> Relay { std::thread::sleep(D); Relay } // sleep
+    pub fn heard(&self) -> bool { self.at.elapsed() < D } // clock
+}
+fn t() { let _ = Relay::to(1); } // helper
+"#,
+    ),
+    (
+        "crates/a/tests/it/boundless.rs",
+        r#"pub struct Relay;
+impl Relay { pub fn to(port: u16) -> Relay { Relay } }
+fn t() { assert!(Relay::to(1).heard()); }
+"#,
+    ),
+    (
+        "crates/a/tests/it/takes_bounded.rs",
+        r#"use crate::bounded::Relay;
+fn t() {
+    let relay = Relay::to(1); // helper
+    assert!(relay.heard()); // helper
+}
+"#,
+    ),
+    (
+        "crates/a/tests/it/takes_boundless.rs",
+        r#"use crate::boundless::Relay as Other;
+use crate::boundless::Relay;
+fn t() { assert!(Relay::to(1).heard() && Other::to(1).heard()); }
+"#,
+    ),
+    (
+        "crates/a/tests/it/takes_all.rs",
+        r#"use super::boundless::*;
+fn t() { let _ = Relay::to(1); }
+fn u() { let _ = super::bounded::Relay::to(1); } // helper
+"#,
+    ),
+    (
+        "crates/a/tests/it/takes_from_nowhere.rs",
+        r#"use crate::mounted::Relay;
+fn t() { let _ = Relay::to(1); } // helper
 "#,
     ),
     (
