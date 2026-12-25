@@ -577,22 +577,20 @@ fn lay_push(
         out.byte(crate::ts_stack::TS_STACK_EXT_HEADER);
         out.zbuf(stack);
     }
-    lay_body(out, put, value, body);
+    lay_fields(out, put, body);
+    if put {
+        out.zbuf_run(value);
+    }
     Ok(())
 }
 
-/// The body of a Push, all of it that follows the envelope: its header, the timestamp, a Put's
-/// encoding, the source info and the attachment, and a Put's payload. The one writer of it, after an
-/// envelope `lay_push` wrote and after one a [`PutHead`] kept, for a body neither refuses
-/// (`BodyParts::refused`).
+/// The body of a Push before a Put's payload: its header, the timestamp, a Put's encoding, the source
+/// info and the attachment. The one writer of it, after an envelope `lay_push` wrote, after one a
+/// [`PutHead`] kept, and for an entity that keeps it laid ([`lay_put_fields`]), for a body none of
+/// them refuses (`BodyParts::refused`).
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 #[inline(never)]
-fn lay_body(
-    out: &mut Layout<'_>,
-    put: bool,
-    value: &crate::byte_run::RunRef<'_>,
-    body: &BodyParts<'_>,
-) {
+fn lay_fields(out: &mut Layout<'_>, put: bool, body: &BodyParts<'_>) {
     #[cfg(feature = "pubsub-source-info")]
     let source_info = body.source_info;
     #[cfg(not(feature = "pubsub-source-info"))]
@@ -632,9 +630,62 @@ fn lay_body(
         out.byte(crate::ext_header::EXT_ENC_ZBUF | id);
         out.zbuf(bytes);
     }
-    if put {
-        out.zbuf_run(value);
+}
+
+/// Whether a write may be sent of its body's bytes alone ([`KeptBody::Laid`]): not in a build whose
+/// links judge a write or count it, which read its fields.
+///
+/// [`KeptBody::Laid`]: crate::publish_options::KeptBody::Laid
+pub const SENDS_LAID_BODIES: bool = cfg!(not(any(wz_egress_gate, feature = "transport-stats")));
+
+/// The bytes [`lay_put_fields`] writes at most beside its encoding's schema and its attachment: the header; an encoding's id and its schema's length; the source's
+/// extension header, its length, its flags, a zid, an entity id and a sequence number; and the
+/// attachment's extension header and its length.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+pub const PUT_FIELDS_MAX: usize = 1 + (5 + 2) + (1 + 1 + 1 + 16 + 5 + 5) + (1 + 5);
+
+/// Where [`lay_put_fields`] laid a body: how many bytes, and where its encoding's schema starts among
+/// them, zero for a body with none. An attachment is the last of them.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaidFields {
+    pub len: usize,
+    pub schema_at: usize,
+}
+
+/// Lay the body of a Put with `body`'s fields into `into`, all of it before the payload's length, for
+/// an entity whose puts copy it ([`KeptBody::Laid`]) and which reads its schema and its attachment
+/// back from there. `None` for a body with a timestamp, which is each put's own, for a field past its
+/// bound, as [`write_publication`] refuses it, for one of those two that the build writes none of, and
+/// where `into` has no room for them.
+///
+/// [`KeptBody::Laid`]: crate::publish_options::KeptBody::Laid
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+pub fn lay_put_fields(
+    into: &mut [u8],
+    body: &crate::publish_options::WriteBody<'_>,
+) -> Option<LaidFields> {
+    let fields = body.metadata(None);
+    let parts = BodyParts::of(true, &fields);
+    if body.timestamp.is_some()
+        || parts.refused(true, &crate::byte_run::RunRef::EMPTY)
+        || parts.encoding.is_some() != body.encoding.is_some()
+        || parts.attachment.is_some() != body.attachment.is_some()
+    {
+        return None;
     }
+    let mut out = Layout::window(into);
+    lay_fields(&mut out, true, &parts);
+    // After the header, the encoding's id and its schema's length.
+    let schema_at = parts.encoding.and_then(|encoding| {
+        let schema = vle_len(encoding.schema?.len() as u64);
+        let id = vle_len(u64::from(encoding.packed_id | 1));
+        Some(schema.saturating_add(id).saturating_add(1))
+    });
+    Some(LaidFields {
+        len: out.stored().ok()?,
+        schema_at: schema_at.unwrap_or(0),
+    })
 }
 
 #[cfg(all(test, feature = "storage-profile", feature = "alloc"))]
@@ -861,10 +912,45 @@ impl PutHead {
         }
         // The head's last byte is the header of a Put with no field, in whose place the body's own
         // is written.
+        self.write_envelope(out);
+        lay_fields(out, put, &body);
+        if put {
+            out.zbuf_run(value);
+        }
+        Ok(())
+    }
+
+    /// The Put whose body was laid before as `laid` ([`lay_put_fields`]) next in `out`: the
+    /// envelope, that body, and the payload with its length. A payload past the protocol's `u32`
+    /// length is refused with `LengthOutOfRange` before a byte is written.
+    pub fn write_laid(
+        &self,
+        out: &mut Layout<'_>,
+        laid: &[u8],
+        value: &crate::byte_run::RunRef<'_>,
+    ) -> Result<(), CodecError> {
+        if past_u32(value.len()) {
+            return Err(CodecError::LengthOutOfRange);
+        }
+        self.write_envelope(out);
+        out.bytes(laid);
+        out.zbuf_run(value);
+        Ok(())
+    }
+
+    /// The bytes [`Self::write_laid`] writes for `laid` and `value`.
+    pub fn len_laid(&self, laid: &[u8], value: &crate::byte_run::RunRef<'_>) -> usize {
+        // The laid body's header is in the place of the head's last byte.
+        self.len_with(value)
+            .saturating_add(laid.len())
+            .saturating_sub(1)
+    }
+
+    /// The bytes before a Put's body, which are the head without its last byte.
+    #[inline(always)]
+    fn write_envelope(&self, out: &mut Layout<'_>) {
         let envelope = usize::from(self.len).saturating_sub(1);
         out.bytes(self.bytes.get(..envelope).unwrap_or_default());
-        lay_body(out, put, value, &body);
-        Ok(())
     }
 
     /// The Put carrying `flat` in one run of the window: the head and a length of one or two VLE
@@ -1300,6 +1386,109 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A Put sent with its body's bytes laid before is the Put its fields make, over any head, and
+    /// says its own length; the schema and the attachment are read back where they were laid, and
+    /// the longest fields fit the room their most is. Turned red by a header the laid body does not
+    /// start with, by a length that counts the head's last byte, by a schema looked for elsewhere, or
+    /// by a most short of a field.
+    #[test]
+    fn a_put_of_a_laid_body_is_the_put_of_its_fields() {
+        use crate::publish_options::WriteBody;
+        use crate::sample::{EncodingRef, QosLevel, SampleKind, SourceInfo};
+        let none = WriteBody::of_kind(SampleKind::Put);
+        let schema = [b's'; SCHEMA_MAX];
+        let attachment = [b'a'; 200];
+        let typed = |packed_id, schema| Some(EncodingRef { packed_id, schema });
+        let source = Some(SourceInfo::new(&[7; 16], u32::MAX, u32::MAX));
+        let bodies = [
+            none.clone(),
+            WriteBody {
+                encoding: typed(6, None),
+                ..none.clone()
+            },
+            WriteBody {
+                encoding: typed(u32::MAX, Some(&schema[..])),
+                source_info: source.clone(),
+                attachment: Some(&attachment),
+                ..none.clone()
+            },
+            WriteBody {
+                encoding: typed(9, Some(b"x")),
+                ..none.clone()
+            },
+            WriteBody {
+                source_info: source,
+                ..none.clone()
+            },
+            WriteBody {
+                attachment: Some(b""),
+                ..none.clone()
+            },
+        ];
+        for body in &bodies {
+            let fields = body.metadata(None);
+            let kept = BodyParts::of(true, &fields);
+            let writes_all = kept.encoding.is_some() == body.encoding.is_some()
+                && kept.attachment.is_some() == body.attachment.is_some();
+            let bytes = body.encoding.and_then(|encoding| encoding.schema);
+            let most = PUT_FIELDS_MAX
+                + bytes.map_or(0, <[u8]>::len)
+                + body.attachment.map_or(0, <[u8]>::len);
+            let mut room = alloc::vec![0u8; most];
+            let laid = lay_put_fields(&mut room, body);
+            assert_eq!(laid.is_some(), writes_all, "{body:?}");
+            let Some(laid) = laid else { continue };
+            if let Some(schema) = bytes {
+                assert_eq!(&room[laid.schema_at..][..schema.len()], schema, "{body:?}");
+            }
+            let run = &room[..laid.len];
+            assert!(run.ends_with(body.attachment.unwrap_or_default()));
+            for qos in [QosLevel::DEFAULT, QosLevel::from_raw(0x1a)] {
+                let head = PutHead::new(300, qos).expect("a declared id");
+                for payload in [&b""[..], &[1; 300]] {
+                    let value = crate::byte_run::RunRef::of(payload);
+                    let written = |lay: &dyn Fn(&mut Layout<'_>) -> Result<(), CodecError>| {
+                        let mut bytes = alloc::vec::Vec::new();
+                        crate::tx_buf::over_vec(&mut bytes, lay).expect("a Vec grows");
+                        bytes
+                    };
+                    let whole = written(&|out| head.write_laid(out, run, &value));
+                    let said =
+                        written(&|out| head.write_body(out, SampleKind::Put, &value, &fields));
+                    assert_eq!(whole, said, "{body:?}");
+                    assert_eq!(head.len_laid(run, &value), whole.len(), "{body:?}");
+                }
+            }
+        }
+    }
+
+    /// A body whose bytes are no Put's to copy is laid nowhere: one stamped, one with a schema past
+    /// its bound, and one past the room. Turned red by a refusal not asked.
+    #[test]
+    fn a_body_with_no_bytes_to_copy_is_not_laid() {
+        use crate::publish_options::WriteBody;
+        use crate::sample::{EncodingRef, SampleKind, TimestampHint};
+        let none = WriteBody::of_kind(SampleKind::Put);
+        let mut room = [0u8; PUT_FIELDS_MAX + SCHEMA_MAX + 1];
+        let long = [b's'; SCHEMA_MAX + 1];
+        let schema = |schema| WriteBody {
+            encoding: Some(EncodingRef {
+                packed_id: 1,
+                schema: Some(schema),
+            }),
+            ..none.clone()
+        };
+        let stamped = WriteBody {
+            timestamp: TimestampHint::new(42, &[7; 16]),
+            ..none.clone()
+        };
+        assert_eq!(lay_put_fields(&mut room, &stamped), None);
+        assert_eq!(lay_put_fields(&mut room, &schema(&long)), None);
+        assert_eq!(lay_put_fields(&mut room[..4], &schema(b"utf8")), None);
+        let fits = lay_put_fields(&mut room, &schema(b"utf8"));
+        assert_eq!(fits.is_some(), cfg!(feature = "pubsub-encoding"), "CONTROL");
     }
 
     /// The QoS byte a head states is the one its Put carries: a byte that rides its extension is

@@ -1286,7 +1286,12 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         let facts = crate::tests::bare_facts();
         let (taken, sent) = (takes(), frames());
         assert_eq!(
-            member.publish_kept_own(filter, &RunRef::EMPTY, facts, &crate::tests::brings(&del)),
+            member.publish_kept_own(
+                filter,
+                &RunRef::EMPTY,
+                facts,
+                &crate::tests::brings(&del).kept()
+            ),
             Some(Ok(0))
         );
         assert_eq!(frames(), sent + 1, "the delete leaves in a datagram");
@@ -1300,6 +1305,15 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
                 &wz_session_core::publish_options::WriteOwn::NONE
             ),
             None
+        );
+        let laid = wz_session_core::publish_options::KeptOwn {
+            body: Some(wz_session_core::publish_options::KeptBody::Laid(&[1])),
+            ..wz_session_core::publish_options::KeptOwn::NONE
+        };
+        assert_eq!(
+            member.publish_kept_own(filter, &b"v".into(), facts, &laid),
+            None,
+            "a group's rows are made of a body's fields"
         );
         assert_eq!((takes(), frames()), (taken, sent + 1), "and nothing sent");
     }

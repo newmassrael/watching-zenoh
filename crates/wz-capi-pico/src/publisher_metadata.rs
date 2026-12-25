@@ -874,11 +874,14 @@ mod sessions {
 
     /// A publisher whose metadata is changed sends its puts from a plan again, with the metadata it
     /// was given and without it once it carries none: the first after each change plans the way.
-    /// Turned red by a plan of puts that carry none standing past a change that gives it metadata, or
-    /// one of puts that carry some once that is taken away (`WriteFilter::follow_plain`).
+    /// A put the plan sends copies the body the change laid, where the build's links read none of its
+    /// fields. Turned red by a plan of puts that carry none standing past a change that gives it
+    /// metadata, or one of puts that carry some once that is taken away (`WriteFilter::follow_plain`),
+    /// and by a put that makes its body anew (`WriteFilter::send_laid`).
     #[test]
     fn a_publisher_whose_metadata_is_changed_is_planned_again() {
-        use crate::pubsub::send_rows::kept;
+        use crate::pubsub::send_rows::{kept, laid};
+        use wz_session_core::lent_push::SENDS_LAID_BODIES;
         let world = World::new();
         let heard = List::default();
         let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
@@ -928,19 +931,21 @@ mod sessions {
                     zext_publisher_set_metadata(z_publisher_loan(&owned), metadata),
                     Z_OK
                 );
-                let before = count();
+                let (before, copied) = (count(), laid());
                 let planned = [from_a_plan(), from_a_plan()];
+                let copied = laid() - copied;
                 world.turns_until("the two puts", || count() == before + 2);
                 let carried = heard.lock().expect("the list")[before..]
                     .iter()
                     .filter(|heard| heard.attachment.as_deref() == Some(&b"sealed"[..]))
                     .count();
-                (planned, carried)
+                (planned, copied, carried)
             };
-            assert_eq!(two_after(&attaching(b"sealed")), ([0, 1], 2));
+            let copies = usize::from(SENDS_LAID_BODIES);
+            assert_eq!(two_after(&attaching(b"sealed")), ([0, 1], copies, 2));
             assert_eq!(
                 two_after(&stating(ZEXT_METADATA_ATTACHMENT)),
-                ([0, 1], 0),
+                ([0, 1], 0, 0),
                 "planned again once it carries none"
             );
             z_publisher_drop(z_publisher_move(&mut owned));

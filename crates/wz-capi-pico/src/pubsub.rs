@@ -39,11 +39,12 @@ use core::sync::atomic::AtomicU8;
 #[cfg(all(feature = "model", feature = "os-host"))]
 use wz_host_sync::atomic::AtomicU8;
 
-use wz_session_core::byte_run::RunRef;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::locality::Locality;
-use wz_session_core::publish_options::{PublishOptions, WriteBody, WriteOwn};
+#[cfg(feature = "publisher-metadata")]
+use wz_session_core::publish_options::KeptBody;
+use wz_session_core::publish_options::{KeptOwn, PublishOptions, WriteBody, WriteOwn};
 use wz_session_core::qos::OwnLevels;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingRef, SampleKind};
@@ -2362,6 +2363,18 @@ impl PublisherBits {
         records || timestamps
     }
 
+    /// How a write of the publisher these are read of rides, `levels` its levels with them: by what
+    /// `stated` states over them, and else as the plan does where these say nothing more. A change of
+    /// its settings may store new levels before a write that carries more is sent, which then rides
+    /// by those its body was read with; `None` for one of a build whose writes state none, which is
+    /// sent with options.
+    fn own_levels(self, levels: QosLevels, stated: Option<&WriteStatements>) -> Option<OwnLevels> {
+        match stated.map_or(OwnLevels::NONE, |stated| stated.own_levels(levels)) {
+            own if own.get().is_none() && self.says_more() => OwnLevels::by(levels),
+            own => Some(own),
+        }
+    }
+
     /// Whether each write of `kind` carries something of the publisher's own after its key beside
     /// what the call brings: what [`Self::says_more`] tells of, or on a put the encoding the
     /// publisher was declared with.
@@ -2597,8 +2610,16 @@ impl WriteFilter {
             let bits = PublisherBits(facts.word().load(Ordering::Relaxed));
             let (levels, body) = if bits.fills(body.map_or(SampleKind::Put, |body| body.kind)) {
                 // A write its filter holds back, for which no plan stands, is made no body.
-                if !engine.may_be_kept(self.id()) && engine.holds_back(self.id()) {
+                let planned = engine.may_be_kept(self.id());
+                if !planned && engine.holds_back(self.id()) {
                     return written(FilteredPut::Suppressed, stated);
+                }
+                #[cfg(feature = "publisher-metadata")]
+                if planned && body.is_none() && bits.records() {
+                    let sent = self.send_laid(engine, payload, facts, stated, asks.as_ref());
+                    if let Some(sent) = sent {
+                        return written(FilteredPut::Sent(sent), stated);
+                    }
                 }
                 let whole = match self.filled(engine, body) {
                     Ok(whole) => filled.insert(whole),
@@ -2611,14 +2632,7 @@ impl WriteFilter {
             } else {
                 (bits.levels(), Some(body))
             };
-            // A change of its settings may store new levels before the write is sent, which then
-            // rides by those its body was read with. A build whose writes state none sends it with
-            // options.
-            let levels = match stated.map_or(OwnLevels::NONE, |stated| stated.own_levels(levels)) {
-                own if own.get().is_none() && bits.says_more() => OwnLevels::by(levels),
-                own => Some(own),
-            };
-            if let (Some(levels), Some(body)) = (levels, body) {
+            if let (Some(levels), Some(body)) = (bits.own_levels(levels, stated), body) {
                 own = Some((
                     facts,
                     WriteOwn {
@@ -2630,10 +2644,7 @@ impl WriteFilter {
             }
         }
         if let Some((facts, own)) = own.as_ref().filter(|_| !asked) {
-            let kept = |run: &RunRef<'_>| engine.publish_kept_own(self.id(), run, facts, own);
-            if let Some(sent) = ByteBuf::lend_run(Some(payload), kept) {
-                #[cfg(test)]
-                send_rows::keep();
+            if let Some(sent) = self.send_kept(engine, payload, facts, &own.kept()) {
                 return written(FilteredPut::Sent(sent), stated);
             }
         }
@@ -2652,6 +2663,63 @@ impl WriteFilter {
             }
         }
         self.publish_by_options(engine, &bytes, (body, filled), retry, stated)
+    }
+
+    /// `own` and `payload`, where it lies in however many pieces, sent from the plan a take of the
+    /// filter kept (`SessionApi::publish_kept_own`); `None` where none stands.
+    // Out of line: the one send of every body a plan is asked for.
+    #[inline(never)]
+    fn send_kept(
+        &self,
+        engine: &crate::session::EngineHold,
+        payload: &ByteBuf,
+        facts: &FilterFacts,
+        own: &KeptOwn<'_>,
+    ) -> Option<Result<usize, FanoutError>> {
+        let sent = ByteBuf::lend_run(Some(payload), |run| {
+            engine.publish_kept_own(self.id(), run, facts, own)
+        });
+        #[cfg(test)]
+        if sent.is_some() {
+            send_rows::keep();
+        }
+        sent
+    }
+
+    /// A put of `payload` alone sent from the plan with the body the publisher's metadata was laid as
+    /// when it was changed (`crate::publisher_record::Lent::laid`), nothing of it made for the put.
+    /// `None`, with nothing sent, for a publisher that gives a put more than its metadata, the time or
+    /// a retry, where none is laid for it, and where no plan stands: its fields are then read.
+    // Out of line: a write of a publisher whose record says nothing holds none of it.
+    #[cfg(feature = "publisher-metadata")]
+    #[inline(never)]
+    fn send_laid(
+        &self,
+        engine: &crate::session::EngineHold,
+        payload: &ByteBuf,
+        facts: &FilterFacts,
+        stated: Option<&WriteStatements>,
+        asks: Option<&wz_session_core::publish_options::WriteAsks<'_>>,
+    ) -> Option<Result<usize, FanoutError>> {
+        let (Sends { bits, retry }, metadata) = self.sending(engine);
+        let metadata = metadata?;
+        if bits.timestamps() || retry != crate::publication::zext_retry_t::default() {
+            return None;
+        }
+        // SAFETY: the publisher stands for the call, and what is answered is read no more once the
+        // put is sent, which `metadata` is held across.
+        let laid = unsafe { metadata.laid(bits.encoding().is_some()) }?;
+        let own = KeptOwn {
+            levels: bits.own_levels(bits.levels(), stated)?,
+            body: Some(KeptBody::Laid(laid)),
+            asks,
+        };
+        let sent = self.send_kept(engine, payload, facts, &own);
+        #[cfg(test)]
+        if sent.is_some() {
+            send_rows::lay();
+        }
+        sent
     }
 
     /// [`Self::publish_stated`]'s send of a write a bare one cannot say, with options: what every put
@@ -3024,7 +3092,8 @@ impl WriteFilter {
         let word = self.word(engine).ok_or(Z_ERR_GENERIC)?;
         let changing = record.change()?;
         // SAFETY: it fits the room, which stands for the publisher's life, and its bytes are the
-        // caller's or the record's own.
+        // caller's or the standing copy's: what a read handed is good until the next change, so none
+        // is read in the copy written.
         unsafe { changing.write(change) };
         changing.end(|fields| {
             if fields.says() {
@@ -3621,6 +3690,24 @@ pub(crate) mod send_rows {
     /// A bare put was sent from its publisher's plan (`super::bare_put`).
     pub(super) fn keep() {
         KEPT.with(|kept| kept.set(kept.get() + 1));
+    }
+
+    #[cfg(feature = "publisher-metadata")]
+    std::thread_local! {
+        static LAID: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A put was sent from its publisher's plan with the body its metadata was laid as
+    /// (`super::WriteFilter::send_laid`).
+    #[cfg(feature = "publisher-metadata")]
+    pub(super) fn lay() {
+        LAID.with(|laid| laid.set(laid.get() + 1));
+    }
+
+    /// How many puts of this thread were sent so.
+    #[cfg(feature = "publisher-metadata")]
+    pub(crate) fn laid() -> usize {
+        LAID.with(Cell::get)
     }
 
     /// How many bare puts of this thread were sent from their publisher's plan.
@@ -5689,7 +5776,7 @@ fn put_pieces(
     facts: &FilterFacts,
 ) -> Option<Result<usize, FanoutError>> {
     ByteBuf::lend_run(Some(held), |run| {
-        engine.publish_kept_own(filter, run, facts, &WriteOwn::NONE)
+        engine.publish_kept_own(filter, run, facts, &KeptOwn::NONE)
     })
 }
 

@@ -3026,7 +3026,7 @@ impl<'a> HeadPut<'a> {
     #[inline(always)]
     pub fn saying<'b>(
         &'b self,
-        body: Option<&'b crate::publish_options::WriteBody<'b>>,
+        body: Option<crate::publish_options::KeptBody<'b>>,
     ) -> Option<HeadWrite<'b>> {
         body.map(|body| HeadWrite { put: self, body })
     }
@@ -3044,8 +3044,11 @@ impl<'a> HeadPut<'a> {
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 pub struct HeadWrite<'a> {
     put: &'a HeadPut<'a>,
-    body: &'a crate::publish_options::WriteBody<'a>,
+    body: crate::publish_options::KeptBody<'a>,
 }
+
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+use crate::publish_options::KeptBody;
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl HeadWrite<'_> {
@@ -3054,7 +3057,30 @@ impl HeadWrite<'_> {
         out: &mut crate::tx_buf::Layout<'_>,
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let HeadPut { head, value } = self.put;
-        head.write_body(out, self.body.kind, value, &self.body.metadata(None))
+        match self.body {
+            KeptBody::Said(body) => head.write_body(out, body.kind, value, &body.metadata(None)),
+            KeptBody::Laid(laid) => head.write_laid(out, laid, value),
+        }
+    }
+
+    /// The bytes [`Self::write_wire`] writes.
+    fn len(&self) -> usize {
+        match self.body {
+            KeptBody::Said(_) => {
+                crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::of(self, Self::write_wire))
+            }
+            KeptBody::Laid(laid) => self.put.head.len_laid(laid, &self.put.value),
+        }
+    }
+
+    /// The fields of the body, for a link that judges the write or counts it.
+    #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+    fn fields(&self) -> Option<&'_ crate::publish_options::WriteBody<'_>> {
+        match self.body {
+            KeptBody::Said(body) => Some(body),
+            // Never made in such a build (`crate::lent_push::SENDS_LAID_BODIES`).
+            KeptBody::Laid(_) => None,
+        }
     }
 }
 
@@ -3103,7 +3129,7 @@ impl<'a, B> KeptPut<'a, B> {
         // The link lends a slot of this size, which the writer fills in its one pass.
         let size = crate::transport_tx::size_hint(|| match whole {
             None => put.head.len_with(&put.value),
-            Some(_) => crate::tx_buf::encoded_len(encode),
+            Some(whole) => whole.len(),
         });
         #[cfg(not(any(wz_egress_gate, feature = "transport-stats")))]
         let _ = key;
@@ -3123,7 +3149,7 @@ impl<'a, B> KeptPut<'a, B> {
             parts: KeptParts {
                 key,
                 put,
-                body: whole.as_ref().map(|whole| whole.body),
+                body: whole.as_ref().and_then(HeadWrite::fields),
             },
         }
     }

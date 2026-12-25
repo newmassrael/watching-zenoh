@@ -1445,7 +1445,7 @@ fn a_write_that_brings_a_body_is_sent_from_its_plan() {
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let kept = |payload: RunRef<'_>, own: WriteOwn<'_>| {
-            engine.publish_kept_own(filter, &payload, super::bare_facts(), &own)
+            engine.publish_kept_own(filter, &payload, super::bare_facts(), &own.kept())
         };
         assert_eq!(
             kept(b"v".into(), super::brings(&put)),
