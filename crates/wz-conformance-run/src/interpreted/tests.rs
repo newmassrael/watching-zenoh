@@ -212,13 +212,11 @@ struct Implementation {
     taken: [u8; 2],
     /// The bytes of the Fragments of a message that has not ended, on each channel.
     fragments: [Vec<u8>; 2],
-    /// Whether it ended the session for a reason of its own.
-    ended: bool,
     /// The key expression and the payload of the last put, not sent yet, of one that closes over it.
     staged: Option<(String, Vec<u8>)>,
     /// The octets the first write of the next batch holds, where it leaves as two.
     first_write: Option<usize>,
-    /// Whether it took a Close of its session.
+    /// Whether it took a Close of its session, or ended it for a reason of its own.
     closed: bool,
 }
 
@@ -923,7 +921,7 @@ impl Implementation {
                         self.puts(now, &[0x23, 0x02]);
                     }
                     // The number of the Frame that follows.
-                    Fault::CountsKeepAlive => self.taken = 1,
+                    Fault::CountsKeepAlive => self.taken = [1; 2],
                     _ => {}
                 }
                 return;
@@ -1097,7 +1095,6 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         queries: Vec::new(),
         taken: [0; 2],
         fragments: [Vec::new(), Vec::new()],
-        ended: false,
         staged: None,
         first_write: None,
         closed: false,
