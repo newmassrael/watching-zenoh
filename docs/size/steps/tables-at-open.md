@@ -57,7 +57,7 @@ So one of the four images of the verdict moves at step 1: pdef.
 - **The records of builds**: five manifests of `deploy/fixtures/manifests/measured` list the
   feature. Each records a build that was made from a committed tree, so none is edited; a new record
   replaces it when its platform is built again.
-- **The public header**: `crates/wz-capi-core/include/zext/memory.h` tells a program what
+- **The public header**: `crates/wz-capi-port/include/zext/memory.h` tells a program what
   `zext_config_get_plan` states in the on-use form.
 
 The form is an axis option and not a capability: `deploy/wz-config.toml` gives it no id, the header

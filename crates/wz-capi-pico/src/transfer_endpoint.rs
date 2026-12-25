@@ -2379,7 +2379,7 @@ mod header_tests {
             .arg("-I")
             .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
             .arg("-I")
-            .arg(wz_codegen_build::data_dir("crates/wz-capi-core/include"))
+            .arg(crate::zext_headers::include())
             .arg(&program)
             .output()
             .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));
