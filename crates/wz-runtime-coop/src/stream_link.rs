@@ -4268,13 +4268,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         #[cfg(feature = "placed-reads")]
         let place = self.rx.place.take().map(|place| place.0);
         #[cfg(not(feature = "placed-reads"))]
-        let place = None::<NonNull<u8>>;
+        let place = None::<core::ptr::NonNull<u8>>;
         // No room was asked of a place, so none was read full: the stream itself tells of what it
         // holds past the place (`holds_unread`).
         let more = place.is_none() && self.rx.behind.get().more();
         let bytes = match place {
             // SAFETY: the link holds the place still, and the session is done with the unit in it.
-            Some(place) => Some(unsafe { NonNull::slice_from_raw_parts(place, held).as_mut() }),
+            Some(place) => {
+                Some(unsafe { core::ptr::NonNull::slice_from_raw_parts(place, held).as_mut() })
+            }
             None => reading.buf.bytes(),
         };
         // What is read to its end holds nothing whose front is to be read.
