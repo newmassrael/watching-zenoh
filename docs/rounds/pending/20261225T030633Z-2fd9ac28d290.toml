@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A landing whose branch still holds the round of an item that came back names that round in its own, and the filing deletes it. Until now the item deleted it in the commit that added the new one, git paired the two as a rename, and the open items whose branches held the same old round came back for a conflict no merge driver is asked about: four on 2026-12-25.
+'''
+changes = '''
+- A round's descriptor may name others beside it under leaves; file-round.sh deletes what is named and files none of it, and land.sh deletes nothing.
+- The preflight takes a round an open item leaves out as no round of that item, and the citation gate applies no edits a round leaves out.
+- land.sh says so where git reads a round deleted by hand as renamed to the new one, and submits the item.
+- round_descriptor.py --selftest runs file-round.sh itself on a tree of its own, and a landing that changes the filing's scripts is asked it at the door; until now only the integrator ran that script to its end.
+'''
+verification = '''
+- land_preflight.py --selftest passes with two items made by land.sh from one branch that holds a returned round: they merge. With the deletion put back in land.sh the same case conflicts.
+- The filing of a round, of one that leaves others out, of one that leaves out what is gone already, and a refused one that deletes nothing pass through the real script, with the store and the gates' binary stood in for.
+- No arm of round_descriptor.py --selftest opens the repository's own store, which one did until the door's audit named it; an append is given its store by name, and an arm is red where one opens it. The audit itself was not run here.
+- inventory_edits.py, round_descriptor.py and reason_citation_gate.py --selftest pass; each of 12 changes of the code turns one of them red. shellcheck is clean on both scripts.
+- Of 18 static gates 17 pass; the feature surface census is red on main itself.
+- Not run: the audit of what the selftest declares it reads (changed_gate_selftests.py --check).
+'''
+carry = '''
+- A branch that has not taken this change still deletes the old round when it lands, until it merges main.
+'''
