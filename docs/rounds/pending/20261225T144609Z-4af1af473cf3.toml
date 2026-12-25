@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+zenoh_api_session sends its 70000 byte put once the samples before it have arrived. Upstream's data queue holds two batches and drops a default put that finds no batch free in time; this put needs both, so on a busy host upstream's own session lost it and the comparison failed.
+'''
+changes = '''
+- conformance/differential/tests/zenoh_api_session.rs, publications: the wait for what was delivered so far is one closure, called before the put of 70000 bytes and before the reading
+'''
+verification = '''
+- wz-family-differential, zenoh_api_session: 25 passed, 0 failed, one run; clippy of the package, all targets, warnings denied: exit 0
+- land_preflight.py --tip: rc 0
+- Not run: the test on a host loaded as the one that failed it
+'''
+carry = '''
+- None.
+'''
