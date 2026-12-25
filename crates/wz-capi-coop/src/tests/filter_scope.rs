@@ -399,7 +399,7 @@ fn a_put_of_a_publisher_for_one_node_is_kept_for_that_nodes_face() {
                 plane: Plane::Subscribers,
                 word: super::levels_to(Locality::Remote).to_bits(),
                 timeout_ms: 0,
-                node: SessionZid::new(&[SECOND_ROUTER_ZID]),
+                node: Some(SessionZid::new(&[SECOND_ROUTER_ZID]).expect("a zid")),
                 aggregate: false,
                 asks: Asking::Always,
                 schema: None,
