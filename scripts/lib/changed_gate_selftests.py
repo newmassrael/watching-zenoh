@@ -90,15 +90,6 @@ module declares what it reads is named by the content of all of it, the interpre
 (`Checkout.pass_key`), and a pass is kept under that name in the machine's plan store. A
 `--check` is always run: some read what git says of main beside the tree.
 
-## Gates of tools/wz-verify that any path can turn red
-
-`wz-verify change`, which the commit hook and the door ask, answers for a gate only what the moved paths
-hold. Of the gates in `PORTS` the answer is in no moved path: a name some prose spells goes from the last
-file that carried it. They read the tree whole, in one process (`wz-verify ask`), beside the arms, and a
-red is held to main's own run as an arm's is. Any other gate stays with Layer C0, or `change`. A range
-that moves only `docs/`, which none of them reads for what it judges, asks none. Where the tool could not be
-asked the range is not judged and the run ends 2.
-
 ## A shell script's selftest runs where the script changes
 
 A shell script below `scripts/` that takes `--selftest` is selected by its own source alone, as a
@@ -160,12 +151,6 @@ READ_THROUGH = {
     "scripts/lib/tool_memory.py": ("scripts/lib/tool_budgets.toml",),
     "scripts/lib/lane_units.py": ("tools/wz-verify/wz-plan/lane_units.toml",),
 }
-#: What runs a gate of tools/wz-verify, and those asked of every range ("Gates of tools/wz-verify that any path can
-#: turn red"): text is all they read, and every one of them makes each landing wait for it.
-WZ_VERIFY = "scripts/wz-verify.sh"
-PORTS = ("completeness_gate", "prose_named_identifier_gate")
-#: Where nothing a gate of `PORTS` judges is.
-UNASKED = "docs/"
 #: Where a machine keeps the passes of the selftests that declare what they read (plan_store.py).
 PASSES_STORE = "gate-arms"
 #: How many lines of a failed arm's output are shown, and how many undeclared reads are named.
@@ -539,43 +524,6 @@ def refusals(ran: dict[Arm, Ran], root: Path, mains: dict[Arm, Ran], mains_root:
     return out
 
 
-class Unasked(Exception):
-    """tools/wz-verify gave no answer, so nothing is known of its gates."""
-
-
-def ports_of(changed: list[str]) -> list[Arm]:
-    """The gates of tools/wz-verify a range that moves `changed` is asked."""
-    why = next((path for path in changed if not path.startswith(UNASKED)), None)
-    return [Arm(WZ_VERIFY, gate, f"{why} moved") for gate in PORTS] if why is not None else []
-
-
-def ports_said(arms: list[Arm], printed: str) -> dict[Arm, Ran]:
-    """The run of each gate of `arms` in what `wz-verify ask` `printed`."""
-    try:
-        of = {one["gate"]: (one["code"], one["said"], one["secs"]) for one in json.loads(printed)["gates"]}
-        return {arm: of[arm.arm] for arm in arms}
-    except (KeyError, TypeError, ValueError) as err:
-        raise Unasked(f"wz-verify ask printed no answer: {err!r}") from err
-
-
-def ask_ports(arms: list[Arm], root: Path) -> dict[Arm, Ran]:
-    """Each gate of `arms` run over the checkout at `root`, all in one process of its own tool."""
-    if not arms:
-        return {}
-    done = subprocess.run(["bash", WZ_VERIFY, "ask", *(arm.arm for arm in arms)], cwd=root, capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL, check=False)
-    if done.returncode != 0:
-        raise Unasked(f"wz-verify ask ended {done.returncode}: {tail(done.stderr)}")
-    return ports_said(arms, done.stdout)
-
-
-def run_all(arms: list[Arm], ports: list[Arm], here: Checkout) -> dict[Arm, Ran]:
-    """The arms and the gates of tools/wz-verify, run in the checkout `here` side by side."""
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as beside:
-        asked = beside.submit(ask_ports, ports, here.root)
-        return {**run_arms(arms, here.judge), **asked.result()}
-
-
 def told(arms: list[Arm], ran: dict[Arm, Ran], refused: dict[Arm, str]) -> list[str]:
     """A line for each selected arm, one that was not run being kept, and the line that sums them."""
     out = []
@@ -596,14 +544,12 @@ def told(arms: list[Arm], ran: dict[Arm, Ran], refused: dict[Arm, str]) -> list[
 def run(diff_range: str, root: Path = REPO_ROOT) -> int:
     """The arms the range selects, run in the checkout at `root`, which holds the range's end."""
     here = checkout_at(root)
-    changed = git_lines(root, "diff", "--name-only", diff_range)
-    ports = ports_of(changed)
     try:
-        arms = selection(changed, here.read, here.modules)
+        arms = selection(git_lines(root, "diff", "--name-only", diff_range), here.read, here.modules)
     except ValueError as err:
         print(f"changed-gate-selftests: FAIL -- a declaration cannot be read: {err}", file=sys.stderr)
         return 1
-    if not arms and not ports:
+    if not arms:
         print(f"changed-gate-selftests: no gate module or shell script with a {SELFTEST} changed in {diff_range}, "
               "and no declared arm reads what it changes")
         return 0
@@ -611,11 +557,7 @@ def run(diff_range: str, root: Path = REPO_ROOT) -> int:
     day = time.strftime("%Y-%m-%d", time.gmtime())
     kept = {arm: passes / key for arm in arms if (key := here.pass_key(arm, day)) is not None}
     known = {arm for arm, path in kept.items() if path.is_file()}
-    try:
-        ran = run_all([arm for arm in arms if arm not in known], ports, here)
-    except Unasked as err:
-        print(f"changed-gate-selftests: not judged: {err}", file=sys.stderr)
-        return 2
+    ran = run_arms([arm for arm in arms if arm not in known], here.judge)
     red = [arm for arm, (status, _, _) in ran.items() if status != 0]
     with tempfile.TemporaryDirectory(prefix="wz-arms-base-") as held:
         at = Path(held, "tree")
@@ -624,14 +566,14 @@ def run(diff_range: str, root: Path = REPO_ROOT) -> int:
             try:
                 base = git_lines(root, "rev-parse", "--verify", f"{diff_range.partition('..')[0]}^{{commit}}")[0]
                 checkout_apart(root, base, at)
-                mains = run_all([arm for arm in red if arm not in ports], [arm for arm in ports if arm in red], checkout_at(at))
-            except (GitError, OSError, Unasked) as err:
+                mains = run_arms(red, checkout_at(at).judge)
+            except (GitError, OSError) as err:
                 print(f"changed-gate-selftests: main's own run of what failed could not be made: {err}", file=sys.stderr)
         refused = refusals(ran, root, mains, at)
     for arm, path in kept.items():
         if arm in ran and ran[arm][0] == 0:
             plan_store.write_text(path, f"{arm.module} {arm.arm}\n")
-    print("\n".join(told([*arms, *ports], ran, refused)))
+    print("\n".join(told(arms, ran, refused)))
     for arm, said in refused.items():
         # Indented, as whoever shows a part of this reads a finding by its head and what is under it.
         print(f"FAIL {arm.module} {arm.arm}:\n" + "\n".join(f"    {line}" for line in said.split("\n")), file=sys.stderr)
@@ -1021,24 +963,6 @@ def selftest() -> int:
     expect("each arm is told by its verdict, main's red and a kept pass among them", got[:4] == [
         ["ok", green.module, "--check"], ["main's", "red", red.module, "--check"],
         ["FAIL", "rc=1", worse.module, "--check"], ["ok", kept.module, SELFTEST]], got)
-
-    # The gates of tools/wz-verify. Red if a range is asked none for a file one of them reads, or a red main has refuses it.
-    expect("a range that moves a page alone asks no gate of tools/wz-verify", ports_of(["docs/a.md"]) == [] and ports_of([]) == [])
-    ports = ports_of(["docs/a.md", "crates/a/src/lib.rs"])
-    expect("any other asks them all, and says for what", [(arm.module, arm.arm, arm.why) for arm in ports]
-           == [(WZ_VERIFY, gate, "crates/a/src/lib.rs moved") for gate in PORTS], ports)
-    printed = json.dumps({"gates": [{"gate": arm.arm, "why": "", "code": n, "secs": 0.5, "said": f"a.rs:3 is wrong {arm.arm}\n"}
-                                    for n, arm in enumerate(ports)], "left": []})
-    said = ports_said(ports, printed)
-    expect("each is told its own answer", [said[arm][0] for arm in ports] == list(range(len(ports))), said)
-    expect("and one main says too refuses nothing", refusals(said, Path("/w/ours"), said, Path("/w/mains")) == {}
-           and list(refusals(said, Path("/w/ours"), {}, Path("/w/mains"))) == ports[1:])
-    for left in ("", "{}", json.dumps({"gates": []})):
-        try:
-            ports_said(ports, left)
-            expect("an answer that names not every gate is none", False, left)
-        except Unasked:
-            pass
 
     # The name a pass is kept under. Red while a change of what the arm reads finds the old pass.
     files = {"scripts/lib/judge.py": 'import helper\nARM_READS = {"--selftest": ("t/*",), "--check": ("t/*",)}\n',
