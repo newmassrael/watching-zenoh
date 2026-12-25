@@ -391,60 +391,39 @@ fn an_interest_asked_before_the_router_is_made_is_answered_by_the_router() {
         policy
             .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
             .expect("a build carrying interest-answer admits it on");
-        let hub = handed_hub(
+        let (hub, hub_at) = handed_hub(
             &sim,
             sim.open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
                 .expect("the hub opens"),
         );
-        an_interest_asked_before_the_router_is_made(&sim, hub);
-    });
-}
-
-/// [`an_interest_asked_before_the_router_is_made_is_answered_by_the_router`] of a hub under the
-/// policies its configuration resolves to, which answer no peer's Interest (`interest-answer`
-/// off): the session that routes kept the FUTURE half of C's Interest all the same, unanswered,
-/// and the router answers it. Turned red by a build that routes and drops a client's Interest
-/// unread under the policy off (`keeps-client-interests`, `Dispatch::keep_client_interest`).
-#[test]
-fn a_clients_interest_unanswered_before_the_router_is_made_is_kept_for_it() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let hub = hub(&sim);
-        an_interest_asked_before_the_router_is_made(&sim, hub);
-    });
-}
-
-/// C, a client of `hub`, declares a write filter on [`KEY`] that asks the hub's subscribers
-/// before the hub's router is made; once the router holds C's face, the subscriber the hub
-/// declares opens the filter. CONTROL: before the router is made the filter stays shut.
-fn an_interest_asked_before_the_router_is_made(sim: &Sim, (hub, hub_at): (HandedSession, String)) {
-    let c = client(sim, 4, 0xc3, &hub_at);
-    sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
-    let filter = c
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            KEY,
-            &WireKey::literal(),
-            Some(InterestAsk {
-                mapping_id: 0,
-                suffix: Some(KEY),
-                aggregate: false,
-            }),
-            Locality::Remote,
-            None,
-        )
-        .expect("C declares the filter")
-        .id;
-    sim.turns_to_rest();
-    assert!(
-        c.write_filter_active(filter),
-        "CONTROL: no subscriber is on the key, so C's filter stays shut"
-    );
-    assert_eq!(hub.route_faces(), 1, "the router holds the face");
-    sim.turns_to_rest();
-    hearing(&hub, KEY);
-    sim.turns_until("the hub's subscriber to open C's filter", || {
-        !c.write_filter_active(filter)
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+        let filter = c
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(KEY),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("C declares the filter")
+            .id;
+        sim.turns_to_rest();
+        assert!(
+            c.write_filter_active(filter),
+            "CONTROL: no subscriber is on the key, so C's filter stays shut"
+        );
+        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+        sim.turns_to_rest();
+        hearing(&hub, KEY);
+        sim.turns_until("the hub's subscriber to open C's filter", || {
+            !c.write_filter_active(filter)
+        });
     });
 }
 
@@ -2075,7 +2054,11 @@ mod routed_queries {
 
     /// A queryable of `session` on [`ASKED`] taking what `origin` admits, answering each query
     /// with its `name` under `demo/asked/{name}`: the row it is declared in.
-    fn answering_as(session: &HandedSession, name: &'static str, origin: Locality) -> EntityRow {
+    pub(super) fn answering_as(
+        session: &HandedSession,
+        name: &'static str,
+        origin: Locality,
+    ) -> EntityRow {
         let key = format!("demo/asked/{name}");
         session
             .declare_entity_on_wire(
@@ -2094,6 +2077,85 @@ mod routed_queries {
             )
             .expect("the engine has queryables in this build")
             .id
+    }
+
+    /// The matching status and the matching listener of a routing session count a client's
+    /// queryable as the session's `querier-matching-includes` says, though its router answers
+    /// them: on, one that covers a part of the key asked about does not match it, off, it does. A
+    /// querier's own filter opens on it under either value, as the querier's get is sent to it, and
+    /// on the queryable's own key both match (the CONTROLs). Turned red by a router that counts
+    /// one way whatever the policy (`QueryableRule::of`), or that is asked one question for a
+    /// status and for a filter (`Session::filter_keys`, `Peers::matching_declares`).
+    #[cfg(feature = "key-matching-listener")]
+    #[test]
+    fn a_routing_sessions_matching_counts_a_queryable_as_its_policy_says() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wz_capi_port::MatchingSink;
+        use wz_session_core::policy::QuerierMatchingIncludes;
+        const WIDE: &str = "demo/**";
+        let plane = FilterPlane::Queryables {
+            complete_required: false,
+        };
+        for includes in [false, true] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let config = hub_config().with(|config| CoopConfig {
+                    node_at_south: Some(node_ask()),
+                    ..config
+                });
+                let mut policy = crate::engine::resolve_policy(&config);
+                policy
+                    .select_querier_matching_includes(QuerierMatchingIncludes::from(includes))
+                    .expect("the build holds both values");
+                let (hub, hub_at) = handed_hub(
+                    &sim,
+                    sim.open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
+                        .expect("the hub opens"),
+                );
+                let c = client(&sim, 4, 0xc3, &hub_at);
+                sim.turns_until("the hub to become a node", || {
+                    hub.router_gated_faces().is_some()
+                });
+                // How often the listener was told that nothing matches, and that something does.
+                let told = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+                let into = told.clone();
+                hub.declare_matching_listener_in(
+                    plane,
+                    WIDE,
+                    MatchingSink::shared(move |matching: bool| {
+                        into[usize::from(matching)].fetch_add(1, Ordering::SeqCst);
+                    }),
+                    Locality::Remote,
+                )
+                .expect("the session declares the listener");
+                let querier = hub
+                    .declare_write_filter(
+                        plane,
+                        WIDE,
+                        &WireKey::literal(),
+                        Some(InterestAsk {
+                            mapping_id: 0,
+                            suffix: Some(WIDE),
+                            aggregate: false,
+                        }),
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("the querier's filter is declared")
+                    .id;
+                assert!(hub.write_filter_active(querier), "nothing answers yet");
+                answering_as(&c, "c", Locality::Any);
+                sim.turns_until("CONTROL: the querier's filter to open", || {
+                    !hub.write_filter_active(querier)
+                });
+                sim.turns_to_rest();
+                let status = |key: &str| hub.matching_status(plane, key, Locality::Remote);
+                assert_eq!(status(ASKED), Some(true), "CONTROL: on its own key");
+                assert_eq!(status(WIDE), Some(!includes), "includes {includes}");
+                let told = [0, 1].map(|matching: usize| told[matching].load(Ordering::SeqCst));
+                assert_eq!(told, [0, usize::from(!includes)], "includes {includes}");
+            });
+        }
     }
 
     /// The payloads of the replies a get of `session` on `key` is handed, in the order it is
@@ -2225,30 +2287,12 @@ mod routed_queries {
             let c = client(&sim, 4, 0xc3, &hub_at);
             sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
             assert_eq!(hub.route_faces(), 2, "the router holds both faces");
-            let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
-            let slot = kept.clone();
-            let session = EngineHold::downgrade(hub.holder());
-            hub.declare_entity_on_wire(
-                ASKED,
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::queryable(
-                    Locality::Any,
-                    false,
-                    false,
-                    QueryableSink::shared(move |_query, row, _queryable| {
-                        let engine = session.upgrade().expect("the session answering its query");
-                        *slot.lock().unwrap() =
-                            engine.keep_query(row).expect("room to keep the query");
-                    }),
-                ),
-            )
-            .expect("the engine has queryables in this build");
+            let kept = keeping(&hub);
             answering_as(&c, "c", Locality::Any);
             sim.turns_to_rest();
             let (replies, ended) = asking(&b, ASKED);
             sim.turns_until("C's reply and the hub's keep", || {
-                !replies.lock().unwrap().is_empty() && kept.lock().unwrap().is_some()
+                !replies.lock().unwrap().is_empty() && !kept.lock().unwrap().is_empty()
             });
             sim.turns_to_rest();
             assert_eq!(
@@ -2257,7 +2301,7 @@ mod routed_queries {
                 "CONTROL: C's reply is routed"
             );
             assert!(!*ended.lock().unwrap(), "the kept query holds the get open");
-            let row = kept.lock().unwrap().take().expect("the kept query");
+            let row = kept.lock().unwrap().pop().expect("the kept query");
             let answered = hub.reply_query(
                 row,
                 "demo/asked/kept",
@@ -2396,6 +2440,32 @@ mod routed_queries {
                 });
             }
         }
+    }
+
+    /// A session that goes with a query the router handed still kept by the program lets go of it
+    /// and of its router: the query's Final is sent as the router goes, and the send takes the
+    /// asking face's place, which waits under nothing of the session. Turned red by a router let
+    /// go of under the mark of the session's lock (`Session::dropping` in the `Drop` of
+    /// `Session`), which a debug build refuses.
+    #[test]
+    fn a_routing_session_goes_with_a_routed_query_the_program_keeps() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let session = EngineHold::downgrade(hub.holder());
+            let kept = keeping(&hub);
+            sim.turns_to_rest();
+            let (_replies, _ended) = asking(&b, ASKED);
+            sim.turns_until("the hub's keep", || !kept.lock().unwrap().is_empty());
+            drop(hub);
+            assert!(
+                session.upgrade().is_none(),
+                "the kept query holds no session"
+            );
+        });
     }
 
     /// What the program runs after the answer to a query the router handed runs with the release
@@ -4498,6 +4568,66 @@ mod routed_shared_memory {
             alone,
         } = read_routed(&sim, &kept, &issued);
         (at_hub, alone)
+    }
+
+    /// A buffer of shared memory the router reads off a face is acknowledged to that face's peer,
+    /// one slice of it for each message that named it, whichever message that is: B, whose link is
+    /// owed the slice as it sends, is owed nothing once the world rests, and so lets go of what it
+    /// kept for the hub. A routing node's records reach the router alone, so what acknowledges them
+    /// is the link's own handoff (`SessionLinkActions::acknowledge_shm_slice`). The CONTROL is the
+    /// count before the hub reads. Turned red by a face's tables that take the handoff out of the
+    /// link (`registry::ShmStamp`), where a slice the router reads is acknowledged by nobody.
+    #[test]
+    fn a_buffer_the_router_reads_is_acknowledged_to_the_face_it_came_from() {
+        fn owed_after(seed: u64, sends: Sends) {
+            let sim = Sim::new(seed);
+            let [hub, b, c] = hub_with_b_and_c(&sim, true);
+            let kept: [Kept; 2] = Default::default();
+            sends.receive(&hub, &kept[0]);
+            sends.receive(&c, &kept[1]);
+            let issued = in_buffer();
+            // B holds what the hub declared before the buffer is sent.
+            sim.turns_to_rest();
+            assert_eq!(b.links_owed_shm(), [0], "nothing sent yet");
+            sends.send(&b, issued.send_handle());
+            assert_eq!(b.links_owed_shm(), [1], "CONTROL: counted as it is sent");
+            sim.turns_until("the hub to be handed the buffer", || {
+                !kept[0].lock().unwrap().is_empty()
+            });
+            sim.turns_to_rest();
+            assert_eq!(b.links_owed_shm(), [0], "acknowledged by the hub's router");
+        }
+        each_seed(|seed| {
+            owed_after(seed, Sends::Put);
+            #[cfg(all(feature = "query", feature = "queryable"))]
+            owed_after(seed, Sends::Get);
+        });
+    }
+
+    /// The same for a reply: B's queryable answers the routing session's get with a buffer, and
+    /// once the reply was handed out B is owed nothing for it. Turned red by the same taking of the
+    /// link's handoff.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_reply_with_a_buffer_the_router_reads_is_acknowledged_to_the_face_it_came_from() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let [hub, b, _c] = hub_with_b_and_c(&sim, true);
+            let issued = in_buffer();
+            answering_with(&b, issued.send_handle());
+            sim.turns_to_rest();
+            let kept: Kept = Arc::default();
+            asking_into(&hub, &kept);
+            sim.turns_until("the hub to be handed the reply", || {
+                !kept.lock().unwrap().is_empty()
+            });
+            sim.turns_to_rest();
+            assert!(
+                !issued.is_unique(),
+                "CONTROL: the hub was handed the buffer"
+            );
+            assert_eq!(b.links_owed_shm(), [0], "acknowledged by the hub's router");
+        });
     }
 
     /// A face's put of a buffer of shared memory reaches the routing session's own subscriber,

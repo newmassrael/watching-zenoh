@@ -1570,8 +1570,8 @@ typedef struct wz_capi_c_entity_ext_t {
 
 /* What a put, a delete or a publisher declaration states. `attempts` zero
  * states no retry; `all_or_none` non-zero states the all-or-none form: the
- * publish begins once every link it may use has room for it, or for as much of
- * it as the link's queue holds, and is dropped on all of them while one has
+ * publish begins once every link it may use, a multicast group among them, has
+ * room for it, or for as much of it as the link's queue holds, and is dropped on all of them while one has
  * not. Once begun it goes on to its end on every link, however long that takes.
  * A link lost on the way is a lost link as any other, as one lost with a short
  * publish still in its stack is: the code does not count it, and the node at
@@ -2255,7 +2255,8 @@ typedef uint8_t wz_capi_c_transfer_end_t;
 #define WZ_CAPI_C_TRANSFER_END_SENT ((wz_capi_c_transfer_end_t)1)
 /* every piece was sent, and it never said it has the message */
 #define WZ_CAPI_C_TRANSFER_END_UNCONFIRMED ((wz_capi_c_transfer_end_t)2)
-/* it refused the message */
+/* it refused the message: the offer of it, or the message once every piece
+ * was sent (its answer to the end was not that it has it) */
 #define WZ_CAPI_C_TRANSFER_END_REFUSED ((wz_capi_c_transfer_end_t)3)
 /* it never answered the offer */
 #define WZ_CAPI_C_TRANSFER_END_UNANSWERED ((wz_capi_c_transfer_end_t)4)

@@ -40,7 +40,7 @@ fn a_let_go_writes_again_where_any_one_part_moved() {
 }
 
 /// A let-go right after another, with nothing moved between them, writes nothing. Turned red by a
-/// let-go that publishes and writes the due whatever it reads (`CoreGuard::let_go_unmoved` answering `false`).
+/// let-go that publishes and writes the due whatever it reads (`CoreGuard::due_stands` answering `false`).
 #[test]
 fn a_let_go_after_a_hold_that_moved_nothing_writes_nothing() {
     let sim = Sim::new(SEED);
@@ -73,7 +73,7 @@ fn a_let_go_asked_to_publish_writes_again() {
 /// An entity declared before the session's links come up moves what the verdicts are read off and
 /// nothing the session's own due is: the let-go of its declaration writes the verdicts once and
 /// reads no due. The CONTROL is a write of the faces' tables, which moves both. Turned red by a
-/// let-go that writes both parts where one moved (`CoreGuard::let_go_moved`).
+/// let-go that writes the due where the verdicts alone moved (`CoreGuard::letting_go`).
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
@@ -118,6 +118,25 @@ fn a_peers_declaration_on_a_key_no_filter_meets_marks_nothing_written() {
     assert_eq!(
         marked, 1,
         "the declaration on the second filter's key alone marks the faces' tables written"
+    );
+}
+
+/// A peer that declares again an id it holds, on a key no filter meets, lets go of the key it named
+/// before, so the faces' tables are marked written for it and the filter that key opened is judged
+/// again. The CONTROL is the same key declared under an id the peer does not hold, which marks
+/// nothing. Turned red by a declaration answered by its new key alone (`Bound::held`).
+#[test]
+fn a_peers_id_declared_again_marks_the_key_it_named_before() {
+    const ELSEWHERE: &str = "demo/let-go/elsewhere";
+    assert_eq!(
+        writes_marked_with([Command::DeclareSubscriber(2, ELSEWHERE)]),
+        1,
+        "CONTROL: the declaration on the second filter's key alone"
+    );
+    assert_eq!(
+        writes_marked_with([Command::DeclareSubscriber(1, ELSEWHERE)]),
+        2,
+        "the id that opened the first filter names another key now"
     );
 }
 

@@ -7,7 +7,7 @@
 # a lane adds a row there as it always did. Any other edit reds retired_script_gate until it
 # is carried into the port and the digest written here in the same commit.
 script	data	digest
-scripts/lib/armed_oracle_census.py	-	b506aad19a4235e6f3e620da3a69abcc39f37655e9b06edc473065df7964cdf6
+scripts/lib/armed_oracle_census.py	-	c28ecf0bf827d09e4e02103d39ffdb935a47253527771995f0921b277e51d4c3
 scripts/lib/artifact_root.py	-	a99722cd20d19464ec4efe504848cbfb33c4bfd490eca08e07c9db89833a3971
 scripts/lib/atom_test_graph.py	-	da13cec7b7144fb0f87c4d23731457ccd8cf95cc1a7c697b2f965fc6ab93d5e4
 scripts/lib/atomic_ledger.py	-	c8efc95d488a14c9580113eef48074b020a0e7476befa7dd8cbd2774ccece397
@@ -20,7 +20,7 @@ scripts/lib/depth_axis_census.py	-	cfe9c67cc5519b4e8195e68f478f7bd8543a29d63fdb1
 scripts/lib/doc_feature_sets.py	-	f449d51ed3c02177ba473770890f2011d9b843f4a9df33d890224dabbd80710d
 scripts/lib/fuzz_seeds.py	LITERAL	088b119ec6afa581456479872918cda0ac4915a37e8f64a6b584abc4d4c78639
 scripts/lib/gate_reason_claims.py	-	23c8d74931ebad04e3d8649a934322f903b6b190aab3958171d27a96ef2d07a3
-scripts/lib/lane_decline_read.py	-	dfde0be6ee8b1871889dcee70ab7b8eed82adb6fe38018a3bca021933ee04dcd
+scripts/lib/lane_decline_read.py	-	0bd08bf6fcd97c28e980fabbc242821daec7f489c6cf377376789d6f77fc63fa
 scripts/lib/lane_reach_gate.py	-	6135d76ab26b61d09e3e541dd1f04391d3c2719a8fd63c6509eb6d2e09f41bdc
 scripts/lib/logic_census_coverage_gate.py	-	c6a5eea7d95fab8faf5b65b5e4fab8b577240652453865c33e75411d91dd72c2
 scripts/lib/no_heap_ratchet_gate.py	-	c1903ef817410f31c4c3c615f7f9d5122c6afdd15ec2daee0773c75e4fd28d23

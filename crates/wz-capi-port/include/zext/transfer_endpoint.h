@@ -77,7 +77,8 @@ typedef uint8_t zext_transfer_end_t;
 #define ZEXT_TRANSFER_END_SENT ((zext_transfer_end_t)1)
 /* every piece was sent, and it never said it has the message */
 #define ZEXT_TRANSFER_END_UNCONFIRMED ((zext_transfer_end_t)2)
-/* it refused the message */
+/* it refused the message: the offer of it, or the message once every piece
+ * was sent (its answer to the end was not that it has it) */
 #define ZEXT_TRANSFER_END_REFUSED ((zext_transfer_end_t)3)
 /* it never answered the offer */
 #define ZEXT_TRANSFER_END_UNANSWERED ((zext_transfer_end_t)4)
@@ -208,9 +209,8 @@ typedef uint8_t zext_transfer_has_t;
  * THREADS. One endpoint may be called from several threads, each function
  * under its lock.
  * @arm(single-threaded)
- * In the single-threaded arm a call of a session's functions on another thread
- * meanwhile, another endpoint's drive among them, is a second call at once
- * (session.h).
+ * A call of a session's functions on another thread meanwhile, another
+ * endpoint's drive among them, is a second call at once (session.h).
  * @arm-end
  */
 

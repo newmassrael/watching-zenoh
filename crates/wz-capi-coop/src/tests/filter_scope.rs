@@ -375,6 +375,71 @@ fn under_link_a_put_is_kept_until_what_its_faces_declared_moves() {
     });
 }
 
+/// A bare put of a publisher declared for one node goes to that node's face alone and is kept for
+/// it, whatever the other node subscribes to, under a scope that asks the peers for each write and
+/// one that does not; the CONTROL is the publisher of [`on_two_nodes`], for every node. A put
+/// kept before the node retracts its subscriber is not sent after. Turned red by a plain way that an
+/// addressed row does not keep (`SessionTables::declare`), or a put kept for more faces than its
+/// node's (`Reach::of_row`).
+#[cfg(feature = "publish-target")]
+#[test]
+fn a_put_of_a_publisher_for_one_node_is_kept_for_that_nodes_face() {
+    use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::session_tables::own_key::{Asking, RowAsk};
+    use wz_session_core::session_tables::Plane;
+    use wz_session_core::session_zid::SessionZid;
+    each_seed(|seed| {
+        for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
+            let sim = Sim::new(seed);
+            let peers = (WhatAmI::Peer, WhatAmI::Peer);
+            let (nodes, engine, every) = on_two_nodes(&sim, peers, scope, true);
+            nodes[1].send(Command::DeclareSubscriber(3, KEY));
+            sim.rest(&engine);
+            let ask = RowAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                word: super::levels_to(Locality::Remote).to_bits(),
+                timeout_ms: 0,
+                node: Some(SessionZid::new(&[SECOND_ROUTER_ZID; 4]).expect("a zid")),
+                aggregate: false,
+                asks: Asking::Always,
+                schema: None,
+                plain: true,
+            };
+            let one = engine
+                .declare_row(KEY, super::filter_key(None), EntityLinks::ANY, ask)
+                .expect("a session with ids left declares")
+                .0
+                .row_id();
+            sim.rest(&engine);
+            assert!(!engine.write_filter_active(one), "its node subscribed");
+            let bare = |filter| {
+                let put = engine.put_bare(filter, b"x");
+                assert!(
+                    matches!(put, FilteredPut::Sent(Ok(_))),
+                    "{scope:?}: {put:?}"
+                );
+            };
+            for (filter, reached) in [(one, [0, 2]), (every, [2, 2])] {
+                sim.rest(&engine);
+                let before = pushes_of(&nodes);
+                bare(filter);
+                bare(filter);
+                assert_eq!(
+                    sent_since(&sim, &engine, &nodes, before),
+                    reached,
+                    "{scope:?}: (first, second) puts"
+                );
+                kept_for(&engine, filter, true);
+            }
+            nodes[1].send(Command::PushThenUndeclareSubscriber(3, "demo/other", b"v"));
+            sim.rest(&engine);
+            kept_for(&engine, one, false);
+            assert!(engine.write_filter_active(one), "its node wants nothing");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
 /// Under `link` which faces a put is sent to follows the key a peer's subscriber was declared on,
 /// not the id that named it: an id alone subscribes to nothing, a subscriber declared by it opens
 /// the peer's face to the next put, the id bound to another key, or to the put's, moves nothing,
@@ -775,6 +840,68 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
             sim.reads_until(&engine, "the first router to be asked", || {
                 first.seen(|s| s.queries) == 1
             });
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// Beside a link whose peer declared nothing, a group no filter asks is sent a filtered put under
+/// `link`, and the link is not: the group's place says nothing of a face. Under `session`, the
+/// CONTROL, the filter's one answer sends it to both. Turned red by a face let in by the group no
+/// filter asks, or a group held back by what the link's peer did not declare
+/// (`FilterMatch::group`, `FilterMatch::takes`).
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+#[test]
+fn under_link_a_group_the_filters_do_not_ask_opens_no_face_beside_it() {
+    use super::sim::{SESSION_HOST, STAND_IN_AT};
+    use super::world_group::{open_member_under, GROUP_AT};
+
+    each_seed(|seed| {
+        for (scope, on_the_link) in [(WriteFilterScope::Link, 0), (WriteFilterScope::Session, 1)] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = open_member_under(
+                &sim,
+                SESSION_HOST,
+                0xa1,
+                |config| config.set_dial([format!("udp/{STAND_IN_AT}")]),
+                |policy| {
+                    policy
+                        .select_write_filter_scope(scope)
+                        .expect("the test build keeps every value of write-filter-scope");
+                },
+            );
+            let filter = engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    KEY,
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            sim.rest(&engine);
+            let before = (router.seen(|s| s.pushes), sim.sent_to_group(GROUP_AT));
+            let put = engine.publish_filtered(
+                filter,
+                b"x",
+                wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+            );
+            assert!(
+                matches!(put, FilteredPut::Sent(Ok(_))),
+                "{scope:?}: {put:?}"
+            );
+            sim.rest(&engine);
+            assert_eq!(
+                (
+                    router.seen(|s| s.pushes) - before.0,
+                    sim.sent_to_group(GROUP_AT) - before.1
+                ),
+                (on_the_link, 1),
+                "{scope:?}: (link, group) puts"
+            );
             SessionDrive::close(&*engine);
         }
     });

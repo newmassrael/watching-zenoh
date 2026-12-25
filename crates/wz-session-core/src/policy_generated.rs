@@ -1057,39 +1057,39 @@ impl Default for ReassemblyPoolOverflow {
 /// marker when a message is still open on the fragment's channel and the fragment's
 /// sequence number does not follow the last fragment of that message: the message after a
 /// lost final fragment, say. Read only where the peers negotiated the fragment markers.
-/// `drop` drops the open message and the fragment with it, so the message the fragment
-/// starts is lost too and the next message is read from its own First, as zenoh-pico judges
-/// a fragment's sequence number before its markers. `restart` drops the open message and
-/// starts a new one with the fragment, as zenoh judges the markers first. A First that does
+/// `restart` drops the open message and starts a new one with the fragment, as zenoh judges
+/// the markers first. `drop` drops the open message and the fragment with it, so the
+/// message the fragment starts is lost too and the next message is read from its own First,
+/// as zenoh-pico judges a fragment's sequence number before its markers. A First that does
 /// follow the open message's last fragment starts a new message under either value, and a
 /// fragment that carries no marker after a gap is dropped with the open message under both.
-/// A build without the zenoh-session-rules capability has only drop.
+/// A build without the zenoh-session-rules capability has only restart.
 /// Upstream: Starts a new message with a fragment that carries the First marker while a
 /// message is open on its channel, the open message dropped, whatever sequence number the
 /// fragment carries after the open message's last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FragmentFirstAfterGap {
-    /// `drop`.
-    Drop,
     /// `restart`.
     Restart,
+    /// `drop`.
+    Drop,
 }
 
 impl FragmentFirstAfterGap {
     /// The value as the declaration, the Kconfig and the environment spell it.
     pub const fn id(self) -> &'static str {
         match self {
-            Self::Drop => "drop",
             Self::Restart => "restart",
+            Self::Drop => "drop",
         }
     }
 
-    const CHOICES: [&str; 2] = ["drop", "restart"];
-    const ALL: [Self; 2] = [Self::Drop, Self::Restart];
+    const CHOICES: [&str; 2] = ["restart", "drop"];
+    const ALL: [Self; 2] = [Self::Restart, Self::Drop];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Drop)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Restart)
     }
 }
 
@@ -3445,8 +3445,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("link-lease", Original::Zenoh, "peers"),
     ("droppable", Original::ZenohC, "best-effort-or-drop"),
     ("droppable", Original::Zenoh, "best-effort-or-drop"),
-    ("fragment-first-after-gap", Original::ZenohC, "restart"),
-    ("fragment-first-after-gap", Original::Zenoh, "restart"),
     ("stale-sn-chain", Original::ZenohC, "keep"),
     ("stale-sn-chain", Original::Zenoh, "keep"),
     ("crossing-links", Original::ZenohC, "tie-by-zid"),
@@ -4354,7 +4352,6 @@ impl SessionPolicy {
             open_initial_sn: Bound::inside(OpenInitialSn::of_original(original)),
             link_lease: Bound::inside(LinkLease::of_original(original)),
             droppable: Bound::inside(Droppable::of_original(original)),
-            fragment_first_after_gap: Bound::inside(FragmentFirstAfterGap::of_original(original)),
             stale_sn_chain: Bound::inside(StaleSnChain::of_original(original)),
             crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
@@ -4454,11 +4451,6 @@ impl SessionPolicy {
         pick.select(self, Self::select_open_initial_sn, OpenInitialSn::STATED)?;
         pick.select(self, Self::select_link_lease, LinkLease::STATED)?;
         pick.select(self, Self::select_droppable, Droppable::STATED)?;
-        pick.select(
-            self,
-            Self::select_fragment_first_after_gap,
-            FragmentFirstAfterGap::STATED,
-        )?;
         pick.select(self, Self::select_stale_sn_chain, StaleSnChain::STATED)?;
         pick.select(self, Self::select_crossing_links, CrossingLinks::STATED)?;
         pick.select(self, Self::select_handshake_cookie, HandshakeCookie::STATED)?;
@@ -9644,35 +9636,21 @@ type FragmentFirstAfterGapBound = Bound<FragmentFirstAfterGap, { FragmentFirstAf
 
 impl PolicyValue for FragmentFirstAfterGap {
     const POLICY: &'static str = "fragment-first-after-gap";
-    const ALL: &'static [Self] = &[Self::Drop, Self::Restart];
-    const IDS: &'static [&'static str] = &["drop", "restart"];
-    const NAMES: &'static str = "fragment-first-after-gap\0drop\0restart";
+    const ALL: &'static [Self] = &[Self::Restart, Self::Drop];
+    const IDS: &'static [&'static str] = &["restart", "drop"];
+    const NAMES: &'static str = "fragment-first-after-gap\0restart\0drop";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
-            option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP"),
             option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART"),
+            option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-zenoh-session-rules"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART"),
-        Self::Restart as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh-c")
-            && cfg!(feature = "carries-zenoh-session-rules"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART"),
-        Self::Restart as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh")
-            && cfg!(feature = "carries-zenoh-session-rules"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Drop,
+        None => Self::Restart,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -9691,45 +9669,12 @@ impl FragmentFirstAfterGap {
     /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
-            option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP"),
             option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART"),
+            option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
-}
-
-impl FragmentFirstAfterGap {
-    /// Whether the build's environment states `fragment-first-after-gap` (`WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP`), which
-    /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::Restart,
-            Original::Zenoh => Self::Restart,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART"),
-            Original::Zenoh => option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART"),
-            _ => None,
-        };
-        stated.is_some()
-    }
 }
 
 const _: () = assert!(
@@ -19975,6 +19920,196 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(KeepAlivePace, keep_alive_pace),
 ];
 
+/// The values of each policy a session may run and become a node, a bit for each by its place
+/// among the policy's values, in the order of [`SnapshotField`]: every value but where the router
+/// does as some of them alone (`on_node` of the declaration), which
+/// [`SessionPolicy::kept_from_node`] reads.
+pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
+    #[cfg(feature = "carries-multicast-loopback")]
+    0b111,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b1,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b1111,
+    #[cfg(feature = "carries-switch-doors")]
+    0b1,
+    0b11,
+    0b11,
+    0b1,
+    0b1,
+    0b11,
+    0b11,
+    0b111,
+    0b1,
+    0b1111,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b111,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b111,
+    0b1111,
+    0b1111,
+    #[cfg(feature = "carries-declaration-sync-lose-link")]
+    0b11,
+    #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+    0b11,
+    0b11,
+    0b1011,
+    0b11,
+    0b11,
+    #[cfg(feature = "carries-multicast-declarations")]
+    0b11,
+    #[cfg(feature = "carries-local-subscriber")]
+    0b11,
+    #[cfg(feature = "carries-local-queryable")]
+    0b11,
+    #[cfg(feature = "carries-advanced-source-retention")]
+    0b11,
+    #[cfg(feature = "carries-advanced-node-clock")]
+    0b11,
+    #[cfg(feature = "carries-advanced-time-grammar")]
+    0b11,
+    #[cfg(feature = "carries-scout-group-socket")]
+    0b11,
+    #[cfg(feature = "carries-scout-wildcard-ask")]
+    0b11,
+    0b11,
+    #[cfg(feature = "carries-scout-rx-verdicts")]
+    0b11,
+    #[cfg(feature = "carries-scouting-ext-read-past")]
+    0b11,
+    #[cfg(feature = "carries-tx-fragment-credit")]
+    0b11,
+    #[cfg(feature = "carries-tx-held-wait")]
+    0b11,
+    #[cfg(feature = "carries-dial-address-reader")]
+    0b11,
+    #[cfg(feature = "carries-handshake-sieve")]
+    0b11,
+    #[cfg(feature = "carries-interest-future")]
+    0b11,
+    #[cfg(feature = "carries-interest-answer")]
+    0b10,
+    0b1,
+    0b11,
+    #[cfg(feature = "carries-reconnect-pace")]
+    0b111111,
+    #[cfg(feature = "carries-connect-holds-endpoint")]
+    0b11,
+    #[cfg(feature = "carries-peer-close-final")]
+    0b11,
+    0b111,
+    #[cfg(feature = "carries-listen-in-background")]
+    0b11,
+    #[cfg(feature = "carries-accept-pending-close")]
+    0b11,
+    #[cfg(feature = "carries-concurrent-reads")]
+    0b11,
+    #[cfg(feature = "carries-query-replies-with-final")]
+    0b1,
+    #[cfg(feature = "carries-reassembly-router")]
+    0b11,
+    #[cfg(feature = "carries-multicast-send-hold")]
+    0b11,
+    #[cfg(feature = "carries-group-tx-coalesce")]
+    0b11,
+    #[cfg(feature = "carries-connect-joins-group")]
+    0b11,
+    #[cfg(feature = "carries-access-acl-multicast")]
+    0b11,
+    #[cfg(feature = "carries-link-admission")]
+    0b11,
+    #[cfg(feature = "carries-link-takeover")]
+    0b11,
+    #[cfg(feature = "carries-handshake-regions")]
+    0b11,
+    #[cfg(feature = "carries-ext-body-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-tls-material-at-link")]
+    0b11,
+    #[cfg(feature = "carries-tls-empty-roots-refused")]
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    #[cfg(feature = "carries-initial-final-every-peer-link")]
+    0b11,
+    0b11,
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    0b11,
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    0b11,
+];
+
+/// The policies the build has no row of, as it does not carry their capability, whose one value
+/// keeps a session from becoming a node.
+pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[
+    #[cfg(not(feature = "carries-interest-answer"))]
+    "interest-answer",
+];
+
 /// Each policy's names ([`PolicyValue::NAMES`]), in the order of [`SnapshotField`].
 const NAME_PARTS: [&str; POLICY_COUNT] = [
     #[cfg(feature = "carries-multicast-loopback")]
@@ -20524,7 +20659,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         #[cfg(feature = "carries-zenoh-session-rules")]
-        Statement::new("fragment-first-after-gap", "drop"),
+        Statement::new("fragment-first-after-gap", "restart"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("stale-sn-chain", "end"),
         Statement::new("link-tie-order", "zid-number"),
@@ -20706,7 +20841,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         #[cfg(feature = "carries-zenoh-session-rules")]
-        Statement::new("fragment-first-after-gap", "drop"),
+        Statement::new("fragment-first-after-gap", "restart"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("stale-sn-chain", "end"),
         Statement::new("link-tie-order", "zid-number"),
@@ -21023,7 +21158,7 @@ const OWN_ZENOH_PICO: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "fragment-first-after-gap",
-        "drop",
+        "restart",
         <FragmentFirstAfterGap as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21494,7 +21629,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("routing-face-drive", "task-per-face"),
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
-        Statement::new("fragment-first-after-gap", "drop"),
+        Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("stale-sn-chain", "end"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),

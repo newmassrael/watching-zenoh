@@ -495,6 +495,35 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         );
     }
 
+    /// Keep, of a face held under `origin` from now on, that it was told `reply_ke` with `value`
+    /// under `id` by another than this store: it is not told it again and is withdrawn it by that
+    /// id, and no id given it from here on is `id`. With no `reply_ke` the id alone is kept from
+    /// being given.
+    #[cfg(feature = "router")]
+    pub(crate) fn told_before(
+        &mut self,
+        keys: &mut KeyTree,
+        face: FaceId,
+        origin: InterestOrigin,
+        id: u64,
+        reply_ke: Option<(&str, V)>,
+    ) {
+        let entry = self.face_entry(face);
+        entry.origin = origin;
+        entry.next_id = entry.next_id.max(id);
+        if let Some((reply_ke, value)) = reply_ke {
+            // Whether it stands for all its key meets is said by the interest it answers, as the
+            // face's own is asked (`intern`, `told_about`).
+            let aggregate = false;
+            let told = Told {
+                id,
+                value,
+                aggregate,
+            };
+            self.told.set_only(keys, face, reply_ke, told);
+        }
+    }
+
     /// Get-or-allocate the decl id the CURRENT-dump reply of a FUTURE interest
     /// carries for `reply_ke` (with the folded `value`), seeding `told` so a later
     /// FUTURE push of the same ke dedups (subs) or re-pushes on a value change

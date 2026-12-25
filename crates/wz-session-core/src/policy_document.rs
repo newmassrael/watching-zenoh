@@ -71,6 +71,10 @@ use core::ops::ControlFlow;
 
 use crate::keyexpr_canon::KeyexprRefusal;
 use crate::limit_binding::{write_outside, LimitEntry, LimitIds, LimitValue, Outside, UNBOUNDED};
+#[cfg(feature = "shared-key-ids")]
+use crate::limit_binding::{LimitSpec, Quota};
+#[cfg(feature = "shared-key-ids")]
+use crate::limits::MaxSharedKeyIds;
 use crate::limits::{
     RuntimeLimits, SessionLimits, BUILD_CONSTANT_LIMITS, CAPACITY_LIMITS, RUNTIME_LIMITS,
     RUNTIME_LIMIT_COUNT, SESSION_LIMITS, SESSION_LIMIT_COUNT,
@@ -262,7 +266,7 @@ impl PolicySet {
     /// holds the value, the resolution judges, as it judges a statement of a slice.
     pub fn state<'a>(&mut self, statement: Statement<'a>) -> Result<(), Reason<'a>> {
         let (policy, value) = (statement.policy, statement.value);
-        let Some((entry, place)) = row_of(policy) else {
+        let Some((entry, place)) = row_of(policy.as_bytes()) else {
             return Err(Reason::UnknownPolicy { policy, value });
         };
         match byte_of(entry, value) {
@@ -278,30 +282,59 @@ impl PolicySet {
         }
     }
 
-    /// `value` stated for the policy whose id is `policy`, for a reader whose text states each
-    /// policy once: `false`, the set left as it was, for a policy the set states already as for
-    /// what [`Self::state`] refuses. One search of the build's policies finds the policy, whether
-    /// it is stated and where it is held.
-    pub fn state_once(&mut self, policy: &str, value: &str) -> bool {
-        let Some((entry, place)) = row_of(policy) else {
+    /// `value` stated for the policy whose id's bytes are `policy`, in place of an earlier
+    /// statement of it, where the resolution of the set would select it: `false`, the set left as
+    /// it was, for a policy or a value the build does not have, a policy only the build decides
+    /// and a value its domain leaves out. The resolution selects each policy a set states by that
+    /// policy's row alone (`select_policy_place`), so a set that resolves resolves with what this
+    /// holds, and nothing else is judged again.
+    pub fn admit(&mut self, policy: &[u8], value: &[u8]) -> bool {
+        row_of(policy).is_some_and(|(entry, place)| self.admit_at(entry, place, value))
+    }
+
+    /// [`Self::admit`] for a reader whose text states each policy once: `false` for a policy the
+    /// set states already too. One search of the build's policies finds the policy, whether it is
+    /// stated and where it is held.
+    pub fn admit_once(&mut self, policy: &[u8], value: &[u8]) -> bool {
+        row_of(policy).is_some_and(|(entry, place)| {
+            self.values.get(place) == Some(&0) && self.admit_at(entry, place, value)
+        })
+    }
+
+    /// `value` held for the policy `entry`, whose place is `place`, where a resolution selects it.
+    fn admit_at(&mut self, entry: &PolicyEntry, place: usize, value: &[u8]) -> bool {
+        let at = entry
+            .values()
+            .place_of_bytes(value)
+            .filter(|at| entry.binding() != Binding::Build && entry.allows(*at));
+        let Some(byte) = at.and_then(|at| u8::try_from(at.checked_add(1)?).ok()) else {
             return false;
         };
-        if self.values.get(place) != Some(&0) {
-            return false;
-        }
-        match byte_of(entry, value) {
-            Some(byte) => {
-                self.hold(place, byte);
-                true
+        self.hold(place, byte);
+        true
+    }
+
+    /// Whether the resolution of the set selects each policy it states, which [`Self::admit`]
+    /// answers of one statement as it is held: for a set the build declares, in a constant.
+    const fn composes(&self) -> bool {
+        let mut entries: &[PolicyEntry] = &POLICIES;
+        let mut held: &[u8] = &self.values;
+        while let ([entry, entries_rest @ ..], [byte, held_rest @ ..]) = (entries, held) {
+            if let Some(place) = (*byte as usize).checked_sub(1) {
+                if matches!(entry.binding(), Binding::Build) || !entry.allows(place) {
+                    return false;
+                }
             }
-            None => false,
+            entries = entries_rest;
+            held = held_rest;
         }
+        true
     }
 
     /// The id of the value the set states for the policy whose id is `policy`, which is the
     /// build's own; `None` when it states none.
     pub fn value_of(&self, policy: &str) -> Option<&'static str> {
-        let row = BUILD_POLICIES.place(policy)?;
+        let row = BUILD_POLICIES.place(policy.as_bytes())?;
         let place = usize::from(*self.values.get(row)?).checked_sub(1)?;
         POLICIES.get(row)?.values().get(place)
     }
@@ -395,8 +428,8 @@ impl PolicySet {
     }
 }
 
-/// The build's policy whose id is `policy`, and its place in [`POLICIES`].
-fn row_of(policy: &str) -> Option<(&'static PolicyEntry, usize)> {
+/// The build's policy whose id's bytes are `policy`, and its place in [`POLICIES`].
+fn row_of(policy: &[u8]) -> Option<(&'static PolicyEntry, usize)> {
     let place = BUILD_POLICIES.place(policy)?;
     Some((POLICIES.get(place)?, place))
 }
@@ -488,8 +521,8 @@ impl<'t> PolicyTable<'t> {
         }
     }
 
-    /// The place of the policy whose id is `id`.
-    fn place(&self, id: &str) -> Option<usize> {
+    /// The place of the policy whose id's bytes are `id`.
+    fn place(&self, id: &[u8]) -> Option<usize> {
         PolicyEntry::place_by(&self.by_id, self.rows, id)
     }
 }
@@ -566,35 +599,62 @@ impl LimitSet {
         })
     }
 
-    /// `statement` held in the set: refused, the set left as it was, for an id that is no limit of
-    /// a session the build has, and for a limit the set states already, as the resolution refuses a
-    /// limit a layer states twice. The value the resolution judges, as it judges a statement of a
-    /// slice.
-    pub fn state<'a>(&mut self, statement: LimitStatement<'a>) -> Result<(), Reason<'a>> {
-        let limit = statement.limit;
-        let Some(index) = session_limit(limit) else {
-            return Err(Reason::UnknownLimit { limit });
-        };
-        let (Some(entry), Some((word, bit)), Some(integer)) = (
-            SESSION_LIMITS.get(index),
-            Self::bit(index),
-            self.integers.get_mut(index),
-        ) else {
-            return Err(Reason::UnknownLimit { limit });
+    /// `value` held for the limit at `index` of [`SESSION_LIMITS`]; `false`, the set left as it was,
+    /// past the table.
+    fn hold(&mut self, index: usize, value: LimitValue) -> bool {
+        let (Some((word, bit)), Some(integer)) = (Self::bit(index), self.integers.get_mut(index))
+        else {
+            return false;
         };
         let (Some(stated), Some(unbounded)) =
             (self.stated.get_mut(word), self.unbounded.get_mut(word))
         else {
-            return Err(Reason::UnknownLimit { limit });
+            return false;
         };
-        if *stated & bit != 0 {
-            return Err(Reason::LimitStatedTwice { limit: entry.id() });
-        }
         *stated |= bit;
-        match statement.value {
+        match value {
             LimitValue::Unbounded => *unbounded |= bit,
             LimitValue::Integer(value) => *integer = value,
         }
+        true
+    }
+
+    /// `value` stated for the limit whose id is `limit`, once, where the resolution of the set
+    /// would select it. Refused, the set is left as it was. The resolution selects each limit a set
+    /// states by that limit's row alone (`select_limit_place`), so nothing else is judged again.
+    pub fn admit(&mut self, limit: &str, value: LimitValue) -> Result<(), LimitNotAdmitted> {
+        let Some((index, entry)) =
+            session_limit(limit).and_then(|index| Some((index, SESSION_LIMITS.get(index)?)))
+        else {
+            return Err(LimitNotAdmitted::NoLimitOfASession);
+        };
+        let admitted = self.held(index).is_none()
+            && selectable(entry, value).is_ok()
+            && entry.admits(value).is_ok()
+            && self.hold(index, value);
+        if admitted {
+            Ok(())
+        } else {
+            Err(LimitNotAdmitted::Refused)
+        }
+    }
+
+    /// `statement` held in the set: refused, the set left as it was, for an id that is no limit of
+    /// a session the build has, and for a limit the set states already, as the resolution refuses a
+    /// limit a layer states twice. The value the resolution judges, as it judges a statement of a
+    /// slice: how a test makes a set the build refuses, which no reader holds ([`Self::admit`]).
+    #[cfg(test)]
+    fn state<'a>(&mut self, statement: LimitStatement<'a>) -> Result<(), Reason<'a>> {
+        let limit = statement.limit;
+        let Some((index, entry)) =
+            session_limit(limit).and_then(|index| Some((index, SESSION_LIMITS.get(index)?)))
+        else {
+            return Err(Reason::UnknownLimit { limit });
+        };
+        if self.held(index).is_some() {
+            return Err(Reason::LimitStatedTwice { limit: entry.id() });
+        }
+        assert!(self.hold(index, statement.value), "a limit of the table");
         Ok(())
     }
 
@@ -607,6 +667,15 @@ impl LimitSet {
     pub fn is_empty(&self) -> bool {
         self.stated.iter().all(|word| *word == 0)
     }
+}
+
+/// Why [`LimitSet::admit`] holds no statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitNotAdmitted {
+    /// The build has no limit of a session of that id: a runtime's has another holder.
+    NoLimitOfASession,
+    /// The set states the limit already, no machine reads it, or the build leaves the value out.
+    Refused,
 }
 
 /// What one layer states of the policies: the statements as its source spelled them, each id
@@ -722,12 +791,51 @@ pub struct Profile {
     at: u8,
     /// The values the profile states, by the build's table ([`PolicySet::declared`]).
     pub statements: PolicySet,
+    /// What [`Self::composes`] answers.
+    composes: bool,
 }
 
 impl Profile {
     /// The profile at `at` of the build's table, which states `statements`.
     pub(crate) const fn at(at: u8, statements: PolicySet) -> Self {
-        Self { at, statements }
+        Self {
+            at,
+            statements,
+            composes: statements.composes() && Self::limits_are_a_sessions(at),
+        }
+    }
+
+    /// Whether an open composes the profile: the build has each value it states, and each limit is
+    /// one of a session. Decided when the build is compiled, so a door that takes a profile judges
+    /// it by this alone.
+    pub const fn composes(&self) -> bool {
+        self.composes
+    }
+
+    /// Whether each limit the profile at `at` states is a session's, as an open holds no runtime's.
+    /// The build refuses a row whose value of a limit it leaves out
+    /// (`crate::profile_table::check_limit`), so nothing else of it is judged.
+    const fn limits_are_a_sessions(at: u8) -> bool {
+        #[cfg(wz_profile_limits)]
+        {
+            let id = crate::profile_table::id_at(at);
+            let mut rows: &[(&str, &[(LimitAt, LimitValue)])] = &BUILD_PROFILE_LIMITS;
+            while let [(held, limits), rows_rest @ ..] = rows {
+                if crate::profile_table::same_text(held, id) {
+                    let mut limits: &[(LimitAt, LimitValue)] = limits;
+                    while let [(limit, _), limits_rest @ ..] = limits {
+                        if limit.0 as usize >= SESSION_LIMIT_COUNT {
+                            return false;
+                        }
+                        limits = limits_rest;
+                    }
+                }
+                rows = rows_rest;
+            }
+        }
+        #[cfg(not(wz_profile_limits))]
+        let _ = at;
+        true
     }
 
     /// The profile's id, as a document names it.
@@ -827,7 +935,7 @@ impl Provenance {
     /// Where the value of the policy whose id is `policy` came from, or `None` for an id that
     /// names no policy.
     pub fn origin(&self, policy: &str) -> Option<Origin> {
-        let place = BUILD_POLICIES.place(policy)?;
+        let place = BUILD_POLICIES.place(policy.as_bytes())?;
         self.origins.get(place).copied()
     }
 
@@ -1707,7 +1815,7 @@ fn select_policy<'a>(
 ) -> Result<usize, Reason<'a>> {
     let (policy, value) = (statement.policy, statement.value);
     let Some((index, entry)) = table
-        .place(policy)
+        .place(policy.as_bytes())
         .and_then(|index| Some((index, table.rows.get(index)?)))
     else {
         return Err(Reason::UnknownPolicy { policy, value });
@@ -2100,6 +2208,16 @@ fn select_limit_place<S: LimitIds>(
     snapshot: &mut S,
     value: LimitValue,
 ) -> Result<(), LimitRefused> {
+    selectable(entry, value)?;
+    match entry.select_placed(snapshot, value) {
+        Some(selected) => selected.map_err(|(value, why)| LimitRefused::Outside { value, why }),
+        None => Err(LimitRefused::NotRead),
+    }
+}
+
+/// Whether `entry` takes a statement of `value` at all, its domain not asked: refused for a limit
+/// no machine reads and for a bound stated as `0`.
+fn selectable<S: LimitIds>(entry: &LimitEntry<S>, value: LimitValue) -> Result<(), LimitRefused> {
     if !entry.read_from_snapshot() {
         return Err(LimitRefused::NotRead);
     }
@@ -2109,10 +2227,7 @@ fn select_limit_place<S: LimitIds>(
             why: Outside::Below { least: 1 },
         });
     }
-    match entry.select_placed(snapshot, value) {
-        Some(selected) => selected.map_err(|(value, why)| LimitRefused::Outside { value, why }),
-        None => Err(LimitRefused::NotRead),
-    }
+    Ok(())
 }
 
 /// `base` with what a caller states and no document: the profile `overrides` names, then its
@@ -2338,6 +2453,27 @@ pub struct PlacedLayers<'s> {
     pub document: Option<(&'s PolicySet, &'s LimitSet)>,
     /// What the caller states beside the document.
     pub api: Option<&'s PolicySet>,
+}
+
+#[cfg(feature = "shared-key-ids")]
+impl PlacedLayers<'_> {
+    /// The `MAX_SHARED_KEY_IDS` [`resolve_placed_into`] composes of the layers over `base`, for
+    /// layers the build composes: the document's, else the profile's, else `base`'s. A door counts
+    /// a dictionary against it before any session is opened, and composes nothing else.
+    pub fn max_shared_key_ids(&self, base: &SessionLimits) -> Quota {
+        const AT: LimitAt = LimitAt::of(<MaxSharedKeyIds as LimitSpec>::LIMIT);
+        let document = self
+            .document
+            .and_then(|(_, limits)| limits.held(usize::from(AT.0)));
+        let of_profile = || {
+            let mut limits = self.profile?.placed_limits().iter();
+            limits.find_map(|&(limit, value)| (limit == AT).then_some(value))
+        };
+        match document.or_else(of_profile) {
+            Some(value) => Quota::of_value(value),
+            None => base.max_shared_key_ids(),
+        }
+    }
 }
 
 /// [`resolve_layers_into`] for an open, whose layers are held by places: the profile, the
@@ -3081,28 +3217,204 @@ mod tests {
         );
     }
 
-    /// A set stated once a policy takes the first value of each and refuses the second, the same
-    /// one again too, and refuses a policy or a value the build does not have, each time left as
-    /// it was; a policy refused for its value may be stated after it. Turned red by a second value
-    /// that replaces the first, or by a refused one that is held.
+    /// A set whose text states a policy once takes the first value of each the resolution selects
+    /// and refuses the second, the same one again too, each time left as it was; a policy refused
+    /// for its value may be stated after it. Turned red by a second value that replaces the first,
+    /// or by a refused one that is held.
     #[test]
     fn a_set_stated_once_refuses_the_second_value_of_a_policy() {
         let mut set = PolicySet::new();
-        assert!(!set.state_once("key-set", "ajar"));
-        assert!(!set.state_once("no-such-policy", "open"));
+        assert!(!set.admit_once(b"key-set", b"ajar"));
+        assert!(!set.admit_once(b"no-such-policy", b"open"));
         assert!(set.is_empty());
-        assert!(set.state_once("key-set", "closed"));
-        assert!(!set.state_once("key-set", "open"));
-        assert!(!set.state_once("key-set", "closed"));
-        assert_eq!((set.len(), set.value_of("key-set")), (1, Some("closed")));
         for entry in &POLICIES {
-            let mut own = PolicySet::new();
-            let mut values = entry.values().iter();
-            let first = values.next().expect("a policy has a value");
-            assert!(own.state_once(entry.id(), first), "{}", entry.id());
-            assert!(!values.any(|value| own.state_once(entry.id(), value)));
-            assert_eq!(own.value_of(entry.id()), Some(first));
+            let policy = entry.id().as_bytes();
+            let (mut own, mut any) = (PolicySet::new(), PolicySet::new());
+            for value in entry.values() {
+                let first = own.is_empty();
+                let before = own;
+                let selects = any.admit(policy, value.as_bytes());
+                assert_eq!(
+                    own.admit_once(policy, value.as_bytes()),
+                    first && selects,
+                    "{} {value}",
+                    entry.id()
+                );
+                assert_eq!(own, if first { any } else { before }, "{}", entry.id());
+                assert!(own.is_empty() || !own.admit_once(policy, value.as_bytes()));
+            }
         }
+    }
+
+    /// A set admits a limit's value where the resolution of a set that states it alone selects it,
+    /// and is left as it was by every other: each limit of a session at `0`, at the least, at the
+    /// build's value, past it and `unbounded`. A second statement of a limit is refused, and a
+    /// limit of a runtime is told from one refused. Turned red by an `admit` that keeps a bound of
+    /// `0`, a limit no machine reads or a value the domain leaves out.
+    #[test]
+    fn a_limit_set_admits_what_the_resolution_selects() {
+        let (mut admitted, mut refused) = (0, 0);
+        for entry in &SESSION_LIMITS {
+            let build = entry.value_in(&SessionLimits::BUILD);
+            for value in [
+                LimitValue::Integer(0),
+                LimitValue::Integer(1),
+                build,
+                LimitValue::Integer(usize::MAX - 1),
+                LimitValue::Unbounded,
+            ] {
+                let mut alone = LimitSet::new();
+                alone
+                    .state(LimitStatement::new(entry.id(), value))
+                    .expect("a limit of a session");
+                let selects = write_limit_set(&mut SessionLimits::defaults(), &alone).is_ok();
+                let mut held = LimitSet::new();
+                let answer = held.admit(entry.id(), value);
+                assert_eq!(answer.is_ok(), selects, "{} {value:?}", entry.id());
+                let kept = if selects { alone } else { LimitSet::new() };
+                assert_eq!(held, kept, "{} {value:?}", entry.id());
+                if selects {
+                    assert_eq!(
+                        held.admit(entry.id(), value),
+                        Err(LimitNotAdmitted::Refused),
+                        "{} stated twice",
+                        entry.id()
+                    );
+                    assert_eq!(held, kept, "{}", entry.id());
+                }
+                admitted += usize::from(selects);
+                refused += usize::from(!selects);
+            }
+        }
+        assert!(admitted > 0 && refused > 0, "CONTROL: both answers");
+        let mut set = LimitSet::new();
+        for limit in RUNTIME_LIMITS
+            .iter()
+            .map(LimitEntry::id)
+            .chain(["NO_SUCH_LIMIT", ""])
+        {
+            assert_eq!(
+                set.admit(limit, LimitValue::Integer(1)),
+                Err(LimitNotAdmitted::NoLimitOfASession),
+                "{limit}"
+            );
+        }
+        assert!(set.is_empty());
+    }
+
+    /// The build's constant of a profile is what the resolution of the profile alone answers, for
+    /// each profile the build holds and for sets of one statement, those the build refuses among
+    /// them. Turned red by a constant that takes a policy only the build decides or a value its
+    /// domain leaves out.
+    #[test]
+    fn a_profile_composes_where_its_resolution_does() {
+        let resolves = |profile| {
+            let layers = PlacedLayers {
+                profile: Some(profile),
+                ..PlacedLayers::default()
+            };
+            let (mut policy, mut limits) = (SessionPolicy::defaults(), SessionLimits::defaults());
+            resolve_placed_into(layers, &mut policy, &mut limits).is_ok()
+        };
+        for profile in &PROFILES {
+            assert_eq!(profile.composes(), resolves(profile), "{}", profile.id());
+        }
+        let mut refused = 0;
+        for entry in &POLICIES {
+            for value in entry.values() {
+                let mut set = PolicySet::new();
+                set.state(Statement::new(entry.id(), value))
+                    .expect("the build's own");
+                let selects = write_policy_set(&mut SessionPolicy::defaults(), &set).is_ok();
+                assert_eq!(set.composes(), selects, "{} {value}", entry.id());
+                refused += usize::from(!selects);
+            }
+        }
+        assert!(refused > 0, "CONTROL: the build decides some policy alone");
+    }
+
+    /// The one limit a door counts key ids against is the one the whole resolution composes: of the
+    /// base, of a document that states it or another limit, and of each profile under either.
+    /// Turned red by a layer that is passed over, or by the profile's read before the document's.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn the_quota_of_key_ids_is_the_one_the_resolution_composes() {
+        let id = <MaxSharedKeyIds as LimitSpec>::LIMIT;
+        let policies = PolicySet::new();
+        let mut cases = Vec::from([LimitSet::new()]);
+        for (limit, value) in [(id, 1), (id, 2), ("MAX_SUBSCRIPTIONS", 1)] {
+            let mut set = LimitSet::new();
+            if set.admit(limit, LimitValue::Integer(value)).is_ok() {
+                cases.push(set);
+            }
+        }
+        assert!(cases.len() > 1, "CONTROL: the build takes a limit");
+        let mut seen = Vec::new();
+        for limits in &cases {
+            for profile in PROFILES.iter().map(Some).chain([None]) {
+                if profile.is_some_and(|profile| !profile.composes()) {
+                    continue;
+                }
+                let layers = PlacedLayers {
+                    profile,
+                    document: Some((&policies, limits)),
+                    ..PlacedLayers::default()
+                };
+                let base = SessionLimits::BUILD;
+                let mut composed = base;
+                resolve_placed_into(layers, &mut SessionPolicy::defaults(), &mut composed)
+                    .map_err(PlaceRefusal::named)
+                    .expect("layers the build composes");
+                let quota = layers.max_shared_key_ids(&base);
+                assert_eq!(
+                    quota,
+                    composed.max_shared_key_ids(),
+                    "{limits:?} {profile:?}"
+                );
+                if !seen.contains(&quota) {
+                    seen.push(quota);
+                }
+            }
+        }
+        assert!(seen.len() > 1, "CONTROL: a layer moves the quota");
+    }
+
+    /// A set admits a statement where the resolution of a set that states it alone selects it, and
+    /// is left as it was, byte for byte, by every other: each value of each policy of the build,
+    /// and names no table has. Turned red by an `admit` that keeps a policy only the build decides
+    /// or a value its domain leaves out, or one that writes before it judged.
+    #[test]
+    fn a_set_admits_what_the_resolution_selects_and_keeps_its_bytes_from_the_rest() {
+        let (mut admitted, mut refused) = (0, 0);
+        for entry in &POLICIES {
+            let policy = entry.id().as_bytes();
+            let mut held = PolicySet::new();
+            for value in entry.values() {
+                let mut alone = PolicySet::new();
+                alone
+                    .state(Statement::new(entry.id(), value))
+                    .expect("the build has the policy and the value");
+                let selects = write_policy_set(&mut SessionPolicy::defaults(), &alone).is_ok();
+                let before = held;
+                let admits = held.admit(policy, value.as_bytes());
+                assert_eq!(admits, selects, "{} {value}", entry.id());
+                assert_eq!(held, if selects { alone } else { before }, "{}", entry.id());
+                admitted += usize::from(selects);
+                refused += usize::from(!selects);
+            }
+            let before = held;
+            for value in [&b""[..], b"no-such-value", b"\xff\xfe", policy] {
+                assert!(!held.admit(policy, value), "{}", entry.id());
+            }
+            assert_eq!(held, before, "{}", entry.id());
+        }
+        assert!(admitted > 0, "CONTROL: a later stage decides some policy");
+        assert!(refused > 0, "CONTROL: the build decides some policy alone");
+        let mut none = PolicySet::new();
+        for policy in [&b""[..], b"no-such-policy", b"\xff\xfe", b"key-se"] {
+            assert!(!none.admit(policy, b"open"));
+        }
+        assert_eq!(none, PolicySet::new());
     }
 
     /// A set keeps the last value stated of a policy, where a slice refuses the second statement;

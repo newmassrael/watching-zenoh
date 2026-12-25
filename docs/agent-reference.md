@@ -111,12 +111,15 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   `tools/wz-verify` and each gate held to its reads; E, zenoh-pico's programs and the
   conformance suite's upper tester against wz's pico library; C1ut, the suite's upper testers
   above every library; Z8c, upstream's own tests over the cooperative engine, whose report comes
-  back beside the answer), each by what it reads, in the set
+  back beside the answer; C1zen and C1cap, the shards Layer C1 leaves out), each by what it
+  reads, in the set
   `[checks.postsubmit-lanes]`, one turn at a time. `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
   line names each red gate. `[checks.postsubmit-legs]`
   judges the test legs of C1bnl, and between 01:00 and 07:00 in Korea as many of
-  those that owe an answer as the night has hours for. bx keeps the answers with
+  those that owe an answer as the night has hours for. `[checks.postsubmit-rest]` goes
+  round the other lanes that the hosted night does not run, the longest unjudged first
+  (`docs/verdicts-in-the-fleet.md` § 8). bx keeps the answers with
   the queue's record, and `scripts/land.sh` prints what is red there after
   each submission, as `--status` does: each red unit of either set with the
   landings since it last passed and the item and branch of each, of a form

@@ -44,6 +44,7 @@
 "z_bytes_from_str 3 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_bytes_from_str 4 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_bytes_from_str 4 sentinel" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+"z_bytes_get_contiguous_view 0 scene-refused" = "stronger crates/wz-integration-tests/tests/system/files/pico_refused_values_twice_and_diff.rs::a_refused_value_is_null_on_wz_and_as_the_program_left_it_on_zenoh_pico"
 "z_bytes_get_contiguous_view 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_bytes_get_contiguous_view 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_bytes_get_contiguous_view 1 loan-of-gravestone" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -692,6 +693,11 @@
 "z_declare_queryable 5 member-out-of-range" = "exempt no member of a z_queryable_options_t of this build has a range"
 "z_declare_queryable 5 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_queryable 5 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+
+# Read by a subscriber: a message whose fragments all came is not handed on where the last fragment of
+# the message before it was lost, so one loss takes two messages.
+"z_declare_subscriber 0 scene-first-fragment-after-a-gap" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `if (!consecutive && _z_wbuf_len(dbuf) > 0) {` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {` by crates/wz-integration-tests/tests/it/files/fragment_rx_twice_and_diff.rs::a_first_after_a_gap_is_lost_on_zenoh_pico_alone_on_wz_and_on_the_original switched by `fragment-first-after-gap` = `restart`"
+"z_declare_subscriber 0 scene-fragment-missing" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_MESSAGE_DESERIALIZATION_FAILED;` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `// Defrag errors don't close transport` by crates/wz-integration-tests/tests/system/files/pico_missing_fragment_twice_and_diff.rs::a_missing_fragment_costs_its_message_alone_on_wz"
 "z_declare_subscriber 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_subscriber 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_subscriber 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -863,6 +869,7 @@
 "z_info_links_options_default 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_info_links_options_default 1 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_info_peers_zid 0 scene-client-of-a-peer" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `if (_Z_RC_IN_VAL(zs)->_mode != Z_WHATAMI_PEER) {` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `* Fetches Zenoh IDs of all connected peers.` by crates/wz-integration-tests/tests/system/files/pico_node_lists_twice_and_diff.rs::a_client_lists_the_peer_it_dialled_as_each_library_does"
+"z_info_peers_zid 0 scene-peer-of-a-client" = "pico-defect `vendor/zenoh-pico/src/transport/unicast.c` @ `callback->call(&id, ctx);` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `* Fetches Zenoh IDs of all connected peers.` by crates/wz-integration-tests/tests/system/files/pico_node_lists_twice_and_diff.rs::a_peer_lists_no_client_that_dialled_it_on_wz_alone"
 "z_info_peers_zid 1 boundary" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `if (_Z_RC_IN_VAL(zs)->_mode != Z_WHATAMI_PEER) {` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `* Fetches Zenoh IDs of all connected peers.` by crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_info_peers_zid 1 live-empty" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `if (_Z_RC_IN_VAL(zs)->_mode != Z_WHATAMI_PEER) {` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `* and to be dropped before this function exits.` by crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_info_peers_zid 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -1212,6 +1219,16 @@
 # unread, an OpenSyn of a node that saw no InitAck opens the accept another node's InitSyn began.
 "z_open 0 scene-foreign-cookie" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_initial_sn_rx = tmsg._body._open._initial_sn;` against `vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @ `The cookie MUST be the same received in the` by crates/wz-integration-tests/tests/it/files/handshake_cookie_twice_and_diff.rs::another_cookie_opens_a_session_on_zenoh_pico_alone_on_wz_and_on_the_original switched by `handshake-cookie` = `drawn`"
 
+# The one-thread build's `zp_send_keep_alive`, which the reference, built with threads, has not, on
+# the session of a listener nobody dialled: zenoh-pico writes the KeepAlive on its listening socket
+# and answers -100, and wz has no link to write one on and answers 0.
+"z_open 0 scene-listener-keep-alive" = "pico-defect `vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `to execute the send for.` by crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs::the_program_driven_reads_answer_as_zenoh_pico_does"
+
+# The one-thread build's `zp_read` of all there is, with four packets on the link. zenoh-pico handles
+# the first and empties the buffer at the next read, so the three that came in with it are lost; wz
+# hands the four.
+"z_open 0 scene-packets-together" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_zbuf_reset(&ztu->_common._zbuf);` against `vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `Read a single packet instead of the whole buffer` by crates/wz-integration-tests/tests/system/files/pico_single_read_twice_and_diff.rs::a_read_hands_the_packets_asked_for_on_wz_alone"
+
 # An InitAck of a wider resolution than offered, and a message that is no InitAck: both libraries
 # answer z_open the same code, and wz tells the listener INVALID in a Close, where zenoh-pico writes
 # nothing. A listener over datagrams then holds its place until its own deadline.
@@ -1225,6 +1242,13 @@
 # one handshake's time leaves the second endpoint undialled in wz and in zenoh. Unstated, wz and the
 # reference try both once and open at 10 s.
 "z_open 0 scene-silent-endpoint-first" = "pico-defect `vendor/zenoh-pico/src/net/session.c` @ `if (!_z_backoff_sleep(&now, timeout_ms, &sleep_ms)) {` against `vendor/zenoh-pico/docs/config.rst` @ `Zenoh-Pico tries them until one succeeds or the configured timeout expires.` by crates/wz-integration-tests/tests/system/files/pico_open_answers_twice_and_diff.rs::a_silent_endpoint_holds_an_open_to_its_timeout"
+
+# The one-thread build's `zp_read` with `single_read`. zenoh-pico decodes a frame whose payload stays
+# a view of the decoding function's own, handles it once that function has returned, and moves past
+# its header alone: built as the reference is, it answers 0 and then -97 and hands no sample. wz hands
+# one packet a read, and the messages of one packet together. A session a thread of the library reads
+# has no such option.
+"z_open 0 scene-single-read" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_z_zbuf_t zbuf = _z_zbuf_view(&ztu->_common._zbuf, to_read);` against `vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `Read a single packet instead of the whole buffer` by crates/wz-integration-tests/tests/system/files/pico_single_read_twice_and_diff.rs::a_read_hands_the_packets_asked_for_on_wz_alone"
 
 # A number is kept: with `tout=400` an idle read the program makes waits 404 to 407 ms on zenoh-pico
 # and 400 ms on wz. In a session a thread of the library reads, it reaches nothing a program or a
@@ -1680,6 +1704,9 @@
 "z_sample_timestamp 1 loan-of-gravestone" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_sample_timestamp 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_sample_timestamp 1 typical" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+"z_scout 0 scene-interface-the-host-has-not" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `_z_scout(what, zid, &mcast_locator, timeout, __z_hello_handler, wrapped_ctx, callback->_this._val.drop, ctx);` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `if scouting was successfully triggered,` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::a_scout_of_a_host_with_no_interface_is_refused_by_wz_alone"
+"z_scout 0 scene-locator-it-cannot-ask-on" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `_z_scout(what, zid, &mcast_locator, timeout, __z_hello_handler, wrapped_ctx, callback->_this._val.drop, ctx);` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `if scouting was successfully triggered,` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::a_scout_on_a_locator_it_cannot_ask_on_is_refused_by_wz_alone"
+"z_scout 0 scene-no-interface-to-ask-by" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `_z_scout(what, zid, &mcast_locator, timeout, __z_hello_handler, wrapped_ctx, callback->_this._val.drop, ctx);` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `if scouting was successfully triggered,` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::a_scout_of_a_host_with_no_interface_is_refused_by_wz_alone"
 "z_scout 0 scene-unreadable-number" = "stronger crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs::a_scouts_config_numbers_are_read_whole_or_refused"
 "z_scout 1 gravestone" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_scout 1 live" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -1767,6 +1794,7 @@
 "z_subscriber_options_default 1 member-out-of-range" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_subscriber_options_default 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_subscriber_options_default 1 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+"z_time_now_as_str 0 scene-away-from-utc" = "pico-defect `vendor/zenoh-pico/src/system/unix/system.c` @ `ts = *localtime(&tv.tv_sec);` against `commons/zenoh-util/src/time_range.rs` @ `which must be a UTC` by crates/wz-integration-tests/tests/system/files/pico_wall_time_twice_and_diff.rs::the_time_written_before_a_z_is_utc_on_wz_alone"
 "z_timestamp_id 1 all-ones" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_timestamp_id 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_timestamp_id 1 typical" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"

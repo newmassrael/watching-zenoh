@@ -312,8 +312,10 @@ import textwrap
 from collections.abc import Callable
 from typing import NamedTuple
 
-# The siblings this module imports where it needs them.
+# The siblings, most of them imported where they are needed.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DECL =ROOT / "deploy" / "wz-config.toml"
@@ -425,257 +427,6 @@ COPYRIGHT = "SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael"
 # ---------------------------------------------------------------------------------------------
 # the reader
 # ---------------------------------------------------------------------------------------------
-
-
-# A key of a table header as the reader takes it: bare, or quoted with no escape in it.
-TOML_HEADER_KEY = r"[A-Za-z0-9_-]+|'[^'\n]*'|\"[^\"\\\n]*\""
-
-
-def _header_key(written: str) -> str:
-    """The key a header names: a quoted one without its quotes."""
-    return written[1:-1] if written[:1] in ("'", '"') else written
-
-
-_INLINE_KEY = re.compile(r"\s*([A-Za-z0-9_-]+)\s*=\s*")
-_INLINE_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
-_INLINE_INTEGER = re.compile(r"-?[0-9]+(?![0-9A-Za-z_.:+-])")
-_INLINE_BOOLEAN = re.compile(r"(?:true|false)(?![A-Za-z0-9_-])")
-
-
-def _inline_value(text: str, at: int, number: int) -> tuple[object, int]:
-    """The value of `text` that starts at `at` past any blank, of the shapes an inline table holds
-    (`read_decl_toml`), and where it ends: a basic string, an integer, a boolean, an inline table
-    of bare keys, each once, to such values, or an array of such values, the last comma there or
-    not."""
-    at = len(text) - len(text[at:].lstrip())
-    if text.startswith("{", at):
-        table: dict = {}
-        at = len(text) - len(text[at + 1:].lstrip())
-        if text.startswith("}", at):
-            return table, at + 1
-        while True:
-            key = _INLINE_KEY.match(text, at)
-            if key is None:
-                raise ValueError(f"line {number}: an inline table's key is bare: {text[at:]!r}")
-            if key.group(1) in table:
-                raise ValueError(f"line {number}: key `{key.group(1)}` of an inline table is set twice")
-            table[key.group(1)], at = _inline_value(text, key.end(), number)
-            at = len(text) - len(text[at:].lstrip())
-            if text.startswith(",", at):
-                at += 1
-                continue
-            if text.startswith("}", at):
-                return table, at + 1
-            raise ValueError(f"line {number}: an inline table's entries are parted by commas and it "
-                             f"closes on its line: {text[at:]!r}")
-    if text.startswith("[", at):
-        items: list = []
-        at += 1
-        while True:
-            at = len(text) - len(text[at:].lstrip())
-            if text.startswith("]", at):
-                return items, at + 1
-            item, at = _inline_value(text, at, number)
-            items.append(item)
-            at = len(text) - len(text[at:].lstrip())
-            if text.startswith(",", at):
-                at += 1
-            elif not text.startswith("]", at):
-                raise ValueError(f"line {number}: an array's elements are parted by commas and it "
-                                 f"closes on its line: {text[at:]!r}")
-    for shape, read in ((_INLINE_STRING, json.loads), (_INLINE_INTEGER, int),
-                        (_INLINE_BOOLEAN, lambda word: word == "true")):
-        found = shape.match(text, at)
-        if found:
-            return read(found.group(0)), found.end()
-    raise ValueError(f"line {number}: not a string, an integer, a boolean, an inline table or an "
-                     f"array: {text[at:]!r}")
-
-
-def _inline_line(rest: str, number: int) -> object:
-    """The value `rest`, the whole of what follows a key's `=` on line `number`: an inline table
-    or an array of inline tables (`_inline_value`), nothing after it."""
-    value, end = _inline_value(rest, 0, number)
-    if rest[end:].strip():
-        raise ValueError(f"line {number}: something follows an inline value: {rest[end:].strip()!r}")
-    return value
-
-
-#: How many texts `read_decl_toml` keeps the reading of: more than a run over one tree asks again and
-#: again (the declaration, the registers and their pending records), and few enough that one over
-#: many commits holds little.
-TOML_TEXTS_KEPT = 64
-
-
-@functools.lru_cache(maxsize=TOML_TEXTS_KEPT)
-def _toml_read(text: str) -> bytes:
-    """`_read_toml` of `text`, as bytes a caller's copy is made from."""
-    return pickle.dumps(_read_toml(text), pickle.HIGHEST_PROTOCOL)
-
-
-def read_decl_toml(text: str) -> dict:
-    """The TOML of `text` (`_read_toml`), a copy of the caller's own: one text is read once a process
-    however many ask, since one run resolves many builds from one declaration."""
-    return pickle.loads(_toml_read(text))
-
-
-def _read_toml(text: str) -> dict:
-    """The declaration file's TOML, read without `tomllib`.
-
-    `tomllib` is stdlib from python 3.11 and the hosted floor is 3.10, so importing it died in
-    Layer C0 on the first hosted run of the reader this one grew from. The declaration uses one
-    small shape and this reads exactly that: `[table]` and `[[array of tables]]` headers, and
-    `[array.table]`, a table of the last element of an array of tables opened before it (a
-    profile's `[profile.policies]`), or of a table, which it defines when nothing has, as TOML
-    does (a cargo configuration's `[target.<triple>]`), and so on for a header of more keys, each
-    key before the last a table it defines when nothing has (a cargo configuration's
-    `[profile.<name>.package.<crate>]`); a header's key bare, or quoted with no
-    escape in it (`[target.'cfg(unix)']`), the quotes not part of it; `key = value` on ONE
-    line, the value a string, an integer, a boolean, an array of strings or a non-empty array of
-    integers (a limit's `range`), or an inline table of bare keys, each once, to strings, integers,
-    booleans, inline tables and arrays of them (a policy's `wire_codes`), or an array of such tables
-    (an action's `sources` in bx.toml), each on its line; an
-    array of strings that runs over lines, its strings parted by commas, as many to a line as the lines
-    hold, the last comma there or not, whether its first string is on the line of its `[` or after it
-    (a Cargo.lock's `dependencies`, which `derived_merge.py` reads with this, or bx.toml's
-    `[land.merge.<name>] paths`, which `merge_keeps_parents_gate.py` reads); a `'''`
-    literal string whose lines run to the closing `'''` (the newline right after the opening
-    delimiter is not part of it, as TOML says), or one closed on the line it opens (`'''text'''`,
-    with no `'''` inside); a one-line literal string `'...'` with no `'` in it (a regular
-    expression of bx.toml, `kconfig_tool_prefix`); `#` comments on lines of their own. Anything else is refused by line
-    number rather than skipped, so the file cannot grow a shape this reader silently drops.
-    `--selftest` holds it to `tomllib` wherever the interpreter has one.
-
-    It is the repository's one reader of TOML for a script that runs on the floor interpreter:
-    a ledger round's descriptor (`round_descriptor.py`) and the cargo configuration files a size
-    case names (`capability_cost_gate.read_config_tables`) are read with it too.
-    """
-    root: dict = {}
-    table = root
-    lines = text.splitlines()
-    number = 0
-    while number < len(lines):
-        raw = lines[number]
-        number += 1
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        header = re.fullmatch(rf"\[\[({TOML_HEADER_KEY})\]\]|\[({TOML_HEADER_KEY})\]", line)
-        if header:
-            if header.group(1) is not None:
-                name = _header_key(header.group(1))
-                tables = root.setdefault(name, [])
-                if not isinstance(tables, list):
-                    raise ValueError(f"line {number}: `[[{name}]]` names a key set before it as "
-                                     "no array of tables")
-                table = {}
-                tables.append(table)
-            else:
-                name = _header_key(header.group(2))
-                table = root.setdefault(name, {})
-                if not isinstance(table, dict):
-                    raise ValueError(f"line {number}: `[{name}]` names a key set before it as "
-                                     "no table")
-            continue
-        sub = re.fullmatch(rf"\[((?:{TOML_HEADER_KEY})(?:\.(?:{TOML_HEADER_KEY}))+)\]", line)
-        if sub:
-            keys = [_header_key(key) for key in re.findall(TOML_HEADER_KEY, sub.group(1))]
-            owner = root
-            for depth, key in enumerate(keys[:-1]):
-                node = owner.setdefault(key, {})
-                if isinstance(node, list):
-                    node = node[-1] if node else None
-                if not isinstance(node, dict):
-                    raise ValueError(f"line {number}: `[{'.'.join(keys)}]` names a value at "
-                                     f"`{'.'.join(keys[:depth + 1])}`, not a table or an array of tables")
-                owner = node
-            child = keys[-1]
-            if child in owner:
-                raise ValueError(f"line {number}: `{child}` of `{'.'.join(keys[:-1])}` is set twice")
-            table = owner[child] = {}
-            continue
-        pair = re.fullmatch(r"([A-Za-z0-9_-]+)\s*=\s*(.+)", line)
-        if not pair:
-            raise ValueError(f"line {number}: not a shape this reader knows: {line!r}")
-        key, rest = pair.group(1), pair.group(2)
-        if rest == "'''":
-            start = number
-            body: list[str] = []
-            while number < len(lines) and lines[number] != "'''":
-                body.append(lines[number])
-                number += 1
-            if number == len(lines):
-                raise ValueError(f"line {start}: a ''' string is never closed")
-            number += 1
-            value: object = "\n".join(body) + "\n"
-        elif re.fullmatch(r"'''(?:(?!''').)*'''", rest):
-            value = rest[3:-3]
-        elif rest.startswith("'''"):
-            raise ValueError(f"line {number}: a ''' string opens a line of its own")
-        elif re.fullmatch(r"'[^'\n]*'", rest):
-            value = rest[1:-1]
-        elif rest.startswith("{") or re.match(r"\[\s*\{", rest):
-            # An inline table on one line (a policy's `wire_codes`), or an array of them (bx.toml's
-            # `sources` of an action).
-            value = _inline_line(rest, number)
-        else:
-            try:
-                value = json.loads(rest)
-            except ValueError:
-                if not rest.startswith("["):
-                    raise ValueError(
-                        f"line {number}: value is not a one-line string, integer, boolean or array"
-                    ) from None
-                value, number = _string_array_lines(lines, number, rest[1:])
-            # `true` and `false` are spelled alike in TOML and JSON; a bool is an int to Python, so it
-            # is named first and on purpose.
-            if not (
-                isinstance(value, (bool, str, int))
-                or (isinstance(value, list) and all(isinstance(x, str) for x in value))
-                or (isinstance(value, list) and value
-                    and all(isinstance(x, int) and not isinstance(x, bool) for x in value))
-            ):
-                raise ValueError(f"line {number}: value is not a string, integer, boolean, string "
-                                 "array or integer array")
-        if key in table:
-            raise ValueError(f"line {number}: key `{key}` is set twice")
-        table[key] = value
-    return root
-
-
-_ARRAY_STRING = re.compile(r'\s*("(?:[^"\\\n]|\\.)*")\s*(,?)')
-
-
-def _string_array_lines(lines: list[str], opened: int, first: str) -> tuple[list[str], int]:
-    """The strings of the array whose `[` opens on line `opened` (1-based), `first` being what
-    follows the `[` there, and the line of the `]` that closes it: strings parted by commas, as
-    many to a line as the lines hold, the last comma there or not."""
-    items: list[str] = []
-    parted = True
-    for number in range(opened, len(lines) + 1):
-        text = (first if number == opened else lines[number - 1]).strip()
-        at = 0
-        while at < len(text):
-            if text[at] == "]":
-                if text[at + 1:].strip():
-                    raise ValueError(f"line {number}: something follows the `]` that closes an array: "
-                                     f"{text[at + 1:].strip()!r}")
-                return items, number
-            m = _ARRAY_STRING.match(text, at)
-            if m is None:
-                raise ValueError(f"line {number}: an element of an array that runs over lines is a "
-                                 f"string: {text[at:]!r}")
-            if not parted:
-                raise ValueError(f"line {number}: no comma parts this element from the one before it")
-            item = json.loads(m.group(1))
-            if not isinstance(item, str):
-                raise ValueError(f"line {number}: an element of an array that runs over lines is a string")
-            items.append(item)
-            parted = m.group(2) == ","
-            at = m.end()
-            while at < len(text) and text[at].isspace():
-                at += 1
-    raise ValueError(f"line {opened}: an array that runs over lines is never closed")
 
 
 class DeclarationRefused(ValueError):
@@ -3549,9 +3300,18 @@ def validate_limits(limits: list[dict]) -> list[str]:
 
 POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
+# Who does what a policy says once a session's router speaks for it: one of the words, or the
+# values the router does as.
+ON_NODE_KEY = "on_node"
+ON_NODE_WORDS = ("session", "router", "any")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "defect", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis"}
+               "original_default", "defect", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis",
+               ON_NODE_KEY}
+
+# The crates whose sources are the router: a policy one of them reads is the router's
+# (`router_policy_findings`).
+ROUTER_CRATES = ("wz-router-core", "wz-routing-graph", "wz-node-time")
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3582,6 +3342,66 @@ def policy_binding_problems(pid: str, pol: dict) -> list[str]:
     elif mutability is not None and "boundary" in pol:
         out.append(f"{where}: `boundary` is stated only by a 'quiescent' policy; its `mutability` "
                    f"is {mutability!r}")
+    return out
+
+
+def on_node_problems(pid: str, pol: dict) -> list[str]:
+    """Who does what a policy says once the session's router speaks for it (`on_node`): the
+    session, the router, the router in a way no value asks to be otherwise, or the values the
+    router does as, some of the policy's and not all of them. Every policy states it: one that did
+    not would be a value a node was told and does not run."""
+    where = f"policy `{pid}`"
+    if ON_NODE_KEY not in pol:
+        return [f"{where}: it states no `{ON_NODE_KEY}`, who does what it says once the session's "
+                f"router speaks for it: one of {', '.join(ON_NODE_WORDS)}, or the values the "
+                "router does as"]
+    said = pol[ON_NODE_KEY]
+    if isinstance(said, str):
+        return [] if said in ON_NODE_WORDS else [
+            f"{where}: `{ON_NODE_KEY}` is {said!r}, one of {', '.join(ON_NODE_WORDS)} or a list"]
+    values = policy_values(pol)
+    if (not isinstance(said, list) or not said or len(set(map(str, said))) != len(said)
+            or any(v not in values for v in said)):
+        return [f"{where}: `{ON_NODE_KEY}` lists values of the policy, each once: {', '.join(values)}"]
+    if len(said) == len(values):
+        return [f"{where}: `{ON_NODE_KEY}` lists every value, which is `any`"]
+    return []
+
+
+def on_node_bits(pol: dict) -> int:
+    """The values of `pol` a session may run and become a node, a bit for each by its place."""
+    said = pol[ON_NODE_KEY]
+    values = policy_values(pol)
+    return sum(1 << at for at, value in enumerate(values) if isinstance(said, str) or value in said)
+
+
+def router_sources() -> dict[str, str]:
+    """What each source of the router (`ROUTER_CRATES`) but its tests says outside its comments."""
+    out: dict[str, str] = {}
+    for crate in ROUTER_CRATES:
+        for path in sorted((ROOT / "crates" / crate / "src").rglob("*.rs")):
+            rel = path.relative_to(ROOT)
+            if "tests" in path.stem or path.stem.startswith("test_") or "tests" in rel.parts:
+                continue
+            out[str(rel)] = re.sub(r"(?m)^\s*//.*$", "", path.read_text(encoding="utf-8"))
+    return out
+
+
+def router_policy_findings(policies: list[dict], sources: dict[str, str]) -> list[str]:
+    """Each policy's `on_node` against what the router's sources read: a policy that is the
+    router's is read there, by its accessor or by its type, and one that is not is read nowhere
+    in it."""
+    out: list[str] = []
+    for pol in policies:
+        pid = pol["id"]
+        reads = re.compile(rf"\.\s*{snake(pid)}\(\)|\bpolicy::{camel(pid)}\b")
+        readers = [name for name, text in sources.items() if reads.search(text)]
+        if pol[ON_NODE_KEY] == "router" and not readers:
+            out.append(f"policy `{pid}`: `{ON_NODE_KEY}` is 'router', and no source of "
+                       f"{', '.join(ROUTER_CRATES)} reads it")
+        elif pol[ON_NODE_KEY] != "router" and readers:
+            out.append(f"policy `{pid}`: {', '.join(readers)} reads it, so its `{ON_NODE_KEY}` is "
+                       f"'router', not {pol[ON_NODE_KEY]!r}")
     return out
 
 
@@ -3976,6 +3796,7 @@ def validate_policies(policies: list[dict], catalog_version: int) -> list[str]:
                                f"its choices")
                 out += wire_code_problems(pid, pol, choices)
         out += package_item_problems(pid, pol)
+        out += on_node_problems(pid, pol)
         if not isinstance(pol.get("upstream"), str) or not pol["upstream"].strip():
             out.append(f"policy `{pid}`: it does not say what upstream does; a behaviour that "
                        "departs from no upstream behaviour is a capability or a defect, not a policy")
@@ -8570,6 +8391,25 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
             "/// compiler specializes that reader and writer into, a body of code for each policy."]
     out += per_policy_table_rust(pols, "static HELD_AT: [HeldAt; POLICY_COUNT] =",
                                  lambda pol: f"field_held!({camel(pol['id'])}, {snake(pol['id'])})")
+    out += ["",
+            "/// The values of each policy a session may run and become a node, a bit for each by its place",
+            "/// among the policy's values, in the order of [`SnapshotField`]: every value but where the router",
+            "/// does as some of them alone (`on_node` of the declaration), which",
+            "/// [`SessionPolicy::kept_from_node`] reads."]
+    out += per_policy_table_rust(pols, "pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] =",
+                                 lambda pol: f"{on_node_bits(pol):#b}")
+    # A policy of a capability the build leaves out runs its first value and has no row.
+    alone = [pol for pol in pols if carrier_feature(pol) is not None and not on_node_bits(pol) & 1]
+    out += ["",
+            "/// The policies the build has no row of, as it does not carry their capability, whose one value",
+            "/// keeps a session from becoming a node."]
+    if alone:
+        out += ["pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &["]
+        for pol in alone:
+            out += [f'    #[cfg(not(feature = "{carrier_feature(pol)}"))]', f'    "{pol["id"]}",']
+        out += ["];"]
+    else:
+        out += ["pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[];"]
     out += ["", "/// Each policy's names ([`PolicyValue::NAMES`]), in the order of [`SnapshotField`]."]
     out += per_policy_table_rust(pols, "const NAME_PARTS: [&str; POLICY_COUNT] =",
                                  lambda pol: f"{camel(pol['id'])}::NAMES")
@@ -11562,6 +11402,7 @@ def cmd_check() -> int:
                     decl["caps"], manifest_package(ROOT / "crates" / crate / "Cargo.toml"),
                     path.parent.name, manifest_features(path))
         findings += host_reach_findings(*host_graph())
+        findings += router_policy_findings(decl["policies"], router_sources())
         findings += check_original_features(
             decl, core_feats, {crate: stand_in_of(crate) for crate in ORIGINAL_STAND_INS.values()})
     except (KeyError, OSError) as exc:
@@ -11844,6 +11685,7 @@ binding = "live"
 mutability = "quiescent"
 boundary = "the next time the link opens"
 wire = "visible"
+on_node = "session"
 since = 3
 help = '''
 How the wire is set.
@@ -11859,6 +11701,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = ["on"]
 since = 3
 help = '''
 Flush early.
@@ -13185,10 +13028,10 @@ def cmd_selftest() -> int:
     other_reading = read_decl_toml(SAMPLE)
     other_reading["limit"][0]["help"] = "changed"
     other_reading["limit"].append({})
-    read_before = _toml_read.cache_info().misses
+    read_before = decl_toml._toml_read.cache_info().misses
     expect("a text asked for again is not read again, and each caller's reading is its own to change",
            read_decl_toml(SAMPLE) == sample != other_reading
-           and _toml_read.cache_info().misses == read_before)
+           and decl_toml._toml_read.cache_info().misses == read_before)
     expect("a text the reader refuses is refused each time it is asked for",
            _refuses_toml("a = 1\na = 2") and _refuses_toml("a = 1\na = 2"))
     sdecl = {"limits": sample["limit"]}
@@ -13686,6 +13529,26 @@ def cmd_selftest() -> int:
            policy_refused('boundary = "the next time the link opens"\n', "", "states its `boundary`"))
     expect("a live policy that changes at once, with no boundary, validates",
            validate_decl(read_decl_toml(with_policy.replace(quiescent, 'mutability = "hot"\n'))) == [])
+    # Who does what a policy says once the session's router speaks for it (`on_node`).
+    expect("a policy that does not say who does it on a node is refused",
+           policy_refused('on_node = "session"\n', "", "policy `wire-mode`: it states no `on_node`"))
+    expect("a word that says no one is refused",
+           policy_refused('on_node = "session"', 'on_node = "nobody"', "`on_node` is 'nobody'"))
+    expect("a list of what a node does as names values of the policy, each once and not all",
+           policy_refused('on_node = ["on"]', 'on_node = ["loud"]', "`on_node` lists values")
+           and policy_refused('on_node = ["on"]', 'on_node = ["on", "on"]', "`on_node` lists values")
+           and policy_refused('on_node = ["on"]', "on_node = []", "`on_node` lists values")
+           and policy_refused('on_node = ["on"]', 'on_node = ["off", "on"]', "which is `any`"))
+    rpolicies = emit_rust_policies(pdecl)
+    expect("each policy's row says which of its values a session becomes a node with",
+           "pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [0b111, 0b10];\n" in rpolicies)
+    on_router = [{**p, ON_NODE_KEY: "router"} for p in pdecl["policies"]]
+    reads_both = {"a.rs": "if policy.eager_flush() {}\nuse x::policy::WireMode;\n"}
+    expect("a policy is the router's exactly where the router's sources read it",
+           router_policy_findings(on_router, reads_both) == []
+           and router_policy_findings(pdecl["policies"], {"a.rs": "fn other() {}"}) == []
+           and len(router_policy_findings(on_router, {"a.rs": "fn eager_flush_of() {}"})) == 2
+           and len(router_policy_findings(pdecl["policies"], reads_both)) == 2)
     # A policy that turns on what a capability's code carries (`capability`).
     carried_bare = with_policy.replace('kconfig = "WZ_POLICY_EAGER_FLUSH"\n',
                                        'kconfig = "WZ_POLICY_EAGER_FLUSH"\ncapability = "a"\n')
@@ -13700,6 +13563,11 @@ def cmd_selftest() -> int:
         '\n[policy.original_default]\nzenoh-pico = "on"\nzenoh = "off"\n')
     expect("a bool policy that turns on a declared capability's code validates",
            validate_decl(read_decl_toml(carried_text)) == [])
+    expect("a policy of a capability the build leaves out keeps every session off a node where its "
+           "first value does",
+           "pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[];\n" in rpolicies
+           and '= &[\n    #[cfg(not(feature = "carries-a"))]\n    "eager-flush",\n];\n' in
+               emit_rust_policies(decl_of(read_decl_toml(carried_text))))
     expect("a policy that turns on a capability the declaration does not have is refused",
            any("`capability` is 'zz', which names no declared capability" in p
                for p in validate_decl(read_decl_toml(carried_text.replace('capability = "a"',
@@ -13744,6 +13612,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "any"
 since = 3
 help = '''
 Close early.

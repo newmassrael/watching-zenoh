@@ -463,19 +463,19 @@ impl Taker<'_> {
 /// each Hello the window takes kept there, run on the calling thread to the end of the budget on `clock`, as zenoh-pico's
 /// scout runs `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @
 /// `while (z_clock_elapsed_ms(&start) < timeout) {`). Sockets that do not open are a window
-/// nobody answers: nothing sent, nothing recorded, no wait.
+/// nobody answers: nothing sent, nothing recorded, no wait. Whether they opened.
 #[cfg(feature = "scout-datagram")]
 pub(crate) fn scout_once<T: LookupSockets>(
     clock: &dyn ClockSource,
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
     table: &mut HelloTable<'_>,
-) {
+) -> bool {
     let mut place = MaybeUninit::<Option<T>>::uninit();
     // SAFETY: the place is this frame's, laid out as the port's sockets are, holds no value, and
     // outlives the port's place, which alone reaches it.
     let at = unsafe { PortPlace::over(LookupPort::of::<T>(), NonNull::from(&mut place).cast()) };
-    run_on(&at, clock, ask, sockets, table);
+    run_on(&at, clock, ask, sockets, table)
 }
 
 /// [`scout_once`] over the sockets at `at`: one body for every type of sockets.
@@ -486,19 +486,20 @@ fn run_on(
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
     table: &mut HelloTable<'_>,
-) {
+) -> bool {
     let windows = Windows {
         exit_on_first: false,
         again: false,
     };
     let Some(mut scouting) = Scouting::begin(at, ask, sockets, ask.zid, windows, clock.now_us())
     else {
-        return;
+        return false;
     };
     let (mut takes, bytes) = table.reading();
     while scouting.step(at, &mut takes, bytes, clock.now_us()) {
         at.wait(IDLE_WAIT_MS);
     }
+    true
 }
 
 #[cfg(all(test, feature = "std", feature = "scout-datagram"))]

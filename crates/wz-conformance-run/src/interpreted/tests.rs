@@ -94,6 +94,8 @@ faults! {
     EndsTwice,
     /// It answers a Close with none, which it need not.
     EndsUnsaid,
+    /// It holds nothing of what it declared for an Interest once it has read the one of mode final.
+    ForgetsTold,
     /// It indicates a reply that is an error as one that is a sample.
     GivesErrorAsSample,
     /// It gives every reply and every end to the first of its gets that has not ended.
@@ -121,6 +123,8 @@ faults! {
     KeepsByFrames,
     /// It sends a KeepAlive before its Join.
     KeepsFirst,
+    /// It goes on telling what follows an Interest after the Interest of mode final.
+    KeepsInterest,
     /// It sends no KeepAlive.
     KeepsNothing,
     /// It keeps the last link it took, and no other.
@@ -135,6 +139,8 @@ faults! {
     LeaseInSeconds,
     /// It leaves what follows a KeepAlive in its batch.
     LeavesAfterKeepAlive,
+    /// It leaves the attachment of a reply that deletes unsent.
+    LeavesAttachment,
     /// It is done with a session its peer closed, and leaves the link.
     LeavesLink,
     /// It does not hold what its peer declared.
@@ -215,6 +221,12 @@ faults! {
     SpeaksClosed,
     /// It sends a message of a session on a link that has none.
     SpeaksUnopened,
+    /// It sends what its user stamped with no timestamp.
+    StampsNothing,
+    /// It stamps a put with its user's timestamp, and a delete with none.
+    StampsOnlyPuts,
+    /// It stamps with a time of its own what its user gave one.
+    StampsOwnTime,
     /// Its puts carry no quality of service.
     StatesNoQos,
     /// Its Join states no sizes, which is as good as the default ones.
@@ -227,6 +239,8 @@ faults! {
     TakesAnyMember,
     /// It takes a Frame of every sequence number but the last one it took.
     TakesBehind,
+    /// It takes an Interest of mode current alone, or of mode future alone, for none.
+    TakesBothModes,
     /// It takes what the first write of a batch held for the whole batch.
     TakesFirstWrite,
     /// It takes what it had of a message its peer gave up.
@@ -245,6 +259,10 @@ faults! {
     TakesRepeated,
     /// It opens over an InitAck wider than its InitSyn.
     TakesWider,
+    /// It tells what follows an Interest under the Interest's id.
+    TellsLaterUnderId,
+    /// It tells nothing of what follows an Interest.
+    TellsNothingLater,
     /// It undeclares every entity it has.
     UndeclaresAll,
     /// It names an undeclared entity by no key expression, which it need not.
@@ -278,6 +296,11 @@ struct Implementation {
     listens: bool,
     /// Its subscribers, queryables and tokens.
     entities: Vec<Entity>,
+    /// Whether it took the OpenSyn of its peer.
+    established: bool,
+    /// Each Interest of its peer's in what follows, by its id, with the kind it asks for and what
+    /// the keys it matches begin with.
+    interests: Vec<(u8, u8, String)>,
     /// The sequence number of the next Frame or Fragment it sends.
     numbered: u8,
     /// The largest sequence number of its session.
@@ -313,6 +336,8 @@ struct Entity {
     /// The id it declared it under.
     id: u8,
     key: String,
+    /// Whether it told its peer of it, and will of its end.
+    told: bool,
 }
 
 const SUBSCRIBER: u8 = 0x02;
@@ -328,6 +353,8 @@ struct Get {
 }
 
 const ZID: [u8; 4] = [1, 2, 3, 4];
+/// The time of the timestamps it makes, which takes the nine bytes of a clock's.
+const STAMP_TIME: u64 = 0x6a4f_5c28_8000_0001;
 /// The resolutions and the batch size of the InitSyn: 32 bits each, and 2048.
 const SIZES: [u8; 3] = [0x0a, 0x00, 0x08];
 const COOKIE: usize = 32;
@@ -464,13 +491,37 @@ impl Implementation {
         (0x60, of_text(scope, after))
     }
 
-    /// Sends a Push of `payload` on `key`, with the extensions `extensions`.
-    fn pushes(&mut self, now: Instant, key: &str, extensions: &[u8], payload: &[u8]) {
-        if self.fault == Fault::SendsNothing {
-            return;
-        }
-        let (flags, key) = self.names(now, key);
-        let extended = if extensions.is_empty() { 0 } else { 0x80 };
+    /// The timestamp a command gives, as a body carries it: none where it gives none.
+    fn stamped(&self, time: Option<&[u8]>, id: Option<&[u8]>, deletes: bool) -> Vec<u8> {
+        let (Some(time), Some(id)) = (time, id) else {
+            return Vec::new();
+        };
+        let (eight, id) = (time[1..9].try_into().unwrap(), read_octets(id));
+        assert_eq!(time[0], 0x1b, "a time of eight bytes");
+        let time = u64::from_be_bytes(eight);
+        let time = match self.fault {
+            Fault::StampsNothing => return Vec::new(),
+            Fault::StampsOnlyPuts if deletes => return Vec::new(),
+            Fault::StampsOwnTime => time + 1,
+            _ => time,
+        };
+        // Eight bytes of seven bits each and a mark that more follow, then one of eight bits.
+        let mut octets: Vec<u8> = (0..8).map(|at| (time >> (7 * at)) as u8 | 0x80).collect();
+        octets.push((time >> 56) as u8);
+        octets.push(u8::try_from(id.len()).unwrap());
+        [octets, id].concat()
+    }
+
+    /// Sends a Push of `payload` on `key`, with the extensions `extensions` and the timestamp
+    /// `stamp`, where there is one.
+    fn puts_on(
+        &mut self,
+        now: Instant,
+        key: &str,
+        extensions: &[u8],
+        stamp: &[u8],
+        payload: &[u8],
+    ) {
         let mut payload = payload.to_vec();
         if self.fault == Fault::SendsOther {
             payload[0] ^= 1;
@@ -480,15 +531,20 @@ impl Implementation {
             0 => vec![length],
             high => vec![length | 0x80, high],
         };
-        let mut message = [
-            &[0x1d | flags | extended],
-            &key[..],
-            extensions,
-            &[0x01],
-            &length,
-            &payload,
-        ]
-        .concat();
+        let head = if stamp.is_empty() { 0x01 } else { 0x21 };
+        let put = [&[head], stamp, &length, &payload].concat();
+        self.pushes(now, key, extensions, &put);
+    }
+
+    /// Sends a Push of the Put or the Del `body` on `key`, with the extensions `extensions`.
+    fn pushes(&mut self, now: Instant, key: &str, extensions: &[u8], body: &[u8]) {
+        if self.fault == Fault::SendsNothing {
+            return;
+        }
+        let (flags, key) = self.names(now, key);
+        let extended = if extensions.is_empty() { 0 } else { 0x80 };
+        let head = [0x1d | flags | extended];
+        let mut message = [&head, &key[..], extensions, body].concat();
         if self.fault == Fault::SharesBatch {
             let final_interest = [0x19, 1];
             message.extend(final_interest);
@@ -496,15 +552,15 @@ impl Implementation {
         self.frames(now, &message);
     }
 
-    fn answers_request(&mut self, now: Instant, request: u8, key: &str, payload: &[u8]) {
+    /// Answers the Request `request` with a Reply of the Put or the Del `body` on `key`.
+    fn answers_request(&mut self, now: Instant, request: u8, key: &str, body: &[u8]) {
         let (flags, key) = self.names(now, key);
         let request = match self.fault {
             Fault::AnswersOtherId => request + 2,
             _ => request,
         };
-        let length = u8::try_from(payload.len()).unwrap();
         let head = [0x1b | flags, request];
-        let message = [&head[..], &key, &[0x04, 0x01, length], payload].concat();
+        let message = [&head[..], &key, &[0x04], body].concat();
         self.frames(now, &message);
         if self.fault == Fault::AnswersTwice {
             self.frames(now, &message);
@@ -725,7 +781,7 @@ impl Implementation {
         }
         if holds("hello") {
             let (version, name) = (text("tmp_version"), text("implementation"));
-            let record: [&[u8]; 5] = [&[0xa2], &version, &[4], &name, &text("made")];
+            let record: [&[u8]; 5] = [&[0xa2], &version, &[5], &name, &text("made")];
             self.answers(now, "hello_reply", &record);
         } else if holds("listen_on") {
             self.listens = true;
@@ -784,7 +840,7 @@ impl Implementation {
                 _ => Some((keyexpr, payload)),
             };
             if let Some((keyexpr, payload)) = staged {
-                self.pushes(now, &keyexpr, &[], &payload);
+                self.puts_on(now, &keyexpr, &[], &[], &payload);
             }
         } else if holds("SESSION_CLOSE") {
             if self.fault != Fault::ClosesUnsaid {
@@ -797,7 +853,7 @@ impl Implementation {
             self.confirms(now, number, 0);
             if let (Fault::ClosesFirst, Some((keyexpr, payload))) = (self.fault, self.staged.take())
             {
-                self.pushes(now, &keyexpr, &[], &payload);
+                self.puts_on(now, &keyexpr, &[], &[], &payload);
             }
         } else if holds("PUBLISHER_PUT") {
             self.confirms(now, number, 0);
@@ -807,7 +863,31 @@ impl Implementation {
                 Fault::StatesOtherQos => &[0x21, 0x1d],
                 _ => &[0x21, 0x1a],
             };
-            self.pushes(now, "a/b", qos, &payload);
+            let stamp = self.stamped(after("timestamp_time"), after("timestamp_id"), false);
+            self.puts_on(now, "a/b", qos, &stamp, &payload);
+        } else if holds("PUBLISHER_DELETE") {
+            self.confirms(now, number, 0);
+            let stamp = self.stamped(after("timestamp_time"), after("timestamp_id"), true);
+            let head = if stamp.is_empty() { 0x02 } else { 0x22 };
+            self.pushes(now, "a/b", &[], &[&[head], &stamp[..]].concat());
+        } else if holds("TIMESTAMP_NEW") {
+            let (of, to) = (text("result"), text("sequence_number"));
+            let (id, time) = (text("timestamp_id"), text("timestamp_time"));
+            let made = STAMP_TIME.to_be_bytes();
+            let record: [&[u8]; 11] = [
+                &[0xa4],
+                &of,
+                &[0],
+                &id,
+                &[0x44],
+                &ZID,
+                &time,
+                &[0x1b],
+                &made,
+                &to,
+                &[number],
+            ];
+            self.answers(now, "confirm", &record);
         } else if holds("QUERY_REPLY") {
             self.confirms(now, number, 0);
             let request = self.request_of(after("query").unwrap()[0]);
@@ -816,8 +896,19 @@ impl Implementation {
             if self.fault == Fault::EndsFirst {
                 self.frames(now, &[0x1a, request]);
             }
+            let body = if holds("sample_kind") {
+                let attachment = after("attachment").map(read_octets).unwrap();
+                let length = u8::try_from(attachment.len()).unwrap();
+                match self.fault {
+                    Fault::LeavesAttachment => vec![0x02],
+                    _ => [&[0x82, 0x42, length], &attachment[..]].concat(),
+                }
+            } else {
+                let length = u8::try_from(payload.len()).unwrap();
+                [&[0x01, length], &payload[..]].concat()
+            };
             if self.fault != Fault::SendsNothing {
-                self.answers_request(now, request, &keyexpr, &payload);
+                self.answers_request(now, request, &keyexpr, &body);
             }
         } else if holds("QUERY_END") {
             self.confirms(now, number, 0);
@@ -853,14 +944,27 @@ impl Implementation {
             Fault::RepeatsId => 1,
             _ => u8::try_from(self.entities.len()).unwrap() + 1,
         };
-        if !self.listens && made && self.fault != Fault::SendsNothing {
-            self.tells(now, kind, id, &keyexpr);
+        let interest = self.interested(kind, &keyexpr);
+        let asked = !self.listens || interest.is_some();
+        let told = (asked || self.established && self.tells_unasked_too())
+            && made
+            && self.fault != Fault::SendsNothing;
+        match interest {
+            Some(interest) if self.fault == Fault::TellsLaterUnderId => {
+                self.tells_under(now, interest, kind, id, &keyexpr);
+            }
+            _ if told => self.tells(now, kind, id, &keyexpr),
+            _ => {}
+        }
+        if told && self.fault == Fault::DeclaresTwice {
+            self.tells(now, kind, id + 0x10, &keyexpr);
         }
         self.entities.push(Entity {
             handle: self.handle,
             kind,
             id,
             key: keyexpr,
+            told,
         });
     }
 
@@ -868,6 +972,21 @@ impl Implementation {
     fn tells(&mut self, now: Instant, kind: u8, id: u8, keyexpr: &str) {
         let (flags, key) = self.names(now, keyexpr);
         self.frames(now, &[&[0x1e, kind | flags, id], &key[..]].concat());
+    }
+
+    /// Sends the declaration of an entity under the id of the Interest `interest`.
+    fn tells_under(&mut self, now: Instant, interest: u8, kind: u8, id: u8, keyexpr: &str) {
+        let (flags, key) = self.names(now, keyexpr);
+        let head = [0x3e, interest, kind | flags, id];
+        self.frames(now, &[&head[..], &key].concat());
+    }
+
+    /// The id of the Interest of its peer's that asks for what follows of the kind `kind` on
+    /// `keyexpr`.
+    fn interested(&self, kind: u8, keyexpr: &str) -> Option<u8> {
+        let mut interests = self.interests.iter();
+        let of = interests.find(|(_, of, before)| *of == kind && keyexpr.starts_with(before))?;
+        Some(of.0)
     }
 
     /// Whether it tells a peer that opened its session what it declared without being asked.
@@ -884,6 +1003,9 @@ impl Implementation {
         let told: Vec<_> = entities
             .map(|of| (of.kind, of.id, of.key.clone()))
             .collect();
+        for entity in &mut self.entities {
+            entity.told = true;
+        }
         for (kind, id, key) in told {
             self.tells(now, kind, id, &key);
             if self.fault == Fault::DeclaresTwice {
@@ -904,6 +1026,7 @@ impl Implementation {
             _ => (its_id, its_key),
         };
         let undoes = self.entities[at].kind + 1;
+        let told = self.entities[at].told;
         // The wire expression extension, whose body is the flag N, no scope and the text.
         let length = u8::try_from(key.len()).unwrap() + 2;
         let keyed = [
@@ -917,8 +1040,8 @@ impl Implementation {
         }
         match self.fault {
             Fault::UndeclaresUntold => self.frames(now, &[0x1e, undoes, id]),
-            // The peer that asked for nothing was told of nothing.
-            _ if self.listens && !self.tells_unasked_too() => {}
+            // A peer that did not ask was told of nothing.
+            _ if !told => {}
             Fault::UndeclaresUnsaid => {}
             Fault::UndeclaresById => self.frames(now, &[0x1e, undoes, id]),
             Fault::DeclaresTwice => {
@@ -1049,21 +1172,48 @@ impl Implementation {
         of.expect("a query it indicated").1
     }
 
-    /// Answers the Interest `message`, current and future, in the subscribers or the queryables on
-    /// `a/**`.
+    /// Takes the Interest `message` in the subscribers, the queryables or the tokens on a key
+    /// expression that ends in the chunk `**`, and answers it where its mode is current.
     fn answers_interest(&mut self, message: &[u8], now: Instant) {
-        const CURRENT_AND_FUTURE: u8 = 0x79;
+        const CURRENT: u8 = 0x20;
+        const FUTURE: u8 = 0x40;
+        const FINAL: u8 = 0x19;
         const SUBSCRIBERS_ON_A_KEY: u8 = 0x32;
         // With the key expressions, whose declarations `names` makes as it needs them.
         const QUERYABLES_ON_A_KEY: u8 = 0x35;
-        assert_eq!(message[0], CURRENT_AND_FUTURE);
-        assert_eq!(message[3..], [0, 4, b'a', b'/', b'*', b'*']);
+        const TOKENS_ON_A_KEY: u8 = 0x38;
+        if message[0] == FINAL {
+            assert_eq!(message.len(), 2, "an id and nothing it asks for");
+            if self.fault != Fault::KeepsInterest {
+                self.interests.retain(|(id, ..)| *id != message[1]);
+            }
+            if self.fault == Fault::ForgetsTold {
+                for entity in &mut self.entities {
+                    entity.told = false;
+                }
+            }
+            return;
+        }
+        let (current, future) = (message[0] & CURRENT != 0, message[0] & FUTURE != 0);
+        assert_eq!(message[0] & !(CURRENT | FUTURE), FINAL);
+        assert_eq!(message[3..5], [0, 4], "a key expression written whole");
+        let before = std::str::from_utf8(&message[5..]).unwrap();
+        let before = before.strip_suffix("**").expect("what ends in **");
         let asked = match message[2] {
             SUBSCRIBERS_ON_A_KEY => SUBSCRIBER,
             QUERYABLES_ON_A_KEY => QUERYABLE,
+            TOKENS_ON_A_KEY => TOKEN,
             other => panic!("{other} is no kind a case asks for"),
         };
-        if self.fault == Fault::SendsNothing {
+        if self.fault == Fault::SendsNothing
+            || self.fault == Fault::TakesBothModes && !(current && future)
+        {
+            return;
+        }
+        if future && self.fault != Fault::TellsNothingLater {
+            self.interests.push((message[1], asked, before.to_string()));
+        }
+        if !current {
             return;
         }
         let interest = match self.fault {
@@ -1074,14 +1224,15 @@ impl Implementation {
         if self.fault == Fault::EndsFirst {
             self.frames(now, &ends);
         }
-        let entities = self.entities.iter().filter(|of| of.kind == asked);
-        let held: Vec<_> = entities.map(|of| (of.id, of.key.clone())).collect();
+        let every = self.fault == Fault::DeclaresUnmatched;
+        let entities = self.entities.iter_mut().filter(|of| of.kind == asked);
+        let mut held = Vec::new();
+        for entity in entities.filter(|of| every || of.key.starts_with(before)) {
+            entity.told |= future;
+            held.push((entity.id, entity.key.clone()));
+        }
         for (id, key) in held {
-            if key.starts_with("a/") || self.fault == Fault::DeclaresUnmatched {
-                let (flags, key) = self.names(now, &key);
-                let head = [0x3e, interest, asked | flags, id];
-                self.frames(now, &[&head[..], &key].concat());
-            }
+            self.tells_under(now, interest, asked, id, &key);
         }
         if !matches!(self.fault, Fault::EndsFirst | Fault::NeverEnds) {
             self.frames(now, &ends);
@@ -1113,6 +1264,7 @@ impl Implementation {
                 assert_eq!(message[1..4], [100, 1, COOKIE as u8]);
                 if message[4..] == cookie[..] || self.fault == Fault::TakesOtherCookie {
                     self.puts(now, &[0x62, 0x0a, 0x05]);
+                    self.established = true;
                     self.tells_unasked(now);
                 } else if self.fault == Fault::SpeaksUnopened {
                     self.puts(now, &[0x04]);
@@ -1121,7 +1273,7 @@ impl Implementation {
                 }
             }
             FRAME => {
-                assert!(matches!(message[1], 1 | 2), "from the initial number on");
+                assert!(matches!(message[1], 1..=6), "from the initial number on");
                 match message[2] & 0x1f {
                     INTEREST => self.answers_interest(&message[2..], now),
                     _ => self.takes(&message[2..], now),
@@ -1155,7 +1307,7 @@ impl Implementation {
                 };
                 let Some(reached) = self.reached(&key) else {
                     if self.fault == Fault::AnswersUnmatched {
-                        self.answers_request(now, message[1], &key, b"none");
+                        self.answers_request(now, message[1], &key, b"\x01\x04none");
                     }
                     return self.ends_request(now, message[1]);
                 };
@@ -1417,10 +1569,13 @@ impl SystemAdapter for Implementation {
     }
 }
 
-/// The answers of a pico-family build, but for the role of a router, which a made one takes too.
+/// The answers of a pico-family build, but for what a made one does too: it takes the role of a
+/// router, and answers the Interests it receives.
 fn answers() -> Pics {
     let mut answers = pics("pico");
-    answers.insert("T-ROLE-ROUTER".to_string(), PicsAnswer::Support(true));
+    for item in ["T-ROLE-ROUTER", "N-INTEREST"] {
+        answers.insert(item.to_string(), PicsAnswer::Support(true));
+    }
     answers
 }
 
@@ -1442,6 +1597,8 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         handle: 0,
         listens: false,
         entities: Vec::new(),
+        established: false,
+        interests: Vec::new(),
         named: Vec::new(),
         numbered: 5,
         largest: 0,

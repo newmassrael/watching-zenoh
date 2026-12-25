@@ -663,10 +663,15 @@ pub(super) type Replies = ();
 /// its record holds it and never moved: a row can be many kilobytes.
 pub(super) type FaceRow = wz_session_core::face_row::FaceRow<crate::FacePolicy, Replies>;
 
+/// The means of acknowledging the slices of shared memory a link's peer sends, shared with the link
+/// that opened it (`SessionLinkActions::shm_rx_handoff`), `None` where it opened none.
+#[cfg(feature = "transport-shm")]
+pub(crate) type LinkHandoff = Option<alloc::sync::Arc<dyn wz_session_core::extshm::ShmHandoff>>;
+
 /// What a face's tables read of the shared memory its peer names, as its link's session holds it:
-/// whether the two negotiated it, and the change in the means of acknowledging the peer's slices
-/// since it was last read (`SessionLinkActions::shm_take_handoff_update`), `None` for none, `Some`
-/// of the handoff opened or of none for the one withdrawn. Read off the link's session after each
+/// whether the two negotiated it, and the means of acknowledging the peer's slices, which stays the
+/// link's too: a routing node's records are read by its router alone, which acknowledges through the
+/// link (`SessionLinkActions::acknowledge_shm_slice`). Read off the link's session after each
 /// message of its handshake and written into the face's tables before the next record, as the
 /// tokio engine restamps its registries before each dispatch: the capability only goes down when a
 /// link comes up again, so a stamp kept from an earlier link would read a peer's segment it no
@@ -677,7 +682,7 @@ pub(crate) struct ShmStamp {
     /// The protocols the peer's reader resolves, `None` while no list is known: what a put counts
     /// the faces it sends a descriptor to by (`Session::plan_shm_uses`).
     pub(crate) protocols: Option<alloc::sync::Arc<[u32]>>,
-    pub(crate) handoff: Option<Option<alloc::sync::Arc<dyn wz_session_core::extshm::ShmHandoff>>>,
+    pub(crate) handoff: LinkHandoff,
 }
 
 #[cfg(feature = "transport-shm")]
@@ -687,7 +692,7 @@ impl ShmStamp {
     pub(crate) const UNNEGOTIATED: Self = Self {
         negotiated: false,
         protocols: None,
-        handoff: Some(None),
+        handoff: None,
     };
 
     /// What a group's face reads where the group is one of shared memory: every descriptor a
@@ -696,7 +701,7 @@ impl ShmStamp {
     pub(crate) const UNHANDED: Self = Self {
         negotiated: true,
         protocols: None,
-        handoff: Some(None),
+        handoff: None,
     };
 
     /// Write it into each table of `set` that reads a payload: its subscribers', its peer's
@@ -712,15 +717,19 @@ impl ShmStamp {
         set.peer.queries.set_shm_negotiated(negotiated);
         #[cfg(feature = "query")]
         set.replies.set_shm_negotiated(negotiated);
-        if let Some(handoff) = handoff {
-            set.peer
-                .subscribers_mut()
-                .set_shm_handoff_shared(handoff.clone());
-            #[cfg(feature = "query")]
-            set.replies.set_shm_handoff_shared(handoff.clone());
-            set.peer.queries.set_shm_handoff_shared(handoff);
-        }
+        acknowledge_through(set, handoff);
     }
+}
+
+/// Have each table of `set` that reads a payload acknowledge the peer's slices through `handoff`.
+#[cfg(feature = "transport-shm")]
+fn acknowledge_through(set: &mut FaceRow, handoff: LinkHandoff) {
+    set.peer
+        .subscribers_mut()
+        .set_shm_handoff_shared(handoff.clone());
+    #[cfg(feature = "query")]
+    set.replies.set_shm_handoff_shared(handoff.clone());
+    set.peer.queries.set_shm_handoff_shared(handoff);
 }
 
 /// Have each table of `set` that reads a payload read the shared memory its peer names through
@@ -2171,15 +2180,17 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
 
     #[cfg(feature = "key-matching-listener")]
     fn matching_declares(&self, plane: Plane, key: &str) -> bool {
+        // The router's own tables answer once it speaks for the session, by the same policy.
+        #[cfg(feature = "router")]
+        if let Some(routed) = self.routed {
+            #[cfg(test)]
+            self.looks.set(self.looks.get() + 1);
+            return routed.matches(plane, key);
+        }
         // The subscribers are counted one way under either value.
         let (true, Plane::Queryables { complete_required }) = (self.includes, plane) else {
             return self.declares(plane, key);
         };
-        // The router's own tables answer by its rule once it speaks for the session.
-        #[cfg(feature = "router")]
-        if self.routed.is_some() {
-            return self.declares(plane, key);
-        }
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
         let mut declared = false;
@@ -2452,6 +2463,21 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         }
     }
 
+    /// Have the tables of face `face` acknowledge the slices of the next record through `handoff`,
+    /// that of the link the record came in on: the counters a slice is owed are the ones the peer
+    /// named on that link, whatever other links carry the face
+    /// (`io/zenoh-transport/src/common/shm/interop.rs` @ `pub struct LinkShmHandoffConfig {`). The
+    /// tables are written only where another link's record came before it; the queries' stands for
+    /// each, as they are written together (`acknowledge_through`).
+    #[cfg(all(feature = "transport-shm", wz_face_joins))]
+    pub(super) fn acknowledge_by(&mut self, face: HeldFace, handoff: LinkHandoff) {
+        if let Some(set) = self.state.faces.set_mut(face) {
+            if !set.peer.queries.acknowledges_shm_through(handoff.as_ref()) {
+                acknowledge_through(set, handoff);
+            }
+        }
+    }
+
     /// Have the tables of face `face` take `event`, its link's report of how the build's key
     /// table is read (`FaceRow::follow_link`); a face the face table no longer holds takes
     /// nothing.
@@ -2697,47 +2723,6 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         true
     }
 
-    /// A linked client's Interest of face `face`, lent where its frame lies, which the session
-    /// answers none of: its FUTURE half kept, as `Self::step_link_answer` keeps one, and
-    /// nothing answered, for the router the session may make to hold with the face
-    /// (`PeerTables::hand_over`); its end retires what the face keeps of it. A face the face
-    /// table no longer holds keeps nothing.
-    #[cfg(feature = "keeps-client-interests")]
-    pub(super) fn keep_client_interest(
-        &mut self,
-        face: HeldFace,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-    ) {
-        use wz_session_core::wireexpr_resolve::ComposeRoom;
-        let Some(interest) = record.interest() else {
-            return;
-        };
-        let SessionState {
-            faces,
-            app,
-            #[cfg(all(test, feature = "std"))]
-            delivery,
-            ..
-        } = &mut *self.state;
-        let app: &mut App<Abi> = app;
-        let Some(set) = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut delivery.counts,
-            faces,
-            face,
-        ) else {
-            return;
-        };
-        set.peer.subscribers_mut().take_link_interest(
-            &mut app.tables,
-            interest,
-            record.sender(),
-            true,
-            wz_session_core::pubsub::OnLinkInterest::new(&mut |_, _| false),
-            app.room.buffer(&mut Default::default()),
-        );
-    }
-
     /// A peer's Interest of face `face`, lent where its frame lies, read for the key expressions
     /// its link is told (`key-declaration-demand`): one that asks for key expressions, later or
     /// now and later, handed to `note` with its key resolved through the peer's names and the
@@ -2861,21 +2846,22 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             .lend_in_place_apart(tables, record, key, &mut came.0)
     }
 
-    /// The key `parts` name on the link of face `face`, as [`Self::lend_push`] reads a Push's, `came`
-    /// written as there: for a Push known by its bytes but for its key (`repeats`). `None` where the
-    /// read of the whole Push is to say what becomes of it.
+    /// The key `parts` name on the link of face `face`, as [`Self::lend_push`] reads a Push's, told to
+    /// `told` where it lies, `came` written as there: for a Push known by its bytes but for its key
+    /// (`repeats`). What `told` answers; `None` where the read of the whole Push is to say what becomes
+    /// of it.
     #[cfg(wz_push_runs)]
-    pub(super) fn push_key<'r>(
+    pub(super) fn push_key<R>(
         &mut self,
         face: HeldFace,
-        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'r>,
-        key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
         came: &mut PushCame,
-    ) -> Option<&'r str> {
+        told: impl FnOnce(&str) -> R,
+    ) -> Option<R> {
         let (set, tables) = self.push_face(face, came)?;
         set.peer
             .subscribers_mut()
-            .key_in_place(tables, parts, key, &mut came.0)
+            .key_in_place(tables, parts, &mut came.0, told)
     }
 
     /// The face `face`, looked up once for a Push of it, and the tables its key is read against and

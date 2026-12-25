@@ -1266,6 +1266,60 @@ all. The names of a policy's values are passed over a word at a time. A limit's 
 over the words. The expected gain is 1,200 of the second session's open call (E), which loses by 114
 (M) where the open returns before its links.
 
+#### 7.3.7 A stated policy judged alone, in place (OD-2)
+
+At `64b3542ba49` `zext_config_set_policy` takes 1,525 in each session's prepare, 1,529 in the build
+of several threads (M), to write one byte. It copied what the config states of its policies, stated
+the one in the copy, composed the whole of the copy as the open does and moved it back:
+
+| what the call held | instructions there (M) | after |
+|---|---:|---|
+| `ValueNames::place_of` | 277 | stays: the value's name found |
+| `compose_snapshots` | 273 | goes |
+| the check of UTF-8 | 225 | goes: bytes are compared with bytes |
+| copies | 202 | go |
+| the statements of the document cloned | 183 | goes |
+| `PolicyEntry::place_by` | 172 | stays: the policy's name found |
+
+The composition selects each policy by that policy's row alone: whether a stage after the build
+decides it, and whether the build's domain has the value. No statement changes what is said of
+another, and every door keeps what composes, so the composition said again what the last door had
+said of all the rest. `PolicySet::admit` asks the two questions of the one row before it writes, so
+a refusal has nothing to put back and the config stays as it was byte for byte.
+
+A profile states limits as well, which the key ids of a document are counted against, so
+`zext_config_set_profile` still composes, until 7.3.8; it does so where the statements lie, and
+puts back the profile that was named, one word.
+
+One answer moves: a policy that is no UTF-8 beside a null value is `Z_ERR_NULL`, where the policy
+was judged first and answered `Z_ERR_CONFIG_INVALID_VALUE`. The expected gain is 880 of the call (E),
+in the prepare of every session.
+
+#### 7.3.8 A document judged as it is read, a profile when it is built (OD-3)
+
+At `759a5e3106c` a session's prepare under a profile whose document states a dictionary spends
+3,307 in `compose_snapshots`, in three calls (M): the profile's door, the document's and the open.
+In the plain cell the document's door alone composes, 331 (M). The composition writes both
+snapshots whole, and a door reads one answer of it: whether anything was refused. What it can
+still refuse, once each statement was judged by its own row, is two things.
+
+| what a door asked the composition | who answers now |
+|---|---|
+| is each policy and each limit of the text one the open selects | the reader, by the row it found the name in: `PolicySet::admit_once`, `LimitSet::admit` |
+| does the build have each value the profile states, and only a session's limits | the build: `Profile::composes`, a constant of the profile's row |
+| are the document's key ids within `MAX_SHARED_KEY_IDS` | `PlacedLayers::max_shared_key_ids`: that limit of the document, else of the profile, else the base's |
+
+- The first document a config is handed is read where the config holds it, and a refusal empties
+  the rows. What the config held was taken out of it and put back, and there is nothing to take
+  out before the first. A second document still sets the first aside, in a frame of its own.
+- The bodies that go: `resolve_snapshots` in the two doors, `DocumentRows::check_key_ids` with its
+  second judgement at the open, `PolicySet::state_once`, and `LimitSet::state` from every image.
+
+One answer moves: a document with two faults, a statement the build refuses and a `zext/e2e` of a
+shape this form does not take, is `Z_ERR_CONFIG_INVALID_VALUE`, where the second was judged first
+and answered `ZEXT_ERR_UNSUPPORTED`. The expected gain is about 640 of the document's 3,245 in the
+plain cell and 2,200 under a profile (E). What is left of the composition is the open's.
+
 ### 7.4 The rest of the cell, by owner
 
 | Item | Bytes | Owner, structure |

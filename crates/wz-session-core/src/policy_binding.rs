@@ -713,18 +713,25 @@ impl ValueNames {
         self.place_of(id).is_some()
     }
 
-    /// The place in the declaration's order of the value whose id is `id`: the one search of a
-    /// policy's values by an id, in a constant too. It compares each id as it reads it, so no byte
-    /// is read to find where an id ends and again to compare it.
+    /// The place in the declaration's order of the value whose id is `id`
+    /// ([`Self::place_of_bytes`]).
+    pub const fn place_of(&self, id: &str) -> Option<usize> {
+        self.place_of_bytes(id.as_bytes())
+    }
+
+    /// The place in the declaration's order of the value whose id's bytes are `id`: the one search
+    /// of a policy's values by an id, in a constant too. It compares each id as it reads it, so no
+    /// byte is read to find where an id ends and again to compare it. A reader of bytes no one
+    /// checked asks it as they are: those that are no UTF-8 are no id.
     // One body for every reader at run time, rather than the walk copied into each.
     #[inline(never)]
-    pub const fn place_of(&self, id: &str) -> Option<usize> {
+    pub const fn place_of_bytes(&self, id: &[u8]) -> Option<usize> {
         let Some((_, mut rest)) = self.names.as_bytes().split_at_checked(self.from as usize) else {
             return None;
         };
         let mut place = 0usize;
         while let [0, after @ ..] = rest {
-            if let Some([] | [0, ..]) = strip_name(after, id.as_bytes()) {
+            if let Some([] | [0, ..]) = strip_name(after, id) {
                 return Some(place);
             }
             rest = past_name(after);
@@ -1166,18 +1173,18 @@ impl PolicyEntry {
         order_of(&ids)
     }
 
-    /// The place in `table` of the policy whose id is `id`, found by the `order`
+    /// The place in `table` of the policy whose id's bytes are `id`, found by the `order`
     /// [`Self::order_by_id`] made of it: the one search of a table by an id at run time. An id's
     /// bytes are read only where the length its row holds is the one asked for.
     // One body for every reader, rather than the walk copied into each.
     #[inline(never)]
-    pub(crate) fn place_by(order: &[u8], table: &[Self], id: &str) -> Option<usize> {
+    pub(crate) fn place_by(order: &[u8], table: &[Self], id: &[u8]) -> Option<usize> {
         halve(order, |place| {
             let entry = table.get(place)?;
             Some(
                 usize::from(entry.id_len)
                     .cmp(&id.len())
-                    .then_with(|| entry.id_bytes().cmp(id.as_bytes())),
+                    .then_with(|| entry.id_bytes().cmp(id)),
             )
         })
     }
@@ -1251,6 +1258,29 @@ impl PolicyEntry {
     }
 }
 
+impl SessionPolicy {
+    /// The id of a policy whose value keeps the session from becoming a node, the first of them:
+    /// one the node's router does otherwise than the value says, which a session that became one
+    /// would state and not run. `None` for a session whose every value the router does, or leaves
+    /// to the session (`on_node` of the policy's declaration, `deploy/wz-config.toml`).
+    pub fn kept_from_node(&self) -> Option<&'static str> {
+        if let Some(uncarried) = crate::policy::OFF_NODE_UNCARRIED.first() {
+            return Some(uncarried);
+        }
+        crate::policy::POLICIES
+            .iter()
+            .zip(crate::policy::RUNS_ON_NODE.iter())
+            .find(|(entry, runs)| {
+                // Under the count of values, which a byte holds.
+                match 1u32.checked_shl(entry.field.held(self) as u32) {
+                    Some(value) => *runs & value == 0,
+                    None => true,
+                }
+            })
+            .map(|(entry, _)| entry.id())
+    }
+}
+
 /// The row ([`HeldAt`]) of the policy `$policy`, whose field of the snapshot is `$field`, made when
 /// the build is compiled: what the generated `SnapshotField::held_at` answers for each field.
 macro_rules! field_held {
@@ -1285,6 +1315,45 @@ pub(crate) fn held_at<P: PolicyField>(policy: &SessionPolicy) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session becomes a node only with the values its router does: each value of each policy,
+    /// selected alone over one that does become a node, keeps it from it exactly where the
+    /// declaration leaves the value out, and is named. A build that leaves out the answer to a
+    /// peer's Interest has no session that becomes one. Turned red by
+    /// `SessionPolicy::kept_from_node` that reads another policy's value, or passes over a
+    /// policy the build has no row of.
+    #[test]
+    fn a_value_the_router_does_not_do_keeps_a_session_from_a_node() {
+        use crate::policy::{InterestAnswer, OFF_NODE_UNCARRIED, POLICIES, RUNS_ON_NODE};
+        let mut node = SessionPolicy::defaults();
+        if node.select_interest_answer(InterestAnswer::On).is_err() {
+            assert_eq!(node.kept_from_node(), Some("interest-answer"));
+            return;
+        }
+        assert_eq!(OFF_NODE_UNCARRIED, [""; 0]);
+        assert_eq!(
+            node.kept_from_node(),
+            None,
+            "CONTROL: zenoh-pico's own else"
+        );
+        let mut kept = 0usize;
+        for (entry, runs) in POLICIES.iter().zip(RUNS_ON_NODE) {
+            for place in (0..entry.value_count()).filter(|&place| entry.allows(place)) {
+                let mut policy = node;
+                assert!(entry.select_place(&mut policy, place));
+                let runs_here = runs & (1 << place) != 0;
+                assert_eq!(
+                    policy.kept_from_node(),
+                    (!runs_here).then(|| entry.id()),
+                    "{} at {}",
+                    entry.id(),
+                    entry.value_in(&policy)
+                );
+                kept += usize::from(!runs_here);
+            }
+        }
+        assert_ne!(kept, 0, "a value keeps one");
+    }
 
     /// A three-value policy whose build leaves the middle value out.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1734,7 +1803,7 @@ mod tests {
     fn every_row_reads_its_names_back_by_place_and_by_id() {
         let table = &crate::policy::POLICIES;
         let order = PolicyEntry::order_by_id(table);
-        let place_in = |id: &str| PolicyEntry::place_by(&order, table, id);
+        let place_in = |id: &str| PolicyEntry::place_by(&order, table, id.as_bytes());
         assert_eq!(place_in(""), None);
         for (row, entry) in table.iter().enumerate() {
             let (id, values) = (entry.id(), entry.values());

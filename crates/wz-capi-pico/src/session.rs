@@ -75,7 +75,7 @@ use crate::result::{
 use wz_capi_coop::open_source::RowText;
 use wz_capi_coop::CoopConfig;
 #[cfg(not(feature = "multi-thread"))]
-use wz_capi_coop::{ReadTook, TransportHeld};
+use wz_capi_coop::ReadTook;
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -603,15 +603,9 @@ const fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::Grou
 /// handle. `policies` is what the config's doors stated (`ConfigState::policies`), written over
 /// the build's policies and the limits a session opens under ([`opening_limits`],
 /// [`PolicyStatements::compose_into`]); `Z_ERR_CONFIG_INVALID_VALUE` when the build refuses any of
-/// it. The doors check a change through this before they keep it, so they and the open cannot
-/// judge a config differently. Only the policies' doors, the scout and the tests resolve a config
-/// apart from an open, which composes in place through `resolve_open`.
-#[cfg(any(
-    test,
-    feature = "config-policy",
-    feature = "scout",
-    feature = "scout-mcu"
-))]
+/// it. Only the scout and the tests resolve a config apart from an open, which composes in place
+/// through `resolve_open`: a door judges a change by itself and composes nothing.
+#[cfg(any(test, feature = "scout", feature = "scout-mcu"))]
 pub(crate) fn resolve_snapshots(
     policies: &PolicyStatements,
 ) -> Result<(SessionPolicy, SessionLimits), ZResult> {
@@ -693,7 +687,7 @@ const _: () = assert!(
 
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
 /// returned, and the limits they state written over `limits` in place. The one composition the
-/// doors' check and the open share; on a refusal what was written is no resolution.
+/// scout and the open share; on a refusal what was written is no resolution.
 fn compose_snapshots(
     policies: &PolicyStatements,
     limits: &mut SessionLimits,
@@ -2394,18 +2388,18 @@ fn open_persistence(
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
         };
-        const RUN: core::ops::RangeInclusive<u8> =
-            Z_CONFIG_CONNECT_TIMEOUT_KEY..=Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
+        const FIRST: u8 = Z_CONFIG_CONNECT_TIMEOUT_KEY;
+        const LAST: u8 = Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
         let keys = [
             Z_CONFIG_LISTEN_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY,
             Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY,
         ];
-        debug_assert!(keys.iter().all(|key| RUN.contains(key)));
-        // Most configs state none of the four, which follow one another: one walk of the rows
-        // tells it.
-        if cfg.entries.holds_any(RUN) {
+        debug_assert!(keys.iter().all(|key| (FIRST..=LAST).contains(key)));
+        // Most configs state none of the four, which follow one another: one read of the keys'
+        // word tells it.
+        if cfg.entries.may_hold_any::<FIRST, LAST>() {
             keys.map(|key| cfg.get(key))
         } else {
             [None; 4]
@@ -3212,7 +3206,7 @@ mod open_persistence_tests {
         let judged_on = |listen: &str| {
             let mut cfg = config(&[(Z_CONFIG_LISTEN_KEY, listen)]);
             cfg.policies
-                .state_policy("listen-port-zero", "on")
+                .state_policy(b"listen-port-zero", b"on")
                 .expect("a policy of the build at a value of its domain");
             let open = open_config(&cfg).expect("a mode pico takes");
             let mut stated = crate::config_limits::Stated::OPENING;
@@ -3903,7 +3897,7 @@ mod read_open_tests {
         };
         assert_eq!(open(&cfg), Err(OpenRefused::UnpinnedGroup), "CONTROL");
         cfg.policies
-            .state_policy("multicast-link-requires-iface", "off")
+            .state_policy(b"multicast-link-requires-iface", b"off")
             .expect("a policy of the build at a value of its domain");
         #[cfg(feature = "multicast-transport")]
         assert_eq!(open(&cfg), Ok(true));
@@ -8868,13 +8862,10 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
 /// transport, one closed (its close let its links go) or a client's whose link is gone, answers
 /// `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, as zenoh-pico's does on a transport cleared
 /// (`vendor/zenoh-pico/src/transport/common/lease.c` @
-/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer whose listen came up holds the
-/// listener as its transport, as zenoh-pico's peer does, and sends nothing: zenoh-pico's writes the
-/// KeepAlive on its listening socket alone, which takes no write, and answers that send's failure,
-/// `_Z_ERR_TRANSPORT_TX_FAILED`, whether or not a peer dialled it
-/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). The leases of the peers
-/// that dialled it are the engine's step's to keep. A null session answers
+/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer that listens sends one to each
+/// node that dialled it, and has none to send while nobody did; zenoh-pico's writes it on its
+/// listening socket, which takes no write, and answers that send's failure: the cell
+/// `z_open 0 scene-listener-keep-alive`. A null session answers
 /// `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
@@ -8888,10 +8879,8 @@ pub unsafe extern "C" fn zp_send_keep_alive(
         };
         driven(handle, || {
             engine_ref(handle).make_first_step();
-            match engine_ref(handle).transport_held() {
-                TransportHeld::None => return Z_ERR_TRANSPORT_NOT_AVAILABLE,
-                TransportHeld::Listener => return crate::result::Z_ERR_TRANSPORT_TX_FAILED,
-                TransportHeld::Links => {}
+            if !engine_ref(handle).has_transport() {
+                return Z_ERR_TRANSPORT_NOT_AVAILABLE;
             }
             match handle.drive.send_keep_alive() {
                 Ok(()) => Z_OK,

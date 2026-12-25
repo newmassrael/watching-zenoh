@@ -1682,8 +1682,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held.question = gossip.question(place.id);
         }
         let asks = place.replay.asks();
+        #[cfg(feature = "interest-answer")]
+        let as_asked = told_as_asked(self.engine.asks_faces(), place.facts.get())
+            .then(|| place.row.peer.subscribers());
+        // Whether the peer was told the subscriber itself on this key, or its end is owed it.
+        #[cfg(feature = "interest-answer")]
+        let was_told = |kind: DeclaredKind, key: Option<&str>| {
+            kind != DeclaredKind::Subscriber
+                || as_asked.is_none_or(|peer| key.is_some_and(|key| peer.tells_itself(key)))
+        };
+        #[cfg(feature = "interest-answer")]
+        if let Some(peer) = as_asked {
+            peer.each_aggregate_told(&mut |id, key| {
+                held.declared.push(ToldBefore {
+                    kind: DeclaredKind::Subscriber.entity(),
+                    complete: false,
+                    id: u64::from(id),
+                    keyexpr: Some(key.to_owned()),
+                });
+            });
+        }
         super::tables(&self.app).each_told_to::<Delta<'_>>(at, &mut |row, said| {
             if !asks.asked(row, &said) {
+                return;
+            }
+            #[cfg(feature = "interest-answer")]
+            let told = match &said {
+                Change::Entity { kind, key, .. } => was_told(*kind, Some(key.text())),
+                Change::EntityGone { kind, key, .. } => was_told(*kind, *key),
+                _ => true,
+            };
+            #[cfg(feature = "interest-answer")]
+            if !told {
                 return;
             }
             match said {
@@ -1717,8 +1747,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Change::InterestEnds { id } => held.asked.push(id),
                 #[cfg(feature = "group")]
                 Change::InterestEnds { id, links, .. } => held.asked.extend(links.then_some(id)),
-                // A name of a key ends with the link and takes no number of an entity's.
-                Change::Keyexpr(..) | Change::KeyexprGone(_) | Change::Unnamed => {}
+                Change::Keyexpr(id, key) => held.named.push((id, key.to_owned())),
+                Change::KeyexprGone(id) => held.unnamed.push(id),
+                Change::Unnamed => {}
             }
         });
         held
@@ -2266,15 +2297,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "interest-answer")]
     pub(super) fn asks_faces(&self) -> bool {
         self.config.whatami != WhatAmI::Client && self.policy.interest_answer()
-    }
-
-    /// Whether the FUTURE Interests of a face whose peer is a client south of the session are kept
-    /// where it answers none (its policy `interest-answer` off), for the router the session may make to
-    /// hold with the face (`keeps-client-interests`): in a session that is no client itself, as
-    /// only a router or a peer has clients south of it.
-    #[cfg(feature = "keeps-client-interests")]
-    pub(super) fn keeps_client_interests(&self) -> bool {
-        self.config.whatami != WhatAmI::Client
     }
 }
 
@@ -3538,8 +3560,15 @@ fn asked_by<'r>(
     facts: Option<&super::UpFacts>,
     row: &'r mut super::registry::FaceRow,
 ) -> Option<wz_session_core::table_view::TableViewMut<'r, SubscriberPeer<crate::FacePolicy>>> {
-    let client = facts.is_some_and(|facts| facts.client_south);
-    (asks && client).then(|| row.peer.subscribers_mut())
+    told_as_asked(asks, facts).then(|| row.peer.subscribers_mut())
+}
+
+/// Whether the peer of a face is told a subscriber only where a FUTURE Interest its row keeps asks
+/// for it ([`asked_by`]). What it is not told counts as told in the tables, which owe it nothing
+/// of it, so what its peer holds is read through its Interests ([`Replays::held_by_peer`]).
+#[cfg(feature = "interest-answer")]
+fn told_as_asked(asks: bool, facts: Option<&super::UpFacts>) -> bool {
+    asks && facts.is_some_and(|facts| facts.client_south)
 }
 
 /// A change of the declarations offered a face's link, by the writer of what a face is owed

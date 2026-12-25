@@ -56,6 +56,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::Priority;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::tx_deadline::TxExpiry;
 
 use wz_host_sync::Mutex;
@@ -271,10 +272,18 @@ pub(super) struct RoutedMatches {
 }
 
 impl RoutedMatches {
-    /// Whether the router answered that a node other than this one declared what `plane` counts
-    /// on `key`: `false`, and the answer owed, for a key the router was not asked yet.
+    /// Whether the router answered that a write or a get of `plane` on `key` goes to a node other
+    /// than this one: `false`, and the answer owed, for a key the router was not asked yet.
     pub(super) fn declares(&self, plane: Plane, key: &str) -> bool {
-        self.answered(plane, key, None)
+        self.answered(sent_plane(plane), key, None)
+    }
+
+    /// Whether the router answered that a node other than this one declared what a matching status
+    /// of `plane` counts on `key`, by the node's `querier-matching-includes`: as
+    /// [`Self::declares`] for a key the router was not asked yet.
+    #[cfg(feature = "key-matching-listener")]
+    pub(super) fn matches(&self, plane: Plane, key: &str) -> bool {
+        self.answered(match_plane(plane), key, None)
     }
 
     /// Whether the router answered that the one node `node` names declared what `plane` counts
@@ -282,11 +291,11 @@ impl RoutedMatches {
     /// and the answer owed, for a key and a node the router was not asked yet.
     #[cfg(feature = "publish-target")]
     pub(super) fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
-        self.answered(plane, key, Some(node))
+        self.answered(sent_plane(plane), key, Some(node))
     }
 
-    fn answered(&self, plane: Plane, key: &str, node: Option<&[u8]>) -> bool {
-        let answered = self.answers.answered(match_plane(plane), key, node);
+    fn answered(&self, plane: MatchPlane, key: &str, node: Option<&[u8]>) -> bool {
+        let answered = self.answers.answered(plane, key, node);
         answered.unwrap_or_else(|| {
             self.owe();
             false
@@ -300,9 +309,19 @@ impl RoutedMatches {
 }
 
 /// What a write filter counts (`Session::filter_keys`).
-type FilterKey = (Plane, String, Option<SessionZid>);
+type FilterKey = (MatchPlane, String, Option<SessionZid>);
 
-/// What the router counts for a write filter of `plane`.
+/// What the router counts for a write filter of `plane` that an entity's writes or gets are held
+/// back by: the nodes they are sent to.
+fn sent_plane(plane: Plane) -> MatchPlane {
+    match plane {
+        Plane::Subscribers => MatchPlane::Subscribers,
+        Plane::Queryables { complete_required } => MatchPlane::Answering { complete_required },
+    }
+}
+
+/// What the router counts for a matching status of `plane`.
+#[cfg(feature = "key-matching-listener")]
 fn match_plane(plane: Plane) -> MatchPlane {
     match plane {
         Plane::Subscribers => MatchPlane::Subscribers,
@@ -397,7 +416,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
     fn match_answers(&self, keys: Vec<FilterKey>) -> Vec<MatchAnswer> {
         keys.into_iter()
             .map(|(plane, key, node)| {
-                let plane = match_plane(plane);
                 let declared = match &node {
                     Some(node) => self.router.matching_to(plane, &key, node.as_slice()),
                     None => self.router.matching(plane, &key, Locality::Remote),
@@ -508,8 +526,8 @@ unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceIo
     for CoopFace<L, C, Abi>
 {
-    fn peer_zid(&self) -> Option<Vec<u8>> {
-        self.read(|actions| actions.peer_zid()).flatten()
+    fn peer_zid(&self) -> Option<SessionZid> {
+        self.read(|actions| actions.peer_session_zid()).flatten()
     }
 
     fn peer_whatami_wire(&self) -> Option<u8> {
@@ -733,7 +751,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     wz_session_core::lifecycle_query::SessionTarget for CoopFace<L, C, Abi>
 {
     fn peer_zid(&self) -> Option<Vec<u8>> {
-        FaceIo::peer_zid(self)
+        FaceIo::peer_zid(self).map(|zid| zid.to_vec())
     }
 
     fn close_ordered(&self) -> bool {
@@ -791,6 +809,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.turned()
             .filter(|face| face.routed().load(Ordering::Relaxed))
             .count()
+    }
+
+    /// How many slices of shared memory the session sent on each link it holds that the link's
+    /// peer has not acknowledged, in the order of the faces' rows: what the counters the link
+    /// named in its Open message still count (`ShmAuthSegment::owed`).
+    #[cfg(all(test, feature = "transport-shm"))]
+    pub(crate) fn links_owed_shm(&self) -> Vec<u32> {
+        let segment = self
+            .live()
+            .and_then(|core| core.0.engine.transport.shm.clone())
+            .expect("the session offers shared memory");
+        self.turned()
+            .filter_map(|face| face.lend_actions(|actions| actions.link.tx.shm_handoff()))
+            .map(|handoff| {
+                handoff.map_or(0, |handoff| {
+                    let ids = handoff.counters();
+                    ids.iter().map(|id| segment.segment().owed(*id)).sum()
+                })
+            })
+            .collect()
     }
 
     /// Hand the engine's router each group the session joined as a face of its own
@@ -1503,12 +1541,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.tell_matching(changed);
     }
 
-    /// What each write filter of the session counts: its plane, its key and the one node it is
-    /// addressed to.
+    /// What each write filter of the session counts: its plane, a matching status's for the filter
+    /// of a listener on a key, its key and the one node it is addressed to.
     fn filter_keys(core: &EngineState<L, C, Abi>) -> Vec<FilterKey> {
         tables(&core.app)
             .kept_write_filter_rows()
-            .map(|(_, row)| (row.plane(), row.key().to_owned(), row.node()))
+            .map(|(_, row)| {
+                let plane = sent_plane(row.plane());
+                #[cfg(feature = "key-matching-listener")]
+                let plane = if row.is_key_listeners() {
+                    match_plane(row.plane())
+                } else {
+                    plane
+                };
+                (plane, row.key().to_owned(), row.node())
+            })
             .collect()
     }
 

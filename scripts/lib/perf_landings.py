@@ -163,7 +163,7 @@ import postsubmit_forms as turns  # noqa: E402
 import rust_comments  # noqa: E402
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, GitTree  # noqa: E402
 from red_life import git  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTER = "deploy/perf_landings.json"
@@ -189,7 +189,7 @@ JOURNAL = "landings.jsonl"
 BUILT_FROM = (
     "crates/", "out/", "vendor/", "third-party/", "configs/", ".cargo/", "rust-toolchain.toml",
     "deploy/wz-config.toml", "scripts/lib/capability_cost_gate.py", "scripts/lib/build_normalization.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py", "scripts/lib/wz_config.py",
 )
 #: How many landings a run looks back over.
 DEPTH = 400
@@ -1438,7 +1438,7 @@ def print_count_plan(root: Path, env: dict[str, str], reads: Callable[[GitTree],
     return turns.print_units(COUNTS_SET, env,
                              lambda tip, known, _: count_plan(root, tip, env.get(turns.BASE_ENV, ""), known, reads,
                                                           env.get(turns.UNIT_ENV, "")),
-                             hand=lambda: turns.by_hand(root, (), lambda _tip, _unit: [], every))
+                             lambda _names: COUNT_UNITS, hand=lambda: turns.by_hand(root, (), lambda _tip, _unit: [], every))
 
 
 class PairRead(NamedTuple):

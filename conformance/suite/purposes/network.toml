@@ -41,6 +41,34 @@ when = "The UT puts through the publisher."
 then = "The Push the LT reads carries its own network QoS extension (id 0x1) whose value is priority 2 with D and E set (0x1a); the Frame's QoS extension, the transport's priority channel, is not what this purpose reads."
 
 [[purpose]]
+id = "TP-PUSH-3"
+asks = [
+    { of = "B-PUT-3", words = ["A Put or a Del ... the id of its clock:"] },
+    { of = "B-PUT-1", words = ["Put: header flags T (bit 5, a timestamp follows)", "Then, when T is set, ... no length before the two;"] },
+    { of = "B-DEL-1", words = ["Del: header flags T (bit 5, a timestamp follows, as in B-PUT-1)", "Then the timestamp when T is set"] },
+    { of = "B-BODY-1", words = ["The body of a Push ... or one Del (id 0x02)"] },
+    { of = "B-ENC-1", words = ["A 64-bit value takes ... a continuation bit."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "PUBLISHER-DECLARE", "TIMESTAMP-NEW", "PUBLISHER-PUT", "PUBLISHER-DELETE"]
+with = "A session is established, the UT has declared a publisher on a/b and made a timestamp, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts through the publisher with the timestamp, then deletes with it."
+then = "The Put, and then the Del, that the LT reads carries the timestamp: its time and the id of its clock."
+
+[[purpose]]
+id = "TP-PUSH-4"
+asks = [
+    { of = "B-PUT-3", words = ["A Put or a Del ... gave no timestamp."] },
+    { of = "B-PUT-1", words = ["Put: header flags T (bit 5, a timestamp follows)", "Then, when T is set, ... no length before the two;"] },
+    { of = "B-DEL-1", words = ["Del: header flags T (bit 5, a timestamp follows, as in B-PUT-1)", "Then the timestamp when T is set"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "PUBLISHER-DECLARE", "TIMESTAMP-NEW", "PUBLISHER-PUT", "PUBLISHER-DELETE"]
+with = "A session is established, the UT has declared an advanced publisher on a/b and made a timestamp, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts through the publisher with the timestamp, then deletes with it."
+then = "The Put, and then the Del, that the LT reads carries the timestamp the UT gave, not one the advanced publisher made."
+
+[[purpose]]
 id = "TP-DECL-1"
 asks = [
     { of = "B-DECL-1", words = ["Declare: header flags", "and one declaration."] },
@@ -229,6 +257,21 @@ when = "The LT sends a Request with request id 5 whose key scope is that id, M c
 then = "The UT indicates one query on a/b."
 
 [[purpose]]
+id = "TP-REPLY-1"
+asks = [
+    { of = "B-REPLY-2", words = ["A Reply ... carries that attachment", "or its Del."] },
+    { of = "B-REPLY-1", words = ["Reply: header flags", "or one Del (B-BODY-1)."] },
+    { of = "B-DEL-1", words = ["and Z,", "and the extensions when Z is set:", "attachment id 0x2 byte sequence,"] },
+    { of = "B-BODY-1", words = ["and so is the body of a Reply.", "and bit 7 the flag Z ... its fixed fields)."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b, and the UT replies to the query it is indicated that a/b is deleted, with an attachment."
+then = "The LT reads a Response whose Reply holds a Del with an attachment extension (id 0x2) of the bytes the UT gave."
+
+[[purpose]]
 id = "TP-INT-1"
 asks = [
     { of = "B-INT-2", words = ["A node that receives an Interest", "or current and future, ... the same id."] },
@@ -239,10 +282,63 @@ asks = [
     { of = "B-NET-1", words = ["Interest 0x19", "Declare 0x1e"] },
 ]
 configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
 with = "The UT has opened a peer session that listens, declared subscribers on a/b and c/d, and the LT has established a session with it."
 when = "The LT sends an Interest of mode current and future, restricted to a/**, for subscribers, with interest id 9."
 then = "Of the Declares carrying interest id 9 the LT reads one of the subscriber on a/b and none of c/d, then the final declaration."
+
+[[purpose]]
+id = "TP-INT-2"
+asks = [
+    { of = "B-INT-2", words = ["of mode current", "answers with a Declare ... the same id."] },
+    { of = "B-INT-1", words = ["0b01 current", "bit 3 T (tokens)"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST and N-TOKEN"
+primitives = ["SESSION-OPEN", "TOKEN-DECLARE"]
+with = "The UT has opened a peer session that listens, declared liveliness tokens on a/b and c/d, and the LT has established a session with it."
+when = "The LT sends an Interest of mode current, restricted to a/**, for tokens, with interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads one of the token on a/b and none of c/d, then the final declaration."
+
+[[purpose]]
+id = "TP-INT-3"
+asks = [
+    { of = "B-INT-3", words = ["After an Interest of mode future, or current and future ... without an interest id"] },
+    { of = "B-INT-1", words = ["0b10 future"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE"]
+with = "The UT has opened a peer session that listens, the LT has established a session with it and sent an Interest for subscribers restricted to a/**, of mode future, and the implementation has read it."
+when = "The UT declares a subscriber on a/b and undeclares it; then the same on c/d, after an Interest of mode current and future restricted to c/**."
+then = "Each time the LT reads a Declare of the subscriber and then a Declare of the undeclaration of its id, each without an interest id."
+
+[[purpose]]
+id = "TP-INT-4"
+asks = [
+    { of = "B-INT-3", words = ["After an Interest of mode final ... for that Interest."] },
+    { of = "B-INT-1", words = ["0b00 final"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, the LT has established a session with it, sent an Interest for subscribers restricted to a/**, of mode future, with interest id 9, and read the declaration of the subscriber the UT then declared on a/b; the LT has sent an Interest of mode final with interest id 9, and the implementation has read it."
+when = "The UT declares a subscriber on a/c; the LT sends a Request on e/f with request id 8."
+then = "Before the ResponseFinal of request id 8 the LT reads no declaration of a subscriber."
+
+[[purpose]]
+id = "TP-INT-5"
+asks = [
+    { of = "B-INT-3", words = ["After an Interest of mode final with the same id", "It still sends a client ... to it before"] },
+    { of = "B-INT-1", words = ["0b00 final"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE"]
+with = "The UT has opened a peer session that listens, the LT has established a session with it, sent an Interest for subscribers restricted to a/**, of mode current and future, with interest id 9, and read the declaration of the subscriber the UT then declared on a/b; the LT has sent an Interest of mode final with interest id 9, and the implementation has read it."
+when = "The UT undeclares the subscriber; the LT sends a Request on e/f with request id 8."
+then = "Before the ResponseFinal of request id 8 the LT reads a Declare of the undeclaration of the id the subscriber was declared under, without an interest id."
 
 [[purpose]]
 id = "TP-KE-1"

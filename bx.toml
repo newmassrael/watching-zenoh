@@ -911,7 +911,18 @@ inputs = [
     "deploy/perf-pair.commit",
     "scripts/pico-compare.sh",
     "scripts/host-bench/**",
-    "scripts/lib/**",
+    "scripts/lib/*.py",
+    "scripts/lib/*.sh",
+    "scripts/lib/*.json",
+    "scripts/lib/*.tsv",
+    "scripts/lib/*.txt",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/fixtures.toml",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/lanes.toml",
+    "scripts/lib/nondefault_test_legs.toml",
+    "scripts/lib/pico_header_arms.toml",
     "scripts/provision-kconfiglib.sh",
     "scripts/requirements-kconfig.txt",
     "scripts/toolchain/cc/pin.json",
@@ -931,7 +942,18 @@ inputs = [
     "deploy/perf-pair.commit",
     "scripts/pico-compare.sh",
     "scripts/host-bench/**",
-    "scripts/lib/**",
+    "scripts/lib/*.py",
+    "scripts/lib/*.sh",
+    "scripts/lib/*.json",
+    "scripts/lib/*.tsv",
+    "scripts/lib/*.txt",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/fixtures.toml",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/lanes.toml",
+    "scripts/lib/nondefault_test_legs.toml",
+    "scripts/lib/pico_header_arms.toml",
     "scripts/provision-kconfiglib.sh",
     "scripts/requirements-kconfig.txt",
     "scripts/toolchain/cc/pin.json",
@@ -973,7 +995,7 @@ tools = ["kconfiglib", "cc"]
 run = "python3 scripts/lib/size_image.py build nostd products/size-nostd"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/nostd/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
-          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
 products = ["products/size-nostd"]
 cache = true
@@ -986,7 +1008,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 run = "python3 scripts/lib/size_image.py build pdef products/size-pdef"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/pdef/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
-          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
 products = ["products/size-pdef"]
 cache = true
@@ -999,7 +1021,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 run = "python3 scripts/lib/size_image.py build api products/size-api"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/api/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
-          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
 products = ["products/size-api"]
 cache = true
@@ -1012,7 +1034,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 run = "python3 scripts/lib/size_image.py build ship products/size-ship"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/ship/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "docs/abi", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
-          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py", "scripts/toolchain/cc/pin.json", "rust-toolchain.toml",
+          "scripts/lib/tool_memory.py", "scripts/lib/pinned_cc.py", "scripts/toolchain/cc/pin.json", "rust-toolchain.toml",
           "deploy/image_forms.toml"]
 products = ["products/size-ship"]
 cache = true
@@ -1045,7 +1067,18 @@ sources = [{ name = "tokio", git = "self", commit_file = "deploy/router-engines.
 inputs = [
     "deploy/router-engines.json",
     "scripts/host-bench/**",
-    "scripts/lib/**",
+    "scripts/lib/*.py",
+    "scripts/lib/*.sh",
+    "scripts/lib/*.json",
+    "scripts/lib/*.tsv",
+    "scripts/lib/*.txt",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/fixtures.toml",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/lanes.toml",
+    "scripts/lib/nondefault_test_legs.toml",
+    "scripts/lib/pico_header_arms.toml",
     "scripts/install-zenoh-c.sh",
     "scripts/install-zenoh-c-arm.sh",
     "scripts/toolchain/cc/pin.json",
@@ -1062,7 +1095,18 @@ sources = [{ name = "coop", git = "self", commit_file = "deploy/router-engines.j
 inputs = [
     "deploy/router-engines.json",
     "scripts/host-bench/**",
-    "scripts/lib/**",
+    "scripts/lib/*.py",
+    "scripts/lib/*.sh",
+    "scripts/lib/*.json",
+    "scripts/lib/*.tsv",
+    "scripts/lib/*.txt",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/fixtures.toml",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/lanes.toml",
+    "scripts/lib/nondefault_test_legs.toml",
+    "scripts/lib/pico_header_arms.toml",
     "scripts/install-zenoh-c.sh",
     "scripts/install-zenoh-c-arm.sh",
     "scripts/toolchain/cc/pin.json",
@@ -1596,7 +1640,6 @@ run = "python3 -I scripts/lib/sce_feature_model.py --write"
 inputs = [
     "crates/wz-session-core/Cargo.toml",
     "scripts/lib/sce_feature_model.py",
-    "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
 ]
 outputs = ["sources/features/wz-session-core.scxml"]
@@ -1652,7 +1695,7 @@ memory = { floor_mb = 2048, want_mb = 2048 }
 # <commit> --into <dir>`, which a planner calls for each commit whose units it needs
 # (runci_plan.py, PRODUCT_PARTED; lane_digest.py). The inputs are the models, the judge as
 # `sce-codegen` makes it, once for the fleet, the scripts that find it and the pinned SCE they name it
-# by, and the reader with the modules it imports and the memory table its hold reads. The
+# by, and the reader with the modules it imports. The
 # list is a function of them, so bx's two runs agree to the byte (`reproducible` unset). The memory is
 # `regen-codegen`'s, which runs the same program over every document of the sources.
 [actions.formal-units]
@@ -1672,7 +1715,6 @@ inputs = [
     "scripts/lib/plan_store.py",
     "scripts/lib/sce-codegen-oracle.sh",
     "scripts/lib/sce-codegen-store.sh",
-    "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
     "scripts/lib/vendored-oracle.sh",
     "vendor/sce/**",
@@ -1723,6 +1765,7 @@ inputs = [
     "scripts/lib/capi_c_wz_door_header.py",
     "scripts/lib/capi_headers.py",
     "scripts/lib/capi_library_build.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/drop_in_header_gate.py",
     "scripts/lib/elf_facts.py",
     "scripts/lib/gate_reason_claims.py",
@@ -1742,7 +1785,6 @@ inputs = [
     "scripts/lib/sce_feature_model.py",
     "scripts/lib/shipped_names.py",
     "scripts/lib/test_sources.py",
-    "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
     "scripts/lib/upstream_citation_anchor_gate.py",
     "scripts/lib/upstream_release_distance.py",
@@ -1773,8 +1815,8 @@ outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
 cache = true
-# The tool's own budget (scripts/lib/tool_budgets.toml) and the sixteenth bx's grant keeps back, by
-# which its probes run side by side; it held 1,071 MB with the compilers it runs (2026-12-10).
+# By this grant its probes run side by side (scripts/lib/jobs.py); it held 1,071 MB with the compilers it
+# runs (2026-12-10).
 memory = { floor_mb = 2560, want_mb = 2560 }
 
 # THE GATES BINARY OF tools/wz-verify, made once for its sources (docs/design/land-submit-side.md,
@@ -1841,7 +1883,6 @@ inputs = [
     "scripts/wz-verify.sh",
     "scripts/lib/*.py",
     "scripts/lib/*.sh",
-    "scripts/lib/tool_budgets.toml",
     "deploy/gate-landings.toml",
     "products/wz-verify",
 ]
@@ -1877,7 +1918,6 @@ inputs = [
     "scripts/lib/nondefault_test_legs.toml",
     "scripts/lib/c1cn_census_weights.tsv",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/test-sets/pending/*.txt",
            "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/pending/times/*.txt"]
@@ -1907,7 +1947,6 @@ inputs = [
     "scripts/lib/runci_sandbox.py",
     "scripts/lib/census_shard_plan.py",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/test-sets/shards/C1cn.txt"]
 cache = true
@@ -1928,9 +1967,8 @@ inputs = [
     "scripts/lib/size_register_gate.py",
     "scripts/lib/size_image.py",
     "scripts/lib/pinned_cc.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/size-steps/landed.toml", "deploy/size-steps/pending/*.toml"]
 when = ["deploy/size-steps/pending/*.toml"]
@@ -1944,8 +1982,8 @@ cache = true
 # receipt names the row it was read below and counts against no other, so the result is the same in
 # whatever order the items that carry it land. A person writes only a first row and a raised one, in
 # the table, which the filing reads. Run only where a candidate carries a receipt, and only here
-# (`BX_ACTION`); the inputs are what it reads and imports, the last three its reader of this file and the
-# memory it is held to.
+# (`BX_ACTION`); the inputs are what it reads and imports, the last two its reader of this file and what
+# holds a tool elsewhere.
 [actions.opcount-file]
 run = "python3 -I scripts/lib/opcount_lowered.py --file-pending"
 inputs = [
@@ -1956,9 +1994,8 @@ inputs = [
     "scripts/lib/row_table.py",
     "scripts/lib/opcount_ratchet.py",
     "scripts/host-bench/opcount_agree.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/opcount-ratchet/lowered.json", "deploy/opcount-ratchet/pending/*.json"]
 when = ["deploy/opcount-ratchet/pending/*.json"]
@@ -1968,16 +2005,15 @@ cache = true
 # and a landing that owes what main does not is refused. An item that must raise one carries a row that
 # says how many main does not have and why, and the filing writes deploy/counts/raised.toml whole with the rows of the
 # candidate, so the table holds one landing's and a row main holds is spent. Run only where a candidate
-# carries a row; the last three inputs are its reader of this file and the memory it is held to.
+# carries a row; the last two inputs are its reader of this file and what holds a tool elsewhere.
 [actions.counts-file]
 run = "python3 -I scripts/lib/held_counts.py --file-pending"
 inputs = [
     "deploy/counts/**",
     "scripts/lib/held_counts.py",
     "scripts/lib/tree_counts.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/counts/raised.toml", "deploy/counts/pending/*.toml"]
 when = ["deploy/counts/pending/*.toml"]
@@ -1988,16 +2024,15 @@ cache = true
 # item that carries what it read carries a mark of from when up to when, and the filing moves the row of
 # deploy/hosted-read/read.toml by each mark that starts where the row stands and deletes the marks, so
 # the row counts nothing an item that never landed read. Run only where a candidate carries a mark; the
-# last three inputs are the memory it is held to.
+# last two inputs are its reader of this file and what holds a tool elsewhere.
 [actions.hosted-read]
 run = "python3 -I scripts/lib/hosted_artifacts.py --file-pending"
 inputs = [
     "deploy/hosted-read/**",
     "scripts/lib/hosted_artifacts.py",
     "scripts/lib/row_table.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/hosted-read/read.toml", "deploy/hosted-read/pending/*.txt"]
 when = ["deploy/hosted-read/pending/*.txt"]
@@ -2011,7 +2046,7 @@ cache = true
 # of the register do not meet in the view; two that do carry it merge with no conflict there
 # (`[land.merge.derived]` keeps the tip's copy), and a merge's difference in it is no finding of
 # gate 0m: the view is derived again on the merged tree. The inputs are the register and the files the run reads: the
-# gate, the two modules it imports for the run and the memory table its hold reads; the gate's
+# gate and the modules it imports for the run; the gate's
 # selftest runs this command in a copy holding only them. No `when`: the register is always there,
 # and the kept result answers a candidate whose inputs main already derived.
 [actions.size-view]
@@ -2024,9 +2059,8 @@ inputs = [
     "scripts/lib/size_register_gate.py",
     "scripts/lib/size_image.py",
     "scripts/lib/pinned_cc.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["docs/size/README.md"]
 cache = true
@@ -2090,8 +2124,10 @@ inputs = [
     "scripts/lib/capi_library_build.py",
     "scripts/lib/census_shard_plan.py",
     "scripts/lib/changed_gate_selftests.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/elf_facts.py",
     "scripts/lib/ensure_zenohd_at_pin.py",
+    "scripts/lib/first_error.py",
     "scripts/lib/gate_reason_claims.py",
     "scripts/lib/git_tree.py",
     "scripts/lib/instrumentation.py",
@@ -2114,6 +2150,7 @@ inputs = [
     "scripts/lib/run_text.py",
     "scripts/lib/rust_comments.py",
     "scripts/lib/sce_feature_model.py",
+    "scripts/lib/shape_runner.py",
     "scripts/lib/ship_image.py",
     "scripts/lib/shipped_names.py",
     "scripts/lib/stack_frame_gate.py",
@@ -2135,7 +2172,6 @@ inputs = [
     "scripts/lib/zenoh_c_archive_arm.py",
     "scripts/lib/zenohd_recipe.py",
     "scripts/lib/pico_header_arms.toml",
-    "scripts/lib/tool_budgets.toml",
     "scripts/requirements-kconfig.txt",
 ]
 outputs = [
@@ -2355,13 +2391,13 @@ inputs = [
     "deploy/zephyr-pico-compare/rust/Cargo.lock",
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
     "examples/pinned-library/Cargo.lock",
+    "scripts/lib/bx_patterns.py",
     "scripts/lib/cargo_locks.py",
-    "scripts/lib/derived_merge.py",
-    "scripts/lib/git_tree.py",
+    "scripts/lib/decl_toml.py",
+    "scripts/lib/lock_resolve.py",
+    "scripts/lib/own_scratch.py",
     "scripts/lib/pinning_layout.py",
-    "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/wz_config.py",
 ]
 outputs = [
     "conformance/differential-coop/Cargo.lock",
@@ -2411,13 +2447,13 @@ inputs = [
     "vendor/sce/rust-toolchain.toml",
     "xtask/Cargo.toml",
     "xtask/Cargo.lock",
+    "scripts/lib/bx_patterns.py",
     "scripts/lib/cargo_locks.py",
-    "scripts/lib/derived_merge.py",
-    "scripts/lib/git_tree.py",
+    "scripts/lib/decl_toml.py",
+    "scripts/lib/lock_resolve.py",
+    "scripts/lib/own_scratch.py",
     "scripts/lib/pinning_layout.py",
-    "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/wz_config.py",
 ]
 outputs = ["xtask/Cargo.lock"]
 cache = true
@@ -2440,7 +2476,6 @@ inputs = [
     "scripts/lib/crossimpl_links.py",
     "scripts/lib/row_table.py",
     "scripts/lib/test_sources.py",
-    "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
 ]
 outputs = ["docs/crossimpl/links.toml"]
@@ -2506,7 +2541,7 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in five sets. One turn of a set runs
+# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in six sets. One turn of a set runs
 # at a time, so the static gates are a set of a few units of their own (`postsubmit-gates`), as are the other lanes no landing
 # waits for and what the landing costs in instructions, and none waits for the turn that compiles forms for hours.
 #
@@ -2542,6 +2577,13 @@ priority = "measurement"
 # them. By night, 01:00 to 07:00 in Korea, a turn takes as many of those that owe an answer as it has hours for.
 [checks.postsubmit-legs]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-legs"]
+local = "never"
+priority = "measurement"
+
+# `postsubmit-rest` judges every other lane that `nightly.yml` does not run, the ones that waited longest first and a few a
+# landing: the push runs of `ci.yml`, which judged them, are cancelled by the next landing's, and few of its nights end.
+[checks.postsubmit-rest]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-rest"]
 local = "never"
 priority = "measurement"
 
@@ -2654,7 +2696,7 @@ window_max     = 2
 # gate 0c of the hook refused every item judged so (2026-12-20).
 alone          = true
 # Judged at each landing once it is on main; a red of these returns nothing and holds nothing.
-after          = ["postsubmit-gates", "postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs"]
+after          = ["postsubmit-gates", "postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs", "postsubmit-rest"]
 # Not "mark", which only writes down that an item conflicts with main as it is now: the item then cut a
 # round's candidate before the two ahead of it, and the round was lost (bx RFC 0103, 4.5).
 early          = "return"
