@@ -61,21 +61,19 @@ impl Reads {
     /// open's phases (`crate::open_plan::PlannedOpen::of`), a stream's socket buffers and a `udp/`
     /// socket's interface, which the engine reads itself ([`Self::handed`]), an endpoint's batch
     /// where the build states links apart from the session, its waits and its link's times where
-    /// the build states those, and a `tls/` endpoint's own material, which the open lays over the
-    /// session's (`crate::secure_material::endpoint_tls`), where the build has the link, with its
-    /// close at the peer's expiry where the build closes a link at it. A `quic/` link is made of
-    /// the session's material alone, so its endpoint's keys are refused by their name, as is any
-    /// key of a build without its link.
+    /// the build states those, and a `tls/` or a `quic/` endpoint's own material, which the open
+    /// lays over the session's (`crate::secure_material::endpoint_tls`), where the build has the
+    /// link, with its close at the peer's expiry where the build closes a link at it. Any key of a
+    /// build without its link is refused by its name.
     fn acted_on(self, scheme: &str) -> bool {
         match self {
             Self::Connection | Self::SocketBuffers | Self::Interface => true,
             Self::Retry | Self::LinkTimes => cfg!(feature = "link-times"),
             Self::LinkBatch => cfg!(feature = "link-settings"),
-            Self::Tls => {
-                scheme == "tls" && cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls"))
-            }
+            Self::Tls => secure_link(scheme),
             Self::Expiry => {
-                scheme == "tls" && cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls")))
+                secure_link(scheme)
+                    && cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls")))
             }
             Self::SocketPlace | Self::QuicTuning => false,
         }
@@ -88,6 +86,19 @@ impl Reads {
             Self::SocketBuffers | Self::Interface | Self::LinkBatch
         ) || (cfg!(feature = "link-times") && matches!(self, Self::Retry | Self::LinkTimes))
     }
+}
+
+/// Whether the build has the link of `scheme`, one of [`SECURE`].
+fn secure_link(scheme: &str) -> bool {
+    const BUILT: [(&str, bool); 3] = [
+        (
+            "tls",
+            cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls")),
+        ),
+        ("quic", cfg!(feature = "quic")),
+        ("quic-datagram", cfg!(feature = "quic-datagram")),
+    ];
+    BUILT.contains(&(scheme, true))
 }
 
 /// Every IP scheme the engine's locator reader reads.
@@ -334,15 +345,6 @@ mod tests {
             ("udp/127.0.0.1:7447#bind=127.0.0.1:0", "bind"),
             ("udp/127.0.0.1:7447#iface=lo;bind=127.0.0.1:0", "bind"),
             ("tcp/127.0.0.1:7447#so_rcvbuf=1;dscp=4;iface=lo", "dscp"),
-            ("quic/127.0.0.1:7447#enable_mtls=true", "enable_mtls"),
-            (
-                "quic/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
-                "root_ca_certificate_file",
-            ),
-            (
-                "quic/127.0.0.1:7447#close_link_on_expiration=true",
-                "close_link_on_expiration",
-            ),
             ("quic/127.0.0.1:7447#initial_mtu=1300", "initial_mtu"),
         ] {
             assert_eq!(uncarried_key(endpoint), Some(key), "{endpoint}");
@@ -358,16 +360,48 @@ mod tests {
         }
     }
 
-    /// A `tls/` endpoint's TLS keys are the material its own link is made of where the build has a
-    /// `tls/` link (`crate::secure_material::endpoint_tls`), each of zenoh's spellings, and the
-    /// close at its peer's expiry where the build closes a link at it; a build without either
-    /// refuses the key by its name. Turned red by a `tls/` key refused where the link reads it, or
-    /// one passed where nothing does.
+    /// The TLS keys of an endpoint of a link sealed by TLS are the material its own link is made of
+    /// where the build has that link (`crate::secure_material::endpoint_tls`), each of zenoh's
+    /// spellings, and the close at its peer's expiry where the build closes a link at it; a build
+    /// without either refuses the key by its name. Turned red by a key refused where the link reads
+    /// it, or one passed where nothing does.
     #[test]
-    fn a_tls_endpoints_own_material_is_carried_where_the_build_has_the_link() {
+    fn a_secure_endpoints_own_material_is_carried_where_the_build_has_the_link() {
         let tls = cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls"));
+        let quic = cfg!(feature = "quic");
+        let datagrams = cfg!(feature = "quic-datagram");
         let expiry = cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls")));
         for (endpoint, key, carried) in [
+            (
+                "quic/127.0.0.1:7447#root_ca_certificate_base64=eA==;enable_mtls=true",
+                "root_ca_certificate_base64",
+                quic,
+            ),
+            (
+                "quic/127.0.0.1:7447#listen_private_key_raw=x;listen_certificate_file=c.pem",
+                "listen_private_key_raw",
+                quic,
+            ),
+            (
+                "quic/127.0.0.1:7447#verify_name_on_connect=false",
+                "verify_name_on_connect",
+                quic,
+            ),
+            (
+                "quic-datagram/127.0.0.1:7447#connect_private_key_file=k.pem",
+                "connect_private_key_file",
+                datagrams,
+            ),
+            (
+                "quic/127.0.0.1:7447#close_link_on_expiration=true",
+                "close_link_on_expiration",
+                quic && expiry,
+            ),
+            (
+                "quic-datagram/127.0.0.1:7447#close_link_on_expiration=true",
+                "close_link_on_expiration",
+                datagrams && expiry,
+            ),
             (
                 "tls/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
                 "root_ca_certificate_file",
@@ -396,7 +430,7 @@ mod tests {
             (
                 "tls/127.0.0.1:7447#close_link_on_expiration=true",
                 "close_link_on_expiration",
-                expiry,
+                tls && expiry,
             ),
         ] {
             assert_eq!(

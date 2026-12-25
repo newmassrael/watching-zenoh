@@ -340,6 +340,7 @@
         "wz-runtime-posix::interfaces",
         "wz-runtime-posix::net",
         "wz-capi-coop::tls",
+        "wz-capi-coop::quic::HostQuic",
         "wz-runtime-posix::scouting",
         "wz-capi-coop::look_up",
         "wz-capi-coop::scout_answer::ScoutAnswer.own",
