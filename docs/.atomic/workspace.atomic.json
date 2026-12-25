@@ -5623,6 +5623,43 @@
         "no gate says yet, at the door, that an item leaves a lane keyed by the whole tree",
         "units that build or read a source whose test code names scripts/lib still hold every file of it"
       ]
+    },
+    "Round 7546": {
+      "decision_summary": "- wz-capi-coop tests::step, tests::app_step: ask wz_runtime_link_steps, whether a link of the runtime keeps a timer of its own\nA link whose own layer keeps a timer has no row that rests on its input alone: its owner asks it at each step. A test of that rest left builds with quic out by the name of the feature, and a build with a DTLS link, which keeps such a timer too, failed it.\n\nThe test asks the runtime's own statement now, which every such link sets, so the next one needs no edit here. In a build with one it no longer goes away: it holds the answer to 0. The tests of the marked links ask the same statement.",
+      "changes_bullets": [
+        "wz-capi-coop tests/step.rs: a row's rest is held in builds with a link that keeps its own timer, as 0",
+        "wz-capi-coop tests/app_step.rs, engine/direct.rs: the tests' cfg asks wz_runtime_link_steps in place of the feature quic"
+      ],
+      "verification_bullets": [
+        "tests::step:: in the form of leg ee1e8921: 14 passed and 1 failed before, 15 passed after",
+        "a_row_answers_until in a form with no such link: 1 passed; tests::app_step:: with app-transport and link-dtls: 7 passed",
+        "with stands_at_rest left out of Session::rests_until the test fails in the ee1e8921 form",
+        "clippy of wz-capi-coop, all targets, warnings denied, two forms: exit 0",
+        "the static gates and the door's judgement of the tip: exit 0",
+        "not run: the layers, a form with quic"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7547": {
+      "decision_summary": "Two landed items met in one test: a kept put's read now hands the faces it reached beside the put, and\nthe model test of a late subscriber still asked the put for them, so the lib tests of wz-session-core\nwith every feature did not compile.",
+      "changes_bullets": [
+        "the model test of a late subscriber takes the faces HeldPuts::read hands beside the put"
+      ],
+      "verification_bullets": [
+        "cargo check of wz-session-core, all targets of its tests, every feature: 0",
+        "The named tests of held puts were still running when this was sent"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
