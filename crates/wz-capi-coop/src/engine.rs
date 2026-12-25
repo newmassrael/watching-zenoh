@@ -13320,7 +13320,8 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// build that keeps nothing of what its faces were told, to each face, once the rows went, so a
     /// send never finds the tables borrowed: the entity's retraction or the end of the write
     /// filter's Interest, then the retraction of the key expression declaration let go of last
-    /// ([`Self::tell_key_gone`]). The faces the told sets mark are owed theirs off the rows' going.
+    /// ([`Self::tell_key_gone`]). The faces told the rows are told theirs with what the operation
+    /// declares (`Replays::hand_gone`).
     /// The row, with the program's callback, is written to `taken` to be let go of after the lock
     /// ([`TakenEntity`]), and the join of its calls in flight answered where `joins` asks for it. A
     /// write filter a matching listener is declared on answers that listener, which goes first. For
@@ -13622,6 +13623,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                     .unwrap_or(StaleWord::Unknown))
             }
         };
+        #[cfg(not(wz_told_at_once))]
+        self.hand_gone(gone.row, legs);
         // A gated publisher's gates go with its filter.
         #[cfg(feature = "link-history-gate")]
         if gone.row.table == DeclaredTable::Interests {
@@ -13681,9 +13684,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     ) where
         C: Clone,
     {
+        let row = DeclaredRow::of(key.handle);
+        #[cfg(not(wz_told_at_once))]
+        self.hand_gone(row, legs);
         if key.told {
-            let gone = Delta::KeyexprGone(key.id);
-            self.retract(DeclaredRow::of(key.handle), Some(gone), key.on, legs);
+            self.retract(row, Some(Delta::KeyexprGone(key.id)), key.on, legs);
         }
     }
 
@@ -19236,9 +19241,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "a message of the operation's own waits behind a face owed nothing"
         );
         if quiet && legs.declares_nothing() {
+            #[cfg(test)]
+            core.assert_goings_handed();
             return false;
         }
         let refused = core.tell_rows(legs);
+        #[cfg(test)]
+        core.assert_goings_handed();
         if quiet && self.owes_no_face(core) {
             return refused;
         }
@@ -25903,6 +25912,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if declared.new {
                 if declared.told && core.announce(row, true, legs) {
                     tables_mut(&mut core.app).let_go_of_keyexpr(declared.handle, KeyGoes::WithRow);
+                    #[cfg(not(wz_told_at_once))]
+                    core.hand_gone(row, legs);
                     return Err(Declined::ExceedsCapacity);
                 }
                 made = Some(declared.handle);
