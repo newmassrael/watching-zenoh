@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A row of a session's pool can be lent any number of times. The rows a peer writes (the keys it declares by number, its declared entities) lie in pools whose slots are those of the one slot core, and from f739e291d00 on that core retires a slot for good once it has served 65,536 rows, so that a handle kept past its row never names a later one. No handle names a pool's row, so nothing was protected there, and a peer that declared and undeclared for long enough used the pool up: its later declarations were dropped without a word. A pool's slot now goes back with no generation counted.
+'''
+changes = '''
+- crates/wz-session-core/src/slot_map.rs: a chain table gives a slot back by a body of its own, Core::give_back, which puts it last on the free list at the generation it has; the tables whose rows handles name count as before
+- crates/wz-session-core/src/row_pool.rs: a test sends the one row of a pool round 65,537 times
+- crates/wz-capi-coop/src/engine/replay.rs, tests/congestion.rs: a test reads which face a row is owed to that a link was not lent for
+'''
+verification = '''
+- The new pool test on the body as it stood: refused at the 65,537th round of its one row, exit 101; with the fix it passes
+- cargo test by name on the tip 6c199756fe5, wz-session-core --lib without default features, exit 0: row_pool:: ran 20 in the lent-send form; slot_map:: ran 86
+- cargo clippy --all-targets with warnings denied on the tip, exit 0: wz-session-core default and all features
+- The test of the row not lent, on e22fc4d3299, exit 0: ran 7 in the many-thread lent-send form with gossip and groups, ran 7 in the one-lock form; red in both where the engine owes the row to every face
+- land_preflight --tip exit 0 onto 6f0bd337c4b; the static gates exit 0 but logic_census_coverage_gate, exit 1 for crates/wz-capi-pico/src/zext_headers.rs, a file this change does not touch
+'''
+carry = '''
+- That a pool of 16 rows ends after 1,048,576 declarations is counted from the code; no run through the C ABI went that far.
+- The tables whose rows handles name (pending gets, subscribers, write filters) still retire a slot after 65,536 rows on purpose, so a bounded one can end within a session; that is another lane's item.
+- The size of the images was not measured for this fix.
+'''
