@@ -2,20 +2,22 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * The upper tester of the zenoh conformance test suite above an implementation of zenoh-pico's C
- * API: a zenoh-pico program, compiled against zenoh-pico's own headers for the build under test and
- * linked against that build's library (a wz pico-ABI library or zenoh-pico itself), with the
- * protocol's rules from wz-conformance-ut-c (wz_conformance_ut.h).
+ * The upper tester of the zenoh conformance test suite above an implementation of zenoh's C API: a
+ * program compiled against upstream's own headers for the build under test and linked against that
+ * build's library, with the protocol's rules from wz-conformance-ut-c (wz_conformance_ut.h). The C
+ * API is one that two of upstream's libraries have, and wz has a library in place of each:
+ * zenoh-pico's, and with WZUT_ZENOH_C defined zenoh-c's. What the two do not spell alike is in the
+ * first section below, and nothing after it asks which one it is compiled for.
  *
- *   ut_pico <tmp-listen-address> <implementation> [<statement-digest>]
+ *   <program> <tmp-listen-address> <implementation> [<statement-digest>]
  *
  * It listens for the lower tester's TMP connection on <tmp-listen-address> (host:port, an
  * interface other than the test link's, or "-" for the listening socket that is its standard
  * input) and serves it until the lower tester closes it. Each function maps one abstract service
- * primitive to the pico calls a pico program makes for it, and answers a field the pico API has no
+ * primitive to the calls a program of the API makes for it, and answers a field the API has no
  * place for with unsupported, naming the field.
  *
- * pico's undeclarations take their entity whatever they answer, so an undeclaration that fails
+ * The API's undeclarations take their entity whatever they answer, so an undeclaration that fails
  * leaves no entity: it answers failed, and its handle is gone.
  */
 
@@ -23,7 +25,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef WZUT_ZENOH_C
+#include <zenoh.h>
+#else
 #include <zenoh-pico.h>
+#endif
 
 #include "wz_conformance_ut.h"
 
@@ -46,6 +52,124 @@ static int refuse(wzut_detail *detail, int result, const char *why) {
     return result;
 }
 
+/* ------------------------------------------------------- the two libraries */
+
+/* The parts of the API a build may be without, each 1 when this one has it. zenoh-c has them all;
+ * zenoh-pico's configuration header states them. */
+#ifdef WZUT_ZENOH_C
+#define UT_ABI "zenoh-c"
+#define UT_BACKGROUND_TASKS 1
+#define UT_PUBLICATION 1
+#define UT_SUBSCRIPTION 1
+#define UT_QUERYABLE 1
+#define UT_QUERY 1
+#define UT_LIVELINESS 1
+#define UT_LOCALITY 1
+#define UT_ENCODING_VALUES 1
+#else
+#define UT_ABI "zenoh-pico"
+#define UT_BACKGROUND_TASKS Z_FEATURE_MULTI_THREAD
+#define UT_PUBLICATION Z_FEATURE_PUBLICATION
+#define UT_SUBSCRIPTION Z_FEATURE_SUBSCRIPTION
+#define UT_QUERYABLE Z_FEATURE_QUERYABLE
+#define UT_QUERY Z_FEATURE_QUERY
+#define UT_LIVELINESS Z_FEATURE_LIVELINESS
+#define UT_LOCALITY Z_FEATURE_LOCAL_SUBSCRIBER
+#define UT_ENCODING_VALUES Z_FEATURE_ENCODING_VALUES
+#endif
+
+#if UT_BACKGROUND_TASKS == 1
+#ifdef WZUT_ZENOH_C
+/* Writes `endpoint` into `out` as the JSON list of it, or the empty list where it is NULL; false
+ * where it does not fit. */
+static bool list_of(char *out, size_t room, const char *endpoint) {
+    size_t at = 0;
+    if (room < 3) return false;
+    out[at++] = '[';
+    if (endpoint != NULL) {
+        out[at++] = '"';
+        for (const char *c = endpoint; *c != 0; c++) {
+            if (at + 5 > room) return false;
+            if (*c == '"' || *c == '\\') out[at++] = '\\';
+            out[at++] = *c;
+        }
+        out[at++] = '"';
+    }
+    if (at + 2 > room) return false;
+    out[at++] = ']';
+    out[at] = 0;
+    return true;
+}
+
+/* A session that is given an address keeps to it: one that is not asked to listen opens no listener
+ * of its own, and it looks for nobody by multicast, so the test link carries the session under test
+ * alone. */
+static int configure(z_owned_config_t *config, const wzut_session_open *request,
+                     wzut_detail *detail) {
+    static const char *const modes[] = {"\"client\"", "\"peer\"", "\"router\""};
+    if (request->mode > 2) return refuse(detail, UT_INVALID_ARGUMENT, "session-mode");
+    char connect[600];
+    char listen[600];
+    if (!list_of(connect, sizeof connect, request->connect_to) ||
+        !list_of(listen, sizeof listen, request->listen_on)) {
+        return refuse(detail, UT_RESOURCES_EXHAUSTED, "an address past its bound");
+    }
+    z_loaned_config_t *into = z_loan_mut(*config);
+    z_result_t code = zc_config_insert_json5(into, Z_CONFIG_MODE_KEY, modes[request->mode]);
+    if (request->connect_to != NULL || request->listen_on != NULL) {
+        if (code >= 0) code = zc_config_insert_json5(into, Z_CONFIG_CONNECT_KEY, connect);
+        if (code >= 0) code = zc_config_insert_json5(into, Z_CONFIG_LISTEN_KEY, listen);
+        if (code >= 0) {
+            code = zc_config_insert_json5(into, Z_CONFIG_MULTICAST_SCOUTING_KEY, "false");
+        }
+    }
+    return code < 0 ? say(detail, UT_INVALID_ARGUMENT, "zc_config_insert_json5", code) : UT_OK;
+}
+#else
+static int configure(z_owned_config_t *config, const wzut_session_open *request,
+                     wzut_detail *detail) {
+    const char *mode;
+    switch (request->mode) {
+        case 0: mode = Z_CONFIG_MODE_CLIENT; break;
+        case 1: mode = Z_CONFIG_MODE_PEER; break;
+        default: return refuse(detail, UT_UNSUPPORTED, "the pico API opens no router");
+    }
+    z_result_t code = zp_config_insert(z_loan_mut(*config), Z_CONFIG_MODE_KEY, mode);
+    if (code >= 0 && request->connect_to != NULL) {
+        code = zp_config_insert(z_loan_mut(*config), Z_CONFIG_CONNECT_KEY, request->connect_to);
+    }
+    if (code >= 0 && request->listen_on != NULL) {
+        code = zp_config_insert(z_loan_mut(*config), Z_CONFIG_LISTEN_KEY, request->listen_on);
+    }
+    return code < 0 ? say(detail, UT_INVALID_ARGUMENT, "zp_config_insert", code) : UT_OK;
+}
+#endif
+#endif
+
+#if UT_SUBSCRIPTION == 1
+/* zenoh-c's cannot fail and says nothing. */
+static bool encoding_text(z_owned_string_t *out, const z_loaned_encoding_t *encoding) {
+#ifdef WZUT_ZENOH_C
+    z_encoding_to_string(encoding, out);
+    return true;
+#else
+    return z_encoding_to_string(encoding, out) >= 0;
+#endif
+}
+#endif
+
+#if UT_QUERYABLE == 1
+/* zenoh-c's cannot fail and says nothing. */
+static bool query_kept(z_owned_query_t *out, const z_loaned_query_t *query) {
+#ifdef WZUT_ZENOH_C
+    z_query_clone(out, query);
+    return true;
+#else
+    return z_query_clone(out, query) >= 0;
+#endif
+}
+#endif
+
 /* ------------------------------------------------------------------ entities */
 
 /* A session, and how many hold this memory: the session itself while it is open, and every key
@@ -67,7 +191,7 @@ typedef struct {
     uint64_t handle;
 } ut_reporter;
 
-#if Z_FEATURE_SUBSCRIPTION == 1 || Z_FEATURE_QUERYABLE == 1 || Z_FEATURE_QUERY == 1
+#if UT_SUBSCRIPTION == 1 || UT_QUERYABLE == 1 || UT_QUERY == 1
 static wzut_bytes no_bytes(void) {
     wzut_bytes none = {NULL, 0};
     return none;
@@ -92,7 +216,7 @@ static wzut_bytes view_of(const z_loaned_string_t *s) {
 }
 #endif
 
-#if Z_FEATURE_PUBLICATION == 1 || Z_FEATURE_QUERYABLE == 1 || Z_FEATURE_QUERY == 1
+#if UT_PUBLICATION == 1 || UT_QUERYABLE == 1 || UT_QUERY == 1
 static z_result_t copy_payload(z_owned_bytes_t *out, wzut_bytes bytes) {
     return z_bytes_copy_from_buf(out, bytes.data, bytes.len);
 }
@@ -105,31 +229,19 @@ static int session_open(void *context, wzut_observer *observer, uint64_t handle,
     (void)context;
     (void)observer;
     (void)handle;
-#if Z_FEATURE_MULTI_THREAD != 1
+#if UT_BACKGROUND_TASKS != 1
     (void)request;
     (void)out;
     return refuse(detail, UT_UNSUPPORTED,
                   "a single-threaded build reads only when its program calls zp_read");
 #else
-    const char *mode;
-    switch (request->mode) {
-        case 0: mode = Z_CONFIG_MODE_CLIENT; break;
-        case 1: mode = Z_CONFIG_MODE_PEER; break;
-        default: return refuse(detail, UT_UNSUPPORTED, "the pico API opens no router");
-    }
     z_owned_config_t config;
     z_result_t code = z_config_default(&config);
     if (code < 0) return say(detail, UT_FAILED, "z_config_default", code);
-    code = zp_config_insert(z_loan_mut(config), Z_CONFIG_MODE_KEY, mode);
-    if (code >= 0 && request->connect_to != NULL) {
-        code = zp_config_insert(z_loan_mut(config), Z_CONFIG_CONNECT_KEY, request->connect_to);
-    }
-    if (code >= 0 && request->listen_on != NULL) {
-        code = zp_config_insert(z_loan_mut(config), Z_CONFIG_LISTEN_KEY, request->listen_on);
-    }
-    if (code < 0) {
+    int result = configure(&config, request, detail);
+    if (result != UT_OK) {
         z_drop(z_move(config));
-        return say(detail, UT_INVALID_ARGUMENT, "zp_config_insert", code);
+        return result;
     }
     ut_session *made = malloc(sizeof *made);
     if (made == NULL) {
@@ -152,8 +264,8 @@ static void session_let_go(ut_session *session) {
     if (--session->holders == 0) free(session);
 }
 
-/* The library's session goes with the close, not with the last holder: pico ends the link at the
- * drop. */
+/* The library's session goes with the close, not with the last holder: zenoh-pico ends the link at
+ * the drop. */
 static void session_drop(ut_session *session) {
     z_drop(z_move(session->session));
     session->open = false;
@@ -226,13 +338,13 @@ static int keyexpr_undeclare(void *context, void **entity, wzut_detail *detail) 
 
 /* ---------------------------------------------------------------- publisher */
 
-#if Z_FEATURE_PUBLICATION == 1
+#if UT_PUBLICATION == 1
 /* pico writes the priority it is given into the message's QoS byte unread, so one it does not name
  * would change the bits beside it. */
 static int priority_check(int32_t priority, wzut_detail *detail) {
     if (priority < 0) return UT_OK;
     if (priority >= Z_PRIORITY_REAL_TIME && priority <= Z_PRIORITY_BACKGROUND) return UT_OK;
-    return refuse(detail, UT_INVALID_ARGUMENT, "priority: the pico API has 1 to 7");
+    return refuse(detail, UT_INVALID_ARGUMENT, "priority: the API has 1 to 7");
 }
 
 static int publisher_declare(void *context, void *entity, const wzut_publisher_declare *request,
@@ -313,7 +425,7 @@ static int publisher_put(void *context, void *entity, const wzut_publisher_put *
     z_owned_publisher_t *publisher = entity;
     if (request->timestamp_id.data != NULL) {
         return refuse(detail, UT_UNSUPPORTED,
-                      "timestamp-time: the pico API makes a timestamp of its session alone");
+                      "timestamp-time: the C API makes a timestamp of its session alone");
     }
     ut_extras extras;
     int result = extras_make(&extras, request->encoding, request->attachment, detail);
@@ -338,7 +450,7 @@ static int publisher_delete(void *context, void *entity, wzut_bytes attachment,
     (void)context;
     z_owned_publisher_t *publisher = entity;
     if (attachment.data != NULL) {
-        return refuse(detail, UT_UNSUPPORTED, "attachment: the pico API deletes with none");
+        return refuse(detail, UT_UNSUPPORTED, "attachment: the C API deletes with none");
     }
     z_publisher_delete_options_t options;
     z_publisher_delete_options_default(&options);
@@ -393,11 +505,11 @@ static int session_delete(void *context, void *entity, const char *keyexpr, wzut
 
 /* --------------------------------------------------------------- subscriber */
 
-#if Z_FEATURE_SUBSCRIPTION == 1
+#if UT_SUBSCRIPTION == 1
 /* The default encoding is the absence of one, as the protocol states it. pico hands the callback
  * the default for a sample that carries none, so one stated as the default reads as absent too. */
 static bool is_default(const z_loaned_encoding_t *encoding) {
-#if Z_FEATURE_ENCODING_VALUES == 1
+#if UT_ENCODING_VALUES == 1
     return z_encoding_equals(encoding, z_encoding_loan_default());
 #else
     (void)encoding;
@@ -414,7 +526,7 @@ static void on_sample(z_loaned_sample_t *sample, void *context) {
     bool has_payload = read_bytes(z_sample_payload(sample), &payload, &payload_view);
     z_owned_string_t encoding;
     bool has_encoding = !is_default(z_sample_encoding(sample)) &&
-                        z_encoding_to_string(z_sample_encoding(sample), &encoding) >= 0;
+                        encoding_text(&encoding, z_sample_encoding(sample));
     z_owned_slice_t attachment;
     wzut_bytes attachment_view;
     bool has_attachment = read_bytes(z_sample_attachment(sample), &attachment, &attachment_view);
@@ -457,7 +569,7 @@ static int subscriber_declare(void *context, void *entity, wzut_observer *observ
     z_subscriber_options_t options;
     z_subscriber_options_default(&options);
     if (request->locality >= 0) {
-#if Z_FEATURE_LOCAL_SUBSCRIBER == 1
+#if UT_LOCALITY == 1
         options.allowed_origin = (z_locality_t)request->locality;
 #else
         return refuse(detail, UT_UNSUPPORTED, "locality: this build has no local subscriber");
@@ -496,7 +608,7 @@ static int subscriber_undeclare(void *context, void **entity, wzut_detail *detai
 
 /* ---------------------------------------------------------------- queryable */
 
-#if Z_FEATURE_QUERYABLE == 1
+#if UT_QUERYABLE == 1
 static void on_query(z_loaned_query_t *query, void *context) {
     ut_reporter *reporter = context;
     z_view_string_t key;
@@ -507,7 +619,7 @@ static void on_query(z_loaned_query_t *query, void *context) {
     size_t parameters_len = z_string_len(z_loan(parameters));
     char *selector = malloc(key_len + 1 + parameters_len);
     z_owned_query_t *kept = malloc(sizeof *kept);
-    if (selector == NULL || kept == NULL || z_query_clone(kept, query) < 0) {
+    if (selector == NULL || kept == NULL || !query_kept(kept, query)) {
         free(selector);
         free(kept);
         /* Counted as lost: a selector the protocol cannot carry is reported as one. */
@@ -585,7 +697,7 @@ static int query_reply(void *context, void *entity, const wzut_query_reply *requ
     if (request->is_error == 1) {
         if (request->keyexpr != NULL) {
             z_drop(z_move(payload));
-            return refuse(detail, UT_UNSUPPORTED, "keyexpr: an error reply of pico names none");
+            return refuse(detail, UT_UNSUPPORTED, "keyexpr: an error reply names none");
         }
         code = z_query_reply_err(z_loan(*query), z_move(payload), NULL);
         return code < 0 ? say(detail, UT_FAILED, "z_query_reply_err", code) : UT_OK;
@@ -618,7 +730,7 @@ static int query_end(void *context, void **entity, wzut_detail *detail) {
 
 /* ---------------------------------------------------------------------- get */
 
-#if Z_FEATURE_QUERY == 1
+#if UT_QUERY == 1
 /* zenoh-pico's z_get takes the closure whatever it answers and drops it exactly once: at the get's
  * end, or before it returns when the get reached nobody or failed (src/net/primitives.c, _z_query:
  * every return after the closure is taken runs its dropper, itself or through the pending query's
@@ -713,7 +825,7 @@ static int get(void *context, void *entity, wzut_observer *observer, uint64_t ha
 
 /* -------------------------------------------------------------------- token */
 
-#if Z_FEATURE_LIVELINESS == 1
+#if UT_LIVELINESS == 1
 static int token_declare(void *context, void *entity, const char *keyexpr, void **out,
                          wzut_detail *detail) {
     (void)context;
@@ -753,17 +865,17 @@ static void release(void *context, uint8_t kind, void *entity) {
         case WZUT_KEYEXPR:
             keyexpr_undeclare(context, &entity, &ignored);
             break;
-#if Z_FEATURE_PUBLICATION == 1
+#if UT_PUBLICATION == 1
         case WZUT_PUBLISHER:
             publisher_undeclare(context, &entity, &ignored);
             break;
 #endif
-#if Z_FEATURE_SUBSCRIPTION == 1
+#if UT_SUBSCRIPTION == 1
         case WZUT_SUBSCRIBER:
             subscriber_undeclare(context, &entity, &ignored);
             break;
 #endif
-#if Z_FEATURE_QUERYABLE == 1
+#if UT_QUERYABLE == 1
         case WZUT_QUERYABLE:
             queryable_undeclare(context, &entity, &ignored);
             break;
@@ -774,7 +886,7 @@ static void release(void *context, uint8_t kind, void *entity) {
         case WZUT_GET:
             /* The token of a get: its state is its closure's, which the library drops. */
             break;
-#if Z_FEATURE_LIVELINESS == 1
+#if UT_LIVELINESS == 1
         case WZUT_TOKEN:
             token_undeclare(context, &entity, &ignored);
             break;
@@ -797,7 +909,7 @@ int main(int argc, char **argv) {
     adapter.session_zid = session_zid;
     adapter.keyexpr_declare = keyexpr_declare;
     adapter.keyexpr_undeclare = keyexpr_undeclare;
-#if Z_FEATURE_PUBLICATION == 1
+#if UT_PUBLICATION == 1
     adapter.publisher_declare = publisher_declare;
     adapter.publisher_undeclare = publisher_undeclare;
     adapter.publisher_put = publisher_put;
@@ -805,20 +917,20 @@ int main(int argc, char **argv) {
     adapter.session_put = session_put;
     adapter.session_delete = session_delete;
 #endif
-#if Z_FEATURE_SUBSCRIPTION == 1
+#if UT_SUBSCRIPTION == 1
     adapter.subscriber_declare = subscriber_declare;
     adapter.subscriber_undeclare = subscriber_undeclare;
 #endif
-#if Z_FEATURE_QUERYABLE == 1
+#if UT_QUERYABLE == 1
     adapter.queryable_declare = queryable_declare;
     adapter.queryable_undeclare = queryable_undeclare;
     adapter.query_reply = query_reply;
     adapter.query_end = query_end;
 #endif
-#if Z_FEATURE_QUERY == 1
+#if UT_QUERY == 1
     adapter.get = get;
 #endif
-#if Z_FEATURE_LIVELINESS == 1
+#if UT_LIVELINESS == 1
     adapter.token_declare = token_declare;
     adapter.token_undeclare = token_undeclare;
 #endif
@@ -826,7 +938,7 @@ int main(int argc, char **argv) {
 
     wzut_identity identity;
     identity.implementation = argv[2];
-    identity.abi = "zenoh-pico";
+    identity.abi = UT_ABI;
     identity.statement_digest = argc == 4 ? argv[3] : NULL;
     identity.statement_holds = true;
     return wzut_serve(&adapter, &identity, argv[1], UT_QUEUE_CAPACITY);

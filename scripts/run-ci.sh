@@ -29151,6 +29151,15 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_node_scouting_by_an_interface_list_or_name_behaves_identically_on_wz_and_libzenohc"
+    # The conformance suite's upper tester on the two libraries, each held to the answers
+    # conformance/suite/upper-testers.toml states for it and wz's to the real library's.
+    wz_test_args wz-integration-tests conformance_upper_tester_on_zenoh_c
+    _runci_leg upper-tester-on-zenoh-c-and-on-wz --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc each_primitive_on_zenoh_c_and_on_wz" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}each_primitive_on_zenoh_c_and_on_wz"
     # R3064 -- which nodes hold a clock: a peer holds none unless the config says so, a router
     # holds one unless it says not, and `false` wins over a router's default, spelled as the key
     # a C program names or as the `timestamping/enabled` document. Nine rows, five of them
