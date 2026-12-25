@@ -1027,30 +1027,43 @@ fn a_tap_at_its_row_ceiling_measured_over_a_long_run() {
 }
 
 /// Asserts that no door holds more over `flows`, each four times `first` packets, for the
-/// packets doubled the last time.
+/// packets doubled the last time. A flow a thread, since each thread's bytes are its own.
 fn assert_no_growth(first: usize, flows: Vec<(&'static str, Vec<u8>)>) {
+    let grew: Vec<String> = std::thread::scope(|scope| {
+        let runs: Vec<_> = flows
+            .iter()
+            .map(|(flow, file)| scope.spawn(move || growth_of(first, flow, file)))
+            .collect();
+        runs.into_iter()
+            .flat_map(|run| run.join().expect("a flow's run ends"))
+            .collect()
+    });
+    assert!(grew.is_empty(), "{}", grew.join("\n"));
+}
+
+/// The doors, each alone and then all of them, that held more over `file` for the packets
+/// doubled the last time than a buffer's chunk and a byte for each packet of the doubling.
+fn growth_of(first: usize, flow: &str, file: &[u8]) -> Vec<String> {
     let spans = [first, 2 * first, 4 * first].map(|end| end / 2..end + 1);
+    let allowed = 32_768 + 2 * first as isize;
     let mut grew = Vec::new();
-    for (flow, file) in &flows {
-        for at in 0..=DOORS.len() {
-            let (name, doors) = match DOORS.get(at) {
-                Some(door) => (door.0, core::slice::from_ref(door)),
-                None => ("every door", &DOORS[..]),
-            };
-            let held = held_along(file, doors, &spans);
-            let more = [held[1].0 - held[0].0, held[2].0 - held[1].0];
-            eprintln!(
-                "GROWTH {flow}, {name}: {} B at most, {} more at twice, {} more at four times",
-                held[0].0, more[0], more[1]
-            );
-            // One chunk of a buffer, and under a byte for each packet.
-            if more[1] > 40_000 {
-                grew.push(format!(
-                    "{flow}, {name}: {more:?} B more\n  {}\n  {}",
-                    held[1].1, held[2].1
-                ));
-            }
+    for at in 0..=DOORS.len() {
+        let (name, doors) = match DOORS.get(at) {
+            Some(door) => (door.0, core::slice::from_ref(door)),
+            None => ("every door", &DOORS[..]),
+        };
+        let held = held_along(file, doors, &spans);
+        let more = [held[1].0 - held[0].0, held[2].0 - held[1].0];
+        eprintln!(
+            "GROWTH {flow}, {name}: {} B at most, {} more at twice, {} more at four times",
+            held[0].0, more[0], more[1]
+        );
+        if more[1] > allowed {
+            grew.push(format!(
+                "{flow}, {name}: {more:?} B more\n  {}\n  {}",
+                held[1].1, held[2].1
+            ));
         }
     }
-    assert!(grew.is_empty(), "{}", grew.join("\n"));
+    grew
 }
