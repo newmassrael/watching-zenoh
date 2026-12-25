@@ -361,8 +361,8 @@ fn a_lent_token_declaration_is_announced_as_the_owned_one_is() {
 }
 
 /// The forms a peer's retraction of an entity names its key in, beside the id it was declared
-/// under: none, as upstream zenoh's routers send; an empty key, as its session sends a
-/// subscriber's and a queryable's; the peer's declaration `5` of `demo/a` and the rest, as
+/// under: none, as upstream zenoh sends a subscriber's; an empty key, as it sends a queryable's and
+/// a token's; the peer's declaration `5` of `demo/a` and the rest, as
 /// zenoh-pico does; and the whole key.
 const RETRACTION_FORMS: [Option<(u16, &str)>; 4] =
     [None, Some((0, "")), Some((5, "/b")), Some((0, "demo/a/b"))];

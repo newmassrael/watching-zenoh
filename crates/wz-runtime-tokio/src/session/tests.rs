@@ -12355,7 +12355,7 @@ fn a_token_retraction_names_its_key_only_when_the_declaring_abi_asks() {
 /// R2968 — a subscriber's retraction names a key only when the declaring ABI
 /// hands it one, and then that key, which need not be the one it announced on,
 /// under `retraction-naming` = `declared`; under upstream's `none` it goes
-/// beside an empty key either way. Both arms are checked byte for byte against
+/// by its id alone either way. Both arms are checked byte for byte against
 /// the builders, so neither can pass by the other's frame.
 #[cfg(all(
     feature = "codec-declare",
@@ -12370,10 +12370,6 @@ fn a_subscriber_retraction_names_its_key_only_when_the_declaring_abi_asks() {
     let names = RetractionName {
         mapping_id: 8,
         suffix: "/**".to_owned(),
-    };
-    let empty = RetractionName {
-        mapping_id: 0,
-        suffix: String::new(),
     };
     for (value, named) in [
         (RetractionNaming::None, None),
@@ -12406,7 +12402,7 @@ fn a_subscriber_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         assert_eq!(driver.frame_count(), before + 1, "one retraction frame");
         let frame = driver.frame_bytes(before);
         let on_wire = match value {
-            RetractionNaming::None => Some(&empty),
+            RetractionNaming::None => None,
             _ => named.as_ref(),
         };
         let declare = match on_wire {
@@ -12447,10 +12443,6 @@ fn a_queryable_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         mapping_id: 7,
         suffix: "/*/x".to_owned(),
     };
-    let empty = RetractionName {
-        mapping_id: 0,
-        suffix: String::new(),
-    };
     for (value, named) in [
         (RetractionNaming::None, None),
         (RetractionNaming::None, Some(names.clone())),
@@ -12479,7 +12471,7 @@ fn a_queryable_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         assert_eq!(driver.frame_count(), before + 1, "one retraction frame");
         let frame = driver.frame_bytes(before);
         let on_wire = match value {
-            RetractionNaming::None => Some(&empty),
+            RetractionNaming::None => None,
             _ => named.as_ref(),
         };
         let declare = match on_wire {
