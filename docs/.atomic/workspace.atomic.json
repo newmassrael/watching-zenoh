@@ -7509,6 +7509,200 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 7633": {
+      "decision_summary": "A package of the pico C library is built for one threading arm, and its headers, examples and notes spoke of both. A program of the multi-threaded package read rules of the single-threaded arm that never held for it, and a package could not be delivered alone.\n\nThe headers stay one source. A block of a comment between a mark of an arm and its end is of that arm, and the packager writes a package with its own arm's blocks alone. A sentence that named both arms is now one sentence for each, with the same promise. The examples and the configuration documents pass through the same text, and an example that is a program of one arm is carried by that arm's package.\n\nThe packager's check holds every text of a package to it: the other arm's name, the switch at the other arm's value, and a function the other arm alone has are findings, in the comments and in the strings. The rule is H9 of docs/design/zext-conventions.md.",
+      "changes_bullets": [
+        "capi_headers.py: marks of an arm, whole lines of one comment; an unknown arm, a nested, an unclosed or a stray mark is refused with its file and line; stage takes the config.h that states the arm",
+        "pico_windows_package.py: headers, examples, configuration documents and the notes it writes are staged by arm, and --check judges all of them",
+        "the zext headers: 12 files, comments alone; periodic.c is a program of the multi-threaded arm alone, and periodic_step.c asks for the capabilities it needs",
+        "the packager's selftest parses its own source first, and its peak falls from 186 MB to 149 MB",
+        "the pre-commit hook asks the packager's check for a change of an example too"
+      ],
+      "verification_bullets": [
+        "on the merged tree: the selftests of pico_windows_package and capi_headers, and the checks of pico_windows_package, capi_manual, abi_register and reason_citation_gate, each rc 0",
+        "before the merge, each rc 0: the selftests of capi_manual, capi_library_build and wz_package, and facade_forward, prose_feature, deterministic_test_layer and fact_owner by wz-verify",
+        "the code of the 12 headers with comments taken out is the base's; the code of periodic.c with comments taken out is the branch the multi-threaded arm compiled before",
+        "the check names the old periodic.c and the old session.h as findings",
+        "not run: a compile of the two examples and a package made whole, which the platform workflow and the Windows package test do; the drop-in forms script"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "README.md and the written part of RELEASE-NOTES.md are the package maker's, in another repository, filtered by marks of their own; no check there reads them for the other arm's name",
+        "build-statement.json lists every capability, so the single-threaded package's names multi-thread with supported false",
+        "comments of zenoh-pico's own headers that name threads are upstream's and are carried as they are"
+      ]
+    },
+    "Round 7634": {
+      "decision_summary": "A program callback that blocks on a worker of the receive runtime without saying so (a channel, a lock or a sleep of the program's own) no longer stops the links and timers of every other session. tokio 1.54.1 has one worker wait for the input of all tasks, and a worker woken by one event runs its task without waking another to wait in its place, so nobody waited while the callback blocked. A thread that runs no callback looks at the workers every 10 ms while callbacks are called and wakes another worker for one that stays inside one task: the other links wait 20 ms at the most, in place of until something else woke a worker. Two other forms were measured and not taken, since both cost every message: a second wake before each call, and the input waited for on a thread of its own.",
+      "changes_bullets": [
+        "crates/wz-zenoh/src/api/receive_watch.rs is new: the watch, read from the runtime's own park counts and busy times, with no count on the path of a turn.",
+        "crates/wz-zenoh/src/api/handlers/callback.rs: each call of a callback tells the watch, by one load.",
+        "crates/wz-zenoh/src/api/session/coop_engine.rs starts the watch with the first session's turns on a POSIX host; a host that gives no thread refuses the open.",
+        "crates/wz-zenoh/tests/system/files/read_team.rs: two tests of callbacks that block, by events and no time.",
+        "docs/design/tokio-engine-exit.md states what such a callback holds, 20 ms at the most, and while fewer block than the runtime has workers (2 unless ZENOH_RUNTIME names them).",
+        "scripts/lib/nondefault_test_legs.toml runs the watch's unit tests."
+      ],
+      "verification_bullets": [
+        "Red before the fix: without the watch, a link's message beside a blocked callback was unheard in 60 of 60 runs, and the test itself had not ended after 430 s. On the tip the read-team module passed (11 passed, 0 failed) and the watch's unit tests passed (6 passed, 0 failed); three defects put into the watch turned its unit tests red. Two arms in turn, 30 pairs of 30,000 round trips of 8 bytes on one link, on a shared machine: p50 38.34 us without and 38.34 us with the watch, p99 95.61 and 85.14 us, the watched arm the lower p99 in 12 of 30 pairs, so no difference is shown. At rest with one link open the watch's thread woke 0 times in 20 s. Clippy of zenoh passed with every feature and in the cooperative form."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A program that needs 0 ms in place of 20 has no switch; what one would cost is written in the design note. A runtime of one worker is not watched, and neither is a program's own runtime under for_driver. Whether zenoh 1.10.2 stops the same way is not measured."
+      ]
+    },
+    "Round 7635": {
+      "decision_summary": "The selftest of the readings of main's landings no longer judges this tree's own register, boards and counted library. Layer C0 asks that of the same program in a leg of its own, `--check`, so the selftest answered it a second time, and the reading of the counted library's sources is what took it past its memory budget on the fleet. The budget stays where it was.",
+      "changes_bullets": [
+        "scripts/lib/perf_landings.py: the selftest keeps to what it makes up, and the committed register is `--check`'s alone"
+      ],
+      "verification_bullets": [
+        "perf_landings.py --selftest passes with 153 arms and holds 50 MB where it held 110 MB on the same machine; --check passes over 9 boards",
+        "the fleet's reading was 129 MB against a budget of 128 MB, in the gates' turn after landing 64b3542ba49f; the new figure there is not read yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7636": {
+      "decision_summary": "A link's replay leaves as one frame. An open that returns before its link is up declares into a session with no link, and the link's replay tells the router those declarations once it comes up; it sent each in a frame of its own. The replay of one turn, with the final of the initial interest, is now gathered in the window a session already has for a burst and sent when the turn ends. What is told, its order and what a refusal does are as they were, and a frame the link lost is a refusal of what it held.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_actions.rs: the end of a burst is one body, close_burst, which answers whether the link failed a frame of it.",
+        "crates/wz-capi-coop/src/engine/replay.rs: a replay of one turn is gathered and sent at the turn's end; a lost frame is refused as a declaration's own refusal is. A paced replay is as before.",
+        "crates/wz-capi-coop/src/tests: both opens tell a router the same declarations, a replay leaves in one frame or in as many as its batches need, and a replay whose frame is lost ends its link. The simulated stack refuses a datagram by its length.",
+        "docs/size/steps/open-engine-driven.md, section 8.4, and the step's register row."
+      ],
+      "verification_bullets": [
+        "cargo test --lib: wz-capi-coop in the features of its engine leg with a refusal that excludes, 123 passed; by default with queries, listeners and interest answers, 187 passed; wz-session-core, the burst and window tests, 30 passed.",
+        "Two mutations: a replay that gathers nothing fails the test of the one frame, and a lost frame taken as told fails the test of the lost frame.",
+        "cargo clippy --all-targets -D warnings: wz-capi-coop by default, in the features of its engine leg and with a refusal that excludes; wz-session-core and wz-capi-c by default; wz-capi-pico in its rich multi-threaded form: clean.",
+        "size-verdict.sh over the four images against the merge base 607d0a48d1: nostd, api, pdef and ship +0 of flash, static RAM +0 in each.",
+        "land_preflight.py --tip: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "What the step takes off the declarations of an open that returned is not measured.",
+        "An answer of several declarations to an interest still sends a frame for each; it can use the same window."
+      ]
+    },
+    "Round 7637": {
+      "decision_summary": "The tests of a session's action bundle compile again in the builds that keep a session's storage on the heap: the one that lays a kernel's parameters in place hands them held as its runtime holds a session's settings.",
+      "changes_bullets": [
+        "The test that writes a kernel's parameters where the kernel lies converts them to the runtime's hold of the settings before it writes them."
+      ],
+      "verification_bullets": [
+        "Lints of the session core with every target in its heap form, which refused the test's type before.",
+        "The bundle tests of that form: 296 pass and one, of a due lease judged by the deadlines its wake read, fails; it did not compile before this change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The failing test of a due lease is not explained yet: whether the code takes a lock it should not, or the test expects too much, is open."
+      ]
+    },
+    "Round 7638": {
+      "decision_summary": "Hold the ABI filing's inputs to what a filing reads\n\nThe action abi-file of bx.toml declared deploy, crates and scripts whole, so bx ran every derive\nthat writes below them before it and kept no filing. Its inputs are now the files a filing opens,\nmeasured, and the baseline gate measures them again at each --check: it runs the filer's reads\nunder an audit and refuses a path no input names, an input that names nothing read, one that meets\nwhat another action writes, and a program the filing starts. The action is kept under its key. The\nfeatures of a manifest are read of that manifest alone, where cargo metadata opened every manifest\nof the workspace to answer for one. Seconds of a landing's generation, for the record: 86 s for\nthe landing of 66f07e36978, whose regeneration the submit side had run before it, against 1,092 s\nof the landing before this door that a person had run by hand.",
+      "changes_bullets": [
+        "bx.toml: abi-file names the files a filing opens and is cached; wz-config-write names the feature reader",
+        "scripts/lib/capi_abi_baseline_gate.py: --filing-reads, and --check holds the inputs of abi-file to it",
+        "scripts/lib/bx_patterns.py: the patterns of bx.toml, moved out of scripts/lib/derive_outputs_gate.py",
+        "scripts/lib/sce_feature_model.py, scripts/lib/wz_config.py: a manifest's features read of its own text",
+        "scripts/lib/pico_windows_package.py: a build resolved without the extension crate's environment",
+        "scripts/lib/derived_merge.py: the manifests its --check opens are named",
+        "tools/wz-verify/retired-scripts.tsv: the digest of the feature reader the generator now imports",
+        "docs/design/landing-rounds-by-content.md: what the inputs of abi-file are since this change"
+      ],
+      "verification_bullets": [
+        "the check on this tree: 0 findings in 4.4 s; before the inputs were rewritten it named 15 undeclared reads",
+        "a filing with stand-in probes on a copy: every file it opened is among the inputs but bx.toml, which the measuring script opened",
+        "the text reader gives what cargo metadata gives for all 133 packages",
+        "capi_abi_baseline_gate, derive_outputs_gate, derive_rehearsal, derived_merge, land_preflight, sce_feature_model, wz_config, pico_windows_package --selftest: rc 0",
+        "land_preflight --tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the action abi-file has not run in bx with these inputs; the first landing with an ABI record is the first run",
+        "the baselines of all 42 pairs were not compared by --check on this tree; a filing with stand-in probes named all 42 as unchanged",
+        "xtask is compiled inside regen-codegen; it becomes a product next"
+      ]
+    },
+    "Round 7639": {
+      "decision_summary": "The gate over the face a package implements now reads the names Cargo.lock gives the face beside the face's own manifest. The lock lists a dev-dependency among the dependencies with no mark, so the hook that every crate's tests link since dff9dc387c3 read as a dependency of the face, though the gate's first rule permits one. A name the manifest gives to the tests alone is left out, and a name it gives to a dependency or a build dependency too is still refused, so the face brings nothing of another crate into a package.",
+      "changes_bullets": [
+        "scripts/lib/package_face_gate.py: rule 4 counts a lock entry of the face unless its manifest names it for its tests alone"
+      ],
+      "verification_bullets": [
+        "package_face_gate.py --selftest and --check pass on this tip; --check was red on main from the landing of dff9dc387c3 on",
+        "the selftest turns red where a name in two tables is left out: once for dependencies and once for build-dependencies"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7640": {
+      "decision_summary": "ze_advanced_publisher_put and ze_advanced_publisher_delete send the timestamp their options state, and the publisher's cache keeps the sample with it. Both let go of it and stamped the sample with the publisher's own time, as zenoh-pico does; the header states the option as the sample's timestamp. A write that states none is stamped by the publisher as before. The source info stays the publisher's, since its subscribers order and recover by that number. The cells ze_advanced_publisher_put 0 scene-timestamp and ze_advanced_publisher_delete 0 scene-timestamp record zenoh-pico's side as its defect.",
+      "changes_bullets": [
+        "crates/wz-capi-pico: the rows of the two advanced doors read the timestamp, and the delete door passes its options on",
+        "crates/wz-ext-pubsub: AdvancedPutOptions::lent takes the timestamp the caller states",
+        "crates/wz-capi-pico, advanced_publisher_timestamp: a put and a delete, live and from the cache, carry the stated time and clock, and a put that states none carries the publisher's",
+        "crates/wz-integration-tests, tests/system: pico_dropped_facts_twice_and_diff runs a second program on both libraries; the stated timestamp arrives from wz alone",
+        "deploy/capi-pico-differential/cells.toml: the two rows above, defects of zenoh-pico",
+        "scripts/lib/pico_option_field_reader_gate.py: the delete's timestamp is no longer listed as unread",
+        "docs/design/zenoh-ext-on-the-session-engine.md: the paragraph that said the timestamp is not read"
+      ],
+      "verification_bullets": [
+        "advanced_publisher_timestamp: failed before the change (all four stated samples had the publisher's stamp), 1 passed after it",
+        "the row test of the advanced doors: 1 passed; the lib tests named timestamp: 16 passed",
+        "both programs of pico_dropped_facts_twice_and_diff against the real libzenohpico.so: 2 passed",
+        "clippy, all targets, warnings denied: exit 0 for wz-capi-pico by default and with object-pool, app-transport, time-base, session-step, config-drive and advanced, for wz-ext-pubsub by default and with all features, and for wz-integration-tests",
+        "The tests and clippy ran on fdd5a15969e, whose sources of the crates are this commit's; only the gate's list differs",
+        "pico_option_field_reader_gate.py: --selftest and --check exit 0",
+        "Flash against the merge base 22db093c05: nostd +0, pdef +0, api +128, all of it the read in write_family; RAM +0 in all three",
+        "land_preflight.py --tip: rc 0",
+        "Not run: Layer E as a whole, the forms of C1bf, and the size of the ship image"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "crates/wz-capi-c/src/advanced.rs: the zenoh-c doors ze_advanced_publisher_put and ze_advanced_publisher_delete read none of the timestamp, encoding and attachment their options hold, on the ground of a citation of zenoh-pico, which says nothing of zenoh-c."
+      ]
+    },
+    "Round 7641": {
+      "decision_summary": "A selftest that needs a repository makes one of its own, commits a few files and removes it seconds later. It was made in the system's temporary directory, which on a workstation is the disk. git waits for the disk at every object it writes, so the selftest of land_preflight.py alone wrote 1.1 GB for repositories nobody keeps.\n\ngit_tree.py now makes them in memory (PassingDir): in a directory of the user's own under /dev/shm, or under XDG_RUNTIME_DIR, and in the old place where neither has a gigabyte free or lets a file run. WZ_PASSING_DIR names another. land_preflight.py runs its selftest in a scope (temporaries_passing) that has every script it runs make its temporaries there too.\n\nThat these are small is held and not said: one that holds more than 64 MiB as it goes fails the test that made it. What a killed run leaves in memory is removed by a later one once it is a day old.",
+      "changes_bullets": [
+        "git_tree.py has PassingDir and temporaries_passing, and Fixture makes its repository in one",
+        "land_preflight.py runs its selftest with every temporary in memory"
+      ],
+      "verification_bullets": [
+        "git_tree.py --selftest passes its 68 cases, four of them new: the place, the size refused and the reader's own error kept; what was left removed; a child's temporary; the place the user's alone",
+        "land_preflight.py --selftest passes its 284 cases with the repositories in memory and on the disk",
+        "write_bytes of /proc/self/io of land_preflight.py --selftest: 1,148 MB on the disk, 354 MB with the repositories in memory, 0.1 MB with every temporary there",
+        "Its seconds on a machine with a load near 45: 149 on the disk, 122 to 144 in memory",
+        "land_preflight.py --tip exits 0 with every gate judged",
+        "Not run: Layer C0, and the selftests of the other modules that use Fixture but for those the door asked"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The door still writes its trees to the disk: the merge it judges, and main's beside it where an arm is asked of both"
+      ]
     }
   },
   "inventory_entries": {

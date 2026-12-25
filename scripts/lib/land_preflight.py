@@ -193,6 +193,7 @@ from git_tree import (  # noqa: E402
     repo_env,
     scope_env,
     scratch_objects,
+    temporaries_passing,
 )
 from derived_merge import bx_section, import_closure, landing_actions, landing_writes  # noqa: E402
 from doc_rows import CLOSED as ROW_FILES  # noqa: E402
@@ -1443,7 +1444,7 @@ def to_generate(root: Path, changed: list[str], head: str) -> list[Generator]:
     except ValueError:
         return []
     # Here and not above: it imports what every derive files with, which no other item needs.
-    from derive_outputs_gate import may_overlap
+    from bx_patterns import may_overlap
 
     asks: list[Generator] = []
     for name, stale in GENERATORS:
@@ -3270,7 +3271,9 @@ def selftest() -> int:
 
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
-        return selftest()
+        # Its fixtures run whole scripts, which make their own temporaries.
+        with temporaries_passing("wz-land-preflight-"):
+            return selftest()
     if argv[:1] in (["--check"], ["--ahead"], ["--tip"]):
         rest, bx, new_round, ledger_only = argv[1:], find_bx(), False, False
         head, base = "HEAD", BASE
