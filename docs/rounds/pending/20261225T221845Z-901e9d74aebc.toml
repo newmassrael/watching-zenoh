@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The told set of a row lay in a part of its slot that every row paid for, told to a face or not: in the library's form 16 bytes a key, 88 an entity and 24 a filter, so 100 subscribers and 100 keys with no face held 10,400 bytes more than the columns before had them write. The set lies in the row itself now, in bytes its other fields leave, and a row that went stays in its slot, retired and pinned as one a call of which runs, until every face told it took its retraction, which is read off the row. The slot's part, the record of what a retraction says, the state of a slot kept with no row and the walk that dropped the debts as the tables end are deleted. The text of a key or a filter that went is held until its retraction was taken, where before it went with the row. A build that keeps no told set keeps no byte of one. It is a step of AO-one-place.
+'''
+changes = '''
+- crates/wz-session-core/src/session_tables/told.rs: RowTold is a row's told set in single bytes, a count of its going and a bit a face; Told, Debt, ToldEntity, ToldFilter, ToldSlots, ToldSlotsMut and ToldParts are deleted
+- crates/wz-session-core/src/slot_map.rs: the part of a slot past its row and the state of a slot kept with no row are deleted; held_at names the row a slot holds until its last pin
+- crates/wz-session-core/src/session_tables.rs, row_callback.rs, declare_form.rs: a key's, an entity's and a filter's row keep their told set; a gone entity's row keeps the names its retraction gives
+- crates/wz-session-core/Cargo.toml: told-rows and told-group-faces; crates/wz-capi-coop/Cargo.toml names them where its links may owe a change
+- crates/wz-capi-core/src/faces.rs: a key table is asked by its policy alone
+- deploy/test-sets/removed.toml, deploy/fact_owners.json, scripts/lib/nondefault_test_legs.toml, scripts/lib/feature_gate_diagnostic.py: the tests that went with the slot's part, the placement that ended, the leg and the reason of the new feature
+- docs/design/kept-room-and-owed-retractions.md, docs/size/steps/listener-face-at-open.md, deploy/size-steps: AO-told-row
+'''
+verification = '''
+- wz-session-core library tests of the told sets, the slot map, the session tables and the retractions, in the library's form at 2e4b8dc92d7: 492 passed; with every feature at 8764f52db04: 554 passed; the groups' places with peer-row-pools and told-group-faces at 8764f52db04: 1 passed
+- wz-capi-coop library tests of the first use, the open, the image's layout, the told sets, the replay, the declarations, the tables' rows, the congestion, the retractions, the close's drops and the tokens, in the form listen, group, replay-cache, host-pages, ticker, read-team, runtime-plan, app-transport, lookup-walk, udp-listen, auth-usrpwd, at 8764f52db04: 286 passed, 4 ignored
+- wz-session-control library tests of what is owed, with group, at 8764f52db04: 10 passed
+- clippy with warnings denied, exit 0 at 8764f52db04: wz-session-core with every feature and in its heap form, wz-capi-coop with every feature, wz-session-control with group, wz-capi-core default, wz-capi-pico without defaults over links, a group, a peer and queries; at 2e4b8dc92d7, which differs in one test alone: wz-session-core default and wz-capi-coop default
+- What follows 8764f52db04 is the two features' stated use, a gate's table, a leg's name and a register row
+- Images at 8764f52db04 against main 0b21d678fa3: nostd +60, pdef +1,320, api +1,140 bytes, RAM +0 in each; ship not measured
+- The rows' sizes were read off the compiler before main was merged: in the library's form an entity's 144 bytes, a key's 24 and a filter's 160, as they were before any told set lay in them
+'''
+carry = '''
+- The images that keep no told set grew by 60 to 1,320 bytes, and what grew them is not named yet; they are held to zero at the finished replacement. The pages a session holds are not read again.
+'''

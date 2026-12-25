@@ -10921,6 +10921,12 @@
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a model" = ""
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a session-unicast" = ""
 
+# The places of a row's told set in a build of many faces whose groups lie beside its links
+# (`told-group-faces` with `peer-row-pools`), which counts the groups' among them.
+"wz-session-core:session_tables::told::tests::a_told_set_has_a_place:0d5b46aa" = "wz-session-core|hook|session_tables::told::tests::a_told_set_has_a_place|"
+"wz-session-core:session_tables::told::tests::a_told_set_has_a_place:0d5b46aa peer-row-pools" = ""
+"wz-session-core:session_tables::told::tests::a_told_set_has_a_place:0d5b46aa told-group-faces" = ""
+
 # A standing entity's origin and completeness changed in place (`entity-change`): what each
 # face is owed of the change, under the id it was told by; the aggregation's fact compiled too.
 "wz-session-core:session_tables::told::tests::entity_change:::be6e7bab" = "wz-session-core|hook|session_tables::told::tests::entity_change::|"
