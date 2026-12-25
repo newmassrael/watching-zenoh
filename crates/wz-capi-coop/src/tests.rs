@@ -470,6 +470,11 @@ enum Command {
     /// where [`Command::PushAttached`] is.
     #[cfg(wz_push_runs)]
     PushEach(&'static str, Vec<Said>),
+    /// Push on each key of `.0` in one batch window, so that one frame carries them all, the place
+    /// of each its payload: a key whole where its id is 0, and else the router's id with what follows
+    /// it. Sent where [`Command::PushAttached`] is.
+    #[cfg(wz_push_runs)]
+    PushNamed(Vec<(wz_session_core::wire_id::ExprId, Option<&'static str>)>),
     /// Push `.1` naming id `.0` in the RECEIVER's space, as a zenoh router does for a subscriber it
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
@@ -2311,6 +2316,24 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .actions
                             .send_push_del_with_meta_literal(key, true, &meta),
                     };
+                }
+                let _ = self.actions.batch_stop();
+            }
+            #[cfg(wz_push_runs)]
+            Command::PushNamed(keys) => {
+                use wz_session_core::push_build::{build_push_aliased, build_push_literal};
+                let _ = self.actions.batch_start();
+                for ((id, text), place) in keys.into_iter().zip(0u8..) {
+                    let push = match (id, text) {
+                        (0, Some(key)) => build_push_literal(key, &[place]),
+                        _ => build_push_aliased(id, text, &[place]),
+                    }
+                    .expect("a publication");
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Push(Box::new(push)),
+                        true,
+                        false,
+                    );
                 }
                 let _ = self.actions.batch_stop();
             }
