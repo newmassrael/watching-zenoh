@@ -597,6 +597,41 @@ impl<C: CellFlag, W: PlaceWire + ?Sized> BatchLend<W> for RingBatch<'_, '_, C> {
     }
 }
 
+/// How a message rides the frame of its conduit, beside the lane it asks for: one byte that goes
+/// with the message from its sender to its place, as no message is more than one of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rides {
+    /// One message, held by nothing but its conduit's windows.
+    Alone,
+    /// A reply that may wait in its conduit's open frame while a link's read holds its replies, so
+    /// that it leaves with the `Final` after it. A group holds none.
+    #[cfg(feature = "transport-batching")]
+    HeldReply,
+    /// A body that lays out two messages of the session's, a key expression's beside the one made
+    /// on it (`SessionLinkActions::dispatch_beside`): both are lost with their frame
+    /// ([`LostMessages::all`]).
+    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    Pair,
+}
+
+impl Rides {
+    /// Whether the message is a reply its link's read may hold.
+    #[cfg(feature = "transport-batching")]
+    pub const fn is_held(self) -> bool {
+        matches!(self, Self::HeldReply)
+    }
+
+    /// How many messages the body lays out.
+    #[inline]
+    pub const fn messages(self) -> u32 {
+        #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+        if matches!(self, Self::Pair) {
+            return 2;
+        }
+        1
+    }
+}
+
 /// What the place reads of a message: the lane it asks for, and how it waits and leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaceMessage {
@@ -612,10 +647,8 @@ pub struct PlaceMessage {
     /// what its loss is told apart by ([`LostMessages::framed_data`]).
     #[cfg(feature = "link-loss-detail")]
     pub control: bool,
-    /// Whether its body lays out two messages, both lost with the frame it joins
-    /// ([`LostMessages::all`]).
-    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-    pub pair: bool,
+    /// How it rides its frame, which says how many messages its body lays out.
+    pub rides: Rides,
 }
 
 #[cfg(wz_data_send)]
@@ -629,8 +662,7 @@ impl PlaceMessage {
             droppable: outbound.droppable(queue),
             #[cfg(feature = "link-loss-detail")]
             control: outbound.conduit.priority == Priority::Control,
-            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-            pair: false,
+            rides: outbound.conduit.rides,
         }
     }
 }
@@ -758,9 +790,6 @@ struct BatchLoss {
     /// What the message being written adds to `data`: one, or nothing for a control message.
     #[cfg(all(feature = "link-loss-detail", wz_data_send))]
     writes: u32,
-    /// Whether the message being written lays out two (`PlaceMessage::pair`).
-    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-    pair: bool,
     /// How many data messages the batch's frame holds, or the chain being sent carries.
     #[cfg(feature = "link-loss-detail")]
     data: u32,
@@ -769,29 +798,10 @@ struct BatchLoss {
 #[cfg(wz_place_loss)]
 impl BatchLoss {
     /// The message that is written from here on is `message`.
-    #[cfg(all(feature = "link-loss-count", wz_data_send))]
+    #[cfg(all(feature = "link-loss-detail", wz_data_send))]
     #[inline]
     fn writes(&mut self, message: &PlaceMessage) {
-        #[cfg(feature = "link-loss-detail")]
-        {
-            self.writes = u32::from(!message.control);
-        }
-        #[cfg(wz_key_beside)]
-        {
-            self.pair = message.pair;
-        }
-        let _ = message;
-    }
-
-    /// How many messages the one being written adds to its frame.
-    #[cfg(wz_data_send)]
-    #[inline]
-    fn adds(&self) -> u32 {
-        #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-        if self.pair {
-            return 2;
-        }
-        1
+        self.writes = u32::from(!message.control);
     }
 
     /// The batch is a frame.
@@ -830,11 +840,11 @@ impl BatchLoss {
     }
 
     /// The batch, its frame holding `messages`, was given up for want of room, and the push that
-    /// wrote the message being written answers so (`PlaceState::pushed`): what its loss loses but
-    /// that message, which is its sender's to count as dropped, as one that found no room before
+    /// wrote the last `own` of them answers so (`PlaceState::pushed`): what its loss loses but
+    /// those, which are their sender's to count as dropped, as a message that found no room before
     /// it was written is. A fragment's chain is that message whole.
     #[cfg(wz_data_send)]
-    fn answered(&mut self, messages: u32) -> u32 {
+    fn answered(&mut self, messages: u32, own: u32) -> u32 {
         if self.fragment.take().is_some() {
             self.chain_lost = false;
             return 0;
@@ -843,7 +853,7 @@ impl BatchLoss {
         {
             self.data = self.data.saturating_sub(self.writes);
         }
-        messages.saturating_sub(self.adds())
+        messages.saturating_sub(own)
     }
 
     /// The batch left (`sent`) or was given up, its frame holding `messages`: how many messages
@@ -1299,7 +1309,7 @@ impl PlaceState {
             let _ = self.offer_held(io);
             return;
         }
-        let _ = self.send_batch(io, true, false);
+        let _ = self.send_batch(io, true, 0);
     }
 
     /// [`SendPlace::offer_held`].
@@ -1407,8 +1417,9 @@ impl PlaceState {
     /// the sender may wait, or the session ends. Whether it was given up for want of room, which
     /// the push that sent it answers (`Self::pushed`), as zenoh-pico's send answers the write its
     /// socket refused (@ `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
-    /// Where the batch holds the message of the push that sends it (`own`), that message is left
-    /// out of what its loss loses (`BatchLoss::answered`).
+    /// Where the batch holds the message of the push that sends it (`own`, how many its body lays
+    /// out, zero where the batch holds none of its), that is left out of what its loss loses
+    /// (`BatchLoss::answered`).
     // Out of line: a push, a chain and a flush each send the batch from places of their own, and
     // the hand-over inlined at each of them cost more than the call.
     #[inline(never)]
@@ -1416,7 +1427,7 @@ impl PlaceState {
         &mut self,
         io: &mut IoOf<'_, L, W>,
         may_wait: bool,
-        own: bool,
+        own: u32,
     ) -> bool {
         if self.len == 0 || self.held() {
             return false;
@@ -1441,8 +1452,8 @@ impl PlaceState {
         };
         let given_up = offered.given_up();
         #[cfg(all(wz_place_loss, wz_data_send))]
-        if own && given_up {
-            self.messages = self.loss.answered(self.messages);
+        if own != 0 && given_up {
+            self.messages = self.loss.answered(self.messages, own);
         }
         #[cfg(not(all(wz_place_loss, wz_data_send)))]
         let _ = own;
@@ -1670,14 +1681,14 @@ impl PlaceState {
         }
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
-            return self.send_batch(io, may_wait, false);
+            return self.send_batch(io, may_wait, 0);
         }
         let lane = self.lane();
         let offered = io
             .lend
             .offer_parked(io.wire, self.len, lane.priority, lane.reliable);
         if offered == PlaceOffer::Full {
-            return self.send_batch(io, may_wait, false);
+            return self.send_batch(io, may_wait, 0);
         }
         self.settle(io, offered);
         offered.let_go_for_room()
@@ -1706,7 +1717,7 @@ impl PlaceState {
             priority: self.limits.conduit_of(message.priority),
             reliable: message.reliable,
         };
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(feature = "link-loss-detail")]
         self.loss.writes(&message);
         #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
         if KEEPS {
@@ -1726,17 +1737,14 @@ impl PlaceState {
             match self.write_message(io, at, None, body) {
                 Ok(written) => {
                     self.len = at.saturating_add(written);
-                    #[cfg(all(feature = "transport-batching", not(wz_place_loss)))]
+                    #[cfg(any(feature = "transport-batching", wz_place_loss))]
                     {
-                        self.messages = self.messages.saturating_add(1);
-                    }
-                    #[cfg(wz_place_loss)]
-                    {
-                        self.messages = self.messages.saturating_add(self.loss.adds());
+                        // No batch holds messages enough to wrap the count.
+                        self.messages = self.messages.wrapping_add(message.rides.messages());
                     }
                     #[cfg(feature = "link-loss-detail")]
                     self.loss.joined();
-                    return Ok(self.written(io, message.express, ride.in_window, may_wait));
+                    return Ok(self.written(io, message, ride.in_window, may_wait));
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
                 // of its own.
@@ -1751,10 +1759,10 @@ impl PlaceState {
             let given_up = if ride.in_window {
                 self.park_batch(io, may_wait)
             } else {
-                self.send_batch(io, may_wait, false)
+                self.send_batch(io, may_wait, 0)
             };
             #[cfg(not(any(wz_link_parks, test)))]
-            let given_up = self.send_batch(io, may_wait, false);
+            let given_up = self.send_batch(io, may_wait, 0);
             #[cfg(wz_bands_share_ring)]
             if ride.in_window {
                 io.wire.filled(lane.priority);
@@ -1767,8 +1775,7 @@ impl PlaceState {
                 #[cfg(wz_place_loss)]
                 {
                     self.loss.opened();
-                    let messages = self.loss.adds();
-                    self.settle_loss(io, lane, PlaceOffer::Failed, messages);
+                    self.settle_loss(io, lane, PlaceOffer::Failed, message.rides.messages());
                 }
                 return Ok(PushOutcome::Lost);
             }
@@ -1784,7 +1791,7 @@ impl PlaceState {
         let room_asked = if ride.in_window || reserved {
             false
         } else {
-            match self.push_whole(io, sns, lane, body, deadline) {
+            match self.push_whole(io, sns, lane, message.rides, body, deadline) {
                 core::ops::ControlFlow::Break(answer) => return answer,
                 core::ops::ControlFlow::Continue(room_asked) => room_asked,
             }
@@ -1817,10 +1824,10 @@ impl PlaceState {
                 self.len = written;
                 self.head = head;
                 self.open = true;
-                self.opened();
+                self.opened(message.rides);
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.began();
-                Ok(self.written(io, message.express, ride.in_window, may_wait))
+                Ok(self.written(io, message, ride.in_window, may_wait))
             }
             // The chain's first fragment is written in the bytes the frame was claimed, where they
             // hold a whole batch, so it asks its link for none of its own. Bytes that end before
@@ -1859,6 +1866,7 @@ impl PlaceState {
         io: &mut IoOf<'_, L, W>,
         sns: &mut PlaceSn<S>,
         lane: Lane,
+        rides: Rides,
         body: WireWriter<'_>,
         deadline: &mut PushDeadline,
     ) -> core::ops::ControlFlow<Result<PushOutcome, SendWireError>, bool> {
@@ -1894,15 +1902,15 @@ impl PlaceState {
             WholeFrame::Refused(error) => Break(Ok(PushOutcome::Refused(error))),
             WholeFrame::Handed { offered, len } => {
                 let _ = sns.mint(lane.priority, lane.reliable);
-                let given_up = self.handed_whole(io, lane, offered, len);
+                let given_up = self.handed_whole(io, lane, rides, offered, len);
                 Break(Ok(self.pushed(io, given_up)))
             }
         }
     }
 
-    /// A frame of one message on `lane`, `len` bytes long, was written and handed over in one call
-    /// of the lender, which the link made of it as `offered` says: what a claimed batch of one
-    /// message settles as it leaves. Whether it was given up for want of room, which its push
+    /// A frame of one push's body on `lane`, `len` bytes long, was written and handed over in one
+    /// call of the lender, which the link made of it as `offered` says: what a claimed batch of one
+    /// push settles as it leaves. Whether it was given up for want of room, which its push
     /// answers as a batch's (`Self::send_batch`).
     #[cfg(wz_whole_frames)]
     #[inline(always)]
@@ -1910,6 +1918,7 @@ impl PlaceState {
         &mut self,
         io: &mut IoOf<'_, L, W>,
         lane: Lane,
+        rides: Rides,
         offered: PlaceOffer,
         len: usize,
     ) -> bool {
@@ -1918,14 +1927,16 @@ impl PlaceState {
         #[cfg(wz_place_loss)]
         {
             self.loss.opened();
-            let mut messages = self.loss.adds();
-            if given_up {
-                messages = self.loss.answered(messages);
-            }
+            let own = rides.messages();
+            let messages = if given_up {
+                self.loss.answered(own, own)
+            } else {
+                own
+            };
             self.settle_loss(io, lane, offered, messages);
         }
         #[cfg(not(wz_place_loss))]
-        let _ = lane;
+        let _ = (lane, rides);
         if offered != PlaceOffer::Sent {
             if !given_up {
                 self.lose(io);
@@ -2052,14 +2063,14 @@ impl PlaceState {
             priority: self.limits.conduit_of(message.priority),
             reliable: message.reliable,
         };
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(feature = "link-loss-detail")]
         self.loss.writes(&message);
         // What the place holds leaves first: a kept batch, then an open one.
         if !self.room(io, deadline) {
             return Ok(PushOutcome::Congested);
         }
         let may_wait = deadline.ask().wait_us() > 0;
-        let given_up = self.send_batch(io, may_wait, false);
+        let given_up = self.send_batch(io, may_wait, 0);
         if given_up || !self.room(io, deadline) {
             return Ok(PushOutcome::Congested);
         }
@@ -2077,10 +2088,10 @@ impl PlaceState {
                 self.head = None;
                 self.lean = Some(lane);
                 self.open = false;
-                self.opened();
+                self.opened(message.rides);
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.began();
-                let given_up = self.send_batch(io, may_wait, true);
+                let given_up = self.send_batch(io, may_wait, message.rides.messages());
                 Ok(self.pushed(io, given_up))
             }
             // A lean message is never cut: one past bytes that end before the batch does is the
@@ -2096,17 +2107,16 @@ impl PlaceState {
         }
     }
 
-    /// The batch is a frame opened with one message.
-    fn opened(&mut self) {
-        #[cfg(all(feature = "transport-batching", not(wz_place_loss)))]
+    /// The batch is a frame opened with the body of a push that rides it as `rides` says.
+    fn opened(&mut self, rides: Rides) {
+        #[cfg(any(feature = "transport-batching", wz_place_loss))]
         {
-            self.messages = 1;
+            self.messages = rides.messages();
         }
+        #[cfg(not(any(feature = "transport-batching", wz_place_loss)))]
+        let _ = rides;
         #[cfg(wz_place_loss)]
-        {
-            self.messages = self.loss.adds();
-            self.loss.opened();
-        }
+        self.loss.opened();
     }
 
     /// Whether a message of `lane` riding a window where `in_window` says so joins the frame open
@@ -2115,17 +2125,17 @@ impl PlaceState {
         self.open && !self.held() && in_window && self.head.is_some_and(|head| head.lane == lane)
     }
 
-    /// A message was written into the batch: the batch leaves now unless the window it rides
+    /// `message` was written into the batch: the batch leaves now unless the window it rides
     /// (`in_window`) holds it and the message is not express (@ `// Flush buffer or increase batch`).
     fn written<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W>,
-        express: bool,
+        message: PlaceMessage,
         in_window: bool,
         may_wait: bool,
     ) -> PushOutcome {
-        let given_up =
-            (express || !in_window || !io.lend.keeps_open()) && self.send_batch(io, may_wait, true);
+        let given_up = (message.express || !in_window || !io.lend.keeps_open())
+            && self.send_batch(io, may_wait, message.rides.messages());
         self.pushed(io, given_up)
     }
 
@@ -2487,7 +2497,7 @@ impl PlaceState {
             // ends it as a chain cut for want of room does, its message its sender's drop, but
             // with no stop: its number was taken, and the gap tells a member to let go. A chain
             // none of which left is the caller's, as one that found no room for its first is.
-            if self.send_batch(io, may_wait, true) {
+            if self.send_batch(io, may_wait, 1) {
                 #[cfg(feature = "link-loss-detail")]
                 if !span.first && !probing {
                     self.tell_cut(io, lane);
@@ -2678,7 +2688,7 @@ impl PlaceState {
                 self.open = false;
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.began();
-                let _ = self.send_batch(io, false, false);
+                let _ = self.send_batch(io, false, 0);
                 true
             }
             Err(_) => {
@@ -2827,7 +2837,7 @@ mod tests {
 
     use super::{
         BatchBytes, BatchFor, BatchKind, BatchLend, OwnBatch, PlaceMessage, PlaceOffer, PlaceRide,
-        PlaceWire, RingBatch, SendCell, SendPlace, Waited,
+        PlaceWire, Rides, RingBatch, SendCell, SendPlace, Waited,
     };
     use crate::limits::SessionLimits;
     use crate::link::{LinkRoom, RoomAnswer, RoomWait};
@@ -2999,8 +3009,7 @@ mod tests {
             droppable,
             #[cfg(feature = "link-loss-detail")]
             control: false,
-            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-            pair: false,
+            rides: Rides::Alone,
         }
     }
 
@@ -6030,11 +6039,30 @@ mod tests {
         assert_eq!(socket.lost.get(), 1, "a batch that left loses nothing");
     }
 
+    /// A held reply is one message, and the only one its link's read holds; a pair is two and none
+    /// of a hold. Turned red by a ride read as another (`Rides::is_held`, `Rides::messages`).
+    #[test]
+    fn a_ride_says_how_many_messages_it_lays_out_and_whether_it_is_held() {
+        assert_eq!(Rides::Alone.messages(), 1);
+        #[cfg(feature = "transport-batching")]
+        {
+            assert!(!Rides::Alone.is_held());
+            assert!(Rides::HeldReply.is_held());
+            assert_eq!(Rides::HeldReply.messages(), 1);
+        }
+        #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+        {
+            assert_eq!(Rides::Pair.messages(), 2);
+            #[cfg(feature = "transport-batching")]
+            assert!(!Rides::Pair.is_held());
+        }
+    }
+
     /// A message whose body lays out two is two messages of its frame: two lost with the frame it
     /// is alone in, the frame it joins and the frame before its own that failed, and none of them
     /// where its push is answered the room it lacked, which its sender counts. The CONTROL is the
     /// message of one. Turned red by a pair counted as one where the frame is opened, joined or
-    /// answered (`BatchLoss::adds`).
+    /// answered (`Rides::messages`).
     #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
     #[test]
     fn lost_messages_of_a_pair_are_two() {
@@ -6043,7 +6071,10 @@ mod tests {
             ..ALONE
         };
         let one = message(true, false);
-        let pair = PlaceMessage { pair: true, ..one };
+        let pair = PlaceMessage {
+            rides: Rides::Pair,
+            ..one
+        };
         for (batch, held) in [
             (&[one, one][..], 2),
             (&[pair], 2),
@@ -6070,7 +6101,7 @@ mod tests {
         let socket = Socket::with_room(8);
         socket.rooms.borrow_mut().push_back(LinkRoom::Congested);
         let droppable = PlaceMessage {
-            pair: true,
+            rides: Rides::Pair,
             ..message(true, true)
         };
         assert_eq!(

@@ -5757,8 +5757,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: false,
-                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-                pair: false,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -5896,8 +5894,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: false,
-                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-                pair: false,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -11710,8 +11706,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // What the counters take of the message once it is pushed.
             count: _count,
             told,
-            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-            pair,
             body: encode_body,
         } = *message;
         // A send of its caller's own on a session whose owner defers some of its sends: deferred,
@@ -12099,10 +12093,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // kinds of frame (`TxRoute::push`). Its room is not yet asked for out of the deadline it
         // carries, and its SN is not taken here but where the frame is written, so `sn` stays
         // zero until then.
-        #[cfg(feature = "transport-batching")]
-        let held = conduit.held;
-        #[cfg(not(feature = "transport-batching"))]
-        let held = false;
         // The conduit's lock is taken as the message's class asks, in the body a group's send takes
         // it in too (`TxRoute::push`). A probe asked once and without waiting for room, and does
         // not wait for the lock either, which would be the same wait by another name (measured:
@@ -12138,10 +12128,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         use crate::transport_tx::Pushed;
         use crate::tx_deadline::PushOutcome;
         // What this sender counts lost where no frame took its message.
-        #[cfg(all(feature = "link-loss-count", wz_key_beside))]
-        let messages = if pair { 2 } else { 1 };
-        #[cfg(all(feature = "link-loss-count", not(wz_key_beside)))]
-        let messages = 1;
+        #[cfg(feature = "link-loss-count")]
+        let messages = u64::from(conduit.rides.messages());
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
@@ -12152,14 +12140,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 take,
                 crate::transport_tx::PushOn {
                     priority,
-                    held,
+                    rides: conduit.rides,
                     reserved,
                     #[cfg(not(feature = "transport-qos"))]
                     express: qos.is_express(),
                     #[cfg(feature = "link-loss-detail")]
                     control: message_priority == Priority::Control,
-                    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-                    pair,
                     #[cfg(feature = "transport-lowlatency")]
                     lean,
                 },
@@ -12216,7 +12202,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // sender that read the window open let go of its conduit before the stop's
             // drain, which waits for each conduit's lock.
             if !self.tx.conduits.caller_window_open() {
-                self.tell_staged(held);
+                self.tell_staged(conduit.rides.is_held());
             }
         }
         match pushed {
@@ -12751,8 +12737,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<Dispatched, SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
-            message.outbound.conduit.held =
-                crate::transport_tx::REPLIES_HOLD && self.tx.conduits.replies_held();
+            if crate::transport_tx::REPLIES_HOLD && self.tx.conduits.replies_held() {
+                message.outbound.conduit.rides = crate::send_place::Rides::HeldReply;
+            }
         }
         if self.params.tx_queue.answers_block {
             let qos = &mut message.outbound.qos;
@@ -14548,8 +14535,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let sent = self.dispatch_network_message_at(
                 DispatchStage::Fresh,
                 crate::transport_tx::OutboundMessage {
-                    #[cfg(feature = "link-loss-count")]
-                    pair: true,
+                    outbound: crate::transport_tx::Outbound {
+                        #[cfg(feature = "link-loss-count")]
+                        conduit: crate::transport_tx::Conduit {
+                            rides: crate::send_place::Rides::Pair,
+                            ..message.outbound.conduit
+                        },
+                        ..message.outbound
+                    },
                     body: crate::tx_buf::WireWriter::new(&both),
                     ..message
                 },
