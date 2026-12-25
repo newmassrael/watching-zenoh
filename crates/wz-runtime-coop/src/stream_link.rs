@@ -3127,6 +3127,18 @@ mod tx_half {
             }
         }
 
+        /// The half of a link borrowed alone, whose holds no send of a session is beside: the debug
+        /// check of the holds' locks starts over.
+        #[cfg(all(
+            debug_assertions,
+            feature = "std",
+            feature = "runtime",
+            not(feature = "keeps-rest")
+        ))]
+        pub(super) fn borrowed_alone(&mut self) {
+            self.locks.start_over();
+        }
+
         /// Whether the last frame found the stream full, and no one has found it room since: what a
         /// question of room asks the stream for, as a stream that took the last frame whole had room.
         #[cfg(not(feature = "keeps-rest"))]
@@ -5114,20 +5126,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     // One turn of the close by the link's reader, which alone may read the peer to its end: the
-    // caller holds what a receive of the link is made under, as `Self::receive` asks. A link no
-    // close began on has nothing to read out. With `waits` a turn that leaves the peer more to
-    // send waits a tick for its input, which the caller counts whole.
-    pub(crate) fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
+    // caller holds what a receive of the link is made under, as `Self::receive` asks, and what a
+    // send on it is, since the turn writes on the send half and ends it. A link no close began on
+    // has nothing to read out.
+    pub(crate) fn read_out_turn(&self, now_us: u64) -> CloseTurn {
         // Lent to the receive whose callback closed the link: that receive's caller reads it out.
         let Ok(mut reading) = self.rx.reading.try_borrow_mut() else {
             return CloseTurn::Held;
         };
-        let turn = self.close_turn_by(Some(reading.right.lend()), now_us);
-        if waits && matches!(turn, CloseTurn::Reads { .. }) {
+        self.close_turn_by(Some(reading.right.lend()), now_us)
+    }
+
+    // A tick's wait for the peer's input between two turns of `Self::read_out_turn`, which the
+    // caller counts whole. It reaches nothing of the send half.
+    pub(crate) fn wait_to_read_out(&self) {
+        if let Ok(mut reading) = self.rx.reading.try_borrow_mut() {
             self.stream_socket()
                 .wait_readable_by(reading.right.lend(), SERVICE_WAIT_MS);
         }
-        turn
     }
 
     // `Self::close_turn`, or, with the `right` to read the socket, `Self::read_out_turn`.
@@ -5258,6 +5274,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // Out of line: every link's drop calls it.
     #[inline(never)]
     fn read_out(&mut self) {
+        #[cfg(all(
+            debug_assertions,
+            feature = "std",
+            feature = "runtime",
+            not(feature = "keeps-rest")
+        ))]
+        self.tx.borrowed_alone();
         let Some(state) = self.stream() else {
             return;
         };
@@ -8563,15 +8586,15 @@ mod tests {
             assert_eq!(unit, b"first");
             assert!(stream.held.get(), "CONTROL: read where it lies");
             closing = link.close_turn(5);
-            assert_eq!(link.read_out_turn(5, false), CloseTurn::Held);
+            assert_eq!(link.read_out_turn(5), CloseTurn::Held);
         });
         assert!(matches!(closing, CloseTurn::Reads { .. }), "{closing:?}");
         assert_eq!(stream.copied.get(), 0, "nothing read beside the receive");
-        assert_eq!(link.read_out_turn(6, false), closing, "no end yet");
+        assert_eq!(link.read_out_turn(6), closing, "no end yet");
         assert_eq!(stream.copied.get(), second.len() + 30);
         // An empty piece is the peer's end.
         stream.put(&[]);
-        assert_eq!(link.read_out_turn(7, false), CloseTurn::Ended);
+        assert_eq!(link.read_out_turn(7), CloseTurn::Ended);
         assert_eq!(link.lost(), Some(LostCause::ClosedHere));
     }
 
@@ -8828,7 +8851,7 @@ mod tests {
         stream.ended.set(true);
         assert!(matches!(link.close_turn(3), CloseTurn::Reads { .. }));
         assert_eq!(link.lost(), None, "the peer's end is its reader's to read");
-        assert_eq!(link.read_out_turn(3, false), CloseTurn::Ended);
+        assert_eq!(link.read_out_turn(3), CloseTurn::Ended);
         assert_eq!(reads(), (1, 1), "the reader read the peer's end");
         assert_eq!(link.lost(), Some(LostCause::ClosedHere));
         assert_eq!(
@@ -12824,7 +12847,7 @@ mod tests {
             assert_eq!(link.close_turn(6), CloseTurn::Owes { due_us });
             assert_eq!(link.close_turn(7), CloseTurn::Reads { due_us });
             assert_eq!(*pipe(&link).delivery_asks.borrow(), [false, false, true]);
-            assert_eq!(link.read_out_turn(7, false), CloseTurn::Ended);
+            assert_eq!(link.read_out_turn(7), CloseTurn::Ended);
             assert_eq!(
                 pipe(&link).shutdowns.get(),
                 1,
@@ -12899,7 +12922,7 @@ mod tests {
             );
             assert!(pipe(&link).shut.get(), "the sending half ended first");
             assert_eq!(pipe(&link).reads.get(), reads, "the close reads nothing");
-            assert_eq!(link.read_out_turn(5, false), CloseTurn::Reads { due_us });
+            assert_eq!(link.read_out_turn(5), CloseTurn::Reads { due_us });
             assert!(
                 pipe(&link).pieces.borrow().is_empty(),
                 "all the peer sent was read"
@@ -12911,7 +12934,7 @@ mod tests {
                 .push_back(std::vec![1u8; 20]);
             pipe(&link).ends.set(true);
             assert!(6 < due_us, "the peer ends within the close's linger");
-            assert_eq!(link.read_out_turn(6, false), CloseTurn::Ended);
+            assert_eq!(link.read_out_turn(6), CloseTurn::Ended);
             assert!(
                 pipe(&link).pieces.borrow().is_empty(),
                 "read to the peer's end"
@@ -12948,10 +12971,7 @@ mod tests {
                 .pieces
                 .borrow_mut()
                 .push_back(std::vec![3u8; 64]);
-            assert_eq!(
-                link.read_out_turn(due_us - 1, false),
-                CloseTurn::Reads { due_us }
-            );
+            assert_eq!(link.read_out_turn(due_us - 1), CloseTurn::Reads { due_us });
             assert!(
                 pipe(&link).pieces.borrow().is_empty(),
                 "what the peer sent was read"
@@ -12961,7 +12981,7 @@ mod tests {
                 .pieces
                 .borrow_mut()
                 .push_back(std::vec![4u8; 64]);
-            assert_eq!(link.read_out_turn(due_us, false), CloseTurn::Ended);
+            assert_eq!(link.read_out_turn(due_us), CloseTurn::Ended);
             assert_eq!(
                 link.lost(),
                 Some(wz_session_core::link::LostCause::CloseExpired)
@@ -12997,7 +13017,7 @@ mod tests {
             );
             let interval_end_us = 5 + close_wait_us(&actions);
             assert_eq!(
-                link.read_out_turn(interval_end_us, false),
+                link.read_out_turn(interval_end_us),
                 CloseTurn::Reads { due_us },
                 "CONTROL: at the keep-alive interval the peer is still read"
             );
@@ -13008,10 +13028,7 @@ mod tests {
                 .borrow_mut()
                 .push_back(std::vec![5u8; 24]);
             pipe(&link).ends.set(true);
-            assert_eq!(
-                link.read_out_turn(interval_end_us + 1, false),
-                CloseTurn::Ended
-            );
+            assert_eq!(link.read_out_turn(interval_end_us + 1), CloseTurn::Ended);
             assert!(
                 pipe(&link).pieces.borrow().is_empty(),
                 "read to the peer's end"
@@ -13081,7 +13098,7 @@ mod tests {
             let due_us = 5 + close_linger_us(&actions);
             assert_eq!(link.close_turn(5), CloseTurn::Reads { due_us });
             assert_eq!(
-                link.read_out_turn(5, false),
+                link.read_out_turn(5),
                 CloseTurn::Reads { due_us },
                 "CONTROL: the stack holds bytes for the peer"
             );
@@ -13090,7 +13107,7 @@ mod tests {
                 .pieces
                 .borrow_mut()
                 .push_back(std::vec![3u8; 64]);
-            assert_eq!(link.read_out_turn(6, false), CloseTurn::Ended);
+            assert_eq!(link.read_out_turn(6), CloseTurn::Ended);
             assert!(
                 pipe(&link).pieces.borrow().is_empty(),
                 "what had arrived was read"
@@ -13147,13 +13164,13 @@ mod tests {
                 let reads = pipe(&link).reads.get();
                 actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
                 assert_eq!(link.close_turn(5), CloseTurn::Reads { due_us });
-                assert_eq!(link.read_out_turn(5, true), CloseTurn::Held);
+                assert_eq!(link.read_out_turn(5), CloseTurn::Held);
                 assert_eq!(pipe(&link).reads.get(), reads, "no read beside the receive");
                 assert_eq!(pipe(&link).pieces.borrow().len(), 1, "nor a piece taken");
             });
             assert_eq!(handed, 1, "CONTROL: the receive handed its batch over");
             pipe(&link).ends.set(true);
-            assert_eq!(link.read_out_turn(6, false), CloseTurn::Ended);
+            assert_eq!(link.read_out_turn(6), CloseTurn::Ended);
             assert!(
                 pipe(&link).pieces.borrow().is_empty(),
                 "read to the peer's end"

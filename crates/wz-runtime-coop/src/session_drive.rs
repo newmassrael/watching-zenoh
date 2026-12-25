@@ -399,13 +399,18 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// One turn of the close by the link's reader, which reads the peer out
     /// ([`CloseTurn::Reads`]): made where a
     /// receive of the link may be, by a caller that holds what a receive is made under, once
-    /// [`Self::close_turn`] answered [`CloseTurn::Reads`]. With `waits`, a turn that leaves the peer
-    /// more to send waits a tick of the link's service for it ([`READ_OUT_TICK_US`]). A link whose
+    /// [`Self::close_turn`] answered [`CloseTurn::Reads`]. The turn writes on the link and ends it,
+    /// so it is made under what keeps the session's sends on the link apart too. A link whose
     /// drop comes first is read out there. The provided form has no peer to read.
-    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
-        let _ = (now_us, waits);
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        let _ = now_us;
         CloseTurn::Ended
     }
+
+    /// Wait a tick of the link's service ([`READ_OUT_TICK_US`]) for what the peer still sends,
+    /// between two turns that read it out ([`Self::read_out_turn`]): made where a receive of the
+    /// link may be, and under nothing a send waits for. The provided form has no peer to wait for.
+    fn wait_to_read_out(&self) {}
 
     /// Have the datagram being lent, passed over rather than kept ([`AfterUnit`]), lie where it was
     /// lent, unwritten, past the receive: until [`Self::let_go_lent`], or until the link is next
@@ -1145,8 +1150,12 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).close_turn(now_us)
     }
 
-    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
-        (**self).read_out_turn(now_us, waits)
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        (**self).read_out_turn(now_us)
+    }
+
+    fn wait_to_read_out(&self) {
+        (**self).wait_to_read_out();
     }
 
     fn leave_lent(&self) -> bool {
@@ -1255,8 +1264,12 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).close_turn(now_us)
     }
 
-    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
-        (**self).read_out_turn(now_us, waits)
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        (**self).read_out_turn(now_us)
+    }
+
+    fn wait_to_read_out(&self) {
+        (**self).wait_to_read_out();
     }
 
     fn leave_lent(&self) -> bool {
@@ -1365,8 +1378,12 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).close_turn(now_us)
     }
 
-    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
-        (**self).read_out_turn(now_us, waits)
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        (**self).read_out_turn(now_us)
+    }
+
+    fn wait_to_read_out(&self) {
+        (**self).wait_to_read_out();
     }
 
     fn leave_lent(&self) -> bool {
@@ -5923,8 +5940,12 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.close_turn(now_us)
     }
 
-    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
-        self.0.read_out_turn(now_us, waits)
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        self.0.read_out_turn(now_us)
+    }
+
+    fn wait_to_read_out(&self) {
+        self.0.wait_to_read_out();
     }
 
     fn leave_lent(&self) -> bool {
