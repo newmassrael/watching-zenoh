@@ -366,7 +366,7 @@ fn a_key_of_no_row_alone_between_repeats_reaches_its_own() {
         // The first frame's first is read to be kept, and one on an id that names nothing is read to
         // be dropped.
         for (between, reached, handed) in [
-            ((0, Some("demo/two")), &[b'a', b'b'][..], 2),
+            ((0, Some("demo/two")), &b"ab"[..], 2),
             ((0, Some("none/of/them")), &[], 3),
             ((9, None), &[], 2),
         ] {
