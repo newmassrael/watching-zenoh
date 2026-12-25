@@ -151,6 +151,9 @@ pub struct WzutSample {
 
 type Ctx = *mut c_void;
 type Out = *mut *mut c_void;
+/// A function that ends the entity at its second argument, and writes NULL there when the entity
+/// is over though it answers anything but ok.
+type End = unsafe extern "C" fn(Ctx, *mut *mut c_void, Detail) -> c_int;
 type Detail = *mut WzutDetail;
 
 /// `wzut_adapter`: the program's functions, any but `release` NULL where the program has none.
@@ -168,16 +171,16 @@ pub struct WzutAdapter {
             Detail,
         ) -> c_int,
     >,
-    pub session_close: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub session_close: Option<End>,
     pub session_zid:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *mut u8, *mut usize, Detail) -> c_int>,
     pub keyexpr_declare:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const c_char, Out, Detail) -> c_int>,
-    pub keyexpr_undeclare: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub keyexpr_undeclare: Option<End>,
     pub publisher_declare: Option<
         unsafe extern "C" fn(Ctx, *mut c_void, *const WzutPublisherDeclare, Out, Detail) -> c_int,
     >,
-    pub publisher_undeclare: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub publisher_undeclare: Option<End>,
     pub publisher_put:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const WzutPublisherPut, Detail) -> c_int>,
     pub publisher_delete:
@@ -197,7 +200,7 @@ pub struct WzutAdapter {
             Detail,
         ) -> c_int,
     >,
-    pub subscriber_undeclare: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub subscriber_undeclare: Option<End>,
     pub queryable_declare: Option<
         unsafe extern "C" fn(
             Ctx,
@@ -209,10 +212,10 @@ pub struct WzutAdapter {
             Detail,
         ) -> c_int,
     >,
-    pub queryable_undeclare: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub queryable_undeclare: Option<End>,
     pub query_reply:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const WzutQueryReply, Detail) -> c_int>,
-    pub query_end: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub query_end: Option<End>,
     pub get: Option<
         unsafe extern "C" fn(
             Ctx,
@@ -226,7 +229,7 @@ pub struct WzutAdapter {
     >,
     pub token_declare:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const c_char, Out, Detail) -> c_int>,
-    pub token_undeclare: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub token_undeclare: Option<End>,
     pub release: Option<unsafe extern "C" fn(Ctx, u8, *mut c_void)>,
 }
 
@@ -305,21 +308,19 @@ impl CAdapter {
     }
 
     /// Ends `entity` by `call`; the entity is handed back when the program answers anything but
-    /// ok, as it then changed nothing.
-    fn end(
-        &self,
-        entity: CEntity,
-        call: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
-    ) -> Result<(), Kept<CEntity>> {
+    /// ok, unless it wrote NULL in the entity's place: the entity is then over all the same.
+    fn end(&self, entity: CEntity, call: Option<End>) -> Result<(), Kept<CEntity>> {
         let Some(call) = call else {
-            return Err((entity, Failure::unsupported()));
+            return Err((Some(entity), Failure::unsupported()));
         };
         let context = self.functions.context;
-        // SAFETY: the program's function, called with its context and an entity it made.
-        match answered(|detail| unsafe { call(context, entity.pointer, detail) }) {
-            Ok(()) => Ok(()),
-            Err(failure) => Err((entity, failure)),
-        }
+        let CEntity { kind, mut pointer } = entity;
+        // SAFETY: the program's function, called with its context and the place of an entity it
+        // made.
+        answered(|detail| unsafe { call(context, &mut pointer, detail) }).map_err(|failure| {
+            let kept = (!pointer.is_null()).then_some(CEntity { kind, pointer });
+            (kept, failure)
+        })
     }
 }
 
@@ -995,6 +996,7 @@ mod tests {
         calls: Vec<String>,
         released: Vec<(u8, usize)>,
         answer: c_int,
+        takes: bool,
     }
 
     fn record<'a>(context: Ctx) -> &'a mut Record {
@@ -1058,10 +1060,15 @@ mod tests {
         0
     }
 
-    unsafe extern "C" fn close(context: Ctx, session: *mut c_void, detail: Detail) -> c_int {
+    unsafe extern "C" fn close(context: Ctx, session: Out, detail: Detail) -> c_int {
+        // SAFETY: the library's place of the entity.
+        let session = unsafe { &mut *session };
         record(context)
             .calls
             .push(format!("close {:#x}", session.addr()));
+        if record(context).takes {
+            *session = ptr::null_mut();
+        }
         say(detail, "busy");
         record(context).answer
     }
@@ -1196,7 +1203,7 @@ mod tests {
             (failed.result, detail(&failed)),
             (TmpResult::Failed, "busy")
         );
-        // An ending answered with anything but ok changed nothing: the session is still there.
+        // The program left the session in its place: it is there still.
         let zid = TmpRequest::SESSIONZID(TmpReqSessionZidPayload { session: 1 });
         let answered = confirm(executor.receive(&command(3, zid)));
         assert_eq!(answered.result, TmpResult::Ok);
@@ -1215,6 +1222,30 @@ mod tests {
         drop(executor);
         // SAFETY: made by `Box::into_raw` above, and no function is called after.
         drop(unsafe { Box::from_raw(context) });
+    }
+
+    #[test]
+    fn a_failed_ending_that_wrote_null_leaves_no_entity() {
+        let context = Box::into_raw(Box::new(Record {
+            answer: 5,
+            takes: true,
+            ..Record::default()
+        }));
+        let mut executor = executor(functions(context));
+        confirm(executor.receive(&command(1, open_request())));
+        let close = TmpRequest::SESSIONCLOSE(TmpReqSessionClosePayload { session: 1 });
+        let failed = confirm(executor.receive(&command(2, close.clone())));
+        assert_eq!(
+            (failed.result, detail(&failed)),
+            (TmpResult::Failed, "busy")
+        );
+        let again = confirm(executor.receive(&command(3, close)));
+        assert_eq!(again.result, TmpResult::UnknownHandle);
+        executor.close();
+        drop(executor);
+        // SAFETY: made by `Box::into_raw` above, and no function is called after.
+        let record = unsafe { Box::from_raw(context) };
+        assert!(record.released.is_empty());
     }
 
     #[test]

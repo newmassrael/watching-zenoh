@@ -2226,12 +2226,22 @@ pub mod common {
     /// checked fresh: the library upstream's `tests/z_api_*_test.c` are built against in its own
     /// integration workflow, the control for a red of wz's build of the same arm.
     pub fn zenoh_pico_integration_library_dir() -> PathBuf {
+        zenoh_pico_arm_library_dir("target/zenoh-pico-build-integration")
+    }
+
+    /// The DEFAULT arm's `libzenohpico` directory (`target/zenoh-pico-build-default/lib`),
+    /// checked fresh: zenoh-pico as its own CMake configures it with no switch passed.
+    pub fn zenoh_pico_default_library_dir() -> PathBuf {
+        zenoh_pico_arm_library_dir("target/zenoh-pico-build-default")
+    }
+
+    fn zenoh_pico_arm_library_dir(root: &str) -> PathBuf {
         wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
-        let root = artifact("target/zenoh-pico-build-integration");
+        let root = artifact(root);
         let dir = root.join("lib");
         assert!(
             dir.is_dir(),
-            "zenoh-pico integration lib dir missing at {}, and the zenoh-pico fixture \
+            "zenoh-pico lib dir missing at {}, and the zenoh-pico fixture \
              (scripts/lib/fixtures.toml) makes it",
             dir.display()
         );
