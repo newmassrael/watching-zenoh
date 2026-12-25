@@ -51,19 +51,24 @@ use wz_test_panics as _;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{c_char, c_int, CStr, CString};
 
 use wz_capi_dissect::live::LiveDissection;
 use wz_capi_dissect::{
     wz_dissect_live_census, wz_dissect_live_close, wz_dissect_live_drain,
     wz_dissect_live_field_values_since, wz_dissect_live_fields_since_window,
-    wz_dissect_live_memory, wz_dissect_live_open_with, wz_dissect_live_push,
-    wz_dissect_live_row_facts_since_flagged, wz_dissect_live_selection_since,
-    wz_dissect_pcap_replay, wz_dissect_pcap_replay_lent, wz_dissect_string_free,
-    WzDissectLiveOptions, WzDissectRecord, WZ_DISSECT_LIMITS_LIVE_TAP, WZ_DISSECT_LIMITS_NONE,
-    WZ_DISSECT_OK,
+    wz_dissect_live_health, wz_dissect_live_memory, wz_dissect_live_open_with,
+    wz_dissect_live_push, wz_dissect_live_row_facts_since_flagged, wz_dissect_live_selection_since,
+    wz_dissect_live_selection_since_declaring, wz_dissect_live_session_table_since,
+    wz_dissect_live_transfers_since, wz_dissect_pcap_replay, wz_dissect_pcap_replay_lent,
+    wz_dissect_string_free, WzDissectLiveOptions, WzDissectRecord, WZ_DISSECT_LIMITS_LIVE_TAP,
+    WZ_DISSECT_LIMITS_NONE, WZ_DISSECT_OK,
 };
-use wz_capture::fixtures::{large_message_stream_capture, push_run_capture, RunTransport};
+use wz_capture::fixtures::{
+    chain_sequence_capture, declared_push_run_capture, large_message_stream_capture,
+    push_run_capture, stream_chain_sequence_capture, turning_over_capture, RunTransport,
+};
+use wz_capture::segment_profile::synthetic;
 
 thread_local! {
     /// Bytes this thread has allocated and not yet freed. `const`-initialised, so
@@ -766,4 +771,245 @@ fn a_long_run_of_large_messages_measured() {
         "{} B",
         held.now
     );
+}
+
+/// The rows a flow keeps in the runs past the ceiling.
+const KEPT: u64 = 1_000;
+
+/// One thing a reader asks of a tap as it grows: the document of the rows after a
+/// cursor, or of the whole, which the caller gives back.
+type Ask = unsafe fn(*mut LiveDissection, &CStr, u64, &mut *mut c_char) -> c_int;
+
+/// A frame profile whose counter the end-to-end judge follows from sample to sample.
+const FRAMES: &str = concat!(
+    r#"{"name":"demo-frame","fields":[{"name":"crc","bytes":4},{"name":"length","bytes":2},"#,
+    r#"{"name":"counter","bytes":2}],"crc":{"field":"crc","width":32,"poly":"0xF4ACFB13","#,
+    r#""init":"0xFFFFFFFF","refin":true,"refout":true,"xorout":"0xFFFFFFFF","#,
+    r#""cover":["length","counter","@payload"]},"length":{"field":"length","counts":"frame"},"#,
+    r#""counter":{"field":"counter","max_gap":10,"timeout_ms":1000}}"#
+);
+
+/// Every kind of rule whose reading of a payload depends on the ones before it, and a rule
+/// for every key.
+fn run_rules() -> CString {
+    let split = synthetic::PROFILE;
+    CString::new(format!(
+        "#demo-split={split}\n#demo-frame={FRAMES}\nframe/**=demo-frame\n**=demo-split\n**=text"
+    ))
+    .expect("no NUL")
+}
+
+/// What the round publishes beside its own: a message in two pieces, and a counted frame.
+fn pieces_and_a_frame(round: usize) -> Vec<(&'static str, Vec<u8>)> {
+    let half = |at: u32| synthetic::piece(1, round as u8, 16, at, b"12345678");
+    let mut frame = vec![0u8; 4];
+    frame.extend_from_slice(&12u16.to_be_bytes());
+    frame.extend_from_slice(&(round as u16).to_be_bytes());
+    frame.extend_from_slice(b"body");
+    vec![
+        ("split/large", half(0)),
+        ("split/large", half(8)),
+        ("frame/one", frame),
+    ]
+}
+
+unsafe fn ask_values(
+    h: *mut LiveDissection,
+    rules: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
+    unsafe {
+        wz_dissect_live_field_values_since(
+            h,
+            rules.as_ptr(),
+            c"kind == put".as_ptr(),
+            c"$".as_ptr(),
+            after,
+            out,
+        )
+    }
+}
+
+unsafe fn ask_fields(
+    h: *mut LiveDissection,
+    rules: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
+    unsafe {
+        wz_dissect_live_fields_since_window(h, core::ptr::null(), 0, rules.as_ptr(), after, 0, out)
+    }
+}
+
+unsafe fn ask_selection(
+    h: *mut LiveDissection,
+    rules: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
+    unsafe {
+        wz_dissect_live_selection_since_declaring(
+            h,
+            rules.as_ptr(),
+            c"kind == put".as_ptr(),
+            after,
+            out,
+        )
+    }
+}
+
+unsafe fn ask_census(h: *mut LiveDissection, _: &CStr, _: u64, out: &mut *mut c_char) -> c_int {
+    unsafe { wz_dissect_live_census(h, c"".as_ptr(), out) }
+}
+
+unsafe fn ask_sessions(
+    h: *mut LiveDissection,
+    _: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
+    unsafe { wz_dissect_live_session_table_since(h, after, out) }
+}
+
+unsafe fn ask_transfers(
+    h: *mut LiveDissection,
+    rules: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
+    unsafe { wz_dissect_live_transfers_since(h, rules.as_ptr(), after, out) }
+}
+
+unsafe fn ask_health(h: *mut LiveDissection, _: &CStr, _: u64, out: &mut *mut c_char) -> c_int {
+    unsafe { wz_dissect_live_health(h, out) }
+}
+
+const DOORS: [(&str, Ask); 7] = [
+    ("values", ask_values),
+    ("fields", ask_fields),
+    ("selection", ask_selection),
+    ("census", ask_census),
+    ("sessions", ask_sessions),
+    ("transfers", ask_transfers),
+    ("health", ask_health),
+];
+
+/// The most a tap that keeps [`KEPT`] rows held, asked by `doors` every hundred packets, in
+/// each of `spans` of the packets of `file`, with the report it made of itself at that point.
+fn held_along(
+    file: &[u8],
+    doors: &[(&str, Ask)],
+    spans: &[core::ops::Range<usize>],
+) -> Vec<(isize, String)> {
+    let options = WzDissectLiveOptions {
+        size: core::mem::size_of::<WzDissectLiveOptions>(),
+        limits: WZ_DISSECT_LIMITS_LIVE_TAP,
+        serial_link_type_count: 0,
+        serial_link_types: core::ptr::null(),
+        frames_per_flow: KEPT,
+        frames_total: 0,
+        stream_bytes_per_direction: 0,
+        reassembly_window_ms: 0,
+        chain_bytes: 0,
+        stream_bytes_total: 0,
+    };
+    let rules = run_rules();
+    let mut records = vec![blank(); 4096];
+    let mut held: Vec<(isize, String)> = spans
+        .iter()
+        .map(|_| (0, String::with_capacity(4096)))
+        .collect();
+    let mut cursors = vec![0u64; doors.len()];
+    let base = outstanding();
+    let mut handle: *mut LiveDissection = core::ptr::null_mut();
+    let rc = unsafe { wz_dissect_live_open_with(&options, &mut handle) };
+    assert_eq!(rc, WZ_DISSECT_OK, "open rc");
+    let (mut at, mut packets) = (24, 0usize);
+    while at < file.len() {
+        let len = u32::from_le_bytes(file[at + 8..at + 12].try_into().unwrap()) as usize;
+        push_packet(
+            handle,
+            packets as u64 * 100_000,
+            &file[at + 16..at + 16 + len],
+        );
+        at += 16 + len;
+        packets += 1;
+        if packets % 100 != 0 {
+            continue;
+        }
+        let mut written = 0;
+        let rc = unsafe { wz_dissect_live_drain(handle, records.as_mut_ptr(), 4096, &mut written) };
+        assert_eq!(rc, WZ_DISSECT_OK, "drain rc");
+        for ((name, ask), cursor) in doors.iter().zip(&mut cursors) {
+            let mut out: *mut c_char = core::ptr::null_mut();
+            let rc = unsafe { ask(handle, &rules, *cursor, &mut out) };
+            let doc = take_string(rc, out, name);
+            if doc.contains("\"through_seq\":") {
+                *cursor = number_after(&doc, "\"through_seq\":") as u64;
+            }
+        }
+        let now = outstanding() - base;
+        for (span, held) in spans.iter().zip(&mut held) {
+            if span.contains(&packets) && now > held.0 {
+                held.0 = now;
+                report(handle, &mut held.1);
+            }
+        }
+    }
+    unsafe { wz_dissect_live_close(handle) };
+    let last = spans.last().expect("a span");
+    assert!(
+        last.contains(&packets) && last.end - packets < 100,
+        "the spans cover the {packets} packets"
+    );
+    held
+}
+
+/// A tap at its row ceiling holds what it held, however long it runs, whichever door asks and
+/// whatever the traffic makes it keep beside the rows. The most held over a span is compared
+/// and not two moments, because the buffers turn over a chunk at a time.
+#[test]
+fn a_tap_at_its_row_ceiling_holds_no_more_the_longer_it_runs() {
+    let flows = [
+        (
+            "samples",
+            declared_push_run_capture("gate/row", 12_000 - HANDSHAKE_ROWS - 1, 16),
+        ),
+        (
+            "datagram chains",
+            chain_sequence_capture((12_000 - HANDSHAKE_ROWS) / 2),
+        ),
+        (
+            "stream chains",
+            stream_chain_sequence_capture((12_000 - HANDSHAKE_ROWS) / 2),
+        ),
+        (
+            "turning over",
+            turning_over_capture((12_000 - HANDSHAKE_ROWS) / 8, &pieces_and_a_frame),
+        ),
+    ];
+    let mut grew = Vec::new();
+    for (flow, file) in &flows {
+        for at in 0..=DOORS.len() {
+            let (name, doors) = match DOORS.get(at) {
+                Some(door) => (door.0, core::slice::from_ref(door)),
+                None => ("every door", &DOORS[..]),
+            };
+            let held = held_along(file, doors, &[2_000..6_000, 8_000..12_001]);
+            let more = held[1].0 - held[0].0;
+            eprintln!(
+                "{flow}, {name}: {} B at most early, {more} B more late",
+                held[0].0
+            );
+            // Under a byte for each packet between the two spans.
+            if more > 4_000 {
+                grew.push(format!(
+                    "{flow}, {name}: {more} B more\n  {}\n  {}",
+                    held[0].1, held[1].1
+                ));
+            }
+        }
+    }
+    assert!(grew.is_empty(), "{}", grew.join("\n"));
 }
