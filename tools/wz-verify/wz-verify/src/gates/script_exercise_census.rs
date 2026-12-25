@@ -22,15 +22,16 @@
 //!
 //! A lane also runs a script through bx: the `run` line of an action or a command of `bx.toml`
 //! is followed as a line of the lane when an exercised script asks bx for it by name (`--action`,
-//! `--product` or `--command` and the name, on a line of code of a shell text, or side by side
+//! `--product`, `--command` or `--checks`, whose line is its `plan`, and the name, on a line of code of a shell text, or side by side
 //! in a list or tuple of a python script, as an argument vector is built), and when the landing
-//! derives it on a candidate (`[land] derive`), whose failure returns the candidate. An action no
-//! lane asks for and the landing does not derive reaches nothing, so a script only it runs is a
+//! derives it on a candidate (`[land] derive`), whose failure returns the candidate, or judges it
+//! after each landing (`[land] after`, which names sets of checks). An action no
+//! lane asks for and the landing does not name reaches nothing, so a script only it runs is a
 //! finding: the cure is a lane that runs the action, not a row.
 //!
 //! # Differences from the script
 //!
-//! 1. The tracked paths and their texts are the corpus's (`Corpus::entries`, the content of each
+//! 1. The tracked paths and their texts are the corpus's (`Corpus::under`, the content of each
 //!    blob), where the script runs `git ls-files` and reads each file from the disk: a tracked file
 //!    deleted from the work tree is in neither, and a staged addition is in both.
 //! 2. The shell mask is computed per character and read per byte, so a match offset into a line
@@ -51,7 +52,7 @@ use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &[""],
+    paths: &[".github", "scripts", "bx.toml"],
     env: &[],
     outside: &[],
 };
@@ -67,8 +68,9 @@ const VENDORED_SEGMENTS: [&str; 3] = ["vendor", "third-party", "third_party"];
 const HEAD_LINES: usize = 10;
 /// The file whose actions and commands a lane asks bx for by name, and whose landing derives.
 const BX_TOML: &str = "bx.toml";
-/// The flags of bx that run an action or a command of `BX_TOML` by its name.
-const BX_FLAGS: [&str; 3] = ["--action", "--product", "--command"];
+/// The flags of bx that run an action, a command or the plan of a set of checks of `BX_TOML` by its
+/// name.
+const BX_FLAGS: [&str; 4] = ["--action", "--product", "--command", "--checks"];
 
 const RUN: &str = "RUN";
 const SELFTESTED: &str = "SELFTESTED";
@@ -248,18 +250,21 @@ const DECLARED: &[(&str, &str, &str)] = &[
 /// A shell text asking bx for an action or a command by its name: the flag, then the name.
 static BX_CALL: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r#"(?<![\w-])(--action|--product|--command)(?:=|\s+)["']?([A-Za-z0-9_.-]+)"#,
+        r#"(?<![\w-])(--action|--product|--command|--checks)(?:=|\s+)["']?([A-Za-z0-9_.-]+)"#,
         pyre::NONE,
     )
 });
 
-/// What `bx.toml` runs by name: each action's and each command's `run` line, and the actions the
-/// landing derives on a candidate (`[land] derive`).
+/// What `bx.toml` runs by name: each action's and each command's `run` line, each set of checks'
+/// `plan`, the actions the landing derives on a candidate (`[land] derive`) and the sets it judges
+/// after it (`[land] after`).
 #[derive(Default)]
 struct BxRuns {
     actions: BTreeMap<String, String>,
     commands: BTreeMap<String, String>,
+    plans: BTreeMap<String, String>,
     derive: Vec<String>,
+    after: Vec<String>,
 }
 
 impl BxRuns {
@@ -283,34 +288,45 @@ impl BxRuns {
                 })
                 .unwrap_or_default()
         };
-        let derive = table
-            .get("land")
-            .and_then(|land| land.get("derive"))
-            .and_then(toml::Value::as_array)
-            .map(|names| {
-                names
-                    .iter()
-                    .filter_map(toml::Value::as_str)
-                    .map(str::to_string)
+        let words = |value: Option<&toml::Value>| -> Vec<String> {
+            value
+                .and_then(toml::Value::as_array)
+                .map(|words| {
+                    words
+                        .iter()
+                        .filter_map(toml::Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let land = |key: &str| words(table.get("land").and_then(|land| land.get(key)));
+        let plans = table
+            .get("checks")
+            .and_then(toml::Value::as_table)
+            .map(|sets| {
+                sets.iter()
+                    .map(|(name, set)| (name.clone(), words(set.get("plan")).join(" ")))
                     .collect()
             })
             .unwrap_or_default();
         Self {
             actions: runs("actions"),
             commands: runs("commands"),
-            derive,
+            plans,
+            derive: land("derive"),
+            after: land("after"),
         }
     }
 
-    /// The table `flag` asks of, and the run line of `name` in it.
+    /// The table `flag` asks of, and the line of `name` in it.
     fn run_of(&self, flag: &str, name: &str) -> Option<(&'static str, &str)> {
-        if flag == "--command" {
-            self.commands
-                .get(name)
-                .map(|run| ("commands", run.as_str()))
-        } else {
-            self.actions.get(name).map(|run| ("actions", run.as_str()))
-        }
+        let (table, lines) = match flag {
+            "--command" => ("commands", &self.commands),
+            "--checks" => ("checks", &self.plans),
+            _ => ("actions", &self.actions),
+        };
+        lines.get(name).map(|line| (table, line.as_str()))
     }
 }
 
@@ -891,7 +907,8 @@ impl Reach {
             return;
         };
         for inv in invocations(run, BX_TOML, known) {
-            let place = format!("{BX_TOML} [{table}.{name}] run, asked for by {via}");
+            let line = if table == "checks" { "plan" } else { "run" };
+            let place = format!("{BX_TOML} [{table}.{name}] {line}, asked for by {via}");
             if inv.selftest {
                 if self.selftested.set_new(&inv.target, place) {
                     self.selftest_queue.push_back(inv.target);
@@ -929,6 +946,9 @@ fn classify(files: &BTreeMap<String, String>, scripts: &[String], roots: &[Strin
     }
     for name in &bx.derive {
         reach.follow_bx(&bx, "--action", name, "the landing ([land] derive)", &known);
+    }
+    for name in &bx.after {
+        reach.follow_bx(&bx, "--checks", name, "the landing ([land] after)", &known);
     }
     let mut run_done: HashSet<String> = HashSet::new();
     let mut selftest_done: HashSet<String> = HashSet::new();
@@ -1041,7 +1061,7 @@ fn findings(classes: &Classes, declared: &Declared, roots: &[String]) -> Vec<Str
                  scripts/run-ci.sh, of a workflow or action run step, or of a RUN script \
                  invokes it), not SELFTESTED (no lane runs its --selftest), not IMPORTED (no \
                  RUN or SELFTESTED python script imports it), not run by the run line of a \
-                 bx.toml action or command a lane asks for or the landing derives, and not \
+                 bx.toml action, command or set of checks a lane asks for or the landing names, and not \
                  DECLARED. Enter one: run \
                  it from a lane, add a Layer C0 leg that runs its --selftest, import it from a \
                  script a lane exercises, or add a DECLARED row in \
@@ -1097,24 +1117,23 @@ fn summary(classes: &Classes) -> String {
     )
 }
 
-/// The texts this census reads (scripts/, the workflows, the actions and bx.toml) and the tracked
-/// paths.
-fn read_tree(corpus: &Corpus) -> (usize, BTreeMap<String, String>) {
-    let paths: Vec<&String> = corpus.entries().keys().collect();
-    let wanted: BTreeSet<String> = lane_roots(paths.iter().copied()).into_iter().collect();
+/// The texts this census reads: scripts/, the workflows, the actions and bx.toml.
+fn read_tree(corpus: &Corpus) -> BTreeMap<String, String> {
+    let mut paths = corpus.under(".github");
+    paths.extend(corpus.under(SCRIPTS));
+    let mut paths = lane_roots(&paths)
+        .into_iter()
+        .chain(paths.into_iter().filter(|rel| rel.starts_with(SCRIPTS)))
+        .collect::<BTreeSet<String>>();
+    paths.insert(BX_TOML.to_string());
     let mut out = BTreeMap::new();
-    for rel in &paths {
-        if !(rel.starts_with(SCRIPTS) || wanted.contains(*rel) || *rel == BX_TOML) {
-            continue;
-        }
-        if let Ok(Some(bytes)) = corpus.read(rel) {
-            out.insert(
-                (*rel).clone(),
-                py::universal_newlines(&py::decode_replace(bytes)),
-            );
+    for rel in paths {
+        if let Ok(Some(bytes)) = corpus.read(&rel) {
+            let text = py::universal_newlines(&py::decode_replace(bytes));
+            out.insert(rel, text);
         }
     }
-    (paths.len(), out)
+    out
 }
 
 fn judge(files: &BTreeMap<String, String>, declared: &Declared) -> (Classes, Vec<String>) {
@@ -1129,8 +1148,8 @@ fn judge(files: &BTreeMap<String, String>, declared: &Declared) -> (Classes, Vec
 
 /// The census over the tree, and with `report` each script's class and source.
 fn check(corpus: &Corpus, report: bool) -> Report {
-    let (tracked, files) = read_tree(corpus);
-    if tracked == 0 {
+    let files = read_tree(corpus);
+    if files.is_empty() {
         return Report::refused("script-exercise-census: FAIL -- git ls-files named no file");
     }
     let (classes, problems) = judge(&files, &declared_of(DECLARED));
@@ -1158,7 +1177,7 @@ fn check(corpus: &Corpus, report: bool) -> Report {
     out
 }
 
-const FIXTURE_RUN_CI: &str = "#!/usr/bin/env bash\n# python3 scripts/lib/commented.py\nlayer_c0() {\n    _runci_legs_open C0 || return 1\n    _runci_leg a -- python3 scripts/lib/a.py\n    _runci_leg b.selftest -- python3 scripts/lib/b.py --selftest\n    _runci_leg both.selftest -- python3 scripts/lib/both.py --selftest\n    _runci_leg both --after both.selftest -- python3 scripts/lib/both.py --check\n    _runci_leg h.selftest -- bash scripts/h.sh --selftest\n    bash scripts/c.sh\n    local script=\"scripts/lib/d.sh\"\n    out=\"$(python3 -I scripts/lib/subst.py --list)\"\n    echo \"  provision it with: bash scripts/lib/echoed.sh\" >&2\n    echo \"a message that runs over\" \\\n        \"two lines: bash scripts/lib/continued.sh\" >&2\n    echo \"a message over two lines\n  scripts/lib/multiline.sh is named in it\"\n    git diff --quiet -- \\\n        'scripts/lib/argument.sh' 2>/dev/null\n    cat >\"$x\" <<'EOF'\npython3 scripts/lib/heredoc.py\nEOF\n    awk '\n        python3 scripts/lib/awk.py\n    ' \"$f\"\n    bash dup.sh\n    timeout 40 scripts/lib/timed.sh -x\n    if timeout \"$t\" scripts/lib/iffed.sh; then :; fi\n    cp x.sh scripts/lib/copied.sh\n    bx --action fx-asked\n    echo \"then: bx --command fx-unasked\" >&2\n    _runci_legs_close\n}\n";
+const FIXTURE_RUN_CI: &str = "#!/usr/bin/env bash\n# python3 scripts/lib/commented.py\nlayer_c0() {\n    _runci_legs_open C0 || return 1\n    _runci_leg a -- python3 scripts/lib/a.py\n    _runci_leg b.selftest -- python3 scripts/lib/b.py --selftest\n    _runci_leg both.selftest -- python3 scripts/lib/both.py --selftest\n    _runci_leg both --after both.selftest -- python3 scripts/lib/both.py --check\n    _runci_leg h.selftest -- bash scripts/h.sh --selftest\n    bash scripts/c.sh\n    local script=\"scripts/lib/d.sh\"\n    out=\"$(python3 -I scripts/lib/subst.py --list)\"\n    echo \"  provision it with: bash scripts/lib/echoed.sh\" >&2\n    echo \"a message that runs over\" \\\n        \"two lines: bash scripts/lib/continued.sh\" >&2\n    echo \"a message over two lines\n  scripts/lib/multiline.sh is named in it\"\n    git diff --quiet -- \\\n        'scripts/lib/argument.sh' 2>/dev/null\n    cat >\"$x\" <<'EOF'\npython3 scripts/lib/heredoc.py\nEOF\n    awk '\n        python3 scripts/lib/awk.py\n    ' \"$f\"\n    bash dup.sh\n    timeout 40 scripts/lib/timed.sh -x\n    if timeout \"$t\" scripts/lib/iffed.sh; then :; fi\n    cp x.sh scripts/lib/copied.sh\n    bx --action fx-asked\n    bx --checks fx-asked\n    echo \"then: bx --command fx-unasked\" >&2\n    _runci_legs_close\n}\n";
 
 /// The selftest's tree.
 const FIXTURE: &[(&str, &str)] = &[
@@ -1209,8 +1228,15 @@ const FIXTURE: &[(&str, &str)] = &[
     ("scripts/asked.sh", "true\n"),
     ("scripts/unasked.sh", "true\n"),
     (
+        "scripts/lib/turn.py",
+        "import subprocess\n\n\ndef argv():\n    return [\"bash\", \"scripts/turned.sh\"]\n\n\nsubprocess.Popen(argv())\n",
+    ),
+    ("scripts/turned.sh", "true\n"),
+    ("scripts/lib/planned.py", "pass\n"),
+    ("scripts/lib/unplanned.py", "pass\n"),
+    (
         BX_TOML,
-        "[actions.fx-derived]\nrun = \"bash scripts/derived.sh\"\n\n[actions.fx-product]\nrun = \"bash scripts/produced.sh out\"\n\n[actions.fx-asked]\nrun = \"bash scripts/asked.sh\"\n\n[commands.fx-unasked]\nrun = \"bash scripts/unasked.sh\"\n\n[land]\nderive = [\"fx-derived\"]\n",
+        "[actions.fx-derived]\nrun = \"bash scripts/derived.sh\"\n\n[actions.fx-product]\nrun = \"bash scripts/produced.sh out\"\n\n[actions.fx-asked]\nrun = \"bash scripts/asked.sh\"\n\n[commands.fx-unasked]\nrun = \"bash scripts/unasked.sh\"\n\n[checks.fx-after]\nplan = [\"python3\", \"scripts/lib/turn.py\", \"--plan\"]\n\n[checks.fx-asked]\nplan = [\"python3\", \"scripts/lib/planned.py\"]\n\n[checks.fx-unasked]\nplan = [\"python3\", \"scripts/lib/unplanned.py\"]\n\n[land]\nderive = [\"fx-derived\"]\nafter = [\"fx-after\"]\n",
     ),
     (".github/workflows/w.yml", "on:\n  push:\n    paths:\n      - \"scripts/lib/pathsonly.py\"\njobs:\n  x:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          sparse-checkout: |\n            scripts/lib/sparse.py\n      - run: bash scripts/inline.sh\n      - name: block\n        run: |\n          python3 scripts/lib/block.py --check\n        env:\n          KEY: ${{ hashFiles('scripts/lib/hashed.sh') }}\n"),
     (".github/actions/x/action.yml", "runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: bash scripts/action.sh\n"),
@@ -1239,6 +1265,9 @@ const EXPECT: &[(&str, &[&str])] = &[
             "scripts/derived.sh",
             "scripts/produced.sh",
             "scripts/asked.sh",
+            "scripts/lib/turn.py",
+            "scripts/turned.sh",
+            "scripts/lib/planned.py",
         ],
     ),
     (
@@ -1275,6 +1304,7 @@ const EXPECT: &[(&str, &[&str])] = &[
             "scripts/lib/n.py",
             "scripts/lib/bin/tool",
             "scripts/unasked.sh",
+            "scripts/lib/unplanned.py",
         ],
     ),
 ];
@@ -1345,7 +1375,28 @@ fn selftest_arms() -> Vec<(String, bool)> {
             .get(rel)
             .is_some_and(|(class, via)| *class == RUN && via.contains(text))
     };
-    let fixed: [(&str, bool); 10] = [
+    let fixed: [(&str, bool); 13] = [
+        (
+            "a script the plan of checks the landing judges after it runs is RUN",
+            reached_by(
+                "scripts/lib/turn.py",
+                "[checks.fx-after] plan, asked for by the landing",
+            ),
+        ),
+        (
+            "a script the plan of checks a lane line asks for runs is RUN",
+            reached_by(
+                "scripts/lib/planned.py",
+                "[checks.fx-asked] plan, asked for by scripts/run-ci.sh:",
+            ),
+        ),
+        (
+            "a script in the argument vector a function returns to a subprocess call is RUN",
+            reached_by(
+                "scripts/turned.sh",
+                "scripts/lib/turn.py (a subprocess call)",
+            ),
+        ),
         (
             "a script an action the landing derives runs is RUN through bx.toml",
             reached_by(
@@ -1522,7 +1573,7 @@ mod tests {
             .map(|(label, _)| label)
             .collect();
         assert_eq!(failed, Vec::<&String>::new());
-        assert_eq!(arms.len(), 77);
+        assert_eq!(arms.len(), 85);
     }
 
     #[test]
@@ -1533,7 +1584,7 @@ mod tests {
                 assert_eq!(classes.get(*rel).map(|c| c.0), Some(*want), "{rel}");
             }
         }
-        assert_eq!(problems.len(), 20);
+        assert_eq!(problems.len(), 21);
         assert_eq!(
             classes["scripts/lib/called.sh"].1,
             "scripts/lib/a.py (a subprocess call)"
@@ -1624,6 +1675,6 @@ mod tests {
         assert_eq!(ok.code, 0);
         assert!(ok
             .stdout
-            .ends_with("script-exercise-census selftest: 77/77 arm(s) pass\n"));
+            .ends_with("script-exercise-census selftest: 85/85 arm(s) pass\n"));
     }
 }

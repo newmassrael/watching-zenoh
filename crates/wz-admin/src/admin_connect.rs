@@ -238,7 +238,7 @@ fn per_mode(lex: &mut Lexer<'_>, whatami: &str, out: &mut ConnectEndpoints) -> R
         }
         let name_at = lex.pos();
         let name = lex.member_name()?;
-        let slot = ["router", "peer", "client"]
+        let slot = wz_session_core::WhatAmI::NAMES
             .iter()
             .position(|m| name.eq_str(m))
             .ok_or(Json5Error {

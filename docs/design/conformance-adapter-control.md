@@ -139,6 +139,8 @@ The branches are:
   - `ac`: the state above.
 - No crate of wz held an LT system adapter before this one, so it is where every case's wire and
   TMP are mapped, not only these two directives.
+- The executor that selects a case, checks its PIXIT and runs it over that adapter, or over the
+  record of an earlier run, goes in `crates/wz-conformance-run`, a library a test system calls.
 - The UT crates, `wz-conformance-ut` and `wz-conformance-ut-c`, do not change.
 
 ## Decisions and conditions
