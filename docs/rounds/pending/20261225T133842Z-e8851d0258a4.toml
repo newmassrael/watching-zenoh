@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- wz-open-plan open_plan/document_tests.rs: what a document decides for an open is held where the open plan lives
+The engine crate that goes away held 264 tests. Most of what its open_plan.rs asked of a document was asked nowhere else, though the reading itself had moved to wz-open-plan long before.
+
+Thirty-five tests now stand beside the plan. They hold the policies and limits a document states, its endpoints and groups, its role, what its sessions offer and apply, the state of each key, and the refusals. Each was seen to fail once under a mutation of what it names.
+
+Some of these, and two older tests of the publication rules, took it for granted that the build reads wildcards and offers every width. They ask the build now.
+'''
+changes = '''
+- wz-open-plan open_plan/document_tests.rs: 35 tests, the promises of wz-capi-core's open_plan.rs that no other test held
+- wz-open-plan open_plan.rs: the helpers of its tests are lent to them
+- wz-open-plan session_defaults.rs: two tests hold in a build without wildcards
+- docs/zenoh-logic-as-sce-kinds/files.md: a row for the new file
+'''
+verification = '''
+- open_plan::document_tests:: with every feature of the crate: 35 passed; with open-plan alone: 29 passed
+- session_defaults:: in the same two forms: 5 passed in each; with open-plan alone 2 of them failed before
+- 27 mutations, and each of the 35 failed at its assertion under one; two more for the tests rewritten since
+- clippy, all targets, warnings denied, both forms: exit 0
+- the static gates and the door's judgement of the tip: exit 0
+- not run: the layers
+'''
+carry = '''
+- no leg runs these tests with open-plan alone; the leg of every feature does
+- of the 264 tests, 52 still wait for their verdict to be written or their twin to be made
+'''
