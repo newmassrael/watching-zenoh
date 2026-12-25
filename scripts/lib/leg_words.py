@@ -11,7 +11,12 @@ the form read here to the text of the ledger too."""
 from __future__ import annotations
 
 import re
+import sys
+from pathlib import Path
 from typing import Iterable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import first_error  # noqa: E402
 
 #: The lines a leg ledger prints (scripts/run-ci.sh): `runci legs <word>: <lane> <leg>` as each leg
 #: begins and as it ends (`_runci_legs_say`), and when it closes red each failed leg again and their
@@ -75,10 +80,7 @@ _EXITED = re.compile(r"\(exit -?\d+\)$")
 #: What the harness prints of a failed test's own output before it, and what cargo says of a test program that ended by itself,
 #: whose way of ending it says some lines later.
 _TEST_SAID = re.compile(r"^---- (\S.*?) stdout ----$")
-_RERUN = re.compile(r"^error: test failed, to rerun")
 _ENDED = re.compile(r"process didn't exit successfully: .*(\(signal: .*\))\s*$")
-#: The line after a compiler's error, which holds its place.
-_ERROR_PLACE = re.compile(r"^\s*--> ")
 _COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 #: How much of a line is kept of a reason.
 REASON_MOST = 240
@@ -87,7 +89,8 @@ REASON_MOST = 240
 class RedReader:
     """The line that says why `lane` is red, read from the lines of its run as they come: of the first leg its ledger
     failed, or of the lane where it has no ledger, the first line of a mark (`RED_MARK`), or the last it printed where
-    none has one. A panic is said with the line after it, which holds its message, and a compiler's error with its place.
+    none has one. A panic is said with the line after it, which holds its message; which error of a compiler's is the first,
+    and its place, `first_error.FirstError` says.
     A line that only names the test that failed gives way to the first panic after it, and one that only names the leg to any
     mark. What a failed test printed is told from what the others let through by the harness's line over it, and is said with
     the test's name; a leg said to fail is the first thing said of it, whatever was remarked before the legs ran."""
@@ -101,8 +104,10 @@ class RedReader:
 
     def _clear(self) -> None:
         self._marked = self._last = ""
-        self._more: re.Pattern[str] | None = None
-        self._leg_named = False
+        self._more = self._leg_named = False
+        self._errors = first_error.FirstError()
+        #: The name the kept mark is said with, where that mark is the compiler's error.
+        self._of_error: str | None = None
         #: The first failed test the harness showed the output of: None before it, "" once that said why.
         self._test: str | None = None
 
@@ -120,20 +125,24 @@ class RedReader:
             if m.group(1) != FAILED:
                 self._clear()
         elif _NO_REASON.search(line) is None:
-            more, self._more = self._more, None
-            if more is not None and more.search(line):
+            more, self._more = self._more, False
+            erred = self._errors.feed(line)
+            if more:
                 self._marked = f"{self._marked} {line.strip()}"
             elif (shown := _TEST_SAID.match(line)) is not None:
                 self._shown(shown.group(1))
-            elif _RERUN.search(self._marked) and (ended := _ENDED.search(line)) is not None:
+            elif erred and self._of_error is not None:
+                self._marked = self._of_error + self._errors.said
+            elif self._marked.startswith(first_error.NO_CAUSE) and (ended := _ENDED.search(line)) is not None:
                 self._marked = f"{self._marked} {ended.group(1)}"
             elif RED_MARK.search(line) and self._says_more(line):
                 named = f"{self._test}: " if self._test and self._test not in line else ""
                 self._marked = named + line.strip()
-                self._leg_named = self._leg_named or _LEG_FAILED.search(line) is not None
+                self._of_error = named if erred else None
+                if _LEG_FAILED.search(line) is not None:
+                    self._leg_named, self._errors = True, first_error.FirstError()
                 self._test = "" if self._test else self._test
-                follows = "panicked at" in line or (_LEG_FAILED.search(line) and not _EXITED.search(line))
-                self._more = re.compile("") if follows else _ERROR_PLACE
+                self._more = "panicked at" in line or (_LEG_FAILED.search(line) is not None and not _EXITED.search(line))
             self._last = line.strip()
 
     def _shown(self, test: str) -> None:
@@ -141,7 +150,7 @@ class RedReader:
         if self._test is None:
             self._test = test
             if not self._marked or any(mark.search(self._marked) for mark in (_LEG_FAILED, _TEST_FAILED, _PANIC)):
-                self._marked = f"test {test} ... FAILED"
+                self._marked, self._of_error = f"test {test} ... FAILED", None
         else:
             self._test = ""
 
@@ -151,6 +160,8 @@ class RedReader:
             return not self._leg_named
         if not self._marked or _LEG_FAILED.search(self._marked):
             return True
+        if line.startswith(first_error.NO_CAUSE):
+            return False
         return _TEST_FAILED.search(self._marked) is not None and (bool(self._test) or _PANIC.search(line) is not None)
 
     def said(self) -> str:
