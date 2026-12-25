@@ -1796,7 +1796,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// undeclaration whose key meets none of the session's own write filters moves nothing their
     /// verdicts or listeners read, nor does a token's, nor a Final but the one that ends the peer's
     /// first declarations, nor a key's own record, which no plane is handed.
-    #[inline(never)]
+    // Written into its caller: an engine hands a Declare in at one place, so a frame between that
+    // one and this is a call and its arguments again for every declaration received.
+    #[inline(always)]
     #[cfg(all(wz_lent_records, feature = "codec-declare"))]
     pub fn dispatch_declare_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
         &mut self,
