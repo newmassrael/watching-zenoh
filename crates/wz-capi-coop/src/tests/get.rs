@@ -604,10 +604,11 @@ fn a_gets_leg_carries_the_id_of_its_row() {
         assert_eq!(issued, Ok(1));
         sim.reads_until(&engine, "the second get to end", || ended(&second));
         // The first get takes the table's first row at its first generation, the second the same
-        // row at the next: the handle's word, its index in the low half and its generation above.
+        // row at the next: the index in the low byte and the generation just above, two bytes on
+        // the wire.
         assert_eq!(
             router.seen(|s| s.request_ids.clone()),
-            vec![1, (1 << 16) | 1]
+            vec![1, (1 << 8) | 1]
         );
     });
 }

@@ -4628,18 +4628,20 @@ pub enum ReplyAdmitted<C> {
     Dropped,
 }
 
-/// The request id the get `handle` names carries on every leg: the handle's word, never zero. A
+/// The request id the get `handle` names carries on every leg: the handle's word with its
+/// generation just above the row ([`crate::wire_id::request_id_of_word`]), never zero. A
 /// row held again is taken at another generation, so the id of the get it held before names no
 /// get; an id is held again only once its row's generation wraps.
 pub fn request_of(handle: PendingGetHandle) -> RequestId {
-    handle.to_bits().get()
+    crate::wire_id::request_id_of_word(handle.to_bits().get())
 }
 
 /// The get whose legs carry `request`, read off the id with no look at the tables: [`request_of`]
 /// read back, `None` for an id no handle makes. Whether that get stands, and is a query's, is its
 /// row's to say (`SessionTables::admit_reply`, [`SessionTables::pending_get`]).
 pub fn get_of_request(request: RequestId) -> Option<PendingGetHandle> {
-    PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)
+    let word = crate::wire_id::request_word(request);
+    PendingGetHandle::from_bits(core::num::NonZeroU32::new(word)?)
 }
 
 /// What a get is begun with ([`SessionTables::begin_get`]): each field a column of the row it

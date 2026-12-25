@@ -78,6 +78,10 @@ pub const REQUEST_ROW_BITS: u32 = 8;
 /// The mask of the [`REQUEST_ROW_BITS`] of a request id.
 const REQUEST_ROW_MASK: RequestId = (1 << REQUEST_ROW_BITS) - 1;
 
+/// Where an id made of a word holds what of its index is past the [`REQUEST_ROW_BITS`]: above the
+/// 16 bits of its generation ([`request_id_of_word`]).
+const REQUEST_INDEX_REST_AT: u32 = REQUEST_ROW_BITS + u16::BITS;
+
 /// The request id of an entry held in row `row` of its table of pending gets, `serial` being
 /// what the face's counter gave: the serial above the row, so the answer that names the id names
 /// the row, and the table reads that row before it walks any other. The serial is what keeps a
@@ -86,6 +90,27 @@ const REQUEST_ROW_MASK: RequestId = (1 << REQUEST_ROW_BITS) - 1;
 /// row that does not hold the id, and walks.
 pub const fn request_id_at(serial: RequestId, row: usize) -> RequestId {
     (serial << REQUEST_ROW_BITS) | (row as RequestId & REQUEST_ROW_MASK)
+}
+
+/// The request id of a row named by a word whose low half is the row's index and whose high half
+/// is the row's generation, as the ids of one table of gets are read back: the generation is the
+/// serial above the index ([`request_id_at`]), and what of the index is past the
+/// [`REQUEST_ROW_BITS`] stands above the generation. An id is written in as few bytes as its
+/// value takes, so a get of a table of up to 255 rows is named in two bytes until its row's 64th
+/// generation, where the word itself takes three from the second. Every word is one id
+/// ([`request_word`]), so a row is named by the id of an earlier get of it no sooner than its
+/// word is.
+pub const fn request_id_of_word(word: u32) -> RequestId {
+    let index = word as u16;
+    request_id_at(word >> 16, index as usize)
+        | ((index as RequestId >> REQUEST_ROW_BITS) << REQUEST_INDEX_REST_AT)
+}
+
+/// The word [`request_id_of_word`] named by `rid`.
+pub const fn request_word(rid: RequestId) -> u32 {
+    let index = request_row(rid) as u32 | ((rid >> REQUEST_INDEX_REST_AT) << REQUEST_ROW_BITS);
+    // The shift cuts what stands above the generation's 16 bits.
+    ((rid >> REQUEST_ROW_BITS) << 16) | index
 }
 
 /// The row a request id carries ([`request_id_at`]).
@@ -212,5 +237,27 @@ mod tests {
         assert_eq!(request_id_at(1, 0), 1 << REQUEST_ROW_BITS);
         assert_eq!(request_row(request_id_at(2, 256 + 7)), 7);
         assert_eq!(request_id_at(2, 256 + 7) >> REQUEST_ROW_BITS, 2);
+    }
+
+    /// Every generation of a row is an id of its own, read back to the row and the generation, so
+    /// a row is named by an earlier get's id only once its whole generation wraps. Turned red by
+    /// a bit of the generation or of the index dropped, or read back into the other.
+    #[test]
+    fn a_row_repeats_a_request_id_only_after_every_generation() {
+        for index in [1, 0x7F, 0xFF, 0x100, 0x1FF, 0xFFFF] {
+            for generation in 0..=u32::from(u16::MAX) {
+                let word = (generation << 16) | index;
+                assert_eq!(request_word(request_id_of_word(word)), word, "{word:#010x}");
+            }
+        }
+    }
+
+    /// A row of the low 255 is named in one byte at its first generation and in two until its
+    /// 64th. Turned red by the generation held above the whole index.
+    #[test]
+    fn a_low_rows_request_id_is_short() {
+        assert_eq!(request_id_of_word(1), 1);
+        assert_eq!(request_id_of_word((1 << 16) | 1), 0x101);
+        assert!(request_id_of_word((63 << 16) | 0xFF) < 1 << 14, "two bytes");
     }
 }
