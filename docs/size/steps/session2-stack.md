@@ -1236,3 +1236,62 @@ None of the three images has `tell_made`.
 
 Nothing stands beside what it replaces. What the chain has yet to give is in the next steps: the admission's frame is still
 under the send (S2R-3), an Interest is made twice on its way (S2R-4) and the options read stay under the declaration (S2R-5).
+
+### 9.14 S2Q-16: a reply is handed once its read has returned
+
+A get's callback ran at the bottom of the walk that read its reply. In the one-thread library at `7b92df0fe0d` a reply
+peaks at 3,960 B on the main thread and the end of a request's replies at 3,528 **M**, against 3,528, 3,256 and 3,000 for
+the scenes of session 1. Five frames of the reply's chain, 1,920 B, and as many of the end's, 1,376, hold only how the bytes
+were read: `take_held`, the link's `receive`, the call of a unit, `walk_behind_front` and `lend_view` of the record **M**.
+
+A Query has been left in the row's room and handed after the take since S2Q-9 and S2Q-14. A Response and a ResponseFinal
+are now left there too, as what they say (`ReplyAsk`, and the end's own view, which borrows the frame alone), the view they
+were read by let go of. What the body of a reply says is the one value a Push's delivery reads too (`LentBody`), which
+borrowed the view for three of its fields and borrows the frame alone now; the frames of a Push do not move by it. Three
+replies are still handed under their read, for what they say does not outlive it: a Put sent as slices, a Response that
+carries a timestamp stack, and a reply a group's member keys by its literal text.
+
+The room does not grow: a build refuses one where `ReplyAsk` is larger than `RequestAsk`. An open writes no page more.
+
+| frame, the api image **M** | before | after |
+| --- | ---: | ---: |
+| `lend_view` of a Response | 712 | 664 |
+| `lend_view` of a Request | 744 | 728 |
+| `lend_view` of a ResponseFinal | 152 | 200 |
+| `AskPlace::leave` and `ReplyAsk::read_said` under it, returned before any callback | none | 88, 208 |
+| `hand_asked`, over a reply's callback now too | 584 | 472 |
+| `hand_reply` | 696 | 872 |
+
+A reply's callback stands over `hand_asked` where it did not, and `hand_reply` is 176 larger, for the reply it reads off
+its place is a value of its own there. With both added, a reply on the main thread comes to about 2,690 and the end to about
+2,620 **E**: the frames taken off are the one-thread library's and those added the api image's, so the sums are the measuring
+lane's to read. A reply that names its source peaks in its read, not under its callback, and this step takes 48 of it: its
+3,744 is S2R-8's.
+
+What it costs: a datagram whose reply and end arrive in one batch is taken once more, for the walk ends at the record it
+left. That is about 260 instructions **E**, and is not measured.
+
+**The images** over main `1ad0159f047` **M**: nostd -32, pdef +1,328, api +1,216, RAM 0. The api image by symbol:
+
+| | bytes |
+| --- | ---: |
+| `AskPlace::leave`, each kind written where it lies | +1,076 |
+| `ReplyAsk::lent`, the reply under its key | +833 |
+| `ReplyAsk::read_said`, the body and the chains | +540 |
+| `hand_asked`, the hand of a reply and of an end | +478 |
+| `hand_query` and `walk_lent` | +217 |
+| `PublicationBody::lent`, a body's parts off its view | +122 |
+| `hand_reply` | -933 |
+| `lend_view` of a Request, a Response, a ResponseFinal and a Push | -1,001 |
+| `decode_responder_ext_body` and `hand_lent_push_held` | -157 |
+
+No old body stands beside these: the one reader of a reply (`ReplyAsk`) serves the registry's lent path, the hand past the
+read and the reply whose key is too long for the room. What is left over is the record written to its place and read back
+from it, which a call under the read did not do. S2R-8 is to pay it: a Response read straight into its `ReplyAsk` needs
+neither the view `read_response` fills, 2,042 B **M** of code, nor the second pass of `read_said`. That is a design and
+its bytes are not worked out.
+
+| | lines added, comments among them | deleted |
+| --- | ---: | ---: |
+| S2Q-16, product | 703 | 399 |
+| S2Q-16, tests | 336 | 37 |

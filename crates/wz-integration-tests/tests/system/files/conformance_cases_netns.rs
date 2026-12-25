@@ -220,7 +220,7 @@ fn hold(ids: &[&str]) {
 /// zenoh-pico as its own CMake configures it, and wz's library of its API.
 // wz-proves: none -- the suite judges wz's library here and the suite states each verdict; no claim of the store names it yet
 #[test]
-#[ignore = "links the CMake-built libzenohpico.so and wz's pico C library; run by run-ci Layer C1cc"]
+#[ignore = "links the CMake-built libzenohpico.so and wz's pico C library; run by run-ci Layer C1ut"]
 fn the_test_cases_on_zenoh_pico_and_on_wz() {
     let this = libtest_name!(the_test_cases_on_zenoh_pico_and_on_wz);
     let fixtures = ["upper-tester-zenoh-pico", "upper-tester-wz-pico"];
@@ -233,7 +233,7 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
 /// Upstream's crate of the Rust API and its library of zenoh-c's API, and wz's of each.
 // wz-proves: none -- the suite judges wz's libraries here and the suite states each verdict; no claim of the store names it yet
 #[test]
-#[ignore = "links upstream's zenoh crate, the zenoh-c oracle and the wz-capi-c of its arm; run by run-ci Layer C1cc"]
+#[ignore = "links upstream's zenoh crate, the zenoh-c oracle and the wz-capi-c of its arm; run by run-ci Layer C1ut"]
 fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
     let this = libtest_name!(the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each);
     let fixtures = [

@@ -261,6 +261,58 @@ fn a_late_publisher_is_detected_and_its_cache_is_recovered() {
     });
 }
 
+/// Publishers that appear at once in a session with room for one get have their caches asked all the
+/// same: the histories refused for want of a row are asked for by one get of every publisher's once
+/// the first get is over, the one of a publisher that numbers nothing among them, and what the first
+/// get recovered is not handed on again. The CONTROL is the caches before their tokens, which
+/// nothing asks. Turned red by a refused history given up (`Session::tells_get_room` answering no).
+#[cfg(feature = "advanced")]
+#[test]
+fn late_publishers_past_the_table_of_gets_have_every_cache_recovered() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let limits = super::entity_tables::lowered(|l| {
+            l.select_max_pending_queries(wz_session_core::limit_binding::Quota::at_most(1))
+        });
+        let engine = sim.open_ip(sim.config().under(limits));
+        let options = AdvancedSubscriberOptions::default()
+            .with_recovery(RecoveryConfig::new())
+            .with_history(HistoryConfig::new().detect_late_publishers());
+        let (_subscriber, delivered) = subscribe(&sim, &engine, &router, options);
+        sim.reads_until(
+            &engine,
+            "the router to see the startup get and the Interest",
+            || router.seen(|s| s.queries >= 1 && s.interests >= 1),
+        );
+        router.send(Command::HoldCache(&[0, 1]));
+        router.send(Command::HoldUnnumberedCache(
+            "demo/data/@adv/pub/4/7/_",
+            &[9],
+        ));
+        sim.rest(&engine);
+        assert!(
+            delivered.lock().unwrap().is_empty(),
+            "CONTROL: a cache nobody has announced is not asked"
+        );
+        router.send(Command::DeclareToken(1, "demo/data/@adv/pub/2/7/_"));
+        router.send(Command::DeclareToken(2, "demo/data/@adv/pub/3/7/_"));
+        router.send(Command::DeclareToken(3, "demo/data/@adv/pub/4/7/_"));
+        sim.rest(&engine);
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            [0, 1, 9],
+            "the router was asked {:?}",
+            router.seen(|s| s.selectors.clone())
+        );
+        assert_eq!(
+            router.seen(|s| s.queries),
+            3,
+            "the startup get, the first publisher's and one for the rest"
+        );
+    });
+}
+
 /// A sample the publisher deleted and the subscriber missed is handed on as the delete it is, in
 /// its place among the puts around it. The CONTROL is the puts recovered beside it. Turned red by a
 /// recovered reply taken as a put of nothing, or let go of for carrying no payload.

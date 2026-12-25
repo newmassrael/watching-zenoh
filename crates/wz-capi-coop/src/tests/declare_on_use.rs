@@ -17,8 +17,12 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::shared_key_ids::KeyIdsAtOpen;
 use wz_session_core::sink::SampleRef;
 
+#[cfg(feature = "push")]
+use super::plain_put::way_with;
 use super::sim::{each_seed, Sim, STAND_IN_AT};
 use super::CatchAll;
+#[cfg(feature = "push")]
+use super::{Command, DoorPut};
 use crate::OpenKeyIds;
 
 /// What a declaration the router was sent names, for [`super::Seen::on_use_wire`]: its kind
@@ -136,6 +140,99 @@ fn an_on_use_session_declares_a_key_just_before_its_first_put() {
     each_seed(|seed| {
         let (wire, _, used) = wire_under(seed, policy_of(KeyWireForm::OnUse), None);
         assert_eq!(wire, on_use_order(used));
+    });
+}
+
+/// A publisher's puts on a link under `on-use` go from their plan once the link was told their
+/// key, as under `declared`, and the router is told the key once, before the first of them. A link
+/// dialled again is one whose peer was told nothing: the plan went with the link before it, the
+/// key is told before the first put names it, and the puts after are planned again. Turned red by
+/// a link under `on-use` that is never planned past (`Session::keep_plan`), by a plan made of a
+/// key the link was not told (`SessionLinkActions::known_on_link`), or by a plan that outlives its
+/// link (`Declarations::write_verdicts_at`), whose put the new router cannot resolve.
+#[test]
+#[cfg(feature = "push")]
+fn a_publishers_puts_are_planned_once_their_link_was_told_the_key() {
+    use std::sync::atomic::Ordering::SeqCst;
+    each_seed(|seed| {
+        for form in [KeyWireForm::OnUse, KeyWireForm::Declared] {
+            let sim = Sim::new(seed);
+            let stand_in = || {
+                sim.tcp_stand_in(
+                    STAND_IN_AT,
+                    crate::tests::ROUTER_ZID,
+                    crate::tests::CatchAll::None,
+                )
+            };
+            let router = stand_in();
+            let config = sim
+                .config()
+                .with(|config| crate::CoopConfig {
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    open_timeout_ms: 300,
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+            let engine = sim.open_ip_under(config, policy_of(form));
+            let params = remote().plain_put_params().expect("a plain put");
+            let (hold, filter) = way_with(&*engine, "lab/x", params, |filter| {
+                router.send(Command::DeclareSubscriber(1, "lab/**"));
+                sim.reads_until(&engine, "the filter to open", || {
+                    !engine.write_filter_active(filter)
+                });
+            });
+            let id = u64::from(crate::tests::held_mapping(&hold));
+            let put = || {
+                assert!(
+                    matches!(
+                        engine.put_bare(filter, b"v"),
+                        wz_capi_port::FilteredPut::Sent(Ok(_))
+                    ),
+                    "{form:?}: the bare put goes plain"
+                );
+            };
+            // Three puts of which the last alone need go from a plan: the first may tell the key,
+            // and the next plans.
+            let from_a_plan = |router: &super::sim::StandIn| {
+                put();
+                put();
+                assert!(engine.plan_state(filter).1, "{form:?}: planned");
+                let plans = engine.takes.plans.load(SeqCst);
+                put();
+                assert_eq!(engine.takes.plans.load(SeqCst) - plans, 1, "{form:?}");
+                sim.reads_until(&engine, "the router to receive the three", || {
+                    router.seen(|s| s.pushes) == 3
+                });
+                router.seen(|s| {
+                    assert_eq!(s.undeclared_pushes, [], "{form:?}: a put it cannot resolve");
+                    assert_eq!(
+                        s.push_keys,
+                        [const { None }; 3].map(|rest| (id as u16, rest))
+                    );
+                    let told = s
+                        .on_use_wire
+                        .iter()
+                        .filter(|told| **told == ("keyexpr", id))
+                        .count();
+                    assert_eq!(told, 1, "{form:?}: the key told once");
+                });
+            };
+            from_a_plan(&router);
+            drop(router);
+            // The face stops counting as up before its link is ended, which the plan goes with.
+            sim.reads_until(&engine, "the plan to go with its link", || {
+                engine.faces_up() == 0 && !engine.plan_state(filter).1
+            });
+            let router = stand_in();
+            sim.steps_with_time(&engine, 10, "the next link", || engine.faces_up() == 1);
+            router.send(Command::DeclareSubscriber(1, "lab/**"));
+            sim.reads_until(&engine, "the filter to open again", || {
+                !engine.write_filter_active(filter)
+            });
+            sim.rest(&engine);
+            from_a_plan(&router);
+            hold.release(&*engine);
+        }
     });
 }
 

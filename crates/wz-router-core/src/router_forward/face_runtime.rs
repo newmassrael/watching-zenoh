@@ -10,6 +10,7 @@
 //! routed a message to it, so it lies in a seat every version shares
 //! ([`face_seats`](super::face_seats); `docs/router-table-snapshots.md`, section 3 (b)).
 
+use super::behind_gateways::BehindGateways;
 use super::declaration_ids::DeclarationIds;
 use super::egress::Queues;
 #[cfg(feature = "shared-key-ids")]
@@ -48,6 +49,8 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     /// The ids this node gave the declarations it sent to the face, when the face keeps them by
     /// id ([`declaration_ids`](super::declaration_ids)).
     pub(super) declaration_ids: L::Lock<DeclarationIds>,
+    /// What the node waits for of the face, a gateway ([`behind_gateways`](super::behind_gateways)).
+    pub(super) behind_gateways: L::Lock<BehindGateways>,
     /// The key ids the face's link holds and how a key sent to the face is named, read once from
     /// the link and the peer's role as the face registers.
     #[cfg(feature = "shared-key-ids")]
@@ -81,6 +84,7 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
             held: Queues::default(),
             marks,
             declaration_ids: L::mutex(DeclarationIds::default()),
+            behind_gateways: L::mutex(BehindGateways::default()),
             #[cfg(feature = "shared-key-ids")]
             key_form,
             key_table,

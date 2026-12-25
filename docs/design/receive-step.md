@@ -92,8 +92,8 @@ wz's step reads the dues at these places:
 
 | reading | where | what it reads |
 |---|---|---|
-| 1 | `seat_wait` @ `let due_us = self.due_left_us(faces_due_us, now_us);`, after `face_entries` | the rows' dues, then the session's word twice: `session_came`, then `due_us` again in `due_left_us` |
-| 2 | `end_pass` @ `if found \|\| self.session_came(pass.now_us) {` | the session's word once |
+| 1 | `seat_wait` @ `let due_us = self.due_left_us(faces_due_us, now_us);`, after `face_entries` | the rows' dues, then the session's word twice: `session_due_us`, then `due_us` again in `due_left_us` |
+| 2 | `end_pass` @ `if found \|\| session_us <= pass.now_us {` | the session's word once |
 | 3 | `report_read` @ `self.due_left_us(self.rows_due_us(), now_us)`, only where the program asks a report | the rows' dues walked again, the session's word twice |
 
 What the turn of a row that reads a Push writes between them:
@@ -113,7 +113,7 @@ save one load (reading 2) or a walk made only for a report the program asked (re
 zenoh-pico does not make at all.
 
 What is read twice with nothing between: the session's word inside `due_left_us`.
-`session_came` loads and decodes it, and `due_left_us` loads and decodes it again on the same
+`session_due_us` loads and decodes it, and `due_left_us` loads and decodes it again on the same
 `now_us`. Reading it once saves one load and one decode in each wait and each report, and deletes
 no body: not done, the reason being that it is one load
 (`deploy/size-steps/register/receive-step-2.toml`, withdrawn). The rows' second walk and reading 2

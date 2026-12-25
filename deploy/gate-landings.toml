@@ -96,6 +96,7 @@
 "row_table.py" = "4972"
 "run_tests.py" = "7504"
 "run_text.py" = "5273"
+"sce-codegen-store.sh" = "7669"
 "sce_pin_copies.py" = "5002"
 "sequential_rates.py" = "4983"
 "ship_image.py" = "5702"

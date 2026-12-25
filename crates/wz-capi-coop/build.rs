@@ -336,8 +336,8 @@ fn main() {
     if set("CARGO_FEATURE_HOST_PAGES") && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS")) {
         println!("cargo:rustc-cfg=wz_open_ahead");
     }
-    // Whether a session keeps the rows its open reserved its arena by, for its report of its memory
-    // (`memory-rows`).
+    // Whether a session keeps what the plan of its arena is read again from, for its report of its
+    // memory (`memory-rows`).
     println!("cargo:rustc-check-cfg=cfg(wz_rows_held)");
     if set("CARGO_FEATURE_MEMORY_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_held");
