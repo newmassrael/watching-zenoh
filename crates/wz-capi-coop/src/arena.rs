@@ -1178,7 +1178,7 @@ pub struct ShapeRegion {
 /// What a plan is laid out under beside its session's shape and the constants of its engine, one for
 /// every region of a set: what it reads of the links, the place of the sockets a dial walk that looks
 /// its node up asks by, and whether every limit it reads holds the build's value
-/// ([`LaidLimits::are_the_builds`]). Nothing in a build whose every open is by a region, which holds
+/// (`LaidLimits::are_the_builds`). Nothing in a build whose every open is by a region, which holds
 /// no open to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaidOver {
@@ -2702,7 +2702,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         &self.places
     }
 
-    /// The links the session may hold at once ([`PlanShape::links`]), whose buffers the plan holds: the
+    /// The links the session may hold at once (`PlanShape::links`), whose buffers the plan holds: the
     /// rows of the session's link admission too.
     pub fn links(&self) -> usize {
         self.transport.links.get()
@@ -2796,7 +2796,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
     }
 
     /// The rows, in the order they lie in the arena: the head's in the order the plan laid them
-    /// out, the tables' records among them, then the body's ([`ListedRows::in_place`]).
+    /// out, the tables' records among them, then the body's (`ListedRows::in_place`).
     #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
     pub fn rows(&self) -> impl Iterator<Item = ArenaRow> + '_ {
         self.rows.in_place(self.len as usize)
@@ -2821,7 +2821,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         }
     }
 
-    /// The bytes of the arena's head, where its body starts ([`Laid::over`]): `0` for a plan
+    /// The bytes of the arena's head, where its body starts (`Laid::over`): `0` for a plan
     /// past the address space, which no open reserves by.
     pub const fn head_bytes(&self) -> usize {
         match self.head {
