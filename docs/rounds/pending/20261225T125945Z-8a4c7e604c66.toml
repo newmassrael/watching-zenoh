@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open can return before its links, and the session's own steps open them, whoever makes the steps. link-activation at-first-run had meant that for one kind of session only, the one whose read task the program starts itself, and there the start of the task opened the links on its caller's thread and waited for them. The value now covers every session: the open checks the config, makes the session and returns; the first step of the library's task, of a task the program runs, or of the program itself opens the ports, joins the groups and begins the first dial by the same body the waiting open uses, and waits for no answer; the steps after it carry the handshake. A failure ends the session and is kept, and the session's state answers the code the open would have answered. at-open stays the default and keeps its promise. This is step 4 of the replacement of the open.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs, engine/direct.rs, engine/router_role.rs: begin_links is the one body of ports, groups and first dial; open_first calls it at the first step, in the reader's seat; settle_opening ends the opening where a read looks at a face; opening_failed answers why it ended.
+- deleted: Session::open_links_seated, Session::open_held_links, open_held_links_to_start, CoopDrive's door to them, and the start of the read task that opened held links on its caller's thread.
+- crates/wz-capi-pico/src/session.rs, session_state.rs, session_task.rs: zp_start_read_task returns at once; zp_send_keep_alive and zp_send_join of a session its program drives make its first step; zext_session_state_t names open_failure in a byte it held reserved.
+- two ABI records: the addition of open_failure, and the changed meaning of the open and of zp_start_read_task under at-first-run.
+- docs/design/link-activation.md, docs/size/steps/open-engine-driven.md: the switch as built, and what open/start has to hold with it on.
+'''
+verification = '''
+- cargo test -p wz-capi-coop in the features of its engine leg, --lib returning_open -- ended_session redial_step held start_window prepared redial_heap listener_heap router_role dial_set walk_lookup: 151 passed; the same subjects in the default features: 84 passed.
+- cargo test -p wz-capi-pico in its rich multi-threaded form, session_task_door -- open_declared_sessions session_state session_step link_activation session_check: 9 and 13 passed.
+- cargo clippy --all-targets -D warnings: wz-capi-pico in that form and by default, wz-capi-coop by default and with all features, wz-capi-c, wz-session-core: clean.
+- size-verdict.sh nostd api pdef, the switch off, against the merge base 7fab145102: +0, -64, -240 of flash, static RAM +0.
+- land_preflight.py --tip: rc 0.
+'''
+carry = '''
+- With the switch on, a listen endpoint told to be tried again waits for its retry inside the first step, as the open of a session its program drives does today; the next steps of the replacement take it out.
+- With link-pipeline, a link takes its heap blocks when it comes up, so under the returning open those of the first dial are taken in a step after the open, as a redial's are today.
+- Two bodies still read the two conditions that end an opening, the steps' and the waiting open's; the third step of the replacement leaves one.
+- open/start and open/call are not measured with the switch on. They stay counted as lost, one promise against another. By count open/start is won by it and open/call only with the steps of the prepare, 4,220 instructions short without them.
+- The deepest place of a first session's open is now the reading of the config document; it is the next work of this lane.
+'''
