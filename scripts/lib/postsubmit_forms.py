@@ -791,10 +791,11 @@ def came_with(red: dict, items_of: Callable[[str], str]) -> str:
 def gates_of(root: Path, red: Red, marks: dict, items_of: Callable[[str], str]) -> list[Red]:
     """The red of each gate that the last line of a unit of the static gates names, with the landings it came in with: those
     after the last answer of the unit that did not name it, of the reds bx's account keeps (`marks`), the oldest first."""
-    named = gate_turn.read_last(red.said)
+    legs = gate_turn.legs_here(root, red.unit)
+    named = gate_turn.read_last(red.said, legs)
     if named is None:
         return [red]
-    history = [(mark["commit"], gate_turn.read_last(mark.get("said") or "") or {}) for mark in marks.get("red") or []]
+    history = [(mark["commit"], gate_turn.read_last(mark.get("said") or "", legs) or {}) for mark in marks.get("red") or []]
 
     def came(leg: str) -> str:
         since = list(itertools.takewhile(lambda one: leg in one[1], reversed(history)))
