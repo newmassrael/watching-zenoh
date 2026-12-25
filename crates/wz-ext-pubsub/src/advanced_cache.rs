@@ -21,9 +21,9 @@
 //! ## Reply-side `source_info` (R311y75 seam + R311y76 cache emit)
 //!
 //! zenoh replies the cached `Sample` whole, so each reply carries the
-//! original `SourceInfo` and a subscriber re-keys it by its sequence
+//! original source and a subscriber re-keys it by its sequence
 //! number. wz now mirrors this: each sample a cache keeps stores the full
-//! [`SourceInfo`] (R311y76), and `answer_from_ring` replies it via
+//! [`SourceRef`] (R311y76), and `answer_from_ring` replies it via
 //! [`AnswerParts::keyed_meta`](wz_session_core::query_sink::AnswerParts::keyed_meta), which threads the
 //! `(zid, eid, sn)` onto the inner Put-body source_info ext (id 0x01).
 //! The wire EMISSION is gated `reply-source-info` at the codec: OFF (the
@@ -54,7 +54,7 @@ use wz_session_core::query_sink::AnswerParts;
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
-use wz_session_core::sample::{EncodingRef, QosLevel, SampleKind, SourceInfo, TimestampHint};
+use wz_session_core::sample::{EncodingRef, QosLevel, SampleKind, SourceRef, TimestampHint};
 
 // What a record on the heap is built with; a build with no cache on the heap names none of it.
 #[cfg(any(test, feature = "cache-heap"))]
@@ -294,7 +294,7 @@ impl HeapRecord {
     /// address space.
     fn of(
         body: &SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
+        source_info: Option<SourceRef<'_>>,
         timestamp: &TimestampHint,
     ) -> Option<Self> {
         let sample = records::sample_of(body.keyexpr, body, source_info, Some(timestamp));
@@ -506,7 +506,7 @@ impl CacheStore {
     pub fn retain(
         &self,
         body: SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
+        source_info: Option<SourceRef<'_>>,
         timestamp: &TimestampHint,
     ) {
         self.retain_lent(&body, source_info, timestamp);
@@ -516,7 +516,7 @@ impl CacheStore {
     pub(crate) fn retain_lent(
         &self,
         body: &SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
+        source_info: Option<SourceRef<'_>>,
         timestamp: &TimestampHint,
     ) {
         let Some(record) = HeapRecord::of(body, source_info, timestamp) else {
@@ -683,7 +683,7 @@ impl CacheRows {
         table: &mut CacheTable,
         room: CacheRoom,
         body: &SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
+        source_info: Option<SourceRef<'_>>,
         timestamp: &TimestampHint,
     ) {
         let reserved = match room.0 {

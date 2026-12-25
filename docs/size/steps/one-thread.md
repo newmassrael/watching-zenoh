@@ -1,6 +1,6 @@
 # A build of one thread
 
-The register's steps `OT-1` and `OT-2` (`deploy/size-steps/register`), the publish and declare cells of the library
+The register's steps `OT-1` to `OT-3` (`deploy/size-steps/register`), the publish and declare cells of the library
 built with `WZ_CAP_MULTI_THREAD` off, against zenoh-pico built with `Z_FEATURE_MULTI_THREAD` 0.
 
 ## 1. The promise
@@ -15,24 +15,52 @@ to one of two sets.
 
 | who reaches it | words | in a build of one thread |
 |---|---|---|
-| the library's calls alone | a session's state, a conduit, a place, a send half, a sender's name | a flag, a load and a store |
-| a hand-in of the program's thread too | the transport's table, its links' wakes, the counts a hand-in lets go of | locked, as in any build |
+| the library's calls alone | a session's state, a conduit, a place, a send half, a sender's name, the counts of a session's memory | a flag, a load and a store |
+| a hand-in of the program's thread too | the transport's table, its links' wakes | locked, as in any build |
+| a last commit of a lent place too | the counts, and the memory of the sessions | locked, in a build with `app-transport-lend` |
+| a call of a shared handle too | the handle's state, and the process's pools | locked, in a build with such a handle |
 
 A hand-in reaches a session's memory: it wakes the links' wake by a counted waker, and the end of the last count gives
-the memory back through the lock of the pool it came from. A count kept with a load and a store would lose an update
-there, and a pool's lock that is a flag would let two threads in.
+the memory back through the lock of the area it came from. A count kept with a load and a store would lose an update
+there, and an area's lock that is a flag would let two threads in. So a hand-in lets go of nothing: it wakes by the
+waker its side's slot goes on keeping, with the table's lock held, and leaves what it ended for the library's next call
+(`wz_own::ONE_THREAD_LETS_GO`, `Performer::Program`). What it ended is counted as due like every other thing of the
+table: the wakers of a link the session let go, and the run of rows that held its last one. A session's own release owes
+the wakers its links' slots keep, so none outlives the session with the transport.
+
+One door cannot keep that: the commit of a place lent to the program's stack (`app-transport-lend`) gives back what the
+place kept, on the thread that makes it. A build with it keeps its counts locked (`threads-let-go` of `wz-own`).
+
+A second door is older than this build: a handle of the additional features (an end-to-end sender or receiver, a
+payload, a segment sender, a transfer's sender, receiver and endpoint, a supervisor, a replay cache) may be called from
+several threads, and a catalog read by several (`crates/wz-capi-core/include/zext`). The promise stands in both arms,
+so each handle's lock is one of threads whatever the build (`ThreadsMutex` of `wz-host-sync`). The process's pools are
+behind one too (`process_pool`'s `RESERVED`), in a library with such a handle alone: the reason a call is refused with
+lies in a block of theirs, which the call takes and the thread that read it gives back. A library with none keeps the
+build's flag there, so what zenoh-pico's own doors do pays nothing for the promise. A payload's values lie in the
+program's own storage and reach no pool. A session's own functions called on another thread meanwhile are two calls at
+once, which `session.h` leaves to the program; each handle's clause says so.
 
 ## 2. What a put runs
 
 Counted by `files::locked_instructions` in `wz-capi-pico`, which steps the processor through the puts of a session of
 one thread over the program's transport, on x86-64. Zenoh-pico's are 0.
 
-| locked instructions a put | OT-1 | OT-2 |
-|---|---:|---:|
-| in an open batch | 4 at most, each a count | 0 |
-| sent alone, with the pass that follows it | 16 at most: 8 counts, 4 of the table's lock, 2 wakes, 2 of the time base | the 8 counts gone |
+| locked instructions a put | OT-1 | OT-2 | OT-3 |
+|---|---:|---:|---:|
+| in an open batch | 4, each a count | 0 | 0 |
+| in an open batch, its bytes copied by the library | not read | not read | 1: the block's count |
+| the same, in a library with a shared handle | not read | not read | 5: the pools' lock too, for the block taken and given back |
+| sent alone, with the pass that follows it | 16: 8 counts, 4 of the table's lock, 2 wakes, 2 of the time base | 8 | 8 |
 
-The sent-alone put keeps the table's lock and the wakes: the program's thread may hand in bytes during it.
+The sent-alone put keeps the table's lock and the wakes: the program's thread may hand in bytes during it. The copied
+put of a library with a shared handle is the one that pays for their promise, 4 of its 5: a program that puts bytes of
+its own (`z_bytes_from_buf` with no deleter, `z_bytes_from_static_buf`) takes no block.
+
+| locked instructions a call of a shared handle | OT-3 |
+|---|---:|
+| a frame of an end-to-end sender | 2: its lock |
+| the same refused, its reason read and dropped | 7: its lock, the pools' twice, the block's count |
 
 ## 3. The steps
 
@@ -43,10 +71,15 @@ library's own promise could not be switched on. A conduit is taken at one place 
 (`Runtime::take_mutex_mut`): the write named at two takes was a function of its own, which cost the build of one
 thread 5 instructions a put, 46 a declaration and 32 bytes of the second session's stack.
 
-**OT-2, the counts and the switch.** The counts of a session's memory are kept with a load and a store where no hand-in
-lets one go, which takes a hand-in that wakes with no count of its own. Then `WZ_CAP_MULTI_THREAD` off turns
-`single-thread` on in the package. Until then the package keeps the host's locks: switched on over counts a hand-in
-lets go of, the library would promise what it does not keep.
+**OT-2, the counts.** The counts of a session's memory are kept with a load and a store, and a hand-in lets go of none
+of them.
+
+**OT-3, the switch.** `WZ_CAP_MULTI_THREAD` off turns `single-thread` on (`off_features` of `deploy/wz-config.toml`), so
+the package's single-threaded libraries are the build this note measures. The declaration states it once, and what
+builds from a configuration reads it there. The cost gate's pico cases each name their arm, as no configuration makes a
+build of neither. None of those libraries holds a door that starts a thread of its own, which a build of one thread
+refuses: `std`, the tasks of paths and the scouting beside a session are in no pico library. The package's own rule of a
+single-threaded arm reads `off_features` too (`scripts/lib/pico_windows_package.py`).
 
 ## 4. What holds it
 
@@ -54,6 +87,14 @@ lets go of, the library would promise what it does not keep.
 |---|---|
 | a hand-in beside a step, from another thread | `files::hand_in_beside_a_step` |
 | the locked instructions of a put, batched and alone | `files::locked_instructions` |
+| a hand-in that lets go of no count and of no run | `a_program_call_wakes_with_a_count_it_does_not_let_go_of_in_one_thread`, `a_run_a_program_call_retires_goes_back_by_the_library_in_one_thread` |
+| a waker kept by its side, once, until the release | `a_wake_is_the_hosts_to_make_but_where_one_thread_lets_go` |
+| the wakers of a link let go, back beside a link still held | `a_link_let_go_gives_its_wakers_back_beside_one_still_held` |
+| the waiter of a withdrawn run's last link, ended by a hand-in | `a_waiter_of_a_run_a_program_call_ends_goes_back_by_the_library_in_one_thread` |
+| no waker where the table's counts do not tell of it | `assert_counted` of `app_link_table`'s tests |
+| a dropped session's memory, beside a session still open | `session_memory_beside_a_session` |
+| a last commit beside a call of the library | `files::last_commit_beside_a_call` |
+| a shared handle's calls from several threads, and two refused at once | `files::ext_handles_across_threads`, in both arms |
 | a lock that keeps threads out in every build | `a_threads_lock_keeps_a_thread_out_in_every_build` |
 | a mark of the send half, in both arms | `a_mark_of_the_send_half_reads_the_word_it_leaves_held` |
 | a send named apart, in both arms | `each_send_is_named_apart` |

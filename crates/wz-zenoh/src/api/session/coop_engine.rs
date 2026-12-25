@@ -258,7 +258,10 @@ fn team_on_the_receive_runtime() {
     static DRIVEN: std::sync::Once = std::sync::Once::new();
     DRIVEN.call_once(|| {
         let _ = wz_capi_coop::drive_read_team(|owner| {
-            drop(zenoh_runtime::ZRuntime::RX.spawn(wz_driver_tokio::owner_turns(owner)));
+            // By the runtime's own handle, so in no span: `ZRuntime::spawn` would carry the span of
+            // the session that starts the owners into every other session's turns.
+            let receive: &tokio::runtime::Handle = &zenoh_runtime::ZRuntime::RX;
+            drop(receive.spawn(wz_driver_tokio::owner_turns(owner)));
         });
     });
 }
@@ -479,6 +482,8 @@ impl CoopSession {
             listen: plan.listen.to_vec(),
             listen_deadline: plan.listen_phase.policy.budget.deadline().is_some(),
         };
+        // The rows of its endpoints are the engine's from here.
+        plan = wz_capi_coop::open_plan::tried_once_first(plan);
         // What the session's scouting reads of the plan once the session is open: the nodes it
         // autoconnects to and the window its open waits for them, as upstream's runtime starts
         // its scouting beside the open.
@@ -1786,6 +1791,12 @@ mod tests {
         feature = "time-base"
     ))]
     mod shared_memory;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod stamps;
     #[cfg(all(
         feature = "app-transport",
         feature = "program-driver",

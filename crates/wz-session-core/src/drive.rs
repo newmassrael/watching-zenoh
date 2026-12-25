@@ -1700,6 +1700,7 @@ fn dispatch_unit<
     // and an open session, which takes its data, judges the units that carry none below.
     let at = crate::link_step::LinkStep::of(engine.get_current_state());
     if at != crate::link_step::LinkStep::Open {
+        core::hint::cold_path();
         if let Some(used) = control_unit(unit, ControlRead::Step(at), read_for, engine, on_event) {
             return (DatagramPath::Control, used, false);
         }
@@ -1748,6 +1749,7 @@ fn dispatch_unit<
             (DatagramPath::Refused(refused), ControlRead::Refused(error))
         }
     };
+    core::hint::cold_path();
     // Only a step's verdict passes a unit back unread.
     let used = control_unit(unit, read, read_for, engine, on_event).unwrap_or(unit.len());
     (path, used, false)
@@ -2381,7 +2383,8 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
         &mut uncounted,
     )
     .unlent();
-    crate::driver_loop::walk_lending_requests(&mut walk, on_event)
+    on_event
+        .walk_lent(&mut walk)
         .map_or(payload.len(), |(read, _)| read)
 }
 
@@ -2435,6 +2438,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             // (`commons/zenoh-codec/src/transport/frame.rs` @
             // `impl<R: BacktrackableReader> Drop for FrameReader<'_, R> {`).
             HeadAdmission::Dropped => {
+                core::hint::cold_path();
                 let end = records_at.saturating_add(pass_over_records(
                     read_for.actions.chain_rules(),
                     unit.get(records_at..).unwrap_or_default(),
@@ -2443,7 +2447,10 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
                 return (true, end, false);
             }
             // A refusal that ends the link reads nothing more.
-            HeadAdmission::Ended => return (false, unit.len(), false),
+            HeadAdmission::Ended => {
+                core::hint::cold_path();
+                return (false, unit.len(), false);
+            }
         }
     }
     let carrier = RecordCarrier {
@@ -2478,6 +2485,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // step reads from.
         Ok((read, stopped)) => (false, records_at.saturating_add(read), stopped),
         Err(parse_err) => {
+            core::hint::cold_path();
             end_by(engine, UnitEnd::Unread(parse_err), on_event);
             (false, unit.len(), false)
         }
@@ -2615,7 +2623,7 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     #[cfg(not(feature = "rx-shared-bytes"))]
     let _ = frame;
     let mut walk = walk;
-    crate::driver_loop::walk_frame(&mut walk, on_event)
+    on_event.walk_lent(&mut walk)
 }
 
 /// Whether a fragment is left unread for the host, which takes no Request now: the last of its
@@ -4278,8 +4286,8 @@ mod walk_admission_tests {
         }};
     }
 
-    /// A Request, a kind every build of this module reads (`codec-request`), its Query body
-    /// crossed where the build reads none (`request-query` off).
+    /// A Request, a kind this build reads with `rx-request` and refuses by name without it, its Query
+    /// body crossed where the build has no codec of one (`request-query` off).
     fn request() -> Vec<u8> {
         crate::request_build::laid_out::literal(1, "demo/q")
     }
@@ -4287,8 +4295,8 @@ mod walk_admission_tests {
     /// One record of each kind a session reads, in the order a peer writes them one after another:
     /// a Push, a Request, a Response, a ResponseFinal, a Declare and an Interest, each with whether
     /// this build reads its kind off the wire (`network_message::pull`): a Push with `rx-push`, a
-    /// Response and a ResponseFinal with `rx-response`, a Declare and an Interest with
-    /// `rx-control`, a Request always.
+    /// Request with `rx-request`, a Response and a ResponseFinal with `rx-response`, a Declare and
+    /// an Interest with `rx-control`.
     fn records() -> [(bool, Vec<u8>); 6] {
         let key = crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
         let done =
@@ -4298,7 +4306,7 @@ mod walk_admission_tests {
                 cfg!(feature = "rx-push"),
                 wire!(crate::push_build::build_push_literal("demo/a", b"x").expect("push")),
             ),
-            (true, request()),
+            (cfg!(feature = "rx-request"), request()),
             (
                 cfg!(feature = "rx-response"),
                 wire!(
@@ -4441,8 +4449,10 @@ mod walk_admission_tests {
     #[test]
     fn a_kind_this_build_does_not_read_ends_the_walk_unasked() {
         let (mut payload, kinds) = every_kind_read();
+        // A Request the build does not read is refused by name, which ends the walk otherwise: it is
+        // only the last here, past a kind with no decoder.
         for (read, record) in records() {
-            if !read {
+            if !read && record != request() {
                 payload.extend(record);
             }
         }

@@ -229,7 +229,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 /// by the read that was under way, and answered. The CONTROL is a sample's callback, which its
 /// link's lend is under. Turned red by a query handed by the walk that read it
 /// (`AskPlace::under_walk` in `Session::walk_read`), by a walk that goes on past a query it
-/// left (what `EventSink::lend_request` answers), and by a read of a callback that takes input.
+/// left (what the walk of its frame answers), and by a read of a callback that takes input.
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
 fn a_query_is_called_for_once_the_receive_has_returned() {
@@ -313,6 +313,84 @@ fn a_query_is_called_for_once_the_receive_has_returned() {
             1,
             "a callback ran inside another"
         );
+    });
+}
+
+/// A link whose peer asks no query writes nothing of the room its row keeps for one, through its
+/// handshake, a declaration and a sample, so an open touches no memory for it; and a query after
+/// them is handed out of it whole. Turned red by a room written at the open or by each walk (a
+/// `AskPlace` whose state lies in it).
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_links_room_for_a_query_is_written_by_its_first_query() {
+    const LEFT: u8 = 0x5a;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let bytes = core::mem::size_of::<wz_session_core::driver_loop::AskRoom>();
+        assert!(bytes > 0, "CONTROL: a room has bytes");
+        let rooms = engine.ask_rooms();
+        for room in &rooms {
+            // SAFETY: the room is the row's, whole whatever its bytes are, and nothing reads the
+            // session here: the world runs on this thread alone.
+            unsafe { room.as_ptr().cast::<u8>().write_bytes(LEFT, bytes) };
+        }
+        let sampled = Arc::new(AtomicUsize::new(0));
+        let asked: Arc<Mutex<Vec<Option<Vec<u8>>>>> = Arc::default();
+        let declares_before = router.seen(|s| s.declares);
+        let heard = sampled.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/s",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        heard.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        let parameters = asked.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/a",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&engine, move |query, _out| {
+                        assert_eq!(query.keyexpr, "demo/a");
+                        parameters
+                            .lock()
+                            .unwrap()
+                            .push(query.parameters.map(<[u8]>::to_vec));
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see the declarations", || {
+            router.seen(|s| s.declares) >= declares_before + 2
+        });
+        router.send(Command::Push("demo/s", b"p"));
+        sim.reads_until(&engine, "the sample", || {
+            sampled.load(Ordering::SeqCst) == 1
+        });
+        for room in &rooms {
+            // SAFETY: as above, and no query was left in the room, so its bytes are those written
+            // there.
+            let lies = unsafe { core::slice::from_raw_parts(room.as_ptr().cast::<u8>(), bytes) };
+            assert!(lies.iter().all(|byte| *byte == LEFT), "a room is written");
+        }
+        router.send(Command::Query(7, "demo/a"));
+        sim.reads_until(&engine, "the query's final", || {
+            router.seen(|s| s.answers.len()) == 1
+        });
+        assert_eq!(asked.lock().unwrap().len(), 1, "the query is handed once");
     });
 }
 
@@ -611,11 +689,10 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
 /// its kind's arm of the one dispatch (`DirectSink::on_record`) and handed: a Push to its subscriber and a peer's
 /// reply to its get, each taking the session once (none of its own in the one-lock form, whose
 /// step hands the record the take the step is made under), a peer's query to its queryable, and a
-/// peer's token to the liveliness subscriber, whose Declare takes the session a second time, after its
-/// read, to pin the liveliness subscribers the token reaches (`Session::hand_peer_token`). The
-/// CONTROL is the count of the records of each kind handed. Turned red by an arm that takes the
-/// session again for a kind (a lookup and a read each under a take of its own), or that reads a
-/// kind as nothing.
+/// peer's token to the liveliness subscriber, which is pinned under the take that bound the token
+/// (`Session::hand_peer_token`). The CONTROL is the count of the records of each kind handed.
+/// Turned red by an arm that takes the session again for a kind (a lookup and a read, or a token's
+/// read and its subscribers' pin, each under a take of its own), or that reads a kind as nothing.
 #[cfg(all(
     feature = "push",
     all(feature = "query", feature = "queryable", feature = "liveliness")
@@ -746,8 +823,8 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
         );
         assert_eq!(
             holds(RecordKind::Declare),
-            own_take + 1,
-            "a token's Declare took the session other than for its lend and its subscribers' pin"
+            own_take,
+            "a token's Declare took the session other than once, or than under its step's take"
         );
     });
 }
@@ -3449,7 +3526,7 @@ fn what_a_peer_sends_while_a_send_writes_its_link_is_read_at_once() {
                         .borrow_mut()
                         .push((heard.load(Ordering::SeqCst), clock.now_us() - sent_us));
                 }
-                held.set(engine.dial_waits_for_place());
+                held.set(engine.face_waits_for_place(0));
                 let quiet_us = clock.now_us();
                 for _ in 0..IDLE {
                     read();

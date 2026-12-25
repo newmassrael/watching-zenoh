@@ -890,10 +890,30 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         filter: FilterId,
         payload: &wz_session_core::byte_run::RunRef<'_>,
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: &wz_session_core::publish_options::WriteOwn<'_>,
+        own: &wz_session_core::publish_options::KeptOwn<'_>,
     ) -> Option<Result<usize, crate::FanoutError>> {
         let _ = (filter, payload, facts, own);
         None
+    }
+
+    /// Whether a plan may stand for a write of write filter `filter`'s entity, read in one word with
+    /// nothing taken: what a door asks before it makes a body its entity lays something under, so
+    /// that a write no plan sends makes none for one. `true` is no promise, as the plan may be
+    /// forgotten since. The provided answer is `false`: an engine that keeps no plan.
+    #[cfg(feature = "push")]
+    fn may_be_kept(&self, filter: FilterId) -> bool {
+        let _ = filter;
+        false
+    }
+
+    /// Whether write filter `filter` holds back a bare write of its entity, which is then answered
+    /// `Suppressed` and counted as [`Self::publish_filtered`] counts one: what a door asks before it
+    /// makes a body for a write nobody receives. The provided answer is `false`, which leaves the
+    /// write to [`Self::publish_filtered`].
+    #[cfg(feature = "push")]
+    fn holds_back(&self, filter: FilterId) -> bool {
+        let _ = filter;
+        false
     }
 
     /// Publish what an entity holding write filter `filter` writes: the one entry a declared
@@ -1104,7 +1124,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The session's own zid, zero-padded to 16 bytes: [`Self::session_zid`] in the form a
     /// C ABI's id holds, so the two cannot disagree.
     fn zid(&self) -> [u8; 16] {
-        self.session_zid().to_padded()
+        self.session_zid().into_padded()
     }
 
     /// The engine's own clock, in whole milliseconds since an epoch of its choosing: monotonic,
@@ -1179,11 +1199,20 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         })
     }
 
-    /// What the engine counts of its links as a whole, beside any one link's facts
-    /// ([`crate::SessionLinkCounts`]). The provided answer counts nothing, for an engine that
-    /// keeps none.
+    /// The session's links counted ([`crate::SessionLinkCounts`]), with no row read and no
+    /// callback; nothing is counted of a closed session. An engine that holds its faces counts them
+    /// in one hold, so the links it says are up were up at one moment. The provided answer, for an
+    /// engine that counts none of its own, counts what [`Self::face_link_facts_at`] says of each,
+    /// a link that comes up or goes down between two of which may be left out or counted twice.
     fn session_link_counts(&self) -> crate::SessionLinkCounts {
-        crate::SessionLinkCounts::default()
+        let mut counts = crate::SessionLinkCounts::default();
+        let mut at = 0;
+        while let Some((_, _, facts)) = self.face_link_facts_at(at) {
+            counts.count(&facts, 1);
+            // No engine holds a row at `usize::MAX`, so the walk ends there.
+            at = at.saturating_add(1);
+        }
+        counts
     }
 
     /// What the session counted since its open, with no callback ([`crate::SessionCounts`]),

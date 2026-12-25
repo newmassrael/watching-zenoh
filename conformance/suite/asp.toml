@@ -16,6 +16,11 @@
 # numbered from 0 in their order) and duration (in milliseconds). A name and a value are lower-case
 # words joined by hyphens, and none is spelled as a word TTCN-3 reserves. `optional` parameters
 # may be left out, and a selection names the PICS support items the primitive needs.
+#
+# A sample's timestamp is two parameters, one for each field of the wire's: `timestamp-time`, its
+# NTP64 time as a number, and `timestamp-id`, the id of the node that stamped it, 1 to 16 bytes in
+# the order of the wire, the last of them not 0. Both are there or neither is, and a request that
+# breaks this is answered `invalid-argument`.
 
 format = "wz-conformance-asp"
 format_version = 2
@@ -23,6 +28,8 @@ format_version = 2
 # ---------------------------------------------------------------------------------------------
 # Session
 
+# A `listen-on` whose port is 0 is answered `invalid-argument`: it names no port the lower tester
+# could dial.
 [[primitive]]
 id = "SESSION-OPEN"
 code = 1
@@ -99,7 +106,8 @@ parameters = [
     { name = "payload", type = "bytes" },
     { name = "encoding", type = "text", optional = true },
     { name = "attachment", type = "bytes", optional = true },
-    { name = "sample-timestamp", type = "bytes", optional = true },
+    { name = "timestamp-time", type = "uint", optional = true },
+    { name = "timestamp-id", type = "bytes", optional = true },
 ]
 
 [[primitive]]
@@ -252,7 +260,8 @@ parameters = [
     { name = "payload", type = "bytes" },
     { name = "encoding", type = "text", optional = true },
     { name = "attachment", type = "bytes", optional = true },
-    { name = "sample-timestamp", type = "bytes", optional = true },
+    { name = "timestamp-time", type = "uint", optional = true },
+    { name = "timestamp-id", type = "bytes", optional = true },
     { name = "priority", type = "uint", optional = true },
 ]
 

@@ -1,0 +1,18 @@
+title = "a walk asks its link what it holds once a take, and its end tells the answer"
+design = "docs/size/steps/turn-work.md"
+section = "9.2"
+status = "branch"
+branch = "st-rx3-7-1225"
+change = "Id4d492d474bd33060c172324ab9a0476da708b1a"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Read at bf727e9b312 over main 7c6412f307f, RAM 0 in each. The ship image is not measured, nor a received message's
+# lines of code. It moves no cell shown lost by itself: S2Q-15b walks a record behind the ask this step leaves in place.
+measured = ["nostd=+0", "pdef=-48", "api=-48"]
+estimate = [-100, 100]
+deletes = [
+    "`FaceRx::takes_on`, and the ask of the link where its row's facts are told",
+    "`ReadFacts::after_step`",
+]
+after = ["ST-RX3-9"]

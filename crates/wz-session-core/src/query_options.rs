@@ -1237,7 +1237,7 @@ impl<'a> QueryOptionsOf<'a> {
                     payload.as_deref().unwrap_or(&[]),
                 )),
             },
-            source_info: self.source_info.as_ref(),
+            source_info: self.source_info.as_ref().map(SourceInfo::view),
             attachment: self.attachment.as_deref().unwrap_or(&[]),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.wire_ts_stack.as_ref().or(self.ts_stack.as_ref()),
@@ -1339,7 +1339,7 @@ impl QueryAsk<'_> {
             attachment: (!parts.attachment.is_empty())
                 .then(|| Cow::Owned(parts.attachment.to_vec())),
             parameters: (!parameters.is_empty()).then_some(Cow::Owned(parameters)),
-            source_info: parts.source_info.cloned(),
+            source_info: parts.source_info.map(crate::sample::SourceRef::to_info),
             timeout_ms: parts.timeout_ms,
             // Left unset only where it is the default the options read for none, so a query
             // that states `Drop` keeps it.
@@ -1943,9 +1943,9 @@ mod tests {
         let mut wire = TsStack::new(point::SEND | point::ROUTE);
         assert!(wire.record(point::ROUTE, alloc::vec![1], false));
         let opts = QueryOptions::get().with_ts_stack(Some(local.clone()), Some(wire.clone()));
-        let (ask, mut joined) = (opts.ask(), Vec::new());
+        let (ask, mut joined, mut asked) = (opts.ask(), Vec::new(), None);
         let own = ask
-            .own_query(7, "demo/a", None, &mut joined)
+            .own_query(7, "demo/a", None, &mut joined, &mut asked)
             .expect("the options carry it");
         assert_eq!(own.record().ts_stack, Some(&local));
         assert_eq!(
@@ -1954,9 +1954,9 @@ mod tests {
             "CONTROL: the leg on a link leaves with the wire stack"
         );
         let plain = QueryOptions::get();
-        let (ask, mut joined) = (plain.ask(), Vec::new());
+        let (ask, mut joined, mut asked) = (plain.ask(), Vec::new(), None);
         let own = ask
-            .own_query(7, "demo/a", None, &mut joined)
+            .own_query(7, "demo/a", None, &mut joined, &mut asked)
             .expect("the options carry it");
         assert_eq!(own.record().ts_stack, None);
     }

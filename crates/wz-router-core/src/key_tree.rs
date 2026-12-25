@@ -35,6 +35,7 @@
 //! key takes one text whatever its depth, and a node outlives the key its text came with by
 //! holding that text.
 
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::OnceCell;
@@ -51,20 +52,26 @@ const ANY_CHUNKS: &str = "**";
 
 /// A key as the tree holds it: the text it shares with every key that passes through it.
 #[derive(Clone)]
-pub struct HeldKey {
+pub struct TreeKey {
     text: Arc<str>,
     end: u32,
     /// Where its last chunk starts.
     chunk: u32,
 }
 
-impl HeldKey {
+impl TreeKey {
     fn chunk(&self) -> &str {
         &self[self.chunk as usize..]
     }
+
+    /// Whether the key is `text`: compared as bytes, so no lookup asks where a character starts.
+    fn is(&self, text: &str) -> bool {
+        self.end as usize == text.len()
+            && self.text.as_bytes().get(..text.len()) == Some(text.as_bytes())
+    }
 }
 
-impl Deref for HeldKey {
+impl Deref for TreeKey {
     type Target = str;
 
     fn deref(&self) -> &str {
@@ -72,9 +79,81 @@ impl Deref for HeldKey {
     }
 }
 
-impl core::fmt::Debug for HeldKey {
+impl core::fmt::Debug for TreeKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         core::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+/// A key as a lookup is asked for it: by its text, which is then hashed, or by a text kept with its
+/// hash ([`HashedKey`]).
+pub trait AskedKey {
+    fn text(&self) -> &str;
+
+    /// The hash of the text under the keys of the router whose trees are asked, where it is kept.
+    fn kept_hash(&self) -> Option<u32> {
+        None
+    }
+}
+
+impl AskedKey for str {
+    fn text(&self) -> &str {
+        self
+    }
+}
+
+impl AskedKey for String {
+    fn text(&self) -> &str {
+        self
+    }
+}
+
+impl AskedKey for TreeKey {
+    fn text(&self) -> &str {
+        self
+    }
+}
+
+/// A key a turn asks more than one table for, hashed once ([`KeyTree::hashed`]). It stands on no
+/// node, so a write between two of the lookups leaves it as good as it was.
+#[derive(Clone, Copy)]
+pub struct HashedKey<K> {
+    key: K,
+    hash: u32,
+}
+
+#[cfg(feature = "router")]
+impl<K: Deref<Target = str>> HashedKey<K> {
+    pub(crate) fn borrowed(&self) -> HashedKey<&str> {
+        HashedKey {
+            key: &self.key,
+            hash: self.hash,
+        }
+    }
+
+    pub(crate) fn owned(&self) -> HashedKey<String> {
+        HashedKey {
+            key: String::from(&*self.key),
+            hash: self.hash,
+        }
+    }
+}
+
+impl<K: Deref<Target = str>> Deref for HashedKey<K> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.key
+    }
+}
+
+impl<K: Deref<Target = str>> AskedKey for HashedKey<K> {
+    fn text(&self) -> &str {
+        self
+    }
+
+    fn kept_hash(&self) -> Option<u32> {
+        Some(self.hash)
     }
 }
 
@@ -83,7 +162,7 @@ impl core::fmt::Debug for HeldKey {
 pub(crate) struct Store(u16);
 
 impl Store {
-    /// No store: the node's heads are rows of their own, one a store.
+    /// No store: the node's heads are rows of their own, one a store, or it heads nothing.
     const SEVERAL: Self = Self(u16::MAX);
 }
 
@@ -99,23 +178,23 @@ impl KeySet {
         Self(keys.store())
     }
 
-    pub(crate) fn contains(self, keys: &KeyTree, keyexpr: &str) -> bool {
+    pub(crate) fn contains(self, keys: &KeyTree, keyexpr: &(impl AskedKey + ?Sized)) -> bool {
         keys.heading(keyexpr, self.0).is_some()
     }
 
-    pub(crate) fn insert(self, keys: &mut KeyTree, keyexpr: &str) {
+    pub(crate) fn insert(self, keys: &mut KeyTree, keyexpr: &(impl AskedKey + ?Sized)) {
         let node = keys.make(keyexpr);
         keys.head(node, self.0, Some(node), 1);
     }
 
-    pub(crate) fn remove(self, keys: &mut KeyTree, keyexpr: &str) {
+    pub(crate) fn remove(self, keys: &mut KeyTree, keyexpr: &(impl AskedKey + ?Sized)) {
         if let Some(node) = keys.heading(keyexpr, self.0) {
             keys.head(node, self.0, None, 0);
             keys.release(node);
         }
     }
 
-    pub(crate) fn iter(self, keys: &KeyTree) -> impl Iterator<Item = &HeldKey> + '_ {
+    pub(crate) fn iter(self, keys: &KeyTree) -> impl Iterator<Item = &TreeKey> + '_ {
         keys.heads(self.0).into_iter().map(|node| keys.key(node))
     }
 }
@@ -142,7 +221,7 @@ struct HeadRow {
 #[derive(Clone)]
 struct KeyNode {
     /// Its last chunk is the node's own.
-    key: HeldKey,
+    key: TreeKey,
     /// The hash of `key`, which a remote chooses.
     hash: u32,
     next_in_chain: Option<Place>,
@@ -274,6 +353,12 @@ impl Path<'_> {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// How many texts of keys were hashed on this thread, whole or down a path.
+    pub(crate) static TEXTS_HASHED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// `keyexpr`'s chunks, each with where it starts and ends.
 fn chunks(keyexpr: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut start = 0;
@@ -317,6 +402,8 @@ impl KeyTree {
 
     /// The hash of the path `text` spells.
     fn path(&self, text: &str) -> PathHash {
+        #[cfg(test)]
+        TEXTS_HASHED.with(|hashed| hashed.set(hashed.get() + 1));
         let mut path = PathHash(self.hasher.build_hasher());
         path.read(text);
         path
@@ -331,36 +418,93 @@ impl KeyTree {
             .map(|(place, _)| place)
     }
 
+    /// `key` with its hash, for the lookups of it on this router's trees.
+    pub fn hashed<'k>(&self, key: &'k str) -> HashedKey<&'k str> {
+        HashedKey {
+            key,
+            hash: self.hash_of(key),
+        }
+    }
+
+    /// [`Self::hashed`] of a text the caller gives away.
+    #[cfg(any(test, feature = "router"))]
+    pub(crate) fn hashed_owned(&self, key: String) -> HashedKey<String> {
+        HashedKey {
+            hash: self.hash_of(&key),
+            key,
+        }
+    }
+
+    fn hash_of(&self, text: &str) -> u32 {
+        #[cfg(test)]
+        TEXTS_HASHED.with(|hashed| hashed.set(hashed.get() + 1));
+        self.hasher.hash_text(text) as u32
+    }
+
+    /// The key of the node at `place` with its hash, which the node keeps.
+    #[cfg(any(test, feature = "router"))]
+    pub(crate) fn hashed_at(&self, place: Place) -> HashedKey<&str> {
+        let node = &self.nodes[place];
+        HashedKey {
+            key: &node.key,
+            hash: node.hash,
+        }
+    }
+
     /// Found by its text alone, with no walk.
-    fn node_of(&self, keyexpr: &str) -> Option<(Place, &KeyNode)> {
-        let hash = self.path(keyexpr).hash();
+    fn node_of(&self, keyexpr: &(impl AskedKey + ?Sized)) -> Option<(Place, &KeyNode)> {
+        let text = keyexpr.text();
+        let hash = keyexpr.kept_hash().unwrap_or_else(|| self.hash_of(text));
+        debug_assert_eq!(
+            hash,
+            self.hasher.hash_text(text) as u32,
+            "hashed by another router's keys"
+        );
         self.by_path
-            .find(&self.nodes, hash, |node| *node.key == *keyexpr)
+            .find(&self.nodes, hash, |node| node.key.is(text))
     }
 
     /// The node whose path spells `keyexpr`, whatever it heads.
-    pub(crate) fn find(&self, keyexpr: &str) -> Option<Place> {
+    pub(crate) fn find(&self, keyexpr: &(impl AskedKey + ?Sized)) -> Option<Place> {
         self.node_of(keyexpr).map(|(place, _)| place)
     }
 
     /// The node whose path spells `keyexpr`, if it heads something of `store`.
-    pub(crate) fn heading(&self, keyexpr: &str, store: Store) -> Option<Place> {
+    pub(crate) fn heading(
+        &self,
+        keyexpr: &(impl AskedKey + ?Sized),
+        store: Store,
+    ) -> Option<Place> {
         self.node_of(keyexpr)
-            .filter(|(_, node)| self.head_of(node, store).is_some())
+            .filter(|(_, node)| node.store == store || self.among(node, store).is_some())
             .map(|(place, _)| place)
     }
 
     /// The node whose path spells `keyexpr`, with what it lacks of the path made. The caller gives
     /// it something to head, or [`release`](Self::release)s it.
-    pub(crate) fn make(&mut self, keyexpr: &str) -> Place {
+    pub(crate) fn make(&mut self, keyexpr: &(impl AskedKey + ?Sized)) -> Place {
+        let kept = keyexpr.kept_hash();
+        // A key whose hash is at hand is looked for before its path is walked, which hashes it a
+        // chunk at a time.
+        if kept.is_some() {
+            if let Some(node) = self.find(keyexpr) {
+                return node;
+            }
+        }
+        let keyexpr = keyexpr.text();
         let mut text: Option<Arc<str>> = None;
         let mut at = None;
         let (mut path, mut read) = (self.path(""), 0);
         for (start, end) in chunks(keyexpr) {
             let chunk = &keyexpr[start..end];
-            path.read(&keyexpr[read..end]);
-            read = end;
-            let hash = path.hash();
+            let hash = match kept {
+                Some(whole) if end == keyexpr.len() => whole,
+                _ => {
+                    path.read(&keyexpr[read..end]);
+                    read = end;
+                    path.hash()
+                }
+            };
             let node = self.child(at, hash, chunk).unwrap_or_else(|| {
                 let text = text.get_or_insert_with(|| Arc::from(keyexpr));
                 self.add(at, hash, chunk_of(text, start, end))
@@ -370,7 +514,7 @@ impl KeyTree {
         at.expect("a key expression has a chunk")
     }
 
-    fn add(&mut self, parent: Option<Place>, hash: u32, key: HeldKey) -> Place {
+    fn add(&mut self, parent: Option<Place>, hash: u32, key: TreeKey) -> Place {
         let wild = is_wild(key.chunk());
         let place = self.nodes.insert(KeyNode {
             key,
@@ -429,7 +573,7 @@ impl KeyTree {
     }
 
     /// The key of the node at `place`.
-    pub(crate) fn key(&self, place: Place) -> &HeldKey {
+    pub(crate) fn key(&self, place: Place) -> &TreeKey {
         &self.nodes[place].key
     }
 
@@ -438,15 +582,10 @@ impl KeyTree {
         core::iter::successors(first, |at| self.heads[*at].next)
     }
 
-    /// What `node` heads for `store`.
-    fn head_of(&self, node: &KeyNode, store: Store) -> Option<Head> {
-        let first = node.first?;
-        if node.store == store {
-            return Some(Head {
-                first,
-                count: node.count,
-            });
-        }
+    /// What a node that is not `store`'s alone heads for it. Out of line: a lookup of a key one store
+    /// holds compares that store with its own and carries none of this.
+    #[inline(never)]
+    fn among(&self, node: &KeyNode, store: Store) -> Option<Head> {
         if node.store != Store::SEVERAL {
             return None;
         }
@@ -456,16 +595,32 @@ impl KeyTree {
             .map(|row| row.head)
     }
 
+    /// What the node at `place` heads for `store`.
+    fn head_of(&self, place: Place, store: Store) -> Option<Head> {
+        let node = &self.nodes[place];
+        if node.store == store {
+            let count = node.count;
+            return node.first.map(|first| Head { first, count });
+        }
+        self.among(node, store)
+    }
+
     /// The first row of what the node at `place` heads for `store`.
     pub(crate) fn first(&self, place: Place, store: Store) -> Option<Place> {
-        self.head_of(&self.nodes[place], store)
-            .map(|head| head.first)
+        let node = &self.nodes[place];
+        if node.store == store {
+            return node.first;
+        }
+        self.among(node, store).map(|head| head.first)
     }
 
     /// How many `store` said the node at `place` heads.
     pub(crate) fn count(&self, place: Place, store: Store) -> u32 {
-        self.head_of(&self.nodes[place], store)
-            .map_or(0, |head| head.count)
+        let node = &self.nodes[place];
+        if node.store == store {
+            return node.count;
+        }
+        self.among(node, store).map_or(0, |head| head.count)
     }
 
     /// Say what the node at `place` heads for `store`: its first row, and how many the store
@@ -506,10 +661,11 @@ impl KeyTree {
         }
     }
 
-    /// The node at `place` heads for `store` alone.
+    /// The node at `place` heads for `store` alone, or for none with no `head`: a node is a store's
+    /// only while it heads something for it.
     fn head_alone(&mut self, place: Place, store: Store, head: Option<Head>) {
         let node = self.nodes.at_mut(place);
-        node.store = store;
+        node.store = head.map_or(Store::SEVERAL, |_| store);
         node.first = head.map(|head| head.first);
         node.count = head.map_or(0, |head| head.count);
     }
@@ -592,9 +748,9 @@ impl KeyTree {
 }
 
 /// The key `text` spells up to `end`, whose last chunk starts at `start`.
-fn chunk_of(text: &Arc<str>, start: usize, end: usize) -> HeldKey {
+fn chunk_of(text: &Arc<str>, start: usize, end: usize) -> TreeKey {
     let narrow = |at: usize| u32::try_from(at).expect("a key's length is a u16 on the wire");
-    HeldKey {
+    TreeKey {
         text: Arc::clone(text),
         end: narrow(end),
         chunk: narrow(start),
@@ -639,7 +795,7 @@ impl Walk<'_, '_> {
             }
         }
         let Some(&(start, end)) = self.chunks.get(at) else {
-            let head = node.and_then(|at| Some((at, tree.head_of(&tree.nodes[at], self.store)?)));
+            let head = node.and_then(|at| Some((at, tree.head_of(at, self.store)?)));
             if let Some((node, head)) = head {
                 self.heads += head.count as usize;
                 self.found.push(node);
@@ -706,6 +862,34 @@ mod tests {
         let node = tree.make(keyexpr);
         tree.head(node, ONE, mark(), 1);
         node
+    }
+
+    /// A key with its hash kept is found and made where its text is, whichever of the two its path
+    /// was made with, and hashing it is the one time its text is read. Turned red by a kept hash of
+    /// anything but the whole key, by one given to a node above it, and by a lookup that hashes a
+    /// key whose hash it was handed.
+    #[test]
+    fn a_key_with_its_hash_stands_where_its_text_does() {
+        let mut tree = KeyTree::new(keys());
+        let hashed = |tree: &KeyTree, key: &str| tree.hashed_owned(key.into());
+        for key in ["demo/a/b", "demo", "demo/*", "demo/a", "x"] {
+            let by_hash = hashed(&tree, key);
+            assert_eq!(tree.find(&by_hash), tree.find(key), "{key} before");
+            let node = tree.make(&by_hash);
+            tree.head(node, ONE, mark(), 1);
+            assert_eq!(tree.make(key), node, "{key} by its text");
+            assert_eq!(tree.heading(&by_hash, ONE), Some(node), "{key}");
+            assert_eq!(tree.hashed_at(node).kept_hash(), by_hash.kept_hash());
+        }
+        for (_, node) in tree.nodes.iter() {
+            assert_eq!(node.hash, tree.hash_of(&node.key), "{}", &*node.key);
+        }
+
+        let known = hashed(&tree, "demo/a/b");
+        let before = TEXTS_HASHED.get();
+        let node = tree.find(&known).expect("held");
+        assert_eq!(tree.make(&known), node);
+        assert_eq!(TEXTS_HASHED.get(), before, "nothing was hashed again");
     }
 
     fn drop_from(tree: &mut KeyTree, keyexpr: &str) {
@@ -851,8 +1035,8 @@ mod tests {
     /// Several stores stand on one node of a key, each with its own first row and count, found by a
     /// walk for it and for no other, and the node goes with the last of them. Against a plain map,
     /// set, set again and taken out in any order, with a copy that keeps what it held. Turned red
-    /// by a head taken out that leaves another's, by one left alone that stays a row, and by a walk
-    /// that finds what another store heads.
+    /// by a head taken out that leaves another's, by one left alone that stays a row, by a node
+    /// left a store's that heads nothing for it, and by a walk that finds what another store heads.
     #[test]
     fn stores_on_one_tree_keep_their_own_heads() {
         const KEYS: [&str; 5] = ["a", "a/b", "a/*", "**", "c"];
@@ -871,6 +1055,10 @@ mod tests {
                 }
                 let several = tree.find(key).is_some_and(|node| {
                     let node = &tree.nodes[node];
+                    assert!(
+                        node.first.is_some() || node.store == Store::SEVERAL,
+                        "{key}: a node that heads nothing is no store's"
+                    );
                     node.first.is_some() && node.store == Store::SEVERAL
                 });
                 assert_eq!(several, on_key > 1, "{key}: a head alone is the node's");

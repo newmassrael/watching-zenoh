@@ -49,6 +49,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-conformance-ut` | excluded: test | The conformance suite's upper tester: the test management protocol's rules, apart from any implementation. |
 | `wz-conformance-ut-c` | excluded: test | The conformance suite's upper tester above a C program of an implementation's API family; it links no implementation. |
 | `wz-conformance-lt` | excluded: test | The conformance suite's lower tester system adapter: the test link and what the lower tester asks of it; it links no implementation. |
+| `wz-conformance-run` | excluded: test | The conformance suite's executor: selects, checks and runs one test case at a time, live or from a record; it links no implementation. |
 | `wz-decl-build` | excluded: build | Build-script helper that writes the declaration's Rust outputs into `OUT_DIR`; it reads the declaration and holds none of the protocol. |
 | `wz-dgram-dest` | S9 | |
 | `wz-driver-tokio` | S7 | |

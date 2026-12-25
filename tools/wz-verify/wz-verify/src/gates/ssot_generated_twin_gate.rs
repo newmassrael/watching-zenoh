@@ -41,7 +41,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use wz_corpus::argparse::Cli;
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::counts::Parts;
+use crate::gate::{Context, Gate, Origin, Reads, Report, Tallies};
 use crate::gates::{ssot_type_twin_gate, ssot_value_table_gate};
 use crate::ssot::{self, Item, Kind, Place};
 
@@ -54,7 +55,7 @@ pub const READS: Reads = Reads {
         "sources",
         "deploy/crate_layers.toml",
         "deploy/size-steps/register",
-        ssot::TABLE,
+        "deploy/ssot_census.toml",
     ],
     env: &[],
     outside: &[],
@@ -399,6 +400,23 @@ impl Gate for GeneratedTwinGate {
         &["--no-new"]
     }
 
+    fn count_reads(&self) -> Option<Reads> {
+        Some(Reads {
+            paths: &[
+                "crates",
+                "out",
+                "sources",
+                "deploy/crate_layers.toml",
+                ssot::TABLE,
+            ],
+            ..ssot::COUNT_READS
+        })
+    }
+
+    fn counts(&self, tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
+        Some(ssot::counts(&GeneratedTwin, tree))
+    }
+
     fn cli(&self) -> Cli {
         ssot::CLI
     }
@@ -430,7 +448,7 @@ mod tests {
     /// the table.
     #[test]
     #[ignore = "prints the census of this repository: run it by name"]
-    fn ssot_generated_twin_census_of_this_repository() {
+    fn ssot_generated_twin_prints_its_census_and_judges_nothing() {
         crate::ssot::print_census(&GeneratedTwinGate, &GeneratedTwin);
     }
 }

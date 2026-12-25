@@ -2823,9 +2823,11 @@ fn a_puts_way_is_read_off_its_filters_word() {
     let way = |destination| PlainPutParams {
         destination,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     tables.keep_write_filter_plain(
         to_peers,
@@ -3378,9 +3380,11 @@ fn a_filters_reach_changed_moves_what_its_answer_counts() {
         let way = crate::publish_options::PlainPutParams {
             destination: Locality::Remote,
             qos: None,
-            reliable: true,
-            express: false,
-            priority: crate::qos::Priority::DEFAULT,
+            send: crate::publish_options::SendAs {
+                reliable: true,
+                express: false,
+                priority: crate::qos::Priority::DEFAULT,
+            },
         };
         tables.keep_write_filter_plain(
             filter,
@@ -6414,6 +6418,68 @@ fn a_kind_at_its_bound_is_refused_while_another_kind_admits() {
         .sum();
     assert_eq!(walked, 2);
     assert_eq!(tables.subscribers().len(), 5);
+}
+
+/// A declaration counts its table's rows under its kind only once the slots taken reach the kind's
+/// bound: under it the kind has room whatever took them. Once they do, the count decides: a kind
+/// with room of its own is admitted beside the other kind's rows, and one at its bound refused. The
+/// same for a write filter's plane. Turned red by a count of the rows under the bound, by the slots
+/// taken read as the kind's own rows (the second subscriber is then refused), or by a bound of no
+/// rows answered without its refusal.
+#[test]
+fn a_kinds_rows_are_counted_only_where_the_tables_slots_reach_its_bound() {
+    type Placed = SessionTables<Calls, Region>;
+    fn subscribe(tables: &mut Placed, key: &str) -> (usize, Result<(), RegisterError>) {
+        quota_counts::of(|| {
+            tables
+                .declare_subscriber(key, Locality::Any, KeyForm::default(), 1)
+                .map(|_| ())
+                .map_err(|refused| refused.why)
+        })
+    }
+    fn filter(tables: &mut Placed, plane: Plane, key: &str) -> (usize, Result<(), RegisterError>) {
+        quota_counts::of(|| tables.declare_write_filter(plane, key, false).map(|_| ()))
+    }
+    let rows = TableRows {
+        subscribers: 2,
+        queryables: 2,
+        tokens: 0,
+        publishers: 2,
+        queriers: 1,
+        ..small_rows()
+    };
+    let (mut tables, _) = placed::<Calls>(&rows, 512);
+    assert_eq!(subscribe(&mut tables, "s/1"), (0, Ok(())), "an empty table");
+    let (counts, token) = quota_counts::of(|| tables.declare_token("t/1", KeyForm::default()));
+    assert!(counts > 0, "CONTROL: a bound the slots reach is counted");
+    assert_eq!(
+        token.err().map(|refused| refused.why),
+        Some(RegisterError::TableFull),
+        "a bound of no rows"
+    );
+    let (counts, queryable) = quota_counts::of(|| {
+        tables.declare_queryable("q/1", Locality::Any, false, KeyForm::default(), 2)
+    });
+    assert_eq!((counts, queryable.is_ok()), (0, true), "one slot of two");
+    let (counts, second) = subscribe(&mut tables, "s/2");
+    assert!(counts > 0, "the slots taken reach the bound");
+    assert_eq!(second, Ok(()), "a queryable's row is not a subscriber's");
+    assert_eq!(
+        subscribe(&mut tables, "s/3").1,
+        Err(RegisterError::TableFull)
+    );
+
+    let querier = Plane::Queryables {
+        complete_required: false,
+    };
+    assert_eq!(filter(&mut tables, Plane::Subscribers, "p/1"), (0, Ok(())));
+    let (counts, first) = filter(&mut tables, querier, "g/1");
+    assert!(counts > 0, "a publisher's slot reaches the queriers' bound");
+    assert_eq!(first, Ok(()));
+    assert_eq!(
+        filter(&mut tables, querier, "g/2").1,
+        Err(RegisterError::TableFull)
+    );
 }
 
 /// Rows of one text take one block of the key arena between them, whoever made the first: a
@@ -10504,9 +10570,11 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
         let params = PlainPutParams {
             destination: Locality::Any,
             qos,
-            reliable: true,
-            express: false,
-            priority: crate::qos::Priority::DEFAULT,
+            send: crate::publish_options::SendAs {
+                reliable: true,
+                express: false,
+                priority: crate::qos::Priority::DEFAULT,
+            },
         };
         tables.keep_write_filter_plain(
             filter,
@@ -10557,9 +10625,11 @@ fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     for filter in [listed, other] {
         tables.keep_write_filter_plain(
@@ -10587,12 +10657,11 @@ fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
     assert!(row(listed).keep_plan(named));
     let planned = row(listed).planned_put("built/rig").expect("planned");
     assert_eq!(planned.key().wire(), named.wire());
-    assert_eq!(Some(planned.head()), head(listed));
 }
 
 /// A plain way is planned only for its key named by its head's declaration alone, and its put is
-/// read back for that key alone, its bytes wherever they lie, named by that declaration and written
-/// from the way's head, until the plan is forgotten. A put on another key leaves the plan standing.
+/// read back for that key alone, its bytes wherever they lie, named by that declaration, until the
+/// plan is forgotten. A put on another key leaves the plan standing.
 /// A way stated again is planned again. Turned red by a plan kept for a key the head does not name
 /// (the literal, or a key past the declaration), by a plan read for another key or once forgotten
 /// (`WriteFilterRow::forget_plan`), by a key told apart by its place, by a put on another key that
@@ -10612,9 +10681,11 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     let at = KeyexprRef::by_id(declared.id);
     tables.keep_write_filter_plain(
@@ -10641,7 +10712,6 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
         planned.key().wire(),
         WireKey::Id(MappedId::new(declared.id).unwrap())
     );
-    assert_eq!(Some(planned.head()), row.plain().and_then(|way| way.head));
     assert!(row.planned_put("demo/x/y").is_none(), "another key");
     let elsewhere = *b"demo/x";
     let elsewhere = core::str::from_utf8(&elsewhere).unwrap();
@@ -10695,9 +10765,11 @@ fn a_key_is_named_at_its_declarations_row() {
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     let way = |tables: &Tables| {
         tables
@@ -13098,7 +13170,7 @@ fn a_facts_word_reads_back_the_levels_and_the_encoding_it_is_made_of() {
 /// reads, asked only for a packed id that says it has one; a delete carries no encoding and asks
 /// for no schema. Turned red by a `FilterFacts::options` that leaves the levels off, lays the
 /// encoding on a delete, or reads the schema of an encoding that has none.
-#[cfg(feature = "pubsub-encoding")]
+#[cfg(all(feature = "alloc", feature = "pubsub-encoding"))]
 #[test]
 fn a_facts_options_are_the_levels_and_the_encoding_it_keeps() {
     use crate::publish_options::QosLevels;
@@ -13141,7 +13213,7 @@ fn a_facts_options_are_the_levels_and_the_encoding_it_keeps() {
 /// a put that carries none, the caller's kept, and none on a delete. Turned red by a
 /// `FilterFacts::lay_word` that lays the encoding over the caller's or on a delete, or leaves the
 /// levels off.
-#[cfg(feature = "pubsub-encoding")]
+#[cfg(all(feature = "alloc", feature = "pubsub-encoding"))]
 #[test]
 fn a_facts_word_is_laid_under_what_a_put_brings() {
     use crate::publish_options::{PublishOptions, QosLevels};
@@ -13264,11 +13336,11 @@ fn a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi() {
         room.as_mut().fill(0xa5);
     }
     assert_eq!(tables.keep_filter_room(with, 40), Ok(room), "room");
-    assert_eq!(
-        tables.write_filters().get(with).unwrap().room(),
-        Some(room),
-        "room"
-    );
+    let row = tables.write_filters().get(with).unwrap();
+    assert_eq!(row.room(), Some(room), "room");
+    // SAFETY: the words are the row's, which stands for this test.
+    let facts = unsafe { FilterFacts::beside_loan(row.key_loan()) };
+    assert_eq!(facts.room(), Some(room), "read beside the loan");
     // SAFETY: as above.
     unsafe { assert_eq!(room.as_ref(), [0xa5; 12], "room") };
     let _ = tables.undeclare_filter_alone(gone);
@@ -14298,9 +14370,11 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     let levels = crate::publish_options::QosLevels::of_plain(&params);
     let mut declare = |node| {
@@ -14342,10 +14416,11 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
 
 /// A write filter's plain way let go of is stated again as its declaration kept it, from the
 /// levels the row's word holds by then: named by the declaration the row holds, with the head of
-/// the new QoS, and once the levels are what they were with the head it was declared with. A row
-/// that holds no declaration keeps none. Turned red by a way stated from other levels than the
-/// word's or named by another declaration (`SessionTables::state_write_filter_plain`), or one
-/// stated for a row that names its key whole. A build with no Push codec keeps no way.
+/// the new QoS, and once the levels are what they were with the head it was declared with. A build
+/// with no QoS byte (`pubsub-qos`) writes one head for every level. A row that holds no declaration
+/// keeps none. Turned red by a way stated from other levels than the word's or named by another
+/// declaration (`SessionTables::state_write_filter_plain`), or one stated for a row that names its
+/// key whole. A build with no Push codec keeps no way.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[test]
 fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
@@ -14398,21 +14473,73 @@ fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
         row.filter_facts()
             .word()
             .store(levels.to_bits(), Ordering::Relaxed);
-        tables.state_write_filter_plain(filter);
+        tables.state_write_filter_plain(filter, false);
         let qos = levels.plain_params().and_then(|params| params.qos);
+        assert_eq!(qos.is_some(), cfg!(feature = "pubsub-qos"), "{levels:?}");
+        let qos = qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
         assert_eq!(
             head(),
-            crate::lent_push::PutHead::new(own.id, qos.expect("a QoS byte")),
+            crate::lent_push::PutHead::new(own.id, qos),
             "{levels:?}"
         );
         assert_eq!(row.plain_params(), levels.plain_params());
     }
     assert_eq!(head(), Some(kept), "the way it was declared with again");
-    tables.state_write_filter_plain(whole);
+    tables.state_write_filter_plain(whole, false);
     assert!(
         tables.write_filters().get(whole).unwrap().plain().is_none(),
         "a key named whole keeps none"
     );
+}
+
+/// The plain way of an entity declared with an encoding is one of writes that carry a body, and one
+/// declared with none is not, until its way is stated again as the other; no plan of a put of a
+/// payload alone is kept for the first. Turned red by a way that does not say so
+/// (`PlainWay::bodied`), or by a plan kept all the same (`WriteFilterRow::keep_plan`).
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[test]
+fn a_plain_way_says_whether_each_write_of_its_entity_carries_a_body() {
+    let mut tables = of_build::<Calls>();
+    let levels = crate::publish_options::QosLevels::of_bits(0);
+    let mut declare = |encoding| {
+        let made = declare_in(
+            &mut tables,
+            Asked {
+                key: "demo/x",
+                stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+                links: None,
+            },
+            Entity::Filter(own_key::RowAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                word: FilterFacts::word_of(levels, encoding).expect("an id that fits"),
+                timeout_ms: 0,
+                node: None,
+                aggregate: false,
+                asks: own_key::Asking::Always,
+                schema: None,
+                plain: true,
+            }),
+        )
+        .expect("a filter with room");
+        let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
+        filter
+    };
+    let (encoded, bare) = (declare(Some(2)), declare(None));
+    let row = |filter| tables.write_filters().get(filter).unwrap();
+    let bodied = |filter| row(filter).plain().expect("a way kept").bodied;
+    let head = row(encoded).plain().and_then(|way| way.head);
+    let named = crate::named_key::NamedKey::by_head("demo/x", &head.expect("a declared key"))
+        .expect("named by its declaration");
+    assert_eq!(
+        (bodied(encoded), bodied(bare)),
+        (true, false),
+        "as declared"
+    );
+    assert!(!row(encoded).keep_plan(named), "a put of it carries more");
+    tables.state_write_filter_plain(encoded, false);
+    tables.state_write_filter_plain(bare, true);
+    assert_eq!((bodied(encoded), bodied(bare)), (false, true), "as stated");
+    assert!(row(encoded).keep_plan(named), "CONTROL: planned as any");
 }
 
 /// A write filter's row keeps every link until its entity's ABI limits it, and the set it is
@@ -15618,7 +15745,7 @@ fn a_declaration_held_back_names_no_key_until_its_first_entity_tells_it() {
     let key = tables.subscribers().get(sub.handle).unwrap().key();
     assert_eq!(tables.wire_of(key).mapping, declared.id);
     // A tell no peer took holds it back again.
-    tables.untell_keyexpr(declared.handle);
+    tables.untell_keyexprs(&[Some(declared.handle), None]);
     assert_eq!(stage_of(&tables, &declared), KeyexprStage::Local);
     assert!(tables.retract_keyexpr(declared.handle).is_none());
     assert_eq!(
@@ -16856,9 +16983,11 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let params = PlainPutParams {
         destination: Locality::Remote,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     let filter = |plain| {
         Entity::Filter(own_key::RowAsk::WriteFilter {

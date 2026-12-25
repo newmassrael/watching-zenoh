@@ -232,6 +232,23 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         *ended |= send.ended.get();
         took.filter(|_| !send.no_room.get())
     }
+
+    /// Send the face `face`, whose link is `wire`, the topology list `gossip` owes it, `ended` as
+    /// [`Self::send`] sets it: whether the face is owed it still.
+    // Out of line: a face owed no list pays no stack for the list's write under its changes'.
+    #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+    #[inline(never)]
+    fn tell_list<Abi: EngineCallbacks>(
+        &self,
+        gossip: &mut super::gossip::SessionGossip,
+        face: super::FaceId,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        ended: &mut bool,
+    ) -> bool {
+        gossip.tell(face, |list| {
+            self.send(wire, Said::List(list), None, ended).is_some() || *ended
+        })
+    }
 }
 
 /// What a write of what a face is owed came to ([`Replays::tell_owed`]): what it left of the link,
@@ -1466,13 +1483,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .as_mut()
             .filter(|gossip| gossip.owes_list(face.id))
         {
-            let owes = gossip.tell(face.id, |list| {
-                reach
-                    .send(&wire, Said::List(list), None, &mut sends_ended)
-                    .is_some()
-                    || sends_ended
-            });
-            if owes {
+            if reach.tell_list(gossip, face.id, &wire, &mut sends_ended) {
                 // The reader's to write once the link has room, or to end.
                 self.engine.transport.links.moved();
                 return out;
@@ -1886,7 +1897,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// back what it registered and answers the program with the refusal of its one transport
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_resource(zn, *out_id, NULL);`). A
 /// peer's and a router's destination refusing is that destination's alone.
-fn fails_whole(refused: bool, whatami: WhatAmI) -> bool {
+pub(super) fn fails_whole(refused: bool, whatami: WhatAmI) -> bool {
     refused && whatami == WhatAmI::Client
 }
 
@@ -2587,7 +2598,7 @@ pub(super) fn answer_link<
 /// ([`answer_link`]): whether the aggregated subscribers were declared by its kept row's id. What
 /// is left of it is kept in `owed`, written where it is kept, where the link had no room, and
 /// `owed` is left empty where nothing is left. With no `sink`, another send holding its face's
-/// place, nothing is written and it is kept from `start`, waiting for that place.
+/// place, nothing is written and it is kept from `start`.
 // One body for an Interest answered as it is read and for one kept owed behind another's answer.
 #[cfg(feature = "interest-answer")]
 #[inline(never)]
@@ -2603,12 +2614,7 @@ pub(super) fn answer_link_from<
     owed: &mut Option<OwedAnswer>,
 ) -> bool {
     let Some(sink) = sink else {
-        if OwedAnswer::keep_link(owed, asked, start) {
-            #[cfg(wz_place_waits)]
-            if let Some(owed) = owed {
-                owed.wait_place(true);
-            }
-        }
+        OwedAnswer::keep_link(owed, asked, start);
         return false;
     };
     let (told_kept, stopped) = answer_link(tables, asked, start, link, sink);
@@ -2730,11 +2736,6 @@ pub(super) struct OwedAnswer {
     #[cfg(feature = "interest-answer")]
     kept: Option<u32>,
     progress: AnswerProgress,
-    /// Whether a linked peer's answer waits for its face's send place, which another send held as
-    /// the read came to write it: the read waits on nothing of the link for it until the place's
-    /// holder wakes it (`FaceSite::tell_reader_or_next`). Its room is not what it waits for.
-    #[cfg(all(feature = "interest-answer", wz_place_waits))]
-    waits_place: bool,
     /// The member whose Interest a group's answer answers ([`Self::asked_by`]), kept where the
     /// build's domain holds `answer-once`, for the next Interest of that member's id to be known.
     #[cfg(feature = "group")]
@@ -2828,8 +2829,6 @@ impl OwedAnswer {
             #[cfg(feature = "interest-answer")]
             kept: None,
             progress,
-            #[cfg(all(feature = "interest-answer", wz_place_waits))]
-            waits_place: false,
             asker: [0; ANSWER_ONCE_ALLOWED as usize],
         });
         if let Some(key) = asked.key {
@@ -2956,8 +2955,6 @@ impl OwedAnswer {
             key_text: KeyexprBuf::new(),
             kept: asked.kept,
             progress,
-            #[cfg(all(feature = "interest-answer", wz_place_waits))]
-            waits_place: false,
             #[cfg(feature = "group")]
             asker: [0; ANSWER_ONCE_ALLOWED as usize],
         });
@@ -2973,18 +2970,6 @@ impl OwedAnswer {
             LinkKey::PastBound => kept.key = LinkKey::PastBound,
         }
         true
-    }
-
-    /// The answer, waiting for its face's send place where `waits`, its room otherwise.
-    #[cfg(all(feature = "interest-answer", wz_place_waits))]
-    pub(super) fn wait_place(&mut self, waits: bool) {
-        self.waits_place = waits;
-    }
-
-    /// Whether the answer waits for its face's send place ([`Self::wait_place`]).
-    #[cfg(all(feature = "interest-answer", wz_place_waits))]
-    pub(super) fn waits_place(&self) -> bool {
-        self.waits_place
     }
 
     /// The Interest it keeps, as it was asked.
@@ -3147,14 +3132,11 @@ fn asked_by<'r>(
 type TellOne<'t> = dyn FnMut(&Delta<'_>) -> Option<bool> + 't;
 
 /// Tell a face the change `delta` through `tell`, which sends one message to the face as [`Legs::tell`] answers, as the face's peer is told it:
-/// the one body of the writer of what a face is owed (`Replays::tell_owed`). Where `asked` holds
-/// the FUTURE Interests the face's row keeps ([`asked_by`]), a subscriber is told as itself where a
-/// plain one asks for it, and as each AGGREGATE one's declaration under that Interest's own key
-/// where none was told yet; its retraction as itself where a plain one asked for it, and as an
-/// aggregate's retraction where no subscriber left in `asked`'s tables meets it. An aggregate whose
-/// message was not taken stays untold, so the face's next write tells it. A queryable and a token
-/// are told every face.
+/// the one body of the writer of what a face is owed (`Replays::tell_owed`). A peer whose own
+/// Interests are asked, those the face's row keeps and the session's tables in `asked`
+/// ([`asked_by`]), is told what they ask for ([`tell_asked`]), any other every change.
 #[cfg(feature = "interest-answer")]
+#[inline(always)]
 fn tell_face_by<Abi: EngineCallbacks>(
     tell: &mut TellOne<'_>,
     delta: &Delta<'_>,
@@ -3163,9 +3145,28 @@ fn tell_face_by<Abi: EngineCallbacks>(
         &super::CoopTables<Abi>,
     )>,
 ) -> Option<bool> {
-    let Some((mut peer, tables)) = asked else {
-        return tell(delta);
-    };
+    match asked {
+        Some((peer, tables)) => tell_asked(tell, delta, peer, tables),
+        None => tell(delta),
+    }
+}
+
+/// Tell a face the change `delta` through `tell` as the FUTURE Interests in `peer` ask for it: a
+/// subscriber as itself where a plain one asks for it, and as each AGGREGATE one's declaration
+/// under that Interest's own key where none was told yet; its retraction as itself where a plain
+/// one asked for it, and as an aggregate's retraction where no subscriber left in `tables` meets
+/// it. An aggregate whose message was not taken stays untold, so the face's next write tells it. A
+/// queryable and a token are told every face.
+// Out of line: the messages it makes of a change would stand on the stack under every write of a
+// face whose peer is asked nothing.
+#[cfg(feature = "interest-answer")]
+#[inline(never)]
+fn tell_asked<Abi: EngineCallbacks>(
+    tell: &mut TellOne<'_>,
+    delta: &Delta<'_>,
+    mut peer: wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
+    tables: &super::CoopTables<Abi>,
+) -> Option<bool> {
     // A change none of its Interests asks for tells the face nothing, which counts as taken.
     let mut took = Some(true);
     let mut tell_aggregate = |tell: &mut TellOne<'_>, message: &Delta<'_>| {
@@ -4081,7 +4082,7 @@ mod tests {
         unsafe {
             PlanRoom::init_at(
                 core::ptr::NonNull::from(&mut *place).cast(),
-                crate::engine::table_rows::TableRows::for_a_test(0),
+                crate::engine::table_rows::UnmadeRows::for_a_test(0),
                 1,
             )
         };

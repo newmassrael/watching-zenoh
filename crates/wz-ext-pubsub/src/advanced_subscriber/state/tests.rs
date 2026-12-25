@@ -2006,7 +2006,7 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
 
     let one = SourceInfo::new(&[0x02], 7, 1);
     let reply_one = ReplyRef {
-        source_info: Some(&one),
+        source_info: Some(one.view()),
         ..ReplyRef::new(1, "demo/data", ReplyKind::Put, b"\x01one")
     };
     // As an engine's host walks a reply, each step's run handed on here.
@@ -2030,7 +2030,7 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
 
     let four = SourceInfo::new(&[0x02], 7, 4);
     let reply_four = ReplyRef {
-        source_info: Some(&four),
+        source_info: Some(four.view()),
         ..ReplyRef::new(4, "demo/data", ReplyKind::Put, b"\x04four")
     };
     recover(state, &reply_four);
@@ -2129,7 +2129,7 @@ fn a_hold_back_span_holds_the_samples_it_is_sized_for() {
     for (samples, payload) in [(1, 0), (2, 32), (16, 200)] {
         let payload = vec![1; payload];
         let sample = SampleRef {
-            source_info: Some(&source),
+            source_info: Some(source.view()),
             timestamp: Some((1, &zid)),
             encoding: Some((5, Some(b"schema"))),
             attachment: Some(b"att"),

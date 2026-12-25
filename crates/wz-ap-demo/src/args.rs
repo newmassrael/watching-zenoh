@@ -3973,8 +3973,8 @@ pub(crate) const ARGV_ONLY_KIND_LEDGER: &[(&str, &str, &str)] = &[
          reads.",
     ),
     // R2758 — OFF-WIRE and not leg-judged, and the distinction is the point.
-    // The bound IS judged by a leg, but that leg lives in the runtime crate
-    // (`accept_loop.rs`, `max_sessions_refuses_the_peer_past_the_bound`), while
+    // The bound IS judged by a leg, but that leg lives in the cooperative engine
+    // (`wz-capi-coop`, `a_connection_past_max_faces_is_closed_unread`), while
     // this ledger classes what a FRAME can show. Nothing a peer receives
     // differs: it is admitted, or its link closes, and a link closing is what
     // every other refusal looks like too.
@@ -4397,8 +4397,7 @@ pub(crate) const ARGV_ONLY_KIND_LEDGER: &[(&str, &str, &str)] = &[
         KIND_OFF_WIRE,
         "expands to `--link-config unixpipe#file_mask=<n>`. The mode every FIFO of \
          a unixpipe link is created with, visible as the permission bits of the \
-         nodes on disk, which the_file_mask_reaches_every_fifo_the_link_creates \
-         reads; no field in commons/zenoh-protocol carries a file mode.",
+         nodes on disk; no field in commons/zenoh-protocol carries a file mode.",
     ),
     (
         "namespace",

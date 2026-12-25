@@ -18,9 +18,9 @@ use crate::test_heap::kept_by;
 /// largest shows what one more costs.
 const COUNTS: [u64; 4] = [1, 8, 64, 512];
 
-/// The most blocks a client face takes beside the first of its region: its facts in the table's
-/// entry, its session's state, its marks and the routes of its aliases.
-const FACE_BLOCKS: i64 = 4;
+/// The most blocks a client face takes beside the first of its region, over seats that were made for
+/// the faces before it: the routes of its aliases.
+const FACE_BLOCKS: i64 = 1;
 
 /// The number of the client whose tables are read, and of the client that publishes to it.
 const DECLARING: FaceId = FaceId(0);
@@ -149,21 +149,18 @@ fn a_declaration_withdrawn_leaves_nothing_on_the_heap() {
 fn the_bytes_of_each_record_of_the_tables() {
     let records = [
         ("Tables", size_of::<Tables<TestFace, TestLocks>>()),
-        ("Hat", size_of::<Hat<TestFace, TestLocks>>()),
+        ("Hat", size_of::<Hat<TestLocks>>()),
         ("MeshHat", size_of::<MeshHat<TestLocks>>()),
-        ("BrokerHat", size_of::<BrokerHat<TestFace, TestLocks>>()),
+        ("BrokerHat", size_of::<BrokerHat<TestLocks>>()),
         ("LinkstateNetwork", size_of::<LinkstateNetwork>()),
-        (
-            "RouterFaceState",
-            size_of::<RouterFaceState<TestFace, TestLocks>>(),
-        ),
+        ("RouterFaceState", size_of::<RouterFaceState<TestLocks>>()),
         (
             "FaceRuntime",
             size_of::<face_runtime::FaceRuntime<TestFace, TestLocks>>(),
         ),
         ("TestFace", size_of::<TestFace>()),
-        ("AliasRoutes", size_of::<AliasRoutes<TestFace, TestLocks>>()),
-        ("HeldFace", size_of::<HeldFace<TestFace, TestLocks>>()),
+        ("AliasRoutes", size_of::<AliasRoutes<TestLocks>>()),
+        ("FaceSeat", size_of::<FaceSeat>()),
         ("PersistentMap", size_of::<PersistentMap<u64, Arc<str>>>()),
         ("FaceRouter", size_of::<RouterForwarder>()),
     ];
@@ -191,7 +188,7 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
         assert!(kept.0 > 0, "a face is held in blocks of its own");
         assert!(
             n == 0 || kept.0 <= FACE_BLOCKS,
-            "face {n} takes {} blocks: what outlives it is in one",
+            "face {n} takes {} blocks: its row and its seat were made before it",
             kept.0
         );
     }

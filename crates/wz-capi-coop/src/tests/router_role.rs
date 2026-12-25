@@ -77,6 +77,61 @@ fn node_config() -> crate::tests::Stated {
     })
 }
 
+/// A clock of the simulation that tells the wall clock's time too, as the clock of a session of a
+/// world above this crate does.
+#[derive(Clone)]
+struct ToldClock(super::sim::SetClock);
+
+impl crate::ClockSource for ToldClock {
+    fn now_us(&self) -> u64 {
+        self.0.now_us()
+    }
+
+    fn tells_the_wall() -> bool {
+        true
+    }
+
+    fn wall_ns(&self) -> Option<u64> {
+        Some(1)
+    }
+}
+
+/// Route the faces of a session `config` opens on [`ToldClock`].
+fn route_on_a_told_clock(sim: &Sim, config: crate::tests::Stated) {
+    let policy = crate::engine::resolve_policy(&config);
+    let session: Result<crate::EngineHold<crate::Session<_, ToldClock>>, _> =
+        crate::Session::open_made_in(
+            sim.ip_links(hub_host()),
+            ToldClock(sim.clock()),
+            sim.entropy_on(hub_host()),
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        );
+    session.expect("the session opens").route_faces();
+}
+
+/// A router made of a session that states no node stamps by the host's wall clock, so a session whose
+/// clock tells another is refused one (`Session::router_of`); one that states its node is given the
+/// router, which stamps by the clock, and so is a session whose clock tells none (the CONTROLs). Turned
+/// red by a router made with the refusal left out, which would stamp a world's data by the host's time.
+#[test]
+#[should_panic(
+    expected = "a router of a session that states no node stamps by the host's wall clock"
+)]
+fn a_router_of_no_node_is_refused_a_session_whose_clock_tells_a_wall() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.open_ip_on(hub_host(), hub_config()).route_faces();
+        route_on_a_told_clock(&sim, node_config());
+        route_on_a_told_clock(&sim, hub_config());
+    });
+}
+
 /// `engine`, opened on [`hub_config`], handed to the world, with the endpoint it is bound to.
 fn handed_hub(sim: &Sim, engine: crate::EngineHold<IpEngine>) -> (HandedSession, String) {
     let endpoint = crate::tests::listened(&engine)
@@ -5217,6 +5272,18 @@ mod node_autoconnect {
         });
     }
 
+    /// The peer the node's router names is dialled at its next locator where the dial at the one
+    /// before ended, and at each once, as a peer that does not route dials it: the session keeps the
+    /// locators the router named that no dial was begun to. Turned red by a router's node the
+    /// session forgets with the dial that ended.
+    #[test]
+    fn a_peer_node_dials_the_peer_its_router_names_at_each_locator_once() {
+        crate::tests::gossip::each_locator_of_a_node_told_of_is_dialled_once(|config| CoopConfig {
+            node: Some(node_ask()),
+            ..config
+        });
+    }
+
     /// A peer that dials the nodes it is told of, B, dials the node, which dials nobody: the
     /// node's router names it where its port is reached in the list it sends A, which A passes
     /// on to B. Turned red by a router that names no locator of the node
@@ -5950,13 +6017,13 @@ mod steps_inside_a_call {
     use super::{client, client_config, config_zid, host, hub, hub_config, hub_host, CoopConfig};
     use crate::EngineHold;
 
-    /// The locks a hub's close holds as it waits for its links to drain, while the world steps the
-    /// clients inside that wait, are the hub's own, and none is of the session stepped: read off
-    /// where each lock lies. That steps are made inside the close is the control: C's link has no
-    /// room, so the close waits. Turned red by a close that steps a session holding a lock of
-    /// that session.
+    /// A hub's close waits for its links to drain with no lock held: the world steps the clients
+    /// inside that wait, and none of the steps finds a lock around it, so a peer the close waits
+    /// for is read by whatever thread needs the hub meanwhile. That steps are made inside the close
+    /// is the control: C's link has no room, so the close waits. Turned red by a close that waits
+    /// under the session's lock (`drain_closes`).
     #[test]
-    fn the_locks_held_around_a_step_inside_a_hubs_close_are_the_hubs() {
+    fn a_hubs_close_waits_for_its_links_with_no_lock_held() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let (hub, hub_at) = hub(&sim);
@@ -5973,7 +6040,6 @@ mod steps_inside_a_call {
                 .dialled_from(host(4), hub_addr)
                 .expect("CONTROL: C dialled the hub");
             sim.withhold_room(to_c);
-            let closed = hub.holder().clone();
             sim.note_steps_inside();
             drop(hub);
             let steps = sim.steps_inside();
@@ -5981,9 +6047,11 @@ mod steps_inside_a_call {
                 !steps.is_empty(),
                 "CONTROL: a client was stepped inside the hub's close"
             );
-            for (stepped_owns, lock) in steps {
-                assert!(closed.owns_lock(lock), "a lock held is the hub's");
-                assert!(!stepped_owns(lock), "a lock held is the stepped session's");
+            for (named, locks) in steps {
+                assert!(
+                    named && locks.is_empty(),
+                    "seed {seed:#x}: a lock held around a step: {locks:?}"
+                );
             }
         });
     }
@@ -6082,6 +6150,7 @@ mod searches {
 
     use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
     use wz_host_sync::spawn_fn;
+    use wz_runtime_coop::ClockSource as _;
     use wz_session_core::locality::Locality;
 
     use super::super::sim::{drawn_schedules, every_schedule, Sim};
@@ -6090,18 +6159,25 @@ mod searches {
     /// The key B puts on for C, which the hub routes on its own read.
     const KEY_TO_C: &str = "demo/to-c";
 
+    /// How long, in microseconds of the world's clock, C's link has no room: twenty turns of the
+    /// close's drain for the other threads to run beside. Each turn is walked in every schedule, so
+    /// a link left without room to the drain's bound costs a search thousands that differ in none.
+    /// A link without room to that bound is given up on in `wz_runtime_coop::faces`' test
+    /// `a_drain_gives_up_on_a_full_stack_at_its_close_wait_counted_on_its_waits`.
+    const ROOM_AFTER_US: u64 = 20_000;
+
     /// The hub's close beside a step of B and a read of the hub, each on a thread of its own.
     ///
     /// The search opens where the close first waits: its link to C has no room, and the close
-    /// drains it under the hub's lock. All before that has one order, since the two other threads
+    /// drains it with nothing of the hub held. All before that has one order, since the two other threads
     /// start inside that wait (`Sim::beside_withheld_room`), and the world is held still, so no
     /// session is stepped on the close's own thread. B's step hears a put whose callback sends on
     /// the hub's face to C, taking that face's send place, and counts in `sent` the sends made
     /// before the close returned; the hub's read has a put of B's to route to C.
     ///
     /// With `crossed`, a wait each way is planted: the close waits for C's send place under the
-    /// hub's lock, its marks set aside so that no rank check ends the run first, and B's callback
-    /// waits for the hub's lock under that place.
+    /// hub's lock, held since before the threads start, its marks set aside so that no rank check
+    /// ends the run first, and B's callback waits for the hub's lock under that place.
     fn close_beside_a_step_and_a_read(sim: &Sim, sent: &'static AtomicUsize, crossed: bool) {
         static CLOSING: AtomicUsize = AtomicUsize::new(0);
         CLOSING.store(0, Ordering::Relaxed);
@@ -6137,10 +6213,10 @@ mod searches {
             .trim_start_matches("tcp/")
             .parse()
             .expect("the hub's endpoint names its address");
-        sim.withhold_room(
-            sim.dialled_from(host(4), hub_addr)
-                .expect("CONTROL: C dialled the hub"),
-        );
+        let to_c = sim
+            .dialled_from(host(4), hub_addr)
+            .expect("CONTROL: C dialled the hub");
+        sim.withhold_room(to_c);
         put_blocking(&hub, KEY, b"to-b");
         put_blocking(&b, KEY_TO_C, b"to-c");
         let started = Rc::new(RefCell::new(Vec::new()));
@@ -6150,21 +6226,28 @@ mod searches {
         let closed = hub.holder().clone();
         sim.beside_withheld_room(move || {
             CLOSING.store(1, Ordering::Relaxed);
-            for session in [stepped, read] {
-                let step = spawn_fn(move || {
-                    let _ = SessionDrive::step_once(&*session, 0);
-                });
-                threads
-                    .borrow_mut()
-                    .push(step.expect("the run starts a thread"));
-            }
+            let start = || {
+                for session in [stepped, read] {
+                    let step = spawn_fn(move || {
+                        let _ = SessionDrive::step_once(&*session, 0);
+                    });
+                    threads
+                        .borrow_mut()
+                        .push(step.expect("the run starts a thread"));
+                }
+            };
             #[cfg(debug_assertions)]
             if crossed {
-                wz_runtime_coop::sync::RankHeld::on_another_thread(|| {
-                    let _ = closed.with_place_of_peer(&c_zid[..], || ());
+                return closed.under_the_lock(|| {
+                    start();
+                    wz_runtime_coop::sync::RankHeld::on_another_thread(|| {
+                        let _ = closed.with_place_of_peer(&c_zid[..], || ());
+                    });
                 });
             }
+            start();
         });
+        sim.room_again_at(to_c, sim.clock().now_us().saturating_add(ROOM_AFTER_US));
         sim.held_still(|| SessionDrive::close(&*hub));
         CLOSING.store(0, Ordering::Relaxed);
         let started = started.take();

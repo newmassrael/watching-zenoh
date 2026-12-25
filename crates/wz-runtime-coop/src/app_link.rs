@@ -1547,7 +1547,11 @@ impl StreamSocket for AppStreamSocket {
         self.held.room_within(timeout_us)
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, AppLinkError> {
+    fn try_read_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, AppLinkError> {
         let handle = self.held.handle;
         // The read, its end and the links it read down that the program refused are one hold. The
         // end's cause is looked up only for a read that met the end, so a read finds the link once.
@@ -1577,7 +1581,10 @@ impl StreamSocket for AppStreamSocket {
     const HOLDS_INPUT: bool = true;
 
     #[cfg(feature = "app-link-lend")]
-    fn hold_input(&self) -> Result<Option<HeldInput>, AppLinkError> {
+    fn hold_input(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+    ) -> Result<Option<HeldInput>, AppLinkError> {
         let handle = self.held.handle;
         let (hold, end) = self.held.transport.with(|table| {
             let hold = table.hold_stream(handle, None);
@@ -1590,7 +1597,7 @@ impl StreamSocket for AppStreamSocket {
         let run = match (hold, end) {
             (StreamHold::Bytes { at, len }, _) => NonNull::slice_from_raw_parts(at, len),
             (StreamHold::Empty, _) => return Ok(None),
-            // As `Self::try_read` answers the ends.
+            // As `Self::try_read_by` answers the ends.
             (StreamHold::End, None) => NonNull::slice_from_raw_parts(NonNull::dangling(), 0),
             (StreamHold::End, Some(cause)) => return Err(AppLinkError::Ended(cause)),
         };
@@ -1820,11 +1827,19 @@ impl DatagramSocket for AppDatagramSocket {
         false
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, AppLinkError> {
         self.take(buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, AppLinkError> {
         self.take(buf)
     }
 
@@ -1835,6 +1850,14 @@ impl DatagramSocket for AppDatagramSocket {
     #[cfg(any(unix, windows))]
     fn input_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::AppLink(self.held.handle))
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
     }
 }
 
@@ -2121,12 +2144,28 @@ impl DatagramSocket for AppGroupSocket {
         false
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, AppLinkError> {
         Ok(None)
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, AppLinkError> {
         Ok(None)
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
     }
 }
 
@@ -2525,7 +2564,7 @@ where
     /// session: the engine asks between its steps and gives the open up at its own open deadline,
     /// on the session's clock, in place of the `OPEN_WAIT_MS` a waiting open is held to. The place
     /// is not written: the link is placed once the program reports it up ([`PendingDial::poll_in`]).
-    /// The program is handed the endpoint's own text ([`handed_text`]), as zenoh-pico's open takes
+    /// The program is handed the endpoint's own text (`handed_text`), as zenoh-pico's open takes
     /// its locator's text and reads the address out of it (`vendor/zenoh-pico/src/link/link.c` @
     /// `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`):
     /// these links resolve no name, so `to` is the address that text names. One that states a
@@ -3111,7 +3150,7 @@ mod tests {
         let (script, transport) = transport();
         *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(2), ProgramSend::WouldBlock];
         let waits = AppWaits::new(transport.clone());
-        let stream = AppStreamSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+        let mut stream = AppStreamSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
         let handle = stream.held.handle;
         let outside = WaitOn::AppLink(handle);
         const { assert!(<AppStreamSocket as StreamSocket>::WRITES_NOW) };
@@ -3146,7 +3185,7 @@ mod tests {
     fn a_stream_reads_what_the_program_hands_in_and_ends_when_it_closes() {
         use wz_session_core::link::{LinkCause, LinkCauseKind};
         let (_script, transport) = transport();
-        let stream = AppStreamSocket::dial(
+        let mut stream = AppStreamSocket::dial(
             &session(&transport, 64),
             &AppWaits::new(transport.clone()),
             PEER,
@@ -3177,7 +3216,7 @@ mod tests {
     fn a_stream_the_program_failed_ends_with_the_cause_it_said() {
         use wz_session_core::link::{LinkCause, LinkCauseKind};
         let (_script, transport) = transport();
-        let stream = AppStreamSocket::dial(
+        let mut stream = AppStreamSocket::dial(
             &session(&transport, 64),
             &AppWaits::new(transport.clone()),
             PEER,
@@ -3223,7 +3262,7 @@ mod tests {
     /// What the stream link's loss is told as when its read meets the end, read as
     /// `StreamFlow`'s receive reads it: the stream's own end as the peer's close, an error by
     /// its cause.
-    fn told_by_read(stream: &AppStreamSocket) -> LostCause {
+    fn told_by_read(stream: &mut AppStreamSocket) -> LostCause {
         let mut buf = [0u8; 8];
         match stream.try_read(&mut buf) {
             Ok(Some(0)) => LostCause::PeerClosed,
@@ -3254,7 +3293,7 @@ mod tests {
         ] {
             for write_first in [true, false] {
                 let (script, transport) = transport();
-                let stream = AppStreamSocket::dial(
+                let mut stream = AppStreamSocket::dial(
                     &session(&transport, 64),
                     &AppWaits::new(transport.clone()),
                     PEER,
@@ -3280,9 +3319,9 @@ mod tests {
                     }
                 }
                 let (first, second) = if write_first {
-                    (told_by_write(&stream), told_by_read(&stream))
+                    (told_by_write(&stream), told_by_read(&mut stream))
                 } else {
-                    (told_by_read(&stream), told_by_write(&stream))
+                    (told_by_read(&mut stream), told_by_write(&stream))
                 };
                 assert_eq!(first, told, "{end:?}, {order}: the first reach");
                 assert_eq!(second, told, "{end:?}, {order}: the second reach");
@@ -3385,7 +3424,7 @@ mod tests {
     #[test]
     fn a_datagram_goes_whole_or_is_dropped() {
         let (script, transport) = transport();
-        let socket = AppDatagramSocket::dial(
+        let mut socket = AppDatagramSocket::dial(
             &session(&transport, 64),
             &AppWaits::new(transport.clone()),
             PEER,
@@ -3462,7 +3501,7 @@ mod tests {
         let (_script, transport) = transport();
         let cause = LinkCause::new(LinkCauseKind::Unreachable, 113);
         for stated in [Some(cause), None] {
-            let socket = AppDatagramSocket::dial(
+            let mut socket = AppDatagramSocket::dial(
                 &session(&transport, 64),
                 &AppWaits::new(transport.clone()),
                 PEER,
@@ -4102,7 +4141,7 @@ mod tests {
             panic!("the accepted source waits on the listener");
         };
         let held = Held::accepted(&transport, &wait::Waits::heap(), handle);
-        let socket = AppDatagramSocket {
+        let mut socket = AppDatagramSocket {
             held,
             peer,
             reads_sources: false,
@@ -4124,7 +4163,7 @@ mod tests {
         );
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
         // A dialled link reads the source the program names.
-        let dialled = AppDatagramSocket::dial(
+        let mut dialled = AppDatagramSocket::dial(
             &session(&transport, 64),
             &AppWaits::new(transport.clone()),
             PEER,
@@ -5114,7 +5153,7 @@ mod tests {
     #[test]
     fn a_stream_tells_what_it_holds_by_its_row_s_mark() {
         let (_script, transport) = bindable();
-        let stream = dialled(&transport);
+        let mut stream = dialled(&transport);
         assert!(stream.holds_unread(), "the answer that it is up marks it");
         let mut buf = [0u8; 8];
         assert!(
@@ -5223,7 +5262,7 @@ mod tests {
     #[cfg(feature = "app-link-lend")]
     #[test]
     fn receives_that_fill_each_place_copy_only_the_batch_cut_at_its_end() {
-        use crate::session_drive::SessionDatagramLink as _;
+        use crate::session_drive::{AfterUnit, OnUnit, SessionDatagramLink as _};
         const BOUND: usize = 1024;
         const BATCH: usize = 98;
         const BATCHES: usize = 500;
@@ -5241,14 +5280,14 @@ mod tests {
             stack.drained();
             sent += stack.receive(&wire[sent..]);
             sent += stack.receive(&wire[sent..]);
-            link.pump().recv_with(&mut |batch| {
+            link.pump().lend(OnUnit::new(&mut |batch: &[u8], _: bool| {
                 assert_eq!(batch, batch_of(read), "batch {read}");
                 if !(block..block + BOUND).contains(&(batch.as_ptr() as usize)) {
                     copied += 1;
                 }
                 read += 1;
-                link.pump().read_on();
-            });
+                AfterUnit::ReadOn
+            }));
         }
         assert_eq!(sent, wire.len());
         assert!(!link.pump().holds_input(), "read to the last byte");
@@ -5287,17 +5326,17 @@ mod tests {
     #[cfg(feature = "app-link-lend")]
     #[test]
     fn a_kept_batch_keeps_its_place() {
-        use crate::session_drive::SessionDatagramLink as _;
+        use crate::session_drive::{AfterUnit, OnUnit, SessionDatagramLink as _};
         let (script, transport) = bindable();
         let links = AppLinks::new(session(&transport, 16));
         let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
         let mut stack = Stack::of(&script, &transport);
         stack.receive(&framed(b"abcdef"));
         let mut lent = Vec::new();
-        assert!(link.pump().recv_with(&mut |unit| {
+        assert!(link.pump().lend(OnUnit::new(&mut |unit: &[u8], _: bool| {
             lent.push(unit.as_ptr());
-            link.pump().keep();
-        }));
+            AfterUnit::Keep
+        })));
         assert_eq!(stack.receive(&framed(b"ghijkl")), 8, "the other place");
         assert!(stack.place.is_none(), "neither place is free");
         assert!(link.pump().holds_input());
@@ -5340,7 +5379,7 @@ mod tests {
     #[test]
     fn the_waits_tell_what_a_link_holds_by_its_mark() {
         let (_script, transport) = bindable();
-        let (stream, waits) = (dialled(&transport), AppWaits::new(transport.clone()));
+        let (mut stream, waits) = (dialled(&transport), AppWaits::new(transport.clone()));
         let on = WaitOn::AppLink(stream.held.handle);
         let mut buf = [0u8; 8];
         assert!(matches!(stream.try_read(&mut buf), Ok(None)));
@@ -5939,8 +5978,9 @@ mod tests {
             check(|| {
                 let (script, transport) = transport();
                 let waits = AppWaits::new(transport.clone());
-                let stream = AppStreamSocket::dial(&session(&transport, 64), &waits.clone(), PEER)
-                    .expect("the program answers up");
+                let mut stream =
+                    AppStreamSocket::dial(&session(&transport, 64), &waits.clone(), PEER)
+                        .expect("the program answers up");
                 let handle = stream.held.handle;
                 let ready = [LinkWait::input(
                     stream.input_wait().expect("a wait for the owner"),
@@ -6099,7 +6139,7 @@ mod tests {
             check(|| {
                 let (_script, transport) = transport();
                 let waits = AppWaits::new(transport.clone());
-                let socket =
+                let mut socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
                 let on = [LinkWait::input(
                     socket.input_wait().expect("a wait for the owner"),
@@ -6260,7 +6300,7 @@ mod tests {
                 use crate::session_drive::SessionWake;
                 let (_script, transport) = transport();
                 let waits = AppWaits::new(transport.clone());
-                let socket =
+                let mut socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
                 // The open's answer marks the link until a read finds it empty.
                 let unread = socket.try_recv(&mut [0u8; 8]);

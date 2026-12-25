@@ -200,6 +200,9 @@ Layer E19 is the third: its legs are the differential tests of the top crate on 
 engine, one test program each, and none leans on another, so a red one says which exchange broke
 and leaves the others their verdicts.
 
+Layer C0wv has two parts, the tests of the gates' workspace and each gate held to the reads it
+declares, neither leaning on the other.
+
 Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s of rows on a
 hosted runner (run 47129797247). Its parts are shards of the rows of `docs/z8-expected.tsv`
 dealt by their measured seconds (`z8_upstream_suite.py parts`, `shard-K-of-N`), and one part
@@ -313,6 +316,7 @@ import armed_oracle_census as census  # noqa: E402
 import fixtures  # noqa: E402
 import git_tree  # noqa: E402
 import lane_decl  # noqa: E402
+import leg_words  # noqa: E402
 import wz_config  # noqa: E402
 
 RUNCI = Path("scripts/run-ci.sh")
@@ -339,6 +343,10 @@ LANE = re.compile(r"^bash scripts/run-ci\.sh --layer ([A-Za-z0-9]+)$")
 BX_TOML = Path("bx.toml")
 UPSTREAM_RUST_TOOL = "rust-upstream-zenoh"
 UPSTREAM_RUST_PREP = ("scripts/build-zenohd.sh", "scripts/install-zenoh-c-arm.sh")
+#: The fixtures' declaration, and how a lane asks for one: a fixture whose recipe is one of those
+#: scripts builds the oracle on the lane's own machine, whatever its hosted job runs before it.
+FIXTURE_DECL = "scripts/lib/fixtures.toml"
+FIXTURE_ASK = re.compile(r"^(?![ \t]*#).*\b_runci_fixture[ \t]+([\w-]+)", re.M)
 
 #: What `--check` reads, and the planner's own modules: a commit or a push that moves one of these
 #: can move the verdict, so `--tree` judges it (see "A commit or a push that moves the plan").
@@ -351,6 +359,7 @@ PLAN_INPUTS = (
     "scripts/lib/lane_decl.py",
     "scripts/lib/armed_oracle_census.py",
     "scripts/lib/fixtures.py",
+    FIXTURE_DECL,
     "scripts/lib/git_tree.py",
 )
 #: The one part a parted lane is planned as from a tree, whose lister reads the checkout.
@@ -535,6 +544,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "Cmut": ("WZ_CMUT_PART", ["python3", "scripts/lib/runci_plan.py", "--scope-parts", "deploy/mutation_ratchet.json"]),
     "C1cs": ("WZ_C1CS_PART", ["python3", "scripts/lib/capability_cost_gate.py", "--parts"]),
     "C0": ("WZ_C0_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"]),
+    "C0wv": ("WZ_C0WV_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0wv"]),
     "C1ay": ("WZ_C1AY_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1ay"]),
     "C1mc": ("WZ_C1MC_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1mc"]),
     "E19": ("WZ_E19_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "E19"]),
@@ -568,7 +578,7 @@ def scope_parts(text: str) -> list[str]:
 
 #: The parted lanes whose parts are the components of their leg ledger (see "A lane in parts"): a
 #: part runs its legs alone and its digest reads them alone (`leg_slice`).
-LEG_PARTED = ("C0", "C1ay", "C1mc", "E19")
+LEG_PARTED = ("C0", "C0wv", "C1ay", "C1mc", "E19")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>.<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
@@ -906,20 +916,40 @@ def asked_tool_findings(units: list[dict], bx: str) -> list[str]:
     return found
 
 
-def upstream_rust_findings(hosted: dict[str, Hosted], needed_by: list[str] | None) -> list[str]:
+def upstream_fixtures(decl: str) -> set[str]:
+    """The fixtures of the declaration `decl` whose recipe, or that of one they require, is a
+    script of `UPSTREAM_RUST_PREP`."""
+    declared = fixtures.parse(decl)
+
+    def builds(name: str) -> bool:
+        fx = declared[name]
+        return any(word in UPSTREAM_RUST_PREP for word in fx.recipe) or any(map(builds, fx.requires))
+
+    return {name for name in declared if builds(name)}
+
+
+def fixture_lanes(runci: str, names: set[str]) -> set[str]:
+    """The lanes whose function asks for a fixture of `names` (`_runci_fixture <name>`)."""
+    return {lane for lane, body in lane_bodies(runci).items()
+            if any(name in names for name in FIXTURE_ASK.findall(body))}
+
+
+def upstream_rust_findings(hosted: dict[str, Hosted], needed_by: list[str] | None,
+                           asking: set[str]) -> list[str]:
     """Where the `needed_by` of the upstream Rust tool and the lanes that build an upstream oracle
-    part: a lane whose hosted job runs a line of `UPSTREAM_RUST_PREP` before it and whose unit holds
-    none of the strings, and a string that no such lane's unit holds."""
+    part: a lane whose hosted job runs a line of `UPSTREAM_RUST_PREP` before it, or one of
+    `asking`, which make a fixture by such a line themselves (`fixture_lanes`), and whose unit
+    holds none of the strings, and a string that no such lane's unit holds."""
     tool = f"[tools.{UPSTREAM_RUST_TOOL}] of {BX_TOML}"
     if needed_by is None:
         return [f"there is no {tool}, so no machine is given the release the upstream oracles build with"]
     building = {
         lane: " ".join(unit(lane, Asks())["argv"])
         for lane, h in hosted.items()
-        if any(argv[0] in UPSTREAM_RUST_PREP for _, argv in h.prep)
+        if lane in asking or any(argv[0] in UPSTREAM_RUST_PREP for _, argv in h.prep)
     }
     found = [
-        f"lane {lane} builds an upstream oracle before it runs, and no needed_by string of {tool} "
+        f"lane {lane} builds an upstream oracle, and no needed_by string of {tool} "
         f"is in its unit's argv ({argv})"
         for lane, argv in sorted(building.items())
         if not any(s in argv for s in needed_by)
@@ -1075,35 +1105,6 @@ def leg_parts(body: str) -> dict[str, list[str]]:
         if name not in members:
             members.append(name)
     return parts
-
-
-#: The lines a leg ledger prints when it closes red (`_runci_legs_close`, scripts/run-ci.sh): one
-#: a failed leg, then their count. A log of a run in which a parted lane ran whole (a hosted job)
-#: names which of its parts failed through them (`failed_legs`, `leg_parts`).
-LEGS_FAILED = "runci legs failed"
-LEGS_CLOSED = "runci legs closed"
-
-
-def failed_legs(log: str, lane: str) -> list[str] | None:
-    """The legs a run's log says the ledger of `lane` failed, in the order printed, read from its
-    last close; None when the log does not hold them whole: no count, a count other than the legs
-    printed before it, or legs printed after the last count. A line may carry a prefix (a hosted
-    log's time stamp)."""
-    row = re.compile(re.escape(LEGS_FAILED) + r": (\S+) (\S+)\s*$")
-    count = re.compile(re.escape(LEGS_CLOSED) + r": (\S+) (\d+)\s*$")
-    got: list[str] = []
-    whole: list[str] | None = None
-    for line in log.splitlines():
-        m = row.search(line)
-        if m is not None:
-            if m.group(1) == lane:
-                got.append(m.group(2))
-            continue
-        m = count.search(line)
-        if m is not None and m.group(1) == lane:
-            whole = got if int(m.group(2)) == len(got) else None
-            got = []
-    return None if got else whole
 
 
 def part_legs(body: str, part: str) -> str:
@@ -1848,17 +1849,44 @@ def selftest() -> int:
     assert tool_needed_by(tabled_fx, UPSTREAM_RUST_TOOL) == ["--layer A", "--layer Gone"], tabled_fx
     assert tool_needed_by(tabled_fx, "absent") is None, tabled_fx
     cases += 1
-    assert upstream_rust_findings(hosted, ["--layer A", "--layer C1"]) == [], (
+    assert upstream_rust_findings(hosted, ["--layer A", "--layer C1"], set()) == [], (
         "a needed_by that names every lane building an upstream oracle, and nothing else, was refused"
     )
     cases += 1
-    got = upstream_rust_findings(hosted, tool_needed_by(bx_fx, UPSTREAM_RUST_TOOL))
+    got = upstream_rust_findings(hosted, tool_needed_by(bx_fx, UPSTREAM_RUST_TOOL), set())
     assert len(got) == 2 and "lane C1 " in got[0] and "'--layer Gone'" in got[1], (
         f"a lane the tool is not asked of and a string no such lane holds gave {got}"
     )
     cases += 1
-    got = upstream_rust_findings(hosted, None)
+    got = upstream_rust_findings(hosted, None, set())
     assert len(got) == 1 and "there is no" in got[0], got
+    cases += 1
+    # Red if a lane that makes an upstream oracle by a leg of its own, its hosted job building none,
+    # is given a machine that lacks the release the recipe builds with; if a fixture that requires
+    # one so built, or a leg that asks for it after others, is passed over; or if a comment that
+    # names the call, or a fixture of another recipe, is read as an ask.
+    no_fixture = f'schema = "{fixtures.SCHEMA}"\n'
+    fx_decl = no_fixture + "".join(
+        f'[[fixture]]\nname = "{name}"\nrecipe = ["bash", "{script}"]\ninputs = ["{script}"]\n'
+        f'products = ["target/{name}"]\n{more}'
+        for name, script, more in (
+            ("router", UPSTREAM_RUST_PREP[0], ""),
+            ("over-router", "scripts/x.sh", 'requires = ["router"]\n'),
+            ("other", "scripts/x.sh", ""),
+        )
+    )
+    assert upstream_fixtures(fx_decl) == {"router", "over-router"}, upstream_fixtures(fx_decl)
+    asks_fx = ("layer_a() {\n    _runci_leg r -- _runci_fixture router\n}\n"
+               "layer_b() {\n    _runci_fixture over-router || return 1\n}\n"
+               "layer_c() {\n    # a leg makes it (`_runci_fixture router`)\n    _runci_fixture other\n}\n"
+               "run_layer A layer_a || overall=1\nrun_layer B layer_b || overall=1\n"
+               "run_layer C layer_c || overall=1\n")
+    asking = fixture_lanes(asks_fx, upstream_fixtures(fx_decl))
+    assert asking == {"A", "B"}, asking
+    bare = {lane: Hosted({}) for lane in "ABC"}
+    got = upstream_rust_findings(bare, ["--layer A"], asking)
+    assert len(got) == 1 and "lane B " in got[0], got
+    assert upstream_rust_findings(bare, ["--layer A", "--layer B"], asking) == [], asking
     cases += 1
     ledger = (
         "    _runci_legs_open C9 \"${WZ_C9_PART:-}\" || return 1\n"
@@ -1879,15 +1907,29 @@ def selftest() -> int:
     # lane's legs are taken, or if a time stamp before a line hides it.
     log = ("2026-12-13T00:00:00Z runci legs failed: C0 a\nrunci legs failed: C9 z\n"
            "runci legs failed: C0 b\nrunci legs closed: C9 1\nx runci legs closed: C0 2\n")
-    assert failed_legs(log, "C0") == ["a", "b"] and failed_legs(log, "C9") == ["z"], failed_legs(log, "C0")
-    assert failed_legs(log.replace("runci legs failed: C0 b\n", ""), "C0") is None
-    assert failed_legs(log.replace("x runci legs closed: C0 2\n", ""), "C0") is None
-    assert failed_legs(log + "runci legs failed: C0 c\n", "C0") is None
-    assert failed_legs("runci legs closed: C0 0\n", "C0") == [] and failed_legs("", "C0") is None
+    assert leg_words.failed_legs(log, "C0") == ["a", "b"] and leg_words.failed_legs(log, "C9") == ["z"]
+    assert leg_words.failed_legs(log.replace("runci legs failed: C0 b\n", ""), "C0") is None
+    assert leg_words.failed_legs(log.replace("x runci legs closed: C0 2\n", ""), "C0") is None
+    assert leg_words.failed_legs(log + "runci legs failed: C0 c\n", "C0") is None
+    assert leg_words.failed_legs("runci legs closed: C0 0\n", "C0") == [] and leg_words.failed_legs("", "C0") is None
+    # Red if a leg said as it fails and again at the close is counted twice.
+    assert leg_words.failed_legs("runci legs failed: C0 a\nrunci legs passed: C0 b\n" + log, "C0") == ["a", "b"]
+    # Red if a cut run's log loses a red it had, takes a pass for one that undoes it, or says nothing of the
+    # leg it was in or of those it never reached.
+    cut = ("T runci legs began: C0 a\nT runci legs failed: C0 a\nrunci legs passed: C0 a\nrunci legs began: C0 b\n"
+           "half a linerunci legs passed: C0 b\nrunci legs skipped: C0 a.after\nrunci legs began: C9 z\n"
+           "runci legs began: C0 c\n")
+    words = leg_words.legs_said(cut, "C0")
+    assert words == {"a": "failed", "b": "passed", "a.after": "skipped", "c": "began"}, words
+    assert leg_words.legs_unknown(words, ["a", "b", "a.after", "c", "d"]) == ["c", "d"]
+    cases += 1
     # Red if the ledger stops printing the lines this reads, in the form read here.
     said = (Path(__file__).resolve().parents[2] / RUNCI).read_text(encoding="utf-8")
-    assert f'echo "{LEGS_FAILED}: ${{_rl_lane}} ${{_rl_leg}}"' in said \
-        and f'echo "{LEGS_CLOSED}: ${{_rl_lane}} ${{_rl_failed}}"' in said, "run-ci.sh prints no leg lines"
+    assert f'echo "{leg_words.LEGS_FAILED}: ${{_rl_lane}} ${{_rl_leg}}"' in said \
+        and f'echo "{leg_words.LEGS_CLOSED}: ${{_rl_lane}} ${{_rl_failed}}"' in said \
+        and said.count('echo "runci legs $1: $2 $3"') == 2 \
+        and all(re.search(rf"(_runci_legs_say |_rl_said=){word}\b", said) for word in leg_words.LEG_WORDS), \
+        "run-ci.sh prints no leg lines"
     cases += 1
     # Red if a slice keeps another part's leg, drops a continuation line of its own, or drops a
     # line that is not a leg (the open and the close run in every part).
@@ -1977,13 +2019,14 @@ def selftest() -> int:
     bx_none = f"[tools.{UPSTREAM_RUST_TOOL}]\nneeded_by = []\n"
     push_job = {"steps": [{"run": "bash scripts/run-ci.sh --layer A"}]}
     rc, lines, _ = check_texts(runci_fx, [{"jobs": {"push": push_job}}], bx_none, decl_fx,
-                               tables=({}, {}, {}, {}, {}), doors=())
+                               tables=({}, {}, {}, {}, {}), doors=(), fixture_decl=no_fixture)
     # Red if the plan of a lane no workflow runs is passed, or refused without naming the lane.
     assert rc == 1 and len(lines) == 1 and "runs: C1pw" in lines[0], (rc, lines)
     cases += 1
     nightly = {"steps": [{"run": "bash scripts/run-ci.sh --layer C1pw"}]}
     rc, lines, passed = check_texts(runci_fx, [{"jobs": {"push": push_job}}, {"jobs": {"n": nightly}}],
-                                    bx_none, decl_fx, tables=({}, {}, {}, {}, {}), doors=())
+                                    bx_none, decl_fx, tables=({}, {}, {}, {}, {}), doors=(),
+                                    fixture_decl=no_fixture)
     # Red if the same plan with the lane's step in a workflow is refused.
     assert rc == 0 and not lines and passed.startswith("OK -- 2 unit(s)"), (rc, lines, passed)
     cases += 1
@@ -2103,19 +2146,21 @@ def check_texts(
     tables: tuple[dict, dict, dict, dict, dict] | None = None,
     *,
     doors: list,
+    fixture_decl: str,
 ) -> tuple[int, list[str], str]:
     """`--check`'s verdict on the plan's texts: its status, each line it refuses with, and the line
     it passes with. `parts` and `tables` (commands, packages, parted lanes, tools, modules) are
-    `plan`'s."""
+    `plan`'s, and `fixture_decl` is the text of `FIXTURE_DECL`."""
     commands, packages, parted, tools, modules = tables if tables is not None else (None,) * 5
     try:
         hosted = hosted_runs(workflows)
         units = plan(runci, only, hosted, commands, packages, parted, checked_parts(parts), tools, doors=doors,
                      modules_by_lane=modules, resources_by_lane=lane_resources(decl), image=tree_image(bx))
-    except ValueError as e:
+        asking = fixture_lanes(runci, upstream_fixtures(fixture_decl))
+    except (ValueError, fixtures.FixtureError) as e:
         return 1, [str(e)], ""
     entries, _ = lane_decl.parse(decl)
-    findings = upstream_rust_findings(hosted, tool_needed_by(bx, UPSTREAM_RUST_TOOL))
+    findings = upstream_rust_findings(hosted, tool_needed_by(bx, UPSTREAM_RUST_TOOL), asking)
     findings += asked_tool_findings(units, bx)
     if findings:
         return 1, [f"FAIL -- {line}" for line in findings], ""
@@ -2185,6 +2230,7 @@ def check_tree(spec: str) -> int:
         read(lane_decl.DECL_PATH) or "",
         parts={lane: [UNLISTED] for lane in PARTED_LANES},
         doors=doors_from(listed, read),
+        fixture_decl=read(FIXTURE_DECL) or "",
     )
     for line in lines:
         print(f"runci_plan: {line}", file=sys.stderr)
@@ -2300,6 +2346,7 @@ def main() -> int:
             decl.read_text(encoding="utf-8") if decl.is_file() else "",
             [o for o in args.only.split(",") if o] if args.only is not None else None,
             doors=checkout_doors(),
+            fixture_decl=Path(FIXTURE_DECL).read_text(encoding="utf-8"),
         )
         for line in lines:
             print(f"runci_plan: {line}", file=sys.stderr)

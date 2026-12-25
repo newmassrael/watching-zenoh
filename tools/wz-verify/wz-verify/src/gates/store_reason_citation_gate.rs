@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::Value;
 use wz_corpus::{py, Corpus, Tracer};
 
+use crate::counts::Parts;
 use crate::gate::{standard_main, Context, Gate, Origin, Reads, Report, Tallies, Tally, NO_BASE};
 use crate::gates::upstream_citation_anchor_gate::{
     own_directory_names, pinned, prose_files, rootless_locations, scan, tallies, tracked_files,
@@ -138,7 +139,12 @@ pub fn grade(
     let files = cited(reasons);
     let locations = rootless_locations(pin);
     let (counts, findings) = scan(&files, Some(pin), Some(&locations));
-    (counts, findings, tallies(&files, own_dirs))
+    // An atom is one reason, and its text moves to no other.
+    let unanchored = tallies(&files, own_dirs).into_iter().map(|(name, tally)| {
+        let summed = false;
+        (name, Tally { summed, ..tally })
+    });
+    (counts, findings, unanchored.collect())
 }
 
 /// The reasons as the anchor gate's scanner reads files, each under its atom's name.
@@ -280,7 +286,7 @@ impl Gate for StoreReasonCitation {
         selftest(cx.tracer())
     }
 
-    fn counts(&self, tree: &Corpus) -> Option<Result<Tallies, String>> {
+    fn counts(&self, tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
         let own_dirs = own_directory_names(&prose_files(tree));
         Some(reasons_of(tree).map(|reasons| tallies(&cited(&reasons), &own_dirs)))
     }
@@ -640,7 +646,7 @@ fn verdict_of(findings: &[&str]) -> Report {
     };
     let line = Tally {
         held: BTreeMap::from([("an-atom.txt".to_string(), 1)]),
-        repair: String::new(),
+        ..Tally::default()
     };
     let findings: Vec<String> = findings.iter().map(|f| f.to_string()).collect();
     let unanchored = Tallies::from([("line-form".to_string(), line)]);
@@ -752,7 +758,7 @@ mod tests {
         };
         let held = |files: Vec<(String, String)>| {
             let tallies = GATE
-                .counts(&Corpus::in_memory(files))
+                .counts(&Corpus::in_memory(files), &Parts::none())
                 .expect("the gate holds counts")
                 .expect("the store reads");
             let held = tallies.into_iter().map(|(name, tally)| (name, tally.held));
@@ -783,7 +789,7 @@ mod tests {
         );
         // Red when a tree with no store counts as one whose reasons claim nothing.
         let none = Corpus::in_memory([("docs/a.md", "prose\n")]);
-        assert!(matches!(GATE.counts(&none), Some(Err(_))));
+        assert!(matches!(GATE.counts(&none, &Parts::none()), Some(Err(_))));
     }
 
     #[test]

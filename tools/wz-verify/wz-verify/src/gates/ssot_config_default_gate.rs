@@ -39,13 +39,14 @@ use wz_corpus::argparse::Cli;
 use wz_corpus::shapes::{Container, Value};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::counts::Parts;
+use crate::gate::{Context, Gate, Origin, Reads, Report, Tallies};
 use crate::ssot::{self, Item, Kind, Place};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &["crates", "deploy", ssot::TABLE],
+    paths: &["crates", "deploy", "deploy/ssot_census.toml"],
     env: &[],
     outside: &[],
 };
@@ -435,6 +436,10 @@ impl Gate for ConfigDefaultGate {
         &["--no-new"]
     }
 
+    fn counts(&self, tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
+        Some(ssot::counts(&ConfigDefault, tree))
+    }
+
     fn cli(&self) -> Cli {
         ssot::CLI
     }
@@ -466,7 +471,7 @@ mod tests {
     /// the table.
     #[test]
     #[ignore = "prints the census of this repository: run it by name"]
-    fn ssot_config_default_census_of_this_repository() {
+    fn ssot_config_default_prints_its_census_and_judges_nothing() {
         crate::ssot::print_census(&ConfigDefaultGate, &ConfigDefault);
     }
 }

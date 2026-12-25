@@ -12,7 +12,7 @@
 //! `unsupported`.
 //!
 //! The executor holds the protocol's messages on the heap, so that a message is the size of what
-//! it carries and not of its bounds; [`read`] and [`write`] turn one frame into a message and
+//! it carries and not of its bounds; [`read`] and [`write()`] turn one frame into a message and
 //! back through the generated codecs ([`crate::tmp`]), and the channel and its framing are the
 //! caller's.
 
@@ -59,7 +59,7 @@ use crate::tmp::tmp_upper::TmpUpper;
 use crate::tmp::tmp_upper_message::TmpUpperMessage;
 
 /// The version of the protocol this upper tester speaks (`tmp.toml`, `version`).
-pub const TMP_VERSION: u64 = 2;
+pub const TMP_VERSION: u64 = 3;
 
 /// A message of the lower tester.
 pub type Lower = TmpLowerMessage<Heap>;
@@ -155,8 +155,49 @@ pub fn text(value: &str) -> Text {
     Text::from_text(&value[..end]).unwrap_or_default()
 }
 
-/// An entity a request to end it handed back, and why it was not ended.
-pub type Kept<E> = (E, Failure);
+/// The bytes of a timestamp's id: at most those of a zenoh id.
+const TIMESTAMP_ID_LIMIT: usize = 16;
+
+/// `id`, the id of the node that stamped a sample as an implementation gives it, as a
+/// `timestamp-id`: an API that gives an id at its full width fills it with zeros at the end, which
+/// the wire leaves off. None when it is no id: nothing but zeros, or past an id's bytes.
+pub fn timestamp_id(id: &[u8]) -> Option<Bytes> {
+    let end = id.iter().rposition(|byte| *byte != 0)? + 1;
+    (end <= TIMESTAMP_ID_LIMIT)
+        .then(|| Bytes::from_slice(&id[..end]).ok())
+        .flatten()
+}
+
+/// Holds the timestamp a request carries to its form (`asp.toml`): both fields or neither, and the
+/// id as [`timestamp_id`] makes one.
+fn timestamp_holds(time: Option<u64>, id: Option<&Bytes>) -> Result<(), Failure> {
+    let why = match (time, id) {
+        (None, None) => return Ok(()),
+        (Some(_), None) => "timestamp-time without a timestamp-id",
+        (None, Some(_)) => "timestamp-id without a timestamp-time",
+        (Some(_), Some(id)) if timestamp_id(id.as_slice()).as_ref() == Some(id) => return Ok(()),
+        (Some(_), Some(_)) => "timestamp-id: 1 to 16 bytes, the last not 0",
+    };
+    Err(Failure::with_detail(TmpResult::InvalidArgument, why))
+}
+
+/// Whether `locator` (`<protocol>/<address>[?<metadata>][#<configuration>]`) is of a protocol whose
+/// address ends with a port, and that port is 0.
+fn names_port_0(locator: &str) -> bool {
+    let Some((protocol, address)) = locator.split_once('/') else {
+        return false;
+    };
+    let address = address.split(['?', '#']).next().unwrap_or_default();
+    let port = address.rsplit_once(':').map(|(_, port)| port);
+    matches!(protocol, "tcp" | "udp" | "tls" | "quic" | "ws")
+        && port.is_some_and(|port| !port.is_empty() && port.bytes().all(|digit| digit == b'0'))
+}
+
+/// Why a request to end an entity failed, and the entity, when it is there still.
+///
+/// None where the entity is over all the same: an API whose undeclaration takes its entity
+/// whatever it answers leaves nothing to hand back.
+pub type Kept<E> = (Option<E>, Failure);
 
 /// What the upper tester says of itself in a `hello-reply`.
 #[derive(Debug, Clone, PartialEq)]
@@ -177,8 +218,9 @@ pub struct Identity {
 ///
 /// A request that makes an entity is given the handle the entity will have, so that what the
 /// adapter observes of it later (a sample, a query, a reply) names it. A request that ends an
-/// entity is given the entity, and either ends it, and its handle is gone, or hands it back with
-/// why not ([`Kept`]), and the entity stays under its handle: `unsupported` changed nothing.
+/// entity is given the entity, and either ends it, and its handle is gone, or says why not
+/// ([`Kept`]): an entity it hands back stays under its handle, as `unsupported` leaves it, and
+/// the handle of one that is over all the same is gone.
 /// Every request but
 /// [`Adapter::identity`], [`Adapter::release`] and the clock is answered `unsupported` where
 /// the adapter does not implement it.
@@ -208,7 +250,7 @@ pub trait Adapter {
     }
 
     fn session_close(&mut self, session: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((session, Failure::unsupported()))
+        Err((Some(session), Failure::unsupported()))
     }
 
     /// The session's zenoh id, which the confirm carries as its answer.
@@ -226,7 +268,7 @@ pub trait Adapter {
     }
 
     fn keyexpr_undeclare(&mut self, keyexpr: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((keyexpr, Failure::unsupported()))
+        Err((Some(keyexpr), Failure::unsupported()))
     }
 
     fn publisher_declare(
@@ -239,7 +281,7 @@ pub trait Adapter {
     }
 
     fn publisher_undeclare(&mut self, publisher: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((publisher, Failure::unsupported()))
+        Err((Some(publisher), Failure::unsupported()))
     }
 
     fn publisher_put(
@@ -284,7 +326,7 @@ pub trait Adapter {
     }
 
     fn subscriber_undeclare(&mut self, subscriber: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((subscriber, Failure::unsupported()))
+        Err((Some(subscriber), Failure::unsupported()))
     }
 
     fn queryable_declare(
@@ -297,7 +339,7 @@ pub trait Adapter {
     }
 
     fn queryable_undeclare(&mut self, queryable: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((queryable, Failure::unsupported()))
+        Err((Some(queryable), Failure::unsupported()))
     }
 
     fn query_reply(
@@ -310,7 +352,7 @@ pub trait Adapter {
 
     /// Ends a query with its final reply; the query is gone after it.
     fn query_end(&mut self, query: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((query, Failure::unsupported()))
+        Err((Some(query), Failure::unsupported()))
     }
 
     fn get(
@@ -332,7 +374,7 @@ pub trait Adapter {
     }
 
     fn token_undeclare(&mut self, token: Self::Entity) -> Result<(), Kept<Self::Entity>> {
-        Err((token, Failure::unsupported()))
+        Err((Some(token), Failure::unsupported()))
     }
 }
 
@@ -609,6 +651,15 @@ impl<A: Adapter> Executor<A> {
         let entities = &mut self.entities;
         match request {
             TmpRequest::SESSIONOPEN(r) => {
+                if r.listen_on
+                    .as_ref()
+                    .is_some_and(|on| names_port_0(on.as_str()))
+                {
+                    return Err(Failure::with_detail(
+                        TmpResult::InvalidArgument,
+                        "listen-on: port 0 is none the lower tester can dial",
+                    ));
+                }
                 let handle = entities.next().map_err(|_| exhausted())?;
                 let session = adapter.session_open(r, handle)?;
                 self.made(K::Session, session)
@@ -645,6 +696,7 @@ impl<A: Adapter> Executor<A> {
                 adapter.publisher_undeclare(made)
             }),
             TmpRequest::PUBLISHERPUT(r) => {
+                timestamp_holds(r.timestamp_time, r.timestamp_id.as_ref())?;
                 adapter.publisher_put(entity(entities, r.publisher, K::Publisher)?, r)?;
                 Ok(Done::default())
             }
@@ -737,7 +789,8 @@ impl<A: Adapter> Executor<A> {
                         payload: periodic_put_payload(procedure, index)?,
                         encoding: None,
                         attachment: None,
-                        sample_timestamp: None,
+                        timestamp_time: None,
+                        timestamp_id: None,
                     };
                     let publisher = entity(
                         &mut self.entities,
@@ -843,7 +896,7 @@ fn entity<E>(
 }
 
 /// Hands the entity of `handle`, which must be of `kind`, to `ending`: its handle is gone once it
-/// is ended, and names it still when `ending` hands it back.
+/// is over, and names it still when `ending` hands it back.
 fn end<E>(
     entities: &mut Handles<(EntityKind, E)>,
     handle: u64,
@@ -856,7 +909,7 @@ fn end<E>(
     }
     entities
         .end_with(handle, |(kind, made)| {
-            ending(made).map_err(|(made, failure)| ((kind, made), failure))
+            ending(made).map_err(|(kept, failure)| (kept.map(|made| (kind, made)), failure))
         })
         .ok_or_else(|| unknown(handle, kind))??;
     Ok(Done::default())
@@ -918,6 +971,7 @@ mod tests {
         statement_breaks: bool,
         now: u64,
         put_fails_at: Option<usize>,
+        close_fails: bool,
         puts: Vec<(Vec<u8>, u64)>,
     }
 
@@ -958,6 +1012,9 @@ mod tests {
         fn session_close(&mut self, session: Made) -> Result<(), Kept<Made>> {
             assert!(matches!(session, Made::Session(_)));
             self.calls.push("close");
+            if self.close_fails {
+                return Err((None, Failure::with_detail(TmpResult::Failed, "link down")));
+            }
             Ok(())
         }
 
@@ -1086,7 +1143,8 @@ mod tests {
             payload: Bytes::from_slice(b"x").unwrap(),
             encoding: None,
             attachment: None,
-            sample_timestamp: None,
+            timestamp_time: None,
+            timestamp_id: None,
             priority: None,
         }
     }
@@ -1097,7 +1155,8 @@ mod tests {
             payload: Bytes::from_slice(b"x").unwrap(),
             encoding: None,
             attachment: None,
-            sample_timestamp: None,
+            timestamp_time: None,
+            timestamp_id: None,
         })
     }
 
@@ -1271,6 +1330,111 @@ mod tests {
         let again = confirm(executor.receive(&command(4, close)));
         assert_eq!(again.result, TmpResult::UnknownHandle);
         assert!(executor.adapter().released.is_empty());
+    }
+
+    #[test]
+    fn a_failed_ending_that_took_the_entity_leaves_no_handle() {
+        let mut executor = with_publisher();
+        executor.adapter().close_fails = true;
+        let close = TmpRequest::SESSIONCLOSE(TmpReqSessionClosePayload { session: 1 });
+        let failed = confirm(executor.receive(&command(3, close.clone())));
+        assert_eq!(
+            (failed.result, detail(&failed).as_str()),
+            (TmpResult::Failed, "link down")
+        );
+        let again = confirm(executor.receive(&command(4, close)));
+        assert_eq!(again.result, TmpResult::UnknownHandle);
+        executor.close();
+        assert_eq!(executor.adapter().released, [Made::Publisher(2)]);
+    }
+
+    #[test]
+    fn a_session_that_would_listen_on_port_0_is_refused_before_it_is_asked_for() {
+        let mut executor = Executor::new(Fake::default());
+        reply(executor.receive(&hello(TMP_VERSION)));
+        let TmpRequest::SESSIONOPEN(mut asked) = open() else {
+            unreachable!("an open");
+        };
+        asked.listen_on = Some(text("tcp/127.0.0.1:0"));
+        let refused = confirm(executor.receive(&command(1, TmpRequest::SESSIONOPEN(asked))));
+        assert_eq!(refused.result, TmpResult::InvalidArgument);
+        assert!(detail(&refused).starts_with("listen-on: "));
+        assert!(executor.adapter().calls.is_empty());
+    }
+
+    #[test]
+    fn a_port_0_is_read_where_the_protocol_has_a_port() {
+        for locator in [
+            "tcp/127.0.0.1:0",
+            "udp/[::1]:0",
+            "tls/localhost:00#root=a:1",
+            "quic/h:0?rel=1",
+            "ws/h:0",
+        ] {
+            assert!(names_port_0(locator), "{locator}");
+        }
+        for locator in [
+            "tcp/127.0.0.1:7447",
+            "tcp/[::0]:10",
+            "tcp/h",
+            "tcp/h:",
+            "tcp/h:1#a:0",
+            "unixsock-stream//tmp/a:0",
+            "no locator:0",
+        ] {
+            assert!(!names_port_0(locator), "{locator}");
+        }
+    }
+
+    #[test]
+    fn a_put_whose_timestamp_is_not_of_the_form_never_reaches_the_adapter() {
+        let mut executor = Executor::new(Fake::default());
+        reply(executor.receive(&hello(TMP_VERSION)));
+        confirm(executor.receive(&command(1, open())));
+        confirm(executor.receive(&command(2, publisher(1))));
+        let stamped = |time: Option<u64>, id: Option<&[u8]>| {
+            let TmpRequest::PUBLISHERPUT(mut asked) = put(2) else {
+                unreachable!("a put");
+            };
+            asked.timestamp_time = time;
+            asked.timestamp_id = id.map(|id| Bytes::from_slice(id).unwrap());
+            TmpRequest::PUBLISHERPUT(asked)
+        };
+        let refused = [
+            stamped(Some(1), None),
+            stamped(None, Some(&[1])),
+            stamped(Some(1), Some(&[])),
+            stamped(Some(1), Some(&[1, 0])),
+            stamped(Some(1), Some(&[1; 17])),
+        ];
+        let mut number = 2;
+        for request in refused {
+            number += 1;
+            let answer = confirm(executor.receive(&command(number, request)));
+            assert_eq!(
+                answer.result,
+                TmpResult::InvalidArgument,
+                "command {number}"
+            );
+            assert!(detail(&answer).starts_with("timestamp-"));
+        }
+        assert!(executor.adapter().puts.is_empty());
+        for id in [&[1][..], &[0, 1], &[1; 16]] {
+            number += 1;
+            let answer = confirm(executor.receive(&command(number, stamped(Some(0), Some(id)))));
+            assert_eq!(answer.result, TmpResult::Ok, "command {number}");
+        }
+        assert_eq!(executor.adapter().puts.len(), 3);
+    }
+
+    #[test]
+    fn an_id_at_its_full_width_loses_the_zeros_at_its_end_alone() {
+        let id = |bytes: &[u8]| timestamp_id(bytes).map(|id| id.as_slice().to_vec());
+        assert_eq!(id(&[0, 1, 0, 2, 0, 0]), Some(vec![0, 1, 0, 2]));
+        assert_eq!(id(&[3; 16]), Some(vec![3; 16]));
+        assert_eq!(id(&[3; 17]), None);
+        assert_eq!(id(&[0; 16]), None);
+        assert_eq!(id(&[]), None);
     }
 
     #[test]

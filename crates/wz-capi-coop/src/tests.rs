@@ -24,11 +24,12 @@ use wz_capi_port::{
 #[cfg(all(feature = "push", feature = "threads"))]
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
+use wz_runtime_coop::session_drive::{
+    AfterUnit, OnUnit, OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks,
+    SessionRole, SharedPump,
+};
 #[cfg(all(feature = "push", feature = "threads"))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
-use wz_runtime_coop::session_drive::{
-    OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump,
-};
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::sync::Shared;
 #[cfg(all(feature = "push", feature = "threads"))]
@@ -471,6 +472,10 @@ enum Command {
     /// where they are.
     #[cfg(wz_push_runs)]
     PushAttached(&'static str, Option<&'static [u8]>, Option<&'static [u8]>),
+    /// Push each of `.1` on the key in one batch window, so that one frame carries them all. Sent
+    /// where [`Command::PushAttached`] is.
+    #[cfg(wz_push_runs)]
+    PushEach(&'static str, Vec<Said>),
     /// Push `.1` naming id `.0` in the RECEIVER's space, as a zenoh router does for a subscriber it
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
@@ -790,6 +795,19 @@ enum Command {
         feature = "push"
     ))]
     PushStampedBy(&'static str, &'static [u8], u64, u8),
+}
+
+/// What one Push of a frame says beside its key ([`Command::PushEach`]): its payload, none of a
+/// deletion, its time, the packed id and the schema of its encoding, the zid and the number of its
+/// source, and its attachment.
+#[cfg(wz_push_runs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Said {
+    payload: Option<&'static [u8]>,
+    time: Option<u64>,
+    encoding: Option<(u32, Option<&'static [u8]>)>,
+    source: Option<(&'static [u8], u32)>,
+    attachment: Option<&'static [u8]>,
 }
 
 impl Command {
@@ -1383,7 +1401,7 @@ fn first_datagram(
 ) -> bool {
     loop {
         link.service();
-        if link.recv_with(&mut |_| link.keep()) {
+        if link.lend(OnUnit::new(&mut |_: &[u8], _: bool| AfterUnit::Keep)) {
             return true;
         }
         loop {
@@ -2273,6 +2291,34 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
             }
+            #[cfg(wz_push_runs)]
+            Command::PushEach(key, each) => {
+                use wz_session_core::sample::{EncodingRef, SourceInfo, TimestampHint};
+                let _ = self.actions.batch_start();
+                for said in each {
+                    let stamp = said
+                        .time
+                        .map(|time| TimestampHint::new(time, &[self.zid; 4]).unwrap());
+                    let meta = wz_session_core::metadata::PushMetadata {
+                        timestamp: stamp.as_ref(),
+                        encoding: said
+                            .encoding
+                            .map(|(packed_id, schema)| EncodingRef { packed_id, schema }),
+                        source_info: said.source.map(|(zid, sn)| SourceInfo::new(zid, 7, sn)),
+                        attachment: said.attachment,
+                        ..Default::default()
+                    };
+                    let _ = match said.payload {
+                        Some(value) => self
+                            .actions
+                            .send_push_with_meta_literal(key, value, true, &meta),
+                        None => self
+                            .actions
+                            .send_push_del_with_meta_literal(key, true, &meta),
+                    };
+                }
+                let _ = self.actions.batch_stop();
+            }
             #[cfg(feature = "push")]
             Command::PushReceiverAlias(id, value) => {
                 let _ =
@@ -2727,7 +2773,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             };
             store.retain(
                 body,
-                numbered.then_some(&source),
+                numbered.then_some(source.view()),
                 &TimestampHint::new(100 + u64::from(sn), &ADVANCED_PUBLISHER_ZID).unwrap(),
             );
         }
@@ -2852,9 +2898,11 @@ fn a_session_built_without_the_push_refuses_each_publish_by_name() {
     let params = wz_session_core::publish_options::PlainPutParams {
         destination: Locality::Remote,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: wz_session_core::qos::Priority::DEFAULT,
+        send: wz_session_core::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: wz_session_core::qos::Priority::DEFAULT,
+        },
     };
     assert_eq!(
         SessionApi::put_plain_filtered(session, filter, b"v", &params),
@@ -2909,7 +2957,7 @@ trait DoorPut: SessionApi {
             let kept = if own.is_none() {
                 self.publish_kept(filter, payload, facts)
             } else {
-                self.publish_kept_own(filter, &payload.into(), facts, &own)
+                self.publish_kept_own(filter, &payload.into(), facts, &own.kept())
             };
             if let Some(sent) = kept {
                 return FilteredPut::Sent(sent);
@@ -5459,12 +5507,20 @@ impl DatagramSocket for WatchedUdp {
         <host::UdpSocket as DatagramSocket>::set_receive_timeout(&self.0, ms)
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, host::NetError> {
-        <host::UdpSocket as DatagramSocket>::recv_waiting(&self.0, buf)
+    fn recv_waiting_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, host::NetError> {
+        <host::UdpSocket as DatagramSocket>::recv_waiting_by(&self.0, right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, host::NetError> {
-        <host::UdpSocket as DatagramSocket>::try_recv(&self.0, buf)
+    fn try_recv_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, host::NetError> {
+        <host::UdpSocket as DatagramSocket>::try_recv_by(&self.0, right, buf)
     }
 
     fn lost_datagram(
@@ -5487,6 +5543,18 @@ impl DatagramSocket for WatchedUdp {
         fn input_wait(&self) -> Option<WaitOn> {
             <host::UdpSocket as DatagramSocket>::input_wait(&self.0)
         }
+    }
+
+    fn lost_cause_of(error: &host::NetError) -> Option<wz_session_core::link::LostCause> {
+        <host::UdpSocket as DatagramSocket>::lost_cause_of(error)
+    }
+
+    fn local_toward(&self, peer: core::net::SocketAddr) -> core::net::SocketAddr {
+        <host::UdpSocket as DatagramSocket>::local_toward(&self.0, peer)
+    }
+
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        <host::UdpSocket as DatagramSocket>::interfaces_of(&self.0, address, each)
     }
 }
 
@@ -7780,12 +7848,16 @@ mod faces;
 // The close's hand-over of the rows to a reader that stands up between its mark and its release.
 #[cfg(all(feature = "connectivity", feature = "listen", feature = "threads"))]
 mod close_mark;
+#[cfg(feature = "listen")]
 mod node_dial;
 #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
 mod walk_lookup;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod listener_heap;
+// What a listening peer allocates as it becomes a node after its open.
+#[cfg(all(feature = "router", feature = "host-pages"))]
+mod node_heap;
 // What a put sent under promises of its faces' room allocates.
 #[cfg(wz_promises)]
 mod promised_put_heap;
@@ -8407,8 +8479,9 @@ mod interest_ids;
 mod stats_registry;
 #[cfg(feature = "push")]
 mod step;
-// The session's warnings, as the tests that read them do.
+// The session's warnings and its links', as the tests that read them do.
 #[cfg(any(
+    feature = "push",
     feature = "query",
     all(feature = "liveliness-get", feature = "open-plan")
 ))]

@@ -296,8 +296,12 @@ impl StreamSocket for SteppingSocket {
         self.inner.wait_readable(timeout_ms);
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ZephyrNetError> {
-        self.inner.try_read(buf)
+    fn try_read_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, ZephyrNetError> {
+        self.inner.try_read_by(right, buf)
     }
 
     fn shutdown(&self) {
@@ -582,10 +586,6 @@ where
     fn on_event(&mut self, event: IterationEvent<'_, '_>) {
         self.inner.on_event(event);
         self.ask_due();
-    }
-
-    fn takes_asks(&self) -> bool {
-        self.inner.takes_asks()
     }
 
     /// Answers the record beside it and asks nothing: the request would be written on top of the

@@ -6,15 +6,16 @@
 //!
 //! The host dials a far end on the lwIP loopback. The far end answers the `InitSyn` with an
 //! InitAck from `FIXTURE_LISTENER_ZID` and reads the next datagram the dialler sends. A dial
-//! made for another zid sends a Close carrying INVALID, upstream's reason, and never an
-//! OpenSyn. A dial made for the zid the InitAck carries sends its OpenSyn. The same far end
-//! gives the two answers, so the refusal can only be the zid's.
+//! made for another zid ends with INVALID, upstream's reason, and never sends an OpenSyn. What it
+//! tells the far end is the build's `establishment-failure`: a Close carrying the reason under
+//! `close-with-reason`, nothing under `fin`. A dial made for the zid the InitAck carries sends its
+//! OpenSyn. The same far end gives every answer, so the refusal can only be the zid's.
 //!
 //! It runs on the node's real profile, as `session_dial_exhaustion` does: `session-slot` for
 //! the session tables and `static-link-storage` for the sockets.
 
 // Decision D4 of docs/session-lifecycle-intent.md -- a dial the fixed-memory host makes for a
-// node closes at an InitAck from another one, with INVALID and no OpenSyn; on the node's real
+// node ends at an InitAck from another one, with INVALID and no OpenSyn; on the node's real
 // profile, as the exhaustion test above runs it.
 #![cfg(all(
     feature = "session-unicast-open",
@@ -36,6 +37,7 @@ use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopTime, RuntimeCell};
 use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::datagram_peer::is_init_syn;
+use wz_session_core::policy::EstablishmentFailure;
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
 use wz_session_core::session_slot::SessionSlots;
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -110,15 +112,16 @@ fn params() -> SessionInitParams {
 }
 
 /// Dial the far end for `expected`, answer its `InitSyn` with an InitAck from
-/// `FIXTURE_LISTENER_ZID`, and return the next datagram the dialler sent.
-fn next_datagram_after_the_init_ack(
+/// `FIXTURE_LISTENER_ZID`, and return the next datagram the dialler sent, if it sent one, and the
+/// reason its session recorded for its end.
+fn after_the_init_ack(
     expected: [u8; 16],
     sink_port: u16,
     cell: &'static RuntimeCell<Frozen, 4, 256, 4>,
     sessions: &'static Slots,
     pumps: &'static Pumps,
     sockets: &'static SessionRxPool<1>,
-) -> Vec<u8> {
+) -> (Option<Vec<u8>>, Option<CloseReason>) {
     let (_serial, link) = wz_link_lwip::lwip_test_link();
     let link: LinkRc = Rc::new(link);
     let runtime = cell
@@ -138,7 +141,7 @@ fn next_datagram_after_the_init_ack(
     let mut sink: SessionRxSocket =
         wz_link_lwip::test_bind::session_rx(&link, sink_port).expect("bind the far end");
 
-    let _opened: OpenedSession<Frozen, LwipBody<LinkRc>> = host
+    let opened: OpenedSession<Frozen, LwipBody<LinkRc>> = host
         .dial(
             DialTarget::node(
                 std::net::SocketAddr::from(([127, 0, 0, 1], sink_port)),
@@ -171,12 +174,15 @@ fn next_datagram_after_the_init_ack(
     let init_ack = craft_initack_wire_with_caps(&[0xC0, 0x01], SN_RES_BYTE, BATCH);
     sink.send_to(init_syn.src_addr, init_syn.src_port, &init_ack)
         .expect("the far end answers");
-    let next = (0..8)
-        .find_map(|_| turn(&mut sink))
-        .expect("the dialler sent a datagram after the InitAck");
-    next.data.as_slice().to_vec()
+    let next = (0..8).find_map(|_| turn(&mut sink));
+    (
+        next.map(|next| next.data.as_slice().to_vec()),
+        opened.actions.close_reason(),
+    )
 }
 
+/// Turned red by an InitAck of another node taken as the one asked for, which sends the OpenSyn,
+/// and by an end told otherwise than the build's `establishment-failure` says.
 #[test]
 fn a_dial_the_fixed_memory_host_makes_for_another_node_closes_invalid_at_the_init_ack() {
     static RUNTIME: RuntimeCell<Frozen, 4, 256, 4> = RuntimeCell::new();
@@ -185,18 +191,27 @@ fn a_dial_the_fixed_memory_host_makes_for_another_node_closes_invalid_at_the_ini
     static SOCKETS: SessionRxPool<1> = SessionRxPool::new();
     let mut another = [0u8; 16];
     another[..4].copy_from_slice(&[0xB0, 0xB1, 0xB2, 0xB3]);
-    let next =
-        next_datagram_after_the_init_ack(another, 7821, &RUNTIME, &SESSIONS, &PUMPS, &SOCKETS);
-    assert_eq!(
-        next.first().map(|h| h & 0x1f),
-        Some(T_MID_CLOSE),
-        "the datagram after the InitAck is a Close, not an OpenSyn: {next:02x?}"
-    );
-    assert_eq!(
-        next.get(1).copied(),
-        Some(CloseReason::Invalid as u8),
-        "and it carries INVALID: {next:02x?}"
-    );
+    let (next, reason) = after_the_init_ack(another, 7821, &RUNTIME, &SESSIONS, &PUMPS, &SOCKETS);
+    assert_eq!(reason, Some(CloseReason::Invalid));
+    match params().policy.establishment_failure() {
+        EstablishmentFailure::CloseWithReason => {
+            let next = next.expect("the dialler sent a datagram after the InitAck");
+            assert_eq!(
+                next.first().map(|h| h & 0x1f),
+                Some(T_MID_CLOSE),
+                "the datagram after the InitAck is a Close, not an OpenSyn: {next:02x?}"
+            );
+            assert_eq!(
+                next.get(1).copied(),
+                Some(CloseReason::Invalid as u8),
+                "and it carries INVALID: {next:02x?}"
+            );
+        }
+        // As zenoh-pico's dial: the far end reads neither a Close nor an OpenSyn.
+        EstablishmentFailure::Fin => {
+            assert_eq!(next, None, "nothing follows the InitAck");
+        }
+    }
 }
 
 #[test]
@@ -207,11 +222,12 @@ fn a_dial_the_fixed_memory_host_makes_for_the_node_that_answers_goes_on_to_the_o
     static SOCKETS: SessionRxPool<1> = SessionRxPool::new();
     let mut the_node = [0u8; 16];
     the_node[..FIXTURE_LISTENER_ZID.len()].copy_from_slice(&FIXTURE_LISTENER_ZID);
-    let next =
-        next_datagram_after_the_init_ack(the_node, 7822, &RUNTIME, &SESSIONS, &PUMPS, &SOCKETS);
+    let (next, reason) = after_the_init_ack(the_node, 7822, &RUNTIME, &SESSIONS, &PUMPS, &SOCKETS);
+    let next = next.expect("the dialler sent a datagram after the InitAck");
     assert_eq!(
         next.first().map(|h| h & 0x1f),
         Some(T_MID_OPEN),
         "the datagram after the InitAck is the OpenSyn: {next:02x?}"
     );
+    assert_eq!(reason, None);
 }

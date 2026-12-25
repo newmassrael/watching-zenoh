@@ -233,7 +233,7 @@ pub enum NodeSlot<L, K> {
 /// A face the table holds: its id, the zid of its far end where the handshake gave a usable one,
 /// whether that far end is a node the table links to, its role, whether it announced itself
 /// south of this node, its numbers for the nodes, and what it is still to be told.
-pub struct FaceRow<M, D> {
+pub struct GossipFaceRow<M, D> {
     face: u64,
     zid: Option<Zid>,
     linked: bool,
@@ -260,9 +260,9 @@ pub trait GossipStore {
     /// The node rows, to change.
     fn nodes_mut(&mut self) -> &mut [NodeSlot<Self::Locators, Self::Links>];
     /// The face rows.
-    fn faces(&self) -> &[Option<FaceRow<Self::Numbers, Self::Debt>>];
+    fn faces(&self) -> &[Option<GossipFaceRow<Self::Numbers, Self::Debt>>];
     /// The face rows, to change.
-    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers, Self::Debt>>];
+    fn faces_mut(&mut self) -> &mut [Option<GossipFaceRow<Self::Numbers, Self::Debt>>];
     /// One more node row, never used, after the rows held, where the store grows with what the
     /// peers add: whether it added one. A store of a fixed number of rows adds none.
     fn grow_nodes(&mut self) -> bool {
@@ -281,7 +281,8 @@ pub type NodeSlotOf<const NODES: usize, const LOCATORS: usize> =
 
 /// A face row of the shape [`FixedGossipStore`] and [`HeldGossipStore`] hold: numbers for up to
 /// `NODES` nodes.
-pub type FaceSlotOf<const NODES: usize> = Option<FaceRow<FixedNumbers<NODES>, FixedDebt<NODES>>>;
+pub type FaceSlotOf<const NODES: usize> =
+    Option<GossipFaceRow<FixedNumbers<NODES>, FixedDebt<NODES>>>;
 
 /// The locators of a node row of [`FixedGossipStore`]: `N` rows of a locator each.
 pub struct FixedLocators<const N: usize> {
@@ -536,11 +537,11 @@ impl<const NODES: usize, const LOCATORS: usize, const FACES: usize> GossipStore
         &mut self.nodes
     }
 
-    fn faces(&self) -> &[Option<FaceRow<Self::Numbers, Self::Debt>>] {
+    fn faces(&self) -> &[Option<GossipFaceRow<Self::Numbers, Self::Debt>>] {
         &self.faces
     }
 
-    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers, Self::Debt>>] {
+    fn faces_mut(&mut self) -> &mut [Option<GossipFaceRow<Self::Numbers, Self::Debt>>] {
         &mut self.faces
     }
 }
@@ -589,11 +590,11 @@ where
         self.nodes.get_mut(..len).unwrap_or_default()
     }
 
-    fn faces(&self) -> &[Option<FaceRow<Self::Numbers, Self::Debt>>] {
+    fn faces(&self) -> &[Option<GossipFaceRow<Self::Numbers, Self::Debt>>] {
         &self.faces
     }
 
-    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers, Self::Debt>>] {
+    fn faces_mut(&mut self) -> &mut [Option<GossipFaceRow<Self::Numbers, Self::Debt>>] {
         &mut self.faces
     }
 }
@@ -602,7 +603,7 @@ where
 pub type GrownNodeSlot = NodeSlot<GrownLocators, GrownLinks>;
 
 /// A face row of [`GrowingGossipStore`].
-pub type GrownFaceSlot = Option<FaceRow<GrownNumbers, GrownDebt>>;
+pub type GrownFaceSlot = Option<GossipFaceRow<GrownNumbers, GrownDebt>>;
 
 /// The locators of a node row of [`GrowingGossipStore`]: as many as the node states, each held to
 /// the length a locator row of the fixed stores holds, so a node keeps the same locators in either.
@@ -768,11 +769,11 @@ impl GossipStore for GrowingGossipStore {
         &mut self.nodes
     }
 
-    fn faces(&self) -> &[Option<FaceRow<Self::Numbers, Self::Debt>>] {
+    fn faces(&self) -> &[Option<GossipFaceRow<Self::Numbers, Self::Debt>>] {
         &self.faces
     }
 
-    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers, Self::Debt>>] {
+    fn faces_mut(&mut self) -> &mut [Option<GossipFaceRow<Self::Numbers, Self::Debt>>] {
         &mut self.faces
     }
 
@@ -975,10 +976,10 @@ impl<'s> Owed<'s> {
         write(&mut sink).then(|| prefix_len + sink.position())
     }
 
-    /// Owe a dial of `zid` at the locators `locators` keeps: `false`, with nothing owed, when
-    /// a lent span has no room for it.
-    fn push_dial<L: KeptLocators>(&mut self, zid: &Zid, locators: &L) -> bool {
-        let kept = || (0..).map_while(|at| locators.get(at));
+    /// Owe a dial of `zid` at the locators `locators` keeps past the first `past`: `false`, with
+    /// nothing owed, when a lent span has no room for it.
+    fn push_dial<L: KeptLocators>(&mut self, zid: &Zid, locators: &L, past: usize) -> bool {
+        let kept = || (past..).map_while(|at| locators.get(at));
         let Ok(count) = u8::try_from(kept().count()) else {
             return false;
         };
@@ -1198,6 +1199,16 @@ impl<S: GossipStore, R: OwedRoom> OwingTable<S, R> {
             Some(room) => room.with(|owed| table.tell(face, owed, send)),
             None => table.owes_list(face),
         }
+    }
+
+    /// The dial of the node `zid` ended without reaching it, `last` of its locators still to be
+    /// dialled: the node is owed a dial at those. Whether the table holds locators of the node: a
+    /// node named by another holder of the lists is not the table's to name.
+    pub fn dial_ended(&mut self, zid: &[u8], last: usize) -> bool {
+        let table = &mut self.table;
+        self.room
+            .as_mut()
+            .is_some_and(|room| room.with(|owed| table.name_rest(zid, last, owed)))
     }
 
     /// Whether any node the table named is still to be dialled.
@@ -1529,7 +1540,7 @@ impl<S: GossipStore> GossipTable<S> {
         }
     }
 
-    fn face_row(&self, at: usize) -> Option<&FaceRow<S::Numbers, S::Debt>> {
+    fn face_row(&self, at: usize) -> Option<&GossipFaceRow<S::Numbers, S::Debt>> {
         self.store.faces().get(at).and_then(Option::as_ref)
     }
 
@@ -1540,7 +1551,7 @@ impl<S: GossipStore> GossipTable<S> {
             .position(|slot| slot.as_ref().is_some_and(|row| row.face == face))
     }
 
-    fn put_face(&mut self, slot: usize, row: FaceRow<S::Numbers, S::Debt>) {
+    fn put_face(&mut self, slot: usize, row: GossipFaceRow<S::Numbers, S::Debt>) {
         if let Some(place) = self.store.faces_mut().get_mut(slot) {
             let before = place.replace(row);
             if before.is_some_and(|before| before.owes) {
@@ -1594,7 +1605,7 @@ impl<S: GossipStore> GossipTable<S> {
             bump(&mut self.counts.neighbours_refused);
             return;
         };
-        let mut row = FaceRow {
+        let mut row = GossipFaceRow {
             face,
             zid: neighbour,
             linked: false,
@@ -1840,7 +1851,7 @@ impl<S: GossipStore> GossipTable<S> {
             let mut after = 0;
             while let Some((stamp, row)) = self.next_changed(kind, after) {
                 after = stamp;
-                self.name_to_dial(row, owed);
+                self.name_to_dial(row, usize::MAX, owed);
             }
         }
 
@@ -2069,11 +2080,25 @@ impl<S: GossipStore> GossipTable<S> {
         true
     }
 
+    /// Name the node `zid` to dial at the last `last` of its locators, where the dial at the one
+    /// before them ended without reaching it: upstream goes through all of a node's locators
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `for locator in locators {`). Nothing is owed for
+    /// a node the table no longer names to dial, nor where `last` is 0. Whether the table holds
+    /// locators of the node.
+    fn name_rest(&mut self, zid: &[u8], last: usize, owed: &mut Owed<'_>) -> bool {
+        let row = Zid::try_from(zid).ok().and_then(|zid| self.row_of(&zid));
+        let Some(row) = row else {
+            return false;
+        };
+        self.name_to_dial(row, last, owed);
+        self.node(row).is_some_and(|node| !node.locators.is_empty())
+    }
+
     /// Name the node of `row` to dial where upstream's gossip does
     /// (`zenoh/src/net/protocol/gossip.rs` @ `if self.autoconnect.should_autoconnect(zid, whatami) {`):
     /// not the session itself, nor a node it holds a face to, of a role its policy admits, and
-    /// advertising a locator.
-    fn name_to_dial(&mut self, row: usize, owed: &mut Owed<'_>) {
+    /// advertising a locator. It is named at the last `last` of its locators.
+    fn name_to_dial(&mut self, row: usize, last: usize, owed: &mut Owed<'_>) {
         let Some(node) = self.node(row) else {
             return;
         };
@@ -2090,10 +2115,12 @@ impl<S: GossipStore> GossipTable<S> {
         let Some(whatami) = node.whatami else {
             return;
         };
-        if !self.autoconnect.should_autoconnect(node.zid, whatami) || node.locators.is_empty() {
+        let kept = (0..).map_while(|at| node.locators.get(at)).count();
+        let last = last.min(kept);
+        if last == 0 || !self.autoconnect.should_autoconnect(node.zid, whatami) {
             return;
         }
-        if !owed.push_dial(&node.zid, &node.locators) {
+        if !owed.push_dial(&node.zid, &node.locators, kept - last) {
             bump(&mut self.counts.dials_unsent);
         }
     }
@@ -2963,7 +2990,7 @@ mod tests {
         let mut kept = FixedLocators::<1>::default();
         assert!(kept.keep("tcp/1.2.3.4:5"));
         let check = |mut owed: Owed<'_>| {
-            assert!(owed.push_dial(&Zid::from_slice(&zid(3)), &kept));
+            assert!(owed.push_dial(&Zid::from_slice(&zid(3)), &kept, 0));
             let used = owed.used();
             let read = owed.with_list(
                 1,
@@ -3150,7 +3177,7 @@ mod tests {
         let mut tight = [0u8; 32];
         table.face_up(5, hub_seen(&hub));
         let mut owed = Owed::new(&mut tight);
-        assert!(owed.push_dial(&Zid::from_slice(&zid(3)), &FixedLocators::<1>::default()));
+        assert!(owed.push_dial(&Zid::from_slice(&zid(3)), &FixedLocators::<1>::default(), 0));
         assert!(
             table.tell(5, &mut owed, |_| true),
             "owed until the dials are gone"
@@ -3389,8 +3416,8 @@ mod tests {
         let mut owed = Owed::new(&mut span);
         let mut kept = FixedLocators::<2>::default();
         assert!(kept.keep("tcp/1.2.3.4:5") && kept.keep("udp/1.2.3.4:5"));
-        assert!(owed.push_dial(&Zid::from_slice(&zid(3)), &kept));
-        assert!(owed.push_dial(&Zid::from_slice(&zid(4)), &FixedLocators::<2>::default()));
+        assert!(owed.push_dial(&Zid::from_slice(&zid(3)), &kept, 0));
+        assert!(owed.push_dial(&Zid::from_slice(&zid(4)), &FixedLocators::<2>::default(), 0));
         assert_eq!(
             named(&owed),
             [
@@ -3623,8 +3650,8 @@ mod tests {
         assert!(kept.keep("tcp/1.2.3.4:5"));
         let mut span = OwedSpan::over(vec![0u8; 256]);
         assert!(!span.owes());
-        assert!(span.with(|owed| owed.push_dial(&Zid::from_slice(&zid(2)), &kept)));
-        assert!(span.with(|owed| owed.push_dial(&Zid::from_slice(&zid(3)), &kept)));
+        assert!(span.with(|owed| owed.push_dial(&Zid::from_slice(&zid(2)), &kept, 0)));
+        assert!(span.with(|owed| owed.push_dial(&Zid::from_slice(&zid(3)), &kept, 0)));
         let zids: Vec<Vec<u8>> = span.dials().map(|dial| dial.zid().to_vec()).collect();
         assert_eq!(zids, [zid(2), zid(3)]);
         span.clear();
@@ -3650,7 +3677,7 @@ mod tests {
             let mut kept = FixedLocators::<1>::default();
             assert!(kept.keep("tcp/1.2.3.4:5"));
             let room = owing.room.as_mut().expect("the room is held");
-            assert!(room.with(|owed| owed.push_dial(&Zid::from_slice(&zid(2)), &kept)));
+            assert!(room.with(|owed| owed.push_dial(&Zid::from_slice(&zid(2)), &kept, 0)));
             owing.table_mut().face_up(5, hub_seen(&zid(3)));
             assert!(owing.owes_dials() && owing.table().owes_list(5));
 
@@ -3661,7 +3688,7 @@ mod tests {
             assert!(!owing.owes_dials());
 
             let room = owing.room.as_mut().expect("the room is back");
-            assert!(room.with(|owed| owed.push_dial(&Zid::from_slice(&zid(4)), &kept)));
+            assert!(room.with(|owed| owed.push_dial(&Zid::from_slice(&zid(4)), &kept, 0)));
             let mut told = 0;
             assert!(!owing.tell(5, |list| {
                 told = list.len();

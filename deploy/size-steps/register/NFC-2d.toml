@@ -4,6 +4,8 @@ section = "10"
 status = "branch"
 branch = "router-tree-1225"
 change = "I5b4587c720f92a1eccb4fc5e8d25ac4155239cd3"
+# Step 4 stands on the queues of step 3: a destination with no room holds copies on the heap
+# (`EgressQueue`), and a session made a node after its open may take none.
 families = ["declare", "peers"]
 cases = ["*"]
 owner = "router-swap-1223"
@@ -14,8 +16,8 @@ after = ["NFC-2c"]
 # NFC-2c set for the finished replacement, a future interest 272 to 159, a subscriber of a mesh 261
 # to 151. Whether a key is declared at all is one lookup of the tree, where it was one a table.
 # Owed still from NFC-2a: a key found or missed by its text costs 20 to 25 instructions more than
-# the map before it. A row is reached through the levels of its leaves; the rows over the
-# reservation of step 4 lie in one span and are reached by their number.
+# the map before it, and this part adds 39 and 16. It is a condition of the end of step 3 (the note,
+# section 10).
 deletes = [
   "a KeyexprIndex, its tree and hasher, for each store of the clients and the interests",
   "Tables::advertised_tokens' index of regions and KeyexprIndex::keyexprs_of",

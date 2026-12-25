@@ -163,10 +163,9 @@ was inside the host's spread between runs of one tree.
    which waits for room between its fragments, is sent (phase 6 makes that wait a task).
 
    **3b, the other state.** Each of the forwarder's other fields is the lock its use asks for. The pending-query
-   table (`pending`) is written by every query a face routes and by the tick, so it is a `PlainMutex`; its fan
-   target (`QueryFan`) is an `Arc`, which keeps what its last-out gate (`into_inner`, upstream's) promises
-   under threads: of two branches that drop the last two references at once, exactly one is told it was the
-   last. The interceptor chains and the multicast group state (`mcast_groups`, `mcast_group_members`,
+   table (`pending`) is written by every query a face routes and by the tick, so it is a `PlainMutex`; the
+   count of a query's branches is a field of its row and is moved under that lock, so of two branches that end
+   at once exactly one is told it was the last, as upstream's `into_inner` tells it. The interceptor chains and the multicast group state (`mcast_groups`, `mcast_group_members`,
    `group_subs`, `mcast_link`) are read on every message and written by configuration, so they are
    `PlainRwLock`s; their per-keyexpr caches are filled on a miss on the data path, so they are `PlainMutex`es
    taken after the chain they were computed from (the order is interceptor chain, then cache, and
@@ -259,7 +258,7 @@ was inside the host's spread between runs of one tree.
    `read_gate`, which drained every destination and swept them itself. One face's task did that once; a
    task per face did it once per gated face on every notice, each pass under the queues' locks. Now:
    - a link's room wakes the loop only (`room_waker`), and the loop's `woken` makes the one pass;
-   - each face has its own `Notify` (`FaceMarks::gate`), and `release_gates` wakes, with a
+   - each face has its own `Notify` (`FaceMark::gate`), and `release_gates` wakes, with a
      permit, exactly the faces whose last gate it took away; a face still gated on another destination
      or on the pool is not woken;
    - `read_gate` only reads the gate. The drain is the loop's (on a notice and at the tick, 100 ms) and

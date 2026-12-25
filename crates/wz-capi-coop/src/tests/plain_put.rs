@@ -566,17 +566,17 @@ fn a_plain_put_through_a_write_filter_marks_its_send_on_each_face() {
     });
 }
 
-/// How many face sends of a plain put were written from the head its publisher's plain way made.
+/// How many face sends of a put a take kept were written from the head its publisher's plain way
+/// made: none in a build that keeps no put.
 fn planned(engine: &IpEngine) -> usize {
     engine.takes.planned.load(Ordering::SeqCst)
 }
 
 /// A put on a declared key that brings nothing of its own is written from the head its plain way
-/// made when the publisher stated it: each face send of it counts as planned, and each reaches the
-/// router. A way the caller gives (`put_plain_filtered`) on the same key is written from that head
-/// too. CONTROL: a way kept on the literal key has none, and its put is still sent. Turned red by a
-/// plain way that keeps no head, by a given way that does not take its row's head, or by a send
-/// that writes the head for a key its link does not name by the declaration.
+/// made when the publisher stated it, once the first of them kept it: each reaches the router. A way
+/// the caller gives (`put_plain_filtered`) on the same key is written from its key. CONTROL: a way
+/// kept on the literal key has no head, and its put is still sent. Turned red by a plain way that
+/// keeps no head, or by a plan kept for a way that has none.
 #[test]
 fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
     each_seed(|seed| {
@@ -612,8 +612,8 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
         }
         assert_eq!(
             planned(&engine) - before,
-            3,
-            "each put is written from its head"
+            if cfg!(wz_prepared_puts) { 2 } else { 0 },
+            "each put after the first, which keeps the plan, is written from its head"
         );
         sim.reads_until(&engine, "the router to receive the puts", || {
             router.seen(|s| s.pushes) == 3
@@ -626,8 +626,8 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
         );
         assert_eq!(
             planned(&engine) - before,
-            1,
-            "a way the caller gives on the plan's key is written from its row's head"
+            0,
+            "a way the caller gives on the plan's key is written from its key"
         );
         let before = planned(&engine);
         engine.keep_write_filter_plain(
@@ -645,88 +645,6 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
         );
         sim.reads_until(&engine, "the router to receive every put", || {
             router.seen(|s| s.pushes) == 5
-        });
-    });
-}
-
-/// A publish with options of a publisher whose plan its declare made is written from the plan's
-/// head, whether the options leave it a plain put or bring an attachment, which is written after
-/// that head: each counts as planned and reaches the router. CONTROL: the same publish made by no
-/// publisher (`publish_on_wire_all`) is written from its parts and still sent. Turned red by a
-/// publish that does not take its publisher's plan, or by one with a body that does not.
-#[cfg(not(feature = "shared-key-ids"))]
-#[test]
-fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        let hold = engine
-            .acquire_keyexpr("demo/y")
-            .expect("a session with ids left declares");
-        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
-        let filter = filter_named(&*engine, "demo/y", &wire);
-        sim.reads_until(&engine, "the router to see the Interest", || {
-            router.seen(|s| s.interests) > 0
-        });
-        router.send(Command::DeclareSubscriber(1, "demo/**"));
-        sim.reads_until(&engine, "the filter to open", || {
-            !engine.write_filter_active(filter)
-        });
-        let params = PublishOptions::put()
-            .plain_put_params()
-            .expect("a plain put");
-        engine.keep_write_filter_plain(
-            filter,
-            Some((
-                wz_session_core::publish_options::QosLevels::of_plain(&params),
-                wire.declared(),
-            )),
-        );
-
-        let before = planned(&engine);
-        let options = PublishOptions::put();
-        for _ in 0..2 {
-            assert!(matches!(
-                engine.publish_filtered(
-                    filter,
-                    b"v",
-                    wz_capi_port::FilteredWrite::Options(&options)
-                ),
-                FilteredPut::Sent(Ok(_))
-            ));
-        }
-        assert_eq!(
-            planned(&engine) - before,
-            2,
-            "each publish is written from its publisher's plan"
-        );
-
-        let before = planned(&engine);
-        assert!(engine
-            .publish_on_wire_all("demo/y", &wire, b"v", &options)
-            .is_ok());
-        assert_eq!(
-            planned(&engine),
-            before,
-            "CONTROL: no publisher's plan, no head"
-        );
-        let attached = PublishOptions::put().with_attachment(b"a");
-        assert!(matches!(
-            engine.publish_filtered(
-                filter,
-                b"v",
-                wz_capi_port::FilteredWrite::Options(&attached)
-            ),
-            FilteredPut::Sent(Ok(_))
-        ));
-        assert_eq!(
-            planned(&engine) - before,
-            1,
-            "a publish with a body is written after its publisher's head"
-        );
-        sim.reads_until(&engine, "the router to receive every publish", || {
-            router.seen(|s| s.pushes) == 4
         });
     });
 }
@@ -838,7 +756,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
             .is_some());
         assert_eq!(put(), FilteredPut::NotPlain, "CONTROL: withdrawn");
         assert!(engine
-            .change_write_filter(filter, |held| (held.state_plain(), None))
+            .change_write_filter(filter, |held| (held.state_plain(false), None))
             .is_some());
         assert_eq!(put(), FilteredPut::Sent(Ok(0)), "stated again");
         assert_eq!(
@@ -858,7 +776,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
         }
         let whole = filter_on(&engine, "demo/y");
         assert!(engine
-            .change_write_filter(whole, |held| (held.state_plain(), None))
+            .change_write_filter(whole, |held| (held.state_plain(false), None))
             .is_some());
         assert!(!engine.plan_state(whole).0, "a key named whole keeps none");
     });
@@ -1032,6 +950,7 @@ fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
                             wz_session_core::publish_options::WriteOwn {
                                 levels: wz_session_core::qos::OwnLevels::of(states),
                                 body,
+                                asks: None,
                             }
                         )
                     ),
@@ -1266,8 +1185,8 @@ fn the_puts_of_a_publisher_are_written_from_its_plan_while_it_stands() {
         );
         assert_eq!(
             planned(&engine) - heads_before,
-            4,
-            "every put is written from the head"
+            if cfg!(wz_prepared_puts) { 3 } else { 0 },
+            "every put a take kept is written from the head"
         );
 
         let params = PublishOptions::put()
@@ -1500,7 +1419,7 @@ fn a_write_that_brings_a_body_is_sent_from_its_plan() {
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let kept = |payload: RunRef<'_>, own: WriteOwn<'_>| {
-            engine.publish_kept_own(filter, &payload, super::bare_facts(), &own)
+            engine.publish_kept_own(filter, &payload, super::bare_facts(), &own.kept())
         };
         assert_eq!(
             kept(b"v".into(), super::brings(&put)),
@@ -1543,8 +1462,31 @@ fn a_write_that_brings_a_body_is_sent_from_its_plan() {
             Some(Ok(0)),
             "a put after it"
         );
+        assert!(engine
+            .change_write_filter(filter, |held| (held.state_plain(true), None))
+            .is_some());
+        let taking = |own| {
+            let bare = wz_capi_port::FilteredWrite::Bare(super::bare_facts(), own);
+            engine.publish_filtered(filter, b"v", bare)
+        };
+        assert_eq!(
+            taking(WriteOwn::NONE),
+            FilteredPut::NotPlain,
+            "a payload alone is not all such an entity sends"
+        );
+        assert_eq!(taking(super::brings(&put)), FilteredPut::Sent(Ok(0)));
+        assert_eq!(
+            engine.publish_kept(filter, b"v", super::bare_facts()),
+            None,
+            "nor is it sent from the plan"
+        );
+        assert_eq!(
+            kept(b"v".into(), super::brings(&put)),
+            Some(Ok(0)),
+            "CONTROL: which stands"
+        );
         sim.reads_until(&engine, "the router to receive every write sent", || {
-            router.seen(|s| s.pushes) == 6
+            router.seen(|s| s.pushes) == 8
         });
     });
 }
@@ -2248,7 +2190,7 @@ fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
 /// puts: the first with the link whole (the CONTROL: sent, no reason); the second once the link's
 /// writer is lost (`Sim::lose_writes_to`), whose leg's own write in its call is dropped and
 /// closes the face's gate; the third, whose leg finds the link's sends closed. Turned red by a leg
-/// settled as sent although its link ended within the call that sent it (`LinkLeg::settle_on`
+/// settled as sent although its link ended within the call that sent it (`ReportedLegs::settle_on`
 /// reading the link's sends only for a send it took nothing of), by a leg that settles a send its
 /// link took nothing of with its sends closed as any other, or by a put whose link ended within
 /// it answered other than the session's policy says (`leg_failure` on a writer gone).
@@ -2372,7 +2314,7 @@ fn a_put_looks_its_write_filters_row_up_once() {
         );
 
         let options = PublishOptions::put();
-        let (before, heads) = (filter_rows(&engine), planned(&engine));
+        let before = filter_rows(&engine);
         assert!(matches!(
             engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
             FilteredPut::Sent(Ok(_))
@@ -2382,13 +2324,6 @@ fn a_put_looks_its_write_filters_row_up_once() {
             1,
             "a put with options looks it up once"
         );
-        if cfg!(not(feature = "shared-key-ids")) {
-            assert_eq!(
-                planned(&engine) - heads,
-                1,
-                "and is written from the head its decision read"
-            );
-        }
 
         let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let before = filter_rows(&engine);
@@ -2559,7 +2494,7 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
             .with_reliability(Reliability::BestEffort)
             .plain_put_params()
             .expect("a plain put");
-        assert!(!params.reliable, "the premise: a best-effort way");
+        assert!(!params.send.reliable, "the premise: a best-effort way");
         let (_hold, filter) = way_sent_by(&sim, &engine, &router, "demo/x", params);
 
         let before = plans(&engine);
@@ -2891,6 +2826,12 @@ fn a_put_its_write_filter_holds_back_is_counted() {
             FilteredPut::Suppressed
         );
         assert_eq!(engine.held_back_puts(), 4, "each held-back put is counted");
+        assert!(engine.holds_back(filter), "asked before it is made");
+        assert_eq!(engine.held_back_puts(), 5, "and counted by the answer");
+        assert!(
+            !engine.may_be_kept(filter),
+            "no plan of a filter that holds"
+        );
         router.send(Command::DeclareSubscriber(1, "demo/**"));
         sim.reads_until(&engine, "the filter to open", || {
             !engine.write_filter_active(filter)
@@ -2899,7 +2840,8 @@ fn a_put_its_write_filter_holds_back_is_counted() {
             engine.put_plain_filtered(filter, b"v", &params),
             FilteredPut::Sent(Ok(0))
         );
-        assert_eq!(engine.held_back_puts(), 4, "a put that is sent is not");
+        assert!(!engine.holds_back(filter), "a filter that is open");
+        assert_eq!(engine.held_back_puts(), 5, "a put that is sent is not");
     });
 }
 

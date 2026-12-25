@@ -672,7 +672,7 @@ impl Told {
         keyexpr: &str,
         peer: Option<SessionZid>,
     ) -> bool {
-        if keyexpr.len() > caps::MAX_KEYEXPR_BYTES {
+        if keyexpr.len() > self.key.capacity() {
             return false;
         }
         self.key.clear();
@@ -1237,6 +1237,8 @@ const _: () = assert!(
 );
 
 impl<W: DeclWatchCallback> DeclSink for WatchObserver<W> {
+    type Own = ();
+
     fn on_declared(&mut self, decl: &dyn DeclView) {
         heard(
             &self.watches,

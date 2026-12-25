@@ -4,7 +4,8 @@
 """R<landing> (no register item) -- the forms of the queue's open items, compiled at the queue's tip.
 
     queue_forms.py --start           start a judgment apart from the caller, and end
-    queue_forms.py --ask             judge now, in this process
+    queue_forms.py --ask             judge now, and wait for it
+    queue_forms.py --judge <commit>  the judging, asked by --ask of the copy of main at that commit
     queue_forms.py --watch <item>    wait here until the item is red and nobody was told: say it, exit 5
     queue_forms.py --show            what is known of the items, red ones whole
     queue_forms.py --selftest
@@ -13,14 +14,14 @@
 
 Two items that change no line of each other merge without a conflict and may not compile together:
 one takes a method away and the other adds a call of it, or each adds the same import at a place of its
-own. Neither author's build shows it, and git does not. The integrator's gate 1l does, once the second item
-is at the front, and returns it there after the whole of its wait.
+own. Neither author's build shows it, and git does not. The compile of main's forms (postsubmit_forms.py) does, once
+the second item has landed and main is red with it.
 
 ## What is judged
 
 The queue's tip, not an item: main, and every open item merged onto it in the queue's order as the
-integrator merges them (land_preflight.py's merges, drivers and refusals). The forms are gate 1l's,
-asked and compiled by gate 1l's judge (leg_forms.judged_span): the first leg_forms.LAND_FIRST of the
+integrator merges them (land_preflight.py's merges, drivers and refusals). The forms are asked
+and compiled by leg_forms.judged_span: the first leg_forms.LAND_FIRST of the
 change from the tip that was judged last to the tip with the items submitted since. So a run asks for the
 new items' forms alone, over everything ahead of them, and items submitted while one runs are judged
 together by the next. An item that conflicts is left out and is the queue's to return; one known red is
@@ -46,11 +47,17 @@ One runs at a time in a clone, and one more waits for it, which reads the queue 
 an item is never missed and a third call has nothing to add. The units ask for the lowest band of the
 fleet (BX_PRIORITY), below the integrator's judgment.
 
+The judging is main's own code. A submission's worktree moves to another commit as soon as the next item is made in
+it, and a judgment may wait an hour for its turn. So what is started there says when it is loaded (`started`),
+reads nothing of that tree after it, and hands the judging to a worktree of its own, moved to main (`own_copy`, locked so
+that no sweep takes it). Main is read again once the queue is: an item that landed in between is in neither, and
+the judging then ends 7 and is asked again at the main that holds it.
+
 The tip is a commit of the clone under refs/wz/queue-forms/tip, moved by each run and pushed nowhere: bx
 sends a commit of the repository, and one no ref names is git's to throw away.
 
 Exit codes: 0 answered, or started; 2 usage, or the queue or git could not be read; 5 (--watch) the item
-is red. A red found by --ask is data and exits 0.
+is red; 7 (--judge) main is no longer that commit. A red found by --ask is data and exits 0.
 """
 
 from __future__ import annotations
@@ -60,6 +67,8 @@ import contextlib
 import dataclasses
 import json
 import os
+import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -74,14 +83,26 @@ import lane_graph  # noqa: E402
 import leg_forms  # noqa: E402
 import preflight_shapes  # noqa: E402, F401 -- leg_forms reads it later, when the checkout may have moved
 import row_table  # noqa: E402, F401 -- as above
+import tool_memory  # noqa: E402
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, GitTree, git, repo_env, scratch_objects  # noqa: E402
 from land_preflight import Queued  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-EXIT_OK, EXIT_USAGE, EXIT_RED = 0, 2, 5
+#: What the selftest reads of the tree (changed_gate_selftests.py): the toolchain of the compiler it starts. Declared so
+#: that a landing which changes a module this one imports runs it first. One gave `land_preflight._touched` another
+#: argument and changed nothing here, and what judges a form that broke ended in a TypeError on main.
+ARM_READS = {"--selftest": ("rust-toolchain.toml", "scripts/host-bench/opcount_agree.py")}
+EXIT_OK, EXIT_USAGE, EXIT_RED, EXIT_MOVED = 0, 2, 5, 7
 #: The directory of the verdicts in the clone's common git directory, and its files.
 HOME = "wz-queue-forms"
 VERDICTS, LOG, RUNNING, WAITING, TOLD = "verdicts.json", "log", "running.lock", "waiting.lock", "told"
+#: Where the worktrees the judges run in are, below the clone's main checkout, and this one's name there. scripts/land.sh
+#: asks its `--show`.
+COPIES, COPY = (".claude", "worktrees"), "queue-forms"
+#: The descriptor a judgment started apart says it is loaded on, and how long who started it waits for the word.
+LOADED_ENV, LOADED_SECS = "WZ_FORMS_LOADED_FD", 20.0
+#: How often a judgment is asked again for a main that moved under it.
+TRIES = 5
 #: Where the clone keeps main as this reads it, and the tip it compiled last.
 MAIN_REF, TIP_REF = "refs/wz/queue-forms/main", "refs/wz/queue-forms/tip"
 #: The band a judgment that holds no landing asks for: the lowest of the fleet's registry, which waits for every other
@@ -287,7 +308,8 @@ def judge(root: Path, base: str, queue: list[Queued], doc: dict, now: float, clo
             say(step.item, PASSED, f"{len(got.chosen)} form(s)")
         return out
     # Asked of the preflight without a program to ask further: what it cannot say is that out/** is not whole.
-    changed = sorted(preflight._touched(root, base, stacked.tip))
+    with scratch_objects(root):
+        changed = sorted(preflight._touched(root, base, stacked.tip, {}))
     stale = bool(preflight.ungenerated(root, changed, stacked.tip, None, None)[1])
     tips = [stacked.start, *(s.commit for s in stacked.new)]
     where = starts_failing(root, tips, [f for _, f, _ in got.broke], run)
@@ -320,8 +342,8 @@ def red_lines(row: dict) -> list[str]:
     for form in row["forms"]:
         lines += [f"  {form['unit']}", f"    command: {form['command']}",
                   f"    first error: {form['error'] or 'none printed'}"]
-    return lines + ["  the item is still in the queue: the integrator's gate 1l returns it when its turn comes, unless "
-                    "an item ahead that it does not compile with is returned first",
+    return lines + ["  the item is still in the queue and lands when its turn comes, and main is then red with it: take it "
+                    "back (bx --land-cancel) and submit it with the fix, or submit the fix behind it",
                     "  to see it: git show refs/wz/queue-forms/tip, or merge main and the items ahead into the branch"]
 
 
@@ -357,7 +379,46 @@ def turn(at: Path) -> Iterator[bool]:
         yield True
 
 
-def ask(root: Path) -> int:
+def submodules_of(copy: Path) -> None:
+    """The submodules of the worktree `copy` at the commits its checkout records, as bx lays a commit out from it."""
+    program = preflight.find_bx("bx-wt")
+    if program is None:
+        raise GitError("no bx-wt on PATH or in ~/.local/bin: it moves the submodules with the commit")
+    done = subprocess.run([program, "submodules", "--owned", str(copy)], stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, check=False)
+    if done.returncode != 0:
+        raise GitError(f"bx-wt submodules --owned {copy} ended {done.returncode}: {(done.stderr or done.stdout).strip()[-300:]}")
+
+
+def own_copy(root: Path, name: str, tip: str, submodules: Callable[[Path], None] = submodules_of) -> Path:
+    """The worktree `name` of the clone at `tip`: made the first time, moved after that, and made again where git cannot
+    move it (a move that was ended leaves its lock). Who holds the `turn` it is the copy of alone moves it."""
+    common = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip())
+    copy = common.parent.joinpath(*COPIES, name)
+    unhooked = ("-c", "core.hooksPath=/dev/null")
+    try:
+        if not (copy / ".git").is_file():
+            raise GitError("no worktree is there")
+        git(copy, *unhooked, "checkout", "-q", "--detach", "--force", tip)
+    except GitError:
+        shutil.rmtree(copy, ignore_errors=True)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        # Twice: over the entry of a worktree that is gone, and over that entry's lock.
+        git(root, *unhooked, "worktree", "add", "-q", "--force", "--force", "--detach", "--lock", "--reason",
+            f"the copy the {name} judge runs in (scripts/lib/queue_forms.py, own_copy)", str(copy), tip)
+    submodules(copy)
+    return copy
+
+
+def fetched_main(root: Path, ref: str) -> str:
+    """Main as its remote holds it now, kept under `ref`."""
+    git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE,
+        f"+refs/heads/{preflight.TARGET}:{ref}")
+    return git(root, "rev-parse", ref).decode().strip()
+
+
+def ask(root: Path, submodules: Callable[[Path], None] = submodules_of) -> int:
+    """Wait for the turn, and have the queue judged by main's own copy of this file."""
     at = home(root)
     at.mkdir(exist_ok=True)
     os.environ.setdefault("BX_PRIORITY", BAND)
@@ -365,29 +426,74 @@ def ask(root: Path) -> int:
         if not mine:
             print("queue-forms: one judgment runs and one waits for it, which reads the queue then")
             return EXIT_OK
-        bx = preflight.find_bx()
-        queue, why = preflight.read_queue(root, bx) if bx else (None, "no bx on PATH or at ~/.local/bin/bx")
-        if queue is None:
-            print(f"queue-forms: the queue was not read: {why}", file=sys.stderr)
-            return EXIT_USAGE
-        try:
-            git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE,
-                f"+refs/heads/{preflight.TARGET}:{MAIN_REF}")
-            preflight.fetch_items(root, queue)
-            base = git(root, "rev-parse", MAIN_REF).decode().strip()
-            keep(at, judge(root, base, queue, read(at), time.time(), time.monotonic))
-        except (GitError, preflight.TookTooLong, subprocess.CalledProcessError) as err:
-            print(f"queue-forms: the queue's tip was not judged: {err}", file=sys.stderr)
-            return EXIT_USAGE
+        for _ in range(TRIES):
+            try:
+                base = fetched_main(root, MAIN_REF)
+                copy = own_copy(root, COPY, base, submodules)
+            except (GitError, OSError) as err:
+                print(f"queue-forms: the queue's tip was not judged: {err}", file=sys.stderr)
+                return EXIT_USAGE
+            code = subprocess.run([sys.executable, "-I", "-B", str(copy / "scripts/lib/queue_forms.py"), "--judge", base],
+                                  cwd=copy, stdin=subprocess.DEVNULL, check=False).returncode
+            if code != EXIT_MOVED:
+                return code
+        print(f"queue-forms: the queue's tip was not judged: main moved {TRIES} times under it", file=sys.stderr)
+        return EXIT_USAGE
+
+
+def judge_queue(root: Path, base: str) -> int:
+    """The queue's open items on main at `base`, whose copy `root` is."""
+    at = home(root)
+    bx = preflight.find_bx()
+    queue, why = preflight.read_queue(root, bx) if bx else (None, "no bx on PATH or at ~/.local/bin/bx")
+    if queue is None:
+        print(f"queue-forms: the queue was not read: {why}", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        if fetched_main(root, MAIN_REF) != base:
+            return EXIT_MOVED
+        preflight.fetch_items(root, queue)
+        keep(at, judge(root, base, queue, read(at), time.time(), time.monotonic))
+    except (GitError, preflight.TookTooLong, subprocess.CalledProcessError) as err:
+        print(f"queue-forms: the queue's tip was not judged: {err}", file=sys.stderr)
+        return EXIT_USAGE
     return EXIT_OK
+
+
+def started(argv: list[str], root: Path, log: Path, secs: float = LOADED_SECS) -> str:
+    """Start a python program apart from the caller, its words in `log`, and wait until it is `loaded`: the tree it was
+    started from may be moved then. "" when it is, else what came of it; one that only waits for memory runs on."""
+    told, tells = os.pipe()
+    with open(log, "a", encoding="utf-8") as said:
+        child = subprocess.Popen([sys.executable, "-I", "-B", *argv], cwd=root, stdin=subprocess.DEVNULL, stdout=said,
+                                 stderr=said, start_new_session=True, pass_fds=(tells,), env={**os.environ, LOADED_ENV: str(tells)})
+    os.close(tells)
+    try:
+        if not select.select([told], [], [], secs)[0]:
+            return f"it is not loaded after {secs:.0f} s"
+        if os.read(told, 1):
+            return ""
+    finally:
+        os.close(told)
+    return f"it ended {child.wait()} before it was loaded"
+
+
+def loaded() -> None:
+    """Tell who started this program that it reads nothing more of the tree it was started from."""
+    said = os.environ.pop(LOADED_ENV, "")
+    if said.isdigit():
+        with contextlib.suppress(OSError):
+            os.write(int(said), b".")
+            os.close(int(said))
 
 
 def start(root: Path) -> int:
     at = home(root)
     at.mkdir(exist_ok=True)
-    with open(at / LOG, "a", encoding="utf-8") as said:
-        subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--ask"], cwd=root,
-                         stdin=subprocess.DEVNULL, stdout=said, stderr=said, start_new_session=True)
+    why = started([str(Path(__file__).resolve()), "--ask"], root, at / LOG)
+    if why:
+        print(f"queue-forms: the compile of the queue's tip was started and {why}; its log is {at / LOG}", file=sys.stderr)
+        return EXIT_USAGE
     print(f"queue-forms: the queue's tip is compiled apart from this call; its log is {at / LOG}")
     return EXIT_OK
 
@@ -595,6 +701,44 @@ def selftest() -> int:
                     expect("one runs, one waits and a third has nothing to add", mine and not third)
         with turn(at) as again:
             expect("a turn that ended is free", again)
+
+        # Whose code judges: main's, whose own program says here what it was asked, while the caller's tree has another.
+        says = ("import pathlib, sys\nat = pathlib.Path.cwd()\nsaid = at.parents[2] / '.git/said'\n"
+                "print(*sys.argv[1:], pathlib.Path(__file__).resolve() == at / 'scripts/lib/queue_forms.py', file=open(said, 'a'))\n"
+                "sys.exit(STATUS)\n")
+        git(root, "remote", "add", preflight.REMOTE, str(root))
+        laid: list[Path] = []
+
+        def asked_at(status: str) -> tuple[str, int, list[str]]:
+            tip = on(main, {"scripts/lib/queue_forms.py": says.replace("STATUS", status)})
+            git(root, "branch", "-f", preflight.TARGET, tip)
+            git(root, "checkout", "-q", "--detach", main)
+            (root / ".git/said").unlink(missing_ok=True)
+            with open(os.devnull, "w", encoding="utf-8") as none, contextlib.redirect_stderr(none):
+                code = ask(root, laid.append)
+            return tip, code, (root / ".git/said").read_text(encoding="utf-8").splitlines()
+
+        tip, code, words = asked_at("0")
+        # Red if the tree of a submission, which moves on, judges the queue.
+        expect("the queue is judged by main's program, in the judge's own copy of it",
+               (code, words) == (EXIT_OK, [f"--judge {tip} True"]) and laid == [root.joinpath(*COPIES, COPY)]
+               and git(root, "rev-parse", "HEAD").decode().strip() == main, (code, words, laid))
+        tip, code, words = asked_at(f"{EXIT_MOVED} if said.read_text().count('judge') < 3 else 0")
+        expect("a main that moved under a judging is asked again", (code, words) == (EXIT_OK, [f"--judge {tip} True"] * 3), (code, words))
+        tip, code, words = asked_at(str(EXIT_MOVED))
+        expect("and not without end", (code, len(words)) == (EXIT_USAGE, TRIES), (code, words))
+        expect("how a judging ended is said", asked_at(str(EXIT_USAGE))[1] == EXIT_USAGE)
+
+        # Who starts a judgment hears that it is loaded, or that it ended before it was.
+        slow = Path(scratch) / "slow.py"
+        slow.write_text(f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\nimport queue_forms\n"
+                        "if 'broken' in sys.argv:\n    sys.exit(3)\nif 'deaf' not in sys.argv:\n    queue_forms.loaded()\n"
+                        "sys.stdin.read()\n", encoding="utf-8")
+        log = Path(scratch) / "log"
+        # Red if the caller goes on, and moves its tree, before the program has read what it runs.
+        expect("a program that loaded is said so", started([str(slow)], root, log) == "")
+        expect("one that ended before it is said with its status", "ended 3" in started([str(slow), "broken"], root, log))
+        expect("and so is one that never says it", "ended 0" in started([str(slow), "deaf"], root, log))
     print(f"queue_forms selftest: {cases} cases pass")
     return 0
 
@@ -605,6 +749,7 @@ def main(argv: list[str]) -> int:
     for flag in ("--start", "--ask", "--show", "--selftest"):
         what.add_argument(flag, action="store_true")
     what.add_argument("--watch", metavar="ITEM")
+    what.add_argument("--judge", metavar="COMMIT")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
@@ -612,6 +757,8 @@ def main(argv: list[str]) -> int:
         return start(ROOT)
     if args.ask:
         return ask(ROOT)
+    if args.judge:
+        return judge_queue(ROOT, args.judge)
     if args.watch:
         return watch(ROOT, args.watch)
     print("\n".join(show(read(home(ROOT)))) or "queue-forms: no item was judged in this clone")
@@ -619,7 +766,6 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    import tool_memory
-
     tool_memory.hold(__file__)
+    loaded()
     sys.exit(main(sys.argv[1:]))

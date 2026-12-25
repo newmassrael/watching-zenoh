@@ -16,10 +16,12 @@
  * A primitive the program leaves NULL is answered unsupported and changes nothing. A function may
  * write why it failed into its detail, NUL-terminated. A function that makes an entity stores the
  * program's own pointer for it, which the library hands back to every later call on the entity and
- * to release; a function that ends an entity and answers anything but ok has changed nothing, and
- * the entity stays. Texts the library passes are NUL-terminated and live for the call; byte
- * strings are a pointer and a length, the pointer NULL when the field is absent. An optional
- * number the library passes is -1 when absent.
+ * to release. A function that ends an entity is given the place of that pointer: when it answers
+ * anything but ok the entity stays under its handle, unless the function wrote NULL there because
+ * the entity is over all the same, as after an undeclaration that failed and took it. Texts the
+ * library passes are NUL-terminated and live for the call; byte strings are a pointer and a
+ * length, the pointer NULL when the field is absent. An optional number the library passes is -1
+ * when absent.
  *
  * The program's callbacks report what the implementation did through the wzut_observe_* functions,
  * from any thread: each only stamps it and queues it, and the library's thread sends it.
@@ -74,11 +76,14 @@ typedef struct {
     int8_t reliability;
 } wzut_publisher_declare;
 
+/* A timestamp is there where timestamp_id has data: its NTP64 time, and the id of the node that
+ * stamped it, 1 to 16 bytes in the order of the wire, the last not 0. */
 typedef struct {
     wzut_bytes payload;
     const char *encoding;
     wzut_bytes attachment;
-    wzut_bytes sample_timestamp;
+    uint64_t timestamp_time;
+    wzut_bytes timestamp_id;
 } wzut_publisher_put;
 
 typedef struct {
@@ -122,16 +127,16 @@ typedef struct {
     void *context;
     int (*session_open)(void *context, wzut_observer *observer, uint64_t handle,
                         const wzut_session_open *request, void **session, wzut_detail *detail);
-    int (*session_close)(void *context, void *session, wzut_detail *detail);
+    int (*session_close)(void *context, void **session, wzut_detail *detail);
     /* Writes at most 16 bytes of the zenoh id and their count. */
     int (*session_zid)(void *context, void *session, uint8_t zid[16], size_t *zid_len,
                        wzut_detail *detail);
     int (*keyexpr_declare)(void *context, void *session, const char *keyexpr, void **keyexpr_out,
                            wzut_detail *detail);
-    int (*keyexpr_undeclare)(void *context, void *keyexpr, wzut_detail *detail);
+    int (*keyexpr_undeclare)(void *context, void **keyexpr, wzut_detail *detail);
     int (*publisher_declare)(void *context, void *session, const wzut_publisher_declare *request,
                              void **publisher, wzut_detail *detail);
-    int (*publisher_undeclare)(void *context, void *publisher, wzut_detail *detail);
+    int (*publisher_undeclare)(void *context, void **publisher, wzut_detail *detail);
     int (*publisher_put)(void *context, void *publisher, const wzut_publisher_put *request,
                          wzut_detail *detail);
     int (*publisher_delete)(void *context, void *publisher, wzut_bytes attachment,
@@ -143,23 +148,23 @@ typedef struct {
     int (*subscriber_declare)(void *context, void *session, wzut_observer *observer,
                               uint64_t handle, const wzut_subscriber_declare *request,
                               void **subscriber, wzut_detail *detail);
-    int (*subscriber_undeclare)(void *context, void *subscriber, wzut_detail *detail);
+    int (*subscriber_undeclare)(void *context, void **subscriber, wzut_detail *detail);
     /* A queryable reports each query with wzut_observe_query under handle. */
     int (*queryable_declare)(void *context, void *session, wzut_observer *observer,
                              uint64_t handle, const wzut_queryable_declare *request,
                              void **queryable, wzut_detail *detail);
-    int (*queryable_undeclare)(void *context, void *queryable, wzut_detail *detail);
+    int (*queryable_undeclare)(void *context, void **queryable, wzut_detail *detail);
     int (*query_reply)(void *context, void *query, const wzut_query_reply *request,
                        wzut_detail *detail);
     /* Ends the query with its final reply. */
-    int (*query_end)(void *context, void *query, wzut_detail *detail);
+    int (*query_end)(void *context, void **query, wzut_detail *detail);
     /* A get reports each reply with wzut_observe_reply and its end with wzut_observe_reply_end,
      * under handle. */
     int (*get)(void *context, void *session, wzut_observer *observer, uint64_t handle,
                const wzut_get *request, void **get, wzut_detail *detail);
     int (*token_declare)(void *context, void *session, const char *keyexpr, void **token,
                          wzut_detail *detail);
-    int (*token_undeclare)(void *context, void *token, wzut_detail *detail);
+    int (*token_undeclare)(void *context, void **token, wzut_detail *detail);
     /* Returns an entity a reset or a new hello takes back; never NULL. */
     void (*release)(void *context, uint8_t kind, void *entity);
 } wzut_adapter;
@@ -175,14 +180,16 @@ typedef struct {
 } wzut_identity;
 
 /* sample_kind: 0 put, 1 delete; priority -1 when the implementation gives none. An absent
- * encoding, attachment or timestamp has a NULL data. */
+ * encoding or attachment has a NULL data, and so has the timestamp_id of a sample with no timestamp;
+ * the zeros an API fills an id's width with may stand at the end of one. */
 typedef struct {
     uint8_t sample_kind;
     wzut_bytes keyexpr;
     wzut_bytes payload;
     wzut_bytes encoding;
     wzut_bytes attachment;
-    wzut_bytes sample_timestamp;
+    uint64_t timestamp_time;
+    wzut_bytes timestamp_id;
     int32_t priority;
 } wzut_sample;
 
@@ -196,10 +203,11 @@ void wzut_observe_reply(wzut_observer *observer, uint64_t get, wzut_bytes keyexp
                         wzut_bytes payload, bool is_error);
 void wzut_observe_reply_end(wzut_observer *observer, uint64_t get);
 
-/* Listens on listen_address (host:port, an interface other than the one under test), takes one
- * connection of the lower tester and answers it with adapter until the lower tester closes it,
- * the callbacks' queue holding queue_capacity observations. Returns 0 when the lower tester closed
- * the connection; -1, with why on stderr, when an argument is refused or the connection failed.
+/* Listens on listen_address (host:port, an interface other than the one under test; or "-", the
+ * listening socket the program was started with as its standard input), takes one connection of
+ * the lower tester and answers it with adapter until the lower tester closes it, the callbacks'
+ * queue holding queue_capacity observations. Returns 0 when the lower tester closed the
+ * connection; -1, with why on stderr, when an argument is refused or the connection failed.
  * Every entity is released before it returns. */
 int wzut_serve(const wzut_adapter *adapter, const wzut_identity *identity,
                const char *listen_address, size_t queue_capacity);

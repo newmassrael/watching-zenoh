@@ -735,8 +735,9 @@ LAYOUT_ARMS = {
 # one arm its build statement states (`thread_arm_findings`).
 RELEASE_PROFILES = (wz_config.PACKAGE_PICO_PROFILE.stem, "host-peer-ext-admin-st")
 # The single-threaded arm of a host profile: the multi-threaded profile it is, with
-# `THREAD_SWITCH` off and what implies it left out, and the doors of `THREAD_ARM_DOORS` with it, and
-# nothing else (the selftest holds each pair to that difference): the second all-doors library, its
+# `THREAD_SWITCH` off and what implies it left out, and the doors of `THREAD_ARM_DOORS` with it, the
+# features the declaration turns on where one of those is off (`off_features` of
+# deploy/wz-config.toml), and nothing else (the selftest holds each pair to that difference): the second all-doors library, its
 # like-for-like twin, and the single-threaded arm of the build with every extension on
 # (configs/profiles/host-peer-all.conf).
 THREAD_ARMS = {
@@ -6927,7 +6928,7 @@ def commit_tree(commit: str, root: pathlib.Path = ROOT) -> Iterator[CommitTree]:
         at = ("-C", str(root))
         if subprocess.run(git_command(*at, "cat-file", "-e", f"{commit}^{{commit}}"), env=made.env,
                           capture_output=True).returncode != 0:
-            made.step(git_command(*at, "fetch", "--no-tags", "--depth", "1", "origin", commit), root)
+            made.step(git_command(*at, "fetch", "--refmap=", "--no-tags", "--depth", "1", "origin", commit), root)
         made.step(git_command(*at, "worktree", "add", "--detach", str(made.tree), commit), root)
         if kconfig_pin(made.tree) != kconfig_pin(root):
             raise Refusal(f"commit {commit[:12]} pins another Kconfig interpreter than this tree, which would read "
@@ -13130,16 +13131,20 @@ def selftest() -> int:
         expect("the package and its twin are layout arms of the base pair",
                {LIKE_PROFILE, wz_config.PACKAGE_PICO_PROFILE.stem} <= set(LAYOUT_ARMS))
         # Each single-threaded arm is its multi-threaded profile with the threading switch off and
-        # what implies it left out: its features that profile's without them, its limits and policies
-        # the same, so the line of one changed alone is a finding.
+        # what implies it left out: its features that profile's without them and with what the
+        # declaration turns on in a build without each, its limits and policies the same, so the line
+        # of one changed alone is a finding.
         for arm, multi_profile in THREAD_ARMS.items():
             arm_plan, multi_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, multi_profile)
             of_the_arm = {feature for feature in multi_plan["features"] if feature in twin_decl["caps"]
                           and (feature in THREAD_ARM_DOORS
                                or THREAD_SWITCH in wz_config.closure(twin_decl["caps"], {feature}))}
-            differ = set(arm_plan["features"]) ^ (set(multi_plan["features"]) - of_the_arm)
+            turned_on = {feature for off in of_the_arm
+                         for feature in twin_decl["caps"][off].get("off_features", {}).get("pico", [])}
+            differ = set(arm_plan["features"]) ^ ((set(multi_plan["features"]) - of_the_arm) | turned_on)
             expect(f"{arm} is {multi_profile} without {THREAD_SWITCH}, what implies it and "
-                   f"{sorted(THREAD_ARM_DOORS)}, and nothing else "
+                   f"{sorted(THREAD_ARM_DOORS)}, with what the declaration turns on without them "
+                   f"({sorted(turned_on)}), and nothing else "
                    f"({sorted(differ)} differ, the environment {'the same' if arm_plan['env'] == multi_plan['env'] else 'not'})",
                    THREAD_SWITCH in multi_plan["features"] and THREAD_SWITCH not in arm_plan["features"]
                    and not differ and arm_plan["env"] == multi_plan["env"])

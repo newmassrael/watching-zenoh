@@ -27,11 +27,7 @@ use crate::session_drive::{
     BodyPlace, KeepDial, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
     SessionLinks, WaitOn,
 };
-use crate::stream_link::{SockFamily, StreamEnds, StreamFlow, StreamSocket, Taken};
-
-/// The longest an open that waits for its connection waits, in microseconds: the connect timeout
-/// of a zenoh-pico session. A dial a session begins waits for nothing and is timed by it.
-const OPEN_WAIT_US: u64 = 10_000_000;
+use crate::stream_link::{SockFamily, StreamEnds, StreamFlow, StreamSocket, Taken, OPEN_WAIT_US};
 
 /// One connected socket of a family, as a platform reads and writes it: what a [`SockStream`]
 /// holds. Only the one thread that drives the link touches it.
@@ -188,12 +184,20 @@ impl<T: FamilySocket> StreamSocket for SockStream<T> {
         self.socket.wait_writable(timeout_us)
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, T::Error> {
+    fn try_read_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, T::Error> {
         self.socket.try_read(buf)
     }
 
     fn shutdown(&self) {
         self.socket.shutdown();
+    }
+
+    fn holds_sent(&self) -> bool {
+        self.family.holds_sent()
     }
 
     fn input_wait(&self) -> Option<WaitOn> {

@@ -402,7 +402,7 @@ impl KeptReply {
         // once it lies where it is read. A part a take emptied out of `src` is empty in the copy,
         // as zenoh-pico's copy of a reply copies what the reply holds.
         unsafe {
-            SampleMarshal::write_over(core::ptr::addr_of_mut!((*marshal).sample), &mut *parts);
+            SampleMarshal::write_over(core::ptr::addr_of_mut!((*marshal).sample), &*parts);
             core::ptr::addr_of_mut!((*marshal).is_ok).write(src.is_ok);
             #[cfg(feature = "unstable-api")]
             core::ptr::addr_of_mut!((*marshal).replier).write(src.replier);
@@ -1272,7 +1272,7 @@ fn lend_value<'a>(
     attachment: &'a MovedBytes,
     encoding: &'a Option<crate::encoding::OwnedEncoding>,
     fallback: Option<EncodingRef<'a>>,
-    source_info: &'a Option<wz_session_core::sample::SourceInfo>,
+    source_info: Option<wz_session_core::sample::SourceRef<'a>>,
 ) {
     let lent = |slot: &'a MovedBytes| match slot {
         Ok(Some(bytes)) => bytes.flat().unwrap_or_default(),
@@ -1287,7 +1287,7 @@ fn lend_value<'a>(
             schema: None,
         });
     query.parts.value = Some((encoding, lent(payload)));
-    query.parts.source_info = source_info.as_ref();
+    query.parts.source_info = source_info;
     query.parts.attachment = lent(attachment);
 }
 
@@ -1308,19 +1308,21 @@ unsafe fn adopted(callback: *mut z_moved_closure_reply_t) -> Result<CReplyClosur
 /// What a query's options moved in of its value, taken once, first, so it is let go of on every
 /// path: the payload and its encoding, the attachment and the source info. The cancellation token
 /// is taken beside it ([`taken_token`]), the engine's to keep past the query it lends.
-struct Moved {
+struct Moved<'o> {
     payload: MovedBytes,
     attachment: MovedBytes,
     encoding: Option<crate::encoding::OwnedEncoding>,
-    source_info: Option<wz_session_core::sample::SourceInfo>,
+    /// Read where the options hold it.
+    source_info: Option<wz_session_core::sample::SourceRef<'o>>,
 }
 
-impl Moved {
+impl Moved<'_> {
     /// Take what `at` holds: `None` where the options move no part of a value in, as zenoh-pico's
     /// door drops nothing of a null field, so a get that carries no value makes no record of one.
     ///
     /// # Safety
-    /// Each pointer of `at` is null or a moved value of its kind this crate produced.
+    /// Each pointer of `at` is null or a moved value of its kind this crate produced, its source
+    /// info null or a valid one that is not written while what is taken stands.
     #[inline(always)]
     unsafe fn take(at: MovedAt) -> Option<Self> {
         if at.holds_no_value() {
@@ -1403,7 +1405,7 @@ impl Moved {
             &self.attachment,
             &self.encoding,
             fallback,
-            &self.source_info,
+            self.source_info,
         );
     }
 }
@@ -1428,18 +1430,22 @@ unsafe fn taken_token(at: MovedAt) -> Option<TokenRef> {
     }
 }
 
-/// The selector parameters `parameters` points at, `len` bytes; none for a null pointer.
+/// The selector parameters `parameters` points at, `len` bytes; none for a null pointer of no
+/// length, and `Z_EINVAL` for one with a length, which each get answers once its session and its
+/// key are read (cell `z_get_with_parameters_substr 3 null`).
 ///
 /// # Safety
 /// `parameters` must be null or readable for `len` bytes, for as long as the slice is used.
-pub(crate) unsafe fn parameters_in<'a>(
+unsafe fn parameters_in<'a>(
     parameters: *const core::ffi::c_char,
     len: usize,
-) -> &'a [u8] {
-    if parameters.is_null() || len == 0 {
-        &[]
+) -> Result<&'a [u8], ZResult> {
+    if len == 0 {
+        Ok(&[])
+    } else if parameters.is_null() {
+        Err(Z_EINVAL)
     } else {
-        core::slice::from_raw_parts(parameters.cast::<u8>(), len)
+        Ok(core::slice::from_raw_parts(parameters.cast::<u8>(), len))
     }
 }
 
@@ -1525,9 +1531,9 @@ impl OnSession {
         let target_peer = self.addressed?;
         let links = self.links.admitted_links()?;
         // SAFETY: the caller's: a live loan or null.
-        let handle = unsafe { crate::session::session_handle(self.zs) }.ok_or(Z_ERR_NULL)?;
+        let handle = unsafe { crate::session::session_of(self.zs) }?;
         // SAFETY: the caller's: a live loan or null.
-        let keyexpr = unsafe { crate::keyexpr::keyexpr_str(self.keyexpr) }.ok_or(Z_EINVAL)?;
+        let keyexpr = unsafe { crate::keyexpr::key_of(self.keyexpr) }?;
         Ok(AskedOn {
             target_peer,
             node_fallback: self.fallback,
@@ -1603,14 +1609,15 @@ fn door_refused(ext: crate::get_end::GetExt) -> Result<(), ZResult> {
 ///
 /// # Safety
 /// The session and the key `on` names are null or live loans; `options` is null or a live
-/// struct whose moved fields are null or moved values this crate produced; `parameters` is the
-/// caller's; `callback` is null or a valid moved reply closure; the door's half of a told get,
+/// struct whose moved fields are null or moved values this crate produced; `parameters` is null or
+/// readable for `parameters_len` bytes; `callback` is null or a valid moved reply closure; the door's half of a told get,
 /// when `ext` names one, stands for the call.
 #[inline(never)]
 pub(crate) unsafe fn get_on_session(
     on: OnSession,
     options: *mut z_get_options_t,
-    parameters: &[u8],
+    parameters: *const core::ffi::c_char,
+    parameters_len: usize,
     callback: *mut z_moved_closure_reply_t,
     ext: crate::get_end::GetExt,
 ) -> ZResult {
@@ -1640,6 +1647,8 @@ pub(crate) unsafe fn get_on_session(
     or_answer!(door_refused(ext));
     // SAFETY: the caller's.
     let asked = or_answer!(unsafe { on.asked() });
+    // SAFETY: the caller's.
+    let parameters = or_answer!(unsafe { parameters_in(parameters, parameters_len) });
     // SAFETY: the caller's: a live loan.
     let wire = unsafe { wire_key_of(&*on.keyexpr, EngineHold::as_ref(asked.engine)) };
     write_query(query, parameters);
@@ -1690,13 +1699,14 @@ pub(crate) unsafe fn get_on_session(
 ///
 /// # Safety
 /// `querier` is null or a live loaned querier; `options` is null or a live struct whose moved
-/// fields are null or moved values this crate produced; `parameters` is the caller's;
-/// `callback` is null or a valid moved reply closure.
+/// fields are null or moved values this crate produced; `parameters` is null or readable for
+/// `parameters_len` bytes; `callback` is null or a valid moved reply closure.
 #[inline(never)]
 pub(crate) unsafe fn get_on_querier(
     querier: *const crate::querier::z_loaned_querier_t,
     options: *mut crate::querier::z_querier_get_options_t,
-    parameters: &[u8],
+    parameters: *const core::ffi::c_char,
+    parameters_len: usize,
     callback: *mut z_moved_closure_reply_t,
 ) -> ZResult {
     // SAFETY: the caller's: null or a live struct of this door.
@@ -1709,6 +1719,8 @@ pub(crate) unsafe fn get_on_querier(
     // SAFETY: the caller's: a live loaned querier or null.
     let handle = or_answer!(unsafe { crate::querier::querier_of(querier) });
     let engine = or_answer!(handle.asked());
+    // SAFETY: the caller's.
+    let parameters = or_answer!(unsafe { parameters_in(parameters, parameters_len) });
     let querier = handle.entity();
     // SAFETY: the querier stands for the call, on the session `engine` holds.
     let wire = unsafe { querier.wire(&engine) };
@@ -1850,7 +1862,8 @@ pub unsafe extern "C" fn z_get_with_parameters_substr(
         get_on_session(
             OnSession::of(zs, keyexpr),
             options,
-            parameters_in(parameters, parameters_len),
+            parameters,
+            parameters_len,
             callback,
             crate::get_end::GetExt::NONE,
         )
@@ -2608,7 +2621,10 @@ mod tests {
         fn record(&self) -> ReplyRef<'_> {
             ReplyRef {
                 responder: self.responder,
-                source_info: self.source.as_ref(),
+                source_info: self
+                    .source
+                    .as_ref()
+                    .map(wz_session_core::sample::SourceInfo::view),
                 ..ReplyRef::new(1, "demo/answered", self.kind, b"v")
             }
         }
@@ -2961,7 +2977,7 @@ mod tests {
         assert!(own.is_some(), "the encoding is moved in");
         let mut query = defaults();
         write_query(&mut query, params_in);
-        lend_value(&mut query, &held, &attachment, &own, None, &None);
+        lend_value(&mut query, &held, &attachment, &own, None, None);
         let parts = query.parts;
         let (carried, payload) = parts.value.expect("a get states its value");
         let bytes_of = |slot: &MovedBytes| match slot {
@@ -3045,7 +3061,10 @@ mod tests {
         let none: MovedBytes = Ok(None);
         let mut query = stated;
         write_query(&mut query, b"a=1");
-        lend_value(&mut query, &none, &none, &None, None, &source_info);
+        let lent = source_info
+            .as_ref()
+            .map(wz_session_core::sample::SourceInfo::view);
+        lend_value(&mut query, &none, &none, &None, None, lent);
         assert_eq!(query.allowed_destination, Locality::SessionLocal);
         assert_eq!(query.parts.target, Some(QueryTarget::AllComplete));
         assert_eq!(
@@ -3055,7 +3074,7 @@ mod tests {
         assert_eq!(query.parts.timeout_ms, 1_234);
         assert_eq!(query.parts.parameters, b"a=1");
         assert!(query.parts.anyke);
-        assert_eq!(query.parts.source_info, source_info.as_ref());
+        assert_eq!(query.parts.source_info, lent);
         assert_eq!(
             query.parts.qos,
             QosLevel::from_parts(Priority::RealTime, CongestionControl::Drop, true)
@@ -3078,7 +3097,7 @@ mod tests {
         let none: MovedBytes = Ok(None);
         let sent = |held: &Option<crate::encoding::OwnedEncoding>| {
             let mut query = QueryAsk::PLAIN;
-            lend_value(&mut query, &none, &none, held, Some(fallback), &None);
+            lend_value(&mut query, &none, &none, held, Some(fallback), None);
             query
                 .parts
                 .value
@@ -3152,6 +3171,34 @@ mod tests {
             .holds_no_value(),
             "CONTROL: a token is no part of a value"
         );
+    }
+
+    /// A get lends the source its options name from where the options hold it, and a source of the
+    /// null zid is none. Turned red by a source copied, or by the null one sent.
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_get_lends_the_source_its_options_name() {
+        let mut source = crate::pubsub::z_source_info_t::empty();
+        let asked = |source: &crate::pubsub::z_source_info_t| {
+            let at = MovedAt {
+                source_info: source,
+                ..MovedAt::NONE
+            };
+            // SAFETY: a live source, and nothing else moved in.
+            let moved = unsafe { Moved::take(at) };
+            let mut query = QueryAsk::PLAIN;
+            Moved::lend(&moved, &mut query, None);
+            query
+                .parts
+                .source_info
+                .map(|source| (source.zid.as_ptr(), source.zid.len(), source.eid, source.sn))
+        };
+        assert_eq!(asked(&source), None, "the null source names none");
+        source._source_id.zid.id[0] = 0x21;
+        source._source_id.eid = 7;
+        source._source_sn = 9;
+        let at = source._source_id.zid.id.as_ptr();
+        assert_eq!(asked(&source), Some((at, 16, 7, 9)));
     }
 
     /// The parameters a get with `parameters` and `accept_replies` sends, in one piece.
@@ -3288,7 +3335,7 @@ mod tests {
         let none: MovedBytes = Ok(None);
         let mut query = stated;
         write_query(&mut query, parameters);
-        lend_value(&mut query, &none, &none, &None, None, &None);
+        lend_value(&mut query, &none, &none, &None, None, None);
         read(query)
     }
 
@@ -3624,7 +3671,7 @@ mod tests {
                 core::ptr::null_mut(),
             )
         };
-        assert_eq!(code, Z_ERR_NULL, "an empty slot is no session");
+        assert_eq!(code, Z_EINVAL, "an empty slot is no session");
         assert_eq!(DROPS.load(Ordering::SeqCst), 2, "its closure let go once");
 
         // SAFETY: the session is live and owned here, and given up by this call.
@@ -4187,16 +4234,18 @@ mod tests {
         assert_eq!(in_use(), before - 1);
     }
 
-    /// The parameters a get reads: none for a null pointer or a zero length, the bytes otherwise.
+    /// The parameters a get reads: none for a zero length, the bytes otherwise, and a refusal for a
+    /// null pointer with a length. Turned red by `parameters_in` reading that one as none.
     #[test]
     fn a_gets_parameters_are_read_where_they_lie() {
         let text = b"a=1;b=2\0";
         let ptr = text.as_ptr().cast::<core::ffi::c_char>();
         // SAFETY: `text` is NUL-terminated and readable for its length.
         unsafe {
-            assert_eq!(parameters_in(core::ptr::null(), 3), b"");
-            assert_eq!(parameters_in(ptr, 0), b"");
-            assert_eq!(parameters_in(ptr, 3), b"a=1");
+            assert_eq!(parameters_in(core::ptr::null(), 3), Err(Z_EINVAL));
+            assert_eq!(parameters_in(core::ptr::null(), 0), Ok(&b""[..]));
+            assert_eq!(parameters_in(ptr, 0), Ok(&b""[..]));
+            assert_eq!(parameters_in(ptr, 3), Ok(&b"a=1"[..]));
         }
     }
 

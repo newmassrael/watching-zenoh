@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 24cb77e14bf5353f620243bfade5521a2eeefb6d7c0fbe09ddd4fcc4cadc0432
+// source-hash: 534a28231cc8ed3afd84823625305e840f1ae7eefb92fcafedb1aef389c0bed7
 // source: tmp_upper.scxml
 // SCE-MAP: tmp_upper.scxml:11 :: _forge_body
 
@@ -786,7 +786,8 @@ fn decode_record_tmp_ind_sample(c: &mut SceCursor<'_>) -> Result<tmp_ind_sample:
     let mut held_payload: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
     let mut held_encoding: Option<::sce_forge_runtime::codec::SceString<255, ::sce_forge_runtime::portable::Inline>> = None;
     let mut held_attachment: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
-    let mut held_sample_timestamp: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
+    let mut held_timestamp_time: Option<u64> = None;
+    let mut held_timestamp_id: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
     let mut held_priority: Option<u64> = None;
     for _ in 0..count {
         match cbor::read_text(c, None)? {
@@ -832,12 +833,19 @@ fn decode_record_tmp_ind_sample(c: &mut SceCursor<'_>) -> Result<tmp_ind_sample:
                 }
                 held_attachment = Some(::sce_forge_runtime::codec::SceBytes::<4096, ::sce_forge_runtime::portable::Inline>::from_slice(cbor::read_bytes(c, Some(4096))?)?);
             }
-            "sample_timestamp" => {
+            "timestamp_time" => {
                 // A key given twice is not one map entry.
-                if held_sample_timestamp.is_some() {
+                if held_timestamp_time.is_some() {
                     return Err(CodecError::CborDuplicateKey);
                 }
-                held_sample_timestamp = Some(::sce_forge_runtime::codec::SceBytes::<4096, ::sce_forge_runtime::portable::Inline>::from_slice(cbor::read_bytes(c, Some(4096))?)?);
+                held_timestamp_time = Some(cbor::read_uint(c)?);
+            }
+            "timestamp_id" => {
+                // A key given twice is not one map entry.
+                if held_timestamp_id.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_timestamp_id = Some(::sce_forge_runtime::codec::SceBytes::<4096, ::sce_forge_runtime::portable::Inline>::from_slice(cbor::read_bytes(c, Some(4096))?)?);
             }
             "priority" => {
                 // A key given twice is not one map entry.
@@ -856,7 +864,8 @@ fn decode_record_tmp_ind_sample(c: &mut SceCursor<'_>) -> Result<tmp_ind_sample:
         payload: held_payload.ok_or(CodecError::CborRequiredKeyMissing)?,
         encoding: held_encoding,
         attachment: held_attachment,
-        sample_timestamp: held_sample_timestamp,
+        timestamp_time: held_timestamp_time,
+        timestamp_id: held_timestamp_id,
         priority: held_priority,
     })
 }
@@ -871,7 +880,10 @@ fn encode_record_tmp_ind_sample<S: SceSink + ?Sized>(w: &mut S, record: &tmp_ind
     if record.attachment.is_some() {
         count += 1;
     }
-    if record.sample_timestamp.is_some() {
+    if record.timestamp_time.is_some() {
+        count += 1;
+    }
+    if record.timestamp_id.is_some() {
         count += 1;
     }
     if record.priority.is_some() {
@@ -898,9 +910,13 @@ fn encode_record_tmp_ind_sample<S: SceSink + ?Sized>(w: &mut S, record: &tmp_ind
     cbor::write_uint(w, record.subscriber)?;
     cbor::write_text(w, "sample_kind")?;
     cbor::write_uint(w, u64::from(record.sample_kind.to_underlying()))?;
-    if let Some(value) = &record.sample_timestamp {
-        cbor::write_text(w, "sample_timestamp")?;
+    if let Some(value) = &record.timestamp_id {
+        cbor::write_text(w, "timestamp_id")?;
         cbor::write_bytes(w, value.as_slice())?;
+    }
+    if let Some(value) = &record.timestamp_time {
+        cbor::write_text(w, "timestamp_time")?;
+        cbor::write_uint(w, *value)?;
     }
     Ok(())
 }
@@ -916,7 +932,7 @@ fn check_record_tmp_ind_sample(record: &tmp_ind_sample::TmpIndSamplePayload::<::
             return Err(CodecError::CborOutOfRange);
         }
     }
-    if let Some(value) = &record.sample_timestamp {
+    if let Some(value) = &record.timestamp_id {
         if value.len() > 4096 {
             return Err(CodecError::CborOutOfRange);
         }

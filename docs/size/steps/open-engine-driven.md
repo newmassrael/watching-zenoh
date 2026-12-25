@@ -331,6 +331,42 @@ assembly from 10,447 to 8,391 and the rest of the whole call 2,871 **M** (78e6ab
 cbb475cae40, other steps between them). A body that stops above its budget has to be paid by the
 declarations' writes in the tables, 6,711, or the dial, 3,912, and this table is then drawn again.
 
+### 7.3 The open's lost cells at main f3acc11be025, and what each step is expected to move
+
+The cells read **M** at f3acc11be025; the switch's column is a count over them and not a run.
+
+| cell | is **M** | the reference **M** | over | ST-8j4, ST-8j5 | the switch (OE-4) **E** | then |
+|---|---:|---:|---:|---:|---:|---|
+| `open/call` s2, single-threaded | 63,926 | 27,044 | 36,882 | 0 | 30,532 | lost by 3,488 |
+| `open/start` s2, single-threaded | 38,140 | 19,402 | 18,738 | 0 | 4,746 | won, if all of what moves lies in this phase |
+| `open/start` s1, single-threaded | 70,677 | 12,927 | 57,750 | 0 | no count: its stages are not read | open |
+| `open/prepare` s2, single-threaded | 28,040 | 10,716 | 17,324 | 0 | 28,040 | lost by 17,324 |
+| `open/prepare` s2, multi-threaded | 28,492 | 14,556 | 13,936 | 0 | 28,492 | lost by 13,936 |
+
+- The switch's column takes off the 33,394 of section 7.1, read at 673a74dc849: 21,381 of the
+  handshake and 12,013 of the declarations sent. Steps landed since may have made it smaller, and
+  the cell is then higher by as much.
+- The start's win is not the open's. `open/prepare` and `open/start` of s2 are 32,786 together under
+  the switch against the reference's 30,118, still over: what is left lies in the prepare.
+- **No step of this replacement moves `open/prepare`**; the pools, the config and the tables of
+  section 7.2 do.
+- ST-8j4 and ST-8j5 move none of these cells: ST-8j4 is of the frames, and no scene looks a node
+  up, which is what ST-8j5 writes in place.
+
+By what the instructions do **M**, ours against the reference's:
+
+| what | `open/call` s2, single | `open/prepare` s2, single | `open/prepare` s2, multi |
+|---|---:|---:|---:|
+| tables, names and public doors | 45,884 / 21,002 | 25,760 / 9,129 | 26,216 / 9,892 |
+| sequence numbers, reservation, socket | 9,287 / 1,513 | 697 / 374 | 739 / 375 |
+| the engine's turn | 3,354 / 2,273 | 77 / 691 | 97 / 724 |
+| messages written | 2,208 / 140 | 143 / 0 | 143 / 0 |
+| libc and locks | 2,275 / 1,747 | 1,230 / 495 | 1,162 / 3,103 |
+| the scene's own | 918 / 369 | 133 / 27 | 135 / 462 |
+
+The first two rows are 32,656 of the call's 36,882. Its largest function is 1,562, so no one body
+closes the cell.
+
 ## 8. The steps
 
 Each is one landing with its tests; the deltas of the images go to the step's file.
@@ -367,6 +403,23 @@ images, each with its pushed registers and its return address **M**:
 Against main `1c4cd2d0555` **M**: nostd -16, api -368, pdef -320, static RAM 0. The dial over the
 program's transport is in none of these images, so session 2's two paths are read apart
 (`session2-stack.md`, 9.3).
+
+### 8.2 OE-2b2: the name of a dial, once
+
+What a dial names of its endpoint beside its life's row, the text of one named apart and the node it
+is for, was moved as the dial was settled: out of the dial, into the link held for its handshake, and
+out of that into the frame that begins the handshake. `settle_dial` made two of the three, 128
+instructions **M** (30dba92ff3e), of a dial that names nothing apart too. The name now stays in the
+row's dial until a link is put in the face, which lets go of it as it did, and each reader takes it
+there: the handshake's settings and the stack a link rides are read of the endpoint's text, lent to
+the transport as a text (`Session::made_on`). A made link carries where it came from, a word.
+
+| frame, with its pushed registers and its return address | api | pdef | nostd |
+|---|---:|---:|---:|
+| `settle_dial` | 368 to 48 | 48 | 48 as before |
+
+By image, the step alone **E** (its branch's measure less the two steps under it): nostd +32,
+api -688, pdef -688; static RAM 0.
 
 ## 9. Completion
 

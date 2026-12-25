@@ -4,12 +4,52 @@
 //! What one thread pays for the router's tables: a write of an admission, a route found by the
 //! index and by a scan, a delivery's lookups of its faces, a declaration
 //! (`docs/router-table-snapshots.md`). What the faces' threads and the writers cost each other is
-//! measured by the module above, which runs both.
+//! `threads`'s, which runs both.
 //!
-//! MEASUREMENTS. Each prints the figures and asserts only the population behind them, and judges no
-//! time.
+//! MEASUREMENTS. Each prints its figures and the population they are of, and judges neither: figures
+//! whose population does not hold measured something else.
 
+use super::super::test_engine::TestLocks;
 use super::*;
+use crate::route_cache::TEST_KEYS;
+use std::time::Instant;
+
+mod threads;
+
+/// How long each write took, from the call to its return: the wait for the tables and the work.
+#[derive(Default)]
+struct Waits(Vec<Duration>);
+
+impl Waits {
+    fn time(&mut self, write: impl FnOnce()) {
+        let began = Instant::now();
+        write();
+        self.0.push(began.elapsed());
+    }
+
+    /// The count, the median, the 99th percentile and the longest, in microseconds.
+    fn line(&mut self) -> String {
+        self.0.sort_unstable();
+        let at = |q: usize| {
+            let index = (self.0.len() * q / 100).min(self.0.len().saturating_sub(1));
+            self.0.get(index).map_or(0, Duration::as_micros)
+        };
+        format!(
+            "n={} p50={}us p99={}us max={}us",
+            self.0.len(),
+            at(50),
+            at(99),
+            self.0.last().map_or(0, Duration::as_micros)
+        )
+    }
+}
+
+/// How many client faces the admission instrument brings up, as many as the starved router of
+/// the data-plane scaling tests admits.
+const ADMITTED: u64 = 2048;
+
+/// The admission instrument reports its writes in bands of this many faces.
+const BAND: u64 = 256;
 
 /// What a copy of `value` costs and what letting the copy go costs, the least of a few tries.
 fn copy_cost<T: Clone>(value: &T) -> (Duration, Duration) {
@@ -110,21 +150,16 @@ fn the_writes_of_an_admission_measured_against_the_faces_already_up() {
         }
         held.push((actions, sink));
     }
-    assert_eq!(
-        fwd.client_queryables_seen(),
-        ADMITTED as usize,
-        "every face's queryable is held"
-    );
-
     let (_, receiver) = &held[1];
     receiver.reset();
     let put =
         wz_session_core::push_build::build_push_literal("mesh/dev_1", b"x").expect("build push");
     bring(&fwd, FaceId(0), NetworkMessage::Push(Box::new(put)));
-    assert_eq!(
-        receiver.frame_count(),
-        1,
-        "a Put of the last face's key reached the face that subscribed it"
+    println!(
+        "table-sharing: population faces={ADMITTED} queryables_held={} puts_sent=1 \
+         given_to_the_subscriber={}",
+        fwd.client_queryables_seen(),
+        receiver.frame_count()
     );
 
     let structure = fwd.table_sharing().id();
@@ -253,9 +288,8 @@ fn bring_timed(
 /// and brings each memo to it, timed alone: a key no route meets (declared, then withdrawn), a key
 /// one route meets (a second face declaring it, then withdrawing it), and `mesh/**`, which meets
 /// every route. A miss is timed by routing every key into an emptied memo, and a hit by routing
-/// them again. The forms take turns, each turn starting at the next, in one process. Asserts its
-/// population: the memos keep the same number of routes after every write, the number the write
-/// leaves.
+/// them again. The forms take turns, each turn starting at the next, in one process. Prints its
+/// population: after how many writes a memo kept another number of routes than the write leaves.
 #[test]
 #[ignore = "a measurement of the routes a change reaches found by an index and by a scan \
             (docs/router-table-snapshots.md, section 6.9); run with --release --ignored \
@@ -296,13 +330,10 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
         for memo in &mut memos {
             bring_client_routes(memo, &store);
         }
-        let kept = |memos: &[Arc<ClientRoutes<FaceId, TestLocks>>; 4], want: usize, after: &str| {
-            for (memo, form) in memos.iter().zip(FORMS) {
-                assert_eq!(
-                    memo.len(),
-                    want,
-                    "keys={keys} form={form}: kept after {after}"
-                );
+        let mut kept_other = [0u64; 4];
+        let mut kept = |memos: &[Arc<ClientRoutes<FaceId, TestLocks>>; 4], want: usize| {
+            for (memo, other) in memos.iter().zip(&mut kept_other) {
+                *other += u64::from(memo.len() != want);
             }
         };
         let mut misses: [Vec<Duration>; 4] = Default::default();
@@ -315,7 +346,7 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
                     misses[f].push(route_every_key(&memos[f], &store, &tree, &names));
                     hits[f].push(route_every_key(&memos[f], &store, &tree, &names));
                 }
-                kept(&memos, keys as usize, "routing every key");
+                kept(&memos, keys as usize);
                 if change {
                     store.insert(&mut tree, FaceId(0), MEMO_WRITE_ID, wide, ());
                 } else {
@@ -324,7 +355,7 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
                 for f in order(turn + step as u64) {
                     writes[2][f].push(bring_timed(&mut memos[f], &store));
                 }
-                kept(&memos, 0, "a change of a key every route meets");
+                kept(&memos, 0);
             }
         }
         for f in order(0) {
@@ -346,7 +377,7 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
             for f in order(turn + 1) {
                 writes[0][f].push(bring_timed(&mut memos[f], &store));
             }
-            kept(&memos, keys as usize, "a change of a key no route meets");
+            kept(&memos, keys as usize);
 
             let reached = (turn * 7_919 % keys) as usize;
             let other = FaceId((reached as u64 + 1) % ADMITTED);
@@ -355,11 +386,7 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
             for f in order(turn) {
                 writes[1][f].push(bring_timed(&mut memos[f], &store));
             }
-            kept(
-                &memos,
-                keys as usize - 1,
-                "a change of a key one route meets",
-            );
+            kept(&memos, keys as usize - 1);
             for memo in &memos {
                 route_every_key(memo, &store, &tree, one);
             }
@@ -367,15 +394,16 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
             for f in order(turn + 1) {
                 writes[1][f].push(bring_timed(&mut memos[f], &store));
             }
-            kept(&memos, keys as usize - 1, "its withdrawal");
+            kept(&memos, keys as usize - 1);
             for memo in &memos {
                 route_every_key(memo, &store, &tree, one);
             }
         }
         for (f, form) in FORMS.into_iter().enumerate() {
             println!(
-                "route-memo: keys={keys} faces={ADMITTED} form={form} miss_per_route {} \
-                 hit_per_route {}",
+                "route-memo: keys={keys} faces={ADMITTED} form={form} \
+                 writes_that_kept_another_number={} miss_per_route {} hit_per_route {}",
+                kept_other[f],
                 nanos_line(&mut misses[f]),
                 nanos_line(&mut hits[f])
             );
@@ -401,21 +429,21 @@ const LOOKUP_WINDOWS: u64 = 6;
 /// What a delivery's lookups of its faces by id cost against the faces the router holds
 /// (`docs/router-table-snapshots.md`, section 6.9): `by_id` is a route that names its faces by id,
 /// whose every delivery finds each one in the version's face table and reads its tier, as the
-/// targeted fan-out did before its routes held their faces. `held_face` is the route as the client
-/// leg keeps it now ([`HeldFace`]), whose delivery reads each face's tier and its closed mark where
-/// the route holds them, as `fan_out_to_held_faces` and `egress_held` do.
+/// targeted fan-out did before its routes named seats. `seated` is the route as the client leg
+/// keeps it now ([`FaceSeat`]), whose delivery reads each face's tier in its seat, as
+/// `fan_out_to_held_faces` does.
 ///
 /// Client faces come up [`BAND`] at a time to [`ADMITTED`], and at each band a route of each fan-out
 /// in [`DELIVERY_FAN_OUTS`] is spread over the faces up. The two forms take turns over
 /// [`LOOKUP_WINDOWS`] windows each, in one process; a window delivers [`LOOKUPS_A_WINDOW`] face
 /// visits. Prints the median and the spread of the nanoseconds a delivery took in each form.
-/// Asserts its population: every face of the route is found, in its tier, on every delivery.
+/// Prints its population: the visits that found their face in its tier, of those made.
 #[test]
 #[ignore = "a measurement of what a delivery's lookups of its faces by id cost against the faces \
             held (docs/router-table-snapshots.md, section 6.9); run with --release --ignored \
             --nocapture on a build host"]
 fn the_face_lookups_of_a_delivery_measured_against_the_faces_held() {
-    const FORMS: [&str; 2] = ["by_id", "held_face"];
+    const FORMS: [&str; 2] = ["by_id", "seated"];
     let fwd = RouterForwarder::new(zid(0x01));
     let structure = fwd.table_sharing().id();
     let mut held = Vec::new();
@@ -433,13 +461,14 @@ fn the_face_lookups_of_a_delivery_measured_against_the_faces_held() {
             .filter(|fan_out| *fan_out <= up)
         {
             let ids: Vec<FaceId> = (0..fan_out).map(|n| FaceId(n * up / fan_out)).collect();
-            let faces: Vec<HeldFace<TestFace, TestLocks>> = ids
+            let seats: Vec<FaceSeat> = ids
                 .iter()
-                .map(|id| HeldFace::of(*id, &tables.faces[id]))
+                .map(|id| tables.faces.seat_of(id).expect("the face is held"))
                 .collect();
-            let tier = faces[0].tier;
+            let tier = tables.faces.held(ids[0]).runtime.tier;
             let deliveries = LOOKUPS_A_WINDOW / fan_out;
             let mut took: [Vec<Duration>; 2] = Default::default();
+            let mut found_in_tier = [0u64; 2];
             for window in 0..LOOKUP_WINDOWS {
                 let forms = if window % 2 == 0 { [0, 1] } else { [1, 0] };
                 for form in forms {
@@ -449,27 +478,30 @@ fn the_face_lookups_of_a_delivery_measured_against_the_faces_held() {
                         if form == 0 {
                             for id in std::hint::black_box(&ids) {
                                 found += u64::from(
-                                    tables.faces.get(id).is_some_and(|state| state.tier == tier),
+                                    tables
+                                        .faces
+                                        .get(id)
+                                        .is_some_and(|state| state.runtime.tier == tier),
                                 );
                             }
                         } else {
-                            for face in std::hint::black_box(&faces) {
-                                found += u64::from(face.tier == tier && !face.is_closed());
+                            for seat in std::hint::black_box(&seats) {
+                                // SAFETY: the seats were read of `tables`, held since.
+                                let face = unsafe { tables.faces.seated(*seat) };
+                                found += u64::from(face.tier == tier);
                             }
                         }
                     }
                     took[form].push(began.elapsed() / deliveries as u32);
-                    assert_eq!(
-                        found,
-                        deliveries * fan_out,
-                        "every face of the route is found in its tier on every delivery"
-                    );
+                    found_in_tier[form] += found;
                 }
             }
             for (form, name) in FORMS.into_iter().enumerate() {
                 println!(
                     "face-lookups: structure={structure} faces_up={up} fan_out={fan_out} \
-                     form={name} per_delivery {}",
+                     form={name} found_in_tier={}/{} per_delivery {}",
+                    found_in_tier[form],
+                    LOOKUP_WINDOWS * deliveries * fan_out,
                     nanos_line(&mut took[form])
                 );
             }
@@ -492,8 +524,8 @@ const CHURN_PER_FRAME: [usize; 2] = [1, 64];
 /// behind every declaration that came before it.
 ///
 /// That the tables keep nothing of a declaration withdrawn, so that the cost has nothing to grow
-/// with, is `a_declaration_withdrawn_leaves_nothing_on_the_heap`'s; this asserts the population:
-/// every queryable declared was withdrawn.
+/// with, is `a_declaration_withdrawn_leaves_nothing_on_the_heap`'s; this prints the population:
+/// how many queryables are held once every one declared was withdrawn.
 #[test]
 #[ignore = "a measurement of the declarations one face can bring the router a second; run with \
             --release --ignored --nocapture on a build host"]
@@ -540,15 +572,11 @@ fn the_declarations_of_one_face_measured_against_their_count() {
             let cost = began.elapsed() / u32::try_from(total).expect("a total fits");
             println!(
                 "declaration-churn: structure={} per_frame={per_frame} declarations={total} \
-                 per_declaration={}ns per_second={:.0}",
+                 held_after={} per_declaration={}ns per_second={:.0}",
                 fwd.table_sharing().id(),
+                fwd.client_queryables_seen(),
                 cost.as_nanos(),
                 1e9 / cost.as_nanos().max(1) as f64,
-            );
-            assert_eq!(
-                fwd.client_queryables_seen(),
-                0,
-                "every queryable declared was withdrawn"
             );
         }
     }

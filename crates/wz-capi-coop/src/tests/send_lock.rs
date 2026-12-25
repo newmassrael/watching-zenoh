@@ -29,7 +29,7 @@ fn quiet() -> wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback> {
 /// so its own let go takes none. Turned red by a let go that reads no tell (`SendTell` left out of
 /// `SendHeld`), or a read that leaves none (`Session::try_send_for_read`); a read that waits for
 /// the lock never returns, its holder being the test's own thread.
-#[cfg(all(feature = "std", wz_owes_answers))]
+#[cfg(all(feature = "std", not(wz_in_place)))]
 #[test]
 fn a_read_that_finds_the_send_lock_held_is_told_by_its_holder_as_it_lets_go() {
     let router = Router::start(CatchAll::None);
@@ -147,6 +147,46 @@ fn a_close_on_another_thread_waits_for_the_send_lock_a_reads_step_holds() {
     );
 }
 
+/// A read that finds the session ended by its links lets go of the links left standing, and a turn
+/// of that walk writes on a link and ends it: it waits for the send lock, which a program's put or
+/// its close on another thread may be writing on the same link under, the link keeping no hold of
+/// its own in this form. The CONTROL is the walk's end once the lock is let go. Turned red by a walk
+/// whose turn does not take the send lock (`Session::read_out_turn`): no thread stands behind the
+/// lock, and the wait for one stalls.
+#[cfg(all(
+    wz_in_place,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn the_walk_of_the_links_an_ended_session_left_waits_for_the_send_lock() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let session = &*engine;
+    let walked = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let walking = session.holding_the_send_lock_awaited(|awaited| {
+            let walking = scope.spawn(|| {
+                session.end_with_links_and_walk_them();
+                walked.store(true, Ordering::SeqCst);
+            });
+            wz_host_test_support::stall::until("the walk to wait for the send lock", awaited);
+            assert!(
+                !walked.load(Ordering::SeqCst),
+                "the walk waits for the lock a send on the link holds"
+            );
+            walking
+        });
+        walking.join().expect("the walking thread ends");
+    });
+    assert!(
+        walked.load(Ordering::SeqCst),
+        "CONTROL: the walk ends once the send lock is let go"
+    );
+}
+
 /// The session's send lock comes before every face's place (`HoldRank::SendLock`): the send lock
 /// waited for under a hold of a place fails a debug build's check of the order at once, before
 /// the wait, as a send that held a place and waited for the send lock would wait for a holder of
@@ -162,6 +202,33 @@ fn the_send_lock_waited_for_under_a_faces_place_fails_the_order_check() {
     engine.holding_the_send_lock(|| {});
     let _place = RankHeld::waited(HoldRank::SendPlace);
     engine.holding_the_send_lock(|| {});
+}
+
+/// A read stands in the send lock's line for the session's own `PICO_SOCKET_TIMEOUT_MS`, not the
+/// build's. The CONTROL is a session that states none, which holds the build's. Turned red by a
+/// wait read off the build.
+#[cfg(all(feature = "std", wz_in_place))]
+#[test]
+fn a_reads_turn_at_the_send_lock_is_bounded_by_the_sessions_own_value() {
+    use wz_session_core::limits::SessionLimits;
+    const NS_PER_MS: u64 = 1_000_000;
+    let bounded = |limits: SessionLimits| {
+        let sim = super::sim::Sim::new(1);
+        let _router = sim.stand_in(CatchAll::None);
+        sim.open(sim.config().under(limits)).send_lock_wait_ns()
+    };
+    let build = SessionLimits::BUILD.pico_socket_timeout_ms();
+    assert_eq!(
+        bounded(SessionLimits::BUILD),
+        build as u64 * NS_PER_MS,
+        "CONTROL: a session that states none"
+    );
+    let mut stated = SessionLimits::BUILD;
+    if stated.select_pico_socket_timeout_ms(build + 1).is_err() {
+        // A build whose limits are fixed holds its one value.
+        return;
+    }
+    assert_eq!(bounded(stated), (build as u64 + 1) * NS_PER_MS);
 }
 
 /// How long a scenario of the send-lock form may run before the test calls it stalled: a guard

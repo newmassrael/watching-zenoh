@@ -36,6 +36,14 @@ socket2 = "0.6"
 [dev-dependencies]
 # A peer that ends its connection with a reset, which `std` cannot ask for (SO_LINGER of zero).
 socket2 = { version = "0.6", features = ["all"] }
+# The one wait of a test whose subject is the host.
+wz-host-test-support = { path = "../wz-host-test-support" }
+
+# The tests whose subject is the host itself, as one executable named after the crate: a run of
+# several packages prints a test by its executable's name alone (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_conformance_lt_system"
+path = "tests/system/main.rs"
 
 [lints]
 workspace = true

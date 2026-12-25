@@ -14,7 +14,9 @@ use std::ptr;
 use std::sync::Arc;
 
 use sce_forge_runtime::portable::{Heap, SceBytes, SceString};
-use wz_conformance_ut::executor::{text, Adapter, Bytes, Failure, Identity, Kept, Observation};
+use wz_conformance_ut::executor::{
+    text, timestamp_id, Adapter, Bytes, Failure, Identity, Kept, Observation,
+};
 use wz_conformance_ut::tmp::tmp_ind_reply::TmpIndReplyPayload;
 use wz_conformance_ut::tmp::tmp_ind_sample::TmpIndSamplePayload;
 use wz_conformance_ut::tmp::tmp_ind_sample_sample_kind::TmpIndSampleSampleKind;
@@ -90,7 +92,8 @@ pub struct WzutPublisherPut {
     pub payload: WzutBytes,
     pub encoding: *const c_char,
     pub attachment: WzutBytes,
-    pub sample_timestamp: WzutBytes,
+    pub timestamp_time: u64,
+    pub timestamp_id: WzutBytes,
 }
 
 /// `wzut_session_put`.
@@ -145,12 +148,16 @@ pub struct WzutSample {
     pub payload: WzutBytes,
     pub encoding: WzutBytes,
     pub attachment: WzutBytes,
-    pub sample_timestamp: WzutBytes,
+    pub timestamp_time: u64,
+    pub timestamp_id: WzutBytes,
     pub priority: i32,
 }
 
 type Ctx = *mut c_void;
 type Out = *mut *mut c_void;
+/// A function that ends the entity at its second argument, and writes NULL there when the entity
+/// is over though it answers anything but ok.
+type End = unsafe extern "C" fn(Ctx, *mut *mut c_void, Detail) -> c_int;
 type Detail = *mut WzutDetail;
 
 /// `wzut_adapter`: the program's functions, any but `release` NULL where the program has none.
@@ -168,16 +175,16 @@ pub struct WzutAdapter {
             Detail,
         ) -> c_int,
     >,
-    pub session_close: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub session_close: Option<End>,
     pub session_zid:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *mut u8, *mut usize, Detail) -> c_int>,
     pub keyexpr_declare:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const c_char, Out, Detail) -> c_int>,
-    pub keyexpr_undeclare: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub keyexpr_undeclare: Option<End>,
     pub publisher_declare: Option<
         unsafe extern "C" fn(Ctx, *mut c_void, *const WzutPublisherDeclare, Out, Detail) -> c_int,
     >,
-    pub publisher_undeclare: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub publisher_undeclare: Option<End>,
     pub publisher_put:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const WzutPublisherPut, Detail) -> c_int>,
     pub publisher_delete:
@@ -197,7 +204,7 @@ pub struct WzutAdapter {
             Detail,
         ) -> c_int,
     >,
-    pub subscriber_undeclare: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub subscriber_undeclare: Option<End>,
     pub queryable_declare: Option<
         unsafe extern "C" fn(
             Ctx,
@@ -209,10 +216,10 @@ pub struct WzutAdapter {
             Detail,
         ) -> c_int,
     >,
-    pub queryable_undeclare: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub queryable_undeclare: Option<End>,
     pub query_reply:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const WzutQueryReply, Detail) -> c_int>,
-    pub query_end: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub query_end: Option<End>,
     pub get: Option<
         unsafe extern "C" fn(
             Ctx,
@@ -226,7 +233,7 @@ pub struct WzutAdapter {
     >,
     pub token_declare:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const c_char, Out, Detail) -> c_int>,
-    pub token_undeclare: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
+    pub token_undeclare: Option<End>,
     pub release: Option<unsafe extern "C" fn(Ctx, u8, *mut c_void)>,
 }
 
@@ -305,21 +312,19 @@ impl CAdapter {
     }
 
     /// Ends `entity` by `call`; the entity is handed back when the program answers anything but
-    /// ok, as it then changed nothing.
-    fn end(
-        &self,
-        entity: CEntity,
-        call: Option<unsafe extern "C" fn(Ctx, *mut c_void, Detail) -> c_int>,
-    ) -> Result<(), Kept<CEntity>> {
+    /// ok, unless it wrote NULL in the entity's place: the entity is then over all the same.
+    fn end(&self, entity: CEntity, call: Option<End>) -> Result<(), Kept<CEntity>> {
         let Some(call) = call else {
-            return Err((entity, Failure::unsupported()));
+            return Err((Some(entity), Failure::unsupported()));
         };
         let context = self.functions.context;
-        // SAFETY: the program's function, called with its context and an entity it made.
-        match answered(|detail| unsafe { call(context, entity.pointer, detail) }) {
-            Ok(()) => Ok(()),
-            Err(failure) => Err((entity, failure)),
-        }
+        let CEntity { kind, mut pointer } = entity;
+        // SAFETY: the program's function, called with its context and the place of an entity it
+        // made.
+        answered(|detail| unsafe { call(context, &mut pointer, detail) }).map_err(|failure| {
+            let kept = (!pointer.is_null()).then_some(CEntity { kind, pointer });
+            (kept, failure)
+        })
     }
 }
 
@@ -551,7 +556,8 @@ impl Adapter for CAdapter {
             payload: c_bytes(&request.payload),
             encoding: pointer_of(&encoding),
             attachment: c_optional_bytes(&request.attachment),
-            sample_timestamp: c_optional_bytes(&request.sample_timestamp),
+            timestamp_time: request.timestamp_time.unwrap_or_default(),
+            timestamp_id: c_optional_bytes(&request.timestamp_id),
         };
         let context = self.functions.context;
         // SAFETY: the program's function; every pointer lives for the call.
@@ -807,6 +813,7 @@ unsafe fn sample_of(subscriber: u64, sample: &WzutSample) -> Option<TmpIndSample
     };
     // SAFETY: the caller's, for every field.
     unsafe {
+        let stamped = optional(bytes_of(sample.timestamp_id), timestamp_id)?;
         Some(TmpIndSamplePayload {
             subscriber,
             sample_kind,
@@ -814,7 +821,8 @@ unsafe fn sample_of(subscriber: u64, sample: &WzutSample) -> Option<TmpIndSample
             payload: bounded_bytes(bytes_of(sample.payload).unwrap_or_default())?,
             encoding: optional(bytes_of(sample.encoding), bounded_text)?,
             attachment: optional(bytes_of(sample.attachment), bounded_bytes)?,
-            sample_timestamp: optional(bytes_of(sample.sample_timestamp), bounded_bytes)?,
+            timestamp_time: stamped.is_some().then_some(sample.timestamp_time),
+            timestamp_id: stamped,
             priority: match sample.priority {
                 -1 => None,
                 priority => Some(u64::try_from(priority).ok()?),
@@ -995,6 +1003,7 @@ mod tests {
         calls: Vec<String>,
         released: Vec<(u8, usize)>,
         answer: c_int,
+        takes: bool,
     }
 
     fn record<'a>(context: Ctx) -> &'a mut Record {
@@ -1058,10 +1067,15 @@ mod tests {
         0
     }
 
-    unsafe extern "C" fn close(context: Ctx, session: *mut c_void, detail: Detail) -> c_int {
+    unsafe extern "C" fn close(context: Ctx, session: Out, detail: Detail) -> c_int {
+        // SAFETY: the library's place of the entity.
+        let session = unsafe { &mut *session };
         record(context)
             .calls
             .push(format!("close {:#x}", session.addr()));
+        if record(context).takes {
+            *session = ptr::null_mut();
+        }
         say(detail, "busy");
         record(context).answer
     }
@@ -1196,7 +1210,7 @@ mod tests {
             (failed.result, detail(&failed)),
             (TmpResult::Failed, "busy")
         );
-        // An ending answered with anything but ok changed nothing: the session is still there.
+        // The program left the session in its place: it is there still.
         let zid = TmpRequest::SESSIONZID(TmpReqSessionZidPayload { session: 1 });
         let answered = confirm(executor.receive(&command(3, zid)));
         assert_eq!(answered.result, TmpResult::Ok);
@@ -1215,6 +1229,30 @@ mod tests {
         drop(executor);
         // SAFETY: made by `Box::into_raw` above, and no function is called after.
         drop(unsafe { Box::from_raw(context) });
+    }
+
+    #[test]
+    fn a_failed_ending_that_wrote_null_leaves_no_entity() {
+        let context = Box::into_raw(Box::new(Record {
+            answer: 5,
+            takes: true,
+            ..Record::default()
+        }));
+        let mut executor = executor(functions(context));
+        confirm(executor.receive(&command(1, open_request())));
+        let close = TmpRequest::SESSIONCLOSE(TmpReqSessionClosePayload { session: 1 });
+        let failed = confirm(executor.receive(&command(2, close.clone())));
+        assert_eq!(
+            (failed.result, detail(&failed)),
+            (TmpResult::Failed, "busy")
+        );
+        let again = confirm(executor.receive(&command(3, close)));
+        assert_eq!(again.result, TmpResult::UnknownHandle);
+        executor.close();
+        drop(executor);
+        // SAFETY: made by `Box::into_raw` above, and no function is called after.
+        let record = unsafe { Box::from_raw(context) };
+        assert!(record.released.is_empty());
     }
 
     #[test]
@@ -1275,7 +1313,8 @@ mod tests {
             payload: bytes(b"xy"),
             encoding: bytes(b"text/plain"),
             attachment: ABSENT,
-            sample_timestamp: ABSENT,
+            timestamp_time: 7,
+            timestamp_id: bytes(&[1, 0, 2, 0, 0]),
             priority: 5,
         };
         // SAFETY: the observer and the sample live for the call.
@@ -1292,7 +1331,10 @@ mod tests {
             seen.encoding.as_ref().map(|e| e.as_str()),
             Some("text/plain")
         );
-        assert!(seen.attachment.is_none() && seen.sample_timestamp.is_none());
+        assert!(seen.attachment.is_none());
+        // The zeros at the id's end are the width of the API's id and none of the node's.
+        let id = seen.timestamp_id.as_ref().map(|id| id.as_slice());
+        assert_eq!((seen.timestamp_time, id), (Some(7), Some(&[1, 0, 2][..])));
         assert_eq!(seen.priority, Some(5));
         assert_eq!(drained.lost, 0);
     }
@@ -1306,7 +1348,8 @@ mod tests {
             payload: ABSENT,
             encoding: ABSENT,
             attachment: ABSENT,
-            sample_timestamp: ABSENT,
+            timestamp_time: 7,
+            timestamp_id: ABSENT,
             priority: -1,
         };
         let no_kind = WzutSample {
@@ -1320,7 +1363,12 @@ mod tests {
             payload: bytes(&past),
             ..not_text
         };
-        for sample in [&not_text, &no_kind, &too_long] {
+        let of_no_node = WzutSample {
+            keyexpr: bytes(b"a"),
+            timestamp_id: bytes(&[0; 16]),
+            ..not_text
+        };
+        for sample in [&not_text, &no_kind, &too_long, &of_no_node] {
             // SAFETY: the observer and the sample live for the call.
             unsafe { wzut_observe_sample(pointer(&observer), 1, sample) };
         }
@@ -1331,7 +1379,7 @@ mod tests {
         }
         let drained = observer.drain();
         assert!(drained.observations.is_empty());
-        assert_eq!(drained.lost, 4);
+        assert_eq!(drained.lost, 5);
     }
 
     #[test]

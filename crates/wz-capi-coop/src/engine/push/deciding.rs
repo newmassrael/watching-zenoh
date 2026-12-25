@@ -125,9 +125,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What a plan stands on counts the session's own subscribers, the queryables none
         // (`PlanInputs`), so a filter that counts queryables plans nothing.
         // What the record is made from, read in one place, so it is written once whichever way the
-        // put goes: its facts, the head it is written from, its plan while that stands, and
-        // whether it plans its way.
-        let (facts, head, planned, plans) = 'found: {
+        // put goes: its facts, its plan while that stands, and whether it plans its way.
+        let (facts, planned, plans) = 'found: {
             let plans = match (put.by, row) {
                 (PutBy::Bare(..), Some(row))
                     if row.plane() == Plane::Subscribers
@@ -152,7 +151,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             };
                             break 'found (
                                 PutFacts::Plain(own.unwrap_or(planned.params())),
-                                Some(planned.head()),
                                 Some(planned),
                                 false,
                             );
@@ -163,41 +161,58 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 _ => false,
             };
             // The way the row keeps, read once: what a bare put is sent from, read off the levels
-            // the row's facts word keeps, and the head any plain Put of the filter's entity is
-            // written from, one with options among them.
-            let head = row.and_then(|row| row.plain()).and_then(|way| way.head);
+            // the row's facts word keeps.
             let way = row.and_then(|row| row.plain_params());
+            let bodied = row
+                .and_then(|row| row.plain())
+                .is_some_and(|way| way.bodied);
+            // A group is no one node's link, and reaches none. A node whose link's gate is closed is
+            // not reached now.
+            #[cfg(feature = "publish-targets")]
+            let unreached =
+                |target: wz_session_core::peer_target::Target<'_>,
+                 destination: wz_session_core::locality::Locality| {
+                    let reach =
+                        key.reach_of(Reach::new(statements::of_put(put.links(), key.links), None));
+                    target.unreached(own.under(destination), |node| {
+                        destination.allows_remote()
+                            && core.up_wires_on(reach.to_nodes(node)).next().is_some()
+                    })
+                };
             let params = match put.by {
                 PutBy::Options(opts) => {
                     #[cfg(feature = "publish-targets")]
                     if opts.target_nodes().is_some() {
-                        // A group is no one node's link, and reaches none. A node whose link's gate is
-                        // closed is not reached now.
-                        let reach = key
-                            .reach_of(Reach::new(statements::of_put(put.links(), key.links), None));
-                        let remote = opts.allowed_destination.allows_remote();
-                        let own = own.under(opts.allowed_destination);
-                        if opts.target().unreached(own, |node| {
-                            remote && core.up_wires_on(reach.to_nodes(node)).next().is_some()
-                        }) {
+                        let destination = opts.allowed_destination;
+                        if unreached(opts.target(), destination) {
                             return PutGoes::Unsent(Answer::NodesUnreached);
                         }
                     }
-                    break 'found (PutFacts::Options(opts), head, None, false);
+                    break 'found (PutFacts::Options(opts), None, false);
                 }
                 PutBy::Plain(params) => params,
                 // The way is read off the levels the row's facts word keeps, which the put rides
                 // by: one reading of the entity's facts, which nothing judges twice. One that
                 // states levels of its own is plain where the entity's is, and rides by those.
-                PutBy::Bare(_, own) => {
-                    let Some(mut rides) = way else {
+                PutBy::Bare(_, brings) => {
+                    // One of a payload alone is not all that an entity whose writes carry more
+                    // sends.
+                    let whole = brings.body.is_some() || !bodied;
+                    let Some(mut rides) = way.filter(|_| whole) else {
                         return PutGoes::Unsent(Answer::NotPlain);
                     };
-                    if let Some(levels) = own.levels.get() {
+                    if let Some(levels) = brings.levels.get() {
                         let Some(own) = levels.plain_params() else {
                             return PutGoes::Unsent(Answer::NotPlain);
                         };
                         rides = own;
+                    }
+                    #[cfg(wz_kept_lists)]
+                    if let Some(nodes) = brings.asks.and_then(|asks| asks.nodes()) {
+                        let list = wz_session_core::peer_target::Target::Nodes(nodes);
+                        if unreached(list, rides.destination) {
+                            return PutGoes::Unsent(Answer::NodesUnreached);
+                        }
                     }
                     rides
                 }
@@ -205,11 +220,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !params.destination.allows_remote() {
                 return PutGoes::Unsent(Answer::Through(key.keyexpr));
             }
-            (PutFacts::Plain(params), head, None, plans)
+            (PutFacts::Plain(params), None, plans)
         };
         if to_links && crate::engine::refuses_unlinked(core) {
             return PutGoes::Unsent(Answer::Unlinked);
         }
-        PutGoes::Sent(put.decided(key, facts, head, planned, plans))
+        // The head the plan of a put that plans its way is made of.
+        #[cfg(wz_prepared_puts)]
+        let head = row
+            .filter(|_| plans)
+            .and_then(|row| row.plain())
+            .and_then(|way| way.head);
+        PutGoes::Sent(put.decided(
+            key,
+            facts,
+            #[cfg(wz_prepared_puts)]
+            head,
+            planned,
+            plans,
+        ))
     }
 }

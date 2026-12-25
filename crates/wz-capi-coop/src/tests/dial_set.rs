@@ -612,3 +612,460 @@ fn a_port_held_elsewhere_is_listened_on_again_while_the_retry_lasts() {
     assert_eq!(engine.faces_up(), 1);
     freed.join().expect("the port was let go of");
 }
+
+/// The key an endpoint states a first wait of none between its tries by.
+#[cfg(feature = "link-times")]
+const NO_WAIT: &str = "#retry_period_init_ms=0";
+
+/// How a session of a mixed list holds its endpoints: a peer each as a peer of its own, a client as
+/// alternatives, and one that holds the endpoint it retries.
+#[cfg(feature = "link-times")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lists {
+    Peer,
+    Client,
+    #[cfg(feature = "connect-holds-endpoint")]
+    HoldingClient,
+}
+
+#[cfg(feature = "link-times")]
+impl Lists {
+    const EACH: &'static [Self] = &[
+        Self::Peer,
+        Self::Client,
+        #[cfg(feature = "connect-holds-endpoint")]
+        Self::HoldingClient,
+    ];
+
+    /// The session that dials `to` behind its open on `dials`.
+    fn open(
+        self,
+        sim: &Sim,
+        to: Vec<String>,
+        dials: &Dials,
+    ) -> Result<crate::EngineHold<super::sim::DialEngine>, OpenError> {
+        self.open_as(sim, to, dials, |config| config)
+    }
+
+    /// [`Self::open`] by the session `stated` makes of its config.
+    fn open_as(
+        self,
+        sim: &Sim,
+        to: Vec<String>,
+        dials: &Dials,
+        stated: impl FnOnce(CoopConfig) -> CoopConfig,
+    ) -> Result<crate::EngineHold<super::sim::DialEngine>, OpenError> {
+        let (dial_set, whatami) = match self {
+            Self::Peer => (DialSet::Every, WhatAmI::Peer),
+            _ => (DialSet::FirstAnswering, WhatAmI::Client),
+        };
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                dial_set,
+                whatami,
+                open_timeout_ms: 50,
+                persistence: OpenPersistence {
+                    connect: OpenRetry::Behind,
+                    ..config.persistence
+                },
+                ..config
+            })
+            .with(stated)
+            .dial(to);
+        #[cfg_attr(not(feature = "connect-holds-endpoint"), allow(unused_mut))]
+        let mut policy = crate::engine::resolve_policy(&config);
+        #[cfg(feature = "connect-holds-endpoint")]
+        policy
+            .select_client_connect_holds_endpoint(if self == Self::HoldingClient {
+                wz_session_core::policy::ClientConnectHoldsEndpoint::On
+            } else {
+                wz_session_core::policy::ClientConnectHoldsEndpoint::Off
+            })
+            .expect("a value of the policy");
+        sim.spend_idle_waits();
+        sim.open_dialling_under(
+            config,
+            wz_session_core::link_settings::LinkStatements::new(),
+            policy,
+            dials,
+        )
+    }
+}
+
+/// The instants, in milliseconds from the first, at which `dials` counted a dial while the session
+/// ran for a second of its clock, or until it ended.
+#[cfg(feature = "link-times")]
+fn dialled_in_a_second(
+    sim: &Sim,
+    engine: &crate::Session<super::sim::DialLinks, super::sim::SetClock>,
+    dials: &Dials,
+) -> Vec<u64> {
+    let began = sim.clock().now_us();
+    let mut at = Vec::new();
+    for _ in 0..200 {
+        while at.len() < dials.count() {
+            at.push((sim.clock().now_us() - began) / 1_000);
+        }
+        sim.advance_ms(5);
+        if wz_capi_port::SessionDrive::step_once(engine, 0).is_err() {
+            break;
+        }
+    }
+    at
+}
+
+/// An endpoint that states no first wait is dialled once until a link is up, wherever it stands in
+/// the list and whatever the endpoint beside it waits, as zenoh's connect dials it, whether that one
+/// answers or not. A client that settled on, or holds, the endpoint before it never comes to it.
+/// The CONTROLs are the same lists of two endpoints that both wait, dialled again at their pace.
+/// Turned red by a retry the endpoints of a list share (`LinkData::tries_row_once`), by a round
+/// that dials it again (`UnicastLink::bound_dial`'s answer unread), or by a face given it beside
+/// the dial role that had dialled it (`Besides::had_its_dial`).
+#[cfg(feature = "link-times")]
+#[test]
+fn an_endpoint_that_states_no_first_wait_is_dialled_once_beside_one_that_waits() {
+    let count = |lists: Lists, stated: &str, stated_first: bool, answers: bool| {
+        let sim = Sim::new(0x5eed_d1a8);
+        let _answering = answers.then(|| sim.stand_in(CatchAll::None));
+        let dials = Dials::new();
+        dials.plan_to(Locator::udp(SECOND_AT), DialPlan::HeldThenRefused(0));
+        let mut to = vec![
+            format!("udp/{SECOND_AT}{stated}"),
+            format!("udp/{STAND_IN_AT}"),
+        ];
+        if !stated_first {
+            to.reverse();
+        }
+        let engine = lists
+            .open(&sim, to, &dials)
+            .expect("an open that waits for no link");
+        let dialled = dialled_in_a_second(&sim, &engine, &dials).len();
+        assert_eq!(engine.faces_up(), usize::from(answers), "{lists:?}");
+        dialled
+    };
+    for lists in Lists::EACH.iter().copied() {
+        for stated_first in [true, false] {
+            for answers in [true, false] {
+                let case = format!("{lists:?}, first {stated_first}, answered {answers}");
+                #[cfg(feature = "connect-holds-endpoint")]
+                let held = lists == Lists::HoldingClient;
+                #[cfg(not(feature = "connect-holds-endpoint"))]
+                let held = false;
+                let passed = !stated_first && (held || (answers && lists != Lists::Peer));
+                assert_eq!(
+                    count(lists, NO_WAIT, stated_first, answers),
+                    usize::from(!passed),
+                    "{case}"
+                );
+                if held {
+                    continue;
+                }
+                let control = match (lists, stated_first, answers) {
+                    (Lists::Peer, true, true) => 5,
+                    (_, true, true) => 1,
+                    (Lists::Client, false, true) => 0,
+                    _ => 4,
+                };
+                assert_eq!(
+                    count(lists, "", stated_first, answers),
+                    control,
+                    "CONTROL: {case}"
+                );
+            }
+        }
+    }
+}
+
+/// An endpoint that waits is dialled again at its own waits, and no sooner for one beside it that
+/// states none: with every dial refused at once, the list's dials are the first of each endpoint
+/// and then the waiting one's alone, 100, 300 and 700 ms on. The CONTROL is a list that both wait,
+/// whose rounds dial both at those instants. Turned red by a round that comes again at the wait of
+/// an endpoint dialled no more (`LinkData::leave_row`).
+#[cfg(feature = "link-times")]
+#[test]
+fn an_endpoint_that_waits_keeps_its_waits_beside_one_that_states_none() {
+    for lists in Lists::EACH.iter().copied() {
+        for (first, second, at) in [
+            (NO_WAIT, "", vec![0, 0, 100, 300, 700]),
+            ("", NO_WAIT, vec![0, 0, 100, 300, 700]),
+            ("", "", vec![0, 0, 100, 100, 300, 300, 700, 700]),
+        ] {
+            #[cfg(feature = "connect-holds-endpoint")]
+            if lists == Lists::HoldingClient && first.is_empty() {
+                // Its first endpoint is the one it holds: it comes to no other.
+                continue;
+            }
+            let sim = Sim::new(0x5eed_d1a9);
+            let dials = Dials::new();
+            dials.plan(DialPlan::HeldThenRefused(0));
+            let to = vec![
+                format!("udp/{SECOND_AT}{first}"),
+                format!("udp/{STAND_IN_AT}{second}"),
+            ];
+            let engine = lists
+                .open(&sim, to, &dials)
+                .expect("an open that waits for no link");
+            assert_eq!(
+                dialled_in_a_second(&sim, &engine, &dials),
+                at,
+                "{lists:?}: {first:?} beside {second:?}"
+            );
+        }
+    }
+}
+
+/// A list none of whose endpoints waits is dialled once each, and the open whose every dial was
+/// refused fails there under a retry without end, as zenoh's does. Turned red by a round that comes
+/// again for endpoints dialled no more (`RoundWait::none_waits` unread by the walk).
+#[cfg(feature = "link-times")]
+#[test]
+fn a_list_of_endpoints_that_state_no_first_wait_is_dialled_once_and_its_open_fails() {
+    for lists in Lists::EACH.iter().copied() {
+        let sim = Sim::new(0x5eed_d1aa);
+        let dials = Dials::new();
+        dials.plan(DialPlan::HeldThenRefused(0));
+        let to = [SECOND_AT, STAND_IN_AT].map(|at| format!("udp/{at}{NO_WAIT}"));
+        let opened = lists.open(&sim, to.into(), &dials);
+        assert!(opened.is_err(), "{lists:?}");
+        assert_eq!(dials.count(), 2, "{lists:?}");
+    }
+}
+
+/// An open of an endpoint whose connection comes late and whose peer never answers the handshake
+/// is given up at the open's one timeout from the dial, as zenoh's is, by a peer and by a client.
+/// The CONTROLs are an endpoint that never connects, given up then too, and a session of
+/// zenoh-pico's, whose handshake has the whole timeout from the link. Turned red by a session of
+/// zenoh's dialect whose handshake is timed from the link, or by one of zenoh-pico's whose is not
+/// (`link_times`).
+#[cfg(feature = "link-times")]
+#[test]
+fn an_open_whose_link_comes_late_is_given_up_at_its_one_timeout() {
+    use wz_session_core::wire_dialect::WireDialect;
+
+    for lists in Lists::EACH.iter().copied() {
+        for (wire_dialect, met, over_ms) in [
+            (WireDialect::Zenoh, DialPlan::MadeAfter(30), 50),
+            (WireDialect::Zenoh, DialPlan::Unanswered, 50),
+            (WireDialect::Pico, DialPlan::MadeAfter(30), 80),
+        ] {
+            let sim = Sim::new(0x5eed_d1ae);
+            let dials = Dials::new();
+            dials.plan(met);
+            let began = sim.clock().now_us();
+            let to = vec![format!("udp/{SECOND_AT}{NO_WAIT}")];
+            let opened = lists.open_as(&sim, to, &dials, |config| CoopConfig {
+                wire_dialect,
+                persistence: OpenPersistence {
+                    connect: OpenRetry::Endless,
+                    ..config.persistence
+                },
+                ..config
+            });
+            assert!(opened.is_err(), "{lists:?}, {wire_dialect:?}, {met:?}");
+            let ms = (sim.clock().now_us() - began) / 1_000;
+            assert_eq!(ms, over_ms, "{lists:?}, {wire_dialect:?}, {met:?}");
+            assert_eq!(dials.count(), 1, "{lists:?}, {met:?}");
+        }
+    }
+}
+
+/// An open of a name of two addresses is given up at the open's one timeout in zenoh's dialect,
+/// each address having its share of it: with the first silent the second is reached at half of
+/// it, and with both silent the open ends at the whole. The CONTROL is a session of zenoh-pico's,
+/// which gives each address the whole. Turned red by an address given the whole time in zenoh's
+/// dialect, which either keeps the open from the second or takes twice its time
+/// (`LinkSupervisor::answer_dial` not telling the life its addresses).
+#[cfg(all(feature = "link-times", feature = "listen"))]
+#[test]
+fn an_open_of_a_name_shares_its_one_timeout_among_the_addresses() {
+    use wz_session_core::wire_dialect::WireDialect;
+
+    const NAME: &str = "router.example";
+    let silent = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), SECOND_AT.port());
+    let open = |sim: &Sim, dials: &Dials, wire_dialect| {
+        sim.name_host(NAME, &[silent.ip(), SECOND_AT.ip()]);
+        let to = vec![format!("udp/{NAME}:{}{NO_WAIT}", SECOND_AT.port())];
+        let began = sim.clock().now_us();
+        let opened = Lists::Client.open_as(sim, to, dials, |config| CoopConfig {
+            wire_dialect,
+            persistence: OpenPersistence {
+                connect: OpenRetry::Endless,
+                ..config.persistence
+            },
+            ..config
+        });
+        (opened, (sim.clock().now_us() - began) / 1_000)
+    };
+    for (wire_dialect, second_ms, over_ms) in
+        [(WireDialect::Zenoh, 25, 50), (WireDialect::Pico, 50, 100)]
+    {
+        let sim = Sim::new(0x5eed_d1af);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let dials = Dials::new();
+        dials.plan_to(Locator::udp(silent), DialPlan::Unanswered);
+        let (opened, ms) = open(&sim, &dials, wire_dialect);
+        assert!(opened.is_ok(), "{wire_dialect:?}: the second is reached");
+        assert_eq!(ms, second_ms, "{wire_dialect:?}: as the first is passed");
+        assert_eq!(dials.count(), 1, "{wire_dialect:?}: the first tried once");
+
+        let sim = Sim::new(0x5eed_d1b0);
+        let dials = Dials::new();
+        dials.plan(DialPlan::Unanswered);
+        let (opened, ms) = open(&sim, &dials, wire_dialect);
+        assert!(opened.is_err(), "{wire_dialect:?}: neither answers");
+        assert_eq!(ms, over_ms, "{wire_dialect:?}: the whole open");
+        assert_eq!(dials.count(), 2, "{wire_dialect:?}: each tried once");
+    }
+}
+
+/// A face dialled beside the session's own shares its time among the addresses of its host as the
+/// open's dial does, though its dial is begun before it is placed: with the first silent the second
+/// is reached at half the open timeout. The CONTROL is a name whose first address answers. Turned
+/// red by a dial placed with its addresses untold (`LinkSupervisor::put_dial`).
+#[cfg(all(feature = "link-times", feature = "listen"))]
+#[test]
+fn a_face_dialled_beside_shares_its_time_among_the_addresses() {
+    let silent = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), SECOND_AT.port());
+    for (first, up_ms) in [(silent, 25..30), (SECOND_AT, 0..5)] {
+        let sim = Sim::new(0x5eed_d1b1);
+        let _own = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        sim.name_host("router.example", &[first.ip(), SECOND_AT.ip()]);
+        let dials = Dials::new();
+        let engine = Lists::Client
+            .open(&sim, vec![format!("udp/{STAND_IN_AT}")], &dials)
+            .expect("the session's own stand-in answers");
+        dials.plan_to(Locator::udp(silent), DialPlan::Unanswered);
+        let began = sim.clock().now_us();
+        engine
+            .attach_face(&format!("udp/router.example:{}", SECOND_AT.port()))
+            .expect("the face is dialled");
+        sim.steps_with_time(&engine, 1, "the face beside to be up", || {
+            engine.faces_up() == 2
+        });
+        let ms = (sim.clock().now_us() - began) / 1_000;
+        assert!(up_ms.contains(&ms), "{first}: up after {ms} ms");
+    }
+}
+
+/// A port that states no first wait is listened on once whatever the ports beside it wait, as
+/// zenoh binds it: refused, it has no next try under a retry without end. The CONTROL waits. Turned
+/// red by a retry the ports of a list share (`OpenPersistence::listen_next`).
+#[cfg(feature = "link-times")]
+#[test]
+fn a_port_that_states_no_first_wait_is_listened_on_once() {
+    use wz_session_core::link_life::PaceRule;
+    use wz_session_core::link_settings::LinkSettings;
+
+    let persistence = OpenPersistence {
+        listen: OpenRetry::Endless,
+        ..OpenPersistence::default()
+    };
+    let next = |endpoint: &str| {
+        let mut stated = LinkSettings::default();
+        stated.read_endpoint_config(endpoint);
+        persistence.listen_next(PaceRule::PICO.of_endpoint(&stated), &mut None, 0)
+    };
+    let port = format!("udp/{STAND_IN_AT}");
+    assert_eq!(next(&format!("{port}{NO_WAIT}")), None);
+    assert_eq!(next(&port), Some(100_000), "CONTROL");
+}
+
+/// The open of a peer that tries an endpoint once and connects another behind it is held until that
+/// try is over, and no longer for the other, which nobody answers: with the endpoint up once its
+/// dial made the link, with none once it was refused, and at the dial's bound where nobody answers
+/// it either. The CONTROL is a hold that waits for no try. Turned red by a hold that waits for no
+/// row (`StartWindow::hold`), or by a try told over before its dial was answered, or never
+/// (`AddedFaces::tried`).
+#[cfg(feature = "open-plan")]
+#[test]
+fn an_open_is_held_until_the_endpoint_it_tries_once_was_tried() {
+    use crate::start_window::StartWindow;
+    use std::time::Duration;
+
+    let held_ms = |met: DialPlan, once: Vec<usize>| {
+        let sim = Sim::new(0x5eed_d1ab);
+        let _once = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let dials = Dials::new();
+        dials.plan_to(Locator::udp(SECOND_AT), met);
+        let to = vec![
+            format!("udp/{SECOND_AT}{NO_WAIT}"),
+            format!("udp/{STAND_IN_AT}"),
+        ];
+        let engine = Lists::Peer
+            .open(&sim, to, &dials)
+            .expect("an open that waits for no link");
+        let began = sim.clock().now_us();
+        StartWindow::tried_once(once, Duration::from_secs(1)).hold(&engine);
+        let held = (sim.clock().now_us() - began) / 1_000;
+        (held, engine.endpoint_up(0))
+    };
+    assert_eq!(held_ms(DialPlan::MadeAfter(20), vec![0]), (20, true));
+    assert_eq!(held_ms(DialPlan::RefusedAfter(20), vec![0]), (20, false));
+    assert_eq!(held_ms(DialPlan::Unanswered, vec![0]), (50, false));
+    assert_eq!(
+        held_ms(DialPlan::Unanswered, Vec::new()),
+        (0, false),
+        "CONTROL"
+    );
+}
+
+/// An endpoint dialled beside the dial role's is tried once its face came up or went, and not while
+/// it dials: the open that tries it is held until then. One the session has no place for holds no
+/// open. Turned red by a face under way told as tried, or by an endpoint without a face told as not
+/// tried (`AddedFaces::tried`).
+#[cfg(feature = "open-plan")]
+#[test]
+fn an_endpoint_beside_the_dial_role_is_tried_once_its_face_is_settled() {
+    for (met, up) in [
+        (DialPlan::MadeAfter(20), true),
+        (DialPlan::RefusedAfter(20), false),
+    ] {
+        let sim = Sim::new(0x5eed_d1ac);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let dials = Dials::new();
+        dials.plan_to(Locator::udp(SECOND_AT), met);
+        let to = vec![
+            format!("udp/{STAND_IN_AT}"),
+            format!("udp/{SECOND_AT}{NO_WAIT}"),
+        ];
+        let engine = Lists::Peer
+            .open(&sim, to, &dials)
+            .expect("an open that waits for no link");
+        assert!(!engine.endpoint_tried(1), "{met:?}: no dial of it yet");
+        sim.steps_with_time(&engine, 1, "the endpoint to be dialled", || {
+            dials.count() == 1
+        });
+        assert!(engine.endpoint_tried(0), "{met:?}: the dial role's is up");
+        assert!(!engine.endpoint_tried(1), "{met:?}: under way");
+        let began = sim.clock().now_us();
+        sim.steps_with_time(&engine, 1, "the endpoint to be tried", || {
+            engine.endpoint_tried(1)
+        });
+        assert!(sim.clock().now_us() - began >= 15_000, "{met:?}: too soon");
+        assert_eq!(engine.endpoint_up(1), up, "{met:?}");
+        assert_eq!(dials.count(), 1, "{met:?}");
+    }
+
+    let sim = Sim::new(0x5eed_d1ad);
+    let _first = sim.stand_in(CatchAll::None);
+    let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+    let dials = Dials::new();
+    let to = vec![
+        format!("udp/{STAND_IN_AT}"),
+        format!("udp/{SECOND_AT}{NO_WAIT}"),
+    ];
+    let engine = Lists::Peer
+        .open_as(&sim, to, &dials, |config| CoopConfig {
+            max_faces: 0,
+            ..config
+        })
+        .expect("an open that waits for no link");
+    sim.steps_with_time(&engine, 1, "the first link to be up", || {
+        engine.endpoint_up(0)
+    });
+    assert!(engine.endpoint_tried(1), "no place for it");
+    assert_eq!(engine.faces_up(), 1);
+}

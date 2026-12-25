@@ -1641,6 +1641,7 @@ dependencies = [
  "wz-heap",
  "wz-keyexpr-match",
  "wz-link-cause",
+ "wz-own",
  "wz-package-face",
  "wz-package-slot",
  "wz-platform",

@@ -7821,7 +7821,7 @@ mod tests {
         // `udp/…` listen is still an unwired extension point (`bind_locator`'s
         // cfg-off arm -> `Unsupported`), so it stays in the list there. This
         // mirrors the R311y374 ws exclusion; the udp accept path is proven e2e by
-        // `udp_seam_e2e` / `mesh_accept_loop_holds_two_udp_peers` instead.
+        // `udp_seam_e2e` instead.
         #[cfg(not(feature = "transport-link-udp"))]
         unwired.push("udp/127.0.0.1:7447");
         #[cfg(not(feature = "transport-link-ws"))]
@@ -7904,8 +7904,7 @@ mod tests {
     /// bind-time predicate is mesh-capable. Replaces the retired
     /// `boundlistener_quic_is_not_mesh_capable` (whose FALSE assertion the flip broke).
     /// The `AcceptedLink::Quic` twin's `true` is compiler-forced (the wildcard-free
-    /// match); the end-to-end N-faces property is proven by
-    /// `mesh_accept_loop_holds_two_quic_peers` in accept_loop.
+    /// match).
     #[cfg(feature = "transport-link-quic")]
     #[tokio::test]
     #[cfg_attr(
@@ -7942,9 +7941,7 @@ mod tests {
     /// not its VALUE, so a wrong `false` would make `run_router`/`run_peer`'s
     /// bind-time mesh fail-fast wrongly reject a `--router quic-datagram/` bind with
     /// no other test catching it (the sibling-asymmetry the tcp/unixpipe/quic pins
-    /// close). The `AcceptedLink::QuicDatagram` twin's `true` — consulted by the
-    /// accept loop's `Step::Accepted` backstop — is pinned separately by
-    /// `mesh_accept_loop_holds_two_quic_datagram_peers` in accept_loop.
+    /// close).
     #[cfg(feature = "transport-link-quic-datagram")]
     #[tokio::test]
     #[cfg_attr(

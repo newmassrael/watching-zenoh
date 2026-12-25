@@ -29,7 +29,7 @@ use wz_app_frame::transfer_endpoint::{
 };
 use wz_app_frame::transfer_message::{AbortReason, Class, OfferResult, To};
 use wz_app_frame::transfer_protocol::TransferProtocol;
-use wz_host_sync::MutexGuard;
+use wz_host_sync::ThreadsMutexGuard;
 use wz_session_core::sentence;
 
 use super::codes::{ZResult, FULL, INVALID, NOT_FOUND, NULL, OK, REFUSED, UNSUPPORTED, WIRE};
@@ -745,7 +745,7 @@ fn now_of(state: &State, now_ms: u64) -> u64 {
 /// # Safety
 /// `word` is null or the handle word of an endpoint, which outlives the guard.
 #[inline(never)]
-unsafe fn state_of<'a>(word: *const *mut c_void) -> Option<MutexGuard<'a, State>> {
+unsafe fn state_of<'a>(word: *const *mut c_void) -> Option<ThreadsMutexGuard<'a, State>> {
     Some(locked(behind::<State>(word)?))
 }
 

@@ -131,7 +131,9 @@ port's commit against the whole script. It follows five rules, in this order.
    A sweep that grades scripts (`bump_sweep.py`) runs a script of the register as its port.
    Text taken out of the script can move a count of a gate that reads the whole tree (an
    upstream path, or a file name with a line number, in a comment); what it takes out is said by
-   nothing, and what it adds refuses the landing (`scripts/lib/held_counts.py`).
+   nothing, and what it adds refuses the landing (`scripts/lib/held_counts.py`). A gate that counts
+   (`Gate::counts`) says what the count reads where that is less than its run does
+   (`Gate::count_reads`): a landing that moves none of it is told main's count and makes none.
 4. Bookkeeping agrees, each in its own terms, and no exemption list grows. The hook's
    default-region table (the port `hook_default_region_gate`) names the call by
    `scripts/wz-verify.sh` and the module. A script whose selftest is gone leaves
@@ -175,7 +177,8 @@ port's commit against the whole script. It follows five rules, in this order.
    `--selftest --check` too, is held to `READS`, which covers the selftest as well. The plan reads
    it the same way (`lane_digest._selftest_alone`), so a word it cannot read beside the mode (a
    redirection's descriptor, an expansion) keys the run by `READS`. The run over this repository
-   (`over_this_repository::<module>`) prints the declaration that covers the selftest alone.
+   (`reads_only_what_it_declares::<module>`) prints the declaration that covers the selftest alone.
+   Its `ok` is no verdict on the tree: a gate that refuses the tree passes it, and says so on stderr.
 
 ## Patterns the backtracking VM still runs
 

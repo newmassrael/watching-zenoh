@@ -5,8 +5,8 @@ use super::*;
 use crate::built_tables::{of_build, Built};
 use crate::locality::Locality;
 use crate::session_tables::{
-    kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, Plane, Present, TableRows, Unpublished,
-    Watching,
+    kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, KeyexprStage, Plane, Present, TableRows,
+    Unpublished, Watching,
 };
 
 /// Callbacks of tables that keep what each face was told: one word of faces.
@@ -1284,6 +1284,55 @@ fn a_face_is_owed_the_rows_marked_owed_alone() {
     );
 }
 
+/// A write steps from the first row marked owed to the second and past none of the rows between:
+/// one that stands there with no mark is read by no walk, until a third row marked makes the span
+/// hold every row in it. The CONTROL is the second row, of a kind told after the row between.
+/// Turned red by `owed_from` answering the place it was asked from between the two, or by
+/// `owe_row` marking a third row with the span still read as its two ends.
+#[cfg(all(feature = "declare-subscriber", feature = "declare-token"))]
+#[test]
+fn a_write_steps_between_the_two_rows_a_declaration_marks() {
+    let mut tables = faces_up();
+    for at in 0..FACES {
+        tell_all(&mut tables, at);
+    }
+    // What one write is handed, read on from each row as `write_owed` reads it.
+    let write = |tables: &Tables| {
+        let mut from = 0;
+        core::iter::from_fn(|| {
+            tables.next_owed::<Said<'_>>(0, LINK, Telling::AsMade, &mut from, &mut None)
+        })
+        .collect::<std::vec::Vec<_>>()
+    };
+    let between = tables
+        .declare_subscriber("demo/step/between", Locality::Any, KeyForm::default(), 0)
+        .expect("a row");
+    let key = DeclaredRow::of(declare_key(&mut tables, "demo/step/key").handle);
+    let token = tables
+        .declare_token("demo/step/token", KeyForm::default())
+        .expect("a token");
+    let token = DeclaredRow::of(token.handle);
+    owe(&mut tables, token);
+    let [first, unmarked, last] =
+        [key, sub_row(&between), token].map(|row| Tables::told_place(row).expect("a told row"));
+    assert!(first < unmarked && unmarked < last, "CONTROL");
+    assert_eq!(tables.told.owed_from(0), Some(first));
+    assert_eq!(tables.told.owed_from(first + 1), Some(last));
+    assert_eq!(tables.told.owed_from(last + 1), None);
+    assert_eq!(
+        write(&tables),
+        [key, token].map(Owed::Declared),
+        "the row between is walked by none"
+    );
+    let third = sub_row(&subscribe(&mut tables, "demo/step/third"));
+    assert_eq!(tables.told.owed_from(first + 1), Some(first + 1));
+    assert_eq!(
+        write(&tables),
+        [key, sub_row(&between), third, token].map(Owed::Declared),
+        "a third row marked opens the span"
+    );
+}
+
 /// The span of the rows marked owed is let go of at the first row marked while no face may be
 /// owed anything, and not while one may be: the span of a forget stands until then, and a row
 /// marked while a face may be owed widens it. The CONTROL is every place marked once each face
@@ -1555,5 +1604,66 @@ fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_th
         tell_all(&mut tables, 0),
         told.map(Owed::Declared),
         "a face that came up is owed them in the same order"
+    );
+}
+
+/// A key's declaration held back until a later telling is moved to the wire by the next entity on
+/// it, once, whatever `declared-key-announce` says, and by the program's own hold of it where the
+/// session tells a key as it is declared alone; its next find reads that it waits. Tables that keep
+/// nothing of what a face was told hold none back, so where each is told as it is declared they
+/// answer every one as told. Turned red by a move that takes every declaration of an `at-declare`
+/// session for told (`SessionTables::holds_local`), or a program's hold that moves one with no entity
+/// on it (`SessionTables::tell_held_keyexpr`).
+#[test]
+fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
+    use crate::policy::{DeclaredKeyAnnounce, SessionPolicy};
+    let ruled = |announce| {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_declared_key_announce(announce)
+            .expect("the test build's domain holds every value");
+        policy
+    };
+    for announce in [
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyAnnounce::AtFirstEntity,
+    ] {
+        let mut tables: Tables = of_build();
+        tables.rule(&ruled(announce));
+        let at_declare = announce == DeclaredKeyAnnounce::AtDeclare;
+        let declared = tables.declare_keyexpr("demo/k").expect("a key");
+        assert_eq!(declared.told, at_declare, "{announce:?}: as it is made");
+        let key = declared.handle;
+        tables.untell_keyexprs(&[None, Some(key)]);
+        let stage = |tables: &Tables| tables.keyexpr(key).expect("the key's row").stage();
+        assert_eq!(stage(&tables), KeyexprStage::Local);
+        let again = tables.declare_keyexpr("demo/k").expect("a hold more");
+        assert_eq!((again.new, again.told), (false, false), "{announce:?}");
+        assert_eq!(
+            tables.tell_held_keyexpr(key),
+            at_declare.then_some(key),
+            "{announce:?}: the program's hold"
+        );
+        tables.untell_keyexprs(&[Some(key)]);
+        assert_eq!(
+            tables.tell_keyexpr(key),
+            Some(key),
+            "{announce:?}: an entity"
+        );
+        assert_eq!(tables.tell_keyexpr(key), None, "told once");
+        assert_eq!(tables.tell_held_keyexpr(key), None);
+        assert_eq!(stage(&tables), KeyexprStage::OnWire);
+    }
+
+    let mut none: SessionTables<NotKept, Built> = of_build();
+    none.rule(&ruled(DeclaredKeyAnnounce::AtDeclare));
+    let key = none.declare_keyexpr("demo/k").expect("a key").handle;
+    none.untell_keyexprs(&[Some(key)]);
+    assert_eq!(none.tell_keyexpr(key), None, "none is held back there");
+    none.rule(&ruled(DeclaredKeyAnnounce::AtFirstEntity));
+    assert_eq!(
+        none.tell_keyexpr(key),
+        Some(key),
+        "the first entity's to tell"
     );
 }

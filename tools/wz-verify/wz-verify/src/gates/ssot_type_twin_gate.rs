@@ -44,7 +44,8 @@ use wz_corpus::shapes::DefKind;
 use wz_corpus::type_graph::Def;
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::counts::Parts;
+use crate::gate::{Context, Gate, Origin, Reads, Report, Tallies};
 use crate::ssot::{self, Item, Kind, Place};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -54,7 +55,7 @@ pub const READS: Reads = Reads {
         "crates",
         "deploy/crate_layers.toml",
         "deploy/size-steps/register",
-        ssot::TABLE,
+        "deploy/ssot_census.toml",
     ],
     env: &[],
     outside: &[],
@@ -407,6 +408,14 @@ impl Gate for TypeTwinGate {
         &["--no-new"]
     }
 
+    fn count_reads(&self) -> Option<Reads> {
+        Some(ssot::COUNT_READS)
+    }
+
+    fn counts(&self, tree: &Corpus, _parts: &Parts) -> Option<Result<Tallies, String>> {
+        Some(ssot::counts(&TypeTwin, tree))
+    }
+
     fn cli(&self) -> Cli {
         ssot::CLI
     }
@@ -438,7 +447,7 @@ mod tests {
     /// the table.
     #[test]
     #[ignore = "prints the census of this repository: run it by name"]
-    fn ssot_type_twin_census_of_this_repository() {
+    fn ssot_type_twin_prints_its_census_and_judges_nothing() {
         crate::ssot::print_census(&TypeTwinGate, &TypeTwin);
     }
 }

@@ -2791,6 +2791,25 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
+
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` saves: the router Layer C1p32 asks for is then the tree's
+        # own, and is built only where none is kept.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
+
       - name: Cache Cargo registry + build artifacts
         # A READER of the `ci` job's entry (class `rust-ci`); see there. Its registry is the one
         # this job reads; the i686 builds are in no entry.
@@ -4168,16 +4187,11 @@ jobs:
         # R311y760 (carry N65) — the sibling of Layer Ewire against the OTHER
         # reference implementation. Ewire closed the self-authored-fixture hole
         # for zenoh-pico and explicitly not for stock zenoh: the roles swap, so
-        # the foreign half here is what a ROUTER writes. R311y761 corrected the
-        # first run's report: the direction labels were swapped, zenohd sent
-        # [Init, Open], and the three Frames were wz's own.
+        # the foreign half here is what a ROUTER writes. Whole sessions with it are
+        # read from recorded wires, which need no zenohd
+        # (tests/it/files/recorded_zenohd_sessions.rs).
         #
-        # R311y762 added the leg where the router HAS something to route, and
-        # R311y764 (carry N68) opens the Frames it sends there: the lane now
-        # grades the record layer against a real router, not just the transport
-        # envelope. Idle leg `[]`, routing leg `["Push", "Push"]`.
-        #
-        # R311y902 (open-debt item 396) adds a third leg on the same oracles:
+        # R311y902 (open-debt item 396) is a leg on the same oracles:
         # the AUTH chain, captured between a stock `z_get` carrying
         # `transport/auth/usrpwd/{user,password}` and a zenohd holding the
         # matching dictionary. It is a SEPARATE capture from the leg below
@@ -5216,6 +5230,25 @@ jobs:
       # a real proof into a continuously enforced one.
       # (R2778 — C1bi, the first of the two, runs in `feature-gates-peel-3` now,
       # peeled for this job's budget; see that job.)
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
+
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` saves: the router Layer C1pc asks for is then the tree's
+        # own, and is built only where none is kept.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
+
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
@@ -6731,7 +6764,7 @@ jobs:
       - name: Layer C1ad — transport-lowlatency ext + lean tx/rx + e2e (R311y414)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1ad') }}
         run: bash scripts/run-ci.sh --layer C1ad
-      - name: Layer C1ae — transport-compression lz4 wrap + ext 0x6 + e2e (R311y414)
+      - name: Layer C1ae — transport-compression lz4 wrap + ext 0x6 (R311y414)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1ae') }}
         run: bash scripts/run-ci.sh --layer C1ae
       - name: Layer C1af — transport-shm provider + live swap + e2e (R311y414)

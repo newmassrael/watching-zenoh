@@ -121,7 +121,7 @@ frame, so what a run of Pushes before it put off is done before its callback run
 walk handed it.
 
 The lend happens inside the link's lend of its unit, not after it, because most links keep
-nothing they read (`SessionDatagramLink::keeps_input` is false by default: a memory link, the
+nothing they read (`SessionDatagramLink::lend` says so of each unit by default: a memory link, the
 acceptor of a board, a fuzz feed, the simulator's links that keep nothing): once the link's lend
 returned, no turn can borrow their bytes again. Lending in the link's lend is one body for every
 link and every build, with no copy and no RAM.
@@ -766,7 +766,7 @@ The two that grow at S2Q-9 are taken from the pdef image, whose `request` of 736
 
 | what is held twice | where | to look for |
 | --- | --- | ---: |
-| the Query as an ask and again as a pinned query, which copies its slices and source info | `walk_read` and `request` | about 130 |
+| the Query as an ask and again as a pinned query, which copied its slices and source info: gone with S2Q-13 (9.9) | `walk_read` and `request` | about 130 |
 | a reply's parts, as the ABI reads them and as the engine sends them | `send_reply` 480 and `reply_query` 496 | not read |
 | the query as the engine lends it and as the ABI shows it | `hand` 384 and `run_peer_queryable` 704 | not read |
 
@@ -801,8 +801,10 @@ At `ece50d03909`, S2Q-8 alone, the open reads 5,904 B and the recover 5,696 **M*
 under each: `begin_open` fell from 448 to 64, `ask_open` stands below it at 416, and `begin_on_side`
 grew from 720 to 832 by two copies of the dial, 60 instructions **M**. OE-2b1
 (`open-engine-driven.md`, 8.1) hands the dial to its place through that body and takes the begin from
-under `answer_dial`, 816. Both paths have to read below 5,656 with it, and the two copies to be
-gone; not read.
+under `answer_dial`, 816. At its tip `30dba92ff3e` the recover reads 4,168 from 5,152, the two copies
+read 0, and the open 5,344 as before **M**: there its deepest chain is the assembly's, which ST-8j2 and
+ST-8j3 lower, and the dial's chain, 5,344 at `372dcaded9d` without OE-2b1 **M**, is read again where the
+three stand together.
 
 The images of S2Q-7 with S2Q-6b and the answer's commit under them, at `ba48229aba9` against main
 `cbb475cae40`, which holds S2Q-3 and S2Q-6 **M**: nostd +1,040, pdef +1,648, api +1,648, ship +1,616,
@@ -933,7 +935,211 @@ The count is held over a stream link of a session with a pool of one buffer
 link leaves nothing, and the other link's next put unread where the walk does not let go.
 
 The images, with S2Q-10, against main `4023e06d37b` **M**: nostd +128, pdef +416, api +416, RAM 0.
-The instructions are not read.
+Read at `b4d6a6601e3`, two threads, against main `98c14191105` **M**: a query answered 28,224 to
+28,208 instructions, 298 of S2Q-10's gone, and its link asked to receive twice.
+
+### 9.8 S2Q-12: what a receive and an idle read were asked more
+
+The same reading **M** has a put received at +4, recovery at +142 in session 2 and +106 in session 1, and
+the links up at +109 and +75. The growth is in three bodies: the walk of a face's read (+91 of the
+142), the receive's end (+42) and the unit's hand (+13). A walk that took a message is 6 fewer there, so
+the walk's share is of the reads that find nothing.
+
+Read from the machine code of `pico-default` **R**, a walk that took nothing went through the joined
+causes of its serve, 25 instructions from the take to the serve, and asked a session in its handshake
+twice whether it completed. It asks nothing now after such a take: 8 instructions to the serve. The
+receive's end put the spent places to 0 for a batch left and one not left, and asked of the left one
+apart; a left batch keeps them now, as a buffer of the link's own does, until `let_go_lent` puts them to
+0 and gives the buffer back, and the end asks one question more than it did before S2Q-11.
+
+The images, with S2Q-11, against main `d930f3885dd` **M**: nostd -64, pdef +192, api +192, RAM 0.
+
+Read at `6c4383280a5`, two threads, against main `98c14191105` **M**:
+
+| | `98c14191105` | S2Q-11 | S2Q-12 |
+| --- | ---: | ---: | ---: |
+| a put received | 3,622 | 3,626 | 3,609 |
+| a batch of puts received | 6,862 | not read | 6,839 |
+| the same, each with a timestamp | 16,254 | not read | 15,430 |
+| the same, each with an encoding | 16,208 | not read | 15,346 |
+| a query received | 12,569 | not read | 12,537 |
+
+Recovery is at +1 in session 2 and +58 in session 1, and the open's links phase at +158. Still over the
+main: the unit's hand +4, whose body ST-8 writes, and the stream's receive +3.
+
+### 9.9 S2Q-13: a pinned query is shown by what its Request asks
+
+What a queryable is shown of a Query was held three times: in the ask its reader left (`RequestAsk`),
+in the pinned query, which copied each part of it out of the lock's hold, and in the record the
+callback reads (`QueryRef`). The pinned query now borrows the ask's parts where they lie
+(`AskedQuery`), as it borrows the frame: the place outlives the call. The two pins with no ask, a
+Request the copying receive decoded and the session's own get, write one in a room of their caller's.
+
+A Request is asked whether it carries a publication before the session is taken for it. Its body went
+to a call that took the hold and gave it back for every Query; now a publication's subscribers are
+handed it first, and the session is taken once for the Final, as before.
+
+| symbol of pdef | S2Q-12 | S2Q-13 |
+| --- | ---: | ---: |
+| `Dispatch::pin_request` | 1,367 | 1,102 |
+| `DirectSink::hand_asked` | 908 | 814 |
+| `DirectSink::publish_request` | 170 | 141 |
+| `Session::run_peer_queryable` | 347 | 382 |
+
+Of `hand_asked`'s frame, which stands under a queryable's callback, 128 B go: 808 to 680 in pdef **M**.
+The form of one thread is not read.
+
+The images **M**, S2Q-12's reading less this step's: nostd -48, pdef -416, api -416, RAM 0. What S2 owed,
+S2Q-6b to S2Q-12 added up over the mains each was read on: nostd +64, pdef +576, api +576. S2Q-9 is not what
+pays them, as the rows of S2Q-11 and S2Q-12 first said: it gave back S2Q-7's. S2Q-14 is to pay the +16, +160
+and +160 left.
+
+### 9.10 S2Q-14: the Query a walk leaves lies in its row
+
+The ask a walk leaves for its host (`LeftAsk`, 224 B) lay in the frame of the face's walk, under every callback of
+every record, a Push's among them, which has no ask. It lies now at the end of the face's row
+(`RowBody`): one room a row, which the holder of the row's read slot alone reaches, so two readers of two
+rows never share one and two of one row never run at once. A link holds 224 B more of heap for it.
+Nothing writes it before the link's first Query (`a_links_room_for_a_query_is_written_by_its_first_query`); the pages
+after an open are below.
+
+The bytes S2Q-13 left owed are paid by what a query's arrival did twice:
+
+| was | is |
+| --- | --- |
+| a row found for the Request, then found again for its QoS and the replies it accepts | written by the hold that takes the row (`FinalHolds::arrive_answering`) |
+| an `Arrival` that ended marked so, then dropped by a body that asks the mark | consumed, with no drop |
+| a refused Request kept beside the dispatch and answered after it | its Final left as it is refused |
+| the walk of a hand-out moved into the frame that calls | borrowed from the frame under it |
+
+Frames in pdef **M**, a reading of the machine code:
+
+| frame | S2Q-13 | S2Q-14 |
+| --- | ---: | ---: |
+| `Session::walk_read` | 440 | 232 |
+| `DirectSink::hand_asked` | 680 | 584 |
+| `Session::pin_and_call` | 136 | 88 |
+
+A put's chain has the first and the last of them, a query's the first two.
+
+Painted at `89dfe61b691` beside `96fb4cd3be7` **M**, session 2 of the main scene, in bytes. The difference holds what the
+merged main brought too:
+
+| phase | two threads | | one thread | |
+| --- | ---: | ---: | ---: | ---: |
+| a query answered, the deepest | 6,008 | 5,704 | 5,288 | 4,968 |
+| open | 5,384 | 4,168 | 5,264 | 4,344 |
+| a put received | 5,464 | 5,144 | 4,584 | 4,248 |
+| recover | 5,464 | 5,144 | 5,072 | 4,248 |
+| declare | 4,008 | 3,960 | 3,848 | 3,832 |
+
+A query takes 27,630 instructions from 27,940 with two threads, 25,734 from 26,197 with one. The memory after an open
+is 164,288 B from 184,768, and 147,904 from 156,096.
+
+The images of the whole branch, S2Q-12 to S2Q-14 with the closing of links under them, against main
+`80bf85885ad` **M**: nostd +56, pdef +64, api +144, RAM 0. S2Q-13 read against `c1f7a59a090` nostd +72, pdef +480,
+api +544; the step's own figures in its row are the difference of the two, over two mains.
+
+### 9.11 S2Q-15: one walk reads every record of a Frame, and is run once the take returned
+
+Step a is built, step b is not. Frames are the measuring lane's, the form of one thread at `a1389efb227` **M**;
+what is to come of them is a difference of frames and no reading **E**.
+
+A put received peaked at 4,248 B with one thread at S2Q-14 **M**, against 1,688. Of the frames over its callback,
+five hold only how the bytes were read:
+
+| frame | bytes | what of it the callback needs |
+| --- | ---: | --- |
+| `take_held` | 192 | nothing |
+| `StreamFlow::receive` | 320 | the bytes, which lie in the link's buffer |
+| the call of a unit (`OnUnit`) | 368 | the Frame's channel, sequence number and priority |
+| `walk_behind_front` | 576 | nothing |
+| `lend_view` of the Push | 592 | the Push's view |
+
+**Step a, one walk.** The walk of a Frame stopped before each Request, one body read and handed it, and a loop over
+the two went on. The reason to stop was the Request's view, which lay under its queryable; since S2Q-7 and S2Q-9 a
+Query is handed after its read returned, so the walk can read it and hand it itself
+(`EachRecord::request_read`). The loop is gone and each record is read by one body.
+
+**What fills `walk_behind_front`.** 576 is 520 of frame, 48 of saved registers and the return address. The sample a
+kept Push is compared with (`SampleRef`) takes 192 of it, a reader's cursor 64 twice, the key's view 56 and the
+records' hand 72. All but one cursor and the hand are `RepeatedPush::keep`'s, which reads a Push's bytes again after
+the walk handed it: it is a body of its own now, off every callback's chain. About 366 leave the walk **E**, for a
+Push and for a Declare alike. The frame of the speed build at this step is not read.
+
+**What a does not move.** `lend_view` of a Push keeps its 592. Handing a Push after its read, as a Query is, takes its
+view into the row: `PushRead` is 512 B against the 216 of the room a Query is left in, 296 more of heap for each link.
+It is left to the third step, which gives the view, the key's row and the sample one room.
+
+**The scenes that are over.** One thread, session 2, against 4,152, the chains read on main `57d5640d7da` **M**. The
+walk's frame is 592 there, so about 382 leave it, or 366 by the frame of `a1389efb227`; the smaller is taken:
+
+| scene, phase | peak **M** | with step a **E** | whose chain |
+| --- | ---: | ---: | --- |
+| watch, open | 4,424 | 4,424 | the open's (`place_in`, `state_input`), no frame of the receive in it |
+| second, open | 4,264 | 4,264 | the open's |
+| second, warm-reset | 4,280 | 3,914 | a put received, `walk_behind_front` in it |
+| built, warm-publisher-schema | 4,408 | 4,042 | a Declare received, if the chain listed is the peak's: its frames sum to 3,304, not 4,408 |
+
+So step a does not bring the cell under its limit: the open of the watch scene holds it (4,552 in the official run),
+and that is the open's lane to move. Of the receive it is enough for a put, and for a Declare if the chain is the one
+listed. Step b takes three frames more off the same chains, 928 at that main.
+
+**The library's code.** The release of two threads, functions both products have, `4b5e47a8740` against
+`57d5640d7da` **M**:
+
+| body | was | is | what it is |
+| --- | ---: | ---: | --- |
+| `DirectSink::walk_lent` | 9,162 | 167 | held the next two inlined |
+| `DirectSink::take_repeats` | in it | 4,939 | the repeats of a Frame's front |
+| `walk_behind_front` | in it | 2,555 | the walk of the records behind them |
+| `repeated_push::read_body` | none | 1,037 | new work: a repeat known by its body's header |
+| `walk_lending_requests` | 618 | 959 | the loop over the walk |
+
+The first three are one body in three parts, 1,501 less than it was; no old body stands beside them. The five together are
+123 less. Step a deletes the last, 959, whole; what the walk grows by for reading a Request is 165 in the pdef image and
+is not read in this library.
+
+**The images** of step a over main `57d5640d7da` **M**: nostd -544, pdef -816, api -816, RAM 0. `ship` is not read.
+
+| | lines of code added | deleted |
+| --- | ---: | ---: |
+| step a, product | 69 | 387 |
+| step a, tests | 93 | 88 |
+| step b, product | not counted | not counted |
+
+Step b is there for the 880 B, and deletes the wait of a Query for its take. Its lines are stated with the count of a
+burst, before it is written, and where it adds more than it deletes, why.
+
+**Step b, after the take.** The unit's call answers a Frame with where its records begin, and the face's
+read walks them once the take returned: 192, 320 and 368 leave the chain of every record, a repeated Push
+among them, whose limit no other step reaches. Then no record waits by itself.
+
+The bytes lie in a buffer the link holds past its receive until the reader says it is done (`leave_lent`,
+`let_go_lent`), as they do for a Query since S2Q-11 **R**.
+
+**What has to be shown before it lands.**
+
+| to hold | by |
+| --- | --- |
+| records reach the host in the order of the wire, a repeat behind a new Push among them | a test over a batch of both |
+| a run of Declares takes the session once | the count of holds a Declare run has today |
+| a record that does not decode ends the link as it does now, those before it handed | the walk's error tests |
+| the link goes on at the end of the records, which a Frame does not state | a batch with a transport message behind its Frame |
+| a burst of Frames in one read costs no more | the count of a burst, first; if it does, step b waits |
+
+**The receive a query was asked once more.** S2Q-9 had a query's link asked to receive three times and not two; S2Q-10
+and S2Q-11 took that back (9.7), and step b keeps it so: the walk after the take tells the link where the
+records ended, and does not ask it to receive for that.
+
+**What goes with step b.** The wait of a Query for its take (`AskPlace::after_take`, `waits`), the stop of a walk inside
+a Frame at a Query, and the hand after each take (`hand_left`).
+
+**The third step.** `hand_lent_push_held`, 1,024 with two threads: the row a key is composed in, 264, and the sample, 176,
+which can lie in one room of the row with the Push's view.
+
+**A query with a policy** took 294 instructions more at `705ac2c67ac`, as a plain query did (283). The plain query came
+back to where it was and that one did not; the cause is not read, and the cell is won.
 
 ## 10. After S2: a Request's view under its delivery
 

@@ -37,8 +37,8 @@ before submission: nothing of them has to wait for the integrator.
      (`docs/rounds/pending`) is carried, the same blob at the same path, by an open item of the
      queue (`uncarried_rounds`), or left out of the landing (`--left`). One no open item carries is
      the round of an item that was returned or never submitted; a new round beside it would file the
-     same work twice, so `land.sh` takes those `--ahead` names (`rounds_left`) out in the commit
-     of its own round. A branch submitted again while its item is open carries
+     same work twice, so `land.sh` names those `--ahead` names (`rounds_left`) in its own round, and
+     the filing deletes them (`round_descriptor.py leave`). A branch submitted again while its item is open carries
      that item's round, which is no refusal (docs/design/land-submit-side.md, 7). A file of inventory
      edits beside them (`inventory_edits.py`) is a lane's own change and no round: it stays, unless
      main has held its path, so that the filing applied it already;
@@ -59,10 +59,15 @@ before submission: nothing of them has to wait for the integrator.
      builds nothing (`changed_gate_selftests.py --range`, gate `arms`), so a table one commit
      changes meets the module that reads it before the landing and not in a lane after it; whether each
      tool of scripts/lib the item changes has its memory budget and holds itself to it
-     (`tool_memory_gate.py --range`, gate `tools`); whether each test it adds behind a feature has a
+     (`tool_memory_gate.py --range`, gate `tools`); whether what its scripts, and those that call them,
+     ask of a module of scripts/lib is there and takes what it is given (`sibling_call_gate.py --range`,
+     gate `calls`); whether each test it adds behind a feature has a
      leg that builds it, and each leg it adds a test (`leg_filter_gate.py --range`, gate `legs`); whether
      the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
-     declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether the landing
+     declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether each job whose entry
+     of job_reads.toml it changes is read as the entry says, or without one (`lane_digest.py --range`,
+     gate `job-reads`), where a job whose entry stands while a script it runs changed is Layer C0's to
+     find after the landing; whether the landing
      can write the feature models its crates' manifests give (`sce_feature_model.py --owed`, gate `model`,
      which says those it writes); and what
      the item adds to the findings of the C ABIs' pending records (`abi_register.py --added`, gate
@@ -311,6 +316,13 @@ TIP_GATES = (
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
     TipGate("lanes", "scripts/lib/lanes_gate.py", ("python3", "-I", "-B", "scripts/lib/lanes_gate.py", "--check"),
             reads=LANES_READS),
+    # the entries of job_reads.toml the item adds, takes out or gives other
+    # packages, each held to what the reader reads of its job. A row taken out that its job still needs
+    # keys the job by the whole tree, and the leg of Layer C0 that says so runs after the landing. It is
+    # asked only where the item moves that file, since reading one job takes tens of seconds.
+    TipGate("job-reads", "scripts/lib/lane_digest.py",
+            ("python3", "-I", "-B", "scripts/lib/lane_digest.py", "--range", "{base}..{head}"),
+            reads=("scripts/lib/job_reads.toml",)),
     # the feature models the state machines are gated by, each written by the landing
     # from its crate's manifest (the action `feature-models`). One the item leaves behind its manifest is
     # said and refuses nothing; a manifest the landing could write no model from is refused, since every
@@ -330,6 +342,12 @@ TIP_GATES = (
     TipGate("tools", "scripts/lib/tool_memory_gate.py",
             ("python3", "-I", "-B", "scripts/lib/tool_memory_gate.py", "--range", "{base}..{head}"),
             reads=("scripts/lib",)),
+    # what a script asks of a module of scripts/lib that the item took away or
+    # gave other parameters (sibling_call_gate.py). The caller is a script the item need not touch, whose
+    # selftest gate `arms` then does not run, and Python reads the call only when it makes it.
+    TipGate("calls", "scripts/lib/sibling_call_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/sibling_call_gate.py", "--range", "{base}..{head}"),
+            reads=(":(glob)scripts/**/*.py",)),
     # what the item adds to the findings of the C ABIs' records (abi_register.py
     # --check, a leg of Layer C0). The landing numbers the item's pending records, and the words
     # they said are then rows no later change writes again.
@@ -1101,31 +1119,44 @@ def added_rounds(root: Path, base: str, head: str) -> list[str]:
             and (not inventory_edits.is_edits(p) or _applied(root, base, p))]
 
 
+def _filed(root: Path, rev: str, path: str) -> str | None:
+    """The blob of the round descriptor `path` in `rev`, None where `rev` lacks it or its own round leaves it out
+    (`round_descriptor.py leave`): a landing of `rev` then deletes the file and files none of it."""
+    blob = _blob(root, rev, path)
+    if blob is None:
+        return None
+    beside = _text(root, "ls-tree", "-r", "--name-only", rev, "--", ROUNDS_PENDING).splitlines()
+    left = any(Path(path).name in inventory_edits.leaves(_text(root, "show", f"{rev}:{other}"))
+               for other in beside if other.endswith(".toml") and other != path and not inventory_edits.is_edits(other))
+    return None if left else blob
+
+
 def uncarried_rounds(root: Path, base: str, head: str, queue: list[Queued] | None) -> list[str]:
-    """The round descriptors `head` adds to `base` that no open item of `queue` carries as the same
-    blob at the same path; every one of them where the queue was not read (None)."""
-    paths = added_rounds(root, base, head)
+    """The round descriptors a landing of `head` on `base` would file that no open item of `queue` files as the
+    same blob at the same path; every one of them where the queue was not read (None)."""
     out: list[str] = []
-    for path in paths:
-        mine = _blob(root, head, path)
+    for path in added_rounds(root, base, head):
+        mine = _filed(root, head, path)
+        if mine is None:
+            continue
         carried = queue is not None and any(
-            _has_commit(root, item.commit) and _blob(root, item.commit, path) == mine for item in queue)
+            _has_commit(root, item.commit) and _filed(root, item.commit, path) == mine for item in queue)
         if not carried:
             out.append(path)
     return out
 
 
 def rounds_left(root: Path, base: str, head: str, queue: list[Queued]) -> tuple[list[str], str]:
-    """The round descriptors `head` adds to `base` whose path no open item of `queue` holds, which a
-    landing with a round of its own takes out, and why none is named where that cannot be told. A path
-    an open item holds in another text is that item's round, and this branch may hold that item's
-    commit: taken out here it would be gone from what that item lands."""
+    """The round descriptors `head` adds to `base` whose path no open item of `queue` files, which a
+    landing with a round of its own leaves out, and why none is named where that cannot be told. A path
+    an open item files in another text is that item's round, and this branch may hold that item's
+    commit: left out here it would be gone from what that item lands."""
     paths = added_rounds(root, base, head)
     lacking = [item.name() for item in queue if not _has_commit(root, item.commit)]
     if paths and lacking:
         return [], (f"whether {_some(paths)} is the round of an open item is not known: the commit of "
                     f"{', '.join(lacking)} is not in this clone")
-    return [p for p in paths if all(_blob(root, item.commit, p) is None for item in queue)], ""
+    return [p for p in paths if all(_filed(root, item.commit, p) is None for item in queue)], ""
 
 
 def queue_ahead(doc: dict) -> list[Queued]:
@@ -1546,6 +1577,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # was asked of, and refuses a round of one word.
         (root / "scripts/file-round.sh").write_text(
             '[ "$*" = --check ] || exit 2\nfor f in docs/rounds/pending/*.toml; do\n    [ -f "$f" ] || continue\n'
+            '    ! grep -qs "^leaves = .*\\"${f##*/}\\"" docs/rounds/pending/*.toml || continue\n'
             '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
             encoding="utf-8")
         # The compiles of the queue's tip and of main outlive the call and ask the fleet (the own arms of
@@ -1628,6 +1660,20 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # Red when a submission says nothing of main's forms, or starts none.
         expect("land.sh: a submission says what is known of main's forms and starts their compile",
                (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--start"])
+        # Red when what is known is asked of the folder, which a session may be moving, where the tier has its own copy.
+        for judge in ("postsubmit_forms", "queue_forms"):
+            copied = root.joinpath(".claude", "worktrees", judge.replace("_", "-"), "scripts", "lib", f"{judge}.py")
+            copied.parent.mkdir(parents=True)
+            copied.write_text(f"import sys\nprint('{judge} was asked', *sys.argv[1:])\nsys.exit(5 if '--watch' in sys.argv else 0)\n",
+                              encoding="utf-8")
+        rc, said, _, _ = land(own, "--status")
+        expect("land.sh: what is known of main's forms and of the queue's is asked of the judges' own copies",
+               rc == 0 and "postsubmit_forms was asked --show" in said and "queue_forms was asked --show" in said, (rc, said))
+        (tools / "red").touch()
+        rc, said, _, _ = land(own, "--wait", "id9")
+        (tools / "red").unlink()
+        expect("land.sh: and a wait is told by that copy", rc == 5 and "queue_forms was asked --watch id9" in said, (rc, said))
+        shutil.rmtree(root / ".claude")
         # The preflight asked is main's. Red when the folder's own answers, or stands in for one main's tip
         # does not hold or cannot run.
         git(root, "reset", "-q", "--hard", own)
@@ -1732,9 +1778,10 @@ def land_script_arms(expect: Callable[..., None]) -> None:
 
         old = "docs/rounds/pending/20260101T000000Z-carried.toml"
         rc, said, took, after = land(carried, "--commit", carried, *told)
-        # Red when it is left to its author, asked of the filing, or taken out with no word.
-        expect("land.sh: a round no open item holds is taken out by the commit of the new one, and named",
-               rc == 0 and took == [after] and len(rounds_of(after)) == 1 and old not in rounds_of(after)
+        # Red when it is left to its author, asked of the filing, left out with no word, or deleted by the item.
+        expect("land.sh: a round no open item holds is left out by the new one, which names it, and the item keeps it",
+               rc == 0 and took == [after] and len(rounds_of(after)) == 2
+               and [p for p in rounds_of(after) if _filed(root, after, p) is None] == [old]
                and _text(root, "rev-parse", f"{after}^").strip() == carried and f"land: {old} is no open item's round" in said
                and f"asked of {old}" not in said and not _text(root, "status", "--porcelain", "--", "docs").strip(), (rc, said))
         lanes = f"docs/rounds/pending/lane{inventory_edits.SUFFIX}"
@@ -1742,7 +1789,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         rc, said, took, after = land(both, "--commit", both, *told)
         # Red when the landing's own round takes a lane's edits out of the branch, or the filing is not asked of them.
         expect("land.sh: a lane's inventory edits stay beside the new round, and are asked",
-               rc == 0 and took == [after] and old not in rounds_of(after) and lanes in rounds_of(after)
+               rc == 0 and took == [after] and _filed(root, after, old) is None and _filed(root, after, lanes) is not None
                and f"asked of {lanes}" in said and f"land: {lanes}" not in said, (rc, said))
         git(root, "reset", "-q", "--hard", carried)
         rc, said, took, after = land(carried, "--commit", carried, "--ledger-only", *told)
@@ -1758,7 +1805,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         rc, said, took, after = land(more, "--commit", more, *told)
         # Red when an open item's round is taken out of a branch that stands on it: its landing would lose it.
         expect("land.sh: a round an open item holds stays beside the new one",
-               rc == 0 and took == [after] and old in rounds_of(after) and len(rounds_of(after)) == 2
+               rc == 0 and took == [after] and _filed(root, after, old) is not None and len(rounds_of(after)) == 2
                and "no open item's round" not in said, (rc, said))
         reworded = fx.commit({old: "shaped otherwise\n"})
         rc, said, took, after = land(reworded, "--commit", reworded, *told)
@@ -1770,6 +1817,34 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                rc == 1 and took == [] and after == more and "is not known: the commit of item 8" in said
                and f"ROUND {old} " in said and (root / old).exists(), (rc, said))
         open_items(queued)
+        # Two items whose branches hold one round of a landing that came back, each telling the same work again: git
+        # pairs a round deleted with one added that reads like it. Red when either item deletes the shared one: the
+        # second of them then conflicts on it (2026-12-25, four items returned).
+        same = "".join(f"{key} = '''\n{key}\n'''\n" for key in ("decision", "changes", "verification", "carry"))
+        git(root, "reset", "-q", "--hard", own)
+        shared = fx.commit({old: f'impact = ["a/b"]\n{same}'})
+        others = []
+        for name in ("d.txt", "e.txt"):
+            git(root, "reset", "-q", "--hard", shared)
+            one = fx.commit({name: "an item's own\n"})
+            rc, said, took, after = land(one, "--commit", one, *told)
+            others += took
+        merges = subprocess.run(["git", "merge-tree", "--write-tree", *others], cwd=root, env=env, capture_output=True,
+                                text=True, check=False)
+        expect("land.sh: two items that hold one returned round merge", len(others) == 2 and merges.returncode == 0
+               and "git reads" not in said, (others, merges.stdout, said))
+        git(root, "reset", "-q", "--hard", shared)
+        by_hand = fx.commit({old: None, "d.txt": "an item's own\n"})
+        rc, said, took, after = land(by_hand, "--commit", by_hand, *told)
+        # Red when a round deleted by hand is refused, or is submitted with no word where git reads it as a rename.
+        expect("land.sh: a round deleted by hand is submitted, and said to be a rename to git",
+               rc == 0 and took == [after] and f"land: git reads {old} as renamed to docs/rounds/pending/" in said, (rc, said))
+        git(root, "reset", "-q", "--hard", shared)
+        by_hand = fx.commit({old: "nothing any round tells\n"})
+        by_hand = fx.commit({old: None, "d.txt": "an item's own\n"})
+        rc, said, took, after = land(by_hand, "--commit", by_hand, *told)
+        expect("CONTROL: one that reads like no round is submitted with no word", rc == 0 and took == [after]
+               and "git reads" not in said, (rc, said))
         # Red when a folder another process moves under the call submits what it was moved to.
         (tools / "aside").write_text(f"git reset -q --hard {queued}\n", encoding="utf-8")
         rc, said, took, _ = land(own, "--commit", own)
@@ -1933,6 +2008,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
 
 def selftest() -> int:
     failures: list[str] = []
+    # `--tip` runs this as a gate of a tip that changes this file, with no build let; the cases say
+    # themselves which of theirs may build.
+    os.environ.pop(TOOL_BUILD, None)
 
     def expect(name: str, ok: bool, detail: object = "") -> None:
         print(f"  selftest -- {name}: {'ok' if ok else 'FAIL ' + str(detail)}")
@@ -2456,6 +2534,33 @@ def selftest() -> int:
         followed = fx.commit({**to_root, "scripts/lib/lanes.toml": declared.replace("crates:app", ".:app")})
         got, said, unknown = gates_say(in_crates, followed, lane_gate)
         expect("and one whose declaration follows the workspace passes", got == [] and said == [], (got, said))
+        # Gate `job-reads`: the real check, over a job whose build only its entry says.
+        of_rows = ("import sys\nfrom pathlib import Path\n"
+                   f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport lane_digest\n"
+                   "assert sys.argv[1] == '--range'\n"
+                   "found, asked = lane_digest.changed_row_findings(Path.cwd(), *sys.argv[2].split('..'))\n"
+                   "print('\\n'.join(found))\nsys.exit(1 if found else 0)\n")
+        rows, head_row = "scripts/lib/job_reads.toml", 'schema = "wz-job-reads/1"\n'
+        one_row = head_row + '\n[[job]]\nid = "ci.yml:built"\npackages = ["crates:app"]\nreason = "read at run time"\n'
+        build = '      - run: for p in $(cat list); do cargo build -p "$p"; done\n'
+        workflow = "on: push\njobs:\n  built:\n    runs-on: ubuntu-latest\n    steps:\n" + build
+        at(in_crates)
+        with_rows = fx.commit({"scripts/lib/lane_digest.py": of_rows, rows: one_row, ".github/workflows/ci.yml": workflow})
+        rows_gate = tuple(g for g in TIP_GATES if g.name == "job-reads")
+        rowless = fx.commit({rows: head_row})
+        got, said, unknown = gates_say(with_rows, rowless, rows_gate)
+        # Red when a row a job is unreadable without can land out, or the gate is not among TIP_GATES.
+        expect("an item that takes out a row its job still needs is refused, for that job",
+               [g.name for g, _ in got] == ["job-reads"]
+               and "job ci.yml:built cannot be read without an entry" in got[0][1] and said == [], (got, said))
+        read_whole = fx.commit({".github/workflows/ci.yml": workflow.replace(build, "      - run: cargo build -p app\n")})
+        got, said, unknown = gates_say(with_rows, read_whole, rows_gate)
+        expect("CONTROL: the row taken out with the call it stood for passes", got == [] and said == [], (got, said))
+        at(with_rows)
+        unread = fx.commit({".github/workflows/ci.yml": workflow + "  other:\n    runs-on: ubuntu-latest\n    steps:\n" + build})
+        got, said, unknown = gates_say(with_rows, unread, rows_gate)
+        # The bound the gate states: such a job is Layer C0's to find.
+        expect("and an item that changes no row is not asked", got == [] and said == [], (got, said))
         at(judged)
         with_verify = judged
         # Gate `model`, its script's part played by one that holds a manifest's names to its model.
@@ -2514,6 +2619,25 @@ def selftest() -> int:
         given = fx.commit({"scripts/lib/tool_budgets.toml": row % "new.py" + "\n" + row % "old.py"})
         got, said, unknown = gates_say(with_tool, given, tools_gate)
         expect("CONTROL: the same tool with its budget passes", got == [] and said == [], (got, said))
+        # Gate `calls` on a function given another parameter: the real check, over the fixture's own tree.
+        of_calls = ("import sys\nfrom pathlib import Path\n"
+                    f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport sibling_call_gate as calls\n"
+                    "assert sys.argv[1] == '--range'\n"
+                    "sys.exit(calls.say(calls.range_findings(Path.cwd(), *sys.argv[2].split('..')), 'the item'))\n")
+        at(judged)
+        with_calls = fx.commit({"scripts/lib/sibling_call_gate.py": of_calls, "scripts/lib/lender.py": "def lent(a):\n    pass\n",
+                                "scripts/lib/borrower.py": "import lender\n\nlender.lent(1)\n"})
+        calls_gate = tuple(g for g in TIP_GATES if g.name == "calls")
+        wider = fx.commit({"scripts/lib/lender.py": "def lent(a, b):\n    pass\n"})
+        got, said, unknown = gates_say(with_calls, wider, calls_gate)
+        # Red when a caller the item leaves alone is not read, or the gate is not among TIP_GATES.
+        expect("an item that gives a function a parameter its caller does not give is refused",
+               [(g.name, text.splitlines()[0]) for g, text in got]
+               == [("calls", "sibling-calls: scripts/lib/borrower.py:3: lender.lent is not given b")] and unknown == [],
+               (got, said, unknown))
+        both = fx.commit({"scripts/lib/borrower.py": "import lender\n\nlender.lent(1, 2)\n"})
+        got, said, unknown = gates_say(with_calls, both, calls_gate)
+        expect("CONTROL: the same item with its caller changed passes", got == [] and unknown == [], (got, said, unknown))
         # Gate `drops` on a recorded test taken away: the real check, over the fixture's own tree.
         import row_table
         import test_sets
@@ -2906,6 +3030,16 @@ def selftest() -> int:
                    (stacked, []), (stacked, [item(20, first)]), (changed, [item(20, first)]), (stacked, [item(21, "0" * 40)]))]
                == [[r1], [], [], []]
                and "item 21" in rounds_left(root, start, stacked, [item(21, "0" * 40)])[1])
+        # Red when an open item that leaves a round out is taken to file it: the item after it would file it if the
+        # first is returned, or be refused for it.
+        r2 = f"{ROUNDS_PENDING}r2.toml"
+        at(stacked)
+        leaving = fx.commit({r2: 'leaves = ["r1.toml"]\n'})
+        expect("a descriptor an open item leaves out is not that item's", rounds_left(root, start, stacked, [item(22, leaving)])
+               == ([r1], "") and uncarried_rounds(root, start, stacked, [item(22, leaving)]) == [r1],
+               rounds_left(root, start, stacked, [item(22, leaving)]))
+        expect("one the item leaves out itself is not asked about", uncarried_rounds(root, start, leaving, []) == [r2],
+               uncarried_rounds(root, start, leaving, []))
         held_round = Report(main, stacked, rounds=[r1])
         expect("a descriptor no open item carries refuses, and says how to land it",
                held_round.refused() and any("--commit <its commit>` and no round" in ln

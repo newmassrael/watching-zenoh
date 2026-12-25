@@ -21,7 +21,7 @@
 //! Shared memory between two sessions of the cooperative engine: what each end reads as a buffer of
 //! shared memory and what as its bytes. The sessions meet in the simulated world
 //! (`crate::api::sim_world`); the segments are the host's, and the watchdog that gives up on a buffer its
-//! holders stopped confirming, which counts on the host's clock, stands still.
+//! holders stopped confirming, which counts on the host's clock, watches none of the world's.
 
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -57,7 +57,6 @@ struct Linked {
 
 impl Linked {
     fn over(enabled: bool, optimization: &str) -> Self {
-        zenoh_shm::watchdog::stand_still();
         let world = World::new();
         let stated = |end: &str| {
             Config::from_json5(&format!(
@@ -90,9 +89,7 @@ impl Linked {
             world,
             listener,
             dialler,
-            provider: ShmProviderBuilder::default_backend(1usize << 16)
-                .wait()
-                .expect("a provider"),
+            provider: World::shm_provider(1 << 16),
         }
     }
 
@@ -169,6 +166,36 @@ fn plain(size: usize) -> Vec<u8> {
 
 /// The document's threshold at which a large plain message is copied here.
 const THRESHOLD: &str = "message_size_threshold: 1024";
+
+/// The watchdog of the process watches no buffer of a world's: neither those a session of it sends
+/// from its own provider nor those of a provider the world gives a test. Turned red by a session of
+/// a world, or a provider of its, left to the host's clock.
+#[test]
+fn no_provider_of_a_world_is_watched_by_the_hosts_clock() {
+    let linked = Linked::over(true, "");
+    assert!(!linked.provider.is_watched(), "the test's own");
+    for session in [&linked.listener, &linked.dialler] {
+        let provider = session.get_shm_provider().into_option();
+        assert!(!provider.expect("it is made").is_watched(), "a session's");
+    }
+}
+
+/// A buffer of a provider the test makes itself, which the watchdog watches, is refused on the thread
+/// of a world while the world stands, and not before it is made or after it ends (the CONTROLs).
+/// Turned red by a world that holds no thread, with which such a buffer's receiver reads it or not by
+/// the host's clock.
+#[test]
+#[should_panic(expected = "is taken on a simulated world's thread")]
+fn a_buffer_the_watchdog_watches_is_refused_on_a_worlds_thread() {
+    let provider = ShmProviderBuilder::default_backend(1usize << 12).wait();
+    let provider = provider.expect("a provider");
+    let take = || drop(provider.alloc(64usize).wait().expect("a buffer"));
+    take();
+    drop(World::new());
+    take();
+    let _world = World::new();
+    take();
+}
 
 /// A get whose value is a buffer of shared memory reaches the queryable of the other session as one,
 /// and the reply it answers with in a buffer reaches the getter as one, each way across the link, the
