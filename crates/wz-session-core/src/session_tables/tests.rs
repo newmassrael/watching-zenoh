@@ -3013,44 +3013,46 @@ fn a_puts_way_is_read_off_its_filters_word() {
     );
 }
 
-/// A plain put of a write filter addressed to one node is not plain, whatever it brings, as the
-/// plain way writes to every face; a put by options goes. Turned red by a word that does not keep
-/// the row's node (`FilterVerdicts::publish`).
-#[cfg(all(feature = "alloc", feature = "publish-statements"))]
+/// A plain put of a write filter addressed to one node is plain where a subscriber of the session
+/// wants its key too, as none is handed that node's writes; the CONTROL, one addressed to none, is
+/// not. A put by options goes either way. Turned red by a verdict that counts the session's own
+/// subscribers for an addressed row (`SessionTables::judge_filter`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "publish-statements",
+    feature = "carries-local-subscriber"
+))]
 #[test]
-fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
-    use crate::filter_verdicts::{FilterVerdicts, PutBrings, PutWay, RowVerdict};
+fn a_plain_put_of_a_filter_addressed_to_one_node_is_plain_whoever_wants_its_key_here() {
+    use crate::filter_verdicts::{FilterVerdicts, PutBrings, PutWay};
     let mut tables = of_build::<Calls>();
     let verdicts = FilterVerdicts::new();
-    let filter = tables
+    subscribe(&mut tables, "demo/one", Locality::Any, 7);
+    let every = tables
         .declare_write_filter(Plane::Subscribers, "demo/one", false)
         .unwrap()
         .handle;
-    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
-        RowVerdict::default()
-    });
-    assert_eq!(
-        verdicts.way(filter, PutBrings::Facts(Locality::Remote)),
-        Some(PutWay::Goes),
-        "CONTROL: every node"
-    );
     let node = SessionZid::new(&[0xc7]).expect("a zid");
-    let filter = addressed(&mut tables, "demo/one", Locality::Remote, node);
-    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
-        RowVerdict::default()
+    let one = addressed(&mut tables, "demo/one", Locality::Remote, node);
+    let judging = FilterJudging {
+        judged: false,
+        unasked: false,
+        own_subscribers: true,
+        own_queryables: false,
+    };
+    verdicts.publish(tables.kept_write_filter_rows(), |row, _| {
+        tables.judge_filter(row, judging, &NoPeers)
     });
-    assert_eq!(
-        verdicts.way(filter, PutBrings::Facts(Locality::Remote)),
-        Some(PutWay::NotPlain)
-    );
-    assert_eq!(
-        verdicts.way(filter, PutBrings::Nothing),
-        Some(PutWay::NotPlain)
-    );
-    assert_eq!(
-        verdicts.way(filter, PutBrings::Options(Locality::Any)),
-        Some(PutWay::Goes)
-    );
+    for (filter, plain) in [(every, PutWay::NotPlain), (one, PutWay::Goes)] {
+        assert_eq!(
+            verdicts.way(filter, PutBrings::Facts(Locality::Any)),
+            Some(plain)
+        );
+        assert_eq!(
+            verdicts.way(filter, PutBrings::Options(Locality::Any)),
+            Some(PutWay::Goes)
+        );
+    }
 }
 
 /// Every subscriber, queryable and write filter, declared or undeclared, moves the declared epoch
@@ -14429,17 +14431,18 @@ fn a_write_filter_addressed_to_one_node_counts_that_nodes_face_alone() {
     );
 }
 
-/// A write filter addressed to one node keeps no plain way, neither from its put nor one stated
-/// after, as the plain way writes to every face; a filter addressed to none keeps it. Turned red
-/// by a put that keeps the way of an addressed filter (`SessionTables::declare`), or by a way kept
-/// after it (`SessionTables::keep_write_filter_plain`). A build with no Push codec keeps no way.
+/// A write filter addressed to one node keeps its plain way as one addressed to none does, from its
+/// put and stated after, but no plan, whose put goes to every face. Turned red by a declaration
+/// or a statement that asks the node of a way (`SessionTables::keep_write_filter_plain`), or a plan
+/// kept for an addressed filter (`WriteFilterRow::keep_plan`). A build with no Push codec keeps no
+/// way.
 #[cfg(all(
     feature = "publish-statements",
     feature = "alloc",
     feature = "codec-push"
 ))]
 #[test]
-fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
+fn a_write_filter_addressed_to_one_node_keeps_its_plain_way_and_no_plan() {
     use crate::publish_options::PlainPutParams;
     let mut tables = of_build::<Calls>();
     let params = PlainPutParams {
@@ -14478,14 +14481,19 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     let node = SessionZid::new(&[0xc7]).expect("a zid");
     let every = declare(None);
     let filter = declare(Some(node));
-    let plain = |tables: &Tables, filter| tables.write_filters().get(filter).unwrap().plain();
-    assert!(
-        plain(&tables, every).is_some(),
-        "CONTROL: kept for every node"
-    );
-    assert!(plain(&tables, filter).is_none(), "not kept from its put");
+    let row = |tables: &Tables, filter, what: &str, plans: bool| {
+        let row = tables.write_filters().get(filter).unwrap();
+        assert!(row.plain().is_some(), "{what}");
+        let id = crate::wire_key::MappedId::new(5).expect("an id");
+        let named = crate::named_key::NamedKey::by_id("demo/x", id).expect("a key");
+        assert_eq!(row.keep_plan(named), plans, "{what}: a plan");
+        assert_eq!(row.planned_put("demo/x").is_some(), plans, "{what}: a plan");
+    };
+    row(&tables, every, "CONTROL: kept for every node", true);
+    row(&tables, filter, "kept from its put", false);
+    tables.keep_write_filter_plain(filter, None);
     tables.keep_write_filter_plain(filter, Some(levels));
-    assert!(plain(&tables, filter).is_none(), "nor stated after");
+    row(&tables, filter, "stated after", false);
 }
 
 /// A write filter's plain way let go of is stated again as its declaration kept it, from the
