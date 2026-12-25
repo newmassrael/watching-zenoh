@@ -2430,3 +2430,27 @@ change = "I733458f7511ca325277db83594f1fb9682c17c24"
 [[landed]]
 step = "S2Q-13"
 change = "I1088f3a220a7fba6edd0b22574efb9583444fbdf"
+
+[[landed]]
+step = "ALLOC-link-rows"
+change = "I40b08d3972a2a0120f62e60643d8d16d35dba390"
+
+[[landed]]
+step = "NFC-3a"
+change = "I7feaa278db91beccff9c8a46539f07cfb0eaa767"
+
+[[landed]]
+step = "NFC-3b"
+change = "Ic177cdacb4c62845b7f9269cd56d5afb1cac9bad"
+
+[[landed]]
+step = "OE-2b2"
+change = "I5bdc351787bee1f72f04b5c68bda79a0a59ec018"
+
+[[landed]]
+step = "OT-2"
+change = "Ibdc7351e0a25bb52ba3185ea5a4ae334a7d1104d"
+
+[[landed]]
+step = "S2Q-14"
+change = "I840f2e8d496db0bc558301321026e2d65524b254"
