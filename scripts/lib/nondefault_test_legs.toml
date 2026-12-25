@@ -1245,6 +1245,7 @@
 "wz-capi-coop:engine::gossip:::00bb9cbb" = "wz-capi-coop|hook|engine::gossip::|"
 "wz-capi-coop:engine::gossip:::00bb9cbb gossip" = ""
 "wz-capi-coop:engine::gossip:::00bb9cbb router" = ""
+"wz-capi-coop:engine::gossip:::00bb9cbb transport-multilink" = ""
 
 # The tests of a group in the form whose read steps each face's link session itself
 # (`direct`), compiled in every build of the tests, the one-lock form's among them: the

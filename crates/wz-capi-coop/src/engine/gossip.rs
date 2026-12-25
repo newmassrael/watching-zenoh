@@ -1140,6 +1140,31 @@ mod tests {
         assert!(!g.owes_dials(), "at what it is named with");
     }
 
+    /// Where a node takes more than one link, a dial of it that brought its face up owes the
+    /// locators after its own, as one that ended without reaching it does, and another dial under
+    /// way to the node is kept. The node is then dialled though a face holds it, once for each such
+    /// naming, and one a list names while no dial of it ended is not. Turned red by a face that
+    /// forgets the dials under way to its node, or by a naming that is told twice.
+    #[cfg(wz_face_joins)]
+    #[test]
+    fn a_node_is_named_at_its_other_locators_while_its_face_stands() {
+        let mut g = gossip(1, shipped());
+        assert!(!g.goes_on(&zid(5)), "CONTROL: no dial of it ended");
+        g.dialled(&zid(5), 40, 2);
+        assert!(!g.goes_on(&zid(5)), "it stands");
+        g.face_up_walking(41, &peer(5), locators(1));
+        assert!(!g.wants_dial(&zid(5)), "another dial goes on");
+        g.face_up_walking(40, &peer(5), locators(1));
+        #[cfg(feature = "router")]
+        {
+            let five = SessionZid::new(&zid(5)).expect("a zid");
+            assert_eq!(g.take_ended(), Some((five, 2)), "the router names it");
+            assert!(g.goes_on(&zid(5)), "it is dialled though held");
+        }
+        assert!(!g.goes_on(&zid(5)), "told once");
+        assert!(g.wants_dial(&zid(5)), "no dial of it is under way");
+    }
+
     /// The face that went down is forgotten: the graph holds the session's own node alone again.
     /// Turned red by a `face_down` that does not tell the table.
     #[test]
