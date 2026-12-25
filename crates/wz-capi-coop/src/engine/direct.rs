@@ -5933,7 +5933,7 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         &self,
         read: &RowRead<L, C, Abi>,
         #[cfg(wz_runtime_link_owes)] mark: WriteMark,
-        took: bool,
+        holds_input: bool,
         left: &DebtsLeft,
         stands: bool,
     ) -> ReadTurn;
@@ -6031,11 +6031,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// look at the face lends nothing of the place: whether the link owes its stack a write, its
     /// input and its session's state, and, with `listen`, the node it reached, once. The read is
     /// the facts' one teller (`SiteFacts`): it holds the slot. A link whose send half another
-    /// holder has leaves the face waiting for that holder (`FaceSite::read_wrote`). `took`:
-    /// whether the step took a unit of the link's input, a step that read it and took none leaving
-    /// none to read at once (`ReadFacts::after_step`), and one that read none of it, its time
-    /// served alone, saying nothing of what the link holds. What the step
-    /// changed of what the facts told before (`ReadTurn`): one that established the link's session,
+    /// holder has leaves the face waiting for that holder (`FaceSite::read_wrote`). `holds_input`:
+    /// whether the link holds input to read at once, as the step's walk ended (`Walked::Held`):
+    /// the link is not asked again. What the step changed
+    /// of what the facts told before (`ReadTurn`): one that established the link's session,
     /// ended it or staged its Close moved it, an event of the face's life.
     /// Nothing while no pump is written. `left`: what the face owes still, and so what its link is
     /// waited on for beside its input. `stands`: the link is established, it owes nothing,
@@ -6045,7 +6044,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         &self,
         read: &RowRead<L, C, Abi>,
         #[cfg(wz_runtime_link_owes)] mark: WriteMark,
-        took: bool,
+        holds_input: bool,
         left: &DebtsLeft,
         stands: bool,
     ) -> ReadTurn {
@@ -6059,10 +6058,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         // this step left it so.
         let mut told = ReadFacts::of_link(
             link,
+            holds_input,
             ReadFacts::STANDING.established,
             ReadFacts::STANDING.close_word,
-        )
-        .after_step(took);
+        );
         // Input kept for a chain buffer is not read at once until a buffer comes back
         // (`LinkRx::waits_for_chain_buffer`), which the face that gives it back tells the face
         // (`Session::buffer_back`).
@@ -15760,10 +15759,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Self::look_unwaited(face);
             }
         };
-        // A step that reads none of the link's input says nothing of what the link holds, and one
-        // that is not due reads none of its deadlines, so a move of its session stands in the due
-        // after it.
-        let reads = matches!(input, ThroughInput::Walk(_));
+        // A step that is not due reads none of its link's deadlines, so a move of its session
+        // stands in the due after it.
         let undue = matches!(input, ThroughInput::Walk(ReadInput::Resume));
         // The Requests kept while the link owed go before any its input holds, once it owes none.
         #[cfg(wz_owes_answers)]
@@ -15897,7 +15894,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             read,
             #[cfg(wz_runtime_link_owes)]
             mark,
-            taken != 0 || !reads,
+            walked == Walked::Held,
             &left,
             // A step of the link's machine that moved its session has its due read anew
             // (`wz_session_core::drive::step_session`), and the walk alone steps it: a step that
