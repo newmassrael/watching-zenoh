@@ -5493,6 +5493,117 @@
       "carry_forward_bullets": [
         "The two operations that rose at 7b92df0fe0d (declare-recv +31, open +552) are repaired or given a reason in the ratchet's rows by the owner of that change."
       ]
+    },
+    "Round 7540": {
+      "decision_summary": "A change can break a package that names none of it. On 2026-12-25 a type of the session core gained a destructor under one feature, and a const fn of another crate that returned such a type stopped compiling where a feature of each was on. The forms asked for a change were those of its cfgs and of the uses of the names it moved, and neither says this. The form was compiled in the queue only because another change of the same span asked for it.\n\nThe forms that build the dependents of a changed package are now always asked for: first the one that turns on the most features of what changed, then, each time, the one that holds the most pairs of a feature of a dependent and a feature of the changed package that nothing asked for so far holds, up to nine in ten of all pairs. The first is ranked before every other form, so a cut never drops it; the rest stand where forms that answer no condition stand, which is after the landing where the cut is reached.\n\nNothing is held for them: the queue's judge tells a red and the postsubmit tier compiles the rest, as before.",
+      "changes_bullets": [
+        "leg_forms.widest picks them from the configurations Layer C1bf clippies of the packages that depend on one whose library changed",
+        "forms ranks the first of them before the features the change switches, and its report says how many there are"
+      ],
+      "verification_bullets": [
+        "leg_forms.py --selftest exits 0, with new cases: the form with the changed package's features is first, one that holds nothing new is not asked for, a package nothing depends on asks for none",
+        "On ten landings of 2026-12-25 that changed Rust sources it adds 0 to 6 forms and 0.1 to 0.6 s of CPU to derivations of 2 to 83 s",
+        "For the landing that broke the const fn, the form that shows it is 11th of 53, and 8th of 25 where only the session core is taken as changed; both are inside the 30 the queue's judge compiles",
+        "land_preflight.py --tip exits 0 in 46.3 s with every gate judged",
+        "Not run: Layer C0; no form was compiled for this round"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A form of 53 the incident's landing asks for that shows it is ranked 11th, past the first, as many packages changed with it",
+        "A verdict is still written when every form of the run has ended"
+      ]
+    },
+    "Round 7541": {
+      "decision_summary": "An open can return before its links, and the session's own steps open them, whoever makes the steps. link-activation at-first-run had meant that for one kind of session only, the one whose read task the program starts itself, and there the start of the task opened the links on its caller's thread and waited for them. The value now covers every session: the open checks the config, makes the session and returns; the first step of the library's task, of a task the program runs, or of the program itself opens the ports, joins the groups and begins the first dial by the same body the waiting open uses, and waits for no answer; the steps after it carry the handshake. A failure ends the session and is kept, and the session's state answers the code the open would have answered. at-open stays the default and keeps its promise. This is step 4 of the replacement of the open.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs, engine/router_role.rs: begin_links is the one body of ports, groups and first dial; open_first calls it at the first step, in the reader's seat; settle_opening ends the opening where a read looks at a face; opening_failed answers why it ended.",
+        "deleted: Session::open_links_seated, Session::open_held_links, open_held_links_to_start, CoopDrive's door to them, and the start of the read task that opened held links on its caller's thread.",
+        "crates/wz-capi-pico/src/session.rs, session_state.rs, session_task.rs: zp_start_read_task returns at once; zp_send_keep_alive and zp_send_join of a session its program drives make its first step; zext_session_state_t names open_failure in a byte it held reserved.",
+        "two ABI records: the addition of open_failure, and the changed meaning of the open and of zp_start_read_task under at-first-run.",
+        "docs/design/link-activation.md, docs/size/steps/open-engine-driven.md: the switch as built, and what open/start has to hold with it on."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop in the features of its engine leg, --lib returning_open -- ended_session redial_step held start_window prepared redial_heap listener_heap router_role dial_set walk_lookup: 151 passed; the same subjects in the default features: 84 passed.",
+        "cargo test -p wz-capi-pico in its rich multi-threaded form, session_task_door -- open_declared_sessions session_state session_step link_activation session_check: 9 and 13 passed.",
+        "cargo clippy --all-targets -D warnings: wz-capi-pico in that form and by default, wz-capi-coop by default and with all features, wz-capi-c, wz-session-core: clean.",
+        "size-verdict.sh nostd api pdef, the switch off, against the merge base 7fab145102: +0, -64, -240 of flash, static RAM +0.",
+        "land_preflight.py --tip: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "With the switch on, a listen endpoint told to be tried again waits for its retry inside the first step, as the open of a session its program drives does today; the next steps of the replacement take it out.",
+        "With link-pipeline, a link takes its heap blocks when it comes up, so under the returning open those of the first dial are taken in a step after the open, as a redial's are today.",
+        "Two bodies still read the two conditions that end an opening, the steps' and the waiting open's; the third step of the replacement leaves one.",
+        "open/start and open/call are not measured with the switch on. They stay counted as lost, one promise against another. By count open/start is won by it and open/call only with the steps of the prepare, 4,220 instructions short without them.",
+        "The deepest place of a first session's open is now the reading of the config document; it is the next work of this lane."
+      ]
+    },
+    "Round 7542": {
+      "decision_summary": "A put dropped behind another send reaches the session's own subscribers by the session's own rule, however the put is named.\n\nUnder send-without-link accept, zenoh's rule, a put no link took is still handed to the subscribers of the session that made it. Where every face shares one send lock, a put that found the lock held was answered before its key was read when it was named by its publisher's write filter, so those subscribers never heard it, while the same put named by its key reached them.\n\nSuch a put is now decided by a take of its own, which reads the key it is delivered on, as the builds whose faces each hold a send place already do. Under refuse, zenoh-pico's rule, nothing changes, and a build whose domain leaves accept out carries none of it.",
+      "changes_bullets": [
+        "Session::dropped_answer asks accepts_unlinked, the one rule hands_on asks too; SendWithoutLink::MAY_ACCEPT_UNLINKED leaves it out of a build that never accepts",
+        "a test makes a put inside another's write, by its key and by its filter, under both values of the policy",
+        "a test holds a write filter's row past its session's close, where a put reads its key's text",
+        "the congestion legs by faces and by the send lock carry the session's own subscribers"
+      ],
+      "verification_bullets": [
+        "red before the fix in the send-lock form: under accept the filter's put was answered HeldConduit and not heard; refuse passed as the control",
+        "on 3c957d440c6b: 40 tests pass in the send-lock form and 9 by faces, none failed; before main was merged, 44 in the one-lock form, which does not build the new put test",
+        "images nostd, api and pdef: +0 flash and +0 RAM each, measured before main was merged; the DLL image was not measured",
+        "on 3c957d440c6b: 18 static and ported gates exit 0, the door's preflight onto main 0329e37d7a19 exit 0",
+        "clippy, warnings denied, on 3c957d440c6b: wz-capi-coop with all features and leg d20155fe's one-lock form exit 0; leg a05824e1's one-thread form exit 101 on owed_where_not_lent in replay.rs, which this item does not touch",
+        "not run: Windows, whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7543": {
+      "decision_summary": "A verdict on the queue's tip was written once every form of the run had ended. Six runs of thirty forms, of 2026-12-21 and 2026-12-24, took from 641 to 4,529 seconds. A form that failed in the first minutes was known to nobody until the last one ended, and by then its item had mostly landed.\n\nbx writes a line of results as each unit ends. The judge now reads them while the run goes, and keeps a failed form at once with its command, the compiler's first error and the items that are new at the tip. It charges none of them yet: which one the form starts failing at, or that main has it already, is asked after the run, as before. queue_forms.py --watch with no item is told both times, first of the form and then of the item.\n\nWhat is said early is a failure of the compiler at the tip, not a verdict on an item. It holds no landing.",
+      "changes_bullets": [
+        "leg_forms.bx_run tells its caller of each unit as its line is whole in the results file, once",
+        "leg_forms.judged_span hands on the ones whose compile failed, with the first error",
+        "queue_forms.judge keeps them as failing, beside the verdicts, until its own verdict replaces them; --watch and --show say them"
+      ],
+      "verification_bullets": [
+        "leg_forms.py --selftest exits 0, with a program in bx's place that ends its second unit only once the first was heard, and cases for one that failed, one that passed and a line half written",
+        "queue_forms.py --selftest exits 0, 39 cases: the failed form is said before any verdict, names the items new at the tip and charges none",
+        "The run times are read from the results files the judge left behind; none of those six runs had a red form",
+        "land_preflight.py --tip exits 0 in 43.7 s with every gate judged",
+        "Not run: Layer C0; no red of the real queue was told early yet, so the minutes it saves are not measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The order in which bx starts the units of a run is its own, so the first form by rank is not promised to end first"
+      ]
+    },
+    "Round 7544": {
+      "decision_summary": "bx keeps the last line of a unit judged after a landing, and that of scripts/run-ci.sh names a log file on the machine that ran it, so on 2026-12-25 eight red gates said nothing of why. The last line of a red lane is now its reason. The two sets of the forms and the lanes, and that of the counts, can also be asked by hand for one unit at a commit, where their plans refused any call but a turn's.",
+      "changes_bullets": [
+        "runci_plan.py passes on what a lane prints and ends a red one with the first leg its ledger failed and that leg's first failing line, or the last line it printed (leg_words.RedReader).",
+        "postsubmit_forms.py --plan and --plan-lanes, and perf_landings.py --count-plan, given no word of a turn, list every unit of the set at the checkout's commit; --unit derives the units it names alone."
+      ],
+      "verification_bullets": [
+        "runci_plan.py --selftest passes, 113 cases, with arms for a gate's finding, a selftest's arm, a panic, a traceback, a leg that printed nothing, a lane with no ledger and a child that passed.",
+        "postsubmit_forms.py --selftest passes, 183 cases, and perf_landings.py --selftest, 145 arms.",
+        "The landing preflight of the tip alone refuses nothing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The status text of land.sh is a line or more for each red unit; it is to be one table by reason.",
+        "The counts' unit is to say which functions a red cell rose by, and to name the landing's item and branch."
+      ]
     }
   },
   "inventory_entries": {
