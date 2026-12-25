@@ -5839,7 +5839,9 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
         reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
         local, other = _locally(ctx), _not_built(ctx, whole)
         kept = whole.files & reach
-        named, named_links = lane_graph.named_reach(tree, ctx.spaces, kept, whole.views)
+        # What a dependency's test code names no build of the part's crate opens.
+        dropped, views = lane_graph.test_free(tree, ctx.spaces, {root: {key}}, set(kept))
+        named, named_links = lane_graph.named_reach(tree, ctx.spaces, kept - dropped, {**whole.views, **views})
         dirs = ctx.spaces[root].packages[key].dirs
         sources = frozenset(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
         # A member's part keeps every source, so what each says is never asked.
