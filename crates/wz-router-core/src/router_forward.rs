@@ -356,6 +356,7 @@ use wz_routing_graph::{
     AutoConnect, Changes, LinkId, LinkWeights, LinksInfo, LinkstateNetwork, WhatAmI, Zid,
 };
 use wz_session_core::declare_ext_keyexpr::resolve_ext_keyexpr;
+use wz_session_core::declare_form::EntityKind;
 use wz_session_core::declare_routing_context::{read_declare_source, set_declare_source};
 use wz_session_core::driver_loop::{EventSink, InPlaceRecord};
 #[cfg(feature = "router-multicast-faces")]
@@ -546,7 +547,7 @@ use crate::tables_hold::{Publish, TablesHold};
 pub use egress::{EgressBudget, EgressView};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
-pub use taken_over::{AskedBefore, HandedFace, HeldByPeer, HeldDeclaration, HeldKind};
+pub use taken_over::{AskedBefore, HandedFace, HeldByPeer, ToldBefore};
 /// The `routing-table-sharing` policy [`FaceRouter::with_table_sharing`] takes; its
 /// `Default` is the build's value.
 pub use wz_session_core::policy::RoutingTableSharing;

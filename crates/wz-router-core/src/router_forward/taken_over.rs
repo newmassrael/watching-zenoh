@@ -25,25 +25,14 @@ use super::*;
 use crate::router_inbound::RouterInbound as _;
 use wz_session_core::wire_id::RequestId;
 
-/// What kind of entity a [`HeldDeclaration`] is of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HeldKind {
-    /// A subscriber.
-    Subscriber,
-    /// A queryable, and whether it answers for the whole of its key.
-    Queryable {
-        /// Whether it answers for the whole of its key.
-        complete: bool,
-    },
-    /// A liveliness token.
-    Token,
-}
-
-/// A declaration the peer of a face taken over holds of the node.
+/// A declaration the peer of a face taken over was told of the node before the router held the
+/// face.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeldDeclaration {
-    /// What was declared.
-    pub kind: HeldKind,
+pub struct ToldBefore {
+    /// The kind of entity it is of.
+    pub kind: EntityKind,
+    /// Whether it is a queryable that answers for the whole of its key.
+    pub complete: bool,
     /// The id it was declared under.
     pub id: u64,
     /// Its key, whole; `None` for one the node declares no more, whose end the peer is owed.
@@ -54,7 +43,7 @@ pub struct HeldDeclaration {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeldByPeer {
     /// The entities it was told and not told the end of, those that went since among them.
-    pub declared: Vec<HeldDeclaration>,
+    pub declared: Vec<ToldBefore>,
     /// The ids of the interests it was asked and not told the end of.
     pub asked: Vec<u64>,
     /// Whether it was told the end of the node's initial declarations, or is owed none.
@@ -232,18 +221,19 @@ impl<
         };
         let form = self.declare_form();
         let went = held.declared.iter().filter(|told| told.keyexpr.is_none());
-        for HeldDeclaration {
+        for ToldBefore {
             kind,
             id: of,
             keyexpr,
+            ..
         } in went.cloned().chain(gone)
         {
             let withdrawal = match kind {
-                HeldKind::Subscriber => LentDeclaration::UndeclareSubscriber { id: of, key: None },
-                HeldKind::Queryable { .. } => {
-                    LentDeclaration::UndeclareQueryable { id: of, key: None }
+                EntityKind::Subscriber => {
+                    LentDeclaration::UndeclareSubscriber { id: of, key: None }
                 }
-                HeldKind::Token => LentDeclaration::UndeclareToken { id: of, key: None },
+                EntityKind::Queryable => LentDeclaration::UndeclareQueryable { id: of, key: None },
+                EntityKind::Token => LentDeclaration::UndeclareToken { id: of, key: None },
             };
             if let Some(message) = keyless_declaration(form, &withdrawal) {
                 match keyexpr {

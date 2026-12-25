@@ -1517,7 +1517,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "router")]
     fn held_by_peer(&self, at: usize) -> wz_router_core::router_forward::HeldByPeer {
-        use wz_router_core::router_forward::{HeldByPeer, HeldDeclaration, HeldKind};
+        use wz_router_core::router_forward::{HeldByPeer, ToldBefore};
         let mut held = HeldByPeer::default();
         let Some(place) = self.faces.face(at) else {
             return held;
@@ -1528,12 +1528,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !asks.asked(row, &said) {
                 return;
             }
-            let kind_of = |kind: DeclaredKind, complete: bool| match kind {
-                DeclaredKind::Subscriber => HeldKind::Subscriber,
-                DeclaredKind::Queryable => HeldKind::Queryable { complete },
-                #[cfg(feature = "liveliness")]
-                DeclaredKind::Token => HeldKind::Token,
-            };
             match said {
                 Change::Entity {
                     kind,
@@ -1541,13 +1535,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     key,
                     complete,
                     ..
-                } => held.declared.push(HeldDeclaration {
-                    kind: kind_of(kind, complete),
+                } => held.declared.push(ToldBefore {
+                    kind: kind.entity(),
+                    complete,
                     id: u64::from(id),
                     keyexpr: Some(key.text().to_owned()),
                 }),
-                Change::EntityGone { kind, id, .. } => held.declared.push(HeldDeclaration {
-                    kind: kind_of(kind, false),
+                Change::EntityGone { kind, id, .. } => held.declared.push(ToldBefore {
+                    kind: kind.entity(),
+                    complete: false,
                     id: u64::from(id),
                     keyexpr: None,
                 }),

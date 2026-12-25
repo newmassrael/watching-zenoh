@@ -26,39 +26,33 @@
 //! ([`OnTables::number_declaration`]), so that every route to the face is numbered alike and the
 //! tables stay as they are.
 
-use super::taken_over::{HeldDeclaration, HeldKind};
+use super::taken_over::ToldBefore;
 use super::*;
 use crate::face_io::FaceIo;
 
-/// What a declaration is about, as a face tells the ids apart: its subscribers, its queryables
-/// and its tokens each have their own.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Plane {
-    Subscriber,
-    Queryable,
-    Token,
-}
-
-/// The ids this node gave the declarations it sent to one face, by the plane and key they are
-/// about. Kept by the face and gone with it, as the pin's face context is.
+/// The ids this node gave the declarations it sent to one face, by the kind and key they are
+/// of. Kept by the face and gone with it, as the pin's face context is.
 #[derive(Default)]
 pub(super) struct DeclarationIds {
     last: u64,
-    given: HashMap<(Plane, String), u64>,
+    given: HashMap<(EntityKind, String), u64>,
     /// What the face was told before the router held it (`taken_over`), empty for every other.
-    before: Vec<ToldBefore>,
+    before: Vec<Before>,
 }
 
 /// A declaration a face was told before the router held it, by the node's session, which numbers
 /// each entity where the router numbers each key: a key may have several.
-struct ToldBefore {
-    plane: Plane,
-    key: String,
-    id: u64,
-    /// Whether it is a queryable that answers for the whole of its key.
-    complete: bool,
+struct Before {
+    told: ToldBefore,
     /// Whether the router declared the key since, and so holds it as the face does.
     claimed: bool,
+}
+
+impl Before {
+    /// Whether it was told of an entity of `kind` on `key`.
+    fn is_of(&self, kind: EntityKind, key: &str) -> bool {
+        self.told.kind == kind && self.told.keyexpr.as_deref() == Some(key)
+    }
 }
 
 impl DeclarationIds {
@@ -66,53 +60,45 @@ impl DeclarationIds {
     /// declared again (a queryable whose completeness changed, a token sent in the flood and
     /// again in an answer) is the same declaration and keeps its id, so the face takes it as
     /// the update it is.
-    fn declare(&mut self, plane: Plane, key: String) -> u64 {
-        if let Some(id) = self.given.get(&(plane, key.clone())) {
+    fn declare(&mut self, kind: EntityKind, key: String) -> u64 {
+        if let Some(id) = self.given.get(&(kind, key.clone())) {
             return *id;
         }
         // 0 is the id of a sourced declaration, so a number of ours is never 0.
         self.last += 1;
-        self.given.insert((plane, key), self.last);
+        self.given.insert((kind, key), self.last);
         self.last
     }
 
     /// The id the declaration of `key` was given, which its withdrawal names. `None` for a key
     /// this node never declared to the face.
-    fn withdraw(&mut self, plane: Plane, key: &str) -> Option<u64> {
-        self.given.remove(&(plane, key.to_owned()))
+    fn withdraw(&mut self, kind: EntityKind, key: &str) -> Option<u64> {
+        self.given.remove(&(kind, key.to_owned()))
     }
 
     /// Keep `declared`, what the face was told before the router held it: the key keeps the id it
     /// was told under, a complete queryable's before another's, and no id given from here on is one
     /// of theirs.
-    pub(super) fn told_before(&mut self, declared: &[HeldDeclaration]) {
-        for held in declared {
-            let (plane, complete) = match held.kind {
-                HeldKind::Subscriber => (Plane::Subscriber, false),
-                HeldKind::Queryable { complete } => (Plane::Queryable, complete),
-                HeldKind::Token => (Plane::Token, false),
-            };
-            self.last = self.last.max(held.id);
+    pub(super) fn told_before(&mut self, declared: &[ToldBefore]) {
+        for told in declared {
+            self.last = self.last.max(told.id);
             // One that went holds no key: its id alone is no other's.
-            let Some(key) = &held.keyexpr else {
+            let Some(key) = &told.keyexpr else {
                 continue;
             };
-            let given = self.given.entry((plane, key.clone()));
+            let given = self.given.entry((told.kind, key.clone()));
             match given {
                 std::collections::hash_map::Entry::Occupied(mut given) => {
-                    if complete {
-                        given.insert(held.id);
+                    if told.complete {
+                        given.insert(told.id);
                     }
                 }
                 std::collections::hash_map::Entry::Vacant(given) => {
-                    given.insert(held.id);
+                    given.insert(told.id);
                 }
             }
-            self.before.push(ToldBefore {
-                plane,
-                key: key.clone(),
-                id: held.id,
-                complete,
+            self.before.push(Before {
+                told: told.clone(),
                 claimed: false,
             });
         }
@@ -121,16 +107,16 @@ impl DeclarationIds {
     /// Whether the face holds this declaration of `key` as it was told it before the router held
     /// the face, so it is not told it: the first declaration of the key since, which claims it,
     /// where it says what the face holds.
-    fn holds_already(&mut self, plane: Plane, key: &str, complete: bool) -> bool {
+    fn holds_already(&mut self, kind: EntityKind, key: &str, complete: bool) -> bool {
         if self.before.is_empty() {
             return false;
         }
         let mut first = false;
         let mut held_complete = false;
-        for told in &mut self.before {
-            if told.plane == plane && told.key == key {
-                first |= !core::mem::replace(&mut told.claimed, true);
-                held_complete |= told.complete;
+        for before in &mut self.before {
+            if before.is_of(kind, key) {
+                first |= !core::mem::replace(&mut before.claimed, true);
+                held_complete |= before.told.complete;
             }
         }
         first && held_complete == complete
@@ -138,12 +124,12 @@ impl DeclarationIds {
 
     /// Take out an id the face was told `key` under before the router held it, beside the one its
     /// withdrawal names (`given`): each entity's, which the face lets go of one by one.
-    fn withdraw_before(&mut self, plane: Plane, key: &str, given: Option<u64>) -> Vec<u64> {
+    fn withdraw_before(&mut self, kind: EntityKind, key: &str, given: Option<u64>) -> Vec<u64> {
         let mut others = Vec::new();
-        self.before.retain(|told| {
-            let of_key = told.plane == plane && told.key == key;
-            if of_key && Some(told.id) != given {
-                others.push(told.id);
+        self.before.retain(|before| {
+            let of_key = before.is_of(kind, key);
+            if of_key && Some(before.told.id) != given {
+                others.push(before.told.id);
             }
             !of_key
         });
@@ -152,25 +138,18 @@ impl DeclarationIds {
 
     /// Take out what the face was told before the router held it of the keys the router has not
     /// declared since: the entities that went before the router was told of them.
-    pub(super) fn unclaimed(&mut self) -> Vec<HeldDeclaration> {
+    pub(super) fn unclaimed(&mut self) -> Vec<ToldBefore> {
         let mut gone = Vec::new();
         let given = &mut self.given;
-        self.before.retain(|told| {
-            if !told.claimed {
-                gone.push(HeldDeclaration {
-                    kind: match told.plane {
-                        Plane::Subscriber => HeldKind::Subscriber,
-                        Plane::Queryable => HeldKind::Queryable {
-                            complete: told.complete,
-                        },
-                        Plane::Token => HeldKind::Token,
-                    },
-                    id: told.id,
-                    keyexpr: Some(told.key.clone()),
-                });
-                given.remove(&(told.plane, told.key.clone()));
+        self.before.retain(|before| {
+            if !before.claimed {
+                let told = &before.told;
+                if let Some(key) = &told.keyexpr {
+                    given.remove(&(told.kind, key.clone()));
+                }
+                gone.push(told.clone());
             }
-            told.claimed
+            before.claimed
         });
         gone
     }
@@ -188,10 +167,10 @@ enum Numbered {
 }
 
 impl Numbered {
-    fn covers(self, plane: Plane) -> bool {
+    fn covers(self, kind: EntityKind) -> bool {
         match self {
             Self::Nothing => false,
-            Self::Tokens => plane == Plane::Token,
+            Self::Tokens => kind == EntityKind::Token,
             Self::Everything => true,
         }
     }
@@ -246,51 +225,55 @@ impl<
         let holds = L::with(&state.runtime.declaration_ids, |ids| {
             match &mut declare.body {
                 DeclareOwnedVariant::CodecZenohDeclSubscriber(s)
-                    if numbered.covers(Plane::Subscriber) =>
+                    if numbered.covers(EntityKind::Subscriber) =>
                 {
-                    if ids.holds_already(Plane::Subscriber, &key, false) {
+                    if ids.holds_already(EntityKind::Subscriber, &key, false) {
                         return true;
                     }
-                    s.id = ids.declare(Plane::Subscriber, key);
+                    s.id = ids.declare(EntityKind::Subscriber, key);
                 }
                 DeclareOwnedVariant::CodecZenohDeclQueryable(q)
-                    if numbered.covers(Plane::Queryable) =>
+                    if numbered.covers(EntityKind::Queryable) =>
                 {
                     let info = read_queryable_info(wz_session_core::held_list::HeldList::entries(
                         &q.extensions,
                     ));
-                    if ids.holds_already(Plane::Queryable, &key, info.complete) {
+                    if ids.holds_already(EntityKind::Queryable, &key, info.complete) {
                         return true;
                     }
-                    q.id = ids.declare(Plane::Queryable, key);
+                    q.id = ids.declare(EntityKind::Queryable, key);
                 }
-                DeclareOwnedVariant::CodecZenohDeclToken(t) if numbered.covers(Plane::Token) => {
-                    if ids.holds_already(Plane::Token, &key, false) {
+                DeclareOwnedVariant::CodecZenohDeclToken(t)
+                    if numbered.covers(EntityKind::Token) =>
+                {
+                    if ids.holds_already(EntityKind::Token, &key, false) {
                         return true;
                     }
-                    t.id = ids.declare(Plane::Token, key);
+                    t.id = ids.declare(EntityKind::Token, key);
                 }
                 DeclareOwnedVariant::CodecZenohUndeclSubscriber(u)
-                    if numbered.covers(Plane::Subscriber) =>
+                    if numbered.covers(EntityKind::Subscriber) =>
                 {
-                    let given = ids.withdraw(Plane::Subscriber, &key);
-                    others.extend(ids.withdraw_before(Plane::Subscriber, &key, given));
+                    let given = ids.withdraw(EntityKind::Subscriber, &key);
+                    others.extend(ids.withdraw_before(EntityKind::Subscriber, &key, given));
                     if let Some(id) = given {
                         u.id = id;
                     }
                 }
                 DeclareOwnedVariant::CodecZenohUndeclQueryable(u)
-                    if numbered.covers(Plane::Queryable) =>
+                    if numbered.covers(EntityKind::Queryable) =>
                 {
-                    let given = ids.withdraw(Plane::Queryable, &key);
-                    others.extend(ids.withdraw_before(Plane::Queryable, &key, given));
+                    let given = ids.withdraw(EntityKind::Queryable, &key);
+                    others.extend(ids.withdraw_before(EntityKind::Queryable, &key, given));
                     if let Some(id) = given {
                         u.id = id;
                     }
                 }
-                DeclareOwnedVariant::CodecZenohUndeclToken(u) if numbered.covers(Plane::Token) => {
-                    let given = ids.withdraw(Plane::Token, &key);
-                    others.extend(ids.withdraw_before(Plane::Token, &key, given));
+                DeclareOwnedVariant::CodecZenohUndeclToken(u)
+                    if numbered.covers(EntityKind::Token) =>
+                {
+                    let given = ids.withdraw(EntityKind::Token, &key);
+                    others.extend(ids.withdraw_before(EntityKind::Token, &key, given));
                     if let Some(id) = given {
                         u.id = id;
                     }
@@ -338,16 +321,16 @@ mod tests {
     #[test]
     fn a_key_keeps_its_id_until_it_is_withdrawn() {
         let mut ids = DeclarationIds::default();
-        let first = ids.declare(Plane::Token, "live/a".to_owned());
-        assert_eq!(ids.declare(Plane::Token, "live/a".to_owned()), first);
-        assert_eq!(ids.withdraw(Plane::Token, "live/a"), Some(first));
+        let first = ids.declare(EntityKind::Token, "live/a".to_owned());
+        assert_eq!(ids.declare(EntityKind::Token, "live/a".to_owned()), first);
+        assert_eq!(ids.withdraw(EntityKind::Token, "live/a"), Some(first));
         assert_eq!(
-            ids.withdraw(Plane::Token, "live/a"),
+            ids.withdraw(EntityKind::Token, "live/a"),
             None,
             "a withdrawn key has no id to name"
         );
         assert_ne!(
-            ids.declare(Plane::Token, "live/a".to_owned()),
+            ids.declare(EntityKind::Token, "live/a".to_owned()),
             first,
             "declared again, it is a new declaration"
         );
@@ -358,9 +341,9 @@ mod tests {
     #[test]
     fn two_keys_have_two_ids_and_none_is_zero() {
         let mut ids = DeclarationIds::default();
-        let a = ids.declare(Plane::Subscriber, "demo/a".to_owned());
-        let b = ids.declare(Plane::Subscriber, "demo/b".to_owned());
-        let q = ids.declare(Plane::Queryable, "demo/a".to_owned());
+        let a = ids.declare(EntityKind::Subscriber, "demo/a".to_owned());
+        let b = ids.declare(EntityKind::Subscriber, "demo/b".to_owned());
+        let q = ids.declare(EntityKind::Queryable, "demo/a".to_owned());
         assert!(a != 0 && b != 0 && q != 0);
         assert!(a != b && a != q && b != q);
     }
@@ -394,10 +377,10 @@ mod tests {
     /// of the interest that asked, so only its tokens are numbered here.
     #[test]
     fn a_south_peer_is_numbered_for_tokens_alone() {
-        assert!(Numbered::Tokens.covers(Plane::Token));
-        assert!(!Numbered::Tokens.covers(Plane::Subscriber));
-        assert!(!Numbered::Tokens.covers(Plane::Queryable));
-        assert!(Numbered::Everything.covers(Plane::Queryable));
-        assert!(!Numbered::Nothing.covers(Plane::Token));
+        assert!(Numbered::Tokens.covers(EntityKind::Token));
+        assert!(!Numbered::Tokens.covers(EntityKind::Subscriber));
+        assert!(!Numbered::Tokens.covers(EntityKind::Queryable));
+        assert!(Numbered::Everything.covers(EntityKind::Queryable));
+        assert!(!Numbered::Nothing.covers(EntityKind::Token));
     }
 }

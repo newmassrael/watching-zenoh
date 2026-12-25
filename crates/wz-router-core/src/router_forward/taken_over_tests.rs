@@ -73,9 +73,10 @@ fn said(sink: &RecordingLinkDriver) -> Vec<String> {
         .collect()
 }
 
-fn held(kind: HeldKind, id: u64, keyexpr: &str) -> HeldDeclaration {
-    HeldDeclaration {
+fn held(kind: EntityKind, id: u64, keyexpr: &str) -> ToldBefore {
+    ToldBefore {
         kind,
+        complete: false,
         id,
         keyexpr: Some(keyexpr.to_owned()),
     }
@@ -99,8 +100,11 @@ fn node_over(before: &HeldByPeer) -> (RouterForwarder, Arc<RecordingLinkDriver>)
 fn what_the_peer_holds_is_not_told_to_it_again_and_is_withdrawn_by_its_id() {
     let before = HeldByPeer {
         declared: vec![
-            held(HeldKind::Subscriber, 11, "demo/sub"),
-            held(HeldKind::Queryable { complete: true }, 12, "demo/qabl"),
+            held(EntityKind::Subscriber, 11, "demo/sub"),
+            ToldBefore {
+                complete: true,
+                ..held(EntityKind::Queryable, 12, "demo/qabl")
+            },
         ],
         ended: true,
         ..HeldByPeer::default()
@@ -143,7 +147,7 @@ fn what_the_peer_holds_is_not_told_to_it_again_and_is_withdrawn_by_its_id() {
 #[test]
 fn a_token_the_peer_holds_is_not_told_to_it_again_and_is_withdrawn_by_its_id() {
     let before = HeldByPeer {
-        declared: vec![held(HeldKind::Token, 13, "live/token")],
+        declared: vec![held(EntityKind::Token, 13, "live/token")],
         ended: true,
         ..HeldByPeer::default()
     };
@@ -165,8 +169,8 @@ fn a_token_the_peer_holds_is_not_told_to_it_again_and_is_withdrawn_by_its_id() {
 fn two_entities_told_on_one_key_are_both_withdrawn_with_it() {
     let before = HeldByPeer {
         declared: vec![
-            held(HeldKind::Subscriber, 7, "demo/two"),
-            held(HeldKind::Subscriber, 9, "demo/two"),
+            held(EntityKind::Subscriber, 7, "demo/two"),
+            held(EntityKind::Subscriber, 9, "demo/two"),
         ],
         ended: true,
         ..HeldByPeer::default()
@@ -187,7 +191,7 @@ fn two_entities_told_on_one_key_are_both_withdrawn_with_it() {
 #[test]
 fn a_queryable_that_became_complete_is_told_again_under_its_id() {
     let before = HeldByPeer {
-        declared: vec![held(HeldKind::Queryable { complete: false }, 4, "demo/q")],
+        declared: vec![held(EntityKind::Queryable, 4, "demo/q")],
         ended: true,
         ..HeldByPeer::default()
     };
@@ -205,8 +209,8 @@ fn a_queryable_that_became_complete_is_told_again_under_its_id() {
 fn what_went_before_it_was_hosted_is_withdrawn_and_the_end_owed_is_told_last() {
     let before = HeldByPeer {
         declared: vec![
-            held(HeldKind::Subscriber, 3, "demo/gone"),
-            held(HeldKind::Token, 5, "live/gone"),
+            held(EntityKind::Subscriber, 3, "demo/gone"),
+            held(EntityKind::Token, 5, "live/gone"),
         ],
         ended: false,
         ..HeldByPeer::default()
@@ -224,8 +228,9 @@ fn what_went_before_it_was_hosted_is_withdrawn_and_the_end_owed_is_told_last() {
 #[test]
 fn what_went_and_is_owed_its_end_is_withdrawn_by_the_id_it_had() {
     let before = HeldByPeer {
-        declared: vec![HeldDeclaration {
-            kind: HeldKind::Subscriber,
+        declared: vec![ToldBefore {
+            kind: EntityKind::Subscriber,
+            complete: false,
             id: 4,
             keyexpr: None,
         }],
