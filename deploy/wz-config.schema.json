@@ -1200,10 +1200,10 @@
             "request-target": {
               "description": "Whether the Request of a get carries the target its asker states.",
               "enum": [
-                "omit",
-                "carry"
+                "carry",
+                "omit"
               ],
-              "default": "omit",
+              "default": "carry",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
