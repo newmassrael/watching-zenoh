@@ -33,7 +33,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use libfuzzer_sys::fuzz_target;
 use wz_host_test_support::fed_input::{advance_ms, now_us, units, CountingAlloc, Window};
 use wz_runtime_coop::session_drive::{
-    PumpSlots, SessionDatagramLink, SessionDriveConfig, SessionRole,
+    AfterUnit, HeldUnit, PumpSlots, SessionDatagramLink, SessionDriveConfig, SessionRole,
 };
 use wz_runtime_coop::session_runtime::new_session_in_slot;
 use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime, RuntimeCell};
@@ -223,16 +223,23 @@ struct Feed(&'static Datagrams);
 impl SessionDatagramLink for Feed {
     fn service(&self) {}
 
-    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        let mut queue = self.0.queue();
-        let next = queue.next;
-        if next >= queue.released {
-            return false;
+    fn next_unit(&self) -> Option<HeldUnit> {
+        let queue = self.0.queue();
+        if queue.next >= queue.released {
+            return None;
         }
-        queue.next = next + 1;
-        let (start, end) = queue.bounds[next];
-        f(&queue.bytes[start..end]);
-        true
+        let (start, end) = queue.bounds[queue.next];
+        // SAFETY: the bytes are written between two inputs alone (`Datagrams::fill`), with no unit
+        // of the session's out.
+        Some(unsafe { HeldUnit::at(&queue.bytes[start..end], 0) })
+    }
+
+    fn unit_over(&self, _unit: HeldUnit, after: AfterUnit) -> bool {
+        let kept = after == AfterUnit::Keep;
+        if !kept {
+            self.0.queue().next += 1;
+        }
+        kept
     }
 }
 

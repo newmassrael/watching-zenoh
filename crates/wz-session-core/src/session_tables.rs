@@ -7613,7 +7613,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 && match plane {
                     Plane::Subscribers => {
                         row.callback.samples().is_some()
-                            && keyexpr_intersects_known(text(&row.key.key), row.facts, key)
+                            && keyexpr_intersects_known(text(&row.key.key), row.key.facts, key)
                     }
                     Plane::Queryables { complete_required } => {
                         row.callback.queries().is_some()
