@@ -1661,13 +1661,15 @@
 "wz-capi-coop:open_plan::tests::a_peers_open_waits_for_its_start_conditions_in_one_window:32dbcbdb std" = ""
 
 # A peer's plan hands the session the node it becomes with its first client
-# (`CoopConfig::node_at_south`), but one under a namespace (`routing-namespace`) or whose entities
-# name their links (`link-sets`).
-"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:2d3cc466" = "wz-capi-coop|hook|open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes|"
-"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:2d3cc466 link-sets" = ""
-"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:2d3cc466 open-plan" = ""
-"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:2d3cc466 router" = ""
-"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:2d3cc466 routing-namespace" = ""
+# (`CoopConfig::node_at_south`), but one under a namespace (`routing-namespace`) or that states a
+# value its router does not do: entities that name their links (`link-sets`), or no answer to its
+# peers' Interests (`interest-answer`).
+"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:76880285" = "wz-capi-coop|hook|open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes|"
+"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:76880285 interest-answer" = ""
+"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:76880285 link-sets" = ""
+"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:76880285 open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:76880285 router" = ""
+"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:76880285 routing-namespace" = ""
 
 # A router's plan opens the session as a node (`CoopConfig::node`), a client's as none.
 "wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49" = "wz-capi-coop|hook|open_plan::tests::a_routers_plan_|"

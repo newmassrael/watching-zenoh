@@ -3894,10 +3894,8 @@ fn a_token_alone_is_handed_with_room_to_be_lent_in() {
 /// of that name off, the default) is dropped by the one dispatch with the session not taken, as a
 /// record no plane of the session reads is. The CONTROL is the count of the Interests handed.
 /// Turned red by a dispatch that takes the session before it reads whether the face drops the
-/// record (`DirectSink::on_record`), or by a link that answers under the policy off. A build that
-/// routes keeps a client's Interest under the session (`DirectSink::keep_client_interest`), so this
-/// test has none of it.
-#[cfg(all(wz_initial_final, not(feature = "keeps-client-interests")))]
+/// record (`DirectSink::on_record`), or by a link that answers under the policy off.
+#[cfg(wz_initial_final)]
 #[test]
 fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
     use wz_session_core::driver_loop::RecordKind;
