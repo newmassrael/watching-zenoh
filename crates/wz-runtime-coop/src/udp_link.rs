@@ -2533,7 +2533,7 @@ mod tests {
         }
         assert_eq!(port.strays(), 3, "each is counted");
         queued_from(&port.socket, SYN, Sender::Stranger);
-        let peer = UdpPort::take_fresh(&port)
+        let mut peer = UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .expect("the row is free for the source that opens");
         let mut buf = [0u8; 64];
