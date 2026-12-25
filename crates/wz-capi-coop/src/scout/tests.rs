@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use wz_runtime_posix::host;
 use wz_runtime_posix::scouting::ScoutMember;
 use wz_session_core::caps;
-use wz_session_core::ext_admit::ScoutingExtRule;
+use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
 #[cfg(feature = "scout-rx-verdicts")]
 use wz_session_core::scout_initiator::ScoutRxIgnored;
 use wz_session_core::scouting_host::decode_scouted_hello;
@@ -333,6 +333,40 @@ fn a_window_reads_past_a_hellos_mandatory_extension_only_where_its_host_asks() {
             &[0x22]
         };
         assert_eq!(seen, taken, "{chains:?}");
+    }
+}
+
+/// A window judges a Hello's chain by the rules its host asks (the session's `ext-body-rules`
+/// policy): an entry of the reserved encoding is taken under zenoh-pico's rules and refused under
+/// the build's where they add C33's. Turned red by a window that judges by the build's rules rather
+/// than its ask's (`scout_datagram::window`, `HelloTable::read_chains_by`).
+#[test]
+fn a_window_judges_a_hellos_chain_by_the_rules_its_host_asks() {
+    let mut reserved = hello_datagram(0, &[0x11; 4], &["udp/10.0.0.1:7447"]);
+    // Z: a chain follows the body, of one entry: id 15, the reserved encoding, the last.
+    reserved[0] |= 0x80;
+    reserved.push(0x6F);
+    let responder = Responder::start(vec![
+        reserved,
+        hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
+    ]);
+    for chain_rules in [ChainRules::PICO, ChainRules::BUILD] {
+        let mut seen = Vec::new();
+        crate::scout_datagram::run_scout::<host::UdpSocket, _>(
+            &host::Clock,
+            ScoutAsk {
+                chain_rules,
+                ..ask(responder.at, None, 300)
+            },
+            &mut HelloTable::over(&mut [0u8; 2048]).expect("the bytes hold the marks"),
+            |hello| seen.push(read(hello).0.zid[0]),
+        );
+        let taken: &[u8] = if chain_rules.adds_body_rules() {
+            &[0x22]
+        } else {
+            &[0x22, 0x11]
+        };
+        assert_eq!(seen, taken, "{chain_rules:?}");
     }
 }
 
