@@ -7609,6 +7609,50 @@
       "carry_forward_bullets": [
         "The failing test of a due lease is not explained yet: whether the code takes a lock it should not, or the test expects too much, is open."
       ]
+    },
+    "Round 7638": {
+      "decision_summary": "Hold the ABI filing's inputs to what a filing reads\n\nThe action abi-file of bx.toml declared deploy, crates and scripts whole, so bx ran every derive\nthat writes below them before it and kept no filing. Its inputs are now the files a filing opens,\nmeasured, and the baseline gate measures them again at each --check: it runs the filer's reads\nunder an audit and refuses a path no input names, an input that names nothing read, one that meets\nwhat another action writes, and a program the filing starts. The action is kept under its key. The\nfeatures of a manifest are read of that manifest alone, where cargo metadata opened every manifest\nof the workspace to answer for one. Seconds of a landing's generation, for the record: 86 s for\nthe landing of 66f07e36978, whose regeneration the submit side had run before it, against 1,092 s\nof the landing before this door that a person had run by hand.",
+      "changes_bullets": [
+        "bx.toml: abi-file names the files a filing opens and is cached; wz-config-write names the feature reader",
+        "scripts/lib/capi_abi_baseline_gate.py: --filing-reads, and --check holds the inputs of abi-file to it",
+        "scripts/lib/bx_patterns.py: the patterns of bx.toml, moved out of scripts/lib/derive_outputs_gate.py",
+        "scripts/lib/sce_feature_model.py, scripts/lib/wz_config.py: a manifest's features read of its own text",
+        "scripts/lib/pico_windows_package.py: a build resolved without the extension crate's environment",
+        "scripts/lib/derived_merge.py: the manifests its --check opens are named",
+        "tools/wz-verify/retired-scripts.tsv: the digest of the feature reader the generator now imports",
+        "docs/design/landing-rounds-by-content.md: what the inputs of abi-file are since this change"
+      ],
+      "verification_bullets": [
+        "the check on this tree: 0 findings in 4.4 s; before the inputs were rewritten it named 15 undeclared reads",
+        "a filing with stand-in probes on a copy: every file it opened is among the inputs but bx.toml, which the measuring script opened",
+        "the text reader gives what cargo metadata gives for all 133 packages",
+        "capi_abi_baseline_gate, derive_outputs_gate, derive_rehearsal, derived_merge, land_preflight, sce_feature_model, wz_config, pico_windows_package --selftest: rc 0",
+        "land_preflight --tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the action abi-file has not run in bx with these inputs; the first landing with an ABI record is the first run",
+        "the baselines of all 42 pairs were not compared by --check on this tree; a filing with stand-in probes named all 42 as unchanged",
+        "xtask is compiled inside regen-codegen; it becomes a product next"
+      ]
+    },
+    "Round 7639": {
+      "decision_summary": "The gate over the face a package implements now reads the names Cargo.lock gives the face beside the face's own manifest. The lock lists a dev-dependency among the dependencies with no mark, so the hook that every crate's tests link since dff9dc387c3 read as a dependency of the face, though the gate's first rule permits one. A name the manifest gives to the tests alone is left out, and a name it gives to a dependency or a build dependency too is still refused, so the face brings nothing of another crate into a package.",
+      "changes_bullets": [
+        "scripts/lib/package_face_gate.py: rule 4 counts a lock entry of the face unless its manifest names it for its tests alone"
+      ],
+      "verification_bullets": [
+        "package_face_gate.py --selftest and --check pass on this tip; --check was red on main from the landing of dff9dc387c3 on",
+        "the selftest turns red where a name in two tables is left out: once for dependencies and once for build-dependencies"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
     }
   },
   "inventory_entries": {
