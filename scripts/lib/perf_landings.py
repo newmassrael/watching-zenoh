@@ -85,7 +85,8 @@ its rise is explained, and landings that came while a pair ran are read as one p
 where the ratchet's rows are: a row `raised`, with its reason and owner, at a commit after the one before
 (`opcount_ratchet.py --write --raise`); the cell is then held to what that commit reads. Any other rise ends the
 unit red with the landing it came in by, found by halving the landings between, each reading a pair with the same
-tip. The unit says too how many lines the library is written in at both ends, tests and comments left out
+tip; what that cell's functions moved by stands above the last line, the largest first (functions.tsv of the
+run). The unit says too how many lines the library is written in at both ends, tests and comments left out
 (`code_lines`), and its last line is the whole of it in one sentence.
 
 ## Goals
@@ -154,11 +155,13 @@ import kit_compare  # noqa: E402
 import lane_graph  # noqa: E402
 import opcount_agree  # noqa: E402
 import opcount_ratchet  # noqa: E402
+import opcount_waits  # noqa: E402
 import perf_matrix as pm  # noqa: E402
 import postsubmit_forms as turns  # noqa: E402
 import rust_comments  # noqa: E402
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, GitTree  # noqa: E402
 from red_life import git  # noqa: E402
+from wz_config import read_decl_toml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTER = "deploy/perf_landings.json"
@@ -205,6 +208,8 @@ COUNTS_LAST = "target/pico-compare/opcount-last"
 COUNTS_NEEDS = ("valgrind", "callgrind_annotate", "cmake", "cc")
 #: The most bytes of a unit's last line, which bx keeps with a verdict and the queue's table shows.
 SAID_MOST = 300
+#: How many functions of a cell that rose a unit names.
+FUNCTIONS_NAMED = 20
 OWED_KEYS = {"board": str, "row": str, "landing": str, "subject": str, "date": str}
 OWED_OPTIONAL = {"before": (int, float), "after": (int, float), "lost": str, "since": str, "instrument": str,
                  "accepted": str, "owner": str}
@@ -1409,13 +1414,21 @@ def print_count_plan(root: Path, env: dict[str, str], reads: Callable[[GitTree],
                              hand=lambda: turns.by_hand(root, (), lambda _tip, _unit: [], every))
 
 
-#: Reads the counts of a commit beside the tip's, of the operations named (all when none is), by cell.
-CountPair = Callable[[str, "tuple[str, ...]"], "dict[str, opcount_ratchet.Cell]"]
+class PairRead(NamedTuple):
+    """What the run of a pair left: the cells, and by cell the instructions of an operation in each function, the
+    commit's and the tip's."""
+
+    cells: dict[str, opcount_ratchet.Cell]
+    functions: dict[str, dict[str, tuple[float, float]]] = {}
+
+
+#: Reads the counts of a commit beside the tip's, of the operations named (all when none is).
+CountPair = Callable[[str, "tuple[str, ...]"], PairRead]
 
 
 def count_pair(root: Path, tip: str) -> CountPair:
     """The pair of a commit and the checkout at `root`, which is `tip`: the run's own output is the unit's log."""
-    def read(commit: str, ops: tuple[str, ...]) -> dict[str, opcount_ratchet.Cell]:
+    def read(commit: str, ops: tuple[str, ...]) -> PairRead:
         shutil.rmtree(root / COUNTS_LAST, ignore_errors=True)
         cores = os.environ.get("BX_GRANT_CORES", "")
         trials = str(2 * int(cores)) if cores.isdigit() and int(cores) > 0 else "8"
@@ -1429,8 +1442,18 @@ def count_pair(root: Path, tip: str) -> CountPair:
     return read
 
 
-def count_cells(root: Path, commit: str, tip: str) -> dict[str, opcount_ratchet.Cell]:
-    """The cells of the one run of the pair `commit` and `tip` left under COUNTS_LAST."""
+def read_functions(text: str) -> dict[str, dict[str, tuple[float, float]]]:
+    """The functions.tsv of a pair (opcount_waits.py) by cell; a function of one arm alone took none in the other."""
+    out: dict[str, dict[str, tuple[float, float]]] = {}
+    for line in text.splitlines():
+        op, arm, role, ir, name = line.split("\t", 4)
+        was, now = out.setdefault(f"{op}/{role}", {}).get(name, (0.0, 0.0))
+        out[f"{op}/{role}"][name] = (float(ir), now) if arm == "B" else (was, float(ir))
+    return out
+
+
+def count_cells(root: Path, commit: str, tip: str) -> PairRead:
+    """What the one run of the pair `commit` and `tip` left under COUNTS_LAST."""
     found = sorted((root / COUNTS_LAST).glob("*/record.txt"))
     if len(found) != 1:
         raise Unread(f"the pair of {commit[:12]} and {tip[:12]} left {len(found)} run(s)")
@@ -1439,7 +1462,9 @@ def count_cells(root: Path, commit: str, tip: str) -> dict[str, opcount_ratchet.
         if (run.record.get("base"), run.record.get("tree")) != (commit, tip):
             raise Unread(f"the run is of {run.record.get('base')} and {run.record.get('tree')}, not of {commit} and {tip}")
         # The programs of a run are the ones of its own tree, which both libraries are read by.
-        return opcount_ratchet.cells_of(run, opcount_ratchet.instrument_of(run, dict.fromkeys(opcount_ratchet.FILES, "")))
+        cells = opcount_ratchet.cells_of(run, opcount_ratchet.instrument_of(run, dict.fromkeys(opcount_ratchet.FILES, "")))
+        by_function = found[0].parent / "functions.tsv"
+        return PairRead(cells, read_functions(by_function.read_text(encoding="utf-8")) if by_function.is_file() else {})
     except opcount_agree.Refused as why:
         raise Unread(str(why)) from None
 
@@ -1456,13 +1481,43 @@ def explained_from(root: Path, row: dict, base: str, tip: str) -> str:
     return at if "raised" in row and holds(root, tip, at) and not holds(root, base, at) else ""
 
 
+def by_function(key: str, moves: dict[str, tuple[float, float]]) -> list[str]:
+    """What the functions of a cell moved by, the largest first, and the rest of them in one line."""
+    if not moves:
+        return [f"{key}: the run left no count by function"]
+    order = sorted(moves, key=lambda name: (-abs(moves[name][1] - moves[name][0]), name))
+    order = [name for name in order if abs(moves[name][1] - moves[name][0]) >= opcount_waits.LEAST_OWN]
+    out = [f"{key} by function, instructions an operation, the largest moves of {len(order)}:"]
+    out += [f"{key} {moves[name][1] - moves[name][0]:+10.1f}  {moves[name][0]:.1f} -> {moves[name][1]:.1f}  {name}"
+            for name in order[:FUNCTIONS_NAMED]]
+    rest = sum(moves[name][1] - moves[name][0] for name in order[FUNCTIONS_NAMED:])
+    return out + ([f"{key} {rest:+10.1f}  in the {len(order) - FUNCTIONS_NAMED} others"] if len(order) > FUNCTIONS_NAMED else [])
+
+
+def landing_said(root: Path, landing: str, paths: tuple[str, ...]) -> str:
+    """A landing as whoever owes for it knows it: the commit submitted, and the first sentence of the round it carried;
+    of one that carried none, what its own commits say. Its branch is no name of main's history."""
+    parents = git(root, "rev-list", "--parents", "-1", landing).split()[1:]
+    item = f" (item {parents[1][:12]})" if len(parents) > 1 else ""
+    for path in git(root, "diff", "--name-only", "--diff-filter=A", parents[0], landing, "--",
+                    turns.preflight.ROUNDS_PENDING).splitlines():
+        try:
+            said = read_decl_toml(GitTree(root, landing).text(path) or "").get("decision")
+        except ValueError:
+            continue
+        if isinstance(said, str) and said.strip():
+            return f'{landing[:12]}{item} "{re.split(r"[.:](?:\s|$)", said.strip(), maxsplit=1)[0]}"'
+    return f'{landing[:12]}{item} "{subject_of(root, landing, paths)}"'
+
+
 class Counted(NamedTuple):
-    """What a pair said: the unit's exit status, a line for each cell that moved or was not read, and the sentence of
-    the cells."""
+    """What a pair said: the unit's exit status, a line for each cell that moved or was not read, what the functions of
+    the worse cells moved by, and the sentence of the cells."""
 
     rc: int
     lines: list[str]
     said: str
+    functions: list[str] = []
 
 
 def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[str, dict], paths: set[str]) -> Counted:
@@ -1471,7 +1526,7 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
     def row(figure: float) -> Row:
         return Row(COUNT, figure, figure, figure)
 
-    cells = read(base, ())
+    cells, moves = read(base, ())
     lines = [f"{key}: not measured: {cell.why}" for key, cell in cells.items() if cell.ir is None]
     states = {key: moved(row(cell.base_ir), row(cell.ir)) for key, cell in cells.items()
               if cell.ir is not None and cell.base_ir is not None}
@@ -1484,7 +1539,7 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
     def figure(key: str, commit: str) -> Row:
         if commit not in taken:
             try:
-                taken[commit] = read(commit, ops)
+                taken[commit] = read(commit, ops).cells
             except Unread as why:
                 taken[commit] = why
         got = taken[commit]
@@ -1494,7 +1549,7 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
             raise Unread(f"the pair of {commit[:12]} and {tip[:12]} did not measure {key}")
         return row(got[key].base_ir)
 
-    unread, rose, why_rose = len(cells) - len(states), 0, []
+    unread, rose, why_rose, functions = len(cells) - len(states), 0, [], []
     for key in worse:
         start, before, after = base, row(cells[key].base_ir), row(cells[key].ir)
         at = explained_from(root, rows.get(key, {}), base, tip)
@@ -1514,13 +1569,14 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
                     if any(path in paths for path in changed(root, c))]
         steps = [step for step in stretches([start, *landings], before, after, lambda c, key=key: figure(key, c))
                  if step.worse] if landings else []
-        by = [(f"{step.end[:12]} \"{subject_of(root, step.end, tuple(sorted(paths)))}\"" if step.whole
+        by = [(landing_said(root, step.end, tuple(sorted(paths))) if step.whole
                else f"a landing after {step.start[:12]}, up to {step.end[:12]}") for step in steps]
         why_rose.append((f"{key} {after.point - before.point:+.1f}", by or [f"no landing after {start[:12]}"]))
         lines.append(f"{said}: more, by {', '.join(why_rose[-1][1])}")
+        functions += by_function(key, moves.get(key, {}))
     said = "; ".join(f"{cell} by {', '.join(by)}" for cell, by in why_rose)
     said = f"{rose} cell(s) worse, {len(better)} better, {unread} not measured" + (f": {said}" if said else "")
-    return Counted(EXIT_ROSE if rose else EXIT_UNREAD if unread else EXIT_OK, lines, said)
+    return Counted(EXIT_ROSE if rose else EXIT_UNREAD if unread else EXIT_OK, lines, said, functions)
 
 
 def cut(text: str, most: int) -> str:
@@ -1548,6 +1604,9 @@ def cmd_count_unit(root: Path, unit: str, since: str, read_pair: Callable[[Path,
     for line in got.lines:
         print(f"{unit}: {line}")
     print(f"{unit}: code lines {lines[0][0]} -> {lines[1][0]}, generated {lines[0][1]} -> {lines[1][1]}")
+    # Last but the sentence: of a red unit the queue keeps the end of what it printed.
+    for line in got.functions:
+        print(f"  {line}")
     print(cut(f"{unit} since {base[:12]}: {got.said}", SAID_MOST))
     return got.rc
 
@@ -1904,13 +1963,15 @@ def counts_selftest(expect: Callable[..., None]) -> None:
                 said = re.findall(r"^pub const (\w+): f64 = (\S+);$", GitTree(there, commit).text("crates/lib/src/lib.rs") or "", re.M)
                 return {f"{name.lower()}/op": None if value == "lost" else float(value) for name, value in said}
 
-            def read(commit: str, ops: tuple[str, ...]) -> dict[str, opcount_ratchet.Cell]:
+            def read(commit: str, ops: tuple[str, ...]) -> PairRead:
                 pairs.append((commit, ops))
                 was = figures(commit)
                 if commit != pairs[0][0] and None in was.values():
                     raise Unread("does not build")
-                return {key: opcount_ratchet.Cell(ir, "1 2", {}, tip, "" if ir is not None else "lost", commit, was[key])
-                        for key, ir in figures(tip).items() if not ops or key.partition("/")[0] in ops}
+                cells = {key: opcount_ratchet.Cell(ir, "1 2", {}, tip, "" if ir is not None else "lost", commit, was[key])
+                         for key, ir in figures(tip).items() if not ops or key.partition("/")[0] in ops}
+                return PairRead(cells, {key: {"send": (cell.base_ir, cell.ir), "still": (7.0, 7.0)} for key, cell in cells.items()
+                                       if cell.ir is not None and cell.base_ir is not None})
             return read
 
         def judged(base: str, tip: str, rows: dict[str, dict] | None = None) -> Counted:
@@ -1921,6 +1982,9 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         expect("a cell that rose ends the unit red with the landing it came in by, read by one pair",
                got.rc == EXIT_ROSE and pairs == [(began, ())] and got.said.startswith("1 cell(s) worse, 0 better, 0 not measured: put/op +100.0 by ")
                and slow[:12] in got.said, (got, pairs))
+        expect("and with what the functions of that cell alone moved by, from the pair's first reading",
+               got.functions == ["put/op by function, instructions an operation, the largest moves of 1:",
+                                 "put/op     +100.0  1000.0 -> 1100.0  send"], got.functions)
         slower = fx.commit(sources("1200.0"))
         got = judged(began, slower)
         # Red when the landings between are not told apart, or one that changed nothing the library is made from is read.
@@ -1957,7 +2021,21 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         code, said = unit(pair_of_tip)
         expect("a unit ends with one line of the whole of it, that a verdict can hold", code == EXIT_ROSE and len(said) > 1
                and said[-1].startswith(f"{COUNT_UNITS[0]} since {first[:12]}: 1 cell(s) worse") and len(said[-1].encode()) <= SAID_MOST
-               and said[-2] == f"{COUNT_UNITS[0]}: code lines 6 -> 6, generated 1 -> 1", said)
+               and f"{COUNT_UNITS[0]}: code lines 6 -> 6, generated 1 -> 1" in said and said[-2].endswith("  send"), said)
+        many = by_function("put/op", {**{f"f{n:02}": (0.0, float(n)) for n in range(1, 24)}, "gone": (99.0, 0.0), "near": (1.0, 1.01)})
+        expect("the largest moves are first, up or down, and what is past them is one line's sum",
+               (many[0].endswith("of 24:"), many[1].split()[1:3], many[2].split()[-1], len(many), many[-1])
+               == (True, ["-99.0", "99.0"], "f23", FUNCTIONS_NAMED + 2, "put/op      +10.0  in the 4 others"), many)
+        expect("a run that left no functions is said", by_function("put/op", {}) == ["put/op: the run left no count by function"])
+        git(root, "switch", "-q", "-c", "lane")
+        item = fx.commit({f"{turns.preflight.ROUNDS_PENDING}r.toml": "impact = [\"a\"]\ndecision = '''\nA put is slower. By much.\n'''\n"})
+        git(root, "switch", "-q", "-")
+        git(root, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+            "merge", "-q", "--no-ff", "-m", "Merge commit", "lane")
+        merge = git(root, "rev-parse", "HEAD").strip()
+        expect("a landing is said by the commit submitted and its round, one with none by its own commit",
+               landing_said(root, merge, ()) == f'{merge[:12]} (item {item[:12]}) "A put is slower"'
+               and landing_said(root, slow, ()) == f'{slow[:12]} "{subject_of(root, slow, ())}"', landing_said(root, merge, ()))
 
         def no_run(there: Path, tip: str) -> CountPair:
             return lambda commit, ops: count_cells(there, commit, tip)
@@ -1977,7 +2055,10 @@ def counts_selftest(expect: Callable[..., None]) -> None:
             f"separate_threads=0\nget_link=relay\nops=put,none size=8\nwz={built}\nwz_base={built}\n", encoding="utf-8")
         (run / "per-op.tsv").write_text("".join(f"{op}\t{arm}\top\t9.0\t-\n" for op in ("put", "none") for arm in "BW"), encoding="utf-8")
         (run / "waits.tsv").write_text("put\tB\top\t8.0\t1.0\t5.0\nput\tW\top\t9.5\t1.0\t5.0\nnone\tB\top\t1.0\t1.0\t5.0\n", encoding="utf-8")
-        cells = count_cells(Path(tmp), first, slow)
+        (run / "functions.tsv").write_text("put\tB\top\t8.000\ta b\nput\tW\top\t8.500\ta b\nput\tW\top\t1.000\tc\n", encoding="utf-8")
+        cells, functions = count_cells(Path(tmp), first, slow)
+        expect("its functions are each beside the commit's, one it had not at none",
+               functions == {"put/op": {"a b": (8.0, 8.5), "c": (0.0, 1.0)}}, functions)
         expect("a pair's cells are the ratchet's, outside the waits, each beside the commit's",
                (cells["put/op"].base_ir, cells["put/op"].ir) == (8.0, 9.5) and cells["none/op"].ir is None, cells)
         for commit, tip in ((slow, slow), (first, first)):
