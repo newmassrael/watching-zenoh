@@ -12015,46 +12015,54 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let probing = stage == DispatchStage::Probe;
         #[cfg(wz_chain_to_end)]
         let probing = probing || to_end == Some(HeldRoom::Spent);
-        let deadline = if covered {
-            PushDeadline::covered(droppable, &self.params.tx_queue)
-        } else {
-            PushDeadline::new(droppable, &self.params.tx_queue)
-        };
-        // Named in one place for every way of asking: only a probe keeps a chain by the name and
-        // only a spent send cuts another's by it, and a send that waits goes on with its own.
-        #[cfg(feature = "alloc")]
-        let deadline = if probing {
-            PushDeadline::probe(droppable, &self.params.tx_queue)
-        } else if stage == DispatchStage::Spent {
-            PushDeadline::spent(droppable, &self.params.tx_queue)
-        } else {
+        // Made once, where the push first has something to wait for, on the conduit's lock: a message
+        // that joins the frame open for it waits for nothing, and its sender reads no lease. What it
+        // reads of the session is read off words, with no lock taken under the conduit's.
+        let made = || {
+            let deadline = if covered {
+                PushDeadline::covered(droppable, &self.params.tx_queue)
+            } else {
+                PushDeadline::new(droppable, &self.params.tx_queue)
+            };
+            // Named in one place for every way of asking: only a probe keeps a chain by the name and
+            // only a spent send cuts another's by it, and a send that waits goes on with its own.
+            #[cfg(feature = "alloc")]
+            let deadline = if probing {
+                PushDeadline::probe(droppable, &self.params.tx_queue)
+            } else if stage == DispatchStage::Spent {
+                PushDeadline::spent(droppable, &self.params.tx_queue)
+            } else {
+                deadline
+            };
+            // A message that may not be dropped holds the link's KeepAlive behind its wait: its lease is
+            // read where it has a wait to make, so a probe reads none.
+            let deadline = if droppable {
+                deadline
+            } else {
+                deadline.within(|| self.lease_left_us())
+            };
+            #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+            let deadline = if stage == (DispatchStage::OfGroup { waits: false }) {
+                PushDeadline::spent(droppable, &self.params.tx_queue)
+            } else {
+                deadline
+            };
+            #[cfg(wz_chain_to_end)]
+            let deadline = match to_end {
+                Some(held) => PushDeadline::to_the_end(
+                    droppable,
+                    &self.params.tx_queue,
+                    held == HeldRoom::Whole,
+                ),
+                None => deadline,
+            };
+            #[cfg(feature = "tx-kept-chain")]
+            let deadline = if R::SENDS_END_IN_CALL {
+                deadline
+            } else {
+                deadline.of_sender(self.chain_sender())
+            };
             deadline
-        };
-        // A message that may not be dropped holds the link's KeepAlive behind its wait: its lease is
-        // read where it has a wait to make, so a probe reads none.
-        let deadline = if droppable {
-            deadline
-        } else {
-            deadline.within(|| self.lease_left_us())
-        };
-        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        let deadline = if stage == (DispatchStage::OfGroup { waits: false }) {
-            PushDeadline::spent(droppable, &self.params.tx_queue)
-        } else {
-            deadline
-        };
-        #[cfg(wz_chain_to_end)]
-        let deadline = match to_end {
-            Some(held) => {
-                PushDeadline::to_the_end(droppable, &self.params.tx_queue, held == HeldRoom::Whole)
-            }
-            None => deadline,
-        };
-        #[cfg(feature = "tx-kept-chain")]
-        let deadline = if R::SENDS_END_IN_CALL {
-            deadline
-        } else {
-            deadline.of_sender(self.chain_sender())
         };
         // Room is asked where a frame opens (`TxRoute::push`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
@@ -12166,28 +12174,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
             ..route
         };
-        let push = || {
-            let mut deadline = deadline;
-            route.push(
-                take,
-                crate::transport_tx::PushOn {
-                    priority,
-                    class: crate::transport_tx::FrameClass::of(wire_reliability),
-                    rides: conduit.rides,
-                    reserved,
-                    #[cfg(not(feature = "transport-qos"))]
-                    express: qos.is_express(),
-                    #[cfg(feature = "link-loss-detail")]
-                    control: message_priority == Priority::Control,
-                    #[cfg(feature = "transport-lowlatency")]
-                    lean,
-                },
-                worst_case_payload,
-                &mut deadline,
-                encode_body,
-            )
-        };
-        let pushed = push();
+        let pushed = route.push(
+            take,
+            crate::transport_tx::PushOn {
+                priority,
+                class: crate::transport_tx::FrameClass::of(wire_reliability),
+                rides: conduit.rides,
+                reserved,
+                #[cfg(not(feature = "transport-qos"))]
+                express: qos.is_express(),
+                #[cfg(feature = "link-loss-detail")]
+                control: message_priority == Priority::Control,
+                #[cfg(feature = "transport-lowlatency")]
+                lean,
+            },
+            worst_case_payload,
+            &mut crate::tx_deadline::LateDeadline::new(droppable, made),
+            encode_body,
+        );
         #[cfg(feature = "alloc")]
         let held_dropped = matches!(pushed, Pushed::NotTaken);
         #[cfg(feature = "alloc")]
