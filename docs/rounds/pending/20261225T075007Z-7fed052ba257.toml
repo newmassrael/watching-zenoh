@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A publisher's write asks nothing of its session that a word of the publisher answers. It is the sixth tip of LC-9's step after O-0, and it is to win back the cells its one body of the publisher's writes had given back. A write that names nodes held the session's lock and found its row again to ask whether its publisher was declared for one node; a publisher so declared is now declared taking no set, so the word every write reads answers, and only which refusal it is reads the row. What a write brings is made where it is read, not moved on or laid out twice. The four images shrink and no RAM moves.
+'''
+changes = '''
+- crates/wz-capi-pico/src/pubsub.rs: a publisher declared for one node keeps ADMITS_TARGETS clear; the moved values and the body of a write are made in place, take_moved and brought are deleted, and the kept send is laid in its callers; a write that states no levels decodes none
+- crates/wz-capi-pico/src/publication.rs: the node of a publisher is asked of a refusal alone
+- crates/wz-session-core/src/lent_push.rs: a kept write's fields are read where they lie, with no metadata made of them
+- deploy/size-steps/register/LC-9P1f.toml: the step, its images, the bodies that went and those still to go
+'''
+verification = '''
+- On 8cfdb99791d, named tests, all passed: wz-capi-pico 143 of its publications, publishers and link reports, in a form that names nodes; wz-session-core 140 of the head, the kept put and the bundles
+- On 181205ab03d, an earlier merge of the same change: wz-capi-coop 42 with a place per face and 26 in the C library's form
+- Clippy, all targets, warnings denied, exit 0: wz-capi-pico in the form that names nodes on 8cfdb99791d; wz-capi-pico by default and wz-session-core on 181205ab03d
+- Mutation: a publisher for one node declared taking a set, red in the two tests of writes to a set and to a list of nodes
+- Size of 181205ab03d against main 68d81867135, flash: -400, -304, -352, and the DLL -544; RAM +0 in each
+- The door's own judgement of the tip (land_preflight.py --tip) exit 0 on 8cfdb99791d; the static gates exit 0 on 181205ab03d
+- Not run: the whole suites; the cells of the differential against the real library; instruction counts of this commit
+'''
+carry = '''
+- The lost cells of one thread (to, to-report, delete-report) are to be read on this commit; the counts given with it are worked out from the functions' table, not measured
+- TxRoute::push goes into the dispatch next, then send_kept_on and send_kept, then the doors into put_prepared, compiled twice today
+'''
