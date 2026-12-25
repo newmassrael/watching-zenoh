@@ -384,26 +384,6 @@ impl RawRows {
         Ok(first.wrapping_add(past as u16))
     }
 
-    /// Keep the run of the rows from `first` on true without the row at `at`, which is to leave the
-    /// table with `next` after it: the run ends before that row, and one that starts with it starts
-    /// with the next.
-    ///
-    /// # Safety
-    /// `first` is the table's first row, in `pool`.
-    unsafe fn cut_run(pool: Pool, first: u16, at: u16, next: Option<u16>) {
-        // SAFETY: the caller's.
-        let run = unsafe { pool.run(first) };
-        let past = at.wrapping_sub(first);
-        if past > run {
-            return;
-        }
-        if past != 0 {
-            pool.set_run(first, past.wrapping_sub(1));
-        } else if let Some(next) = next {
-            pool.set_run(next, run.saturating_sub(1));
-        }
-    }
-
     /// The first row `which` accepts and where it lies, each row handed to it once, holding its
     /// item.
     #[inline(never)]
@@ -593,15 +573,30 @@ impl RawRows {
         let (Some(pool), Some(first)) = (space.0, self.first_row()) else {
             return;
         };
-        let next = pool.next(place.at);
-        // SAFETY: the table's first row, in its owner's pool.
-        unsafe { Self::cut_run(pool, first, place.at, next) };
-        if place.at == first {
-            self.set_first_row(next);
+        if self.len <= 1 {
+            // The row alone, as a peer's one declaration is: neither what follows it nor its run is
+            // read.
+            *self = Self::new();
         } else {
-            pool.set_next(place.prev, next);
+            let next = pool.next(place.at);
+            // SAFETY: the table's first row, in its owner's pool.
+            let run = unsafe { pool.run(first) };
+            // The run stays true without the row: it ends before it, and one that starts with it
+            // starts with the next.
+            let past = place.at.wrapping_sub(first);
+            if past == 0 {
+                self.set_first_row(next);
+                if let Some(next) = next {
+                    pool.set_run(next, run.saturating_sub(1));
+                }
+            } else {
+                pool.set_next(place.prev, next);
+                if past <= run {
+                    pool.set_run(first, past.wrapping_sub(1));
+                }
+            }
+            self.len = self.len.wrapping_sub(1);
         }
-        self.len = self.len.saturating_sub(1);
         if let Some(drop) = drop {
             // SAFETY: the row holds an item of the kind `drop` was made for, dropped once; no
             // table links to it any more, and it goes back after, so a drop that panics leaks the

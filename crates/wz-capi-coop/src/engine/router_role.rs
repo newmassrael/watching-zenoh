@@ -794,6 +794,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .count()
     }
 
+    /// How many slices of shared memory the session sent on each link it holds that the link's
+    /// peer has not acknowledged, in the order of the faces' rows: what the counters the link
+    /// named in its Open message still count (`ShmAuthSegment::owed`).
+    #[cfg(all(test, feature = "transport-shm"))]
+    pub(crate) fn links_owed_shm(&self) -> Vec<u32> {
+        let segment = self
+            .live()
+            .and_then(|core| core.0.engine.transport.shm.clone())
+            .expect("the session offers shared memory");
+        self.turned()
+            .filter_map(|face| face.lend_actions(|actions| actions.link.tx.shm_handoff()))
+            .map(|handoff| {
+                handoff.map_or(0, |handoff| {
+                    let ids = handoff.counters();
+                    ids.iter().map(|id| segment.segment().owed(*id)).sum()
+                })
+            })
+            .collect()
+    }
+
     /// Hand the engine's router each group the session joined as a face of its own
     /// (`FaceRouter::attach_mcast_group`), once the router and the groups' rows are both made:
     /// called where either is made, the later call handing them over. From then on what a member

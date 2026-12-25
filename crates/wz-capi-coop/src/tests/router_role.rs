@@ -4382,6 +4382,66 @@ mod routed_shared_memory {
         (at_hub, alone)
     }
 
+    /// A buffer of shared memory the router reads off a face is acknowledged to that face's peer,
+    /// one slice of it for each message that named it, whichever message that is: B, whose link is
+    /// owed the slice as it sends, is owed nothing once the world rests, and so lets go of what it
+    /// kept for the hub. A routing node's records reach the router alone, so what acknowledges them
+    /// is the link's own handoff (`SessionLinkActions::acknowledge_shm_slice`). The CONTROL is the
+    /// count before the hub reads. Turned red by a face's tables that take the handoff out of the
+    /// link (`registry::ShmStamp`), where a slice the router reads is acknowledged by nobody.
+    #[test]
+    fn a_buffer_the_router_reads_is_acknowledged_to_the_face_it_came_from() {
+        fn owed_after(seed: u64, sends: Sends) {
+            let sim = Sim::new(seed);
+            let [hub, b, c] = hub_with_b_and_c(&sim, true);
+            let kept: [Kept; 2] = Default::default();
+            sends.receive(&hub, &kept[0]);
+            sends.receive(&c, &kept[1]);
+            let issued = in_buffer();
+            // B holds what the hub declared before the buffer is sent.
+            sim.turns_to_rest();
+            assert_eq!(b.links_owed_shm(), [0], "nothing sent yet");
+            sends.send(&b, issued.send_handle());
+            assert_eq!(b.links_owed_shm(), [1], "CONTROL: counted as it is sent");
+            sim.turns_until("the hub to be handed the buffer", || {
+                !kept[0].lock().unwrap().is_empty()
+            });
+            sim.turns_to_rest();
+            assert_eq!(b.links_owed_shm(), [0], "acknowledged by the hub's router");
+        }
+        each_seed(|seed| {
+            owed_after(seed, Sends::Put);
+            #[cfg(all(feature = "query", feature = "queryable"))]
+            owed_after(seed, Sends::Get);
+        });
+    }
+
+    /// The same for a reply: B's queryable answers the routing session's get with a buffer, and
+    /// once the reply was handed out B is owed nothing for it. Turned red by the same taking of the
+    /// link's handoff.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_reply_with_a_buffer_the_router_reads_is_acknowledged_to_the_face_it_came_from() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let [hub, b, _c] = hub_with_b_and_c(&sim, true);
+            let issued = in_buffer();
+            answering_with(&b, issued.send_handle());
+            sim.turns_to_rest();
+            let kept: Kept = Arc::default();
+            asking_into(&hub, &kept);
+            sim.turns_until("the hub to be handed the reply", || {
+                !kept.lock().unwrap().is_empty()
+            });
+            sim.turns_to_rest();
+            assert!(
+                !issued.is_unique(),
+                "CONTROL: the hub was handed the buffer"
+            );
+            assert_eq!(b.links_owed_shm(), [0], "acknowledged by the hub's router");
+        });
+    }
+
     /// A face's put of a buffer of shared memory reaches the routing session's own subscriber,
     /// which the router hosts, as the buffer: read through the session's reader where the face
     /// negotiated shared memory, so while the subscriber keeps what it was handed B does not hold

@@ -1393,11 +1393,33 @@ fn key_expression_ids_minted_from_the_last_wrap_and_skip_one_still_declared() {
     );
 }
 
+/// The rows are searched for an id only once ids are minted again: a declaration before the count
+/// went past the last id makes one lookup of the rows, of its key, and each after it one more, of
+/// its id, the last id itself made without. Turned red by a mint that searches the rows for an id no
+/// declaration ever took, or stops searching once the count went round.
+#[test]
+fn a_key_expression_ids_rows_are_searched_only_once_ids_are_minted_again() {
+    let mut tables = of_build::<Calls>();
+    let mut declares =
+        |key: &str| crate::slot_map::finds::of(|| tables.declare_keyexpr(key).expect("room").id);
+    let (first, id) = declares("a");
+    assert_eq!(id, 1);
+    let (second, id) = declares("b");
+    assert_eq!((second, id), (first, 2), "however many rows there are");
+    tables.expr_ids_from(ExprId::MAX);
+    let mut declares =
+        |key: &str| crate::slot_map::finds::of(|| tables.declare_keyexpr(key).expect("room").id);
+    assert_eq!(declares("c"), (first, ExprId::MAX), "the last id is new");
+    // 1 and 2 are still declared: three ids are looked for.
+    assert_eq!(declares("d"), (first + 3, 3));
+    assert_eq!(declares("e"), (first + 1, 4), "every id from here on");
+}
+
 #[test]
 fn a_key_expression_id_skips_one_still_declared() {
     let mut tables = of_build::<Calls>();
     let one = tables.declare_keyexpr("a").unwrap();
-    tables.next_expr = one.id;
+    tables.expr_ids_from(one.id);
     let two = tables.declare_keyexpr("b").unwrap();
     assert_ne!(two.id, one.id);
     assert_ne!(two.id, 0);
@@ -1642,6 +1664,52 @@ fn a_pin_reads_the_facts_of_its_key_only_for_a_row_that_needs_them() {
     let mut fan = PinnedFanOut::new("a/b", None);
     assert_eq!(pinned_in_turn(&mut tables, &mut fan), std::vec![1, 2]);
     assert_eq!(read() - before, 1, "two rows needed them");
+}
+
+/// The call of a message whose key one row alone hears is begun off the key's plan, and is the one a pin
+/// begins; a key of no row or of several begins none, nor does one whose row hears no peer or takes no
+/// message, and a key named by its text. Turned red by a row begun by its plan alone
+/// (`FanReach::hears`), and by the first of several begun.
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
+#[test]
+fn the_one_row_a_planned_key_reaches_has_its_call_begun_with_no_pin() {
+    let mut tables = latched_tables();
+    for (n, key, origin) in [
+        (1, "one", Locality::Any),
+        (2, "two/*", Locality::Remote),
+        (3, "two/b", Locality::Any),
+        (4, "own", Locality::SessionLocal),
+    ] {
+        tables
+            .declare_subscriber(key, origin, KeyForm::default(), latched(n))
+            .unwrap();
+    }
+    tables
+        .declare_queryable("asked", Locality::Any, true, KeyForm::default(), latched(5))
+        .unwrap();
+    let alone = |tables: &LatchedTables, key: &str| {
+        let planned = tables.read_plan(key, &KeyPlan::default());
+        let call = tables.begin_alone(&planned, PEER_LINK, |row| row.begin())?;
+        let n = call.call();
+        assert!(!ended(call), "a live row's call");
+        Some(n)
+    };
+    for (key, one, pinned) in [
+        ("one", Some(1), std::vec![1]),
+        ("two/a", Some(2), std::vec![2]),
+        ("two/b", None, std::vec![2, 3]),
+        ("own", None, std::vec![]),
+        ("asked", None, std::vec![]),
+        ("none", None, std::vec![]),
+    ] {
+        assert_eq!(alone(&tables, key), one, "{key}");
+        let planned = tables.read_plan(key, &KeyPlan::default());
+        let mut fan = PinnedFanOut::of_peer(key, None, planned).through(PEER_LINK);
+        assert_eq!(pinned_in_turn(&mut tables, &mut fan), pinned, "{key}");
+    }
+    assert!(tables
+        .begin_alone(&None, PEER_LINK, |row| row.begin())
+        .is_none());
 }
 
 /// A message on a key deeper than the fixed backing's bound pins no row, the one of every key
@@ -11984,15 +12052,22 @@ fn a_closed_key_set_drops_from_the_fan_out_what_the_peers_row_does_not_allow() {
 
 /// A message on a planned key the closed set refuses delivers nothing and is counted, each one,
 /// until the gate is replaced, after which the key reaches the row its plan names. Reading the
-/// plan counts no refusal. Turned red by a planned message not put to the gate, or a refusal not
-/// counted.
+/// plan counts no refusal, and the call of its one row is not begun past the gate. Turned red by a
+/// planned message not put to the gate, a gate passed by (`SessionTables::begin_alone`), or a refusal
+/// not counted.
 #[cfg(feature = "key-set-closed")]
 #[test]
 fn a_planned_key_the_gate_refuses_is_refused_and_counted_until_the_gate_changes() {
     use crate::key_catalogue::tests::TABLE;
     let mut tables = gated_tables(KeyGate::closed(&TABLE));
     let plan = KeyPlan::default();
-    let _ = tables.read_plan("a/c", &plan);
+    // The call begun on the plan's one row, where the build reads a plan: none past the gate.
+    let alone = |tables: &LatchedTables| {
+        let read = tables.read_plan("a/c", &plan);
+        let call = tables.begin_alone(&read, PEER_LINK, |row| row.begin());
+        call.map(|call| (call.call(), ended(call)))
+    };
+    assert_eq!(alone(&tables), None, "the pin asks the gate");
     assert_eq!(
         tables.key_gate_refused().total,
         0,
@@ -12006,6 +12081,8 @@ fn a_planned_key_the_gate_refuses_is_refused_and_counted_until_the_gate_changes(
         assert_eq!(tables.key_gate_refused().outside_set, n, "message {n}");
     }
     tables.set_key_gate(KeyGate::open());
+    let planned = cfg!(feature = "rx-key-plans");
+    assert_eq!(alone(&tables), planned.then_some((3, false)));
     assert!(
         latched_planned(&mut tables, "a/c", &plan).contains(&3),
         "the open gate lets the key reach its row"
@@ -13367,6 +13444,53 @@ fn a_filters_reserved_listeners_are_taken_by_no_other() {
     assert_eq!(
         tables.reserve_matching_listeners(kept, 1),
         Err(RegisterError::OwnerGone)
+    );
+}
+
+/// A filter needs of the bound the listeners that stand on it or those reserved for it, whichever are
+/// more, and one that went needs none and is given none: a declaration on it is refused as its owner
+/// is gone, the callback handed back, whatever room there is.
+///
+/// # Control
+///
+/// A bound that counted what is reserved beside what stands past it reds `past its own`; one that
+/// read what is reserved alone reds `two stand`; a declaration that reads no filter reds `gone`.
+#[cfg(feature = "filter-listeners")]
+#[test]
+fn a_filters_reserved_listeners_or_those_that_stand_are_its_need() {
+    let mut tables = of_build::<Calls>();
+    tables.limit_to(&TableRows {
+        matching_listeners: 3,
+        ..rows()
+    });
+    let mut filter = |key: &str| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let (kept, plain) = (filter("k"), filter("p"));
+    assert_eq!(tables.reserve_matching_listeners(kept, 1), Ok(()));
+    let first = tables.declare_matching_listener(kept, 1).unwrap();
+    let past = tables.declare_matching_listener(kept, 2).unwrap();
+    tables
+        .declare_matching_listener(plain, 3)
+        .expect("past its own");
+    let refused = tables.declare_matching_listener(plain, 4).unwrap_err();
+    assert_eq!(
+        (refused.why, handed(refused.callback)),
+        (RegisterError::TableFull, 4),
+        "two stand"
+    );
+    for listener in [first, past] {
+        assert!(tables.undeclare_matching_listener(listener).is_some());
+    }
+    let _ = tables.undeclare_filter_alone(kept);
+    let refused = tables.declare_matching_listener(kept, 5).unwrap_err();
+    assert_eq!(
+        (refused.why, handed(refused.callback)),
+        (RegisterError::OwnerGone, 5),
+        "gone"
     );
 }
 
@@ -17614,8 +17738,8 @@ fn a_queriers_facts_give_back_what_its_gets_ask() {
 /// One declaration looks for its key's declaration once, by the key, and for no row again: the
 /// entity's row is written of what that find answered and the peers are told it by what the
 /// declaration answers, as zenoh-pico finds a resource once on a declaration. A key declared for
-/// the first time asks besides whether another declaration holds the id it takes. Turned red by a
-/// second look at a row the declaration holds, in its key's admission (`admit_key`) or in its
+/// the first time takes an id no declaration took before, and looks for none that holds it. Turned
+/// red by a second look at a row the declaration holds, in its key's admission (`admit_key`) or in its
 /// telling (`SessionTables::tell_keyexpr`), or by a search for a key whose text the key arena holds
 /// for nothing.
 #[test]
@@ -17642,7 +17766,7 @@ fn a_declaration_finds_the_declaration_of_its_key_once() {
     let subscriber = |callback| Entity::Listener(ListenerAsk::subscriber(Locality::Any, callback));
     let (first, made, row) = finds_of(subscriber(1));
     assert!(made, "CONTROL: the first declares the key");
-    assert_eq!(first, by_key + 1, "the key, then the id it takes");
+    assert_eq!(first, by_key, "the key, and no row for the id it takes");
     let held = [
         ("a subscriber", subscriber(2)),
         (

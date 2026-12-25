@@ -343,3 +343,37 @@ reaches main. A push run does not run it again, except where the row says so:
   thing that keeps a second writer out.
 - Where the integrator runs and with which identity (RFC 0024 13a.2 and
   13a.3). Those are bx's and the fleet's.
+
+## 8. The lanes no run finishes (measured 2026-12-26)
+
+A lane of `ci.yml` alone is answered by a run of that workflow or by nothing. Of its last 60
+push runs on main 58 were cancelled by the next landing's and the other two had not ended, and
+a push run holds the jobs of the push tier alone. The others are its night's: of its seven
+nights since 2026-12-14 four were cancelled, and of the 48 jobs of the newest (51561790474,
+32 hours old) 9 were cancelled. Of the lanes no fleet set asked for, twelve had no answer in that
+night (B2, Bc, C1ay, C1ba, C1bb, C1bc, C1m, C1n, C1nh, C1ns, E6c, E6d), and C1nh and C1ns had none
+in any of the five newest nights that ended.
+
+**The set.** `[checks.postsubmit-rest]` judges the lanes that no other set after a landing
+judges and `nightly.yml` does not run: 169 of the 221, `mutation.yml`'s one among them, and C1st,
+whose night job reaches GitHub's limit before its step. They are read from `lanes.toml` and
+`nightly.yml` at each turn (`postsubmit_forms.rest_of`), so a lane added tomorrow is one of
+them with no list to write it in. The lanes of class S are left out, since one run is no
+answer of theirs.
+
+**A turn.** The lanes that waited longest, one never judged first (of those the twelve above
+first, `REST_FIRST`), each whole, until 8 units
+moved since their last answer; between 01:00 and 07:00 in Korea 8 for each hour left. What
+moved is said by the lane's digest, and what was answered by bx's account, so no record of its
+own is kept. A red waits its turn as a pass does: it is asked for at once by its name.
+
+**The count.** The jobs of those lanes that ended lately took 15 hours of hosted machines
+together, by the median of each, and some 17 with those that did not. The jobs that
+`nightly.yml` runs took 63 (run 51663364264), 20 of them the legs and reduced documents another
+set judges already. The fleet answers 140 units an hour of the legs, some 48 s each on a hosted
+machine, which is two hosted hours an hour beside its other work. At that rate a night of six
+hours takes 11 of the 17, so a round is a night and a half where the legs take no place; the
+day's turns, 8 units a landing, come on top. With `nightly.yml`'s other 43 hours in the round it
+would be five to six nights, which is why the lanes that run answers are not in it. A lane is longer
+than a leg and pays the fixed cost of a run less often, so the rate is a floor until the first
+turns are read.

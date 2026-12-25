@@ -242,6 +242,54 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
     });
 }
 
+/// zenoh-pico in peer mode answers no Interest on a unicast link
+/// (`vendor/zenoh-pico/src/session/interest.c` @ `return _Z_RES_OK;  // Nothing to do on unicast`):
+/// it pushes what it declared as it accepts the link instead, each declaration stamped with
+/// interest id 0 and the push closed by the Final of that id. A matching listener counts what the
+/// peer declared once, whether the listener was declared before the declaration arrived or after,
+/// and whether it came as that push or on its own. The CONTROL is the listener declared first,
+/// told nothing before the peer declares. Turned red by a listener that reads no table of its
+/// faces as it is declared, or a declaration stamped with an interest nobody asked passed over.
+#[cfg(all(feature = "key-matching-listener", feature = "push"))]
+#[test]
+fn a_matching_listener_counts_what_a_pico_peer_pushes_on_accept() {
+    const KEY: &str = "demo/pushed/a";
+    each_seed(|seed| {
+        for (listens_first, stamped) in [(false, true), (true, true), (false, false), (true, false)]
+        {
+            let case = format!("listens first {listens_first}, stamped {stamped}");
+            let sim = Sim::new(seed);
+            let (listener, peer, _heard) =
+                a_client_dials_the_listener(&sim, SessionPolicy::defaults(), |_| {});
+            let listen = || {
+                let (sink, log) = super::heard();
+                listener
+                    .declare_matching_listener(
+                        wz_capi_port::FilterPlane::Subscribers,
+                        KEY,
+                        sink,
+                        false,
+                    )
+                    .expect("a session with rows left declares");
+                log
+            };
+            let before = listens_first.then(&listen);
+            if let Some(log) = &before {
+                assert!(log.lock().unwrap().is_empty(), "CONTROL: {case}");
+            }
+            if stamped {
+                peer.send(Command::AnswerSubscriber(0, 1, "demo/pushed/**"));
+                peer.send(Command::FinishInitial);
+            } else {
+                peer.send(Command::DeclareSubscriber(1, "demo/pushed/**"));
+            }
+            sim.turns_to_rest();
+            let log = before.unwrap_or_else(&listen);
+            assert_eq!(*log.lock().unwrap(), [true], "{case}");
+        }
+    });
+}
+
 /// A coop client's two queriers on `demo/listener/a`, one counting any queryable and one only a
 /// complete one, against a coop listener that holds an incomplete queryable on
 /// `demo/listener/**`: each querier's write filter asks its aggregated Interest of the listener,
