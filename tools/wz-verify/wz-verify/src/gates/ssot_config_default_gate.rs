@@ -46,7 +46,7 @@ use crate::ssot::{self, Item, Kind, Place};
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &["crates", "deploy", ssot::TABLE],
+    paths: &["crates", "deploy", "deploy/ssot_census.toml"],
     env: &[],
     outside: &[],
 };
@@ -471,7 +471,7 @@ mod tests {
     /// the table.
     #[test]
     #[ignore = "prints the census of this repository: run it by name"]
-    fn ssot_config_default_census_of_this_repository() {
+    fn ssot_config_default_prints_its_census_and_judges_nothing() {
         crate::ssot::print_census(&ConfigDefaultGate, &ConfigDefault);
     }
 }
