@@ -41,7 +41,7 @@ pub(crate) type EntityKeys =
     Bound<EntityKeyDeclaration, { <EntityKeyDeclaration as PolicyValue>::HELD }>;
 use wz_session_core::WhatAmI;
 
-#[cfg(any(feature = "connectivity", wz_session_value))]
+#[cfg(feature = "connectivity")]
 use crate::session::EngineHold;
 
 /// This session's pico-side state; see the module doc.
@@ -129,26 +129,6 @@ pub(crate) fn holds_node_clock(policy: &SessionPolicy) -> bool {
         || (cfg!(feature = "advanced-node-clock") && policy.advanced_node_clock())
 }
 
-/// What making a session's state was refused for ([`PicoSessionExt::make_in`]), nothing of it
-/// written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExtRefused {
-    /// The session keeps no place for its value: pico's out of memory. A build whose sessions keep
-    /// no value makes the state with nothing that may be refused.
-    #[cfg(wz_session_value)]
-    NoRoom,
-}
-
-impl ExtRefused {
-    /// The code pico answers an open whose session's state was refused with.
-    pub(crate) fn code(self) -> crate::result::ZResult {
-        match self {
-            #[cfg(wz_session_value)]
-            Self::NoRoom => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
-        }
-    }
-}
-
 /// What the door of a session's facts tells of the limits its open resolved: the numbers themselves,
 /// as the limits stay where the session's engine keeps them.
 #[cfg(wz_limits_told)]
@@ -193,6 +173,9 @@ pub(crate) struct ExtParts<'a> {
     /// reports as the transport's link.
     #[cfg(feature = "admin-space")]
     pub(crate) transport: crate::admin_space::TransportEnd,
+    /// The session's value, made in its place with the session's engine.
+    #[cfg(wz_session_value)]
+    pub(crate) value: &'a crate::session_value::SessionValue,
 }
 
 impl PicoSessionExt {
@@ -208,17 +191,15 @@ impl PicoSessionExt {
     /// router by default. A session that holds none stamps from the system clock,
     /// ordered by its last time given, as zenoh-pico's publisher does.
     ///
-    /// Refused, with nothing written at `at`, as [`ExtRefused`] says: a session that keeps no
-    /// place for its value (`crate::session_value::SessionValue::keep_in`), which the open answers
-    /// as pico answers a session it cannot allocate.
+    /// Nothing of it is refused: what of the session is of memory was reserved with the session.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it.
     pub(crate) unsafe fn make_in(
         at: NonNull<Self>,
         parts: ExtParts<'_>,
-        #[cfg(any(feature = "connectivity", wz_session_value))] engine: &EngineHold,
-    ) -> Result<(), ExtRefused> {
+        #[cfg(feature = "connectivity")] engine: &EngineHold,
+    ) {
         let ExtParts {
             mode,
             zid,
@@ -231,15 +212,15 @@ impl PicoSessionExt {
             e2e,
             #[cfg(feature = "admin-space")]
             transport,
+            #[cfg(wz_session_value)]
+            value,
         } = parts;
         // The last time given lies in the value the session's engine keeps where an entity stamps
         // with it apart from the handle, and in the session's own state otherwise.
         #[cfg(not(wz_session_value))]
         let time = crate::last_timestamp::SessionTime::new();
         #[cfg(wz_session_value)]
-        let time = crate::session_value::TimeHold::of(
-            crate::session_value::SessionValue::keep_in(engine).ok_or(ExtRefused::NoRoom)?,
-        );
+        let time = crate::session_value::TimeHold::of(value);
         // Without the advanced plane or a registrable clock nothing stamps, so there is no clock to
         // build; the cooperative engine's open built the session's in its place.
         let _ = zid;
@@ -293,8 +274,7 @@ impl PicoSessionExt {
             } = ext;
         };
         let at = at.as_ptr();
-        // SAFETY: the caller's: each field is written once through a pointer to it, after every
-        // refusal, so a refused state leaves nothing written.
+        // SAFETY: the caller's: each field is written once through a pointer to it.
         unsafe {
             addr_of_mut!((*at).mode).write(mode);
             #[cfg(feature = "advanced")]
@@ -336,7 +316,6 @@ impl PicoSessionExt {
             addr_of_mut!((*at).time_grammar).write(time_grammar);
             addr_of_mut!((*at).entity_keys).write(entity_keys);
         }
-        Ok(())
     }
 
     /// The session's `entity-key-declaration`, as its open resolved it: what its doors declare an
@@ -443,7 +422,7 @@ mod heapless_tests {
     #[test]
     fn a_sessions_state_without_the_advanced_plane_is_made_with_the_heap_full() {
         let mut place = MaybeUninit::<PicoSessionExt>::uninit();
-        let made = crate::test_heap::refused(|| {
+        crate::test_heap::refused(|| {
             // SAFETY: the place is a `PicoSessionExt`'s, aligned for it.
             unsafe {
                 PicoSessionExt::make_in(
@@ -464,7 +443,6 @@ mod heapless_tests {
                 )
             }
         });
-        assert_eq!(made, Ok(()), "no part of the state is of the heap");
         // SAFETY: the state was made in the place.
         let ext = unsafe { place.assume_init() };
         assert!(ext.mode == WhatAmI::Client);

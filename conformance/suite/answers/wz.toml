@@ -111,6 +111,8 @@ abi = "pico"
 item = "N-TOKEN"
 capability = "liveliness"
 
+# Off by default, as zenoh-pico has it: a session that answers no Interest lacks an optional
+# function and mistakes nothing it reads, for it tells its peer of every declaration unasked.
 [[answer]]
 abi = "pico"
 item = "N-INTEREST"

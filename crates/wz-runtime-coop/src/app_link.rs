@@ -5311,7 +5311,6 @@ mod tests {
             .recv_with(&mut |batch| next.extend_from_slice(batch)));
         assert_eq!(next, b"second");
         assert!(!link.pump().holds_input());
-        assert!(!link.pump().lends_until_next_receive());
     }
 
     /// Batches handed in without a pause are read in order, each whole, and the only ones copied
@@ -5321,7 +5320,7 @@ mod tests {
     #[cfg(not(feature = "app-link-lend"))]
     #[test]
     fn only_a_batch_cut_at_the_queues_end_is_copied() {
-        use crate::session_drive::{AfterUnit, OnUnit, SessionDatagramLink as _};
+        use crate::session_drive::{AfterUnit, SessionDatagramLink as _};
         const BOUND: usize = 1024;
         const BATCH: usize = 98;
         const BATCHES: usize = 500;
@@ -5349,14 +5348,13 @@ mod tests {
                     other => panic!("{other:?}"),
                 }
             });
-            assert!(link.pump().lend(OnUnit::new(&mut |batch: &[u8], _: bool| {
+            assert!(link.pump().recv_with(&mut |batch| {
                 assert_eq!(batch, batch_of(read), "batch {read}");
                 if !(from..from + BOUND).contains(&(batch.as_ptr() as usize)) {
                     copied += 1;
                 }
                 read += 1;
-                AfterUnit::Passed
-            })));
+            }));
         }
         assert!(!link.pump().holds_input(), "read to the last byte");
         let unit = BATCH + 2;
@@ -5397,7 +5395,6 @@ mod tests {
             stack.place.unwrap().at == first || stack.place.unwrap().len == 32,
             "a front of the two"
         );
-        assert!(!link.pump().lends_until_next_receive());
     }
 
     /// Receives that fill each place to its end, as a peer that never pauses makes them, are read
@@ -5408,7 +5405,7 @@ mod tests {
     #[cfg(feature = "app-link-lend")]
     #[test]
     fn receives_that_fill_each_place_copy_only_the_batch_cut_at_its_end() {
-        use crate::session_drive::{AfterUnit, OnUnit, SessionDatagramLink as _};
+        use crate::session_drive::{AfterUnit, SessionDatagramLink as _};
         const BOUND: usize = 1024;
         const BATCH: usize = 98;
         const BATCHES: usize = 500;
@@ -5426,14 +5423,18 @@ mod tests {
             stack.drained();
             sent += stack.receive(&wire[sent..]);
             sent += stack.receive(&wire[sent..]);
-            link.pump().lend(OnUnit::new(&mut |batch: &[u8], _: bool| {
+            while let Some(unit) = link.pump().next_unit() {
+                // SAFETY: the link stands, and the unit is over below.
+                let batch = unsafe { unit.bytes() };
                 assert_eq!(batch, batch_of(read), "batch {read}");
                 if !(block..block + BOUND).contains(&(batch.as_ptr() as usize)) {
                     copied += 1;
                 }
                 read += 1;
-                AfterUnit::ReadOn
-            }));
+                if !link.pump().unit_over(unit, AfterUnit::ReadOn) {
+                    break;
+                }
+            }
         }
         assert_eq!(sent, wire.len());
         assert!(!link.pump().holds_input(), "read to the last byte");
@@ -5472,17 +5473,17 @@ mod tests {
     #[cfg(feature = "app-link-lend")]
     #[test]
     fn a_kept_batch_keeps_its_place() {
-        use crate::session_drive::{AfterUnit, OnUnit, SessionDatagramLink as _};
+        use crate::session_drive::{AfterUnit, SessionDatagramLink as _};
         let (script, transport) = bindable();
         let links = AppLinks::new(session(&transport, 16));
         let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
         let mut stack = Stack::of(&script, &transport);
         stack.receive(&framed(b"abcdef"));
         let mut lent = Vec::new();
-        assert!(link.pump().lend(OnUnit::new(&mut |unit: &[u8], _: bool| {
-            lent.push(unit.as_ptr());
-            AfterUnit::Keep
-        })));
+        let unit = link.pump().next_unit().expect("a whole batch");
+        // SAFETY: the link stands, and the unit is over below.
+        lent.push(unsafe { unit.bytes() }.as_ptr());
+        assert!(link.pump().unit_over(unit, AfterUnit::Keep));
         assert_eq!(stack.receive(&framed(b"ghijkl")), 8, "the other place");
         assert!(stack.place.is_none(), "neither place is free");
         assert!(link.pump().holds_input());
