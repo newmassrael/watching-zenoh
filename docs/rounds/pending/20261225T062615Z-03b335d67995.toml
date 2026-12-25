@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The door held a count of what the tree owes by its sum, and the check on main holds it by name, so a landing that took one debt away and brought another passed the door and turned main red. Two pairs of the census of copies came to main that way.
+
+What holds a count is now compared by its name: a holder main does not have is refused, though the landing takes another away, and the refusal names both. Two kinds are held by their sum as before, since their holders are places or sizes: citations by the file they lie in, and the bytes of copies. Each of the five census gates also counts what its own --no-new refuses, an item in more places than its row says and a row no item matches, from the one list that check prints.
+
+An item that must owe more says so in its [[raise]] row as before, and so does one whose holder only took another name.
+'''
+changes = '''
+- held_counts.py: Held.past compares by holder, or by sum where the count says it is summed; a refusal lists what main does not have and which of main's are gone
+- wz-verify: Tally has summed, printed by wz-verify counts; the anchor gate's counts and the bytes of copies are summed
+- ssot: the counts places past the rows and rows of no item, from the lists --no-new is judged by
+'''
+verification = '''
+- held_counts.py --selftest 62/62, with the swap refused, the summed move passed and the renamed holder allowed by a row; --check exits 0
+- cargo test -p wz-verify, counts and the gates that count: 96 passed; clippy of wz-verify, all targets: clean
+- The static gates run by hand exit 0; land_preflight --tip exits 0 over main 7a4025aa74b, every gate judged by the new rule
+- Not run: Layer C0, Layer C0wv, and how many past landings the new rule would have refused
+'''
+carry = '''
+- A row of the census of copies whose copy is gone is still taken out by hand; a derive of the landing is to write it
+- An unanchored citation that replaces another passes by the sum of the files; its name would have to be the citation and not the file
+'''
