@@ -9992,8 +9992,8 @@ mod link_stamps {
 
     /// What a timer sends it sends under the hold of the driver's sends, and a tick the line spoke
     /// in takes none: it would wait behind another send for nothing to write. The CONTROL is the
-    /// KeepAlive written. Turned red by a KeepAlive written with no hold (`judge_keepalive` calling
-    /// the send itself), or by a hold taken whatever the tick came to.
+    /// KeepAlive written. Turned red by a KeepAlive written with no hold (`send_owed_keep_alive`
+    /// writing it itself), or by a hold taken whatever the tick came to.
     #[cfg(feature = "transport-keepalive")]
     #[test]
     fn a_tick_sends_its_keepalive_under_the_drivers_hold_and_a_spoken_tick_takes_none() {
@@ -10078,7 +10078,10 @@ mod link_stamps {
         };
         let before = link.written.load(Ordering::SeqCst);
         timers.fire_due(&mut engine, &*actions, interval, &mut sink);
-        assert!(sink.asked > 0, "CONTROL: the link was asked for");
+        assert_eq!(
+            sink.asked, 1,
+            "CONTROL: the link was asked for, once a turn"
+        );
         assert!(actions.owes_keep_alive(), "the KeepAlive is owed");
         let asked = sink.asked;
         assert_eq!(
@@ -11273,7 +11276,7 @@ mod link_stamps {
     /// A silent tick whose KeepAlive its link had no room for leaves it owed, not sent: each turn
     /// tries it again while the link has none, and the first turn with room sends it, before the
     /// next tick ends, as upstream's KeepAlive waits on its link until it is written. Turned red by
-    /// a refused KeepAlive counted as sent (`judge_keepalive` storing no debt), or by a turn that
+    /// a refused KeepAlive counted as sent (`send_owed_keep_alive` not owing it again), or by a turn that
     /// does not pay it (`check_keepalive_deadline` without `send_owed_keep_alive`).
     #[cfg(feature = "transport-keepalive")]
     #[test]
@@ -11542,8 +11545,9 @@ mod link_stamps {
     }
 
     /// Two judges that read the same deadlines (the tokio pacer beside the drive loop) end the
-    /// tick once and send one keepalive for it. Turned red by a judge that ends a tick another
-    /// has already ended.
+    /// tick once, and of two that find what it owes one sends it. Turned red by a judge that ends a
+    /// tick another has already ended, or by a debt still standing once it is paid
+    /// (`SessionLinkActions::send_owed_keep_alive` not taking it).
     #[cfg(feature = "transport-keepalive")]
     #[test]
     fn a_tick_ends_once_whoever_judges_it() {
@@ -11551,25 +11555,25 @@ mod link_stamps {
         let (actions, link, interval) = keeping_alive();
         let read = crate::drive::keepalive_deadlines(&*actions).expect("the worker runs");
         let before = link.written.load(core::sync::atomic::Ordering::SeqCst);
-        assert_eq!(
+        let judge = || {
             crate::drive::judge_keepalive(
                 &*actions,
                 interval,
                 read,
-                &mut crate::driver_loop::Unread
-            ),
-            K::Emitted
-        );
-        assert_eq!(
-            crate::drive::judge_keepalive(
-                &*actions,
-                interval,
-                read,
-                &mut crate::driver_loop::Unread
-            ),
-            K::WithinInterval,
+                &mut crate::driver_loop::Unread,
+            )
+        };
+        let pay = || actions.send_owed_keep_alive(&mut crate::driver_loop::Unread);
+        assert_eq!(judge(), K::WithinInterval, "the send is not the judge's");
+        assert!(actions.owes_keep_alive(), "the silent tick owes one");
+        assert_eq!(pay(), Some(Ok(())));
+        assert_eq!(pay(), None, "a payer beside it finds none owed");
+        assert_eq!(judge(), K::WithinInterval);
+        assert!(
+            !actions.owes_keep_alive(),
             "the second judge finds the tick ended"
         );
+        assert_eq!(pay(), None);
         assert_eq!(
             link.written.load(core::sync::atomic::Ordering::SeqCst),
             before + 1,
@@ -11775,7 +11779,12 @@ mod link_stamps {
                 read,
                 &mut crate::driver_loop::Unread
             ),
-            K::Emitted
+            K::Emitted,
+            "the companion's is the judge's own"
+        );
+        assert_eq!(
+            actions.send_owed_keep_alive(&mut crate::driver_loop::Unread),
+            Some(Ok(()))
         );
         assert_eq!(
             written(),
