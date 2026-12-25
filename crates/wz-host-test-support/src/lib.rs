@@ -33,6 +33,9 @@ pub mod turns;
 // A multicast group of a test's own on the host's loopback.
 pub mod loopback_group;
 
+// What the rounds of an operation allocate, over an allocator that counts.
+pub mod heap_count;
+
 // The kernel buffers of this process's own sockets, found by their port.
 #[cfg(unix)]
 pub mod socket_buffers;

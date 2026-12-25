@@ -1160,6 +1160,12 @@ says = "are what a TLS link provides"
 name = "wz_capi_c_it"
 path = "tests/it/main.rs"
 
+# What a put over a link of the host allocates, counted over the whole process, so a process of its
+# own (docs/design/system-test-place.md, section 1).
+[[test]]
+name = "wz_capi_c_heap_over_links"
+path = "tests/system/heap_over_links.rs"
+
 # The tests whose subject is the host itself (`docs/design/system-test-place.md`), a process of
 # their own.
 [[test]]
