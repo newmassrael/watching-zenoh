@@ -35,6 +35,19 @@
 //!   value and false of a gravestone, and a string is made a gravestone of a NULL text alone. What
 //!   zenoh-c answers is no ground, for it is what zenoh-pico answers: its check too is false of a
 //!   value of no bytes. wz answers 0 and true, by the text and apart from both libraries.
+//! - cell `z_reply_err_clone 2 live-empty` and cell `z_reply_err_take_from_loaned 2 live-empty`: the
+//!   same contradiction on an error reply of no byte. zenoh-pico answers 0 and its check, which its
+//!   header calls one of validity, answers false of the reply it handed over; wz answers 0 and true.
+//! - cell `z_reply_err 1 typical`, its other three and cell `z_reply_ok 1 loan-of-gravestone`:
+//!   zenoh-pico answers a pointer to a member the reply does not hold, read as an empty one. Its
+//!   header leaves the call to a program that asked `z_reply_is_ok` first; zenoh-c at its pin
+//!   promises NULL for a reply that holds no such member, which wz answers. Cell
+//!   `z_reply_is_ok 1 loan-of-gravestone` is what a program asks first: zenoh-pico answers true of a
+//!   reply no queryable made.
+//! - cell `z_query_reply 2 live-empty` and cell `z_query_reply_del 2 live-empty`, with their
+//!   `loan-of-gravestone`: to a query that takes a reply on any key zenoh-pico answers 0 and sends one
+//!   under expression id 0 with no suffix, which names no key; wz answers `Z_ERR_KEYEXPR_NOT_MATCH`
+//!   and sends nothing.
 //! - `zp_config_insert 3 invalid-utf8`: zenoh-pico answers 0 and keeps bytes that are no text; wz
 //!   answers `Z_EINVAL` (-75) and keeps the value it held. The header says no more of the value than
 //!   "Property value to be inserted"; zenoh-c at its pin refuses the insert of one with the same
