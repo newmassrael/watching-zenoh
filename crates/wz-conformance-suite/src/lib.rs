@@ -106,6 +106,10 @@ pub const WZ_CONFIG: &str = include_str!("../../../deploy/wz-config.toml");
 /// The manifest of wz's crate of zenoh's Rust API, whose features its answers are read from.
 pub const WZ_RUST_MANIFEST: &str = include_str!("../../wz-zenoh/Cargo.toml");
 
+/// The manifest of the suite's upper tester above that crate, which names the build it links.
+pub const WZ_RUST_UPPER_TESTER_MANIFEST: &str =
+    include_str!("../../../conformance/ut-zenoh-wz/Cargo.toml");
+
 /// The format names and the one version of each this crate reads.
 pub const REQUIREMENTS_FORMAT: &str = "wz-conformance-requirements";
 pub const PICS_FORMAT: &str = "wz-conformance-pics-proforma";

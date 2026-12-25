@@ -16,7 +16,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
-use crate::{AnswerFile, AnswerKind, CitedAnswers, PicsProforma, WZ_CONFIG, WZ_RUST_MANIFEST};
+use crate::{
+    AnswerFile, AnswerKind, CitedAnswers, PicsProforma, WZ_CONFIG, WZ_RUST_MANIFEST,
+    WZ_RUST_UPPER_TESTER_MANIFEST,
+};
 
 /// The `abi` of a row that answers for zenoh's Rust API.
 pub(crate) const RUST_API: &str = "rust";
@@ -387,6 +390,39 @@ impl Statement {
             ..Statement::defaults(catalogue, RUST_API)
         })
     }
+
+    /// What the build of wz's crate of zenoh's Rust API states that the suite's upper tester of it
+    /// is linked with, by that program's manifest.
+    ///
+    /// Refused: as [`Statement::of_rust_build`], and a manifest that names no build of the crate.
+    pub fn of_rust_upper_tester(catalogue: &Catalogue) -> Result<Statement, String> {
+        let manifest: LinksRust = toml::from_str(WZ_RUST_UPPER_TESTER_MANIFEST)
+            .map_err(|e| format!("the manifest of the upper tester of the Rust API: {e}"))?;
+        let features: Vec<&str> = manifest
+            .dependencies
+            .zenoh
+            .features
+            .iter()
+            .map(String::as_str)
+            .collect();
+        Statement::of_rust_build(catalogue, &features)
+    }
+}
+
+/// The manifest of a program linked with the crate of the Rust API, as far as it is read here.
+#[derive(Deserialize)]
+struct LinksRust {
+    dependencies: RustDependency,
+}
+
+#[derive(Deserialize)]
+struct RustDependency {
+    zenoh: RustBuild,
+}
+
+#[derive(Deserialize)]
+struct RustBuild {
+    features: Vec<String>,
 }
 
 /// One PICS item's answer.
@@ -780,37 +816,13 @@ mod tests {
             .iter()
             .find(|(_, cited)| cited.implementation == "zenoh")
             .expect("upstream's answers");
-        for item in &pics.items {
-            let row = upstream
-                .answers
-                .iter()
-                .find(|row| row.item == item.id)
-                .expect("upstream answers every item");
-            let expected = match (&row.answer, &row.pixit) {
-                (Some(word), _) => worded(item.answer, word).expect("an answer of the item"),
-                (None, Some(pixit)) => PicsAnswer::Configured(pixit.clone()),
-                (None, None) => panic!("{}: upstream answers in no way", item.id),
-            };
-            assert_eq!(rust.get(&item.id), Some(&expected), "{}", item.id);
-        }
+        assert_eq!(rust, answer_cited(&pics, upstream).unwrap());
     }
 
     #[test]
     fn the_upper_tester_s_build_of_the_rust_api_has_no_datagram_link() {
         let (pics, answers, catalogue) = committed();
-        let manifest: toml::Table = std::fs::read_to_string(
-            wz_codegen_build::data_dir("conformance/ut-zenoh-wz").join("Cargo.toml"),
-        )
-        .unwrap()
-        .parse()
-        .unwrap();
-        let features: Vec<&str> = manifest["dependencies"]["zenoh"]["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|feature| feature.as_str().unwrap())
-            .collect();
-        let statement = Statement::of_rust_build(&catalogue, &features).unwrap();
+        let statement = Statement::of_rust_upper_tester(&catalogue).unwrap();
         let rust = answer(&pics, &answers, &statement).unwrap();
         assert_eq!(rust["T-DGRAM-LINK"], PicsAnswer::Support(false));
         assert_eq!(rust["T-MCAST"], PicsAnswer::Support(false));
