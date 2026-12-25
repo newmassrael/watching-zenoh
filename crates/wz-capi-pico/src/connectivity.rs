@@ -1590,24 +1590,19 @@ unsafe fn value_check(obj: *const u8, facts: &ValueFacts) -> bool {
     !obj.is_null() && zid_is_set(&*obj.add(usize::from(facts.zid_at)).cast::<z_id_t>())
 }
 
-/// Move the value at `src` into `obj` and leave `src` null (pico `z_*_take` and
-/// `z_*_take_from_loaned`). What `obj` held is not released, as pico's take does not; either
-/// pointer null takes nothing and answers `Z_ERR_NULL`.
+/// Move the value at `src` into `obj` and leave `src` null (pico `z_*_take`). What `obj` held is
+/// not released, as pico's take does not; either pointer null takes nothing.
 ///
 /// # Safety
 /// Each pointer is null or points at a value of the type `facts` describes.
 #[inline(never)]
-unsafe fn value_take(obj: *mut u8, src: *mut u8, facts: &ValueFacts) -> ZResult {
-    if obj.is_null() || src.is_null() {
-        return Z_ERR_NULL;
-    }
+unsafe fn value_take(obj: *mut u8, src: *mut u8, facts: &ValueFacts) {
     crate::abi::take_block(obj, src, usize::from(facts.size));
-    Z_OK
 }
 
 /// Copy the value at `src` into `obj`, which holds shares of its own of the blocks a link's texts
-/// lie in (pico `z_*_clone`); either pointer null copies nothing and answers `Z_ERR_NULL`. A text
-/// whose shares are past count answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` and leaves `obj` null,
+/// lie in (pico `z_*_clone`); either pointer null answers `Z_ERR_NULL`, and a null `src` leaves
+/// `obj` null. A text whose shares are past count answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` and leaves `obj` null,
 /// holding no text, as pico's copy keeps neither (`vendor/zenoh-pico/src/api/api.c` @
 /// `_Z_CLEAN_RETURN_IF_ERR(_z_string_copy(&dst->_dst, &src->_dst), _z_string_clear(&dst->_src));`).
 ///
@@ -1616,7 +1611,11 @@ unsafe fn value_take(obj: *mut u8, src: *mut u8, facts: &ValueFacts) -> ZResult 
 /// points at writable room for one, whose old contents are not released.
 #[inline(never)]
 unsafe fn value_clone(obj: *mut u8, src: *const u8, facts: &ValueFacts) -> ZResult {
-    if obj.is_null() || src.is_null() {
+    if obj.is_null() {
+        return Z_ERR_NULL;
+    }
+    if src.is_null() {
+        core::ptr::write_bytes(obj, 0, usize::from(facts.size));
         return Z_ERR_NULL;
     }
     core::ptr::copy(src, obj, usize::from(facts.size));
@@ -1716,13 +1715,13 @@ macro_rules! value_family {
         #[no_mangle]
         pub unsafe extern "C" fn $take(obj: *mut $owned, src: *mut $moved) {
             crate::abi::owned_row!(take $owned, $take, facts || $facts.owned());
-            let _ = value_take(obj.cast(), src.cast(), &$facts);
+            value_take(obj.cast(), src.cast(), &$facts);
         }
 
         /// Move a loaned value into an owned one, nulling the source.
         #[no_mangle]
         pub unsafe extern "C" fn $tfl(obj: *mut $owned, src: *mut $loaned) -> ZResult {
-            value_take(obj.cast(), src.cast(), &$facts)
+            crate::abi::take_loaned(obj.cast(), src.cast(), usize::from($facts.size))
         }
 
         /// Copy a loaned value into an owned one.
@@ -1849,10 +1848,10 @@ pub unsafe extern "C" fn z_link_src(
     link: *const z_loaned_link_t,
     str_out: *mut z_owned_string_t,
 ) -> ZResult {
-    if link.is_null() {
-        return Z_ERR_NULL;
-    }
-    copy_text(&(*link).src, str_out)
+    let Some(link) = link.as_ref() else {
+        return crate::bytes::refuse_owned(str_out.cast());
+    };
+    copy_text(&link.src, str_out)
 }
 
 /// The peer end's locator (pico `z_link_dst`).
@@ -1861,10 +1860,10 @@ pub unsafe extern "C" fn z_link_dst(
     link: *const z_loaned_link_t,
     str_out: *mut z_owned_string_t,
 ) -> ZResult {
-    if link.is_null() {
-        return Z_ERR_NULL;
-    }
-    copy_text(&(*link).dst, str_out)
+    let Some(link) = link.as_ref() else {
+        return crate::bytes::refuse_owned(str_out.cast());
+    };
+    copy_text(&link.dst, str_out)
 }
 
 /// The link's MTU (pico `z_link_mtu`).
@@ -3035,6 +3034,38 @@ mod told_tests {
             assert_eq!(copy._val.src.as_bytes(), b"tcp/127.0.0.1:7447");
             assert_eq!(holders(&copy._val.src), Some(1));
             z_link_drop(z_link_move(&mut copy));
+        }
+    }
+
+    /// A door that makes a value of a link leaves it null when it is handed none: the clone, the
+    /// value taken out of its loan and the two ends' locators, each over a variable that held other
+    /// bytes. Turned red by a door that answers the null link before it writes its value.
+    #[test]
+    fn a_value_made_of_no_link_is_left_null() {
+        // SAFETY: variables of this frame, a null link, and each string dropped once.
+        unsafe {
+            for take in [false, true] {
+                let mut link = MaybeUninit::<z_owned_link_t>::uninit();
+                link.as_mut_ptr().write_bytes(0xAA, 1);
+                let made = link.as_mut_ptr();
+                let code = if take {
+                    z_link_take_from_loaned(made, core::ptr::null_mut())
+                } else {
+                    z_link_clone(made, core::ptr::null())
+                };
+                assert_eq!(code, Z_ERR_NULL);
+                assert!(
+                    !z_internal_link_check(made),
+                    "taken out of its loan: {take}"
+                );
+            }
+            for locator in [z_link_src, z_link_dst] {
+                let told = string_out(|out| {
+                    out.write_bytes(0xAA, 1);
+                    assert_eq!(locator(core::ptr::null(), out), Z_ERR_NULL);
+                });
+                assert_eq!(told, None);
+            }
         }
     }
 

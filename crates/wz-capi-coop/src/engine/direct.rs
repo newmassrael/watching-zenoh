@@ -982,10 +982,11 @@ struct DirectSink<
     /// handed neither.
     #[cfg(feature = "query")]
     read_us: u64,
-    /// Where a walk leaves the Request it read last as what it asks (`EventSink::ask_place`): a
-    /// link's Query for its queryables to be called once the take of the link's input has returned,
-    /// a group's or a kept one for its walk to hand. None while one is handed (`Self::hand_asked`),
-    /// and in a sink whose step lends no Request (`Session::resume_answer_owed`).
+    /// Where a walk leaves the record it read last as what it asks (`EventSink::ask_place`): a
+    /// link's Query, reply or Final for the program's callbacks to be called once the take of the
+    /// link's input has returned, a group's or a kept Request for its walk to hand. None while one
+    /// is handed (`Self::hand_asked`), and in a sink whose step lends no Request
+    /// (`Session::resume_answer_owed`).
     #[cfg(feature = "queryable")]
     asked: Option<&'a mut AskPlace>,
     /// Whether the sink is handed the units of one take (`EventSink::takes_units`), within which
@@ -2669,9 +2670,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    // The planes read a query off what it asks (`queries`), so the queryables are called under none
-    // of the view it was read by. A build with no queryable reads a publication's Request alone,
-    // off its view.
+    // The planes read a query off what it asks (`queries`) and a reply off what it says
+    // (`replies`), so the program is called under none of the view either was read by. A build with
+    // no queryable reads a publication's Request alone, off its view.
     #[cfg(feature = "queryable")]
     fn takes_asks(&self) -> bool {
         true
@@ -2682,8 +2683,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.asked.as_deref_mut()
     }
 
-    // The place is out of the sink while its Request is handed, for the record borrows it.
-    // Out of line: the one body a Request is handed by, whichever walk or read asks for it.
+    // The place is out of the sink while its record is handed, for the record borrows it.
+    // Out of line: the one body such a record is handed by, whichever walk or read asks for it.
     #[cfg(feature = "queryable")]
     #[inline(never)]
     fn hand_asked(&mut self) {
@@ -5230,12 +5231,12 @@ impl<V> RowRoom<V> {
 }
 
 /// What ends a face's row: the room of the link placed in it, and past it the room the row's walks
-/// leave a Query in (`AskPlace`), as declared (`repr(C)`): last, so an open writes no page for a
-/// room a link's first Query writes first.
+/// leave a record in (`AskPlace`), as declared (`repr(C)`): last, so an open writes no page for a
+/// room a link's first Query or reply writes first.
 #[repr(C)]
 pub(super) struct RowBody<B> {
     link: RowRoom<B>,
-    /// The Query a walk of the row's link or group left last, reached under the row's read slot
+    /// The record a walk of the row's link or group left last, reached under the row's read slot
     /// alone (`RowBody::ask_room`).
     #[cfg(feature = "queryable")]
     asked: RowRoom<AskRoom>,
@@ -5243,7 +5244,7 @@ pub(super) struct RowBody<B> {
 
 #[cfg(feature = "queryable")]
 impl<B> RowBody<B> {
-    /// The room a walk of the row leaves a Query in: one for each row, reached by the holder of the
+    /// The room a walk of the row leaves a record in: one for each row, reached by the holder of the
     /// row's read slot alone, so no two walks ever leave theirs in one.
     #[inline(always)]
     fn ask_room(&self) -> NonNull<AskRoom> {
@@ -5288,6 +5289,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .kernel_of
                 .store(core::ptr::null_mut(), Ordering::Release);
             face.words.carried.store(false, Ordering::Release);
+            #[cfg(wz_joins_apart)]
+            face.words.close_left.store(false, Ordering::Release);
         }
         Self {
             row: NonNull::from(face),
@@ -7087,6 +7090,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 addr_of_mut!((*at).words.kernel_of).write(AtomicPtr::new(core::ptr::null_mut()));
                 addr_of_mut!((*at).words.joined_taken).write(AtomicBool::new(false));
                 addr_of_mut!((*at).words.carried).write(AtomicBool::new(false));
+                #[cfg(wz_joins_apart)]
+                addr_of_mut!((*at).words.close_left).write(AtomicBool::new(false));
             }
             #[cfg(any(wz_owners, feature = "udp-listen"))]
             addr_of_mut!((*at).words.reader).write(LinkReader::new(row));
@@ -7530,6 +7535,11 @@ pub(super) struct DirectWords<
     /// which their kernel routes on the joined links.
     #[cfg(wz_face_joins)]
     carried: AtomicBool,
+    /// Whether the close of this row's link, joined to another row's face, found that face's send
+    /// place held and was left to the look that loses the link (`PeerSite::leave_close`). Written
+    /// under the session's lock.
+    #[cfg(wz_joins_apart)]
+    close_left: AtomicBool,
     /// What wakes the reader of the row's link, which each link placed in the row is given
     /// (`Session::link_reader`): laid with the row, so no placing takes memory for it.
     #[cfg(any(wz_owners, feature = "udp-listen"))]
@@ -8650,6 +8660,10 @@ pub(super) struct SeatCalls {
     pub(super) gets_ended: SeatGets,
     /// Matching verdicts that moved (`Session::tell_matching`).
     pub(super) matching: bool,
+    /// The columns to be told of room for a get, and whether none came in time
+    /// (`Session::tell_get_room`).
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    pub(super) get_room: Option<bool>,
     /// The reading the periodic jobs are due by (`Session::run_due_tickers`).
     pub(super) jobs_due_ms: Option<u64>,
 }
@@ -8662,6 +8676,10 @@ impl SeatCalls {
         if self.lost_tokens {
             return false;
         }
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        if self.get_room.is_some() {
+            return false;
+        }
         !(self.gets_ended || self.matching || self.jobs_due_ms.is_some())
     }
 
@@ -8672,6 +8690,9 @@ impl SeatCalls {
             lost_tokens: self.lost_tokens || more.lost_tokens,
             gets_ended: self.gets_ended || more.gets_ended,
             matching: self.matching || more.matching,
+            // Room that came is told before a wait that ended without it.
+            #[cfg(all(feature = "advanced", feature = "query"))]
+            get_room: self.get_room.into_iter().chain(more.get_room).min(),
             jobs_due_ms: self.jobs_due_ms.max(more.jobs_due_ms),
         }
     }
@@ -8969,6 +8990,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .is_some_and(|(row, _)| core::ptr::eq(*row, self.face.kernel_row())),
                 "a joined link leaves its face with the face's place free"
             );
+            // A close that found the face's place held was left here, where it is held: told
+            // while the link is still one of the face's, so its Close says what it leaves.
+            #[cfg(wz_joins_apart)]
+            if self.face.words.close_left.swap(false, Ordering::AcqRel) {
+                if let Some(records) = records_of(self.slot) {
+                    records.actions.end_link_beside_others(
+                        wz_session_core::close_reason::CloseReason::Generic,
+                    );
+                }
+            }
             let deleted = records_of(self.slot).is_some_and(|records| {
                 records.actions.del_link(&records.actions.link);
                 records.actions.transport_deleted()
@@ -12734,6 +12765,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.end_left_gets();
         }
         self.tell_matching(calls.matching);
+        // After the gets that ended, whose ends the machines read first.
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        if let Some(last) = calls.get_room {
+            self.tell_get_room(last);
+        }
         calls.jobs_due_ms
     }
 
@@ -12846,6 +12882,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.owes_parts.load(Ordering::Acquire) {
             self.pay_owed_parts(core, now_us);
         }
+        // Before the ledger is settled, which reads when it is next due.
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        let get_room = core.engine.get_room.take(now_us);
         let matching = self.serve_ledger(core, now_us);
         SessionServed {
             calls: SeatCalls {
@@ -12856,6 +12895,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_owners)]
                 gets_ended: tables_mut(&mut core.app).leave_ended_gets(),
                 matching,
+                #[cfg(all(feature = "advanced", feature = "query"))]
+                get_room,
                 jobs_due_ms: core.jobs_due_at(now_us),
             },
             // A port whose time to be listened on again came is listened on where ports are asked.
@@ -12926,12 +12967,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &mut held.0;
         let now_us = core.now_us();
         let now_ms = core.engine.session_time.ms_at(now_us);
+        // Before the ledger is settled, which reads when it is next due.
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        let get_room = core.engine.get_room.take(now_us);
         let matching = self.serve_ledger(core, now_us);
         let gets_ended = self.ended_gets(core);
         let jobs_due_ms = core.jobs_due_at(now_us);
         drop(held);
         self.end_gets(gets_ended);
         self.tell_matching(matching);
+        // After the gets that ended, whose ends the machines read first.
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        if let Some(last) = get_room {
+            self.tell_get_room(last);
+        }
         Some((
             QuietPass {
                 now_us,
@@ -15476,7 +15525,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
         let as_rx = |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() });
         // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`); the
-        // walk asks it after the take that left a Query (`FaceRead`'s run), before the link is asked
+        // walk asks it after the take that left a record (`FaceRead`'s run), before the link is asked
         // for more, and the row's read slot, held for the walk, keeps the link and its buffer from
         // every other reader and from their end, and the row's room from every other walk.
         #[cfg(feature = "queryable")]

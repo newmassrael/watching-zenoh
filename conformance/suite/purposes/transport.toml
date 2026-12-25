@@ -183,6 +183,15 @@ when = "The LT sends a KeepAlive, one with Z set and an extension of an id the b
 then = "The UT indicates the sample: the implementation read both KeepAlives, and neither took a sequence number."
 
 [[purpose]]
+id = "TP-KA-4"
+requirements = ["B-KA-3"]
+configuration = "CF-UC-FOUR-DIAL"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a peer session that listens, and lt1 has established a session with it, in which it stated a lease longer than the test case."
+when = "lt2, lt3 and lt4 each establish a session, two seconds after the one before; lt1 sends nothing more."
+then = "lt1 reads a KeepAlive, or any other message at least once in each lease the implementation states, for two leases."
+
+[[purpose]]
 id = "TP-CLOSE-1"
 asks = [
     { of = "B-CLOSE-3", words = ["A node that closes ... reason generic", "and nothing after it."] },
