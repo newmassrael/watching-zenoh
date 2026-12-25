@@ -529,3 +529,88 @@ fn an_entity_that_went_is_not_told_ahead() {
         );
     });
 }
+
+/// A token asked for again and again is read anew once its link moves: told on the first link and
+/// asked twice, it stands nowhere the moment that link is lost, it is owed on the link dialled again
+/// until its own turn of the paced replay, however often it is asked meanwhile, and stands told there
+/// after it. The CONTROL is that its row kept the answer the first link gave. Turned red by an answer
+/// a token's row keeps past the going or the coming of a link (`StandsNote::kept`), or one kept
+/// while a link owes the token.
+#[cfg(all(feature = "link-sets", feature = "liveliness"))]
+#[test]
+fn a_token_asked_again_is_read_anew_once_its_link_moves() {
+    use wz_capi_port::TokenState;
+
+    let (policy, limits) = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip_under(
+            sim.config()
+                .with(|config| CoopConfig {
+                    redial_ms: NonZeroU64::new(50),
+                    open_timeout_ms: 300,
+                    ..config
+                })
+                .under(limits),
+            policy,
+        );
+        let rows = KEYS.map(|key| {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("a session with ids left declares")
+                .id
+        });
+        // The last of the replay's turns is this token's.
+        let last = rows[KEYS.len() - 1];
+        let state = || engine.token_state(last).expect("the token stands");
+        let stands = |state: TokenState| state.told != 0 && !state.owed;
+        sim.steps_with_time(
+            &engine,
+            INTERVAL_MS as u32,
+            "the first link to be told",
+            || stands(state()),
+        );
+        let told = state();
+        assert_eq!(state(), told, "seed {seed:#x}: asked again");
+        // Kept where the faces' set is one word, which is all the room of a row holds.
+        #[cfg(all(not(wz_told_at_once), target_pointer_width = "64"))]
+        assert_eq!(
+            engine.token_note(last),
+            (crate::arena::FACE_SLOT_WORDS == 1).then_some(told.told),
+            "seed {seed:#x}: CONTROL: the row keeps the answer"
+        );
+
+        first.send(Command::Close);
+        drop(first);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        for _ in 0..2 {
+            assert_eq!(state(), TokenState::default(), "seed {seed:#x}: no link");
+        }
+
+        let _second = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(&engine, 1, "the link to be dialled again", || {
+            !engine.peer_identities().is_empty()
+        });
+        sim.rest(&engine);
+        for _ in 0..2 {
+            let owed = state();
+            assert_eq!(
+                (owed.told, owed.owed),
+                (0, true),
+                "seed {seed:#x}: the new link was told one token, and not this one"
+            );
+        }
+        sim.steps_with_time(&engine, INTERVAL_MS as u32, "the token's own turn", || {
+            stands(state())
+        });
+        assert_eq!(state(), told, "seed {seed:#x}: the same slot, told again");
+    });
+}
