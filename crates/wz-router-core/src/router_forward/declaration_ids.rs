@@ -26,6 +26,7 @@
 //! ([`OnTables::number_declaration`]), so that every route to the face is numbered alike and the
 //! tables stay as they are.
 
+use super::taken_over::{HeldDeclaration, HeldKind};
 use super::*;
 use crate::face_io::FaceIo;
 
@@ -44,6 +45,20 @@ enum Plane {
 pub(super) struct DeclarationIds {
     last: u64,
     given: HashMap<(Plane, String), u64>,
+    /// What the face was told before the router held it (`taken_over`), empty for every other.
+    before: Vec<ToldBefore>,
+}
+
+/// A declaration a face was told before the router held it, by the node's session, which numbers
+/// each entity where the router numbers each key: a key may have several.
+struct ToldBefore {
+    plane: Plane,
+    key: String,
+    id: u64,
+    /// Whether it is a queryable that answers for the whole of its key.
+    complete: bool,
+    /// Whether the router declared the key since, and so holds it as the face does.
+    claimed: bool,
 }
 
 impl DeclarationIds {
@@ -65,6 +80,101 @@ impl DeclarationIds {
     /// this node never declared to the face.
     fn withdraw(&mut self, plane: Plane, key: &str) -> Option<u64> {
         self.given.remove(&(plane, key.to_owned()))
+    }
+
+    /// Keep `declared`, what the face was told before the router held it: the key keeps the id it
+    /// was told under, a complete queryable's before another's, and no id given from here on is one
+    /// of theirs.
+    pub(super) fn told_before(&mut self, declared: &[HeldDeclaration]) {
+        for held in declared {
+            let (plane, complete) = match held.kind {
+                HeldKind::Subscriber => (Plane::Subscriber, false),
+                HeldKind::Queryable { complete } => (Plane::Queryable, complete),
+                HeldKind::Token => (Plane::Token, false),
+            };
+            self.last = self.last.max(held.id);
+            let given = self.given.entry((plane, held.keyexpr.clone()));
+            match given {
+                std::collections::hash_map::Entry::Occupied(mut given) => {
+                    if complete {
+                        given.insert(held.id);
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(given) => {
+                    given.insert(held.id);
+                }
+            }
+            self.before.push(ToldBefore {
+                plane,
+                key: held.keyexpr.clone(),
+                id: held.id,
+                complete,
+                claimed: false,
+            });
+        }
+    }
+
+    /// Whether the face holds this declaration of `key` as it was told it before the router held
+    /// the face, so it is not told it: the first declaration of the key since, which claims it,
+    /// where it says what the face holds.
+    fn holds_already(&mut self, plane: Plane, key: &str, complete: bool) -> bool {
+        if self.before.is_empty() {
+            return false;
+        }
+        let mut first = false;
+        let mut held_complete = false;
+        for told in &mut self.before {
+            if told.plane == plane && told.key == key {
+                first |= !core::mem::replace(&mut told.claimed, true);
+                held_complete |= told.complete;
+            }
+        }
+        first && held_complete == complete
+    }
+
+    /// Take out an id the face was told `key` under before the router held it, beside the one its
+    /// withdrawal names (`given`): each entity's, which the face lets go of one by one.
+    fn withdraw_before(&mut self, plane: Plane, key: &str, given: Option<u64>) -> Vec<u64> {
+        let mut others = Vec::new();
+        self.before.retain(|told| {
+            let of_key = told.plane == plane && told.key == key;
+            if of_key && Some(told.id) != given {
+                others.push(told.id);
+            }
+            !of_key
+        });
+        others
+    }
+
+    /// Take out what the face was told before the router held it of the keys the router has not
+    /// declared since: the entities that went before the router was told of them.
+    pub(super) fn unclaimed(&mut self) -> Vec<HeldDeclaration> {
+        let mut gone = Vec::new();
+        self.before.retain(|told| {
+            if !told.claimed {
+                gone.push(HeldDeclaration {
+                    kind: match told.plane {
+                        Plane::Subscriber => HeldKind::Subscriber,
+                        Plane::Queryable => HeldKind::Queryable {
+                            complete: told.complete,
+                        },
+                        Plane::Token => HeldKind::Token,
+                    },
+                    id: told.id,
+                    keyexpr: told.key.clone(),
+                });
+            }
+            told.claimed
+        });
+        for held in &gone {
+            let plane = match held.kind {
+                HeldKind::Subscriber => Plane::Subscriber,
+                HeldKind::Queryable { .. } => Plane::Queryable,
+                HeldKind::Token => Plane::Token,
+            };
+            self.given.remove(&(plane, held.keyexpr.clone()));
+        }
+        gone
     }
 }
 
@@ -110,15 +220,19 @@ impl<
     }
 
     /// Number a declaration that leaves for `state`; any other message, and any face that keeps
-    /// declarations by key, is returned as it came.
+    /// declarations by key, is returned as it came. `None` for a declaration the face holds as it
+    /// was told it before the router held the face ([`DeclarationIds::holds_already`]). A
+    /// withdrawal of a key the face was told under several ids names the last of them, and each of
+    /// the others is left in `others` for the caller to withdraw before it.
     pub(super) fn number_declaration(
         &self,
         state: Face<'_, F, L>,
         mut msg: NetworkMessage,
-    ) -> NetworkMessage {
+        others: &mut Vec<u64>,
+    ) -> Option<NetworkMessage> {
         let numbered = self.numbered_for(state.runtime);
         if numbered == Numbered::Nothing || !matches!(msg, NetworkMessage::Declare(_)) {
-            return msg;
+            return Some(msg);
         }
         // Declarations leave on the reliable channel.
         let key = resolve_governed_keyexpr(
@@ -126,49 +240,68 @@ impl<
             &state.facts.keyexpr_table,
         );
         let Some(key) = key else {
-            return msg;
+            return Some(msg);
         };
         let NetworkMessage::Declare(declare) = &mut msg else {
-            return msg;
+            return Some(msg);
         };
-        L::with(&state.runtime.declaration_ids, |ids| {
+        let holds = L::with(&state.runtime.declaration_ids, |ids| {
             match &mut declare.body {
                 DeclareOwnedVariant::CodecZenohDeclSubscriber(s)
                     if numbered.covers(Plane::Subscriber) =>
                 {
+                    if ids.holds_already(Plane::Subscriber, &key, false) {
+                        return true;
+                    }
                     s.id = ids.declare(Plane::Subscriber, key);
                 }
                 DeclareOwnedVariant::CodecZenohDeclQueryable(q)
                     if numbered.covers(Plane::Queryable) =>
                 {
+                    let info = read_queryable_info(wz_session_core::held_list::HeldList::entries(
+                        &q.extensions,
+                    ));
+                    if ids.holds_already(Plane::Queryable, &key, info.complete) {
+                        return true;
+                    }
                     q.id = ids.declare(Plane::Queryable, key);
                 }
                 DeclareOwnedVariant::CodecZenohDeclToken(t) if numbered.covers(Plane::Token) => {
+                    if ids.holds_already(Plane::Token, &key, false) {
+                        return true;
+                    }
                     t.id = ids.declare(Plane::Token, key);
                 }
                 DeclareOwnedVariant::CodecZenohUndeclSubscriber(u)
                     if numbered.covers(Plane::Subscriber) =>
                 {
-                    if let Some(id) = ids.withdraw(Plane::Subscriber, &key) {
+                    let given = ids.withdraw(Plane::Subscriber, &key);
+                    others.extend(ids.withdraw_before(Plane::Subscriber, &key, given));
+                    if let Some(id) = given {
                         u.id = id;
                     }
                 }
                 DeclareOwnedVariant::CodecZenohUndeclQueryable(u)
                     if numbered.covers(Plane::Queryable) =>
                 {
-                    if let Some(id) = ids.withdraw(Plane::Queryable, &key) {
+                    let given = ids.withdraw(Plane::Queryable, &key);
+                    others.extend(ids.withdraw_before(Plane::Queryable, &key, given));
+                    if let Some(id) = given {
                         u.id = id;
                     }
                 }
                 DeclareOwnedVariant::CodecZenohUndeclToken(u) if numbered.covers(Plane::Token) => {
-                    if let Some(id) = ids.withdraw(Plane::Token, &key) {
+                    let given = ids.withdraw(Plane::Token, &key);
+                    others.extend(ids.withdraw_before(Plane::Token, &key, given));
+                    if let Some(id) = given {
                         u.id = id;
                     }
                 }
                 _ => {}
             }
+            false
         });
-        msg
+        (!holds).then_some(msg)
     }
 }
 

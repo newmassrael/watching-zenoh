@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A face the router takes over from the node's session (`docs/design/node-on-first-client.md`,
+//! section 7): a session that becomes a node while links stand told their peers what it declared,
+//! asked them its interests and its queries, and numbered all of it. The peer said nothing wrong
+//! and hears nothing of the change, so the router goes on from what the session told:
+//!
+//! - what the peer was told is not told to it again. The first declaration the router makes of a
+//!   key the peer holds is not sent, and its withdrawal names the ids the session told it under
+//!   (`declaration_ids`);
+//! - what the peer holds and the node declares no more, its retraction owed as the router was made,
+//!   is withdrawn once the node's entities are hosted ([`FaceRouter::settle`]);
+//! - an interest the session asked of a router is the router's to ask, under an id of its own, so
+//!   the session's ends;
+//! - a query the session has out is answered to the session still, through its local face
+//!   ([`FaceRouter::take_over_query`]), and no query the router sends takes its number.
+//!
+//! The order is the caller's: the face is taken over ([`FaceRouter::take_over`]), the node's
+//! entities are hosted, and then the face is settled.
+
+use super::*;
+use crate::router_inbound::RouterInbound as _;
+use wz_session_core::wire_id::RequestId;
+
+/// What kind of entity a [`HeldDeclaration`] is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldKind {
+    /// A subscriber.
+    Subscriber,
+    /// A queryable, and whether it answers for the whole of its key.
+    Queryable {
+        /// Whether it answers for the whole of its key.
+        complete: bool,
+    },
+    /// A liveliness token.
+    Token,
+}
+
+/// A declaration the peer of a face taken over holds of the node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldDeclaration {
+    /// What was declared.
+    pub kind: HeldKind,
+    /// The id it was declared under.
+    pub id: u64,
+    /// Its key, whole.
+    pub keyexpr: String,
+}
+
+/// What the peer of a face taken over holds of the node, as the node's session told it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldByPeer {
+    /// The entities it was told and not told the end of.
+    pub declared: Vec<HeldDeclaration>,
+    /// The ids of the interests it was asked and not told the end of.
+    pub asked: Vec<u64>,
+    /// Whether it was told the end of the node's initial declarations.
+    pub ended: bool,
+    /// The number of the last query it was sent.
+    pub last_query: RequestId,
+}
+
+/// A query the node's session has out on faces taken over ([`FaceRouter::take_over_query`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskedBefore {
+    /// Its number, the session's own, by which every face was sent it.
+    pub rid: RequestId,
+    /// How long the session waits for its end still.
+    pub left: Duration,
+    /// The faces that owe its end.
+    pub faces: Vec<FaceId>,
+}
+
+/// `message`, the withdrawal of an entity, as the withdrawal of `id` in its place. `None` for a
+/// message that withdraws no entity.
+pub(super) fn withdrawal_under(message: &NetworkMessage, id: u64) -> Option<NetworkMessage> {
+    let NetworkMessage::Declare(declare) = message else {
+        return None;
+    };
+    let mut declare = declare.clone();
+    match &mut declare.body {
+        DeclareOwnedVariant::CodecZenohUndeclSubscriber(gone) => gone.id = id,
+        DeclareOwnedVariant::CodecZenohUndeclQueryable(gone) => gone.id = id,
+        DeclareOwnedVariant::CodecZenohUndeclToken(gone) => gone.id = id,
+        _ => return None,
+    }
+    Some(NetworkMessage::Declare(declare))
+}
+
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
+    /// Hold the face `id`, whose link was up before this router was made, from now on:
+    /// [`register`](crate::router_inbound::RouterInbound::register) of a face whose peer holds
+    /// `held` of the node already. What its peer declared is handed over after it
+    /// ([`adopt`](crate::router_inbound::RouterInbound::adopt)), and it is settled once the node's
+    /// entities are hosted ([`Self::settle`]).
+    pub fn take_over(&self, id: FaceId, face: &F, held: &HeldByPeer) {
+        let asked = held.asked.iter().copied().max().unwrap_or(0);
+        self.interest_ids
+            .fetch_max(asked, std::sync::atomic::Ordering::Relaxed);
+        self.enrol(id, face, Some(held));
+        L::with(&self.pending, |pending| {
+            pending.go_on_from(id, held.last_query);
+        });
+    }
+
+    /// Hold the query `asked` the node's session has out, as one the session asked this router:
+    /// what the faces that owe its end answer reaches the session's local face, and its end once
+    /// each ended it or the wait is over. Called once those faces are taken over.
+    pub fn take_over_query(&self, asked: &AskedBefore) {
+        let on = self.on_tables();
+        let deadline = on.tick_at(on.deadline_after(asked.left));
+        let to = QueryReturn {
+            face: LOCAL_FACE,
+            rid: asked.rid,
+            qos: wz_session_core::sample::QosLevel::DEFAULT,
+        };
+        L::with(&self.pending, |pending| {
+            pending.take_over(to, deadline, &asked.faces);
+        });
+    }
+
+    /// Settle the face `id` with what its peer held of the node as it was taken over, now that
+    /// the node's entities are hosted: what the node declares no more is withdrawn, the interests
+    /// its session asked end, the router having asked its own, and the end of the initial
+    /// declarations is told where it was owed.
+    pub fn settle(&self, id: FaceId, held: &HeldByPeer) {
+        self.on_tables().settle(id, held);
+    }
+
+    /// [`register`](crate::router_inbound::RouterInbound::register) of the face `id`, `held` what
+    /// its peer holds of the node where the face is taken over.
+    pub(super) fn enrol(&self, id: FaceId, face: &F, held: Option<&HeldByPeer>) {
+        let mut on = self.on_tables_mut();
+        // The accept loop mints every id once (`FaceId::mint`), so a face still held under this one
+        // is gone, and leaves as any face does: its seat is no other's while a route names it.
+        while on.tables.faces.contains_key(&id) {
+            drop(on);
+            self.deregister(id);
+            on = self.on_tables_mut();
+        }
+        let moved_graph = on.register(id, face, held);
+        // A face that joined may be a gateway of a region, which moves what is advertised. It can
+        // be one only through the link it adds to a mesh's graph, the filter's one input a face
+        // moves (`GatewayView` reads the graphs, and every holder's change of what it holds is
+        // propagated where it is made): a face that added none, a client's, is not reconciled
+        // for, so its coming costs no walk of every token held.
+        #[cfg(feature = "routing-token-tables")]
+        if moved_graph {
+            on.reconcile_token_advertisements();
+        }
+        #[cfg(not(feature = "routing-token-tables"))]
+        let _ = moved_graph;
+    }
+}
+
+impl<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterEngine,
+        C: TablesHold<Tables<F, L>>,
+    > OnTables<'_, T, F, L, C>
+{
+    /// Keep on the face `id`, which has just registered, the ids its peer was told the node's
+    /// entities under, before anything is sent to it.
+    pub(super) fn take_told(&self, id: FaceId, held: &HeldByPeer) {
+        if let Some(state) = self.tables.faces.get(&id) {
+            L::with(&state.runtime.declaration_ids, |ids| {
+                ids.told_before(&held.declared);
+            });
+        }
+    }
+
+    /// [`FaceRouter::settle`] on the tables.
+    fn settle(&self, id: FaceId, held: &HeldByPeer) {
+        let Some((tier, gone)) = self.tables.faces.get(&id).map(|state| {
+            let gone = L::with(&state.runtime.declaration_ids, |ids| ids.unclaimed());
+            (state.runtime.tier, gone)
+        }) else {
+            return;
+        };
+        let form = self.declare_form();
+        for HeldDeclaration {
+            kind,
+            id: of,
+            keyexpr,
+        } in gone
+        {
+            let withdrawal = match kind {
+                HeldKind::Subscriber => LentDeclaration::UndeclareSubscriber { id: of, key: None },
+                HeldKind::Queryable { .. } => {
+                    LentDeclaration::UndeclareQueryable { id: of, key: None }
+                }
+                HeldKind::Token => LentDeclaration::UndeclareToken { id: of, key: None },
+            };
+            if let Some(message) = keyless_declaration(form, &withdrawal) {
+                self.send_one_to_face_about(id, message, &keyexpr);
+            }
+        }
+        for asked in &held.asked {
+            self.send_one_to_face(
+                id,
+                NetworkMessage::Interest(
+                    wz_session_core::interest_build::build_interest_final_propagated(*asked),
+                ),
+            );
+        }
+        if !held.ended {
+            self.end_initial_declarations(id, tier);
+        }
+    }
+}
