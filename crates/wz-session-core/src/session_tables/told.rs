@@ -885,9 +885,8 @@ pub const KEY_BESIDE: bool = cfg!(wz_key_beside);
 /// The faces a row of the tables of `F` and `P` is told to.
 pub type FacesOf<F> = <<F as RowCallbacks>::Told as ToldState>::Faces;
 
-/// What the row of a token of the tables of `F` keeps of where it stands, whatever they keep their
-/// keys in.
-pub type NoteOf<F> = <<F as RowCallbacks>::Told<()> as ToldState<()>>::Note;
+/// What the row of a token of the tables of `F` keeps of where it stands.
+pub type NoteOf<F> = <<F as RowCallbacks>::Told as ToldState>::Note;
 
 /// The count the row that goes after the one given `went` is given: never `0`, which marks a row
 /// that stands.
