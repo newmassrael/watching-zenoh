@@ -498,6 +498,10 @@ path = "docs/size/steps/reloc-free.md"
 about = "the packaged C library with no pointer in its constants: each table of addresses read by item, and the value, offset or match that replaces it"
 
 [[document]]
+path = "docs/size/steps/encoding-in-place.md"
+about = "an encoding's name found at its place in the table and a short schema kept in the encoding's own words; structural replacement EN"
+
+[[document]]
 path = "docs/size/steps/codec-one-form.md"
 about = "one form a message: the writer reads the record, the reader hands the record, a reply is a publication"
 
@@ -894,6 +898,10 @@ path = "docs/size/steps/one-session-layer.md"
 about = "The sessions area as one layer, measured: each op's engine half, its bars and its steps"
 
 [[document]]
+path = "docs/size/steps/one-thread.md"
+about = "One thread: a put of a build of one thread runs no locked instruction (replacement OT)"
+
+[[document]]
 path = "docs/size/steps/one-owner.md"
 about = "One owner of each entity: the three layers collapsed, entity by entity (replacement ONE)"
 
@@ -924,6 +932,10 @@ about = "Replacement RX: the wait of a received message's read against the refer
 [[document]]
 path = "docs/size/steps/tx-sys.md"
 about = "Replacement TX-sys: the sending thread's kernel calls a message against the reference's and zenoh-pico's"
+
+[[document]]
+path = "docs/size/steps/turn-work.md"
+about = "ST-RX3: a turn of the read runs only what has work, told by one word a row (replacement ST-RX3)"
 
 [[document]]
 path = "docs/size/steps/look-by-events.md"

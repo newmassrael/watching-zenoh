@@ -28,12 +28,6 @@ pub(super) type Engine = Session<AppLinks, host::Clock>;
 /// The group every member joins. Synthetic: no socket is opened for it.
 pub(super) const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
 
-/// What `Session::group_congestion_drops` answers once `drops` messages were dropped: nothing in a
-/// build whose links count none.
-pub(super) fn counted(drops: usize) -> Option<usize> {
-    cfg!(feature = "transport-stats").then_some(drops)
-}
-
 /// The address a member's datagrams come from.
 pub(super) fn source(member: u8) -> String {
     format!("udp/192.0.2.{member}:7447")

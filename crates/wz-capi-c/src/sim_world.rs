@@ -14,7 +14,8 @@
 //! for holds; a send only delivers, as no open waits on a peer. The world rests when that is a
 //! fact of it ([`World::rests`]): no transport owes its sessions or the program anything (no byte
 //! unread, no accepted stream untaken, no byte held for the program), and no session holds input
-//! its next step takes at once. Guards are counts of passes, never time.
+//! its next step takes at once, and a pass made then leaves it so: a session can owe itself a turn
+//! no other look tells. Guards are counts of passes, never time.
 //!
 //! With `time-base` the time is the world's too: every session opens on the world's time base
 //! (`wz_capi_c_time_base_*`), which stands still while the world turns and moves only when the
@@ -47,7 +48,9 @@ use crate::app_transport::{
     WZ_CAPI_C_LINK_WOULD_BLOCK,
 };
 use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
-use crate::drive_mode::{wz_capi_c_config_drive, WZ_CAPI_C_DRIVE_APPLICATION};
+use crate::drive_mode::{
+    wz_capi_c_config_drive, wz_capi_c_drive_t, WZ_CAPI_C_DRIVE_APPLICATION, WZ_CAPI_C_DRIVE_LIBRARY,
+};
 use crate::result::{ZResult, WZ_CAPI_C_E_LINK_FULL, Z_OK};
 use crate::session::{
     session_handle, z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut,
@@ -83,9 +86,9 @@ struct WorldTime {
 
 #[cfg(feature = "time-base")]
 impl WorldTime {
-    /// A time that stands at zero, and the time base over it.
-    fn new() -> Self {
-        let clock = Arc::new(StillClock::new(LOOKS));
+    /// The time `clock` tells, and the time base over it.
+    fn of(clock: StillClock) -> Self {
+        let clock = Arc::new(clock);
         let calls = wz_capi_c_time_base_t {
             context: Arc::into_raw(Arc::clone(&clock)).cast_mut().cast(),
             now_ns: Some(world_now_ns),
@@ -162,7 +165,7 @@ unsafe extern "C" fn world_now_ns(context: *mut c_void) -> u64 {
 /// The world's time base's drop: its reference to the world's time let go of.
 #[cfg(feature = "time-base")]
 unsafe extern "C" fn world_time_dropped(context: *mut c_void) {
-    // SAFETY: the reference `WorldTime::new` made for the time base, let go of once, here.
+    // SAFETY: the reference `WorldTime::of` made for the time base, let go of once, here.
     drop(unsafe { Arc::from_raw(context.cast::<StillClock>().cast_const()) });
 }
 
@@ -174,13 +177,27 @@ struct End {
     link: wz_capi_c_link_t,
 }
 
-/// The listens asked of a locator.
+/// The listens, or the dials, asked of a locator.
 #[derive(Default)]
 struct Asked {
     /// How many were asked, refused ones with them.
     asks: usize,
-    /// How many of those to come are refused, as a port another program holds refuses them.
+    /// How many of those to come are refused: a listen as by a port another program holds, a dial
+    /// as by a host that is not up yet.
     to_refuse: u32,
+    /// The world's time at each, in milliseconds.
+    #[cfg(feature = "time-base")]
+    at_ms: Vec<u64>,
+}
+
+impl Asked {
+    /// Count one ask, and whether it is refused.
+    fn refuses(&mut self) -> bool {
+        self.asks += 1;
+        let refuses = self.to_refuse > 0;
+        self.to_refuse = self.to_refuse.saturating_sub(1);
+        refuses
+    }
 }
 
 /// The far end of a stream no session dialled ([`World::stranger_dials`]).
@@ -196,14 +213,23 @@ struct State {
     listeners: Vec<(CString, End)>,
     /// What was asked of each locator a session asked to listen on, or a test refuses.
     asked: BTreeMap<CString, Asked>,
+    /// As `asked`, of the dials.
+    dialled: BTreeMap<CString, Asked>,
     /// The two ends of each stream the world carries.
     streams: Vec<[End; 2]>,
     /// The sessions a turn steps, by the address of their handle.
     stepped: Vec<usize>,
     /// Streams a listener accepted, which names each one's remote end.
     accepted: u8,
-    /// The code of the first step a turn was refused.
-    refused: Option<ZResult>,
+    /// The first step a turn was refused: the session, as in `stepped`, and the code.
+    refused: Option<(usize, ZResult)>,
+    /// Whether the streams hold what the end it is sent to has no room for ([`World::carries_all`]).
+    wide: bool,
+    /// The bytes such streams hold, each write's with the end it goes to, in the order they were
+    /// sent.
+    in_flight: Vec<(End, Vec<u8>)>,
+    /// The transport whose writes are read on their way, and what it wrote ([`World::tap`]).
+    tap: Option<(usize, Vec<u8>)>,
 }
 
 impl State {
@@ -237,12 +263,16 @@ struct Side {
 
 /// A session of the world, its handle at a place that stays while the world steps it, however the
 /// test moves the `Node`.
-pub(crate) struct Node(Box<z_owned_session_t>);
+pub(crate) struct Node {
+    session: Box<z_owned_session_t>,
+    /// The transport it was opened over, by its index in the world.
+    transport: usize,
+}
 
 impl Node {
     /// The session's handle, where it lies.
     fn place(&self) -> *const z_owned_session_t {
-        core::ptr::from_ref(&*self.0)
+        core::ptr::from_ref(&*self.session)
     }
 
     fn key(&self) -> usize {
@@ -254,7 +284,7 @@ impl core::ops::Deref for Node {
     type Target = z_owned_session_t;
 
     fn deref(&self) -> &z_owned_session_t {
-        &self.0
+        &self.session
     }
 }
 
@@ -264,7 +294,19 @@ impl World {
         Arc::new(Self {
             state: Mutex::new(State::default()),
             #[cfg(feature = "time-base")]
-            time: WorldTime::new(),
+            time: WorldTime::of(StillClock::new(LOOKS)),
+        })
+    }
+
+    /// A world whose time each look of this thread moves on by `step_ms`, 0 for a time that stands
+    /// still, and no other's: for the calls of a session the library drives ([`Self::open_threaded`]).
+    // As `Self::refuse_listens`.
+    #[cfg(feature = "time-base")]
+    #[allow(dead_code)]
+    pub(crate) fn timed_by_looks(step_ms: u64) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State::default()),
+            time: WorldTime::of(StillClock::of_this_thread(LOOKS, step_ms)),
         })
     }
 
@@ -281,18 +323,67 @@ impl World {
     /// A session opened by `z_open` from a config stating `entries`, each a key and its JSON5
     /// value, over a transport of its own and driven by the application on the test's thread, and
     /// the code the open answered. Its open only begins its dial, so its links come up in the
-    /// turns that follow, which step it from here on once it opened. The config states the batch
-    /// this build's links hold and scouts nothing, which the program's transport refuses.
+    /// turns that follow, which step it from here on once it opened. The config scouts nothing,
+    /// which the program's transport refuses, and states the batch this build's links hold where
+    /// `entries` state none.
     pub(crate) fn open(self: &Arc<Self>, entries: &[(&str, String)]) -> (ZResult, Node) {
+        self.open_by(entries, by_z_open)
+    }
+
+    /// As [`Self::open`], by the door `by` calls, which is handed the session's place and the config
+    /// it consumes.
+    pub(crate) fn open_by(
+        self: &Arc<Self>,
+        entries: &[(&str, String)],
+        by: impl FnOnce(*mut z_owned_session_t, *mut z_moved_config_t) -> ZResult,
+    ) -> (ZResult, Node) {
+        let (opened, node) = self.open_driven(WZ_CAPI_C_DRIVE_APPLICATION, true, entries, by);
+        if opened == Z_OK {
+            self.state().stepped.push(node.key());
+        }
+        (opened, node)
+    }
+
+    /// As [`Self::open`], of a session the library drives on threads of its own: its open ends as
+    /// one of a program that gave no drive does, once what it waits for has come about, and no
+    /// turn steps it.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn open_threaded(self: &Arc<Self>, entries: &[(&str, String)]) -> (ZResult, Node) {
+        self.open_driven(WZ_CAPI_C_DRIVE_LIBRARY, true, entries, by_z_open)
+    }
+
+    /// As [`Self::open_threaded`], over no transport, which refuses a config that scouts or names no
+    /// locator: for such a config alone, and one that keeps the session off the host's network, since
+    /// the links and the groups of this session would be the host's.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn open_apart(self: &Arc<Self>, entries: &[(&str, String)]) -> (ZResult, Node) {
+        self.open_driven(WZ_CAPI_C_DRIVE_LIBRARY, false, entries, by_z_open)
+    }
+
+    fn open_driven(
+        self: &Arc<Self>,
+        drive: wz_capi_c_drive_t,
+        over_transport: bool,
+        entries: &[(&str, String)],
+        by: impl FnOnce(*mut z_owned_session_t, *mut z_moved_config_t) -> ZResult,
+    ) -> (ZResult, Node) {
+        const BATCH: &str = "transport/link/tx/batch_size";
         let batch = wz_session_core::limits::SessionLimits::defaults()
             .pico_unicast_batch_bytes()
             .to_string();
-        let mut stated = vec![("scouting/multicast/enabled", "false".to_owned())];
+        let mut stated = vec![
+            ("scouting/multicast/enabled", "false".to_owned()),
+            (BATCH, batch),
+        ];
         stated.extend_from_slice(entries);
-        stated.push(("transport/link/tx/batch_size", batch));
-        let (_, transport) = self.transport();
-        // SAFETY: a zeroed handle is the null one, which the open overwrites.
-        let mut node = Node(Box::new(unsafe { core::mem::zeroed() }));
+        let (index, transport) = self.transport();
+        let mut node = Node {
+            // SAFETY: a zeroed handle is the null one, which the open overwrites.
+            session: Box::new(unsafe { core::mem::zeroed() }),
+            transport: index,
+        };
         // SAFETY: every pointer is to a live value of this frame or the world's transport, and
         // the open consumes the config.
         let opened = unsafe {
@@ -311,28 +402,26 @@ impl World {
                     "the config takes {key:?}"
                 );
             }
+            if over_transport {
+                assert_eq!(
+                    wz_capi_c_config_transport(
+                        z_config_loan_mut(&mut config),
+                        wz_capi_c_transport_loan(transport)
+                    ),
+                    Z_OK
+                );
+            }
             assert_eq!(
-                wz_capi_c_config_transport(
-                    z_config_loan_mut(&mut config),
-                    wz_capi_c_transport_loan(transport)
-                ),
-                Z_OK
-            );
-            assert_eq!(
-                wz_capi_c_config_drive(z_config_loan_mut(&mut config), WZ_CAPI_C_DRIVE_APPLICATION),
+                wz_capi_c_config_drive(z_config_loan_mut(&mut config), drive),
                 Z_OK
             );
             #[cfg(feature = "time-base")]
             self.time.give(&mut config);
-            z_open(
-                &mut *node.0,
+            by(
+                &mut *node.session,
                 (&mut config as *mut z_owned_config_t).cast::<z_moved_config_t>(),
-                core::ptr::null(),
             )
         };
-        if opened == Z_OK {
-            self.state().stepped.push(node.key());
-        }
         (opened, node)
     }
 
@@ -342,6 +431,15 @@ impl World {
         let (code, node) = self.open(entries);
         assert_eq!(code, Z_OK, "{what} ({})", self.reading());
         node
+    }
+
+    /// Have what is made from `config` read the world's time, as a session of the world does.
+    // As `Self::refuse_listens`.
+    #[cfg(feature = "time-base")]
+    #[allow(dead_code)]
+    pub(crate) fn times(&self, config: &mut z_owned_config_t) {
+        // SAFETY: an owned config, borrowed for the call.
+        unsafe { self.time.give(config) };
     }
 
     /// A transport whose program is the world: its index, and the program's reference to it.
@@ -449,6 +547,44 @@ impl World {
             .map_or(0, |asked| asked.asks)
     }
 
+    /// Refuse the next `times` dials of the world's `n`th locator, a listener on it or none.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn refuse_dials(&self, n: u16, times: u32) {
+        let locator = CString::new(Self::locator(n)).expect("a locator");
+        self.state().dialled.entry(locator).or_default().to_refuse = times;
+    }
+
+    /// How many dials of the world's `n`th locator its sessions made, refused ones with them.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn dials(&self, n: u16) -> usize {
+        let locator = CString::new(Self::locator(n)).expect("a locator");
+        self.state()
+            .dialled
+            .get(&locator)
+            .map_or(0, |asked| asked.asks)
+    }
+
+    /// How many dials the world's sessions made of any locator, refused ones with them.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn dials_in_all(&self) -> usize {
+        self.state().dialled.values().map(|asked| asked.asks).sum()
+    }
+
+    /// The world's time at each dial of its `n`th locator, in milliseconds.
+    // As `Self::refuse_listens`.
+    #[cfg(feature = "time-base")]
+    #[allow(dead_code)]
+    pub(crate) fn dialled_at(&self, n: u16) -> Vec<u64> {
+        let locator = CString::new(Self::locator(n)).expect("a locator");
+        self.state()
+            .dialled
+            .get(&locator)
+            .map_or_else(Vec::new, |asked| asked.at_ms.clone())
+    }
+
     /// A stream dialled to the world's `n`th locator by no session: its far end says nothing and
     /// reads nothing, and the listener's session takes it as it takes any other.
     // As `Self::refuse_listens`.
@@ -470,12 +606,64 @@ impl World {
         self.state().peer_of(stranger.0).is_some()
     }
 
+    /// Have the streams hold what the end it is sent to has no room for, as a network with buffers
+    /// of its own does, and hand it on as that end is read down: a send of any length is taken
+    /// whole, so the one thread of the world's turns sends more than a link's queue at once.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn carries_all(&self) {
+        self.state().wide = true;
+    }
+
+    /// Read on its way what `node` writes to its links from here on ([`Self::tapped`]).
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn tap(&self, node: &Node) {
+        self.state().tap = Some((node.transport, Vec::new()));
+    }
+
+    /// The bytes [`Self::tap`] read since it was last asked.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn tapped(&self) -> Vec<u8> {
+        let mut state = self.state();
+        let (_, wrote) = state.tap.as_mut().expect("a tap was set");
+        core::mem::take(wrote)
+    }
+
     /// Carry `bytes` from `from` to the other end of its stream: `None` for an end with no
     /// stream, or one the other end's transport refused.
     fn carry(&self, from: End, bytes: &[u8]) -> Option<wz_capi_c_link_result_t> {
-        let to = self.state().peer_of(from)?;
+        let (to, wide, behind) = {
+            let state = self.state();
+            let to = state.peer_of(from)?;
+            let behind = state.in_flight.iter().any(|(end, _)| *end == to);
+            (to, state.wide, behind)
+        };
+        let taken = if behind {
+            WZ_CAPI_C_E_LINK_FULL
+        } else {
+            self.hand(to, bytes)
+        };
+        match taken {
+            Z_OK => {}
+            WZ_CAPI_C_E_LINK_FULL if wide => self.state().in_flight.push((to, bytes.to_vec())),
+            // Nothing was taken: the sender waits until the other end is read down (`drained`).
+            WZ_CAPI_C_E_LINK_FULL => return Some(WZ_CAPI_C_LINK_WOULD_BLOCK),
+            _ => return None,
+        }
+        if let Some((transport, wrote)) = self.state().tap.as_mut() {
+            if *transport == from.transport {
+                wrote.extend_from_slice(bytes);
+            }
+        }
+        Some(WZ_CAPI_C_LINK_OK)
+    }
+
+    /// Hand `bytes` to the link `to`: all of them, or none and why.
+    fn hand(&self, to: End, bytes: &[u8]) -> ZResult {
         // SAFETY: a loan of the world's transport, and bytes valid for the call.
-        let taken = unsafe {
+        unsafe {
             wz_capi_c_transport_received(
                 self.loan(to.transport),
                 to.link,
@@ -483,12 +671,19 @@ impl World {
                 bytes.len(),
                 core::ptr::null(),
             )
-        };
-        match taken {
-            Z_OK => Some(WZ_CAPI_C_LINK_OK),
-            // Nothing was taken: the sender waits until the other end is read down (`drained`).
-            WZ_CAPI_C_E_LINK_FULL => Some(WZ_CAPI_C_LINK_WOULD_BLOCK),
-            _ => None,
+        }
+    }
+
+    /// Hand on what the streams hold, in order, as far as the end each write goes to takes it. What
+    /// an end that is gone was sent goes with it.
+    fn hand_on(&self) {
+        let held = core::mem::take(&mut self.state().in_flight);
+        let mut full: Vec<End> = Vec::new();
+        for (to, bytes) in held {
+            if full.contains(&to) || self.hand(to, &bytes) == WZ_CAPI_C_E_LINK_FULL {
+                full.push(to);
+                self.state().in_flight.push((to, bytes));
+            }
         }
     }
 
@@ -534,6 +729,7 @@ impl World {
     fn pass(&self) -> u32 {
         #[cfg(feature = "time-base")]
         self.time.clock.turned();
+        self.hand_on();
         let mut soonest = u32::MAX;
         let stepped = self.state().stepped.clone();
         for session in stepped {
@@ -552,7 +748,7 @@ impl World {
             } else {
                 let mut state = self.state();
                 if state.refused.is_none() {
-                    state.refused = Some(step);
+                    state.refused = Some((session, step));
                 }
             }
         }
@@ -572,27 +768,39 @@ impl World {
     fn rests(&self) -> bool {
         let (count, stepped) = {
             let state = self.state();
+            if !state.in_flight.is_empty() {
+                return false;
+            }
             (state.transports.len(), state.stepped.clone())
         };
         (0..count).all(|index| self.transport_rests(index))
             && stepped.into_iter().all(|session| !holds_input(session))
     }
 
-    /// Turn the world until `done` holds, at most [`TURNS`] passes; whether it holds. A pass that
-    /// leaves the world at rest with `done` not holding moves the world's time to the soonest
+    /// One pass ([`Self::pass`]), and whether the world rested before it and rests after it: a pass
+    /// made at rest carries out what a session owes itself without input (a turn of its router), so
+    /// what a test finds absent after such a pass was never coming.
+    fn pass_at_rest(&self) -> (u32, bool) {
+        let at_rest = self.rests();
+        let due = self.pass();
+        (due, at_rest && self.rests())
+    }
+
+    /// Turn the world until `done` holds, at most [`TURNS`] passes; whether it holds. A pass made at
+    /// rest that leaves the world so with `done` not holding moves the world's time to the soonest
     /// deadline of its sessions, as nothing but time can then bring `done` about.
     fn turn_until(&self, done: impl Fn() -> bool) -> bool {
         for _ in 0..TURNS {
             if done() {
                 return true;
             }
-            let due = self.pass();
+            let (due, rested) = self.pass_at_rest();
             #[cfg(feature = "time-base")]
-            if due != u32::MAX && !done() && self.rests() {
+            if due != u32::MAX && !done() && rested {
                 self.time.clock.advance_ms(u64::from(due.max(1)));
             }
             #[cfg(not(feature = "time-base"))]
-            let _ = due;
+            let _ = (due, rested);
         }
         done()
     }
@@ -615,26 +823,64 @@ impl World {
         self.time.clock.now_ms()
     }
 
-    /// Turn the world until it rests ([`Self::rests`]); past [`TURNS`] passes the run stalled, and
-    /// a step of the world refused fails the test here too.
+    /// Turn the world `passes` times over, its time standing still: for a world that cannot rest, a
+    /// session of it leaving what it was sent unread.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn turns(&self, passes: usize) {
+        for _ in 0..passes {
+            let _ = self.pass();
+        }
+        self.none_refused();
+    }
+
+    /// Turn the world, its time standing still, until a pass made at rest leaves it resting
+    /// ([`Self::pass_at_rest`]); past [`TURNS`] passes the run stalled, and a step of the world
+    /// refused fails the test here too.
     pub(crate) fn turns_to_rest(&self) {
-        self.turns_until("the world rests", || self.rests());
+        let rested = (0..TURNS).any(|_| self.pass_at_rest().1);
+        self.none_refused();
+        assert!(
+            rested,
+            "STALL: the world rests after {TURNS} turns ({})",
+            self.reading()
+        );
+    }
+
+    /// Fails the test for a step of the world that was refused.
+    fn none_refused(&self) {
+        assert_eq!(
+            self.state().refused.map(|(_, code)| code),
+            None,
+            "a step of a session of the world was refused"
+        );
     }
 
     /// Turn the world until `what` holds; past [`TURNS`] passes the run stalled. A step of the
     /// world refused fails the test here too.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
     pub(crate) fn turns_until(&self, what: &str, done: impl Fn() -> bool) {
         let reached = self.turn_until(done);
-        let refused = self.state().refused;
-        assert_eq!(
-            refused, None,
-            "a step of a session of the world was refused"
-        );
+        self.none_refused();
         assert!(
             reached,
             "STALL: {what} after {TURNS} turns ({})",
             self.reading()
         );
+    }
+
+    /// Turn the world until `node` ended by itself, which its step answers and nothing else of the
+    /// world may, and let go of it; the code of that step.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn turns_until_ended(&self, node: Node) -> ZResult {
+        let ended = self.turn_until(|| self.state().refused.is_some());
+        assert!(ended, "STALL: a session that ends ({})", self.reading());
+        let (session, code) = self.state().refused.take().expect("the step refused");
+        assert_eq!(session, node.key(), "the session that ended");
+        self.let_go([node]);
+        code
     }
 
     /// How many streams the world's listeners accepted, and how many of them are still up.
@@ -652,7 +898,7 @@ impl World {
                 state.streams.len(),
                 state.transports.len(),
                 state.stepped.clone(),
-                state.refused,
+                state.refused.map(|(_, code)| code),
             )
         };
         let owing = (0..count)
@@ -674,7 +920,12 @@ impl World {
         let key = node.key();
         self.state().stepped.retain(|&session| session != key);
         // SAFETY: a session the open wrote, which stands until `end` lets go of it.
-        unsafe { z_close(z_session_loan_mut(&mut *node.0), core::ptr::null_mut()) }
+        unsafe {
+            z_close(
+                z_session_loan_mut(&mut *node.session),
+                core::ptr::null_mut(),
+            )
+        }
     }
 
     /// Let go of `nodes`, in order: each session's links close, and the turns step it no more.
@@ -684,7 +935,9 @@ impl World {
             self.state().stepped.retain(|&session| session != key);
             // SAFETY: the session the open wrote, let go of once, here.
             unsafe {
-                z_session_drop((&mut *node.0 as *mut z_owned_session_t).cast::<z_moved_session_t>())
+                z_session_drop(
+                    (&mut *node.session as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+                )
             };
         }
     }
@@ -715,6 +968,13 @@ fn holds_input(session: usize) -> bool {
     handle.is_some_and(|handle| handle.engine_ref().holds_input())
 }
 
+/// The door a session of the world is opened by where a test names no other.
+fn by_z_open(session: *mut z_owned_session_t, config: *mut z_moved_config_t) -> ZResult {
+    // SAFETY: the place of a session and a config of the world's, both live for the call, and no
+    // options.
+    unsafe { z_open(session, config, core::ptr::null()) }
+}
+
 /// The side a transport's call is made for.
 ///
 /// # Safety
@@ -739,24 +999,35 @@ unsafe extern "C" fn opened(
     match kind {
         WZ_CAPI_C_LINK_STREAM_LISTEN => {
             let mut state = side.world.state();
-            let asked = state.asked.entry(locator.to_owned()).or_default();
-            asked.asks += 1;
-            if asked.to_refuse > 0 {
-                asked.to_refuse -= 1;
+            if state.asked.entry(locator.to_owned()).or_default().refuses() {
                 return WZ_CAPI_C_LINK_CLOSED;
             }
-            if state
-                .listeners
-                .iter()
-                .any(|(at, _)| at.as_c_str() == locator)
+            // A locator is listened on once, as a port is bound once; port 0 is another port at
+            // each listen.
+            if !locator.to_bytes().ends_with(b":0")
+                && state
+                    .listeners
+                    .iter()
+                    .any(|(at, _)| at.as_c_str() == locator)
             {
-                // A locator is listened on once, as a port is bound once.
                 return WZ_CAPI_C_LINK_CLOSED;
             }
             state.listeners.push((locator.to_owned(), end));
             WZ_CAPI_C_LINK_OK
         }
-        WZ_CAPI_C_LINK_STREAM_DIAL => side.world.dial(end, locator),
+        WZ_CAPI_C_LINK_STREAM_DIAL => {
+            let refused = {
+                let mut state = side.world.state();
+                let asked = state.dialled.entry(locator.to_owned()).or_default();
+                #[cfg(feature = "time-base")]
+                asked.at_ms.push(side.world.now_ms());
+                asked.refuses()
+            };
+            if refused {
+                return WZ_CAPI_C_LINK_CLOSED;
+            }
+            side.world.dial(end, locator)
+        }
         _ => WZ_CAPI_C_LINK_CLOSED,
     }
 }
@@ -821,6 +1092,8 @@ unsafe extern "C" fn dropped(context: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "peer")]
+    use crate::result::Z_ENETWORK;
 
     /// A stream the listener's transport accepted is no rest while its session has not taken it,
     /// nor once taken while bytes on it are unread; taken with nothing to read, the world rests.
@@ -850,6 +1123,100 @@ mod tests {
         assert_eq!(world.carry(dialling, b"\x00\x01"), Some(WZ_CAPI_C_LINK_OK));
         assert!(!world.rests(), "a stream taken with bytes unread");
         world.end([listening]);
+    }
+
+    /// A locator is listened on by one session at a time, and port 0 by any number, as a host gives
+    /// each its own: the second listener of the one is refused its open, and of the other is not.
+    /// Turned red by a world that hands port 0 out once, where the second session of a test that
+    /// states no listener is refused for the first, whatever it was opened to show.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn port_0_is_a_port_of_its_own_at_each_listen() {
+        let world = World::new();
+        let listens = |at: &str| {
+            world.open(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", format!("[\"{at}\"]")),
+            ])
+        };
+        let mut nodes = Vec::new();
+        for (at, second) in [
+            ("tcp/192.0.2.1:0", Z_OK),
+            (World::locator(0).as_str(), Z_ENETWORK),
+        ] {
+            for code in [Z_OK, second] {
+                let (opened, node) = listens(at);
+                assert_eq!(opened, code, "{at}");
+                nodes.push(node);
+            }
+        }
+        world.end(nodes);
+    }
+
+    /// A stream that holds what the end it is sent to has no room for takes a send past that end's
+    /// queue whole, and hands it on in order behind what it holds as the end is read down; what is
+    /// read on its way is what was sent, and the world does not rest before. CONTROL: a stream of
+    /// a world that holds nothing refuses the same send. Turned red by bytes handed on out of
+    /// their order, a rest with bytes in flight, or a send read twice.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_stream_that_holds_what_is_sent_hands_it_on_in_order() {
+        let world = World::new();
+        let listening = world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", format!("[\"{}\"]", World::locator(0))),
+            ],
+            "the listener opens",
+        );
+        world.turns_to_rest();
+        let Stranger(dialling) = world.stranger_dials(0);
+        let queue = wz_session_core::caps::APP_LINK_QUEUE_BYTES;
+        // Batches of no bytes, which a session reads past.
+        let sent = vec![0; queue - queue % 2];
+        assert_eq!(world.carry(dialling, &sent), Some(WZ_CAPI_C_LINK_OK));
+        assert_eq!(
+            world.carry(dialling, &[0; 4]),
+            Some(WZ_CAPI_C_LINK_WOULD_BLOCK),
+            "CONTROL: the queue is full"
+        );
+        world.carries_all();
+        for bytes in [&[0; 4][..], &[0; 2][..]] {
+            assert_eq!(world.carry(dialling, bytes), Some(WZ_CAPI_C_LINK_OK));
+        }
+        let held: Vec<usize> = world
+            .state()
+            .in_flight
+            .iter()
+            .map(|(_, bytes)| bytes.len())
+            .collect();
+        assert_eq!(held, [4, 2]);
+        world.hand_on();
+        assert_eq!(world.state().in_flight.len(), 2, "the queue is full yet");
+        assert!(!world.rests());
+        world.turns_to_rest();
+        assert_eq!(world.state().in_flight.len(), 0);
+        world.end([listening]);
+    }
+
+    /// The looks of a thread that did not make the clock neither move its time nor count, in every
+    /// order beside the maker's own. Turned red by a clock that counts every thread's.
+    #[cfg(feature = "time-base")]
+    #[test]
+    fn a_clock_of_one_thread_is_moved_by_no_other() {
+        wz_host_sync::model::check(|| {
+            let clock = StillClock::of_this_thread(1, 1);
+            wz_host_sync::model::scope(|scope| {
+                scope.spawn(|| {
+                    for _ in 0..3 {
+                        assert!(clock.read_ns() <= 1_000_000);
+                    }
+                });
+                wz_host_sync::model::switch_point();
+                assert_eq!(clock.read_ns(), 1_000_000);
+            });
+            assert_eq!(clock.now_ms(), 1);
+        });
     }
 
     /// The world's time stands still while its sessions are stepped, and is run on by exactly what

@@ -10,9 +10,10 @@
 //! its end is told (`get-options`); the door is in a build with any
 //! of the three, and a member whose capability the build lacks, set, is refused with
 //! `ZEXT_ERR_UNSUPPORTED` once the closure is consumed. `zext_liveliness_get`'s
-//! (`zext_liveliness_get_options_t`) state where its end is told (`get-options`) and the set of
-//! links its Interest is sent on (`switch-doors`), refused as `zext_get`'s is in a build without
-//! it. Each door with no options is its upstream twin.
+//! (`zext_liveliness_get_options_t`) state where its end is told (`get-options`), the set of
+//! links its Interest is sent on (`switch-doors`) and the one node it is asked of (`get-to-peer`),
+//! each refused as `zext_get`'s is in a build without it. Each door with no options is its
+//! upstream twin.
 //!
 //! zenoh-pico ends a get with the drop of its reply closure and says no more, so a program cannot
 //! tell a get its peers answered from one whose deadline cut it short, one it cancelled or one its
@@ -278,9 +279,10 @@ pub struct zext_liveliness_get_options_t {
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// Told the get's end, once, before the closure's drop; none for NULL.
     pub ended: Option<zext_get_end_fn>,
-    /// Not NULL is refused: a snapshot is asked of the links, never of one node.
+    /// The one node the snapshot is asked of, by its zenoh id; NULL for every node, as the twin
+    /// (`get-to-peer`).
     pub destination: *const crate::zid::z_id_t,
-    /// Only `0`, none, is taken.
+    /// Only `0`, none, is taken (`zext_liveliness_get`).
     pub fallback: u8,
     /// Zero.
     pub reserved: [u8; 7],
@@ -606,8 +608,14 @@ unsafe fn links_of(
 }
 
 /// `z_liveliness_get`, told how the get ended (the module doc). With NULL `ext`,
-/// `z_liveliness_get`. A destination is `ZEXT_ERR_UNSUPPORTED`: a snapshot is asked of every
-/// link. `ext`'s other refusals are answered as `zext_get` answers them.
+/// `z_liveliness_get`. A destination is the one node whose link the snapshot is asked on, admitted
+/// as `zext_get`'s is, by the `targeted-query` policy: the tokens that node tells are handed, the
+/// session's own where it names the session, and none where no link reaches it. `ext`'s other
+/// refusals are answered as `zext_get` answers them.
+///
+/// A fallback is `ZEXT_ERR_UNSUPPORTED` with a destination or without: it states that the groups
+/// holding the node are asked where no link reaches it, and no liveliness get is asked of a group,
+/// by this session or by zenoh-pico's, whose twin has neither member.
 ///
 /// # Safety
 /// As `z_liveliness_get`; `ext` is null or points at options of their `struct_size`.
@@ -635,15 +643,20 @@ pub unsafe extern "C" fn zext_liveliness_get(
         if asked.fallback != 0
             || asked.reserved != [0; 7]
             || asked.reserved_size.iter().any(|byte| *byte != 0)
-            || !asked.destination.is_null()
             || (cfg!(not(feature = "switch-doors")) && asked.links.slots != 0)
         {
             refused = crate::result::ZEXT_ERR_UNSUPPORTED;
         }
+        let addressed = if asked.destination.is_null() {
+            Ok(None)
+        } else {
+            addressed_to(zs, &*asked.destination)
+        };
         let links = links_of(zs, asked.links);
         told_door(callback, asked.ended, GetExt::refusing(refused), |door| {
             crate::get::snapshot_on_session(
                 crate::get::OnSession {
+                    addressed,
                     links,
                     ..crate::get::OnSession::of(zs, keyexpr)
                 },
@@ -1233,36 +1246,52 @@ mod tests {
         assert_eq!((seen.told(), seen.dropped()), (0, 0));
     }
 
-    /// A liveliness get asks every link: a destination is refused, told, before the drop.
+    /// A liveliness get's fallback is refused, told, before the drop, with a destination or without
+    /// one: no group is asked for its tokens. A destination alone is read by the door, which here
+    /// finds no session to admit it on, and is refused by name in a build that addresses no get.
+    /// Turned red by a fallback taken and dropped, or a destination refused where the build
+    /// addresses one.
     #[cfg(feature = "liveliness-get")]
     #[test]
-    fn a_liveliness_get_to_one_node_is_refused_and_told_so() {
-        let seen = Seen::leaked();
-        let mut callback = moved(seen);
+    fn a_liveliness_gets_fallback_is_refused_and_its_destination_read() {
         let node = crate::zid::z_id_t {
             id: [7; crate::zid::Z_ID_SIZE],
         };
-        let ext = zext_liveliness_get_options_t {
-            ended: Some(seen_ended),
-            destination: &node,
-            ..zext_liveliness_get_options_t::default()
+        let asked = |fallback: u8, destination: *const crate::zid::z_id_t| {
+            let seen = Seen::leaked();
+            let mut callback = moved(seen);
+            let ext = zext_liveliness_get_options_t {
+                ended: Some(seen_ended),
+                destination,
+                fallback,
+                ..zext_liveliness_get_options_t::default()
+            };
+            // SAFETY: the closure, the node and the options are live; no session is needed for a
+            // refusal of the options.
+            let code = unsafe {
+                zext_liveliness_get(
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    &mut callback,
+                    core::ptr::null_mut(),
+                    &ext,
+                )
+            };
+            assert_eq!(
+                (seen.told(), seen.end(), seen.dropped()),
+                (1, ZEXT_GET_REFUSED, 1)
+            );
+            code
         };
-        // SAFETY: the closure, the node and the options are live; no session is needed for a
-        // refusal of the options.
-        let code = unsafe {
-            zext_liveliness_get(
-                core::ptr::null(),
-                core::ptr::null(),
-                &mut callback,
-                core::ptr::null_mut(),
-                &ext,
-            )
+        for destination in [core::ptr::null(), core::ptr::from_ref(&node)] {
+            assert_eq!(asked(1, destination), ZEXT_ERR_UNSUPPORTED);
+        }
+        let to_node = if cfg!(feature = "get-to-peer") {
+            Z_ERR_NULL
+        } else {
+            ZEXT_ERR_UNSUPPORTED
         };
-        assert_eq!(code, ZEXT_ERR_UNSUPPORTED);
-        assert_eq!(
-            (seen.told(), seen.end(), seen.dropped()),
-            (1, ZEXT_GET_REFUSED, 1)
-        );
+        assert_eq!(asked(ZEXT_GET_FALLBACK_NONE, &node), to_node);
     }
 
     /// The liveliness get's defaults set none of its members, written no further than
