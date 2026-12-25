@@ -1058,7 +1058,7 @@ fn a_rows_going_and_its_faces_are_kept_apart() {
 #[test]
 #[cfg(all(feature = "peer-row-pools", feature = "told-group-faces"))]
 fn a_told_set_has_a_place_for_every_face_and_group() {
-    assert!(caps::MAX_TASKS > 0, "CONTROL");
+    const { assert!(caps::MAX_TASKS > 0, "CONTROL") };
     let places = 1 + caps::MAX_FACES + caps::MAX_TASKS;
     assert_eq!(ROW_FACES, places);
     let row = RowTold::default();
