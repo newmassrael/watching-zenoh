@@ -20982,6 +20982,8 @@ layer_e_ap_demo_round_trip() {
         # zenoh-c ABI library (`wz_capi_c_cdylib`), which this job does not build; Layer C1cc runs them.
         # `pico_initial_interest`, the module whose dialler links the real zenoh-c: this job makes no
         # such fixture, and Layer C1cc, whose job does, runs its one row count-guarded.
+        # `every_library_` and `one_call_builds_every_upper_tester`: they build the conformance suite's
+        # upper testers above zenoh-c too, which Layer C1cc's job has and this one has not.
         # The cooperative form of a leg (`coop_engine` in its fn name) runs beside its tokio form,
         # on this sweep's binary, which carries `engine-coop`: a leg stands on both engines until
         # the tokio run is deleted, and the two forms read one verdict, the same demo against the
@@ -21000,7 +21002,8 @@ layer_e_ap_demo_round_trip() {
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
             --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin \
             --skip the_default_library_exports_no_door --skip listener_redial \
-            --skip on_the_original --skip pico_initial_interest 2>&1 | tee /dev/stderr)" || return 1
+            --skip on_the_original --skip pico_initial_interest \
+            --skip every_library_ --skip one_call_builds_every_upper_tester 2>&1 | tee /dev/stderr)" || return 1
         coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
         if [[ "$coop_ran" != "$coop_legs" ]]; then
             echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
