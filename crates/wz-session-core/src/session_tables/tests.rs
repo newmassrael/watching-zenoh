@@ -17613,12 +17613,19 @@ fn a_queriers_facts_give_back_what_its_gets_ask() {
 /// declaration answers, as zenoh-pico finds a resource once on a declaration. A key declared for
 /// the first time asks besides whether another declaration holds the id it takes. Turned red by a
 /// second look at a row the declaration holds, in its key's admission (`admit_key`) or in its
-/// telling (`SessionTables::tell_keyexpr`).
+/// telling (`SessionTables::tell_keyexpr`), or by a search for a key whose text the key arena holds
+/// for nothing.
 #[test]
 fn a_declaration_finds_the_declaration_of_its_key_once() {
+    use crate::bounded::{KeyFound, KeyMaker};
     use crate::slot_map::finds;
 
+    type Key = <Built as Storage>::Key;
     let mut tables = of_build::<Calls>();
+    // Keys that are shared answer that nothing holds a new text, and no declaration is looked for
+    // by it.
+    let unheld = <<Built as Storage>::Keys as KeyMaker<Key>>::lookup(&tables.keys, "demo/once");
+    let by_key = usize::from(!KeyFound::<Key>::held_by_none(&unheld));
     let mut finds_of = |entity| {
         let ask = Asked {
             key: "demo/once",
@@ -17632,7 +17639,7 @@ fn a_declaration_finds_the_declaration_of_its_key_once() {
     let subscriber = |callback| Entity::Listener(ListenerAsk::subscriber(Locality::Any, callback));
     let (first, made, row) = finds_of(subscriber(1));
     assert!(made, "CONTROL: the first declares the key");
-    assert_eq!(first, 2, "the key, then the id it takes");
+    assert_eq!(first, by_key + 1, "the key, then the id it takes");
     let held = [
         ("a subscriber", subscriber(2)),
         (
