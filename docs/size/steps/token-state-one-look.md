@@ -62,14 +62,15 @@ at the ask instead.
 
 | part of an ask, on one thread | before | after, expected |
 |---|---:|---:|
-| the door and the answer's making | 49 and the bench's 49 | the same |
+| what the bench runs around the door | 49 | 49 |
+| the door and the answer's making | about 67 | about 67 |
 | the look at the slot | about 40 | about 40 |
 | the faces walked | about 90 | 0 |
 | the comparison | 0 | about 12 |
-| the lock, by a call | 7 | 4, in line |
+| the lock's own body | 5 | 4, in line |
 | in all | 251 | 166 to 176 |
 
-These are estimates and no readings. The first ask after a change walks the faces and keeps what it
+The 251, the 49 and the 5 are readings; the rest are estimates. The first ask after a change walks the faces and keeps what it
 found, about ten more than before.
 
 Where it lies: a token has no callback, so its row has 24 bytes a callback's row uses, and the row is no
