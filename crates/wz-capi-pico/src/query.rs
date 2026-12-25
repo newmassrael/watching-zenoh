@@ -2075,6 +2075,56 @@ pub(crate) mod tests {
         );
     }
 
+    /// With the unstable API the source info a reply's options state is its answer's, a Put's and a
+    /// Del's alike, and pico's all-zero value is none. Turned red by an answer made without it or a
+    /// row that reads it at another offset.
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_reply_states_the_source_of_its_options() {
+        let said = |options, row, kind| {
+            // SAFETY: the options are a live local of the struct the row reads.
+            let parts = unsafe { SendParts::of(options, row) };
+            let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+            let source_info = source_info.as_ref().map(SourceInfo::view);
+            let qos = wz_session_core::sample::QosLevel::DEFAULT;
+            let stamps = (timestamp.as_ref(), source_info, qos);
+            door_answer(kind, "a/b", &[], None, &parts, stamps, |answer| {
+                let QueryAnswer::Sample(answer) = answer else {
+                    panic!("a sample is answered");
+                };
+                let source = answer.source_info?;
+                Some((source.zid().to_vec(), source.eid(), source.sn()))
+            })
+        };
+        let mut info = crate::pubsub::z_source_info_t {
+            _source_id: crate::entity::z_entity_global_id_t {
+                zid: crate::zid::z_id_t {
+                    id: [0xa1; crate::zid::Z_ID_SIZE],
+                },
+                eid: 0x5150,
+            },
+            _source_sn: 9001,
+        };
+        let mut unset = crate::pubsub::z_source_info_t::empty();
+        let stated = Some((vec![0xa1; crate::zid::Z_ID_SIZE], 0x5150, 9001));
+        for (info, expected) in [(&mut info, stated), (&mut unset, None)] {
+            // SAFETY: each options struct is a live local holding nothing moved.
+            let (mut put, mut del) = unsafe {
+                let mut put: z_query_reply_options_t = core::mem::zeroed();
+                z_query_reply_options_default(&mut put);
+                let mut del: z_query_reply_del_options_t = core::mem::zeroed();
+                z_query_reply_del_options_default(&mut del);
+                (put, del)
+            };
+            put.source_info = info;
+            del.source_info = info;
+            let put = core::ptr::from_ref(&put).cast();
+            assert_eq!(said(put, &REPLY_SEND, ReplyKind::Put), expected);
+            let del = core::ptr::from_ref(&del).cast();
+            assert_eq!(said(del, &REPLY_DEL_SEND, ReplyKind::Del), expected);
+        }
+    }
+
     /// A Put reply moved a payload and an attachment of more than one piece is answered with each
     /// joined in one piece, as the session sends it, and spends the caller's. Turned red by an
     /// answer that sends the first piece alone or reads the attachment from elsewhere than the
