@@ -1946,11 +1946,11 @@ def selftest() -> int:
     began, ended = "runci legs began: C0 a\n", "runci legs failed: C0 a\n  C0 FAIL: leg a exited 1\n"
     over = "[2026-12-25T00:00:00+0900] ERROR Layer C0 FAIL (rc=1, 3s)\nrun-ci: full log -> x.log\n"
     for text, want in (
-            (began + "read 3\nlint: FAIL two of one name\n  at x.rs:3\n" + ended + "error: later\n" + over, "leg a: lint: FAIL two of one name"),
+            (began + "read 3\nlint: FAIL two of one name\n  in the second file\n" + ended + "error: later\n" + over, "leg a: lint: FAIL two of one name"),
             ("runci legs began: C0 z\nerror: of a pass\nrunci legs passed: C0 z\n" + began + "it is stale\n" + ended, "leg a: it is stale"),
             (began + "  ok   a FAIL is said\n  \x1b[31mFAIL\x1b[0m the second arm\n1 failure(s)\n" + ended, "leg a: FAIL the second arm"),
-            (began + "thread 't' panicked at x.rs:3:5:\nleft is not right\nnote: run with\n" + ended,
-             "leg a: thread 't' panicked at x.rs:3:5: left is not right"),
+            (began + "thread 't' panicked at its line:\nleft is not right\nnote: run with\n" + ended,
+             "leg a: thread 't' panicked at its line: left is not right"),
             (began + "Traceback (most recent call last):\n  File x\nValueError: no such row\n" + ended, "leg a: ValueError: no such row"),
             (began + ended, "leg a exited 1, and printed nothing"),
             ("run-ci: full log -> x.log\nbuild p -> 17s\n" + over, "build p -> 17s"),
