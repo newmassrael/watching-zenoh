@@ -18,7 +18,7 @@ use wz_codegen_build::{checkout_root, sce_codegen_store_entry};
 
 use super::provenance::{git, init_sce_fixture};
 
-const SCRIPTS: [&str; 11] = [
+const SCRIPTS: [&str; 14] = [
     "scripts/build-sce.sh",
     "scripts/build-xtask.sh",
     "scripts/regen-codegen.sh",
@@ -28,6 +28,9 @@ const SCRIPTS: [&str; 11] = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/build-evidence.sh",
     "scripts/lib/git_scratch.py",
+    "scripts/lib/git_tree.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
     "scripts/lib/sce-codegen-oracle.sh",
     "scripts/lib/vendored-oracle.sh",
 ];
@@ -259,9 +262,12 @@ impl Checkout {
         self.take("cargo.log")
     }
 
-    /// The runs of the programs since then.
-    fn runs(&self) -> Vec<String> {
-        self.take("run.log")
+    /// The runs of `program` since the runs were last asked for. A maker runs what it made too, for the
+    /// version it reports.
+    fn runs(&self, program: &str) -> Vec<String> {
+        let mut runs = self.take("run.log");
+        runs.retain(|run| run.split(' ').next() == Some(program));
+        runs
     }
 
     fn take(&self, log: &str) -> Vec<String> {
@@ -341,7 +347,7 @@ fn a_regeneration_runs_the_laid_programs_and_builds_none() {
         .expect("the codec generator");
     assert!(codec_gen.starts_with(checkout.product("codec-gen")));
     assert_eq!(
-        checkout.runs(),
+        checkout.runs("xtask"),
         [format!(
             "xtask regen store={} codec-gen={}",
             checkout.sce_product().display(),
@@ -401,7 +407,7 @@ fn a_regeneration_by_hand_builds_what_is_not_laid_and_keeps_it() {
     let checkout = Checkout::new();
     passed(&checkout.regenerate(None));
     assert_eq!(checkout.cargo_calls(), ALL_BUILT);
-    let first = checkout.runs();
+    let first = checkout.runs("xtask");
     let in_store = format!("codec-gen={}/", checkout.store().display());
     assert!(
         first.len() == 1 && first[0].contains(&in_store),
@@ -410,7 +416,7 @@ fn a_regeneration_by_hand_builds_what_is_not_laid_and_keeps_it() {
 
     passed(&checkout.regenerate(None));
     assert_eq!(checkout.cargo_calls(), [""; 0]);
-    assert_eq!(checkout.runs(), first);
+    assert_eq!(checkout.runs("xtask"), first);
     assert!(!checkout.root().join("products").exists());
 }
 
@@ -437,7 +443,7 @@ fn a_gate_asked_in_an_action_runs_the_laid_binary_and_builds_none() {
     assert_eq!(checkout.cargo_calls(), ["build wz-verify"]);
     passed(&ask());
     assert_eq!(checkout.cargo_calls(), [""; 0]);
-    let runs = checkout.runs();
+    let runs = checkout.runs("wz-verify");
     assert!(runs.len() == 1 && runs[0].contains(" a_gate "), "{runs:?}");
 }
 
