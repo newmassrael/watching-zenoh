@@ -6649,6 +6649,29 @@
         "Of the 57 and 62 instructions the second step added to read_body, 32 are two tests where one was; the other 25 and 30 are not explained, and a receive's instructions were not counted on this step.",
         "A source's two numbers are read by vle::read_vle_u64, which cost the api image 64 to 80 bytes over a cursor of their own; to be won back when that function is next changed."
       ]
+    },
+    "Round 7593": {
+      "decision_summary": "The conformance suite judges a member of a multicast group. The lower tester has a multicast group link beside its stream link: a batch is a datagram without a length, its own datagrams are not heard, and a directive that splits a write is refused, because a datagram has no second part. Two PIXIT items place the group, X-GROUP-LOCATOR for both ends and X-LT-GROUP-INTERFACE for the lower tester's own interface. TP-JOIN-1 reads the Join a member sends when it opens: its resolutions, batch size, lease and next sequence numbers. TP-JOIN-2 sends a Join of another batch size with a Push, then a Join of the member's own parameters with another Push, and the first sample must be the second one's, so no time has to pass to see that the first gave none. All six libraries pass both cases.",
+      "changes_bullets": [
+        "crates/wz-conformance-lt: group_link.rs joins the group and carries one batch per datagram; the adapter, the tap, the PIXIT and the faults know its end",
+        "crates/wz-conformance-run: a case of CF-MC-GROUP is prepared and run, where it was refused as a link the lower tester does not make",
+        "conformance/suite: two PIXIT items, the port type group_port, three templates, the cases TP-JOIN-1 and TP-JOIN-2 and four records",
+        "conformance/suite/purposes/transport.toml: TP-JOIN-2 states the second Join and Push that end the wait for the first",
+        "docs/conformance-suite.md and docs/design/conformance-adapter-control.md: the two items and the group link"
+      ],
+      "verification_bullets": [
+        "wz-conformance-lt: 43 unit tests by name and 16 system tests (groups, links, cancel) pass",
+        "wz-conformance-run: 63 unit tests (interpreted, catalog) and the 4 record tests pass; wz-conformance-suite: 94 unit tests pass",
+        "conformance_cases_netns above zenoh, zenoh-c, zenoh-pico, wz-zenoh, wz-zenoh-c and wz-pico: each verdict is the stated one, TP-JOIN-1 and TP-JOIN-2 pass on all six",
+        "clippy of wz-conformance-lt, wz-conformance-run, wz-conformance-suite and wz-integration-tests with all targets and -D warnings is clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TP-KA-1 and TP-LEASE-1 wait for the runtime of the next SCE pin",
+        "TP-JOIN-2 has no verdict when the network loses the second Push, because a group may lose a datagram"
+      ]
     }
   },
   "inventory_entries": {
