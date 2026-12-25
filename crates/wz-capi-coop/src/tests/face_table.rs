@@ -488,7 +488,6 @@ fn a_query_is_answered_to_its_face_and_a_lost_face_leaves_the_other() {
 #[test]
 fn a_token_told_on_one_link_is_owed_as_a_second_comes_up() {
     use super::declaration_pace::{snapshots, INTERVAL_MS};
-    use wz_capi_port::SessionApi;
     use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing};
 
     let (policy, limits) = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);

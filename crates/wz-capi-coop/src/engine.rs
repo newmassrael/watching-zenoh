@@ -26307,8 +26307,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn token_note(&self, row: EntityRow) -> Option<u64> {
         use wz_session_core::session_tables::told::StandsNote as _;
         let core = self.live()?;
-        let token = tables(&core.app).standing_token(row.bits())?;
-        let links_at = core.engine.transport.links.generation();
+        let token = tables(&core.0.app).standing_token(row.bits())?;
+        let links_at = core.0.engine.transport.links.generation();
         token.note.kept(&token.told, links_at)
     }
 

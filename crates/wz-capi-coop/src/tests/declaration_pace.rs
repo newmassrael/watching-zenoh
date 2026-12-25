@@ -520,7 +520,7 @@ fn an_entity_that_went_is_not_told_ahead() {
 #[cfg(all(feature = "link-sets", feature = "liveliness"))]
 #[test]
 fn a_token_asked_again_is_read_anew_once_its_link_moves() {
-    use wz_capi_port::{SessionApi, TokenState};
+    use wz_capi_port::TokenState;
 
     let (policy, limits) = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
     each_seed(|seed| {
