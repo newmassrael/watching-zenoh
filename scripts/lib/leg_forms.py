@@ -1838,6 +1838,94 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     return report
 
 
+class Users(NamedTuple):
+    """The legs of the packages that use a changed one, each with the changed place it is asked for."""
+    #: those that name, by its own name, a feature the place is under
+    named: dict[str, str]
+    #: the others that turn the place on
+    others: dict[str, str]
+
+
+def users(tip, changed: dict[str, Change], listed: Iterable[row_table.Leg]) -> Users:
+    """The legs that compile a changed line of another package under a feature their package's plain build leaves off.
+    A change of what a function does alone breaks no compile, and the legs of its own package can all pass: on 2026-12-24
+    one landed that turned a leg of the cooperative C library red, whose feature turned on, two packages below, the
+    module that changed.
+    Of the legs of one package for one place those that turn on the least are asked for, since each other builds that
+    place among more; and first those whose own words name a feature the place is under."""
+    spaces, sources = lane_graph.workspaces(tip), Sources(tip)
+    under: dict[tuple[str, str], dict[frozenset[tuple], str]] = {}
+    homes: dict[tuple[str, str], list[str]] = {}
+    for path in sorted(p for p in changed if p in tip.entries):
+        for root, key in lane_graph.owners(spaces, path):
+            if spaces[root].packages[key].member and len(spaces[root].packages[key].dirs) == 1:
+                homes.setdefault((root, key), []).append(path)
+    for (root, key), paths in homes.items():
+        # What a target beside the library loads, no other package builds.
+        for path, beside, ctx in sources.placed(spaces[root].packages[key].dirs[0]):
+            if beside or path not in paths:
+                continue
+            src = sources.source(path)
+            starts = [0] + [m.end() for m in re.finditer("\n", src.masked)]
+            for n in sorted(changed[path].new | changed[path].beside):
+                code = src.masked[starts[n - 1]:starts[n] if n < len(starts) else None] if 1 <= n <= len(starts) else ""
+                if not code.strip():
+                    continue
+                trees = frozenset((*ctx, *surface.context_at(src.sites, starts[n - 1] + len(code) - len(code.lstrip()))))
+                if any(a[:2] == ("kv", "feature") for t in trees for a in atoms(t)):
+                    under.setdefault((root, key), {}).setdefault(trees, f"{path}:{n}")
+        sources.forget(spaces[root].packages[key].dirs[0])
+
+    def holds(trees: frozenset[tuple], features: frozenset[str] | None) -> bool:
+        """Whether a build of these features may compile the place: what is no feature is not read."""
+        def atom(name: str, value: str | None) -> bool | None:
+            if name == "feature":
+                return None if features is None else value in features
+            return False if name == "test" and value is None else None
+        return not any(truth(t, atom) is False for t in trees)
+
+    named: dict[str, str] = {}
+    others: dict[str, str] = {}
+    listed = list(listed)
+    for root in sorted({r for r, _ in under}):
+        ws, models = spaces[root], {}
+        of = {key: trees for (r, key), trees in under.items() if r == root}
+
+        def built(key: str, form: Form) -> dict[str, frozenset[str] | None]:
+            ask = lane_graph.Ask(frozenset(form.features), form.default)
+            sets = lane_graph.feature_sets(tip, ws, {key: ask}, models)
+            return {k: sets[k] for k in (key, *of) if k in sets}
+
+        asked: dict[str, list[tuple[row_table.Leg, Form]]] = {}
+        reach = lane_graph.reverse_closure(ws, set(of))
+        for leg in listed:
+            for r, key in lane_graph.resolve(spaces, leg.package):
+                if r == root and key in reach and leg.tokens:
+                    asked.setdefault(key, []).append((leg, Form(root, key, ws.packages[key].name, leg.tokens, (), False)))
+        for key, legs in asked.items():
+            plain, builds = built(key, Form(root, key, ws.packages[key].name, (), (), False)), {}
+            for changed_key, places in of.items():
+                if changed_key == key:
+                    continue
+                for trees, place in places.items():
+                    if changed_key in plain and holds(trees, plain[changed_key]):
+                        continue
+                    on: list[tuple[row_table.Leg, frozenset[str]]] = []
+                    for leg, form in legs:
+                        if leg.tokens not in builds:
+                            builds[leg.tokens] = built(key, form)
+                        sets = builds[leg.tokens]
+                        if changed_key in sets and holds(trees, sets[changed_key]):
+                            on.append((leg, sets.get(key) or frozenset()))
+                    words = {a[2] for t in trees for a in atoms(t) if a[:2] == ("kv", "feature")}
+                    by_name = [(leg, has) for leg, has in on if {t.rpartition("/")[2] for t in leg.tokens} & words]
+                    for some, into in ((by_name, named), (on, others)):
+                        for leg, has in some:
+                            if not any(less < has for _, less in some):
+                                into.setdefault(leg.name, place)
+    return Users(named, {name: place for name, place in others.items() if name not in named})
+
+
 def of_range(root: Path, span: str) -> tuple[GitTree, GitTree, dict[str, Change]]:
     """The tip, the merge base and the changed lines of `<base>..<tip>`."""
     ends = span.split("..")
@@ -2797,6 +2885,43 @@ def selftest() -> None:
     said_whole = {"exit": 0, "note": "it read w/tool/Cargo.toml, which its inputs do not name"}
     assert judged_key(locked, "k", {"exit": 0, "note": ""}, whole) == judged_key(locked, "k", {"exit": 0}, whole) == "k"
     assert judged_key(locked, "k", said_whole, whole) == tree_key(locked, whole) != "k"
+
+    # The legs of the packages that use a changed one: the body of a module under a feature changed, and no name or cfg.
+    held_at, core_at = "w/core/src/held.rs", "w/core/src/lib.rs"
+    engine_with = 'spare = []\nlone = []\nwaits = ["core/waits"]\nwide = ["waits", "group"]\n'
+    using = {**FIXTURE, core_at: '#[cfg(feature = "waits")]\nmod held;\n#[cfg(not(feature = "waits"))]\nfn never() {}\npub fn free() {}\n',
+             held_at: "pub fn turn() -> u8 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    fn turns() {}\n}\n",
+             "w/engine/Cargo.toml": FIXTURE["w/engine/Cargo.toml"].replace("spare = []\nlone = []\n", engine_with),
+             "w/app/Cargo.toml": FIXTURE["w/app/Cargo.toml"] + '\n[features]\nwaits = ["engine/waits"]\n'}
+    listed = row_table.legs(row_table.parse(row_table.legs_text(
+        ["engine|hook|waits||", "engine|hook|group,waits||", "engine|hook|wide||", "engine|hook|team||", "engine|hook|group,team||",
+         "engine|hook|group||", "app|hook|waits||", "app|hook|||", "core|hook|waits||", "tool|hook|x||"])))
+
+    def users_at(path: str, change: Change, more: dict[str, str] | None = None) -> tuple[dict, dict]:
+        found = users(MemoryTree({**using, **(more or {})}), {path: change}, listed)
+        by_name = {leg.name: (leg.package, *leg.tokens) for leg in listed}
+        return tuple({by_name[name]: place for name, place in part.items()} for part in found)  # type: ignore[return-value]
+
+    body = Change(frozenset({2}), frozenset({2}))
+    at_body = f"{held_at}:2"
+    # Red if a leg two packages up is missed, one of another name is taken for one that names the feature, or one is asked for
+    # that builds the place among more than another, that leaves the feature off, or that is the changed package's own.
+    want_users = ({("engine", "waits"): at_body, ("app", "waits"): at_body}, {("engine", "team"): at_body})
+    assert users_at(held_at, body) == want_users, users_at(held_at, body)
+    # A line that went is looked for where it stood.
+    assert users_at(held_at, Change(frozenset({2}), frozenset(), frozenset({2}))) == want_users
+    # What the plain build of the user holds is its own leg's to say; the features around the line may be its default ones.
+    plain_on = using["w/engine/Cargo.toml"].replace('default = ["std"]', 'default = ["std", "waits"]')
+    assert users_at(held_at, body, {"w/engine/Cargo.toml": plain_on}) == ({}, {})
+    # No other package compiles a test, a line under no feature is in every build, a side left off is in the plain one, a
+    # blank line is no code, and a file no target loads or that is gone is no source.
+    for what, path, lines, more in (("a test", held_at, {7}, None), ("a line under no feature", core_at, {5}, None),
+                                    ("a side left off", core_at, {4}, None), ("a blank line", held_at, {4}, None),
+                                    ("a line past the end", held_at, {99}, None), ("a file not loaded", "w/core/src/lost.rs", {1},
+                                                                                  {"w/core/src/lost.rs": "fn lost() {}\n"}),
+                                    ("a file that is gone", "w/core/src/gone.rs", {1}, None),
+                                    ("a package no one uses", "w/tool/src/lib.rs", {2}, {"w/tool/src/lib.rs": '#[cfg(feature = "x")]\nfn x() {}\n'})):
+        assert users_at(path, Change(frozenset(), frozenset(lines)), more) == ({}, {}), what
 
     # Each part of a key is of what it says: red if one is dropped, or if the names of a listing hold more than
     # names or fewer than its own.
