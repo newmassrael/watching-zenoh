@@ -8,6 +8,8 @@
 //! not compiled in asks none of it (`DroppedLog::WRITES`).
 
 use super::*;
+use wz_session_core::declare::remote::DeclKind;
+use wz_session_core::driver_loop::LentDeclare;
 use wz_session_core::dropped::Dropped;
 #[cfg(wz_group_senders)]
 use wz_session_core::session_zid::SessionZid;
@@ -93,6 +95,61 @@ pub(super) fn tell<
 #[inline(never)]
 fn say(error: bool, via: core::fmt::Arguments<'_>, what: Dropped, so_far: u32) {
     wz_session_core::diag_error_or_warn!(error, "{via}: {what}; {so_far} so far");
+}
+
+/// The kind `declare` declares, and how many of it the rows of face `face` refused so far: what
+/// [`tell_refused`] is handed after the declaration was dispatched. None for a Declare that is no
+/// declaration of a row, and for a face the table no longer holds.
+#[inline(always)]
+pub(super) fn refusals<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &EngineState<L, C, Abi>,
+    face: HeldFace,
+    declare: LentDeclare<'_, '_, '_>,
+) -> Option<(DeclKind, u32)> {
+    let kind = DeclKind::named_by(&declare.view().body)?;
+    let place = core
+        .faces
+        .get(face.at())
+        .filter(|place| place.id == face.id())?;
+    let peer = &place.row.peer;
+    let refused = match kind {
+        DeclKind::Subscriber => peer.remote_subscribers().refusals(),
+        DeclKind::Queryable => peer.remote_queryables().refusals(),
+        DeclKind::Token => peer.tokens().refusals(),
+    };
+    Some((kind, refused))
+}
+
+/// [`tell`] of `declare`, dispatched to the rows of face `face`, where they refused it: they count
+/// more refusals than `before`, which [`refusals`] read ahead of the dispatch.
+#[inline(always)]
+pub(super) fn tell_refused<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &mut EngineState<L, C, Abi>,
+    face: HeldFace,
+    #[cfg(wz_group_senders)] sender: Option<SessionZid>,
+    declare: LentDeclare<'_, '_, '_>,
+    before: Option<(DeclKind, u32)>,
+) {
+    let Some((kind, _)) = before else {
+        return;
+    };
+    if refusals(core, face, declare) != before {
+        tell(
+            core,
+            face,
+            #[cfg(wz_group_senders)]
+            sender,
+            Dropped::Declaration(kind),
+        );
+    }
 }
 
 /// [`tell`] of `record`, a Response or a ResponseFinal of face `face`, where no query of the

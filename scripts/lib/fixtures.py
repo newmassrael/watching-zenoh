@@ -49,7 +49,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -1567,7 +1567,7 @@ def selftest() -> int:
         # not one.
         quiet_fx = Fixture(name="q", store="fixtures", requires=(), recipe=("bash", "q.sh"), inputs=(),
                            sources=(), tools=(), env=(), passes=(), products=("target/q",))
-        loud_fx = Fixture(**{**quiet_fx.__dict__, "fetches": True})
+        loud_fx = replace(quiet_fx, fetches=True)
         clone = "set -e\nif ! curl -sSLf https://example.invalid/x -o x; then exit 1; fi\n"
         told = 'say "  git clone --depth 1 <the source>"\n'
         expect(fetch_problem(quiet_fx, {"q.sh": clone}) is not None,

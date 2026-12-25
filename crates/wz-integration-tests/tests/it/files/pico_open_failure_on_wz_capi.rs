@@ -19,9 +19,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun, BASE_NETWORK};
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     compile_pico_source, zenoh_pico_include_dirs, zenoh_pico_library_dir, PicoHeaderArm,
+    PicoLibraryForm,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
@@ -238,38 +240,92 @@ fn an_unresolved_host_is_a_failed_open_a_later_try_may_change() {
     }
 }
 
-/// `z_scout` on a locator its scout cannot open a link on answers on wz what it answers on the
-/// real library, which returns `Z_OK` whatever its scout found
-/// (`vendor/zenoh-pico/src/api/api.c` @
-/// `_z_scout(what, zid, &mcast_locator, timeout, __z_hello_handler, wrapped_ctx, callback->_this._val.drop, ctx);`):
-/// a locator of a unicast scheme, and one that does not read as a locator.
-///
-/// # Control
-///
-/// The real library answers each with `Z_OK`, so the comparison is with the code a caller
-/// branches on and not with a refusal of the probe's.
+/// `z_scout` on a locator no scout can ask on, one of a unicast scheme and one that does not read
+/// as a locator, asks nobody: wz refuses it, `_Z_ERR_CONFIG_LOCATOR_INVALID`, and the real library
+/// answers `Z_OK` whatever its scout did, the cell `z_scout 0 scene-locator-it-cannot-ask-on`.
+/// Turned red by a wz that says such a scout was triggered.
 // wz-proves: api-compat-pico pico->wz partial
 #[test]
 #[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
-fn a_scout_on_a_locator_it_cannot_scout_on_answers_as_the_real_library_does() {
+fn a_scout_on_a_locator_it_cannot_ask_on_is_refused_by_wz_alone() {
     let dir = tempfile::tempdir().expect("tempdir for the probe");
     let (real, wz) = probes(dir.path());
-    let mut differ = Vec::new();
     for locator in ["tcp/127.0.0.1:7447", "not a locator"] {
-        let endpoints = [locator.to_owned()];
-        let expected = open_code(&real, "z_scout", "locator", &endpoints);
-        assert_eq!(
-            expected, "rc=0",
-            "CONTROL: the real library's z_scout answered {locator:?} with a code of its own"
+        let code = |exe| {
+            let endpoints = [locator.to_owned()];
+            (locator, open_code(exe, "z_scout", "locator", &endpoints))
+        };
+        each_its_own(
+            &[JudgedCell::named(
+                "z_scout 0 scene-locator-it-cannot-ask-on",
+            )],
+            Answer {
+                said: code(&real),
+                own: (locator, "rc=0".to_owned()),
+            },
+            Answer {
+                said: code(&wz),
+                own: (locator, "rc=-91".to_owned()),
+            },
         );
-        let got = open_code(&wz, "z_scout", "locator", &endpoints);
-        if got != expected {
-            differ.push(format!("z_scout {locator:?}: real {expected}, wz {got}"));
-        }
     }
-    assert!(
-        differ.is_empty(),
-        "z_scout answers otherwise on wz than on the real library:\n{}",
-        differ.join("\n")
+}
+
+/// `z_scout` of every interface on a host that has none up asks nobody: wz answers
+/// `_Z_ERR_TRANSPORT_OPEN_FAILED`, which zenoh-pico's own scout answers inside and its door drops,
+/// so the real library answers `Z_OK`, the cell `z_scout 0 scene-no-interface-to-ask-by`. One whose
+/// locator names an interface the host has not is refused for its locator,
+/// `_Z_ERR_CONFIG_LOCATOR_INVALID`, the cell `z_scout 0 scene-interface-the-host-has-not`. The host
+/// is a network stack of the probe's own, made inside the test's, whose loopback is down. Turned
+/// red by a wz that says such a scout was triggered.
+// wz-proves: api-compat-pico pico->wz partial
+#[test]
+#[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
+fn a_scout_of_a_host_with_no_interface_is_refused_by_wz_alone() {
+    if enter_network(
+        BASE_NETWORK,
+        &libtest_name!(a_scout_of_a_host_with_no_interface_is_refused_by_wz_alone),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir for the probe");
+    let (real, wz) = probes(dir.path());
+    let code = |exe: &Path, locator: &str| {
+        let out = Command::new("unshare")
+            .arg("--net")
+            .arg(exe)
+            .args(["z_scout", "locator", locator])
+            .output_bounded()
+            .unwrap_or_else(|e| panic!("cannot run {} in a stack: {e}", exe.display()));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    each_its_own(
+        &[JudgedCell::named("z_scout 0 scene-no-interface-to-ask-by")],
+        Answer {
+            said: code(&real, "udp/224.0.0.224:7446"),
+            own: "rc=0\n".to_owned(),
+        },
+        Answer {
+            said: code(&wz, "udp/224.0.0.224:7446"),
+            own: "rc=-102\n".to_owned(),
+        },
+    );
+    each_its_own(
+        &[JudgedCell::named(
+            "z_scout 0 scene-interface-the-host-has-not",
+        )],
+        Answer {
+            said: code(&real, "udp/224.0.0.224:7446#iface=wz-none"),
+            own: "rc=0\n".to_owned(),
+        },
+        Answer {
+            said: code(&wz, "udp/224.0.0.224:7446#iface=wz-none"),
+            own: "rc=-91\n".to_owned(),
+        },
     );
 }

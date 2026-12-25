@@ -453,14 +453,13 @@ fn assert_reference_reached(reference: &str, needles: &[&str]) {
     }
 }
 
-/// The lines of a driver's output that answer a write of an unnamed congestion control, and the
-/// output without them.
-fn apart_unnamed(out: &str) -> (Vec<String>, String) {
-    let (unnamed, rest): (Vec<_>, Vec<_>) = out
+/// The lines of a driver's output that hold `named`, and the output without them.
+fn apart(out: &str, named: &str) -> (Vec<String>, String) {
+    let (apart, rest): (Vec<_>, Vec<_>) = out
         .lines()
         .map(str::to_owned)
-        .partition(|line| line.contains("-unnamed-congestion "));
-    (unnamed, rest.join("\n"))
+        .partition(|line| line.contains(named));
+    (apart, rest.join("\n"))
 }
 
 fn assert_arms_agree(wz: &str, reference: &str, what: &str) {
@@ -507,8 +506,8 @@ fn a_closed_sessions_doors_answer_as_zenoh_pico_does() {
         &reference,
         &["open rc=0", "put-open rc=0", "close rc=0 closed=1", "DONE"],
     );
-    let (reference_unnamed, reference) = apart_unnamed(&reference);
-    let (wz_unnamed, wz) = apart_unnamed(&wz);
+    let (reference_unnamed, reference) = apart(&reference, "-unnamed-congestion ");
+    let (wz_unnamed, wz) = apart(&wz, "-unnamed-congestion ");
     let each = |code: &str| -> Vec<String> {
         (0..3)
             .flat_map(|_| ["put", "delete"])
@@ -532,9 +531,10 @@ fn a_closed_sessions_doors_answer_as_zenoh_pico_does() {
     assert_arms_agree(&wz, &reference, "a closed session's doors");
 }
 
-/// zenoh-pico's program-driven reads answer for a peer that nobody dialled (its join and its
-/// KeepAlive, which it writes on its listening socket; not its read, which upstream does not
-/// define: [`ST_DRIVER_SRC`]), for a client whose link, a stream or one of datagrams, holds
+/// zenoh-pico's program-driven reads answer for a peer that nobody dialled (its join; not its
+/// read, which upstream does not define: [`ST_DRIVER_SRC`]; and its KeepAlive, which zenoh-pico
+/// writes on its listening socket and fails to, is each library's own, the cell
+/// `zp_send_keep_alive 0 scene-listener`), for a client whose link, a stream or one of datagrams, holds
 /// nothing more, and for a closed session without its link, what zenoh-pico answers.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
@@ -568,6 +568,20 @@ fn the_program_driven_reads_answer_as_zenoh_pico_does() {
     let reference = listen(&reference_driver, "reference");
     let wz = listen(&wz_driver, "wz");
     assert_reference_reached(&reference, &["open rc=0", "close rc=0 closed=1", "DONE"]);
+    let (reference_kept, reference) = apart(&reference, "keep-alive-listener ");
+    let (wz_kept, wz) = apart(&wz, "keep-alive-listener ");
+    let kept = |code: i32| vec![format!("keep-alive-listener rc={code}")];
+    each_its_own(
+        &[JudgedCell::named("zp_send_keep_alive 0 scene-listener")],
+        Answer {
+            said: reference_kept,
+            own: kept(-100),
+        },
+        Answer {
+            said: wz_kept,
+            own: kept(0),
+        },
+    );
     assert_arms_agree(&wz, &reference, "a listener's program-driven reads");
 
     let reference = run_against_demo(&reference_driver, Some("dial"), "tcp", "reference");

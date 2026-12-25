@@ -31,7 +31,9 @@ stands between the two, and the run ends `OVER` (3), which the ledger reads as a
 leg that writes without end is a defect, and keeping its ends is no pass. The two streams of a leg
 share one count; where both go to one place they are one file, so their order is the order the
 leg wrote them in. The ledger creates `--done` when the leg's command has returned; what arrives
-after that (a process the leg left behind) is not read.
+after that (a process the leg left behind) is not read. A command that ends the shell it runs in
+(`exit`) leaves no `--done`: the reader ends too once `--shell`, that shell, is no longer its parent,
+passing what the leg wrote. One that read on would hold the run's log open, and the run with it.
 
 ## The diagnostics (`--diagnostics`, `--count`)
 
@@ -48,7 +50,7 @@ each counted once however many legs and forms print it. Cargo's own summaries (`
 compile`, `generated N warnings`) carry no location and count nothing.
 
 Usage:
-    leg_output.py --follow --lane L --leg NAME --budget BYTES --done FILE
+    leg_output.py --follow --lane L --leg NAME --budget BYTES --done FILE --shell PID
                   [--out FILE] [--err FILE] [--diagnostics DIR]
     leg_output.py --count DIR --lane L
     leg_output.py --budget-bytes TEXT
@@ -287,6 +289,18 @@ def follow(sources: list[tuple[pathlib.Path, int]], done: pathlib.Path, bounded:
     return bounded.finish()
 
 
+def waits_for(shell: int, stop: threading.Event, parent: Callable[[], int] = os.getppid,
+              sleep: Callable[[float], None] = time.sleep) -> Callable[[], None]:
+    """What `follow` does while the leg has written nothing more: wait, or end where `shell`, which
+    runs the leg and would mark its end, is no longer this process's parent."""
+    def idle() -> None:
+        if parent() != shell:
+            stop.set()
+        else:
+            sleep(POLL_SECONDS)
+    return idle
+
+
 def leave_diagnostics(directory: pathlib.Path, leg: str, rows: list[str]) -> None:
     """The leg's distinct diagnostics, one a line, in a file of its own in `directory`."""
     directory.mkdir(parents=True, exist_ok=True)
@@ -511,6 +525,27 @@ def selftest() -> int:
                and out.data.endswith(b"after the end\n") and len(steps) == 51,
                (out.data[-20:], len(steps)))
 
+        # Red if a leg that ended its own shell, so that nothing marks its end, is read for ever, or
+        # what it wrote as it ended is lost, or a reader whose shell still runs ends.
+        done.unlink()
+        out_file.write_bytes(b"before\n")
+        parents = iter([7, 7, 1])
+        waited: list[float] = []
+
+        def parent_of() -> int:
+            now = next(parents)
+            if now == 1:
+                with open(out_file, "ab") as o:
+                    o.write(b"as it ended\n")
+            return now
+
+        out, stopped = _Sink(), threading.Event()
+        status = follow([(out_file, 1)], done, Bounded({1: out}, "FX", "cut", 1 << 20, 1),
+                        waits_for(7, stopped, parent_of, waited.append), stopped)
+        expect("a leg that ended the shell it ran in is read to its end, and the reader ends",
+               status == 0 and out.data == b"before\nas it ended\n" and waited == [POLL_SECONDS] * 2,
+               (status, out.data, waited))
+
     print(f"leg-output selftest: {ok} passed, {bad} failed")
     return 1 if bad else 0
 
@@ -528,6 +563,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--leg")
     p.add_argument("--budget")
     p.add_argument("--done", type=pathlib.Path)
+    p.add_argument("--shell", type=int, metavar="PID", help="the shell that runs the leg and starts this")
     p.add_argument("--out", type=pathlib.Path, help="the file the leg's stdout is written to")
     p.add_argument("--err", type=pathlib.Path, help="the file the leg's stderr is written to")
     p.add_argument("--diagnostics", type=pathlib.Path, metavar="DIR",
@@ -550,8 +586,9 @@ def main(argv: list[str] | None = None) -> int:
         if line is not None:
             print(line)
         return 0
-    if not (args.lane and args.leg and args.budget and args.done) or (args.out is None and args.err is None):
-        print("leg-output: --follow takes --lane --leg --budget --done and --out or --err", file=sys.stderr)
+    if (not (args.lane and args.leg and args.budget and args.done and args.shell)
+            or (args.out is None and args.err is None)):
+        print("leg-output: --follow takes --lane --leg --budget --done --shell and --out or --err", file=sys.stderr)
         return 2
     try:
         budget = budget_bytes(args.budget)
@@ -565,7 +602,7 @@ def main(argv: list[str] | None = None) -> int:
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     try:
-        status = follow(sources, args.done, bounded, lambda: time.sleep(POLL_SECONDS), stop)
+        status = follow(sources, args.done, bounded, waits_for(args.shell, stop), stop)
     except OSError as err:
         print(f"  {args.lane} leg {args.leg}: its output could not be read: {err}", file=sys.stderr)
         return 1

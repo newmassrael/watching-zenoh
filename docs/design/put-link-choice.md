@@ -300,7 +300,7 @@ the step's code:
 | the read's step | `try_flush_open_batch`, `flush_express` | the keep-alive's judgement, an express send | as above | as above |
 | the read's step | `offer_kept` (`send_open_lent_batches`) | `offer_kept_under`, `carry_link_intents`, `end_link`; coop's `write_owed_now`, `close_turn` | the place where the face's wire says so; the read's otherwise | as above |
 | a link's life | `reset`, `start_at` | `reset_for_reopen`, the establishment | the session's owner, no sender live | the place's hold, taken |
-| a link's life | `abort_lent_batches`, `move_lent_batches_off`, `write_close_on_this_link` | `reset_for_reopen`, `vacate_link`, `del_link` | the session's owner | as above |
+| a link's life | `abort_lent_batches`, `move_lent_batches_off`, `close_here` | `reset_for_reopen`, `vacate_link`, `del_link` | the session's owner | as above |
 | the stats | `batch_lend_counts`, `fragment_lend_counts`, `frame_lend_counts`, `batch_staged_messages` | coop's stats read (`engine.rs` @ `(actions.batch_lend_counts(), actions.frame_lend_counts())`) | any | a try of the place, or the counts kept outside the conduit |
 
 Each way `wz-capi-coop` and `wz-runtime-coop` reach a taker, by the handle it goes through, and the
@@ -1162,3 +1162,19 @@ Sixteen gathered puts with both, threads: 74,155 to 18,331 instructions, and to 
 a publisher declared to one node: its puts are decided anew under every form, 131,681 against 101,467
 with threads and 130,105 against 81,658 in one, and with neither they rose by 272 and 432. **RAM:** one bit
 a filter's row in a build that keeps puts.
+
+**A publisher for one node keeps its put too (LC-K11).** Its row was refused a plain way in three places,
+as a plain write went to every face. It no longer does: who is reached is read off the row's node as off a
+filter's match, and a kept put holds the faces its take found. The three refusals are deleted, the way it
+is declared with, the way stated after and the bit of the filter's word. The one plan that does go to every
+face, the row's own where no put is kept, is made for no such row. The session's own subscribers no longer
+turn its put away from the plain way: none of them is handed one node's put.
+
+| `put-gathered-fan-publisher-to`, instructions | threads | one thread |
+|---|---:|---:|
+| neither | 71,723 to 19,227 | 70,118 to 18,022 |
+| the dictionary and the filter for each peer | 131,861 to 19,317 | 130,253 to 18,109 |
+| each key declared, and the filter for each peer | 124,805 to 19,317 | 123,197 to 18,109 |
+| the reference, in its default form | 101,467 | 81,658 |
+
+Counted at `3e251007fc2` over `f843e6a4197`. The other 336 values of the gathered puts are as they were.

@@ -56,6 +56,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::Priority;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::tx_deadline::TxExpiry;
 
 use wz_host_sync::Mutex;
@@ -508,8 +509,8 @@ unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceIo
     for CoopFace<L, C, Abi>
 {
-    fn peer_zid(&self) -> Option<Vec<u8>> {
-        self.read(|actions| actions.peer_zid()).flatten()
+    fn peer_zid(&self) -> Option<SessionZid> {
+        self.read(|actions| actions.peer_session_zid()).flatten()
     }
 
     fn peer_whatami_wire(&self) -> Option<u8> {
@@ -733,7 +734,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     wz_session_core::lifecycle_query::SessionTarget for CoopFace<L, C, Abi>
 {
     fn peer_zid(&self) -> Option<Vec<u8>> {
-        FaceIo::peer_zid(self)
+        FaceIo::peer_zid(self).map(|zid| zid.to_vec())
     }
 
     fn close_ordered(&self) -> bool {
@@ -791,6 +792,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.turned()
             .filter(|face| face.routed().load(Ordering::Relaxed))
             .count()
+    }
+
+    /// How many slices of shared memory the session sent on each link it holds that the link's
+    /// peer has not acknowledged, in the order of the faces' rows: what the counters the link
+    /// named in its Open message still count (`ShmAuthSegment::owed`).
+    #[cfg(all(test, feature = "transport-shm"))]
+    pub(crate) fn links_owed_shm(&self) -> Vec<u32> {
+        let segment = self
+            .live()
+            .and_then(|core| core.0.engine.transport.shm.clone())
+            .expect("the session offers shared memory");
+        self.turned()
+            .filter_map(|face| face.lend_actions(|actions| actions.link.tx.shm_handoff()))
+            .map(|handoff| {
+                handoff.map_or(0, |handoff| {
+                    let ids = handoff.counters();
+                    ids.iter().map(|id| segment.segment().owed(*id)).sum()
+                })
+            })
+            .collect()
     }
 
     /// Hand the engine's router each group the session joined as a face of its own
