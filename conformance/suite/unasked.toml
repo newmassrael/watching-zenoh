@@ -690,12 +690,15 @@ why = "No case sends or judges a Query with one of them."
 
 [[unasked]]
 requirement = "B-REPLY-1"
-text = "C (bit 5, ... bit 6 reserved."
+text = "C (bit 5, a consolidation follows, as in B-QUERY-1)"
 because = "unwritten"
-why = '''
-No case sends or judges a Reply with a consolidation or an extension, or judges the reserved
-bit.
-'''
+why = "No case sends or judges a Reply with a consolidation."
+
+[[unasked]]
+requirement = "B-REPLY-1"
+text = "bit 6 reserved."
+because = "unwritten"
+why = "No case judges the bit in a Reply it reads, or sets it in one it sends."
 
 [[unasked]]
 requirement = "B-REPLY-1"
