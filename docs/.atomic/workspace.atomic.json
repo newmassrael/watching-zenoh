@@ -13719,6 +13719,53 @@
         "put_prepared is compiled twice, in publish_kept and in put_own, 2,467 bytes of the threaded library in the second; none of it is to be left at the end",
         "GroupTx::send_within has the tokio engine's group for its only caller and goes with that engine"
       ]
+    },
+    "Round 7390": {
+      "decision_summary": "The walk that lets go of an ended session's links takes the session's send lock for each turn that writes on one.\n\nA session its links ended may leave a link standing, and the read that finds it so lets the link go: a turn that writes what the link owes, ends its sending half and reads the peer out. In the form whose faces share one send lock, and whose links keep no hold of their own, that turn was made under the reader's seat and the row's read slot alone. The read looks once whether a close is under way and then walks, so a close on another thread that begins after the look writes its Close and drains the same link under the send lock while the walk's turn is on it. A probe that ordered the two and counted the holders found the sending half held by both at once. The debug check of the locks named the place in each test that closes a session with a link open; it was not blind there.\n\nThe turn now takes the lock every other send on the link is made under. The wait of a tick for what the peer still sends is a door of its own, made under no lock, so a put waits behind no such wait. A link that is dropped is borrowed alone, which no lock states, so its debug check of the locks starts over there.",
+      "changes_bullets": [
+        "crates/wz-capi-coop engine/direct.rs: Session::read_out_turn takes the send lock (wz_send_lock and wz_in_place) around a link's turn, for let_go_links and for the close an executor's driver makes; a test door ends a session by its links and walks them",
+        "crates/wz-runtime-coop session_drive, stream_link, ip_link, link_body: read_out_turn loses its word of whether it waits, and wait_to_read_out waits the tick",
+        "crates/wz-runtime-coop lockset: Lockset::start_over, asked by a link's drop where its sending half keeps no hold; built only where it is asked",
+        "crates/wz-runtime-coop session_drive: the test module of the keep-alive forms names OnUnit and AfterUnit, which it did not compile without",
+        "tests: wz-capi-coop send_lock the_walk_of_the_links_an_ended_session_left_waits_for_the_send_lock; wz-runtime-coop lockset a_value_borrowed_alone_starts_its_set_over"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, threads, listen, push, query, queryable, key-matching-listener with no default feature: send_lock 21 passed, close 62 passed, the four tests that had failed at this place among them",
+        "wz-runtime-coop: lockset 11 passed under the model checker's features; stream_link 148 passed in the form of its widest leg; wz-runtime-posix: the two closes read out by the link's reader passed",
+        "clippy, all targets and warnings denied, exit 0: wz-capi-coop in the default form, with every feature, with driven-reader, listen and read-team, and in the form of the failed leg without push; wz-runtime-coop in the default form and with every feature; wz-runtime-posix in the default form",
+        "cargo check of wz-capi-coop with driven-reader in the send-lock form: exit 0",
+        "18 static and ported gates: exit 0; the door's preflight on the tip merged onto main 2758dc56db7: exit 0",
+        "sizes against main c2322cfe013: nostd 0, api +64, pdef +64 bytes of flash, all in the walk; RAM 0 in each",
+        "the overlap was seen by a throwaway probe whose holds were made long, which is not kept",
+        "not run: whole suites, anything on Windows, a count of instructions run"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the driver's close (driven-reader) in the send-lock form compiles and has no test of its own there: no leg builds that pair"
+      ]
+    },
+    "Round 7391": {
+      "decision_summary": "An open of a name that resolves to several addresses ends within the one open timeout it was given, and an address that answers nothing keeps it from none of the others. Each address had the whole timeout, so an open took as many of them as its host had addresses. In zenoh's dialect an address is now given an even part of the time left as it is begun, and the last one all of it. Upstream bounds the whole by one timeout but spends it on the first silent address; here the bound is the same and the second address is reached. zenoh-pico tries every address in turn with no bound of its own on each, and a session of its dialect keeps giving each the whole timeout.",
+      "changes_bullets": [
+        "The life of a dial is told how many addresses its host has left, and gives the one under way its share of the time left.",
+        "The handshake has what every dial before it left of the open's time.",
+        "The count and the shares are held only in a build with link-times."
+      ],
+      "verification_bullets": [
+        "In the simulated world an open of 50 ms over a silent address and an answering one is up at 25 ms, and over two silent ones ends at 50 ms; in zenoh-pico's dialect they take 50 and 100 ms.",
+        "A face dialled beside the session's own reaches the second address at the same half.",
+        "Turned red by an address given the whole time, by a dial placed with its addresses untold, and by the time renewed at each address.",
+        "The nostd, api and pdef images are the same size in flash and RAM.",
+        "Clippy is clean on the changed crates with the switch and without it, and the landing preflight refuses nothing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Addresses are tried one after another, not side by side: an open whose first address is silent waits out that address's share before the next is begun."
+      ]
     }
   },
   "inventory_entries": {
