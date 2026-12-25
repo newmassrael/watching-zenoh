@@ -3040,19 +3040,19 @@ pub struct FramesRoom {
     #[cfg(wz_chain_to_end)]
     whole: bool,
     #[cfg(wz_group_promises)]
-    group: GroupRoom,
+    to: PromisedTo,
 }
 
 /// Whose message is sent under a [`FramesRoom`].
 #[cfg(wz_group_promises)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GroupRoom {
+enum PromisedTo {
     /// The peer's of a link.
-    Not,
+    Peer,
     /// A group's ([`FramesRoom::on_group`]).
-    Under,
+    Group,
     /// A group's whose sender's wait is spent.
-    Over,
+    GroupOver,
 }
 
 #[cfg(wz_group_promises)]
@@ -3062,10 +3062,10 @@ impl FramesRoom {
     /// With `over` the sender comes back no more: its next send takes the message as far as the link
     /// has room for it now, and cuts the rest of a chain its link keeps.
     pub fn on_group(&mut self, over: bool) {
-        self.group = if over {
-            GroupRoom::Over
+        self.to = if over {
+            PromisedTo::GroupOver
         } else {
-            GroupRoom::Under
+            PromisedTo::Group
         };
     }
 }
@@ -14114,13 +14114,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             (Some(_), true) => HeldRoom::Whole,
         });
         #[cfg(wz_group_promises)]
-        match room.group {
-            GroupRoom::Not => {}
+        match room.to {
+            PromisedTo::Peer => {}
             #[cfg(wz_chain_to_end)]
-            GroupRoom::Under => return DispatchStage::OfGroupUnder(held),
+            PromisedTo::Group => return DispatchStage::OfGroupUnder(held),
             #[cfg(not(wz_chain_to_end))]
-            GroupRoom::Under => return DispatchStage::OfGroupUnder(),
-            GroupRoom::Over => return DispatchStage::OfGroupOver,
+            PromisedTo::Group => return DispatchStage::OfGroupUnder(),
+            PromisedTo::GroupOver => return DispatchStage::OfGroupOver,
         }
         #[cfg(wz_chain_to_end)]
         if let Some(held) = held {
@@ -14167,7 +14167,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 permit: Some(permit),
                 whole,
                 #[cfg(wz_group_promises)]
-                group: GroupRoom::Not,
+                to: PromisedTo::Peer,
             }))
         }
         #[cfg(not(wz_chain_to_end))]
@@ -14176,7 +14176,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .map(|permit| FramesRoom {
                 permit: Some(permit),
                 #[cfg(wz_group_promises)]
-                group: GroupRoom::Not,
+                to: PromisedTo::Peer,
             }))
     }
 

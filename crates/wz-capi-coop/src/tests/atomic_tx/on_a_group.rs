@@ -408,13 +408,14 @@ mod searches {
     use wz_session_core::wire_const::T_MID_FRAGMENT;
 
     use super::super::super::app_links;
-    use super::super::super::group_stack::{member_config, Engine, MemberStack, Network, GROUP};
+    use super::super::super::group_stack::{member_config, Engine, GROUP};
     use super::super::super::sim::drawn_schedules;
     use super::super::{all_or_none, atomic_policy};
     use super::*;
 
-    /// The room of the socket of a member's group: where `narrow`, it takes one datagram and no
-    /// other until [`Self::drained`] makes room, as a socket whose network card sends what it holds.
+    /// The socket of a member's group, its state under the lock the search sees: where `narrow`, it
+    /// takes one datagram and no other until [`Self::drained`] makes room, as a socket whose network
+    /// card sends what it holds.
     #[derive(Default)]
     struct Room {
         now: Mutex<RoomNow>,
@@ -428,6 +429,8 @@ mod searches {
         refused: bool,
         over: bool,
         link: Option<LinkHandle>,
+        /// Of each datagram the socket took, in order, whether it is a fragment.
+        fragments: Vec<bool>,
     }
 
     impl Room {
@@ -458,58 +461,40 @@ mod searches {
         }
     }
 
-    /// A member's stack behind its [`Room`].
-    struct Narrow {
-        stack: MemberStack,
-        room: Arc<Room>,
-    }
+    /// The program's transport of a member alone in its group: its one link sends to a [`Room`].
+    struct Narrow(Arc<Room>);
 
     impl AppPort for Narrow {
-        fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-            self.room.now.lock().link = Some(link);
-            self.stack.open(link, kind, locator)
-        }
-
-        fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-            {
-                let mut now = self.room.now.lock();
-                if now.full {
-                    now.refused = true;
-                    drop(now);
-                    self.room.changed.notify_all();
-                    return ProgramSend::WouldBlock;
-                }
-                now.full = now.narrow;
+        fn open(&self, link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
+            if kind != AppLinkKind::Group {
+                return ProgramOpen::Refused;
             }
-            self.stack.send(link, bytes)
+            self.0.now.lock().link = Some(link);
+            ProgramOpen::Up
         }
 
-        fn close(&self, link: LinkHandle) {
-            self.stack.close(link);
+        fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+            let mut now = self.0.now.lock();
+            if now.full {
+                now.refused = true;
+                drop(now);
+                self.0.changed.notify_all();
+                return ProgramSend::WouldBlock;
+            }
+            now.full = now.narrow;
+            let fragment = bytes.first().is_some_and(|b| b & 0x1f == T_MID_FRAGMENT);
+            now.fragments.push(fragment);
+            ProgramSend::Wrote(bytes.len())
         }
+
+        fn close(&self, _link: LinkHandle) {}
     }
 
     /// A member that puts under the all-or-none form, over a group's socket behind `room`, whose link
     /// keeps a datagram the socket refuses where `keeps`; and its transport.
-    fn narrow_member(
-        network: &Arc<Network>,
-        room: &Arc<Room>,
-        keeps: bool,
-    ) -> (EngineHold<Engine>, TransportHold) {
-        let own = Arc::new(std::sync::Mutex::new(None));
-        let transport = AppTransport::over_port(
-            AppLinkTable::new(),
-            Narrow {
-                stack: MemberStack {
-                    network: Arc::clone(network),
-                    member: 1,
-                    transport: Arc::clone(&own),
-                },
-                room: Arc::clone(room),
-            },
-            None,
-        );
-        *own.lock().unwrap() = Some(TransportHold::loose(&transport));
+    fn narrow_member(room: &Arc<Room>, keeps: bool) -> (EngineHold<Engine>, TransportHold) {
+        let transport =
+            AppTransport::over_port(AppLinkTable::new(), Narrow(Arc::clone(room)), None);
         let mut config: crate::tests::Stated = member_config(1, GROUP);
         config.tx_queue.batching = false;
         let mut policy = atomic_policy();
@@ -549,15 +534,9 @@ mod searches {
             let seen = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
             let told = Arc::clone(&seen);
             drawn_schedules(move |_| {
-                let network = Arc::new(Network::default());
                 let room = Arc::new(Room::default());
-                let (member, transport) = narrow_member(&network, &room, keeps);
-                let fragments = || -> Vec<bool> {
-                    let sent = network.datagrams.lock().unwrap();
-                    sent.iter()
-                        .map(|(_, bytes)| bytes.first().is_some_and(|b| b & 0x1f == T_MID_FRAGMENT))
-                        .collect()
-                };
+                let (member, transport) = narrow_member(&room, keeps);
+                let fragments = || room.now.lock().fragments.clone();
                 let put_long = || {
                     member.publish_on_wire_all(
                         "lab/long",
