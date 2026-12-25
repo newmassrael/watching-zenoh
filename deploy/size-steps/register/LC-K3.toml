@@ -1,0 +1,16 @@
+title = "a kept put is made in the frame of its sender, which no call back stands between"
+design = "docs/design/put-link-choice.md"
+section = "12.7"
+status = "branch"
+branch = "rxs-k3-1225"
+change = "I5d2e9a7146c08bf3d1e7a4096cb25f83d79e10a6"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged first on the cell LC-K2 turned to lost, sixteen deletes with a report with threads: 57,721 is to be
+# under 57,547, 11 a put. Then on sixteen bare puts in one thread, 21,018 to be at or under 20,358, 42 a put.
+# The closure lend called back is 23 of each, and what its two sides wrote out for each other is among
+# put_own's 33 and publish_kept's 150, which are not told apart by line. Not measured yet.
+# Images against cc7750c27f8, each read against one main: nostd, pdef and api 0, ship -16, RAM 0.
+deletes = ["KeptPut::lend, and the closure each send of a kept put was handed to it as"]
+after = ["LC-K2"]

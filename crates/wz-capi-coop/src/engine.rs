@@ -9525,11 +9525,10 @@ impl<S: PortSample> RowRecord<S, SubscriberShown> {
         self.sink.hand(sample, self.exposes());
     }
 
-    /// Hand the callback a stretch of samples that differ in their payload and the buffer it lies
-    /// in alone, `sample` first and then each `next` writes over it
-    /// ([`wz_session_core::callbacks::SampleCallback::hand_each`]): [`Self::hand`] made once for
-    /// the stretch. The caller hands a row whose samples its machine's walk hands (`column`) each
-    /// by itself.
+    /// Hand the callback a stretch of samples of one key, `sample` first and then each `next` writes
+    /// over it ([`wz_session_core::callbacks::SampleCallback::hand_each`]): [`Self::hand`] made once
+    /// for the stretch. The caller hands a row whose samples its machine's walk hands (`column`)
+    /// each by itself.
     #[cfg(wz_push_runs)]
     pub(crate) fn hand_each<'s>(
         &self,
@@ -12976,7 +12975,7 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// Note in `report` each face of `reached`, the faces the take that decided a write read it
     /// goes to (`Session::faces_reached`), by its link and the node its peer announced, as a send
     /// not made yet, which the face's leg settles once its link made something of it
-    /// (`LinkLeg::settle_fate`).
+    /// (`ReportedLegs::settle_fate`).
     #[cfg(wz_write_reports)]
     fn note_reached(&self, report: &link_report::ReportedLegs<'_>, reached: &DroppedOn);
 
@@ -14971,7 +14970,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
 /// The parts of an engine the open made apart from its place and its state, each written into
 /// the engine where it lies (`Session::engine_of`): the room a claimed read holds
-/// (`claim_room`), the rows of the engine's own tables (`waited`, `published`, `plans`), the Router of the dial role's link (`router`) or the rows of the faces' read
+/// (`claim_room`), the rows of the engine's own tables (`owed`, `waited`, `published`, `plans`), the Router of the dial role's link (`router`) or the rows of the faces' read
 /// slots (`taken`) where they lie inline in the engine, the bound of the node's clock, which is
 /// built where the engine keeps it (`node_clock`), the row
 /// the open claimed for it (`row`), the session's ingress rules (`ingress_rules`) and its judge
@@ -14979,6 +14978,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
     #[cfg(wz_leaders)]
     claim_room: direct::ClaimRoom<L, C, Abi>,
+    #[cfg(wz_owes_answers)]
+    owed: owed::HeldRows,
     #[cfg(feature = "replay-cache")]
     waited: answered::WaitedRows,
     #[cfg(wz_pushes_apart)]
@@ -16477,6 +16478,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             EngineParts {
                 #[cfg(wz_leaders)]
                 claim_room,
+                #[cfg(wz_owes_answers)]
+                owed: engine_rows.owed,
                 #[cfg(feature = "replay-cache")]
                 waited: engine_rows.waited,
                 #[cfg(wz_pushes_apart)]
@@ -16524,6 +16527,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let EngineParts {
             #[cfg(wz_leaders)]
             claim_room,
+            #[cfg(wz_owes_answers)]
+            owed,
             #[cfg(feature = "replay-cache")]
             waited,
             #[cfg(wz_pushes_apart)]
@@ -16823,7 +16828,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).plane).write(plane);
             #[cfg(wz_owes_answers)]
-            owed::OwedAnswers::init_at(NonNull::new_unchecked(addr_of_mut!((*at).answers_owed)));
+            owed::OwedAnswers::init_at(
+                NonNull::new_unchecked(addr_of_mut!((*at).answers_owed)),
+                owed,
+            );
             #[cfg(wz_owes_answers)]
             addr_of_mut!((*at).owed_wait_us).write(owed_wait_us);
             #[cfg(feature = "connectivity")]

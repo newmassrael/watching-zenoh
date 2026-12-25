@@ -6416,6 +6416,68 @@ fn a_kind_at_its_bound_is_refused_while_another_kind_admits() {
     assert_eq!(tables.subscribers().len(), 5);
 }
 
+/// A declaration counts its table's rows under its kind only once the slots taken reach the kind's
+/// bound: under it the kind has room whatever took them. Once they do, the count decides: a kind
+/// with room of its own is admitted beside the other kind's rows, and one at its bound refused. The
+/// same for a write filter's plane. Turned red by a count of the rows under the bound, by the slots
+/// taken read as the kind's own rows (the second subscriber is then refused), or by a bound of no
+/// rows answered without its refusal.
+#[test]
+fn a_kinds_rows_are_counted_only_where_the_tables_slots_reach_its_bound() {
+    type Placed = SessionTables<Calls, Region>;
+    fn subscribe(tables: &mut Placed, key: &str) -> (usize, Result<(), RegisterError>) {
+        quota_counts::of(|| {
+            tables
+                .declare_subscriber(key, Locality::Any, KeyForm::default(), 1)
+                .map(|_| ())
+                .map_err(|refused| refused.why)
+        })
+    }
+    fn filter(tables: &mut Placed, plane: Plane, key: &str) -> (usize, Result<(), RegisterError>) {
+        quota_counts::of(|| tables.declare_write_filter(plane, key, false).map(|_| ()))
+    }
+    let rows = TableRows {
+        subscribers: 2,
+        queryables: 2,
+        tokens: 0,
+        publishers: 2,
+        queriers: 1,
+        ..small_rows()
+    };
+    let (mut tables, _) = placed::<Calls>(&rows, 512);
+    assert_eq!(subscribe(&mut tables, "s/1"), (0, Ok(())), "an empty table");
+    let (counts, token) = quota_counts::of(|| tables.declare_token("t/1", KeyForm::default()));
+    assert!(counts > 0, "CONTROL: a bound the slots reach is counted");
+    assert_eq!(
+        token.err().map(|refused| refused.why),
+        Some(RegisterError::TableFull),
+        "a bound of no rows"
+    );
+    let (counts, queryable) = quota_counts::of(|| {
+        tables.declare_queryable("q/1", Locality::Any, false, KeyForm::default(), 2)
+    });
+    assert_eq!((counts, queryable.is_ok()), (0, true), "one slot of two");
+    let (counts, second) = subscribe(&mut tables, "s/2");
+    assert!(counts > 0, "the slots taken reach the bound");
+    assert_eq!(second, Ok(()), "a queryable's row is not a subscriber's");
+    assert_eq!(
+        subscribe(&mut tables, "s/3").1,
+        Err(RegisterError::TableFull)
+    );
+
+    let querier = Plane::Queryables {
+        complete_required: false,
+    };
+    assert_eq!(filter(&mut tables, Plane::Subscribers, "p/1"), (0, Ok(())));
+    let (counts, first) = filter(&mut tables, querier, "g/1");
+    assert!(counts > 0, "a publisher's slot reaches the queriers' bound");
+    assert_eq!(first, Ok(()));
+    assert_eq!(
+        filter(&mut tables, querier, "g/2").1,
+        Err(RegisterError::TableFull)
+    );
+}
+
 /// Rows of one text take one block of the key arena between them, whoever made the first: a
 /// subscriber on a key the session declared shares the declaration's block. The CONTROL is a
 /// subscriber on another text, which takes a block of its own.
@@ -14342,10 +14404,11 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
 
 /// A write filter's plain way let go of is stated again as its declaration kept it, from the
 /// levels the row's word holds by then: named by the declaration the row holds, with the head of
-/// the new QoS, and once the levels are what they were with the head it was declared with. A row
-/// that holds no declaration keeps none. Turned red by a way stated from other levels than the
-/// word's or named by another declaration (`SessionTables::state_write_filter_plain`), or one
-/// stated for a row that names its key whole. A build with no Push codec keeps no way.
+/// the new QoS, and once the levels are what they were with the head it was declared with. A build
+/// with no QoS byte (`pubsub-qos`) writes one head for every level. A row that holds no declaration
+/// keeps none. Turned red by a way stated from other levels than the word's or named by another
+/// declaration (`SessionTables::state_write_filter_plain`), or one stated for a row that names its
+/// key whole. A build with no Push codec keeps no way.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[test]
 fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
@@ -14400,9 +14463,11 @@ fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
             .store(levels.to_bits(), Ordering::Relaxed);
         tables.state_write_filter_plain(filter);
         let qos = levels.plain_params().and_then(|params| params.qos);
+        assert_eq!(qos.is_some(), cfg!(feature = "pubsub-qos"), "{levels:?}");
+        let qos = qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
         assert_eq!(
             head(),
-            crate::lent_push::PutHead::new(own.id, qos.expect("a QoS byte")),
+            crate::lent_push::PutHead::new(own.id, qos),
             "{levels:?}"
         );
         assert_eq!(row.plain_params(), levels.plain_params());

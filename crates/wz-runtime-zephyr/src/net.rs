@@ -893,6 +893,18 @@ impl DatagramSocket for ZephyrUdpSocket {
         }
 
     }
+
+    fn lost_cause_of(_: &ZephyrNetError) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
+    }
 }
 
 /// Zephyr's datagram sockets as a stack of the slot profile's session host: the slot profile's one

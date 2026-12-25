@@ -2012,11 +2012,17 @@ mod tests {
     }
 
     /// A policy a later stage may decide whose build domain holds two values, and the two.
-    fn two_allowed() -> Option<(&'static PolicyEntry, &'static str, &'static str)> {
-        decidable().find_map(|entry| {
-            let mut allowed = entry.domain().iter();
-            Some((entry, allowed.next()?, allowed.next()?))
-        })
+    ///
+    /// The crate's test build keeps every value of such a policy (`policy-selection`, a
+    /// dev-dependency's); `WZ_POLICY_DOMAINS=defaults` narrows it, and that build fails here by
+    /// name rather than pass a test it did not run.
+    fn two_allowed() -> (&'static PolicyEntry, &'static str, &'static str) {
+        decidable()
+            .find_map(|entry| {
+                let mut allowed = entry.domain().iter();
+                Some((entry, allowed.next()?, allowed.next()?))
+            })
+            .expect("a test build keeps a second value of a policy")
     }
 
     /// The standard profile, when the build allows every value it states.
@@ -2727,10 +2733,7 @@ mod tests {
     /// twice.
     #[test]
     fn a_second_statement_of_a_policy_replaces_the_first() {
-        let Some((entry, first, second)) = two_allowed() else {
-            // The build allows one value of every policy: there is nothing to replace with.
-            return;
-        };
+        let (entry, first, second) = two_allowed();
         let mut config = Config::new();
         assert_eq!(config.policy(entry.id(), first), Z_OK);
         assert_eq!(config.policy(entry.id(), second), Z_OK);
@@ -3600,11 +3603,8 @@ mod tests {
     #[cfg(feature = "config-document")]
     #[test]
     fn the_door_overrides_the_document_which_overrides_the_profile() {
-        let (Some((entry, in_document, in_door)), Some(_)) = (two_allowed(), standard_allowed())
-        else {
-            // The build allows one value of every policy, or refuses the profile.
-            return;
-        };
+        let (entry, in_document, in_door) = two_allowed();
+        let standard = standard_allowed();
         let (other, other_value) = decidable()
             .filter(|candidate| candidate.id() != entry.id())
             .find_map(|candidate| Some((candidate, candidate.domain().iter().next()?)))
@@ -3618,7 +3618,14 @@ mod tests {
             ])),
             Z_OK
         );
-        assert_eq!(config.profile("standard"), Z_OK);
+        assert_eq!(
+            config.profile("standard"),
+            match standard {
+                Some(_) => Z_OK,
+                // The build leaves a value the profile states out of a domain.
+                None => Z_ERR_CONFIG_INVALID_VALUE,
+            }
+        );
         let resolved = config.resolved();
         assert_eq!(entry.value_in(&resolved.policy), in_door);
         assert_eq!(other.value_in(&resolved.policy), other_value);
@@ -3627,8 +3634,10 @@ mod tests {
                 Origin::Api
             } else if policy.id() == other.id() {
                 Origin::Document
-            } else {
+            } else if standard.is_some() {
                 origin_under_profile(policy, "standard")
+            } else {
+                Origin::BuildDefault
             };
             assert_eq!(origin, expected, "{}", policy.id());
         }
@@ -3641,10 +3650,7 @@ mod tests {
     #[cfg(feature = "config-document")]
     #[test]
     fn a_replaced_document_leaves_the_doors_statement_on_top() {
-        let Some((entry, in_document, in_door)) = two_allowed() else {
-            // The build allows one value of every policy.
-            return;
-        };
+        let (entry, in_document, in_door) = two_allowed();
         let (other, other_value) = decidable()
             .filter(|candidate| candidate.id() != entry.id())
             .find_map(|candidate| Some((candidate, candidate.domain().iter().next()?)))
@@ -3719,10 +3725,7 @@ mod tests {
     #[cfg(feature = "config-document")]
     #[test]
     fn one_document_resolves_as_the_zenoh_reader_resolves_it() {
-        let (entry, value) = match two_allowed() {
-            Some((entry, _, second)) => (entry, second),
-            None => one_allowed(),
-        };
+        let (entry, _, value) = two_allowed();
         let profile = if standard_allowed().is_some() {
             "profile: \"standard\", "
         } else {

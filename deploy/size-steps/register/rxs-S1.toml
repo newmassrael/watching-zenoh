@@ -1,0 +1,26 @@
+title = "a kept Push is known by what comes before its body, and each record says its own body"
+design = "docs/size/steps/rx-session.md"
+section = "2.23"
+status = "branch"
+branch = "ml-rx-source-tail-1225"
+change = "I121a9f2e323301d1815e2a3cbbab1736471aa515"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "multi-listen-1224"
+# Judged on the receives of one message and of sixteen in a batch. Measured by d9 at 5a325e2b08f against
+# bd451fe66a8, with threads and in one thread: with a source, one 6,001 to 3,646 and 5,984 to 3,260, sixteen 49,891
+# to 10,248 and 55,160 to 10,402, two nodes' in turn the same; of one encoding, sixteen 15,345 to 9,062 and 14,789 to
+# 9,260; an encoding of eight in turn, sixteen 18,199 to 15,591 and 17,643 to 16,029; a put and a deletion in turn,
+# sixteen 12,877 to 7,630 and 39,002 to 8,034.
+# Owed, and paid by the next step: one of an encoding of eight in turn, 3,880 to 4,086 and 3,489 to 3,692 (the
+# reference 3,796 and 4,379); one of a put and a deletion in turn with threads, 3,449 to 3,563; one of one encoding
+# with threads, 3,584 against 3,558 at 1e7dab9f3d6; sixteen plain ones with threads, 6,838 to 6,877.
+# L1 misses of a receive with threads, twenty link orders: seven receives 16 to 40 fewer, none more; one of an
+# encoding of a publisher's 262 and sixteen 270, 10 and 23 over the reference still.
+# Sizes against 4eaeb3c1b3b: nostd +272, pdef +336, api +1,296, ship +1,124, RAM 0; push-runs is off in the first
+# three, so none of it is the repeats'. What owes them, still carrying a source by value on a receive: the query's
+# read and QueryMarshal::write_at (QueryParts::source_info), the kept reply of get.rs, the cache's Record and
+# answer_from_ring, walk_reply and send_on_advanced; and SampleParts::write_kept, which lays a source's zid in a
+# build that has no door to read it. rxs-B4-1 names its own share and points here.
+deletes = ["the &mut Option<SourceInfo> of KeptNaming::lend, SubscriberPeer::lend_in_place_apart, lend_in_place_kept, lend_sample, sample_of and Session::lend_push", "the 16 bytes decode_source_info_payload copied for a sample handed on", "SampleParts::source_info and its pointing anew in SampleMarshal::write_over", "the place of the key and the plain mark of a kept Push", "the receive buffer named for each message of a stretch"]
+after = ["rxs-V1"]

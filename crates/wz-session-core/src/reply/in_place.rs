@@ -197,7 +197,7 @@ fn lent_reply_body<'r, 'f>(
 fn kept_source_info(entry: Option<&wz_codecs::ext_entry::ExtEntryView<'_>>) -> Option<SourceInfo> {
     #[cfg(feature = "reply-source-info")]
     {
-        crate::sample::extract_source_info_in(entry)
+        crate::sample::extract_source_info_in(entry).map(crate::sample::SourceRef::to_info)
     }
     #[cfg(not(feature = "reply-source-info"))]
     {
@@ -1048,7 +1048,7 @@ mod tests {
                                 .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
                             timestamp: s.timestamp_hint(),
                             attachment: s.attachment.map(<[u8]>::to_vec),
-                            source_info: s.source_info.cloned(),
+                            source_info: s.source_info.map(crate::sample::SourceRef::to_info),
                         });
                     }),
                 )
