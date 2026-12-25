@@ -7931,7 +7931,7 @@
 
 # A stream link's promise of room on its ring (`room-promises`), which a publish that reaches all
 # of its faces or none asks of each face, answered through the link's body: a stream's held, a
-# datagram link's the trivial one. The ring's own leg is `stream_link::tests::`'s below.
+# datagram link's what its socket takes. The ring's own leg is `stream_link::tests::`'s below.
 "wz-runtime-coop:link_body::tests:::561b2707" = "wz-runtime-coop|hook|link_body::tests::|"
 "wz-runtime-coop:link_body::tests:::561b2707 room-promises" = ""
 
