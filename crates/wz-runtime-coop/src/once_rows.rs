@@ -14,7 +14,7 @@
 use core::alloc::Layout;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 use wz_session_core::bounded::{BoundedVec, OnUse};
 
@@ -304,14 +304,19 @@ pub unsafe trait MarkedRow {
 /// blocks of its face table, each beside the place of the face's part the session's lock guards
 /// (the engine's face table, its store's stride). Whether a row is made is the row's own mark
 /// ([`MarkedRow`]), so the table keeps no column of its own: over a zeroed span no row reads made
-/// and the pages of the blocks no value was made in stay unwritten. A reader walks the rows with no
-/// lock while a value is made.
+/// and the pages of the blocks no value was made in stay unwritten. Nor is a row past the last one
+/// made read: a table of as many rows as its build admits lies in as many pages, and a mark looked
+/// at in each would map every one of them to be told nothing. A reader walks the rows with no lock
+/// while a value is made.
 pub struct BlockRows<T: MarkedRow, const N: usize> {
     /// The first row, inside the span's first block.
     first: NonNull<u8>,
     /// The bytes from one row to the next, the blocks' stride.
     stride: usize,
     count: usize,
+    /// The rows up to the last one made, at most `count`: raised by the maker once the row is
+    /// marked, and never lowered, as a value made is kept.
+    made_to: AtomicUsize,
     /// The table owns each value made in it, as a `Box` owns its value.
     _owns: PhantomData<T>,
 }
@@ -323,21 +328,28 @@ unsafe impl<T: MarkedRow + Send, const N: usize> Send for BlockRows<T, N> {}
 unsafe impl<T: MarkedRow + Send + Sync, const N: usize> Sync for BlockRows<T, N> {}
 
 impl<T: MarkedRow, const N: usize> BlockRows<T, N> {
-    /// Row `row`'s place, past the rows `None`.
+    /// Row `row`'s place, `None` from the row `end` on, which is at most the table's count.
     #[inline(always)]
-    fn at(&self, row: usize) -> Option<NonNull<T>> {
+    fn at(&self, row: usize, end: usize) -> Option<NonNull<T>> {
         // SAFETY: a row below the count lies `row` strides past the first, inside the span the
         // rows were laid in (`UnmadeBlockRows::over`), which outlives the table.
-        (row < self.count).then(|| unsafe {
+        (row < end).then(|| unsafe {
             NonNull::new_unchecked(self.first.as_ptr().add(row.wrapping_mul(self.stride)))
                 .cast::<T>()
         })
     }
 
+    /// The rows up to the last one made. A row whose making a reader was told of is short of it:
+    /// what told it came after the raise.
+    #[inline(always)]
+    fn made_to(&self) -> usize {
+        self.made_to.load(Ordering::Acquire)
+    }
+
     /// The value of row `row`, once it was made; `None` past the rows or before.
     #[inline(always)]
     pub fn get(&self, row: usize) -> Option<&T> {
-        let at = self.at(row)?;
+        let at = self.at(row, self.made_to())?;
         // SAFETY: the row's bytes are zero or a row's (`UnmadeBlockRows::over`); one read made
         // was written whole before its mark (`Self::made`), and is dropped only by the table's
         // drop, which no shared reference outlives.
@@ -360,14 +372,14 @@ impl<T: MarkedRow, const N: usize> BlockRows<T, N> {
         self.count == 0
     }
 
-    /// Every row in order, each its value once it was made.
+    /// Every row up to the last one made, in order, each its value once it was made.
     #[inline(always)]
     pub fn rows(&self) -> impl DoubleEndedIterator<Item = Option<&T>> + ExactSizeIterator {
         self.first_rows(self.count)
     }
 
-    /// The first `rows` rows in order, all of them where the table has no more, each its value once
-    /// it was made: the walk steps from row to row, so no row's place is worked out from its number.
+    /// The first `rows` rows in order, up to the last one made, each its value once it was made:
+    /// the walk steps from row to row, so no row's place is worked out from its number.
     #[inline(always)]
     pub fn first_rows(
         &self,
@@ -375,7 +387,7 @@ impl<T: MarkedRow, const N: usize> BlockRows<T, N> {
     ) -> impl DoubleEndedIterator<Item = Option<&T>> + ExactSizeIterator {
         BlockWalk {
             next: self.first.as_ptr(),
-            left: rows.min(self.count),
+            left: rows.min(self.made_to()),
             stride: self.stride,
             _table: PhantomData::<&Self>,
         }
@@ -388,8 +400,8 @@ impl<T: MarkedRow, const N: usize> BlockRows<T, N> {
 
     /// The values made, in the order of their rows, with the table held alone.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        let (first, stride) = (self.first, self.stride);
-        (0..self.count).filter_map(move |row| {
+        let (first, stride, made_to) = (self.first, self.stride, *self.made_to.get_mut());
+        (0..made_to).filter_map(move |row| {
             // SAFETY: the table is held alone, so each row is reached by this walk alone, once;
             // one read made holds a whole value.
             unsafe {
@@ -408,13 +420,16 @@ impl<T: MarkedRow, const N: usize> BlockRows<T, N> {
     /// bytes [`MarkedRow::made_at`] reads by atomic operations alone, and does not unwind; no
     /// other make of the table runs while this one does (its caller makes rows under one lock).
     pub unsafe fn made(&self, row: usize, write: impl FnOnce(NonNull<T>)) -> Option<&T> {
-        let at = self.at(row)?;
+        let at = self.at(row, self.count)?;
         // SAFETY: as `Self::get`. A row read unmade is this call's alone: no other make runs
         // (the caller's contract) and no reader reaches its value until its mark is set.
         unsafe {
             if !T::made_at(at) {
                 write(at);
                 T::mark_made(at);
+                // One maker at a time (the caller's contract), so no raise is lost.
+                self.made_to
+                    .store(self.made_to().max(row.wrapping_add(1)), Ordering::Release);
             }
             Some(at.as_ref())
         }
@@ -535,6 +550,7 @@ impl<T: MarkedRow, const N: usize> UnmadeBlockRows<T, N> {
             first: self.first,
             stride: self.stride,
             count: self.count,
+            made_to: AtomicUsize::new(0),
             _owns: PhantomData,
         }
     }
@@ -774,10 +790,7 @@ mod tests {
         // SAFETY: each block's row is aligned, zero and inside the leaked region.
         let table = unsafe { UnmadeBlockRows::<Marked<'_>, 4>::over(first, stride, 3) }.rows();
         assert_eq!(table.len(), 3, "CONTROL: the table holds its count of rows");
-        assert!(
-            table.rows().all(|row| row.is_none()),
-            "no row holds a value"
-        );
+        assert_eq!(table.rows().len(), 0, "no row holds a value");
         let drops = Cell::new(0);
         // SAFETY: `write_marked` writes a whole row but its mark, and no other make runs.
         let made = unsafe { table.made(1, |at| write_marked(at, &drops, 7)) }.expect("row 1");
@@ -798,12 +811,11 @@ mod tests {
         // A walk steps the rows from either end, no further than it is asked and than the table.
         let at = |row: Option<&Marked<'_>>| row.map(|row| core::ptr::from_ref(row).cast::<u8>());
         let made_at = Some(made.cast::<u8>());
-        assert!(table.rows().map(at).eq([None, made_at, None]));
-        assert!(table.rows().rev().map(at).eq([None, made_at, None]));
-        assert!(table.first_rows(2).map(at).eq([None, made_at]));
-        assert!(table.first_rows(2).rev().map(at).eq([made_at, None]));
+        assert!(table.rows().map(at).eq([None, made_at]));
+        assert!(table.rows().rev().map(at).eq([made_at, None]));
+        assert!(table.first_rows(1).map(at).eq([None]));
         assert_eq!(table.first_rows(0).count(), 0, "no row asked");
-        assert_eq!(table.first_rows(9).len(), 3, "no row past the table");
+        assert_eq!(table.first_rows(9).len(), 2, "no row past the last made");
         assert!(
             region[..row_at / 8]
                 .iter()
@@ -817,6 +829,33 @@ mod tests {
             1,
             "the value made is dropped once, with the table"
         );
+    }
+
+    /// No reader looks at a row past the last one made, so a walk of the table maps no page of its
+    /// other rows: a mark written behind the table's back in the last row is seen by no read of the
+    /// row and by neither walk. CONTROL: a row made before another, though after it in time, is
+    /// reached. Turned red by a walk or a read bounded by the table's count.
+    #[test]
+    fn no_reader_looks_past_the_last_row_made() {
+        let (stride, drops) = (64, Cell::new(0));
+        let (first, _region) = blocks(3, stride, 16);
+        // SAFETY: each block's row is aligned, zero and inside the leaked region.
+        let mut table = unsafe { UnmadeBlockRows::<Marked<'_>, 4>::over(first, stride, 3) }.rows();
+        // SAFETY: the row lies in the region, and nothing but the table reads it.
+        unsafe {
+            Marked::mark_made(
+                NonNull::new_unchecked(first.as_ptr().add(2 * stride)).cast::<Marked<'_>>(),
+            );
+        }
+        for row in [1, 0] {
+            // SAFETY: `write_marked` writes a whole row but its mark, and no other make runs.
+            let made = unsafe { table.made(row, |at| write_marked(at, &drops, row)) };
+            assert!(made.is_some(), "row {row} is made");
+        }
+        assert!(table.get(2).is_none(), "the last row is not looked at");
+        assert_eq!(table.rows().len(), 2);
+        assert!(table.iter().map(|row| row.value.id).eq([0, 1]), "CONTROL");
+        assert_eq!(table.iter_mut().count(), 2);
     }
 
     /// Rows of none, over no block, hold no value and refuse every make without calling it.

@@ -147,6 +147,46 @@ fn a_close_on_another_thread_waits_for_the_send_lock_a_reads_step_holds() {
     );
 }
 
+/// A read that finds the session ended by its links lets go of the links left standing, and a turn
+/// of that walk writes on a link and ends it: it waits for the send lock, which a program's put or
+/// its close on another thread may be writing on the same link under, the link keeping no hold of
+/// its own in this form. The CONTROL is the walk's end once the lock is let go. Turned red by a walk
+/// whose turn does not take the send lock (`Session::read_out_turn`): no thread stands behind the
+/// lock, and the wait for one stalls.
+#[cfg(all(
+    wz_in_place,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn the_walk_of_the_links_an_ended_session_left_waits_for_the_send_lock() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let session = &*engine;
+    let walked = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let walking = session.holding_the_send_lock_awaited(|awaited| {
+            let walking = scope.spawn(|| {
+                session.end_with_links_and_walk_them();
+                walked.store(true, Ordering::SeqCst);
+            });
+            wz_host_test_support::stall::until("the walk to wait for the send lock", awaited);
+            assert!(
+                !walked.load(Ordering::SeqCst),
+                "the walk waits for the lock a send on the link holds"
+            );
+            walking
+        });
+        walking.join().expect("the walking thread ends");
+    });
+    assert!(
+        walked.load(Ordering::SeqCst),
+        "CONTROL: the walk ends once the send lock is let go"
+    );
+}
+
 /// The session's send lock comes before every face's place (`HoldRank::SendLock`): the send lock
 /// waited for under a hold of a place fails a debug build's check of the order at once, before
 /// the wait, as a send that held a place and waited for the send lock would wait for a holder of

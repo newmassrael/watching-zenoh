@@ -58,7 +58,7 @@
 
 format = "wz-conformance-tmp"
 format_version = 2
-version = 2
+version = 3
 encoding = "cbor"
 stream_length_prefix = "u32-be"
 
@@ -66,7 +66,7 @@ stream_length_prefix = "u32-be"
 text = 255
 keyexpr = 1024
 bytes = 4096
-message = 13731
+message = 13751
 
 [[message]]
 name = "hello"
