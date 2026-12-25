@@ -9,10 +9,10 @@
 //!
 //! A plan lies in a slot of the session's room ([`PlanRoom`]), reserved at the open and sized by
 //! the session's `PLAN_SLOTS`: the operations that write at once, which the program's threads
-//! that call the session at once fill. Its entries ([`Told`]) are one owned message each, its
-//! key texts copied into the slot's text, so nothing the session's lock guards is borrowed past
-//! it. The faces its legs go to are a column of the face table ([`FaceLegs`]): each face's row
-//! holds, for each slot, the write ticket the decision took of the face and which of the plan's
+//! that call the session at once fill. Its entries are the operation's own message and the
+//! changes it tells the groups, one owned change each, its key texts copied into the slot's text,
+//! so nothing the session's lock guards is borrowed past it. The faces its legs go to are a column
+//! of the face table ([`FaceLegs`]): each face's row holds, for each slot, the write ticket the decision took of the face and which of the plan's
 //! entries the face is told. A face's writers write in the order of their tickets, so a face is
 //! told in the order of the decisions; a writer of several faces writes whichever of them is at
 //! its turn and comes back to the others, waiting on the session's one wait object between
@@ -31,7 +31,8 @@ use wz_platform::os::{self, Condvar, Mutex};
 use wz_session_core::caps;
 use wz_session_core::session_tables::DeclaredRow;
 
-use super::replay::Told;
+#[cfg(feature = "group")]
+use super::replay::Kept;
 use super::table_rows::{EngineTable, UnmadeRows};
 
 /// The entries one plan holds at most, as many as a face's word has bits for: an operation's own
@@ -75,10 +76,12 @@ impl Span {
     }
 }
 
-/// The bytes of a slot's plan: its entries and the texts they name, each read only up to what its
-/// holder wrote ([`HeldPlan`]), so any bytes are a value of it.
+/// The bytes of a slot's plan: the changes its entries tell the groups and the texts they name, each
+/// read only up to what its holder wrote ([`HeldPlan`]), so any bytes are a value of it. No byte in
+/// a build with no group, whose plans tell the operation's own message alone.
 pub(super) struct Plan {
-    entries: [MaybeUninit<Told>; PLAN_ENTRIES],
+    #[cfg(feature = "group")]
+    entries: [MaybeUninit<Kept>; PLAN_ENTRIES],
     /// The key of an entity and the rest of it after a declaration copied apart, whatever the
     /// session's longest key.
     #[cfg(feature = "group")]
@@ -88,15 +91,23 @@ pub(super) struct Plan {
 /// What an operation decided to tell the faces, owned: its entries and the texts they name.
 /// Only its slot's holder writes it, under the session's lock, and reads it as it writes the legs.
 ///
-/// How far its bytes are written lies in the hold and not beside them, so an operation that tells
-/// no face anything, as most of an open's do, touches no page of the slot.
+/// How far its bytes are written lies in the hold and not beside them, and so does which entry is the
+/// operation's own message, which borrows nothing of the session's state (a keep-alive, a lease's
+/// message) and is written as its caller made it, its link's forms resolved at the write. So an
+/// operation that tells no group a change, as a declaration of a session with no group, touches no
+/// page of the slot.
 pub(super) struct HeldPlan {
     /// The slot's bytes, this plan's alone from the take of the slot until its hold drops.
     // A pointer and not the hold's borrow: a `&mut HeldPlan` is lent to the decision for less than the
     // room's life, which a lifetime of its own here would refuse it.
+    #[cfg(feature = "group")]
     bytes: NonNull<Plan>,
-    /// How many entries were written.
+    /// How many entries it holds.
     len: usize,
+    /// The entries that are the operation's own message, one bit each, which the slot holds nothing
+    /// of.
+    #[cfg(feature = "group")]
+    own: u16,
     /// How much of the text was.
     #[cfg(feature = "group")]
     text_len: usize,
@@ -111,10 +122,15 @@ impl HeldPlan {
     /// The slot is the caller's alone, and stays so and in its place, for as long as the plan is
     /// used.
     unsafe fn over(place: &PlanPlace) -> Self {
+        #[cfg(not(feature = "group"))]
+        let _ = place;
         Self {
             // SAFETY: a cell's pointer is not null.
+            #[cfg(feature = "group")]
             bytes: unsafe { NonNull::new_unchecked(place.get()) }.cast(),
             len: 0,
+            #[cfg(feature = "group")]
+            own: 0,
             #[cfg(feature = "group")]
             text_len: 0,
             whole: None,
@@ -130,6 +146,7 @@ impl HeldPlan {
     }
 
     /// The slot's bytes, to write.
+    #[cfg(feature = "group")]
     fn bytes_mut(&mut self) -> &mut Plan {
         // SAFETY: as in `Self::bytes`, the plan borrowed alone.
         unsafe { self.bytes.as_mut() }
@@ -176,23 +193,46 @@ impl HeldPlan {
         unsafe { core::str::from_utf8_unchecked(&*(core::ptr::from_ref(bytes) as *const [u8])) }
     }
 
+    /// Put the operation's own message last in the plan: its index, or `None` where the plan holds
+    /// every entry it can.
+    fn push_own(&mut self) -> Option<usize> {
+        let index = self.len;
+        if index >= PLAN_ENTRIES {
+            return None;
+        }
+        self.len = index.saturating_add(1);
+        #[cfg(feature = "group")]
+        {
+            self.own |= 1 << index;
+        }
+        Some(index)
+    }
+
+    /// Whether the entry at `index` is the operation's own message.
+    #[cfg(all(feature = "group", feature = "queryable"))]
+    pub(super) fn is_own(&self, index: usize) -> bool {
+        self.own & (1 << index) != 0
+    }
+
     /// Put `told` last in the plan: its index, or `None` where the plan holds every entry it can.
-    fn push(&mut self, told: Told) -> Option<usize> {
+    #[cfg(feature = "group")]
+    fn push(&mut self, told: Kept) -> Option<usize> {
         let index = self.len;
         self.bytes_mut().entries.get_mut(index)?.write(told);
         self.len = index.saturating_add(1);
         Some(index)
     }
 
-    /// The entry at `index`, while the plan holds one there.
+    /// The change the entry at `index` tells the groups: `None` for the operation's own message, and
+    /// where the plan holds no entry there.
     #[cfg(feature = "group")]
-    pub(super) fn entry(&self, index: usize) -> Option<&Told> {
+    pub(super) fn entry(&self, index: usize) -> Option<&Kept> {
         let entry = self
             .bytes()
             .entries
             .get(index)
-            .filter(|_| index < self.len)?;
-        // SAFETY: every entry before `len` was written by `push`.
+            .filter(|_| index < self.len && self.own & (1 << index) == 0)?;
+        // SAFETY: every entry before `len` but the operation's own was written by `push`.
         Some(unsafe { entry.assume_init_ref() })
     }
 }
@@ -627,16 +667,21 @@ impl<'a> Draft<'a> {
         }
     }
 
-    /// Put an entry in the plan, `told` writing its message with the texts it copies: its index,
-    /// or `None` where the plan has no room for it, which tells it to no face now.
-    pub(super) fn entry(
+    /// Put the operation's own message in the plan, which its caller hands the plan's write: its
+    /// entry's index, or `None` where the plan has no room for it, which tells it to no face now.
+    pub(super) fn own(&mut self) -> Option<usize> {
+        self.plan.push_own()
+    }
+
+    /// Put a change in the plan, `told` writing it with the texts it copies: its entry's index, or
+    /// `None` where the plan has no room for it, which tells it to no group now.
+    #[cfg(feature = "group")]
+    pub(super) fn change(
         &mut self,
-        told: impl FnOnce(&mut HeldPlan) -> Option<Told>,
+        told: impl FnOnce(&mut HeldPlan) -> Option<Kept>,
     ) -> Option<usize> {
-        #[cfg(feature = "group")]
         let text_len = self.plan.text_len;
         let entry = told(self.plan).and_then(|told| self.plan.push(told));
-        #[cfg(feature = "group")]
         if entry.is_none() {
             // What the message copied before it found no room goes with it.
             self.plan.text_len = text_len;
@@ -694,11 +739,12 @@ mod tests {
     }
 
     /// A room made over other bytes writes none of its plans, nor does a take, whose plan is empty
-    /// whatever its slot holds: a slot's bytes are written by the first entry put in its plan, and
-    /// no other's with them. Turned red by a making or a take that writes a slot, by a plan whose
-    /// words are read off its slot, or by a word of the room left unwritten.
+    /// whatever its slot holds, nor the operation's own message put in it: a slot's bytes are written
+    /// by the first change its plan copies, and no other's with them. Turned red by a making, a take
+    /// or an own message that writes a slot, by a plan whose words are read off its slot, or by a
+    /// word of the room left unwritten.
     #[test]
-    fn a_room_writes_a_slot_as_an_entry_is_put_in_its_plan_and_not_before() {
+    fn a_room_writes_a_slot_as_a_change_is_put_in_its_plan_and_not_before() {
         const OTHER: u8 = 0xa5;
         let mut place = Box::<PlanRoom>::new_uninit();
         // SAFETY: the box's place is valid for writes of its size.
@@ -737,14 +783,28 @@ mod tests {
         #[cfg(feature = "group")]
         assert_eq!(slot.plan().text_len, 0);
         assert!((0..caps::PLAN_SLOTS).all(untouched), "the take wrote one");
-        let own = Draft::new(&mut slot, LegsOf::over(&(), |_, _| None)).entry(|_| Some(Told::Own));
+        let own = Draft::new(&mut slot, LegsOf::over(&(), |_, _| None)).own();
         assert_eq!((own, slot.plan().len), (Some(0), 1));
-        drop(slot);
-        assert!(!untouched(0), "CONTROL: a slot written is told apart");
         assert!(
-            (1..caps::PLAN_SLOTS).all(untouched),
-            "another's was written"
+            (0..caps::PLAN_SLOTS).all(untouched),
+            "the own message wrote"
         );
+        #[cfg(feature = "group")]
+        {
+            #[cfg(feature = "queryable")]
+            assert!(slot.plan().is_own(0));
+            assert!(slot.plan().entry(0).is_none(), "no change of the groups");
+            let change = Draft::new(&mut slot, LegsOf::over(&(), |_, _| None))
+                .change(|_| Some(Kept::KeyexprGone(3)));
+            assert_eq!(change, Some(1));
+            assert!(matches!(slot.plan().entry(1), Some(Kept::KeyexprGone(3))));
+            assert!(!untouched(0), "CONTROL: a slot written is told apart");
+            assert!(
+                (1..caps::PLAN_SLOTS).all(untouched),
+                "another's was written"
+            );
+        }
+        drop(slot);
     }
 
     /// A text copied into a plan reads back whole and by its tail, and one past the plan's room is

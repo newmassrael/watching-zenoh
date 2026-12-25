@@ -1476,7 +1476,7 @@ stops it is not bytes, which come to under 7,000 for the two sessions, but two t
 | the first link's bytes are read where the queue holds them | the receive buffer is written only where a frame wraps round the queue's end | 2,064 B of the run, and a copy of each batch |
 | the pools' first slot ends where the run starts, and the queue starts where the run ends | the run's two ends each take a table | a page a session |
 | the application's rows end where the keys start | as now | |
-| a plan's three words lie in the hold of the operation that took its slot | the slot itself is written by an operation that says something | a page a session, several threads |
+| a plan's words, and which entry is the operation's own message, lie in the hold of the operation that took its slot | the slot itself is written by an operation that tells a group a change | a page a session, several threads |
 | a field the open leaves zero lies past the run | rule 3 of section 8.18 | about 1,000 B |
 
 The run's bytes, where a page is 4,096:
