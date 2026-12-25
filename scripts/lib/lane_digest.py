@@ -5771,16 +5771,35 @@ _CRATE_REACH: dict[tuple[str, str, bytes, str], tuple["_CrateReach", tuple]] = {
 
 class _CrateReach(NamedTuple):
     """What every part of one crate of an `INPUT_PARTED` lane reads alike: of the whole lane's
-    files, those of the crate's closure and those outside every local package (`files`), with
-    the closure's gitlinks and lock, the root of its workspace, the crate's own sources under
-    `src/` and what each of them says (`doc_part_sources.facts`). A part then only leaves out
-    the sources its feature does not select."""
+    files, those of the crate's closure, those they name (`lane_graph.named_reach`) and those
+    outside every local package that something other than a build made an input (`_not_built`)
+    (`files`), with the closure's gitlinks and lock, the root of its workspace, the crate's own
+    sources under `src/` and what each of them says (`doc_part_sources.facts`). A part then only
+    leaves out the sources its feature does not select."""
     root: str
     files: frozenset[str]
     links: dict[str, str]
     lock: list[str]
     sources: frozenset[str]
     facts: dict
+    #: the sources whose names decided `files`
+    reads: frozenset[str]
+
+
+def _not_built(ctx: Ctx, a: Analysis) -> Callable[[str], bool]:
+    """Whether an input of the analysis `a` is one for more than the build of a package (`Analysis.why`):
+    a text names it or a directory above it, the entry declares it, the lane asks cargo about the
+    graph it is read for or runs cargo fmt over it, or it is the dispatch script."""
+    places = {k[len("named:"):] for k in a.why if k.startswith("named:")}
+    held = {RUNCI}
+    for k in a.why:
+        if k.startswith("glob:"):
+            held.update(ctx.tree.glob(k[len("glob:"):]))
+    if "graph" in a.why:
+        held |= lane_graph.manifest_inputs(ctx.tree)[0]
+    if "format" in a.why:
+        held |= lane_graph.format_inputs(ctx.tree)[0]
+    return lambda path: "" in places or path in held or lane_graph._held(path, places)
 
 
 def _locally(ctx: Ctx) -> Callable[[str], bool]:
@@ -5818,14 +5837,18 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
 
     def made() -> _CrateReach:
         reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
-        local = _locally(ctx)
+        local, other = _locally(ctx), _not_built(ctx, whole)
+        kept = whole.files & reach
+        named, named_links = lane_graph.named_reach(tree, ctx.spaces, kept, whole.views)
         dirs = ctx.spaces[root].packages[key].dirs
         sources = frozenset(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
         # A member's part keeps every source, so what each says is never asked.
         read = {} if by_member else doc_part_sources.facts({p: tree.text(p) or "" for p in sorted(sources)})
-        return _CrateReach(root, frozenset(p for p in whole.files if p in reach or not local(p)),
-                           {p: c for p, c in whole.links.items() if p in reach_links},
-                           sorted({f"{root}: {e}" for e in reach_lock}), sources, read)
+        return _CrateReach(root, frozenset(p for p in whole.files
+                                           if p in kept or p in named or (not local(p) and other(p))),
+                           {p: c for p, c in whole.links.items() if p in reach_links or p in named_links},
+                           sorted({f"{root}: {e}" for e in reach_lock}), sources, read,
+                           frozenset(p for p in kept | named if p.endswith((".rs", ".py"))))
 
     return git_tree.kept(_CRATE_REACH, memo, made), feature
 
@@ -6050,12 +6073,12 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str,
             whole: Analysis) -> tuple[Analysis, frozenset[str], frozenset[str]]:
     """(the analysis of a part `<crate>.<feature>` of an `INPUT_PARTED` lane, the paths whose
     content decided it and those whose text did, as `_NarrowedAt` has them): the lane's whole
-    analysis less what the part does not read. The part builds the crate alone, so of the files of local
-    packages it keeps the crate's closure (`lane_graph.inputs`), and of the crate's own sources
-    under `src/` those `doc_part_sources.selected` names for the feature, or every one for a
+    analysis less what the part does not read. The part builds the crate alone, so of the files the
+    lane's builds read it keeps the crate's closure (`lane_graph.inputs`) and what that names, and of
+    the crate's own sources under `src/` those `doc_part_sources.selected` names for the feature, or every one for a
     part `<crate>` of a lane of `runci_plan.CRATE_PARTED`; its gitlinks and its lock are the
     closure's. Everything else of the lane's key (its scripts, its definitions, the files outside
-    every local package) is the whole lane's."""
+    every local package that its texts name) is the whole lane's."""
     if lane in runci_plan.LEG_TABLE_PARTED:
         return _leg_narrow(ctx, lane, part, whole)
     if lane in runci_plan.PRODUCT_PARTED:
@@ -6069,7 +6092,7 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str,
     return (Analysis(whole.runci, whole.scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
                      {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via,
                      whole.probes),
-            frozenset(), frozenset(crate.facts))
+            crate.reads, frozenset(crate.facts))
 
 
 def analyse_all(ctx: Ctx, wanted: list[tuple[str, str | None]]) -> None:
@@ -8748,7 +8771,8 @@ def named_reads(root: Path, rev: str, unit: str) -> dict[str, dict]:
     first ("" is the tree): of each, how many of the tree's files it holds and the texts that name
     it, each with the text whose reading led there. A unit that names the tree is moved by every
     change of it, though nothing of it is unread; what to narrow is what names it. A directory under
-    another listed is left out. `files`: the files named one by one, by the text that names them."""
+    another listed is left out. `files`: the files named one by one, by the text that names them.
+    `others`: the inputs no text names, by what made them inputs (`_origin`)."""
     ctx = context(root, rev)
     a = _job_analysis(ctx, unit)[0] if unit.startswith(JOB_UNIT) else analyse(ctx, *_split_id(unit))
     named = {k[len("named:"):]: v for k, v in a.why.items() if k.startswith("named:")}
@@ -8762,7 +8786,9 @@ def named_reads(root: Path, rev: str, unit: str) -> dict[str, dict]:
     return {"directories": {d: {"files": held[d], "named by": sorted(named[d])}
                             for d in sorted(dirs, key=lambda d: (-held[d], d))
                             if not any(o != "" and d.startswith(o + "/") for o in dirs)},
-            "files": {text: sorted(paths) for text, paths in sorted(files.items())}}
+            "files": {text: sorted(paths) for text, paths in sorted(files.items())},
+            "others": {why: {"files": len(paths), "first": paths[:5]} for why, paths in _grouped_origins(
+                ctx, a, sorted(p for p in a.files if f"named:{p}" not in a.why)).items()}}
 
 
 #: What a job builds that its steps do not say where this reader cannot read them, one entry a job.
@@ -9282,6 +9308,21 @@ def _origin(a: Analysis, path: str, graph: Callable[[], set[str]]) -> str:
     return "no reading of this analysis names it"
 
 
+def _grouped_origins(ctx: Ctx, a: Analysis, paths: Iterable[str]) -> dict[str, list[str]]:
+    """`paths` by what made each an input of `a` (`_origin`), in their order."""
+    held: list[set[str]] = []
+
+    def graph() -> set[str]:
+        if not held:
+            held.append(lane_graph.manifest_inputs(ctx.tree)[0])
+        return held[0]
+
+    grouped: dict[str, list[str]] = {}
+    for path in paths:
+        grouped.setdefault(_origin(a, path, graph), []).append(path)
+    return grouped
+
+
 def _origin_lines(root: Path, rev: str, lane_id: str, decls_from: str | None, paths: list[str]) -> list[str]:
     """For `explain`: what made each of `paths` an input of the unit at `rev`, the paths of one
     reason on one line; none where the unit is opaque there."""
@@ -9293,18 +9334,8 @@ def _origin_lines(root: Path, rev: str, lane_id: str, decls_from: str | None, pa
         return []
     if a.opaque:
         return []
-    held: list[set[str]] = []
-
-    def graph() -> set[str]:
-        if not held:
-            held.append(lane_graph.manifest_inputs(ctx.tree)[0])
-        return held[0]
-
-    grouped: dict[str, list[str]] = {}
-    for path in paths:
-        grouped.setdefault(_origin(a, path, graph), []).append(path)
     return [f"    {why}: {', '.join(items[:5])}" + (f" and {len(items) - 5} more" if len(items) > 5 else "")
-            for why, items in grouped.items()]
+            for why, items in _grouped_origins(ctx, a, paths).items()]
 
 
 def _explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvReader | None) -> str:
@@ -10085,6 +10116,10 @@ def selftest() -> int:
                                "scripts/far.sh": "ls docs/\n"})
             named_w = named_reads(fxj.root, wide, job_unit("w.yml", "plain"))
             got_w = named_w["directories"]
+            # Red if an input no text names by its path has no origin said, or one named is said again.
+            expect("what else made an input of a file is said",
+                   any("under .github/actions/act/" in why and said["files"] == 2 for why, said in named_w["others"].items())
+                   and not any("deploy/table.json" in said["first"] for said in named_w["others"].values()), named_w["others"])
             expect("a file a unit's text names is said under that text",
                    "deploy/table.json" in named_w["files"].get("scripts/job.sh", []), named_w["files"])
             expect("a directory a unit reads whole is said with its files and the text that names it",
@@ -11146,6 +11181,21 @@ def selftest() -> int:
         def dm(rev: str, unit: str) -> str:
             return digest(fx5.root, rev, unit, env_reader=reader)
 
+        # What a source names outside every package, by who names it: the lane's build of every
+        # member reads all three, a part of one member its own and what the lane's text names.
+        texts = {"captures/app.txt": "a\n", "captures/core.txt": "c\n", "captures/lane.txt": "l\n",
+                 "crates/app/src/main.rs": 'const A: &str = include_str!("../../../captures/app.txt");\nfn main() {}\n',
+                 "crates/core/src/b.rs": 'pub const C: &str = include_str!("../../../captures/core.txt");\n',
+                 RUNCI: member_files[RUNCI].replace("layer_w_workspace() {\n",
+                                                    "layer_w_workspace() {\n    cat captures/lane.txt\n")}
+        named = fx5.commit(texts, None)
+        after = {who: fx5.commit({**texts, f"captures/{who}.txt": "moved\n"}, None) for who in ("app", "core", "lane")}
+        moved = {who: sorted(m for m in ("app", "core") if dm(named, f"C1bz:{m}") != dm(rev, f"C1bz:{m}"))
+                 for who, rev in after.items()}
+        # Red if a part of one member reads what another member's source names (every part would run
+        # on a change of it), or leaves out what its own closure or the lane's text names.
+        expect("a member's part reads what its closure or the lane names outside the packages, and no other member's",
+               moved == {"app": ["app"], "core": ["app", "core"], "lane": ["app", "core"]}, moved)
         got = {
             "a source of the crate that gates nothing moves the member's part":
                 dm(start, "C1bz:core") != dm(plain_b, "C1bz:core"),
