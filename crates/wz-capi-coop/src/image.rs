@@ -230,6 +230,16 @@ impl AheadBlock {
         self.another.get()
     }
 
+    /// The byte `at` bytes into the block.
+    ///
+    /// # Safety
+    /// The block is longer than `at`.
+    #[cfg(wz_links_lent)]
+    pub(crate) unsafe fn byte_at(&self, at: usize) -> NonNull<u8> {
+        // SAFETY: the caller's.
+        unsafe { self.hold.kept().cast::<u8>().add(at) }
+    }
+
     /// Where the engine of an image of `S` and `E` taken in this block is written
     /// ([`Taken::engine`]).
     pub(crate) fn engine_at<S: ZeroEmpty, E: RetiresFirst>(&self) -> NonNull<E> {
