@@ -1266,7 +1266,8 @@ _runci_leg() {
 # read stream goes into a file the reader follows, not a pipe: a process the leg leaves behind
 # with it open neither keeps the leg waiting nor dies writing to a pipe nobody reads; where both
 # streams go to one place they share one file, so their order is the order written. The command is
-# given none of the descriptors the ledger holds its own streams on. Returns the
+# given none of the descriptors the ledger holds its own streams on. A command that ends this shell
+# ends the reader too, by `--shell`: the reader holds the run's log. Returns the
 # command's status, and sets `_RUNCI_LEG_READ` to `over` for a leg past its budget (the reader's
 # status 3, `leg_output.OVER`), `unread` for one whose output the reader did not pass, else empty.
 #   _runci_leg_read <lane> <leg> <stdout read: 0|1> <stderr read: 0|1> <command...>
@@ -1293,7 +1294,7 @@ _runci_leg_read() {
         return "$_rl_rrc"
     fi
     _rl_rhow=(--follow --lane "$_rl_rlane" --leg "$_rl_rleg" --budget "$_RUNCI_LEGS_BUDGET"
-              --done "$_rl_rdir/done")
+              --done "$_rl_rdir/done" --shell "$BASHPID")
     if [[ -n "${_RUNCI_LANE_DIAGNOSTICS:-}" ]]; then
         _rl_rhow+=(--diagnostics "$_RUNCI_LANE_DIAGNOSTICS")
     fi
@@ -1535,6 +1536,11 @@ _runci_legs_run_held() {
                 break
             fi
             _rl_leg="${_RUNCI_LEGS_HELD[_rl_shown]}"
+            # Its words stand under its name: the legs shown before it ended long ago, so their
+            # lines of the ledger do not part what they wrote from what this one did.
+            if [[ -s "$_rl_dir/$_rl_shown.out" || ! "$_rl_word" =~ ^(0|absent:.*|after:.*)$ ]]; then
+                echo "  ${_rl_lane} leg ${_rl_leg} wrote:" >&"$_RUNCI_LEGS_OUT"
+            fi
             if [[ -s "$_rl_dir/$_rl_shown.out" ]]; then
                 cat "$_rl_dir/$_rl_shown.out" >&"$_RUNCI_LEGS_OUT"
             fi
@@ -1866,6 +1872,9 @@ _runci_legs_selftest() {
     _rl_expect "one skipped is said there too" "runci legs skipped: FX after-red" "$_rl_out"
     _rl_expect "and one whose call sends its streams elsewhere" "runci legs passed: FX quiet" "$_rl_out"
     _rl_out="$(grep -v '^runci legs [a-z]*: FX [a-z-]*$' <<<"$_rl_out")"
+    _rl_expect "what a leg wrote stands under its name" $'  FX leg quick wrote:\nsecond\n  FX leg red wrote:\n  FX FAIL: leg red' "$_rl_out"
+    _rl_refuse "one that wrote nothing and passed has no such line" "leg quiet wrote" "$_rl_out"
+    _rl_out="$(grep -v '^  FX leg [a-z-]* wrote:$' <<<"$_rl_out")"
     _rl_expect "legs at a width are shown in the order declared, a slow one first" \
         $'first\nsecond\n  FX FAIL: leg red exited 1\n  FX leg after-red skipped: depends on red\n  FX leg after-skip skipped: depends on after-red\nthird\n' \
         "$_rl_out"
@@ -5521,6 +5530,7 @@ layer_c0_test_discipline() {
     # of a landing with its first parent, the walk of main and the record, on synthetic input.
     _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
     _runci_leg size_image.selftest -- python3 scripts/lib/size_image.py --selftest
+    _runci_leg size_inputs.selftest -- python3 scripts/lib/size_inputs.py --selftest
     _runci_leg ship_image.selftest -- python3 scripts/lib/ship_image.py --selftest
     _runci_leg landing_size.selftest -- python3 scripts/lib/landing_size.py --selftest
     # Two installs of the pinned host C compiler, whose bytes a size reading's fingerprint holds, are
@@ -28712,10 +28722,10 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}another_cookie_opens_a_session_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
-    _runci_leg a-first-after-a-gap-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a First after a gap is kept or lost as its original does" \
+    _runci_leg a-first-after-a-gap-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a First after a gap is lost on zenoh-pico alone" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_first_after_a_gap_is_kept_or_lost_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_first_after_a_gap_is_lost_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
     _runci_leg a-message-at-and-past-the-rejoin-bound --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a message past the rejoin bound is kept as its original does" \
         cargo test -p wz-integration-tests \

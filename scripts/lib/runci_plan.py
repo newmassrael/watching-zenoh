@@ -267,11 +267,12 @@ line moves the lanes hosted CI moved and no others, the plan line of every other
 it was, and a lane run by two jobs, one in the image and one not, is refused rather than planned
 in one of them.
 
-Every unit names the same `exclusive` token. A hosted job has a machine to
-itself; the lanes were written for that, and some of them bind fixed ports and
-fixed paths. Until a unit runs in an image and a network of its own (RFC 0034),
-two lanes do not share a machine at once, nor two parts of one lane. The
-parallelism is across machines.
+Every unit names the same `exclusive` token, so no two units of this plan run at
+once on a machine, nor two parts of one lane: the parallelism is across
+machines. A hosted job has a machine to itself, and the lanes were written for
+that. bx gives a run a loopback and a `/tmp` of its own, and the units of one run
+share those and the tree's build directories. The turns after a landing name
+what each unit of theirs shares instead (`SHARES` of postsubmit_forms.py).
 
 The list is the dispatch table, in its order, and nothing else: every lane of
 the table is wired into hosted CI (`unwired_lane_lint.py`), so the table is the

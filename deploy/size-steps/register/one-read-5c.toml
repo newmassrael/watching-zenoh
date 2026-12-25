@@ -1,0 +1,17 @@
+title = "one read, step 5c: one body serves the session's entry and one leads a pass, for every table"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "branch"
+branch = "rxs-5c2-1226"
+change = "I9a95f81819f3cfcb0fd63989e5651ab2aa8dd4a6"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# A step of the replacement one-read, judged where that is complete (note 6.1). Images read over main d4ae4cb2cb7, RAM 0
+# in each. nostd gives back what the fix of a single read cost it in 5b: zp_spin_once -28, which no longer goes through
+# zp_read's entry, and the rest of its read. pdef, api and ship hold none of the second bodies this step deletes: those are
+# built for links of the program's transport and for a session of one face whose reads lead and follow.
+# Owed to 5d, from 5a: pdef 96 and api 144.
+measured = ["nostd=-144", "pdef=+0", "api=+0", "ship=+0"]
+deletes = ["Session::serve_stepped", "Session::pass_reading", "Session::step_due", "lead_read of a session of one face", "step_lent of a session of one face", "Session::row_turn as a call in one thread"]
+after = ["one-read-5b"]

@@ -458,6 +458,7 @@ use crate::tick::{RouterClock, Tick};
 use test_engine::SessionFaces;
 use wz_node_time::node_clock::ForwardStamp;
 use wz_session_core::encoded_push::{RelayPush, Rewrite};
+use wz_session_core::few::Few;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::region_partition::{region_of, RemoteFacts, SouthPartition};
 use wz_session_core::routed_push::RoutedPush;
@@ -515,7 +516,7 @@ use face_runtime::FaceRuntime;
 use face_seats::{FaceSeat, LeftSeat};
 use face_table::{Face, FaceRowRef, FaceTable};
 mod held_route;
-use held_route::{AliasRoutes, HeldFaceContext, LiteralPush, SharedCarrier};
+use held_route::{AliasRoutes, HeldFaceContext, LiteralPush, NamedAlias, SharedCarrier};
 
 /// The client leg's routes of a broker hat, each naming its faces by the seats they are held in.
 type HeldClientRoutes<L> = ClientRoutes<FaceSeat, L>;
@@ -2035,60 +2036,10 @@ struct Snapshot<P: DeclPlane> {
 /// north and the few south regions it serves.
 const INLINE_REGIONS: usize = 4;
 
-/// A value for each of some regions, in the order they were pushed: inline up to
-/// [`INLINE_REGIONS`], on the heap past them. Every declaration takes a snapshot of its plane's
-/// fold per mesh region, and on a node of a few mesh regions that allocates nothing.
-enum RegionValues<V> {
-    Inline {
-        len: usize,
-        slots: [(Region, Option<V>); INLINE_REGIONS],
-    },
-    Heap(Vec<(Region, Option<V>)>),
-}
-
-impl<V: Copy> Default for RegionValues<V> {
-    fn default() -> Self {
-        Self::Inline {
-            len: 0,
-            slots: [(Region::North, None); INLINE_REGIONS],
-        }
-    }
-}
-
-impl<V: Copy> RegionValues<V> {
-    fn push(&mut self, entry: (Region, Option<V>)) {
-        match self {
-            Self::Inline { len, slots } if *len < INLINE_REGIONS => {
-                slots[*len] = entry;
-                *len += 1;
-            }
-            Self::Inline { len, slots } => {
-                let mut heap = Vec::with_capacity(2 * INLINE_REGIONS);
-                heap.extend_from_slice(&slots[..*len]);
-                heap.push(entry);
-                *self = Self::Heap(heap);
-            }
-            Self::Heap(heap) => heap.push(entry),
-        }
-    }
-
-    fn as_slice(&self) -> &[(Region, Option<V>)] {
-        match self {
-            Self::Inline { len, slots } => &slots[..*len],
-            Self::Heap(heap) => heap,
-        }
-    }
-}
-
-impl<V: Copy> FromIterator<(Region, Option<V>)> for RegionValues<V> {
-    fn from_iter<I: IntoIterator<Item = (Region, Option<V>)>>(entries: I) -> Self {
-        let mut values = Self::default();
-        for entry in entries {
-            values.push(entry);
-        }
-        values
-    }
-}
+/// A value for each of some regions, in the order they were pushed. Every declaration takes a
+/// snapshot of its plane's fold per mesh region, and on a node of a few mesh regions that allocates
+/// nothing.
+type RegionValues<V> = Few<(Region, Option<V>), INLINE_REGIONS>;
 
 /// A [`Snapshot`] of a change that moves the contribution of one hat alone, the `owner`'s, as a
 /// face's declaration or withdrawal does, for a plane whose fold is of its holders'
@@ -2282,7 +2233,7 @@ impl GroupMember {
 /// it declares at first. A clone is what a version that writes this face needs
 /// ([`Tables::face_mut`]).
 #[derive(Clone)]
-struct RouterFaceState<L: RouterEngine> {
+struct RouterFaceState {
     /// The graph link in the face's tier-net, or `None` for a held face (a
     /// Client, or a Router/Peer whose routing zid never surfaced).
     ///
@@ -2296,6 +2247,10 @@ struct RouterFaceState<L: RouterEngine> {
     /// shape the retired single-net forwarder's face state had
     /// (`hashbrown` to match `resolve_wireexpr`'s table type).
     keyexpr_table: hashbrown::HashMap<u64, String>,
+    /// The keys the node's session declared to the face's peer before the router held the face
+    /// (`taken_over`), by the ids the peer names them by; `None` for a peer it declared none to.
+    /// The router declares no key to a face, so nothing is added.
+    named_before: Option<Arc<hashbrown::HashMap<wz_session_core::wire_id::ExprId, String>>>,
     /// Whether the face has ended its initial declarations: the `DeclareFinal` of
     /// [`INITIAL_INTEREST_ID`] came in from it. Two peers that meet north-bound each push what
     /// they hold when a face comes up and end it with that message (`zenoh/src/net/routing/hat/peer/mod.rs`
@@ -2304,20 +2259,24 @@ struct RouterFaceState<L: RouterEngine> {
     /// the link came up is held when the program can declare anything
     /// ([`FaceRouter::initial_declares_pending`]). Set by the arrival, never by a timer.
     initial_final: bool,
-    /// The client legs of the routes of this face's Puts that named one of its aliases with no
-    /// suffix, by the alias ([`AliasRoutes`]). Shared by every version of the tables that holds
-    /// these aliases, and given anew when they change ([`OnTables::absorb_keyexpr_declaration`]).
-    alias_routes: Arc<AliasRoutes<L>>,
+    /// How often the aliases above changed ([`OnTables::absorb_keyexpr_declaration`]): the legs the
+    /// face keeps for them ([`AliasRoutes`]) are of one count alone.
+    aliases_changed: u64,
 }
 
 impl<'a, F: FaceIo, L: RouterEngine> Face<'a, F, L> {
     /// The spaces a key the face's peer sends is read in: the peer's declarations on the link,
     /// then the dictionary of key ids every node shares when the link holds one, and the build's
     /// key table where the link agreed it, for an id the peer did not declare. The router
-    /// declares no key expression to a face, so an `M=0` id can name only one of those.
+    /// declares no key expression to a face, so an `M=0` id can name only one of those, or a key
+    /// the node's session declared to the peer before the router held the face.
     fn key_spaces(self) -> MappingSpaces<'a, wz_session_core::bounded::Heap> {
-        let spaces = MappingSpaces::peer_only(&self.facts.keyexpr_table)
-            .reading_key_table(self.runtime.key_table);
+        let theirs = &self.facts.keyexpr_table;
+        let spaces = match &self.facts.named_before {
+            Some(ours) => MappingSpaces::with_own(theirs, &**ours),
+            None => MappingSpaces::peer_only(theirs),
+        }
+        .reading_key_table(self.runtime.key_table);
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = self.runtime.key_form.ids() {
             return spaces.with_shared(ids);
@@ -2490,9 +2449,8 @@ fn classify_inbound<F: FaceIo, L: RouterEngine>(
     }
 }
 
-/// The legs a face keeps for its aliases ([`AliasRoutes`]), and the alias a Put named, by the key
-/// the face's alias table holds it under.
-type AliasOf<'a, L> = (&'a AliasRoutes<L>, u64);
+/// The legs a face keeps for its aliases ([`AliasRoutes`]), and the alias a Put named.
+type AliasOf<'a, L> = (&'a AliasRoutes<L>, NamedAlias);
 
 /// A Put's key as the face it came from resolves it: the text, and the alias the Put named when it
 /// named one of the face's with no suffix ([`RoutedKey`]).
@@ -3381,9 +3339,9 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     #[cfg(feature = "routing-accept")]
     links: Arc<wz_session_core::link_admission::LinkRegistry<L::Runtime>>,
     /// The sessions this router holds, as far as closing the newest of them for capacity needs
-    /// them (see [`shed`]). Behind a lock and not in [`faces`](Self#structfield.faces), so that
+    /// them (see [`shed`]), once a capacity control asked for them. Behind a lock and not in [`faces`](Self#structfield.faces), so that
     /// the capacity control, a task of the control runtime, can shed while the loop is starved.
-    shed_registry: Arc<shed::ShedRegistry<F, L>>,
+    shed_registry: std::sync::OnceLock<Arc<shed::ShedRegistry<F, L>>>,
     /// R2639 — the gossip AUTOCONNECT policy, part of the residual that named
     /// `gossip` / `gossip_multihop` / `gossip_target` / `AutoConnect` as never
     /// wired into this forwarder's nets.
@@ -3963,8 +3921,17 @@ const TABLE_READS_PER_GUARD: usize = 64;
 
 /// How a log line names the remote node of a face: its zid as zenoh prints it, or `-` for a face
 /// whose peer has not told one (a client that never surfaced an id).
-fn peer_label(zid: Option<Zid>) -> String {
-    zid.map_or_else(|| "-".to_owned(), |zid| zid.to_string())
+fn peer_label(zid: Option<Zid>) -> impl std::fmt::Display {
+    struct Label(Option<Zid>);
+    impl std::fmt::Display for Label {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match &self.0 {
+                Some(zid) => std::fmt::Display::fmt(zid, f),
+                None => f.write_str("-"),
+            }
+        }
+    }
+    Label(zid)
 }
 
 /// What a log line calls a message by: the kind of network message, which is what tells a wait on a
@@ -4166,7 +4133,7 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
 
     /// What this version says of face `id`, for writing: copied first if another version of the
     /// tables shares it. What the face is at run time is one either way.
-    fn face_mut(&mut self, id: FaceId) -> Option<&mut RouterFaceState<L>> {
+    fn face_mut(&mut self, id: FaceId) -> Option<&mut RouterFaceState> {
         self.faces.get_mut(&id)
     }
 
@@ -5197,6 +5164,7 @@ router_entry_points! { on_tables_mut:
     fn unregister_local_queryable(&self, keyexpr: &str) -> bool;
     fn unregister_local_subscriber(&self, keyexpr: &str) -> bool;
     fn set_self_locators(&self, locators: Vec<String>);
+    fn shed_registry(&self) -> Arc<ShedRegistry<F, L>>;
 }
 
 router_entry_points! { on_tables:
@@ -5237,7 +5205,6 @@ router_entry_points! { on_tables:
     fn initial_declarations_owed(&self, id: FaceId) -> Option<bool>;
     fn autoconnects_pending(&self) -> usize;
     fn data_seen(&self) -> usize;
-    fn shed_registry(&self) -> Arc<ShedRegistry<F, L>>;
     fn data_sent(&self) -> usize;
     #[cfg(feature = "transport-shm")]
     fn shm_unnegotiated_dropped(&self) -> usize;
@@ -5952,7 +5919,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             let keeps_draft_routes = on.tables.keeps_draft_routes;
             let tables: &mut Tables<F, L> = &mut on.tables;
             let keys = Arc::make_mut(&mut tables.keys);
-            tables.hats = regions_of(node_mode, &partition)
+            let regions = regions_of(node_mode, &partition);
+            tables.faces.serve(&regions);
+            tables.hats = regions
                 .into_iter()
                 .map(|region| {
                     let hat =
@@ -6161,12 +6130,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     ) -> Self {
         let epoch_us = clock();
         let mut tree = KeyTree::new(keys);
+        let regions = regions_of(node_mode, &SouthPartition::Auto);
         Self {
             // Shared as the snapshot's `routing-table-sharing` value says; a test names the other
             // value with [`Self::with_table_sharing`].
             tables: Arc::new(C::new(
                 Tables {
-                    hats: regions_of(node_mode, &SouthPartition::Auto)
+                    faces: FaceTable::new(&regions),
+                    hats: regions
                         .into_iter()
                         .map(|region| {
                             let hat =
@@ -6177,7 +6148,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     node_mode,
                     partition: SouthPartition::Auto,
                     keeps_draft_routes: false,
-                    faces: FaceTable::new(),
                     #[cfg(feature = "resource-snapshot")]
                     receive_ledger: Default::default(),
                     joined_links: Arc::new(HashMap::new()),
@@ -6221,7 +6191,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     &wz_session_core::limits::SessionLimits::BUILD,
                 ),
             )),
-            shed_registry: Arc::default(),
+            shed_registry: std::sync::OnceLock::new(),
             // R2639 — `disabled` seeds the empty matcher, so a router that never
             // enables autoconnect behaves byte-for-byte as before.
             autoconnect: LockCell::new(AutoConnect::disabled(self_zid)),
@@ -6686,8 +6656,19 @@ impl<
 
     /// The handle the capacity control sheds through: the sessions this router holds, as far as
     /// closing the newest of them goes ([`ShedRegistry`]). Send and Sync, unlike the router.
-    pub fn shed_registry(&self) -> Arc<ShedRegistry<F, L>> {
-        Arc::clone(&self.shed_registry)
+    ///
+    /// Asked with the tables held for writing: a face that comes up or leaves once the registry is
+    /// made finds it, and one that did before is read here as it is.
+    pub fn shed_registry(&self) -> Arc<ShedRegistry<F, L>>
+    where
+        T: std::ops::DerefMut,
+    {
+        Arc::clone(self.shed_registry.get_or_init(|| {
+            let held = self.tables.faces.iter();
+            Arc::new(ShedRegistry::of(
+                held.map(|(id, face)| (id, face.runtime.actions.clone())),
+            ))
+        }))
     }
 
     /// R2904 — the data `Push` messages this router SENT on (see
@@ -7883,16 +7864,16 @@ impl<
         wire: bool,
     ) -> Arc<[FaceSeat]> {
         let memo = &hat.client_routes;
-        let Some((legs, id)) = key.alias.filter(|_| memo.is_at(client_inputs(&hat.subs))) else {
+        let Some((legs, alias)) = key.alias.filter(|_| memo.is_at(client_inputs(&hat.subs))) else {
             return self.client_leg(hat, key.text, wire);
         };
-        if let Some(route) = legs.get(id, region, memo) {
+        if let Some(route) = legs.get(alias, region, memo) {
             #[cfg(test)]
             self.alias_legs_served.bump();
             return route;
         }
         let route = self.client_leg(hat, key.text, wire);
-        legs.keep(id, region, memo, &route);
+        legs.keep(alias, region, memo, &route);
         #[cfg(test)]
         self.alias_legs_kept.bump();
         route
@@ -8724,7 +8705,7 @@ impl<
         };
         absorb_keyexpr_into(&mut state.keyexpr_table, declare);
         // A leg kept for an alias was routed by the key the alias named when it was kept.
-        state.alias_routes = Arc::default();
+        state.aliases_changed += 1;
     }
 
     /// R2876 (step 3e) — resolve a declaration on `inbound` against the hat
@@ -11025,9 +11006,16 @@ impl<
             InboundFace::Held(s) => {
                 let text = lent_keyexpr(key, s.key_spaces(), composed)?;
                 // A key that resolved from an id with no suffix is the face's alias for that id,
-                // whose legs the face keeps.
-                let alias = (key.id != 0 && key.suffix.is_none())
-                    .then(|| (&*s.facts.alias_routes, peer_key(key.id)));
+                // whose legs the face keeps by that id alone: not where the id is one of ours,
+                // which may be the number of an alias of the face's too.
+                let aliased = key.senders || s.facts.named_before.is_none();
+                let alias = (aliased && key.id != 0 && key.suffix.is_none()).then(|| {
+                    let named = NamedAlias {
+                        id: peer_key(key.id),
+                        aliases_changed: s.facts.aliases_changed,
+                    };
+                    (&s.runtime.alias_routes, named)
+                });
                 Some((text, alias))
             }
             // A source-only face carries no per-peer alias table, so a literal
@@ -12154,7 +12142,7 @@ impl<
         if owner_after == owner_before {
             return;
         }
-        for &(target, rest) in rest.as_slice() {
+        for &(target, rest) in rest.iter() {
             let before = fold_parts(rest, owner_before, P::merge);
             let after = fold_parts(rest, owner_after, P::merge);
             if after != before {
@@ -12206,7 +12194,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let changed = self.advertisement_changes(&snapshot);
-        for &(target, after) in changed.as_slice() {
+        for &(target, after) in changed.iter() {
             self.advertise_change::<P>(target, &snapshot.keyexpr, after);
         }
     }
@@ -12222,7 +12210,7 @@ impl<
     {
         let keyexpr = snapshot.keyexpr.borrowed();
         let mut changed = RegionValues::default();
-        for &(target, derived_before) in snapshot.before.as_slice() {
+        for &(target, derived_before) in snapshot.before.iter() {
             let after = P::fold_outside(self, target, keyexpr);
             let before = P::advertised(self, target, keyexpr, derived_before);
             P::remember(self, target, keyexpr, after);
@@ -16828,12 +16816,15 @@ impl<
             RouterFaceState {
                 link: added.map(|(link, _, _)| link),
                 keyexpr_table: hashbrown::HashMap::new(),
+                named_before: None,
                 initial_final: false,
-                alias_routes: Arc::default(),
+                aliases_changed: 0,
             },
             |place, marks| FaceRuntime::new(place, tier, actions.clone(), marks),
         );
-        self.shed_registry.add(id, actions.clone());
+        if let Some(registry) = self.shed_registry.get() {
+            registry.add(id, actions.clone());
+        }
         let graph_done = self.now_us();
         // Self gained a routing link in this tier's net (its link-state changed):
         // bootstrap the new face + delta the existing same-tier faces NOW
@@ -16923,7 +16914,9 @@ impl<
         if let Some(state) = self.tables.faces.get(&id) {
             state.runtime.actions.release_link_admission();
         }
-        self.shed_registry.remove(id);
+        if let Some(registry) = self.shed_registry.get() {
+            registry.remove(id);
+        }
         let (ids, keys) = self.tables.mesh_ids_mut();
         ids.forget_face(keys, id);
         // OBLIGATION-1: purge ALL FaceId-keyed leaf state BEFORE the linkless
@@ -18117,10 +18110,19 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
         Arc::clone(&self.links) as Arc<dyn wz_session_core::link_admission::LinkAdmission>
     }
 
-    /// The held face is asked to close through the registry that holds the handle of every
-    /// session of this router, which a thread other than the loop's can use.
+    /// The session behind the face is asked to close with the tables let go of, as the close writes.
     fn close_face(&self, id: FaceId) -> bool {
-        self.shed_registry.close_replaced(id)
+        let held = self
+            .tables
+            .read()
+            .faces
+            .get(&id)
+            .map(|face| face.runtime.actions.clone());
+        let Some(actions) = held else {
+            return false;
+        };
+        actions.close_for_replacement();
+        true
     }
 
     fn south_partition(&self) -> SouthPartition {
@@ -28087,35 +28089,6 @@ mod tests {
                  the fold from {before:?} to {after:?}"
             );
         }
-    }
-
-    /// The values of a few regions stay inline and the ones past them move to the heap, in the
-    /// order they were pushed either way.
-    #[test]
-    fn region_values_keep_their_order_inline_and_past_it() {
-        let entry = |n: usize| {
-            let region = if n.is_multiple_of(2) {
-                Region::North
-            } else {
-                Region::Local
-            };
-            (region, (!n.is_multiple_of(3)).then_some(n as u32))
-        };
-        let mut values: RegionValues<u32> = RegionValues::default();
-        assert!(values.as_slice().is_empty());
-        for n in 0..3 * INLINE_REGIONS {
-            values.push(entry(n));
-            assert_eq!(
-                matches!(values, RegionValues::Inline { .. }),
-                n < INLINE_REGIONS,
-                "inline while it fits, after {n}"
-            );
-            let expected: Vec<(Region, Option<u32>)> = (0..=n).map(entry).collect();
-            assert_eq!(values.as_slice(), expected.as_slice(), "after {n}");
-        }
-        let collected: RegionValues<u32> = (0..INLINE_REGIONS + 1).map(entry).collect();
-        let expected: Vec<(Region, Option<u32>)> = (0..INLINE_REGIONS + 1).map(entry).collect();
-        assert_eq!(collected.as_slice(), expected.as_slice());
     }
 
     #[test]

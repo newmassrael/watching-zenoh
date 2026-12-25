@@ -52,7 +52,7 @@ transport. Bodies in the order the step runs them, each with what it does there:
 | `Session::seat_wait`: the session's entries | where none were kept: the session's lock, the ports held, `Timing::own_waits` with `put_session_waits`, the ports asked, the lock let go | the accept task's own wait | goes where kept (RS-1) |
 | `Session::seat_wait`: `due_left_us` | the session's due read, its first reading | none | RS-2, read before code |
 | `wait_rows`, `AppWaits::wait_ready` | a look of no time: one load of each entry's mark | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `peer->_pending = ready;` | stays |
-| `Session::pump_wait`: `mark_found`, `pass_reading` | the found faces in the pass's set, the ports in the reader's; the closed word read again | the peer read's walk of `_pending` | stays |
+| `Session::pump_wait`: `mark_found`, `pass_at` | the found faces in the pass's set, the ports in the reader's; the closed word read again | the peer read's walk of `_pending` | stays |
 | `Session::turn_rows`, `walk_rows`, `row_turn` | the turn of the row | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_process_messages(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer,` | PC-4's |
 | `Session::end_pass` | the session's due read, its second reading; its turn where it came or a port was found | none | RS-2 |
 | `Session::report_read` | the closed word, the links up, the rows' dues walked again, the session's due, its third reading | none | RS-2 |
