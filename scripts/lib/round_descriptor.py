@@ -255,15 +255,15 @@ def to_file(paths: list[Path]) -> list[Path]:
     return [path for path in paths if path not in out]
 
 
-def append(paths: list[Path], first: int | None, say: Callable[[str], None],
-           ask: Callable[[list[str], Callable[[str], None]], int] = ask_append, store: Path = STORE,
+def append(paths: list[Path], first: int | None, say: Callable[[str], None], store: Path,
+           ask: Callable[[list[str], Callable[[str], None]], int] = ask_append,
            mutate: Callable[[list[str]], tuple[int, str]] | None = None) -> bool:
     """Give the rounds of `paths` to `append-round.sh` in one call, to be filed from ledger round
     `first` on, and the inventory's edits among them to the store after it; judged alone when `first`
     is None. Whether nothing was refused: a file that is refused leaves the others judged and none filed."""
     if mutate is None:
         def mutate(args: list[str]) -> tuple[int, str]:
-            return ask_store(args, STORE.parents[2])
+            return ask_store(args, store.parents[2])
     for path, by in inventory_edits.left_out(paths).items():
         say(f"round_descriptor: {path} is not filed: {by} leaves it out")
     paths = to_file(paths)
@@ -731,6 +731,7 @@ def _selftest_append(root: Path) -> tuple[int, int]:
     store = root / "bin" / "mnemosyne-cli"
     store.write_text(_STORE, encoding="utf-8")
     store.chmod(0o755)
+    at = root / "docs" / ".atomic" / "workspace.atomic.json"
     home = "/fixture-home/someone"
     env = dict(os.environ, PATH=f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}", HOME=home, FX=str(root))
 
@@ -755,7 +756,7 @@ def _selftest_append(root: Path) -> tuple[int, int]:
         for name in ("filed", "asked"):
             (root / name).write_text("", encoding="utf-8")
         said: list[str] = []
-        ok = append(paths, first, said.append,
+        ok = append(paths, first, said.append, at,
                     lambda args, say: ask_append(args, say, root / "scripts" / "append-round.sh", env))
         return ok, said, (root / "filed").read_text().splitlines(), (root / "asked").read_text().splitlines()
 
@@ -829,7 +830,7 @@ def _selftest_append(root: Path) -> tuple[int, int]:
     (root / "full").unlink()
 
     said = []
-    ok = append(three, 7, said.append, lambda args, say: 3)
+    ok = append(three, 7, said.append, at, lambda args, say: 3)
     arm("a call that ends without naming one is refused and says so",
         not ok and said[-1].startswith("  append-round.sh ended 3 and named no descriptor"), said)
 
@@ -854,7 +855,6 @@ def _selftest_append(root: Path) -> tuple[int, int]:
         return f"[[inventory_add]]\nid = \"{entry}\"\nstatus = \"active\"\nreason = \"OPEN.\"\nsection = \"c/d\"\n"
 
     (root / "inventory.py").write_text(_INVENTORY, encoding="utf-8")
-    at = root / "docs" / ".atomic" / "workspace.atomic.json"
     (at.parent / "ledger").mkdir(parents=True)
     held = json.dumps({"sections": {"a/b": {}, "c/d": {}}, "inventory_entries": {
         "debt-a": {"status": "active", "source": "s", "reason": "OPEN: one, two."}}})
@@ -873,8 +873,8 @@ def _selftest_append(root: Path) -> tuple[int, int]:
         at.write_text(held, encoding="utf-8")
         (at.parent / "ledger" / "segment-0001.json").write_text("{}", encoding="utf-8")
         said: list[str] = []
-        ok = append(paths, first, said.append,
-                    lambda args, say: ask_append(args, say, root / "scripts" / "append-round.sh", env), at,
+        ok = append(paths, first, said.append, at,
+                    lambda args, say: ask_append(args, say, root / "scripts" / "append-round.sh", env),
                     lambda args: ask_store(args, root, env))
         return (ok, said, json.loads(at.read_text(encoding="utf-8"))["inventory_entries"],
                 (root / "told").read_text().splitlines(), (root / "asked").read_text().splitlines())
@@ -938,7 +938,7 @@ def _selftest_append(root: Path) -> tuple[int, int]:
         and files() == ["Round 7", "segment-0001.json", "workspace.atomic.json"], (said, files()))
     at.write_text("{", encoding="utf-8")
     said = []
-    ok = append([pays], None, said.append, lambda args, say: 0, at)
+    ok = append([pays], None, said.append, at, lambda args, say: 0)
     arm("a store that cannot be read refuses the edits", not ok and "inventory cannot be read" in said[-1], said)
 
     text = "impact = [\"a\"]\ndecision = '''\n\n\nchanges = 1\nb\n'''\nchanges = '''x\ny'''\ncarry = \"z\"\n"
@@ -953,10 +953,10 @@ def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
     if len(argv) >= 3 and argv[:2] == ["append", "--check"]:
-        return 0 if append([Path(a) for a in argv[2:]], None, lambda line: print(line, flush=True)) else 1
+        return 0 if append([Path(a) for a in argv[2:]], None, lambda line: print(line, flush=True), STORE) else 1
     if len(argv) >= 4 and argv[:2] == ["append", "--first"] and re.fullmatch("[1-9][0-9]*", argv[2]):
         paths, number = [Path(a) for a in argv[3:]], int(argv[2])
-        if not append(paths, number, lambda line: print(line, flush=True)):
+        if not append(paths, number, lambda line: print(line, flush=True), STORE):
             return 1
         for path in to_file(paths):
             if path.name.endswith(inventory_edits.SUFFIX):
