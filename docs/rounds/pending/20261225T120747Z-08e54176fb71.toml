@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A live run of the conformance suite had once left an open of the library unanswered for ten seconds: the test case's log says it sent the InitAck, and no OpenSyn followed. The InitAck never left the test system. The thread that takes the implementation's dial started the link's reader before it handed the link to the run, so on one processor the run heard the InitSyn, answered it, and held no link to answer on. A link is now read only once it is handed over. The open itself was searched for the same fault in the simulated world and has none: a test stays that brings each answer of an open early and late.
+'''
+changes = '''
+- crates/wz-conformance-lt/src/stream_link.rs: StreamLink::unread makes a link whose reader waits for Unbegun::begin; StreamLink::over begins it at once, as before; a link let go of unread ends its reader.
+- crates/wz-conformance-lt/src/adapter.rs: the thread that accepts the dial hands the link over and then lets it be read.
+- crates/wz-capi-coop/src/tests/open_answer.rs: an open whose connection is made as its dial returns or after, whose peer answers inside the write or after it, and whose thread is held up at any read of the clock while the peer goes on, over 512 seeds; it opens with no wait's time spent.
+- crates/wz-capi-coop/src/tests/sim.rs: a dial of the world's streams answered late, an answer inside a write, and a clock that moves as it is read; the world's stream names the wait of its dial as a host's does.
+- docs/zenoh-logic-as-sce-kinds/files.md: the row of the new test file.
+'''
+verification = '''
+- cargo test -p wz-conformance-lt --lib stream_link -- adapter: 32 passed.
+- cargo test -p wz-capi-coop --lib open_answer -- dial stream_ ended_session held (default features): 120 passed.
+- the same in the features wz-capi-c builds the engine with: 319 passed, 1 failed, listen_names::a_host_resolved_later_is_dialled_by_the_opens_retry, which fails alike without this change and which no leg runs in that form.
+- cargo clippy --all-targets -D warnings of wz-conformance-lt and of wz-capi-coop in its default features: clean.
+- land_preflight.py --tip: rc 0.
+'''
+carry = '''
+- A send the test system could not carry is still logged as sent, and a send before the dial still ends in the case's verdict; the next change of the conformance cases takes both.
+- listen_names::a_host_resolved_later_is_dialled_by_the_opens_retry fails in the features wz-capi-c builds the engine with: its retry lasts 1 ms, and that build holds the handshake of the last dial to the retry's end.
+'''
