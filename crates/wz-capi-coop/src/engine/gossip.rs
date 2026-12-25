@@ -509,7 +509,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             after = Some(id);
             #[cfg(wz_plans)]
-            self.write_told_of(at, wait, None);
+            let _ = self.write_told_of(at, wait, None);
             #[cfg(not(wz_plans))]
             self.write_told_at(at);
         }
