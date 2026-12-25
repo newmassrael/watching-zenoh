@@ -268,11 +268,18 @@ fn plain_chunks(text: &[u8]) -> (Option<usize>, bool) {
     const fn every(byte: u8) -> usize {
         usize::from_ne_bytes([byte; WORD])
     }
-    /// The high bit of each byte of `word` that is a `/`, or `None` where the word holds a byte a
-    /// chunk is judged by, or a `/` right after another. `before`: a `/` lies before its first
-    /// byte, told as that byte's high bit.
-    #[inline(always)]
-    fn ends(word: usize, before: usize) -> Option<usize> {
+    let mut rest = text;
+    let mut read = 0;
+    // Whether a `/` lies before the word's first byte, as that byte's high bit. The text starts as
+    // after one: an empty chunk is a `/` there.
+    let mut before = 0x80;
+    let whole = loop {
+        let Some(word) = rest.first_chunk::<WORD>() else {
+            break false;
+        };
+        // The first byte lowest, whatever the machine's order.
+        let word = usize::from_le_bytes(*word);
+        read |= word;
         // A byte below `-`: `#`, `$` and `*` are, and a letter, a digit, `-`, `.` and `_` are not.
         let low = word.wrapping_sub(every(b'-')) & !word & every(0x80);
         // `/` and `?` differ in one bit; the high bit of each byte that is either.
@@ -280,39 +287,33 @@ fn plain_chunks(text: &[u8]) -> (Option<usize>, bool) {
         let either = !((other & every(0x7f)).wrapping_add(every(0x7f)) | other | every(0x7f));
         let question = either.wrapping_shr(3) & word & every(0x10);
         let twice = either & (either.wrapping_shl(8) | before);
-        (low | question | twice == 0).then_some(either)
-    }
-    let mut at = 0_usize;
-    let mut read = 0;
-    // The text starts as after a `/`: an empty chunk is a `/` there.
-    let mut before = 0x80;
-    let (words, tail) = text.as_chunks::<WORD>();
-    let mut plain = words.iter().all(|word| {
-        // The first byte lowest, whatever the machine's order.
-        let word = usize::from_le_bytes(*word);
-        read |= word;
-        ends(word, before).is_some_and(|ends| {
-            // The last byte's bit, as the next word's first byte has it.
-            before = ends.wrapping_shr(usize::BITS.wrapping_sub(8));
-            at = at.wrapping_add(WORD);
-            true
-        })
-    });
-    if plain && !tail.is_empty() {
-        // The last word of the text, read over the end of the one before it, whose bytes are plain.
-        plain = text.last_chunk::<WORD>().is_some_and(|word| {
-            let word = usize::from_le_bytes(*word);
-            read |= word;
-            ends(word, 0).is_some()
-        });
-    }
+        if low | question | twice != 0 {
+            break false;
+        }
+        // The last byte's bit, as the next word's first byte has it.
+        before = either.wrapping_shr(usize::BITS.wrapping_sub(8));
+        let mut step = rest.len().wrapping_sub(WORD);
+        if step == 0 {
+            // A text that ends with a `/` ends with an empty chunk.
+            break before == 0;
+        }
+        if step < WORD {
+            // The text's last word, read over the end of this one, which judged what lies before it.
+            before = 0;
+        } else {
+            step = WORD;
+        }
+        rest = rest.get(step..).unwrap_or_default();
+    };
     let past_ascii = read & every(0x80) != 0;
-    if plain && !matches!(text, [] | [.., b'/']) {
+    if whole {
         return (None, past_ascii);
     }
-    // The walk judges from the start of the chunk the bytes at `at` belong to.
-    let whole = text.get(..at).unwrap_or_default();
-    let from = whole.iter().rposition(|byte| *byte == b'/');
+    // The walk judges from the start of the chunk the word belongs to.
+    let ahead = text.len().wrapping_sub(rest.len());
+    let from = text
+        .get(..ahead)
+        .and_then(|ahead| ahead.iter().rposition(|byte| *byte == b'/'));
     (Some(from.map_or(0, |end| end.wrapping_add(1))), past_ascii)
 }
 
