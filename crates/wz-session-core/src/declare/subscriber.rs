@@ -845,22 +845,17 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::Described, M: MatchingReport
     }
 }
 
-#[cfg(feature = "alloc")]
-impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
-    RemoteSubscriberTable<D, U, crate::bounded::OnUse, M>
-{
-    /// Hold a table with no observer to at most `rows` rows in each observer list, taken at each
-    /// list's first observer ([`crate::decl_sink::DeclObserverPair::count_to`]).
-    pub fn count_to(&mut self, rows: usize) {
-        self.0.count_to(rows);
-    }
-}
-
 impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriberTable<D, U, P, M> {
     /// Hold each observer list to the `MAX_DECL_OBSERVERS` its creator resolved
     /// ([`crate::decl_sink::DeclObserverPair::limit_to`]).
     pub fn limit_observers_to(&mut self, quota: crate::limits::MaxDeclObserversHeld) {
         self.0.limit_observers_to(quota);
+    }
+
+    /// The holder's own observer of the subscribers declared ([`DeclSink::Own`]), which takes no row
+    /// of the installed ones.
+    pub fn own_observer_mut(&mut self) -> &mut D::Own {
+        self.0.own_observer_mut()
     }
 
     /// Install an explicit [`DeclSink`] observer (the seam-native entry point; works on every

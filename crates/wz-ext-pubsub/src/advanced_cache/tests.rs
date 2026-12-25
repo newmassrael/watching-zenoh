@@ -2,6 +2,7 @@ use super::*;
 use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyError};
 use wz_session_core::reply_pass::ReplyPass;
 use wz_session_core::reply_stage::{ReplyBounds, ReplyParts};
+use wz_session_core::sample::SourceInfo;
 
 /// A recorded source identity `(zid_prefix, eid, sn)`, or `None` when the
 /// reply carried none.
@@ -57,9 +58,7 @@ impl ReplyOut for Rec {
                 .map(|e| (e.packed_id, e.schema.map(|schema| schema.to_vec()))),
             parts.attachment.map(|attachment| attachment.to_vec()),
         ));
-        let source = parts
-            .source_info
-            .map(|si| (si.zid_prefix().to_vec(), si.eid, si.sn));
+        let source = parts.source_info.map(|si| (si.zid.to_vec(), si.eid, si.sn));
         let time = parts
             .timestamp
             .expect("the cache always stamps a timestamp")
@@ -409,7 +408,7 @@ fn recovery_reply_carries_encoding_and_attachment() {
                 attachment: Some(b"side-band"),
                 ..SampleBody::of("demo/k", &[0xAA], SampleKind::Put)
             },
-            Some(&SourceInfo::new(&[0x07], 9, 0)),
+            Some(SourceInfo::new(&[0x07], 9, 0).view()),
             &TimestampHint::new(100, &[1]).unwrap(),
         )
         .expect("a short record"),
@@ -790,7 +789,7 @@ fn record(
 ) -> HeapRecord {
     HeapRecord::of(
         &SampleBody::of(keyexpr, payload, kind),
-        source_info.as_ref(),
+        source_info.as_ref().map(SourceInfo::view),
         &timestamp,
     )
     .expect("a short record")
@@ -800,7 +799,7 @@ fn record(
 fn keep_plain(store: &CacheStore, sn: u32) {
     store.retain(
         plain_body(sn),
-        Some(&SourceInfo::new(&[0x07], 9, sn)),
+        Some(SourceInfo::new(&[0x07], 9, sn).view()),
         &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
     );
 }
@@ -892,7 +891,7 @@ fn rows_put(
         span.table(),
         room,
         &body,
-        Some(&SourceInfo::new(&[0x07], 9, sn)),
+        Some(SourceInfo::new(&[0x07], 9, sn).view()),
         &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
     );
     Ok(())
@@ -926,7 +925,7 @@ fn a_lent_span_holds_a_queue_and_the_samples_asked_for() {
             let room = lent.cache.check_room(&body).expect("room for each");
             let source = SourceInfo::new(&[1; 16], 9, 0);
             let time = TimestampHint::new(100, &[1; 16]).expect("an id");
-            lent.cache.keep(room, &body, Some(&source), &time);
+            lent.cache.keep(room, &body, Some(source.view()), &time);
         }
         assert_eq!(lent.cache.len(), samples.max(1));
     }
@@ -1146,7 +1145,7 @@ fn a_cache_read_with_zenoh_picos_reader_answers_its_ranges() {
             span.table(),
             room,
             &body,
-            Some(&SourceInfo::new(&[0x07], 9, sn)),
+            Some(SourceInfo::new(&[0x07], 9, sn).view()),
             &TimestampHint::new(secs << 32, &[1]).unwrap(),
         );
     }
@@ -1234,7 +1233,7 @@ fn lent_put(lent: &Lent, sn: u32) -> Result<(), PublishError> {
     cache.keep(
         room,
         &plain_body(sn),
-        Some(&SourceInfo::new(&[0x07], 9, sn)),
+        Some(SourceInfo::new(&[0x07], 9, sn).view()),
         &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
     );
     Ok(())
@@ -1318,7 +1317,7 @@ fn a_lent_cache_answers_a_sample_with_all_it_was_sent_with() {
     lent.cache.keep(
         room,
         &numbered_body(b"payload"),
-        Some(&SourceInfo::new(&[0x07], 9, 41)),
+        Some(SourceInfo::new(&[0x07], 9, 41).view()),
         &TimestampHint::new(1234, &[1]).unwrap(),
     );
     let replies = lent_replies(&lent);
@@ -1417,7 +1416,7 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_an_arena_do() {
         lent.cache.keep(
             room,
             &numbered_body(payload),
-            Some(&SourceInfo::new(&[0x07], 9, sn)),
+            Some(SourceInfo::new(&[0x07], 9, sn).view()),
             &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
         );
     }
@@ -1476,7 +1475,7 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches_and_shares() {
         let room = cache.check_room(&plain_body(sn)).expect("room");
         let time = TimestampHint::new(1, &[1]).unwrap();
         let source = SourceInfo::new(&[0x07], 9, sn);
-        cache.keep(room, &plain_body(sn), Some(&source), &time);
+        cache.keep(room, &plain_body(sn), Some(source.view()), &time);
     };
     keep(1);
     assert_eq!(cache.len(), 1);
@@ -1589,7 +1588,7 @@ fn a_heap_cache_answers_as_a_cache_in_an_arena_for_the_same_samples() {
             attachment: body.attachment,
             ..SampleBody::of(body.keyexpr, body.payload, body.kind)
         };
-        store.retain(copy, Some(&source), &time);
+        store.retain(copy, Some(source.view()), &time);
         // Its time is under another's id, as the publisher tells the cache.
         let body = SampleBody {
             other_zid: 1,

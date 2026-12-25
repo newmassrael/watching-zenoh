@@ -65,7 +65,7 @@ use crate::app_link_table::{
 #[cfg(feature = "app-link-lend")]
 use crate::app_link_table::{Committed, LentPlace};
 #[cfg(target_has_atomic = "ptr")]
-use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, RunKeep};
+use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, QueueRows, RunKeep};
 use crate::limit_binding::Quota;
 #[cfg(target_has_atomic = "ptr")]
 use crate::limits::SessionLimits;
@@ -513,6 +513,13 @@ impl AppTransport {
     /// re-enter what made the call. Never for a transport given no reader, which marks no call.
     pub fn in_program_call(&self, word: usize) -> bool {
         word != 0 && self.calling.load(Ordering::Relaxed) == word && self.is_bound()
+    }
+
+    /// [`Self::in_program_call`] of the calling thread. With `alone`, a build whose sessions one
+    /// thread runs, on a transport no session bound too, whose mark no other thread writes over.
+    pub fn calls_program_here(&self, alone: bool) -> bool {
+        let word = self.caller();
+        word != 0 && self.calling.load(Ordering::Relaxed) == word && (alone || self.is_bound())
     }
 
     /// Whether a wait for a program event must be a look of no time: on a bound transport the
@@ -1078,14 +1085,12 @@ impl SessionTransport {
     /// and the lease withdraws them when it drops.
     pub fn lend_rows<K: KeepsStorage>(&mut self, lent: KeptQueues<K>) -> Option<RowsLease> {
         let KeptQueues { queues, hold } = lent;
+        let QueueRows { rows, queue, .. } = queues.links();
         debug_assert_eq!(
-            queues.queue(),
-            self.queue,
+            queue, self.queue,
             "the session's rows are laid out to its own bound"
         );
-        if queues.rows() == 0
-            || LentQueues::row_bytes(queues.queue()) < LentQueues::row_bytes(self.queue)
-        {
+        if rows == 0 || LentQueues::row_bytes(queue) < LentQueues::row_bytes(self.queue) {
             return None;
         }
         // A keep the table does not take goes back as `hold` drops, after the lock.
@@ -1493,7 +1498,8 @@ mod tests {
             rows: None,
         };
         // SAFETY: no row: nothing is reached through the pointer.
-        let none = unsafe { LentQueues::over(core::ptr::NonNull::dangling(), 0, 0, queue) };
+        let none =
+            unsafe { LentQueues::over(core::ptr::NonNull::dangling(), QueueRows::of(0, 0, queue)) };
         // SAFETY: no row lies in it.
         assert!(session.lend_rows(unsafe { none.kept_by(()) }).is_none());
         assert_eq!(session.rows, None);
@@ -1968,8 +1974,15 @@ mod tests {
             !transport.call(|_| transport.in_program_call(transport.caller())),
             "CONTROL: not bound, no mark read"
         );
+        assert!(!transport.call(|_| transport.calls_program_here(false)));
+        assert!(
+            transport.call(|_| transport.calls_program_here(true)),
+            "one thread's own mark needs no binding"
+        );
         let word = transport.bind_drive().expect("binds");
         assert!(transport.call(|_| transport.in_program_call(transport.caller())));
+        assert!(transport.call(|_| transport.calls_program_here(false)));
+        assert!(!transport.calls_program_here(true), "no call is under way");
         assert!(
             transport.call(|_| transport.call(|_| transport.in_program_call(transport.caller()))),
             "nested"

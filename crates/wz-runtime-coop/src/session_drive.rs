@@ -399,13 +399,18 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// One turn of the close by the link's reader, which reads the peer out
     /// ([`CloseTurn::Reads`]): made where a
     /// receive of the link may be, by a caller that holds what a receive is made under, once
-    /// [`Self::close_turn`] answered [`CloseTurn::Reads`]. With `waits`, a turn that leaves the peer
-    /// more to send waits a tick of the link's service for it ([`READ_OUT_TICK_US`]). A link whose
+    /// [`Self::close_turn`] answered [`CloseTurn::Reads`]. The turn writes on the link and ends it,
+    /// so it is made under what keeps the session's sends on the link apart too. A link whose
     /// drop comes first is read out there. The provided form has no peer to read.
-    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
-        let _ = (now_us, waits);
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        let _ = now_us;
         CloseTurn::Ended
     }
+
+    /// Wait a tick of the link's service ([`READ_OUT_TICK_US`]) for what the peer still sends,
+    /// between two turns that read it out ([`Self::read_out_turn`]): made where a receive of the
+    /// link may be, and under nothing a send waits for. The provided form has no peer to wait for.
+    fn wait_to_read_out(&self) {}
 
     /// Have the datagram being lent, passed over rather than kept ([`AfterUnit`]), lie where it was
     /// lent, unwritten, past the receive: until [`Self::let_go_lent`], or until the link is next
@@ -976,6 +981,16 @@ pub trait LinkWaits: Send + Sync {
         0
     }
 
+    /// Whether the calling thread is inside a call this stack makes into the program, whose caller
+    /// holds what that call is made under: the session's lock, a face's place, the link's own
+    /// transmit half. A stack that cannot tell the thread of such a call answers `false`; with
+    /// `alone`, a build whose sessions one thread runs, the call is that thread's. The provided form
+    /// calls no program.
+    fn calls_program_here(&self, alone: bool) -> bool {
+        let _ = alone;
+        false
+    }
+
     /// A readiness set of this stack's, made for one thread that owns some of a session's links
     /// and waits on them alone ([`ReadySet`]): each link registered once, for as long as the
     /// thread owns it, rather than gathered into a wait at every pass. `None` for a stack that
@@ -1145,8 +1160,12 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).close_turn(now_us)
     }
 
-    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
-        (**self).read_out_turn(now_us, waits)
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        (**self).read_out_turn(now_us)
+    }
+
+    fn wait_to_read_out(&self) {
+        (**self).wait_to_read_out();
     }
 
     fn leave_lent(&self) -> bool {
@@ -1255,8 +1274,12 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).close_turn(now_us)
     }
 
-    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
-        (**self).read_out_turn(now_us, waits)
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        (**self).read_out_turn(now_us)
+    }
+
+    fn wait_to_read_out(&self) {
+        (**self).wait_to_read_out();
     }
 
     fn leave_lent(&self) -> bool {
@@ -1365,8 +1388,12 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).close_turn(now_us)
     }
 
-    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
-        (**self).read_out_turn(now_us, waits)
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        (**self).read_out_turn(now_us)
+    }
+
+    fn wait_to_read_out(&self) {
+        (**self).wait_to_read_out();
     }
 
     fn leave_lent(&self) -> bool {
@@ -3339,9 +3366,9 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Ok(())
     }
 
-    /// Make the stack's wake of the heap, as [`Self::lend_wake`] makes it in a place: the wake of a
-    /// session whose tables take their memory on use. `Err` with the bytes the wake takes when
-    /// the heap has no room for it. The default makes none.
+    /// Make the stack's wake of the heap, as [`Self::lend_wake`] makes it in a place: the wake of
+    /// the second of two stacks over the one place a session lends them. `Err` with the bytes the
+    /// wake takes when the heap has no room for it. The default makes none.
     #[cfg(feature = "app-link")]
     fn lend_heap_wake(&mut self) -> Result<(), usize> {
         Ok(())
@@ -3446,15 +3473,13 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// Where every udp port the stack opens from now on keeps its peers and the datagrams it
     /// sorted for them, and reads and holds those datagrams until the links of their peers take
-    /// them, for the session the ports serve
-    /// ([`CountKind::Ports`](crate::link_cells::CountKind::Ports)): the rows and the slots the
-    /// session lent, or the heap's memory counted to what it stated. A
-    /// peer or a datagram past the rows is dropped and counted, and a port that finds no memory to
-    /// read into is not opened; a stack whose session gave its ports nothing opens none. The bytes
+    /// them, for the session the ports serve: the rows and the slots the session lent. A peer or a
+    /// datagram past the rows is dropped and counted, and a port that finds no slot free to read
+    /// into is not opened; a stack whose session lent its ports nothing opens none. The bytes
     /// the heap refused when the stack cannot hold the ports' book, which refuses the session's
     /// open. The default ignores them, as a stack that opens no udp port does.
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(&mut self, ports: crate::udp_link::LentPorts<N::Flag>) -> Result<(), usize> {
         let _ = ports;
         Ok(())
     }
@@ -5923,8 +5948,12 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.close_turn(now_us)
     }
 
-    fn read_out_turn(&self, now_us: u64, waits: bool) -> CloseTurn {
-        self.0.read_out_turn(now_us, waits)
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        self.0.read_out_turn(now_us)
+    }
+
+    fn wait_to_read_out(&self) {
+        self.0.wait_to_read_out();
     }
 
     fn leave_lent(&self) -> bool {
@@ -7812,7 +7841,7 @@ mod wake_budget_tests {
 
         use super::Counting;
         use crate::session_drive::{
-            SessionDatagramLink, SessionDriveConfig, SessionPump, SessionRole,
+            AfterUnit, OnUnit, SessionDatagramLink, SessionDriveConfig, SessionPump, SessionRole,
         };
         use crate::session_runtime::SessionEntropy;
 

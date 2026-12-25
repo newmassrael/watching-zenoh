@@ -2026,7 +2026,8 @@ pub unsafe extern "C" fn z_bytes_empty(bytes: *mut z_owned_bytes_t) {
 /// the divergence was "one observable consequence". It was three (the address,
 /// a change made through the caller's own pointer, the deleter's timing), and
 /// `pico_bytes_alias_twice_and_diff` measures all of them against the real
-/// library.
+/// library. A refused call runs the deleter too, as [`z_bytes_from_str`]'s does:
+/// the value was the call's once it was made.
 #[no_mangle]
 pub unsafe extern "C" fn z_string_from_str(
     str_out: *mut z_owned_string_t,
@@ -2122,28 +2123,24 @@ enum NullSource {
 /// Which constructor of a payload, a slice or a string [`slice_from`] runs, as a row of facts its
 /// one body reads: what it makes, whether it copies its source or describes it (a view, a static
 /// alias, or the caller's buffer taken with its deleter), how it reads it (counted, or up to its
-/// NUL), when a null source is refused, and whether the deleter is owed from the call on. A value
-/// of five bytes, so a shell hands it in a register.
+/// NUL), and when a null source is refused. A value of four bytes, so a shell hands it in a
+/// register.
 #[derive(Clone, Copy)]
 pub(crate) struct SliceMode {
     makes: Makes,
     copies: bool,
     nul: bool,
     null: NullSource,
-    /// The caller's deleter is owed on every path, a refusal included: a payload or a slice that
-    /// takes the caller's buffer. A string that takes it owes it once it is made.
-    owed: bool,
 }
 
 impl SliceMode {
     /// A row of the table.
-    const fn row(makes: Makes, copies: bool, nul: bool, null: NullSource, owed: bool) -> Self {
+    const fn row(makes: Makes, copies: bool, nul: bool, null: NullSource) -> Self {
         Self {
             makes,
             copies,
             nul,
             null,
-            owed,
         }
     }
 
@@ -2151,36 +2148,34 @@ impl SliceMode {
     /// slice it copies to have bytes where it has a length
     /// (`vendor/zenoh-pico/src/collections/slice.c` @
     /// `assert(src->len == 0 || src->start != NULL);`).
-    const BYTES_COPY: Self = Self::row(Makes::Bytes, true, false, NullSource::Counted, false);
+    const BYTES_COPY: Self = Self::row(Makes::Bytes, true, false, NullSource::Counted);
     /// `z_bytes_copy_from_str`.
-    const BYTES_COPY_STR: Self = Self::row(Makes::Bytes, true, true, NullSource::Refused, false);
-    /// `z_bytes_from_buf`: the payload describes the source, its deleter owed on every path; a
-    /// null buffer of some length is refused, as `z_bytes_from_static_buf` refuses it.
-    const BYTES_TAKE: Self = Self::row(Makes::Bytes, false, false, NullSource::Counted, true);
+    const BYTES_COPY_STR: Self = Self::row(Makes::Bytes, true, true, NullSource::Refused);
+    /// `z_bytes_from_buf`: the payload describes the source; a null buffer of some length is
+    /// refused, as `z_bytes_from_static_buf` refuses it.
+    const BYTES_TAKE: Self = Self::row(Makes::Bytes, false, false, NullSource::Counted);
     /// `z_bytes_from_static_str`: the payload describes the source and never frees it.
-    const BYTES_STATIC_STR: Self = Self::row(Makes::Bytes, false, true, NullSource::Refused, false);
-    /// `z_bytes_from_str`: the payload describes the source, its deleter owed on every path.
-    const BYTES_TAKE_STR: Self = Self::row(Makes::Bytes, false, true, NullSource::Refused, true);
+    const BYTES_STATIC_STR: Self = Self::row(Makes::Bytes, false, true, NullSource::Refused);
+    /// `z_bytes_from_str`: the payload describes the source.
+    const BYTES_TAKE_STR: Self = Self::row(Makes::Bytes, false, true, NullSource::Refused);
     /// `z_slice_copy_from_buf`.
-    const SLICE_COPY: Self = Self::row(Makes::Slice, true, false, NullSource::Counted, false);
-    /// `z_slice_from_buf`: the slice describes the source, its deleter owed on every path.
-    const SLICE_TAKE: Self = Self::row(Makes::Slice, false, false, NullSource::Counted, true);
+    const SLICE_COPY: Self = Self::row(Makes::Slice, true, false, NullSource::Counted);
+    /// `z_slice_from_buf`: the slice describes the source.
+    const SLICE_TAKE: Self = Self::row(Makes::Slice, false, false, NullSource::Counted);
     /// `z_view_slice_from_buf`.
-    const SLICE_VIEW: Self = Self::row(Makes::SliceView, false, false, NullSource::Refused, false);
+    const SLICE_VIEW: Self = Self::row(Makes::SliceView, false, false, NullSource::Refused);
     /// `z_string_copy_from_substr`.
-    const STRING_COPY: Self = Self::row(Makes::String, true, false, NullSource::Counted, false);
+    const STRING_COPY: Self = Self::row(Makes::String, true, false, NullSource::Counted);
     /// `z_string_copy_from_str`: a null text is refused, as zenoh-pico measures it with `strlen`
     /// (`vendor/zenoh-pico/src/collections/string.c` @
     /// `s._slice = _z_slice_copy_from_buf((uint8_t *)value, strlen(value));`).
-    const STRING_COPY_STR: Self = Self::row(Makes::String, true, true, NullSource::Refused, false);
-    /// `z_string_from_str`: the string describes the source, its deleter owed once it is made.
-    const STRING_TAKE_STR: Self = Self::row(Makes::String, false, true, NullSource::Refused, false);
+    const STRING_COPY_STR: Self = Self::row(Makes::String, true, true, NullSource::Refused);
+    /// `z_string_from_str`: the string describes the source.
+    const STRING_TAKE_STR: Self = Self::row(Makes::String, false, true, NullSource::Refused);
     /// `z_view_string_from_substr`.
-    const STRING_VIEW: Self =
-        Self::row(Makes::StringView, false, false, NullSource::Refused, false);
+    const STRING_VIEW: Self = Self::row(Makes::StringView, false, false, NullSource::Refused);
     /// `z_view_string_from_str`.
-    const STRING_VIEW_STR: Self =
-        Self::row(Makes::StringView, false, true, NullSource::Refused, false);
+    const STRING_VIEW_STR: Self = Self::row(Makes::StringView, false, true, NullSource::Refused);
 }
 
 /// Make at `out` what `mode` says of the `len` bytes at `data` (of its NUL-terminated text for
@@ -2202,11 +2197,9 @@ unsafe fn slice_from(
     mode: SliceMode,
 ) -> ZResult {
     guarded(|| {
-        let release = Release::new(
-            if mode.owed { deleter } else { None },
-            data as *mut c_void,
-            context,
-        );
+        // A door that takes the caller's buffer took it with the call, so its deleter is owed on
+        // every path, a refusal included; the other doors hand none.
+        let release = Release::new(deleter, data as *mut c_void, context);
         if out.is_null() {
             return Z_ERR_NULL;
         }
@@ -2259,12 +2252,6 @@ unsafe fn slice_from(
                         return made;
                     }
                 }
-                // A payload's and a slice's deleter is owed on every path, so its release is made
-                // before any refusal; a string's only once the string is made.
-                let release = match makes {
-                    Makes::String => Release::new(deleter, data as *mut c_void, context),
-                    _ => release,
-                };
                 ByteBuf::aliased(start.as_ptr(), len, release)
             }
             (Makes::SliceView | Makes::StringView, _) => {
@@ -2291,7 +2278,7 @@ pub(crate) unsafe fn bytes_ref<'a>(ptr: *const z_loaned_bytes_t) -> Option<&'a B
 }
 
 /// The payload a null bytes value reads as.
-static NULL_PAYLOAD: ByteBuf = ByteBuf::new();
+pub(crate) static NULL_PAYLOAD: ByteBuf = ByteBuf::new();
 
 /// Read the payload a loaned bytes value holds for a door that only reads it: a null value reads
 /// as the empty payload, as zenoh-pico's null payload is one of no slice
@@ -5478,9 +5465,9 @@ mod slice_from_tests {
     /// What each constructor answers for a null source and for no place to write in: a payload,
     /// a slice or a string made from a null buffer of some length is refused and one of no bytes
     /// is empty, every other null source, a string copied from a null text among them, is
-    /// refused; a payload or a slice that takes a buffer runs its deleter when refused, and a
-    /// string does not. Turned red by one mode's rule read as another's, such as
-    /// `bytes_from_static_buf` refusing a null buffer of no bytes.
+    /// refused; a constructor that takes a buffer runs its deleter when refused, whatever it
+    /// makes. Turned red by a refused string's deleter never run, or by one mode's rule read as
+    /// another's, such as `bytes_from_static_buf` refusing a null buffer of no bytes.
     #[test]
     fn each_constructor_answers_a_null_source_as_its_export_did() {
         // SAFETY: as above.
@@ -5545,8 +5532,8 @@ mod slice_from_tests {
             );
             assert_eq!(
                 runs.load(Ordering::SeqCst),
-                0,
-                "a refused string owes nothing"
+                2,
+                "a refused string releases what it took"
             );
             assert_eq!(
                 z_slice_from_buf(core::ptr::null_mut(), at, 3, Some(counted), context),
@@ -5568,7 +5555,7 @@ mod slice_from_tests {
             );
             assert_eq!(
                 runs.load(Ordering::SeqCst),
-                3,
+                5,
                 "a refused payload and slice release what they took"
             );
             assert_eq!(

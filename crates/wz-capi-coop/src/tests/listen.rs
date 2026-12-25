@@ -2050,14 +2050,14 @@ fn passed_over(reads: &[Vec<u8>], at: u8) -> Vec<usize> {
 /// with a receive buffer for each face, every read steps every face that holds input, once, so no
 /// client's puts wait on another client's; with a pool of buffers fewer than the faces, a face that
 /// finds the pool empty in one read is stepped in the next. A face's run ends at its bound
-/// (`FaceRx::takes_on`) with the rest of its buffer held, which the face keeps into the next read;
+/// (`FaceRx::RUN`) with the rest of its buffer held, which the face keeps into the next read;
 /// that read's run hands the rest, reads no further than the end of the batch it holds part of
 /// (`StreamFlow::room_end`) and gives the buffer back. What each link holds is known here, so the
 /// turns are judged in reads, not in time. The CONTROL is each face stepped in more than one read,
 /// each backlog more than a run takes, and, where the links share the pool, a face passed over for
 /// want of a buffer, which only a buffer kept past a run's bound brings: the puts are small, so a
 /// buffer holds more of them than a run takes. Turned red by a read that steps one face twice or
-/// passes over a face that holds input (`Session::turn_rows`), or by a run with no bound, which
+/// passes over a face that holds input (`Session::pump`), or by a run with no bound, which
 /// spends its buffer and gives it back, so no face waits for the pool. Run under each seed of
 /// `SEEDS`.
 #[test]
@@ -2158,23 +2158,6 @@ fn a_listener_that_dials_nothing_reads_its_clients_face_alone() {
             1,
             "the client's face alone is read, turned or stepped with no look"
         );
-    });
-}
-
-/// A listener that dials nothing makes no row of its faces at its open where the tables take their
-/// memory on use, and the first client's face makes the first. CONTROL: the client's row. Turned
-/// red by an open that makes the first row whoever takes it (`direct::count_face_rows`).
-#[cfg(wz_on_use)]
-#[test]
-fn an_on_use_listener_makes_its_first_row_at_its_first_client() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        // One face at most: a port with room for another makes the next one's row as it looks.
-        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 1);
-        assert_eq!(listener.faces_made(), 0, "no row at the open");
-        let _client = world_client(&sim, &endpoint, 3, 0xc1);
-        sim.turns_until("the client's face", || listener.faces_up() == 1);
-        assert_eq!(listener.faces_made(), 1, "CONTROL: the client's row");
     });
 }
 

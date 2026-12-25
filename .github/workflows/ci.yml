@@ -2791,6 +2791,25 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
+
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` saves: the router Layer C1p32 asks for is then the tree's
+        # own, and is built only where none is kept.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
+
       - name: Cache Cargo registry + build artifacts
         # A READER of the `ci` job's entry (class `rust-ci`); see there. Its registry is the one
         # this job reads; the i686 builds are in no entry.
@@ -5211,6 +5230,25 @@ jobs:
       # a real proof into a continuously enforced one.
       # (R2778 — C1bi, the first of the two, runs in `feature-gates-peel-3` now,
       # peeled for this job's budget; see that job.)
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
+
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` saves: the router Layer C1pc asks for is then the tree's
+        # own, and is built only where none is kept.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
+
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
@@ -6533,7 +6571,7 @@ jobs:
     #    coverage silently, because no gate declares it.
     # So the honest claim is per-SUBJECT: before this job, no hosted lane's
     # SUBJECT was a transport mode. Measured: the last fully-green hosted run
-    # (30206063204, R311y413) has ZERO log lines for any of the 16 lanes below,
+    # (30206063204, R311y413) has ZERO log lines for any of the lanes below,
     # while the identical grep finds the hosted C1al / C1w / C1t lanes.
     #
     # LANE-SELECTION RULE, stated because the boundary is not self-evident: a
@@ -6550,14 +6588,14 @@ jobs:
     # the old sentence is now false and is retracted here.
     #
     # Hosting a lane only helps if the lane can go red: every filtered run in
-    # these 16 lanes goes through the `_runci_guarded_test` helper in run-ci.sh,
+    # these lanes goes through the `_runci_guarded_test` helper in run-ci.sh,
     # because `cargo test <filter>` exits 0 when the filter matches nothing, and
     # an `--ignored` run selects nothing the moment its `#[ignore]` is dropped.
-    # The unfiltered whole-crate runs of C1l, C1p, C1r and C1s pass on hundreds
+    # The unfiltered whole-crate runs of C1l, C1p and C1r pass on hundreds
     # of unrelated cases, so each of those lanes also runs its own subject
     # target-scoped, which a whole-crate exit code cannot show.
     #
-    # All 16 are pure cargo on ubuntu-22.04 with NO foreign-binary prerequisite
+    # All are pure cargo on ubuntu-22.04 with NO foreign-binary prerequisite
     # — no zenohd, no zenoh-pico CLI, no vsock module — which is what matters
     # here, because a lane with such a prerequisite could SKIP green. Three of
     # them do drive a C toolchain through cargo (C1r cc-builds lwIP from
@@ -6745,18 +6783,13 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1ag') }}
         run: bash scripts/run-ci.sh --layer C1ag
 
-      # ─── multicast: session FSM, runtime glue, and the multicast-ONLY
-      # Session surface (a crate that exists because `transport-unicast` must
-      # stay out of the feature unification) ───────────────────────────────
+      # ─── multicast: session FSM and runtime glue ─────────────────────────
       - name: Layer C1p — multicast session FSM + dispatcher (R311y414)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1p') }}
         run: bash scripts/run-ci.sh --layer C1p
       - name: Layer C1q — multicast transport drive loop (R311y414)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1q') }}
         run: bash scripts/run-ci.sh --layer C1q
-      - name: Layer C1s — multicast-only Session surface, isolated crate (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1s') }}
-        run: bash scripts/run-ci.sh --layer C1s
       - name: Layer C1r — MCU multicast e2e, isolated crate (R311y414)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1r') }}
         run: bash scripts/run-ci.sh --layer C1r

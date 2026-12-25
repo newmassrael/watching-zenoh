@@ -370,10 +370,7 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
     });
 }
 
-/// A get's allocations counted. A build whose tables take their memory on use (`wz_on_use`)
-/// takes each table's rows from the allocator the first time it is used, by that form's contract,
-/// so there a first get is asked and ended before the get that is counted; a build whose tables
-/// are laid out at the open counts the session's first get.
+/// A get's allocations counted: the session's first get's, as its tables are laid out at the open.
 mod shared_get_allocations {
     use std::sync::atomic::AtomicUsize;
 
@@ -389,10 +386,6 @@ mod shared_get_allocations {
     /// A get on a link of the shared form names its key by the dictionary's id and the rest of the
     /// key, the rest read where the key lies, so it is asked with no allocation. The CONTROL is the
     /// form the link names this key in: the dictionary's prefix and the rest, not the literal.
-    ///
-    /// On use, the keyexpr the pending get keeps is a key of its own allocation too
-    /// (`wz_session_core::on_use::HeapKey`, the reply registry's `keys`), so there the get takes
-    /// that one allocation and no other: the rest copied would be a second.
     ///
     /// Turned red by a key on the link that copies the rest (a `String` made of the choice's rest in
     /// the engine's `names_on_link`).
@@ -425,21 +418,12 @@ mod shared_get_allocations {
                     unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
                 )
             };
-            #[cfg(wz_on_use)]
-            {
-                let ended = SHARED_GET_ENDS.load(std::sync::atomic::Ordering::SeqCst);
-                assert_eq!(ask(), Ok(1), "the first get's one leg");
-                sim.turns_until("the first get to end", || {
-                    SHARED_GET_ENDS.load(std::sync::atomic::Ordering::SeqCst) > ended
-                });
-            }
             let mut issued = Ok(0);
             let allocations = super::super::redial_heap::counted(|| issued = ask());
             assert_eq!(issued, Ok(1), "one leg for the one face");
-            let kept_key = u64::from(cfg!(wz_on_use));
             assert_eq!(
-                allocations, kept_key,
-                "a get by a shared id and the rest is asked with no allocation past the key it keeps"
+                allocations, 0,
+                "a get by a shared id and the rest is asked with no allocation"
             );
         });
     }
@@ -1246,8 +1230,8 @@ fn a_liveliness_gets_interest_follows_the_links_form() {
 }
 
 /// A publisher's bare put on a session that holds the dictionary goes the plain way: where its one
-/// link is stated `declared`, which names the key by the session's declaration, the put is written
-/// from the head and, once planned, from the plan; where it is stated `literal`, the put is written
+/// link is stated `declared`, which names the key by the session's declaration, the put is planned,
+/// and one a take kept is written from the head; where it is stated `literal`, the put is written
 /// from its parts, the whole key on that link, and is never planned. The client, which holds no
 /// dictionary, hears every put either way. Turned red by a session with the dictionary that answers
 /// the bare put `NotPlain`, by a plan never taken over a link that names the
@@ -1317,7 +1301,11 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
                 listener.takes.planned.load(SeqCst) - heads,
             );
             if by_head {
-                assert_eq!(heads, 4, "a declared link is sent every put from the head");
+                let kept = if cfg!(wz_prepared_puts) { 3 } else { 0 };
+                assert_eq!(
+                    heads, kept,
+                    "a declared link is sent every kept put from the head"
+                );
                 assert!(plans >= 1, "and a put after the first from the plan");
             } else {
                 assert_eq!(heads, 0, "a literal link is sent the put's parts");

@@ -27,7 +27,7 @@ use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::decl_sink::BorrowedDecl;
-use crate::decl_sink::{DeclObserverPair, DeclSink, DeclView, UndeclSink};
+use crate::decl_sink::{DeclObserverPair, DeclSink, DeclView, OwnDeclSink, UndeclSink};
 #[cfg(all(feature = "session-matching", feature = "alloc"))]
 use crate::declare::matching::MatchingWatchList;
 use crate::declare::{DefaultMatchingReport, MatchingReport};
@@ -260,7 +260,7 @@ impl<P: Storage> RowFacts for PeerDeclaration<P> {
 
     #[cfg(feature = "keyexpr-includes")]
     fn complete(&self) -> bool {
-        self.complete
+        self.said.complete()
     }
 }
 
@@ -708,7 +708,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     ) -> impl Iterator<Item = (u64, &'a str, bool)> + 'a {
         Self::declared_ref(&self.declared, keys, kind)
             .into_entries()
-            .map(|(id, row)| (id, row.keyexpr.as_ref(), row.complete))
+            .map(|(id, row)| (id, row.keyexpr.as_ref(), row.said.complete()))
     }
 
     /// Hold the peer's rows of `kind` to the `MAX_REMOTE_DECLS` the creator of the session's
@@ -900,7 +900,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     fn held_among(&self, keys: &P::Keys, kind: DeclKind, key: &str, complete: bool) -> Option<u64> {
         Self::declared_ref(&self.declared, keys, kind)
             .into_entries()
-            .find(|(_, held)| held.complete == complete && held.keyexpr.as_ref() == key)
+            .find(|(_, held)| held.said.complete() == complete && held.keyexpr.as_ref() == key)
             .map(|(id, _)| id)
     }
 }
@@ -1009,7 +1009,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// one its heap cannot hold, and for a keyexpr longer than a row's text, each counted with the
     /// rows' refusals: what the rows then miss, which the caller marks ([`Self::miss`]). Answers
     /// the row bound and whether the id was held ([`crate::id_map::Bound`]), the change marked as
-    /// [`Self::changed`] marks it, or `None` when refused. The row keeps `met` beside its key. The
+    /// [`Self::changed`] marks it, or `None` when refused. The row keeps `said` beside its key. The
     /// one bind of every kind's rows.
     #[cfg(feature = "codec-declare")]
     #[inline(never)]
@@ -1019,8 +1019,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         kind: DeclKind,
         id: u64,
         resolved: &str,
-        complete: bool,
-        met: Met,
+        said: RowSaid,
     ) -> Option<crate::id_map::Bound<'a, PeerDeclaration<P>>> {
         let quota = *self.quota.of(kind);
         let text = key_text_within::<P>(keys, resolved, *self.key_quota.of(kind));
@@ -1051,8 +1050,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 id,
                 PeerDeclaration {
                     keyexpr: text,
-                    complete,
-                    met,
+                    said,
                 },
                 matches!(kind, DeclKind::Token),
                 |count| quota.admits_in::<P>(count),
@@ -1237,6 +1235,8 @@ pub struct RemoteDeclTable<
     /// The observer lists (`on_decl` and `on_undecl`, install and fire), the one pair every
     /// remote-declaration table composes.
     observers: DeclObserverPair<D, U, P>,
+    /// The observer of the table's holder, told ahead of the installed ones.
+    own: D::Own,
     /// The matching listeners (pico `Z_FEATURE_MATCHING`): re-evaluated against the peer's rows on
     /// every change, each watch's sink fired on a verdict flip.
     ///
@@ -1257,6 +1257,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> Default
     fn default() -> Self {
         Self {
             observers: DeclObserverPair::default(),
+            own: D::Own::default(),
             #[cfg(all(feature = "session-matching", feature = "alloc"))]
             matching_watches: MatchingWatchList::new(),
             #[cfg(not(all(feature = "session-matching", feature = "alloc")))]
@@ -1270,8 +1271,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> Default
 pub const REMOTE_DECL_TABLE_LINES: usize = crate::decl_sink::DECL_OBSERVER_LINES;
 
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`): the watchers are a
-// `DeclObserverPair` of it (`ZeroEmpty`); the matching watches a `MatchingWatchList` of none
-// (`ZeroEmpty`) or no field at all. Nothing drops a value, every list holding none.
+// `DeclObserverPair` of it (`ZeroEmpty`); the holder's own observer is `ZeroEmpty`
+// (`OwnDeclSink`); the matching watches a `MatchingWatchList` of none (`ZeroEmpty`) or no field
+// at all. Nothing drops a value, every list holding none.
 unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs, M: MatchingReport>
     crate::bounded::ZeroEmpty for RemoteDeclTable<D, U, P, M>
 {
@@ -1292,22 +1294,16 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::Described, M: MatchingReport
     }
 }
 
-#[cfg(feature = "alloc")]
-impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
-    RemoteDeclTable<D, U, crate::bounded::OnUse, M>
-{
-    /// Hold a table with no observer to at most `rows` rows in each observer list, taken at each
-    /// list's first observer ([`DeclObserverPair::count_to`]).
-    pub fn count_to(&mut self, rows: usize) {
-        self.observers.count_to(rows);
-    }
-}
-
 impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<D, U, P, M> {
     /// Hold each observer list to the `MAX_DECL_OBSERVERS` its creator resolved
     /// ([`crate::decl_sink::DeclObserverPair::limit_to`]).
     pub fn limit_observers_to(&mut self, quota: crate::limits::MaxDeclObserversHeld) {
         self.observers.limit_to(quota);
+    }
+
+    /// The holder's own observer ([`DeclSink::Own`]), to set what it does.
+    pub fn own_observer_mut(&mut self) -> &mut D::Own {
+        &mut self.own
     }
 
     /// Install a [`DeclSink`] observer; duplicates are allowed and fire in registration order.
@@ -1437,8 +1433,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         self.matching_watches.len()
     }
 
-    /// Hand each installed `on_decl` observer the borrowed [`DeclView`]; the count fired.
+    /// Hand the holder's own observer, then each installed `on_decl` observer, the borrowed
+    /// [`DeclView`]; the count of the installed ones fired.
     pub fn dispatch_declared_borrowed(&mut self, view: &dyn DeclView) -> usize {
+        self.own.on_declared(view);
         self.observers.fire_declared(view)
     }
 
@@ -1541,10 +1539,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             (DeclKind::Queryable, DeclareVariant::CodecZenohDeclQueryable(decl)) => (
                 decl.id,
                 &decl.keyexpr.body,
-                crate::queryable_info::read_queryable_info_of(crate::ext_view::walked(
-                    decl.extensions.as_option(),
-                ))
-                .complete,
+                decl.extensions.as_option().is_some() && states_complete(decl),
             ),
             (DeclKind::Subscriber, DeclareVariant::CodecZenohUndeclSubscriber(undecl)) => {
                 return self.apply_undeclared(kind, peer, keys, undecl.id, reads);
@@ -1634,7 +1629,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // or the quota it is refused and counted by the table, and announced to no observer, so
         // what they are told is what the table holds; the rows then miss it.
         let met = watches.meets(resolved);
-        let Some(bound) = peer.bind(keys, kind, id, resolved, complete, watches.kept(met)) else {
+        let said = RowSaid::entity(complete, watches.kept(met));
+        let Some(bound) = peer.bind(keys, kind, id, resolved, said) else {
             return self.missed(kind, peer, keys, local_matching);
         };
         // An entity the peer already declared with this completeness is not news: the row is
@@ -1648,7 +1644,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         }
         // The key as the row just bound keeps it, so a holder that reads it past the call holds
         // its block rather than copy it.
-        if self.on_decl_len() != 0 {
+        if <D::Own as OwnDeclSink>::TOLD || self.on_decl_len() != 0 {
             let view = BorrowedDecl {
                 id,
                 keyexpr: resolved,
@@ -1702,14 +1698,14 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         };
         peer.changed(kind);
         // As its declaration read it, where no filter was declared or undeclared since.
-        let met = watches.of_row(&row.met, row.keyexpr.as_ref());
+        let met = watches.of_row(row.said.met(), row.keyexpr.as_ref());
         // Told gone when the entity's last declaration goes, under the id it was told by: while
         // one of the rows left still names it, it is not.
         #[cfg(feature = "declaration-repeats-once")]
         let report = {
             let told = peer.alias_remove(keys, kind, id);
             if peer
-                .held_as(keys, kind, row.keyexpr.as_ref(), row.complete)
+                .held_as(keys, kind, row.keyexpr.as_ref(), row.said.complete())
                 .is_some()
             {
                 return met;
@@ -1807,6 +1803,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     }
 }
 
+/// Whether `decl`, a queryable's declaration that carries a chain, says it answers the whole of its
+/// key: `false` where the chain states nothing of it, as where there is no chain.
+// Out of line: the walk of the chain ends before the declaration is bound, whose calls its place
+// would stand under for every kind.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[inline(never)]
+fn states_complete(decl: &wz_codecs::decl_queryable::DeclQueryableView<'_>) -> bool {
+    crate::queryable_info::read_queryable_info_of(crate::ext_view::walked(
+        decl.extensions.as_option(),
+    ))
+    .complete
+}
+
 /// What the session reads of a peer's declarations, which a dispatch reads each row it moves
 /// against: its own half of every matching verdict (`local`), and its write filters (`watches`, what
 /// a dispatch answers by).
@@ -1850,7 +1859,7 @@ impl<'r> Watches<'r> {
     }
 
     /// Whether the key `key` of a row that kept `met` meets a filter.
-    fn of_row(&self, met: &Met, key: &str) -> bool {
+    fn of_row(&self, met: Met, key: &str) -> bool {
         met.under(self.at).unwrap_or_else(|| self.meets(key))
     }
 }
@@ -1923,6 +1932,43 @@ impl Met {
     }
 }
 
+/// What the row of a peer's declaration states beside its key, by its kind, in one room: of a
+/// subscriber or a queryable whether the peer declared it `complete`, which only a queryable
+/// states, and how its key met the session's write filters ([`Met`]); of a token, which states
+/// neither, the last entity id the session had handed out as the token was bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowSaid([u16; 2]);
+
+impl RowSaid {
+    /// Of a subscriber or a queryable.
+    pub fn entity(complete: bool, met: Met) -> Self {
+        Self([u16::from(complete), met.0])
+    }
+
+    /// Of a token bound after `given`, the last entity id handed out: a liveliness subscriber of a
+    /// later id finds the token standing, and one of that id or an earlier one is told it as news.
+    pub fn token(given: crate::wire_id::EntityId) -> Self {
+        let [a, b, c, d] = given.to_ne_bytes();
+        Self([u16::from_ne_bytes([a, b]), u16::from_ne_bytes([c, d])])
+    }
+
+    /// Whether the peer declared the subscriber or the queryable `complete`.
+    pub fn complete(self) -> bool {
+        self.0[0] != 0
+    }
+
+    /// How the key of the subscriber or the queryable met the session's write filters.
+    pub fn met(self) -> Met {
+        Met(self.0[1])
+    }
+
+    /// The last entity id handed out as the token was bound.
+    pub fn given(self) -> crate::wire_id::EntityId {
+        let ([a, b], [c, d]) = (self.0[0].to_ne_bytes(), self.0[1].to_ne_bytes());
+        crate::wire_id::EntityId::from_ne_bytes([a, b, c, d])
+    }
+}
+
 /// Whether a record ends the peer's first declarations: a `DeclareFinal` (`is_final`) of the
 /// initial interest ([`crate::extbound::INITIAL_INTEREST_ID`]). Another interest's final answers
 /// some other question, and an unsolicited one ends nothing.
@@ -1961,6 +2007,86 @@ mod tests {
     use wz_session_core_test_support::*;
 
     type Table = RemoteDeclTable<BoxedDeclSink, BoxedUndeclSink>;
+
+    /// The holder's own observer is told each declaration the rows hold ahead of the installed
+    /// observers, and takes no row of theirs: a list of its whole bound installs beside it and
+    /// counts itself alone. One installed in no list tells it as well, and a declaration of
+    /// another kind tells neither. Turned red by a table that tells its own observer only where
+    /// one is installed (`RemoteDeclTable::apply_declared`), or after them.
+    #[test]
+    fn the_holders_own_observer_is_told_first_and_takes_no_installed_row() {
+        std::thread_local! {
+            static TOLD: core::cell::RefCell<Vec<(&'static str, String)>> =
+                const { core::cell::RefCell::new(Vec::new()) };
+        }
+        fn note(who: &'static str, decl: &dyn DeclView) {
+            TOLD.with_borrow_mut(|told| told.push((who, decl.keyexpr().to_string())));
+        }
+
+        #[derive(Default)]
+        struct Holder {
+            told: u32,
+        }
+        crate::zero_empty!(Holder { told });
+        impl OwnDeclSink for Holder {
+            const TOLD: bool = true;
+
+            fn on_declared(&mut self, decl: &dyn DeclView) {
+                self.told += 1;
+                note("own", decl);
+            }
+        }
+
+        struct Installed;
+        impl DeclSink for Installed {
+            type Own = Holder;
+
+            fn on_declared(&mut self, decl: &dyn DeclView) {
+                note("installed", decl);
+            }
+        }
+
+        let mut table = RemoteDeclTable::<Installed, BoxedUndeclSink>::default();
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        let keys = &<Profile as Storage>::Keys::default();
+        let mut declare = |table: &mut RemoteDeclTable<Installed, BoxedUndeclSink>, id, key| {
+            table.dispatch_declare_with_local(
+                DeclKind::Subscriber,
+                &mut peer,
+                keys,
+                &DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(id, 0, Some(key))),
+                &HashMap::new(),
+                LocalMatch::new(&|_| false),
+            );
+        };
+        declare(&mut table, 1, "home/a");
+        assert_eq!(table.own_observer_mut().told, 1, "told with none installed");
+        for _ in 0..crate::caps::MAX_DECL_OBSERVERS {
+            table
+                .on_declared_sink(Installed)
+                .expect("the whole list is the installed observers'");
+        }
+        assert_eq!(table.on_decl_len(), crate::caps::MAX_DECL_OBSERVERS);
+        TOLD.take();
+        declare(&mut table, 2, "home/b");
+        let told = TOLD.take();
+        assert_eq!(told.len(), 1 + crate::caps::MAX_DECL_OBSERVERS);
+        assert!(told.iter().all(|(_, key)| key == "home/b"));
+        assert_eq!(
+            told.iter().position(|(who, _)| *who == "own"),
+            Some(0),
+            "the holder's own first"
+        );
+        table.dispatch_declare_with_local(
+            DeclKind::Subscriber,
+            &mut RemoteDeclPeer::<Profile>::default(),
+            keys,
+            &DeclareOwnedVariant::CodecZenohDeclQueryable(decl_queryable(3, 0, Some("home/c"))),
+            &HashMap::new(),
+            LocalMatch::new(&|_| false),
+        );
+        assert_eq!(TOLD.take(), [], "a queryable is nothing to this table");
+    }
 
     /// One table body serves both kinds, and the kind passed is what decides which declarations
     /// it takes: a subscriber's declaration is nothing to a queryable table and the other way
@@ -2021,7 +2147,8 @@ mod tests {
     /// The one reach reads the criterion's kind: a publisher is reached by an intersecting row
     /// whatever its completeness, and a querier that asks for complete answers is not answered by
     /// an incomplete one, while an ordinary querier is.
-    #[cfg(feature = "session-matching")]
+    // The queryable's key is a pattern.
+    #[cfg(all(feature = "session-matching", feature = "keyexpr-wildcard-double"))]
     #[test]
     fn a_querier_is_answered_by_completeness_and_a_publisher_by_intersection() {
         let mut table = Table::default();
@@ -2238,6 +2365,27 @@ mod tests {
             assert_eq!(after(&declare, !met, stopped).1, 1, "CONTROL");
             assert_eq!(after(&undeclare, met, stopped), (met, 1), "not counted");
         }
+    }
+
+    /// What a row states beside its key is read back as its kind wrote it, in the room an entity's
+    /// two facts take: a token's id across both halves, a queryable's completeness and answer each
+    /// from its own. Turned red by a half read for the other, or a room as wide as an id beside the
+    /// two facts.
+    #[test]
+    fn a_row_states_what_its_kind_does_in_one_room() {
+        let ids = [0, 1, 0xffff, 0x0001_0000, 0x8001_0002, u32::MAX];
+        for given in ids {
+            assert_eq!(RowSaid::token(given).given(), given);
+        }
+        let met = Met::read(FilterMoves::default(), true);
+        assert_ne!(met, Met::UNREAD, "CONTROL: an answer to keep");
+        for complete in [true, false] {
+            for met in [met, Met::UNREAD] {
+                let said = RowSaid::entity(complete, met);
+                assert_eq!((said.complete(), said.met()), (complete, met));
+            }
+        }
+        assert_eq!(size_of::<RowSaid>(), 2 * size_of::<Met>());
     }
 
     /// The count of the filters' moves stops at its ceiling, where no answer is kept, and an

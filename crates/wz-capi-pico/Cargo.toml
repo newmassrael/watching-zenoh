@@ -1049,13 +1049,6 @@ unstable-api = ["wz-session-core/pubsub-source-info"]
 config-policy = [
     "wz-session-core/policy-selection",
 ]
-# `tables-on-use`: the cooperative engine's sessions take their tables' memory at each table's
-# first row and reserve no arena, the state the one block an open takes (`wz-capi-coop`'s
-# `tables-on-use`). A form, not a capability: the library's doors are the same, and the moment
-# the memory is taken is what changes. On only where a build names it or the configuration's axis
-# of the moment (`table-memory`, deploy/wz-config.toml) chooses `on-use`; no default, preset or
-# profile does (docs/size/steps/tables-at-open.md).
-tables-on-use = ["wz-capi-coop?/tables-on-use"]
 # `conformance-digest`: `zext_conformance_digest`, the digest of the configuration the library
 # was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
 # package that has a build statement (the host-peer-ext-admin preset), off in the zenoh-pico preset.
@@ -2127,7 +2120,6 @@ pinning-lock = [
     "locality-options-query",
     "unstable-api",
     "config-policy",
-    "tables-on-use",
     "conformance-digest",
     "capability-query",
     "device-requires",
@@ -2632,8 +2624,8 @@ wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false }
 # each field by hand and computes the CRC from the model's parameters, not from a parsed profile.
 wz-app-frame = { path = "../wz-app-frame", features = ["fixtures"] }
 # The reference zenoh-pico build tree and Mbed TLS prefix the option-layout test compiles its probe
-# against (`tests/pico_abi_option_layout.rs`), through their one resolver, which grades each root's
-# provenance.
+# against (`tests/system/files/pico_abi_option_layout.rs`), through their one resolver, which grades
+# each root's provenance.
 wz-codegen-build = { path = "../wz-codegen-build" }
 
 # The stacks of the other threads a load test reports when its sessions stop moving on a Windows

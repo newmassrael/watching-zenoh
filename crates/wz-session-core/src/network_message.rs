@@ -8251,6 +8251,10 @@ mod repeated_extension_tests {
             ),
         ];
         for (what, good, bad, eid) in cases {
+            if what == "request target" && !cfg!(feature = "rx-request") {
+                // The walk refuses the kind by name, whatever the entry.
+                continue;
+            }
             assert_eq!(
                 refusals(&good),
                 [Ok(()); 2],

@@ -195,6 +195,28 @@ fn a_put_and_a_get_pass_over_a_link_of_the_documents_material() {
     }
 }
 
+/// A put and a get pass over a `quic/` link that asks for no reliability (`?rel=0`), whose batches
+/// cross on the connection's datagrams alone, as upstream's link of QUIC datagrams carries them, its
+/// chain verified as the streamed link's is. Turned red by a build whose `transport_quic_datagram` does
+/// not reach the engine, which refuses the listener.
+#[cfg(feature = "transport_quic_datagram")]
+#[test]
+fn a_put_and_a_get_pass_over_a_quic_link_on_datagrams() {
+    let material = Material::issued("datagrams");
+    let listener = opened(node(
+        "peer",
+        &["quic/127.0.0.1:0?rel=0"],
+        &[],
+        &material.whole(),
+    ));
+    let at = reached_at(&listener);
+    assert!(at.ends_with("?rel=0"), "{at}");
+    let dialler = opened(node("peer", &[], &[&at], &material.whole()));
+    assert_eq!(put_reaches(&dialler, &listener, "datagram"), "datagram");
+    assert_eq!(peers_of(&dialler), [listener.zid().to_string()]);
+    assert_eq!(get_answers(&dialler, &listener, 1), [["answered"]]);
+}
+
 /// A `tls/` endpoint whose `#` config states material of its own is made of it, laid over the
 /// document's as zenoh lays an endpoint's keys over its link's
 /// (`io/zenoh-transport/src/unicast/manager.rs` @

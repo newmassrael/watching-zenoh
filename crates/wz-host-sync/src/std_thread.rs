@@ -67,8 +67,10 @@ fn start(
     named: bool,
     body: impl FnOnce() + Send + 'static,
 ) -> io::Result<StdThread> {
+    // One number is taken for the thread, whichever starts it: the model names each of a run's.
+    let name = (named || cfg!(feature = "model")).then(|| role.next_name());
     #[cfg(feature = "model")]
-    let body = match crate::model::spawn_named(&role.next_name(), body) {
+    let body = match crate::model::spawn_named(name.as_deref().unwrap_or_default(), body) {
         Ok(started) => {
             return started.map(|(handle, place)| StdThread {
                 handle,
@@ -85,10 +87,9 @@ fn start(
             crate::host::Lent::bound().map_err(|code| io::Error::from_raw_os_error(code as i32))?;
         move || lent.run(body)
     };
-    let builder = if named {
-        role.builder()
-    } else {
-        Builder::new()
+    let builder = match name.filter(|_| named) {
+        Some(name) => Builder::new().name(name),
+        None => Builder::new(),
     };
     let handle = builder.spawn(body)?;
     Ok(StdThread {

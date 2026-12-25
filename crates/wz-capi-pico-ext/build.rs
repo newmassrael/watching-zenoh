@@ -21,6 +21,11 @@
 //! which is how a workspace build compiles this crate: an ELF shared object may leave them, and an
 //! Apple one is told to (`-undefined dynamic_lookup`).
 
+// `wz_script_alone` is no build's: `scripts/lib/leg_forms.py` compiles this script with it, by rustc
+// and without the build dependencies, to ask which cfgs a form sets. Only what needs a build
+// dependency, and states no cfg, stands under its absence.
+#![allow(unexpected_cfgs)]
+
 fn main() {
     // This crate is the library of the additional doors, which the split form compiles with
     // `wz_additional_apart` as it compiles every crate of the target: what of a shared file only a
@@ -48,6 +53,13 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_reads_sized)");
     println!("cargo:rustc-check-cfg=cfg(wz_additional_reads_sized)");
     println!("cargo:rustc-cfg=wz_reads_sized");
+    #[cfg(not(wz_script_alone))]
+    library();
+}
+
+/// What the library's link is told.
+#[cfg(not(wz_script_alone))]
+fn library() {
     let core = wz_cdylib_build::emit_pico_ext_library("zext_pico");
     println!("cargo:rerun-if-env-changed=WZ_CAPI_PICO_CORE_DIR");
     // The target's, not this build script's host: a cross build reads the target's environment.

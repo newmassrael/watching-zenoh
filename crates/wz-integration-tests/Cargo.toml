@@ -322,11 +322,9 @@ wz-mesh-client = { path = "../wz-mesh-client" }
 # production wz crates reach SCE only via sce_forge_runtime + the
 # generated Policy code; this dep is test-surface only.
 sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime" }
-# The conformance suite's upper tester of the pico API, driven on wz's pico C library through the
-# lower tester's system adapter (tests/it/files/conformance_upper_tester_on_wz_pico_library.rs) and
-# on zenoh-pico's own by the protocol alone (tests/system/files/conformance_upper_tester_on_pico.rs).
-# Test-only crates.
-wz-conformance-lt = { path = "../wz-conformance-lt" }
+# The conformance suite's upper tester of zenoh's C API, on upstream's own libraries and on wz's
+# (tests/system/files/conformance_upper_tester_on_{pico,zenoh_c}.rs). Test-only crates.
+wz-conformance-suite = { path = "../wz-conformance-suite" }
 wz-conformance-ut = { path = "../wz-conformance-ut" }
 wz-conformance-ut-c = { path = "../wz-conformance-ut-c" }
 # The buffers, the reader and the auth segment those SHM interop witnesses publish and read

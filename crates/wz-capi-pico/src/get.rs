@@ -98,7 +98,7 @@ use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
-use wz_session_core::query_parts::{QueryAsk, QueryParts};
+use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sample::{EncodingRef, QosLevel};
 use wz_session_core::session_zid::SessionZid;
@@ -303,9 +303,7 @@ impl ReplyMarshal {
         // A reply carries a source identity: `has_source_info` is computed off the shared
         // push-body `_commons` before the `_is_put` split
         // (`vendor/zenoh-pico/src/protocol/codec/message.c:259-261`).
-        sample.source_info = view
-            .source_info
-            .map(wz_session_core::sample::SourceInfo::view);
+        sample.source_info = view.source_info;
         #[cfg(feature = "link-peer")]
         {
             sample.link_peer = view.link_peer;
@@ -1214,17 +1212,6 @@ macro_rules! state_query {
 
 pub(crate) use state_query;
 
-/// Whether the composition of the session core's query writes each slot the options state: a
-/// build that composes no reading of `query-target`, `query-consolidation` or `query-timeout`
-/// leaves it at the query's default (`QueryParts::composed`), which this crate has no name for.
-const COMPOSED: QueryParts<'static> = QueryParts {
-    target: Some(QueryTarget::All),
-    consolidation: Some(ConsolidationMode::None),
-    timeout_ms: 1,
-    ..QueryParts::PLAIN
-}
-.composed();
-
 /// Complete the query a get stated in `query` ([`stated_by`], [`state_defaults`], or a querier's
 /// row) for its `parameters`, where the get's frame holds them: the parameters are the caller's, followed by pico's implicit `_anyke` where the
 /// get accepts any key and the caller did not write it, a bare one (pico's own guard, "extra
@@ -1245,21 +1232,11 @@ fn write_query<'a>(query: &mut QueryAsk<'a>, parameters: &'a [u8]) {
     // the acceptance it reads off the query in the session's dialect, zenoh-pico's for this ABI, so
     // the door judges none.
     parts.anyke = parts.anyke && !parameters_has_anyke(parameters);
-    // A slot the session core's composition does not write stays at the query's default.
-    parts.consolidation = if COMPOSED.consolidation.is_some() {
-        Some(ConsolidationMode::resolve_auto_on(
-            parts.consolidation,
-            parameters_has_time_selector(parameters),
-        ))
-    } else {
-        QueryParts::PLAIN.consolidation
-    };
-    if COMPOSED.target.is_none() {
-        parts.target = QueryParts::PLAIN.target;
-    }
-    if COMPOSED.timeout_ms == 0 {
-        parts.timeout_ms = QueryParts::PLAIN.timeout_ms;
-    }
+    parts.consolidation = Some(ConsolidationMode::resolve_auto_on(
+        parts.consolidation,
+        parameters_has_time_selector(parameters),
+    ));
+    parts.compose();
     query.deadline_told = wz_session_core::reply_sink::DeadlineTold::Silent;
 }
 
@@ -1274,7 +1251,7 @@ fn lend_value<'a>(
     attachment: &'a MovedBytes,
     encoding: &'a Option<crate::encoding::OwnedEncoding>,
     fallback: Option<EncodingRef<'a>>,
-    source_info: &'a Option<wz_session_core::sample::SourceInfo>,
+    source_info: Option<wz_session_core::sample::SourceRef<'a>>,
 ) {
     let lent = |slot: &'a MovedBytes| match slot {
         Ok(Some(bytes)) => bytes.flat().unwrap_or_default(),
@@ -1289,7 +1266,7 @@ fn lend_value<'a>(
             schema: None,
         });
     query.parts.value = Some((encoding, lent(payload)));
-    query.parts.source_info = source_info.as_ref();
+    query.parts.source_info = source_info;
     query.parts.attachment = lent(attachment);
 }
 
@@ -1310,19 +1287,21 @@ unsafe fn adopted(callback: *mut z_moved_closure_reply_t) -> Result<CReplyClosur
 /// What a query's options moved in of its value, taken once, first, so it is let go of on every
 /// path: the payload and its encoding, the attachment and the source info. The cancellation token
 /// is taken beside it ([`taken_token`]), the engine's to keep past the query it lends.
-struct Moved {
+struct Moved<'o> {
     payload: MovedBytes,
     attachment: MovedBytes,
     encoding: Option<crate::encoding::OwnedEncoding>,
-    source_info: Option<wz_session_core::sample::SourceInfo>,
+    /// Read where the options hold it.
+    source_info: Option<wz_session_core::sample::SourceRef<'o>>,
 }
 
-impl Moved {
+impl Moved<'_> {
     /// Take what `at` holds: `None` where the options move no part of a value in, as zenoh-pico's
     /// door drops nothing of a null field, so a get that carries no value makes no record of one.
     ///
     /// # Safety
-    /// Each pointer of `at` is null or a moved value of its kind this crate produced.
+    /// Each pointer of `at` is null or a moved value of its kind this crate produced, its source
+    /// info null or a valid one that is not written while what is taken stands.
     #[inline(always)]
     unsafe fn take(at: MovedAt) -> Option<Self> {
         if at.holds_no_value() {
@@ -1405,7 +1384,7 @@ impl Moved {
             &self.attachment,
             &self.encoding,
             fallback,
-            &self.source_info,
+            self.source_info,
         );
     }
 }
@@ -1634,12 +1613,14 @@ pub(crate) unsafe fn get_on_session(
         // Never taken: the order was written a query on the line above, which the compiler reads.
         return crate::result::Z_ERR_GENERIC;
     };
-    // What the get states of its query, written where the order holds it: a NULL options
-    // pointer's defaults until its options say otherwise, refused once the closure is adopted.
-    state_defaults(query);
+    // What the get states of its query, written where the order holds it, refused once the closure
+    // is adopted.
     let options_read = match options {
         Some(options) => state_query!(&mut *query, options),
-        None => Ok(()),
+        None => {
+            state_defaults(query);
+            Ok(())
+        }
     };
     // SAFETY: the caller's.
     let closure = or_answer!(unsafe { Moved::adopt(&moved, callback) });
@@ -1736,7 +1717,6 @@ pub(crate) unsafe fn get_on_querier(
         // Never taken: the order was written a query on the line above, which the compiler reads.
         return crate::result::Z_ERR_GENERIC;
     };
-    state_defaults(query);
     querier.ask_into(&engine, query);
     write_query(query, parameters);
     // A querier's get is asked for the querier, whose undeclaration ends it by its row.
@@ -2621,7 +2601,10 @@ mod tests {
         fn record(&self) -> ReplyRef<'_> {
             ReplyRef {
                 responder: self.responder,
-                source_info: self.source.as_ref(),
+                source_info: self
+                    .source
+                    .as_ref()
+                    .map(wz_session_core::sample::SourceInfo::view),
                 ..ReplyRef::new(1, "demo/answered", self.kind, b"v")
             }
         }
@@ -2974,7 +2957,7 @@ mod tests {
         assert!(own.is_some(), "the encoding is moved in");
         let mut query = defaults();
         write_query(&mut query, params_in);
-        lend_value(&mut query, &held, &attachment, &own, None, &None);
+        lend_value(&mut query, &held, &attachment, &own, None, None);
         let parts = query.parts;
         let (carried, payload) = parts.value.expect("a get states its value");
         let bytes_of = |slot: &MovedBytes| match slot {
@@ -3058,7 +3041,10 @@ mod tests {
         let none: MovedBytes = Ok(None);
         let mut query = stated;
         write_query(&mut query, b"a=1");
-        lend_value(&mut query, &none, &none, &None, None, &source_info);
+        let lent = source_info
+            .as_ref()
+            .map(wz_session_core::sample::SourceInfo::view);
+        lend_value(&mut query, &none, &none, &None, None, lent);
         assert_eq!(query.allowed_destination, Locality::SessionLocal);
         assert_eq!(query.parts.target, Some(QueryTarget::AllComplete));
         assert_eq!(
@@ -3068,7 +3054,7 @@ mod tests {
         assert_eq!(query.parts.timeout_ms, 1_234);
         assert_eq!(query.parts.parameters, b"a=1");
         assert!(query.parts.anyke);
-        assert_eq!(query.parts.source_info, source_info.as_ref());
+        assert_eq!(query.parts.source_info, lent);
         assert_eq!(
             query.parts.qos,
             QosLevel::from_parts(Priority::RealTime, CongestionControl::Drop, true)
@@ -3091,7 +3077,7 @@ mod tests {
         let none: MovedBytes = Ok(None);
         let sent = |held: &Option<crate::encoding::OwnedEncoding>| {
             let mut query = QueryAsk::PLAIN;
-            lend_value(&mut query, &none, &none, held, Some(fallback), &None);
+            lend_value(&mut query, &none, &none, held, Some(fallback), None);
             query
                 .parts
                 .value
@@ -3125,7 +3111,11 @@ mod tests {
         assert!(none.is_none());
         let mut query = QueryAsk::PLAIN;
         Moved::lend(&none, &mut query, None);
-        assert_eq!(query.parts, QueryParts::PLAIN, "a get of the session");
+        assert_eq!(
+            query.parts,
+            wz_session_core::query_parts::QueryParts::PLAIN,
+            "a get of the session"
+        );
         let declared = wz_session_core::sample::EncodingRef {
             packed_id: 4 << 1,
             schema: None,
@@ -3165,6 +3155,34 @@ mod tests {
             .holds_no_value(),
             "CONTROL: a token is no part of a value"
         );
+    }
+
+    /// A get lends the source its options name from where the options hold it, and a source of the
+    /// null zid is none. Turned red by a source copied, or by the null one sent.
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_get_lends_the_source_its_options_name() {
+        let mut source = crate::pubsub::z_source_info_t::empty();
+        let asked = |source: &crate::pubsub::z_source_info_t| {
+            let at = MovedAt {
+                source_info: source,
+                ..MovedAt::NONE
+            };
+            // SAFETY: a live source, and nothing else moved in.
+            let moved = unsafe { Moved::take(at) };
+            let mut query = QueryAsk::PLAIN;
+            Moved::lend(&moved, &mut query, None);
+            query
+                .parts
+                .source_info
+                .map(|source| (source.zid.as_ptr(), source.zid.len(), source.eid, source.sn))
+        };
+        assert_eq!(asked(&source), None, "the null source names none");
+        source._source_id.zid.id[0] = 0x21;
+        source._source_id.eid = 7;
+        source._source_sn = 9;
+        let at = source._source_id.zid.id.as_ptr();
+        assert_eq!(asked(&source), Some((at, 16, 7, 9)));
     }
 
     /// The parameters a get with `parameters` and `accept_replies` sends, in one piece.
@@ -3301,7 +3319,7 @@ mod tests {
         let none: MovedBytes = Ok(None);
         let mut query = stated;
         write_query(&mut query, parameters);
-        lend_value(&mut query, &none, &none, &None, None, &None);
+        lend_value(&mut query, &none, &none, &None, None, None);
         read(query)
     }
 

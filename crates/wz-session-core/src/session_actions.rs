@@ -2917,11 +2917,9 @@ pub struct WrittenReply {
     pub class: crate::stats::NetworkStatsClass,
 }
 
-/// What a Push is written from ([`SessionLinkActions::send_push_qos`]): its kind, its payload,
-/// the metadata its publisher gave it, and the Put's head its publisher's plain way wrote at its
-/// declare ([`crate::lent_push::PutHead`]), if it has one. Which form the link writes the Push
-/// in is read from these parts here alone, so its sender hands them over and decides nothing of
-/// the wire.
+/// What a Push is written from ([`SessionLinkActions::send_push_qos`]): its kind, its payload and
+/// the metadata its publisher gave it. Which form the link writes the Push in is read from these
+/// parts here alone, so its sender hands them over and decides nothing of the wire.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[derive(Clone, Copy)]
 pub struct PushParts<'a> {
@@ -2932,26 +2930,15 @@ pub struct PushParts<'a> {
     pub value: crate::byte_run::RunRef<'a>,
     /// What the publisher gave the publication beside its payload.
     pub meta: &'a crate::metadata::PushMetadata<'a>,
-    /// The Put's head its publisher's plain way wrote, which a plain Put on the key it names is
-    /// written from.
-    pub head: Option<crate::lent_push::PutHead>,
 }
 
-/// The form a Push is written in ([`PushParts::form`]).
+/// The form a Push is written in ([`PushParts::form`]), on its key and its QoS.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[derive(Clone, Copy)]
 enum PushForm<'a> {
-    /// A plain Put written from its publisher's head.
-    Head(&'a crate::lent_push::PutHead),
-    /// A Put or a Del with fields in its body, written after the envelope its publisher's head keeps.
-    #[cfg(feature = "transport-tx-lend")]
-    HeadBody(
-        &'a crate::lent_push::PutHead,
-        crate::sample::SampleKind,
-        &'a crate::metadata::PushMetadata<'a>,
-    ),
-    /// A plain Put written from its key, its QoS and its payload.
-    Plain,
+    /// A plain Put written from its payload. It borrows nothing: it names the lifetime for a build
+    /// whose only form it is (no `transport-tx-lend`).
+    Plain(core::marker::PhantomData<&'a ()>),
     /// A Put or a Del written with its metadata's fields.
     #[cfg(feature = "transport-tx-lend")]
     Publication(
@@ -2962,58 +2949,36 @@ enum PushForm<'a> {
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl PushParts<'_> {
-    /// The form the Push is written in on `key`: from its publisher's head where the head names
-    /// `key` by its declaration alone and carries the Push's QoS byte, the fields of its body after
-    /// it where it has any; else from its key and its QoS for a plain Put, and with its metadata's
-    /// fields for the rest, a Push that starts a timestamp stack among them, which lies in the
-    /// envelope. `None` where the build writes no publication from its parts (no
+    /// The form the Push is written in: from its payload for a plain Put, and with its metadata's
+    /// fields for the rest. `None` where the build writes no publication from its parts (no
     /// `transport-tx-lend`), which its sender then sends as the owned message.
-    fn form(&self, key: crate::named_key::NamedKey<'_>) -> Option<PushForm<'_>> {
-        let head = self
-            .head
-            .as_ref()
-            .filter(|head| head.names(key.wire()) && head.qos() == push_qos(self.meta.qos));
-        if self.kind != crate::sample::SampleKind::Put || !self.meta.is_plain_apart_from_qos() {
-            #[cfg(feature = "transport-tx-lend")]
-            return Some(match head.filter(|_| self.meta.carries_no_ts_stack()) {
-                Some(head) => PushForm::HeadBody(head, self.kind, self.meta),
-                None => PushForm::Publication(self.kind, self.meta),
-            });
-            #[cfg(not(feature = "transport-tx-lend"))]
-            return None;
+    fn form(&self) -> Option<PushForm<'_>> {
+        if self.kind == crate::sample::SampleKind::Put && self.meta.is_plain_apart_from_qos() {
+            return Some(PushForm::Plain(core::marker::PhantomData));
         }
-        Some(head.map_or(PushForm::Plain, PushForm::Head))
+        #[cfg(feature = "transport-tx-lend")]
+        return Some(PushForm::Publication(self.kind, self.meta));
+        #[cfg(not(feature = "transport-tx-lend"))]
+        None
     }
 
-    /// The head `form` writes the Push from, if it does.
-    fn head_of(form: PushForm<'_>) -> Option<&crate::lent_push::PutHead> {
-        match form {
-            PushForm::Head(head) => Some(head),
-            #[cfg(feature = "transport-tx-lend")]
-            PushForm::HeadBody(head, ..) => Some(head),
-            _ => None,
-        }
-    }
-
-    /// Whether the Push is written from its publisher's head on `key`
-    /// ([`SessionLinkActions::send_push_qos`]).
-    pub fn takes_head(&self, key: crate::named_key::NamedKey<'_>) -> bool {
-        self.form(key).and_then(Self::head_of).is_some()
-    }
-
-    /// The head the Push is written from on `key`, kept for every write of its publisher there
-    /// that brings no more than its body ([`SessionLinkActions::send_kept`]): what the one judgement of its form
-    /// ([`Self::form`]) answers, the same over every link. `None` for a Push not written from its
-    /// head. A session that rewrites the keys it originates
-    /// ([`SessionLinkActions::rewrites_originated_keys`]) writes none from it, which its caller
-    /// asks of the session.
+    /// `head`, the head its publisher's plain way wrote, kept for every write of that publisher on
+    /// `key` that brings no more than its body ([`SessionLinkActions::send_kept`]), judged once by a
+    /// Push of the publisher's: `None` for a head that does not name `key` by its declaration alone
+    /// or carries another QoS byte, for a Push the build does not write from its parts, and for one
+    /// that starts a timestamp stack, which lies before the body. A session that rewrites the keys it
+    /// originates ([`SessionLinkActions::rewrites_originated_keys`]) writes none from a head, which
+    /// its caller asks of the session.
     pub fn kept_head(
         &self,
         key: crate::named_key::NamedKey<'_>,
+        head: crate::lent_push::PutHead,
     ) -> Option<crate::lent_push::KeptHead> {
-        self.form(key)
-            .and_then(Self::head_of)
-            .map(|head| crate::lent_push::KeptHead(*head))
+        self.form()?;
+        let own = head.names(key.wire())
+            && head.qos() == push_qos(self.meta.qos)
+            && self.meta.carries_no_ts_stack();
+        own.then_some(crate::lent_push::KeptHead(head))
     }
 }
 
@@ -3094,12 +3059,7 @@ impl PushWire<'_> {
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let (mapping_id, suffix) = self.named;
         match self.form {
-            PushForm::Head(head) => head.write(out, self.value),
-            #[cfg(feature = "transport-tx-lend")]
-            PushForm::HeadBody(head, kind, fields) => {
-                head.write_body(out, kind, self.value, fields)
-            }
-            PushForm::Plain => {
+            PushForm::Plain(_) => {
                 crate::lent_push::write_plain_put(out, mapping_id, suffix, self.value, self.qos)
             }
             #[cfg(feature = "transport-tx-lend")]
@@ -3214,7 +3174,7 @@ impl HeadWrite<'_> {
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let HeadPut { head, value } = self.put;
         match self.body {
-            KeptBody::Said(body) => head.write_body(out, body.kind, value, &body.metadata(None)),
+            KeptBody::Said(body) => head.write_body(out, value, body),
             KeptBody::Laid(laid) => head.write_laid(out, laid, value),
         }
     }
@@ -12201,9 +12161,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let take = crate::transport_tx::ConduitTake::Wait;
         use crate::transport_tx::Pushed;
         use crate::tx_deadline::PushOutcome;
-        // What this sender counts lost where no frame took its message.
-        #[cfg(feature = "link-loss-count")]
-        let messages = u64::from(conduit.rides.messages());
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
@@ -12309,7 +12266,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     lane_held: held_dropped,
                     of_group: of_group,
                     droppable: droppable,
-                    messages: messages,
+                    messages: u64::from(conduit.rides.messages()),
                 )
             }
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
@@ -12329,7 +12286,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(self.kept_expiry());
                 }
                 #[cfg(feature = "link-loss-count")]
-                self.count_lost(messages, &route, wire_reliability, priority);
+                self.count_lost(
+                    u64::from(conduit.rides.messages()),
+                    &route,
+                    wire_reliability,
+                    priority,
+                );
                 Ok(Dispatched::Sent)
             }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
@@ -12419,17 +12381,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// Refused as the message's own send is where the link failed what left ([`Self::answer_loss`]):
     /// the express message among it, whose send left it staged for this drain.
-    ///
-    /// Gated on exactly the senders that carry an express bit, one arm per sender's own gate.
-    #[cfg(all(
-        feature = "transport-batching",
-        any(
-            all(feature = "codec-push", feature = "alloc"),
-            all(feature = "codec-response", feature = "alloc"),
-            all(feature = "codec-response", feature = "storage-profile"),
-            all(feature = "codec-request", feature = "storage-profile"),
-        )
-    ))]
+    #[cfg(wz_express_drain)]
     // Out of line: each sender of an express message inlined the walk and the answer whole.
     #[cfg_attr(feature = "transport-qos", inline(never))]
     #[cfg_attr(not(feature = "transport-qos"), inline(always))]
@@ -13882,7 +13834,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.rewrites_originated_keys() {
             return None;
         }
-        let form = parts.form(key)?;
+        let form = parts.form()?;
         #[cfg(wz_egress_gate)]
         let mut overwritten = None;
         #[cfg(wz_egress_gate)]
@@ -13890,7 +13842,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return Some(Ok(PushPromise::Refused));
         };
         #[cfg(wz_egress_gate)]
-        let form = parts.form(key).unwrap_or(form);
+        let form = parts.form().unwrap_or(form);
         #[cfg(not(wz_egress_gate))]
         let _ = ask;
         #[cfg(feature = "transport-fragmentation")]
@@ -13909,7 +13861,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Without the fragmentation no message is cut.
         #[cfg(not(feature = "transport-fragmentation"))]
         let frames = {
-            let _ = form;
+            let _ = (key, form);
             Ok(1)
         };
         let promised =
@@ -15221,7 +15173,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             kind: crate::sample::SampleKind::Put,
             value,
             meta: &meta,
-            head: None,
         };
         self.send_put(key, parts, send, PushAsk::Send(EgressAsk::Admission))
             .map(|sent| sent.map(|_| ()))
@@ -15342,7 +15293,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         ask: PutAsk,
     ) -> Option<Result<Probed, SendWireError>> {
         #[cfg(wz_egress_gate)]
-        parts.form(key)?;
+        parts.form()?;
         #[cfg(wz_egress_gate)]
         let mut overwritten = None;
         // The gate is asked whether the Push leaves on its first offer, and its QoS alone on a
@@ -15363,7 +15314,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             },
             None => (parts, send),
         };
-        let form = parts.form(key)?;
+        let form = parts.form()?;
         if self.rewrites_originated_keys() {
             return None;
         }
@@ -15381,15 +15332,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // which the writer above fills in its one pass. A Push the writer refuses is zero, and the
         // dispatch's own run of the writer refuses it with the same error, which it reports.
         let size = crate::transport_tx::size_hint(|| match write.form {
-            PushForm::Head(head) => head.len_with(value),
-            PushForm::Plain => {
+            PushForm::Plain(_) => {
                 let (mapping_id, suffix) = write.named;
                 crate::lent_push::plain_put_len(mapping_id, suffix, value, qos)
             }
             #[cfg(feature = "transport-tx-lend")]
-            PushForm::HeadBody(..) | PushForm::Publication(..) => {
-                crate::tx_buf::encoded_len(encode)
-            }
+            PushForm::Publication(..) => crate::tx_buf::encoded_len(encode),
         });
         let message = crate::transport_tx::OutboundMessage::publication(
             send.priority,
@@ -15522,7 +15470,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 kind,
                 value,
                 meta: &meta,
-                head: Some(head),
             };
             let conduit = put.message.outbound.conduit;
             let send = SendAs {
@@ -15547,8 +15494,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The caller's own send of the Put or the Del `parts` hold, on `key`, in the one form its
-    /// parts are written in ([`PushParts::takes_head`] says when that is its publisher's head),
-    /// as `Self::send_put` says; the congestion control waits for room as the session's
+    /// parts are written in, as `Self::send_put` says; the congestion control waits for room as the session's
     /// queue profile says. `None`, with nothing sent, where the owned message is what goes out
     /// ([`crate::lent_push::LENT_PUBLICATION_MAY_DECLINE`]), which the caller then sends. The
     /// link's egress gate is asked as `ask` says: [`EgressAsk::Qos`] for a message a probe of it
@@ -19381,40 +19327,40 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::runtime_cell::FlagCell::load(&self.link.tx.keep_alive_owed, Ordering::Relaxed)
     }
 
-    /// The KeepAlive a tick owes since its link had no room for it, at the link's next turn:
-    /// none where the line spoke since, the frames that filled the link answering it as the batch
+    /// The KeepAlive a tick that ended silent owes, in the turn that ended it and, since its link
+    /// had no room for it, at the link's next turns: none where the line spoke since, the frames that filled the link answering it as the batch
     /// upstream's tx task writes resets its keep-alive tracker
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`),
     /// and sent otherwise, upstream's KeepAlive being awaited on its link until it is written,
     /// never dropped (same file, @ `let n = link.send(&message, Some(Priority::Control)).await?;`).
     /// What became of it: `None` where none was owed or the line spoke since; one the link has
-    /// still no room for, or that another send's hold kept out, stays owed.
+    /// no room for, or that another send's hold kept out, stays owed. The debt is taken before it is
+    /// paid, so of two judges that find it (a pacer beside the drive loop) one sends.
     #[cfg(feature = "transport-keepalive")]
     pub fn send_owed_keep_alive(
         &self,
         sink: &mut dyn crate::driver_loop::EventSink,
     ) -> Option<Result<(), SendWireError>> {
-        if !self.owes_keep_alive() {
+        let owed = &self.link.tx.keep_alive_owed;
+        // Read first: a turn that owes none, every other one, swaps nothing.
+        if !self.owes_keep_alive() || !crate::runtime_cell::FlagCell::reset(owed) {
             return None;
         }
         let line = &self.link.tx.transmitted;
-        let sent = if line.spoke() {
-            None
-        } else {
-            let sent = self.send_keep_alive(sink);
-            // The KeepAlive's own hand-over is no speech in the tick, as where a tick ends.
-            line.clear();
-            Some(sent)
-        };
-        crate::runtime_cell::FlagCell::store(
-            &self.link.tx.keep_alive_owed,
-            matches!(
-                sent,
-                Some(Err(SendWireError::NoRoom | SendWireError::HeldConduit))
-            ),
-            Ordering::Relaxed,
-        );
-        sent
+        if line.spoke() {
+            return None;
+        }
+        let sent = self.send_keep_alive(sink);
+        // The KeepAlive's own hand-over is no speech in the next tick (zenoh-pico clears its flag
+        // after its keep-alive).
+        line.clear();
+        if matches!(
+            sent,
+            Err(SendWireError::NoRoom | SendWireError::HeldConduit)
+        ) {
+            crate::runtime_cell::FlagCell::store(owed, true, Ordering::Relaxed);
+        }
+        Some(sent)
     }
 
     /// [`Self::send_keep_alive`] for the carriage that frames of `class` leave by, on a link

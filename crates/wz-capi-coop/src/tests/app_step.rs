@@ -13,6 +13,8 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+#[cfg(feature = "app-transport-lend")]
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_port::{SubscriberSink, WireKey};
@@ -55,6 +57,10 @@ const SUBJECT: usize = 0;
 
 type Engine = Session<AppLinks<SeededEntropy>, SetClock>;
 
+/// What the program calls from inside a write.
+#[cfg(all(feature = "query", feature = "queryable"))]
+type Inside = Box<dyn FnOnce() + Send>;
+
 /// The program between the sessions: each one's transport, the port of the one that listens, the
 /// far end of each stream link, and how many more writes of a session's it takes.
 #[derive(Default)]
@@ -67,6 +73,15 @@ struct Net {
     late: Mutex<(bool, Option<(usize, LinkHandle)>)>,
     /// The writes the program still takes of a session that is not here without bound.
     writes_left: Mutex<HashMap<usize, usize>>,
+    /// What the program calls once from inside the next write it is asked, and whose write.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    inside: Mutex<Option<(usize, Inside)>>,
+    /// Whether the program's stack receives a stream's bytes in the places the session at the far
+    /// end lends, and how many places it committed bytes in.
+    #[cfg(feature = "app-transport-lend")]
+    lends: AtomicBool,
+    #[cfg(feature = "app-transport-lend")]
+    committed: AtomicUsize,
 }
 
 impl Net {
@@ -104,6 +119,64 @@ impl Net {
         transports[session]
             .and_then(|loose| unsafe { loose.hold() })
             .expect("the session's transport")
+    }
+
+    /// Call `run` once, from inside the next write of `session`'s.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn calls_inside(&self, session: usize, run: impl FnOnce() + Send + 'static) {
+        *self.inside.lock().unwrap() = Some((session, Box::new(run)));
+    }
+
+    /// Make the call the next write of `session`'s is to be made with, if there is one.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn call_inside(&self, session: usize) {
+        let asked = {
+            let mut inside = self.inside.lock().unwrap();
+            if inside.as_ref().is_some_and(|(of, _)| *of == session) {
+                inside.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, run)) = asked {
+            run();
+        }
+    }
+
+    /// Receive `bytes` for stream `at` of `transport`'s in the places its session lends, one after
+    /// the other, as a stack handed its buffer ahead does, and give the last back unwritten.
+    #[cfg(feature = "app-transport-lend")]
+    fn receives_in_place(
+        &self,
+        transport: &AppTransport,
+        at: LinkHandle,
+        bytes: &[u8],
+    ) -> ProgramSend {
+        let mut lent = match transport.lend_place(at) {
+            Ok(place) => Some(place),
+            Err(InboundRefusal::Full) => return ProgramSend::WouldBlock,
+            Err(_) => return ProgramSend::Closed,
+        };
+        let mut wrote = 0;
+        while let Some(place) = lent {
+            let part = bytes.len().min(wrote + place.len) - wrote;
+            // SAFETY: the place is lent to this stack for `place.len` bytes, which `part` is within,
+            // until the commit below, and `bytes` holds `part` more past `wrote`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(bytes[wrote..].as_ptr(), place.at.as_ptr(), part)
+            };
+            wrote += part;
+            self.committed
+                .fetch_add(usize::from(part > 0), Ordering::SeqCst);
+            match transport
+                .commit_place(at, place.loan, part)
+                .expect("the loan is out")
+            {
+                Ok(next) => lent = next,
+                Err(_) => return ProgramSend::Closed,
+            }
+        }
+        ProgramSend::Wrote(wrote)
     }
 
     /// Take `writes` more writes of `session`'s, and none past them, as a full socket takes none.
@@ -176,6 +249,8 @@ impl AppPort for End {
 
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
         let Self(net, session) = self;
+        #[cfg(all(feature = "query", feature = "queryable"))]
+        net.call_inside(*session);
         if let Some(left) = net.writes_left.lock().unwrap().get_mut(session) {
             if *left == 0 {
                 return ProgramSend::WouldBlock;
@@ -186,6 +261,10 @@ impl AppPort for End {
         let Some((to, at)) = far else {
             return ProgramSend::Closed;
         };
+        #[cfg(feature = "app-transport-lend")]
+        if net.lends.load(Ordering::SeqCst) {
+            return net.receives_in_place(&net.transport(to), at, bytes);
+        }
         match net.transport(to).received(at, bytes, None) {
             Ok(()) => ProgramSend::Wrote(bytes.len()),
             Err(InboundRefusal::Full) => ProgramSend::WouldBlock,
@@ -564,13 +643,52 @@ fn a_step_report_is_due_at_once_while_a_links_queue_holds_what_the_next_step_rea
     }
 }
 
+/// What the program's stack receives in the places a session lends is heard whole and in the order
+/// it was sent, in every form the session's locks take: puts that fit one place, puts that fill
+/// both, and more than both hold, whose sender is told once there is room. CONTROL: the bytes came
+/// by the places. Turned red by a place's bytes read twice or never, and by a sender told full and
+/// never told it drained.
+#[cfg(feature = "app-transport-lend")]
+#[test]
+fn what_a_stack_receives_in_a_lent_place_is_heard_in_order() {
+    for (puts, bytes) in [(4_usize, 20_usize), (16, 1_400), (200, 1_400)] {
+        let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+        world.net.lends.store(true, Ordering::SeqCst);
+        let heard = world.subscribed();
+        let before = world.net.committed.load(Ordering::SeqCst);
+        let case = format!("{puts} puts of {bytes} bytes");
+        for at in 0..puts {
+            let payload = vec![at as u8; bytes];
+            let mut tries = 0;
+            while !world.peers[0].try_put(&payload) {
+                tries += 1;
+                assert!(tries < STEPS, "STALL: {case}: put {at} was never taken");
+                world.subject.steps_until_not_due(&case);
+                world.peers[0].steps_until_not_due(&case);
+            }
+        }
+        world.settles("every put to be heard", |_| {
+            heard.lock().unwrap().len() >= puts
+        });
+        assert_eq!(
+            *heard.lock().unwrap(),
+            (0..puts).map(|at| at as u8).collect::<Vec<_>>(),
+            "{case}"
+        );
+        assert!(
+            world.net.committed.load(Ordering::SeqCst) > before,
+            "CONTROL: {case}: the bytes came by the places"
+        );
+    }
+}
+
 /// A link whose read stopped for room (the program takes nothing the session sends, and the
 /// Requests read meanwhile fill what the session keeps of them) holds queries in its queue and is
 /// not due at once for them, step after step, so a program that sleeps for the report rests; once
 /// the program takes bytes again the same steps read every query. Turned red by a report that asks
 /// the link's queue apart from whether the link is read (`DirectFace::tell_facts`, `stopped`), and
 /// by a step that reads nothing of a stopped link telling the link holds nothing once it is let go
-/// (`ReadFacts::after_step`).
+/// (`face_read`'s walk of `ThroughInput::Serve`, whose end answers `Walked::Held`).
 #[cfg(all(feature = "query", wz_owes_answers))]
 #[test]
 fn a_link_whose_read_stopped_is_not_due_at_once_for_what_its_queue_holds() {
@@ -669,6 +787,142 @@ fn a_query_over_a_link_of_a_shared_pool_is_read_once() {
             heard.lock().unwrap().len() == asked
         });
         assert_eq!(units() - before, 2, "CONTROL: the put after query {asked}");
+    }
+}
+
+/// A write of the session's the program answers a query from inside of: what makes it, and how.
+#[cfg(all(feature = "query", feature = "queryable"))]
+type MakesWrite = (&'static str, fn(&World));
+
+/// What a program's transport is written to under: the session's lock or its send lock, which a put
+/// is sent under, and the link's own transmit half alone, which the read's KeepAlive is.
+#[cfg(all(feature = "query", feature = "queryable"))]
+const WRITES: [MakesWrite; 2] = [
+    ("a put", |world| world.subject.put(b"put")),
+    ("a KeepAlive", |world| {
+        for _ in 0..STEPS {
+            if world.net.inside.lock().unwrap().is_none() {
+                return;
+            }
+            world.clock.advance_ms(QUIET_MS);
+            world.subject.step();
+            world.peers[0].step();
+        }
+        panic!("STALL: no KeepAlive was written");
+    }),
+];
+
+/// How long both sessions rest between two steps while a KeepAlive is waited for: a small part of a
+/// link's lease.
+#[cfg(all(feature = "query", feature = "queryable"))]
+const QUIET_MS: u64 = 250;
+
+/// A world of one peer whose get of [`KEY`] the session reported on keeps: the query's row, the
+/// first byte of each reply the peer is handed, and what its get holds until it ends.
+#[cfg(all(feature = "query", feature = "queryable"))]
+fn asked() -> (World, wz_capi_port::QueryRow, Arc<Mutex<Vec<u8>>>) {
+    use wz_capi_port::{GetOf, GetOrder, QueryRow, ReplyCallback};
+    use wz_session_core::reply_sink::ReplyRef;
+
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+    let slot = Arc::clone(&kept);
+    super::queryable::declare(&world.subject.engine, KEY, move |engine, _query, row| {
+        *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+    });
+    world.settles("the queryable to cross", |_| true);
+    let replies: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let handed = Arc::clone(&replies);
+    let opts = super::get::remote_get();
+    let issued = world.peers[0].engine.issue_get(
+        &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(opts.ask())),
+        None,
+        ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+            let first = reply
+                .payload
+                .flat()
+                .and_then(|bytes| bytes.first().copied());
+            handed.lock().unwrap().push(first.unwrap_or(0));
+        }),
+    );
+    assert_eq!(issued, Ok(1), "the get is asked of the session");
+    world.settles("the query to be kept", |_| kept.lock().unwrap().is_some());
+    let row = kept.lock().unwrap().take().expect("the kept query");
+    (world, row, replies)
+}
+
+/// Answer the kept query `row` names with `payload`.
+#[cfg(all(feature = "query", feature = "queryable"))]
+fn answers(
+    engine: &Engine,
+    row: wz_capi_port::QueryRow,
+    payload: &[u8],
+) -> Result<(), wz_session_core::query_sink::ReplyError> {
+    use wz_session_core::query_sink::{AnswerParts, ReplyFrom};
+    engine.reply_query(
+        row,
+        KEY,
+        &AnswerParts::keyed(KEY, payload).into(),
+        ReplyFrom::default(),
+    )
+}
+
+/// A reply the program makes from inside its own transport's send, whose link is out on that send,
+/// is refused to it: written there, it waits for good on what the send it is made inside of holds.
+/// CONTROL: the same reply made once the send returned is taken, and is the one the get is handed.
+/// Turned red by `Session::reply_query` asking nothing of the call it is made inside of.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_reply_made_inside_the_transports_own_send_is_refused() {
+    use wz_session_core::query_sink::ReplyError;
+
+    for (what, write) in WRITES {
+        let (world, row, replies) = asked();
+        let said: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
+        let into = Arc::clone(&said);
+        let session = EngineHold::downgrade(&world.subject.engine);
+        world.net.calls_inside(SUBJECT, move || {
+            let engine = session.upgrade().expect("the session that sends");
+            *into.lock().unwrap() = Some(answers(&engine, row, b"inside"));
+        });
+        write(&world);
+        assert_eq!(
+            said.lock().unwrap().take(),
+            Some(Err(ReplyError::NoRoom)),
+            "a reply made inside {what}"
+        );
+        assert_eq!(answers(&world.subject.engine, row, b"after"), Ok(()));
+        world.subject.engine.release_query(row);
+        world.settles("the get to end", |_| Arc::strong_count(&replies) == 1);
+        assert_eq!(*replies.lock().unwrap(), b"a", "CONTROL: {what}");
+    }
+}
+
+/// A query the program lets go of from inside its own transport's send has its Final: left in the
+/// query's row by a call that can write no link, and sent by the steps after it. Turned red by an
+/// end of an answer that takes what the send it is made inside of holds, and by one that leaves the
+/// Final and makes no look at its face due (`Session::arm_life`), whose steps stay short.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_query_let_go_of_inside_the_transports_own_send_has_its_final() {
+    for (what, write) in WRITES {
+        let (world, row, replies) = asked();
+        let session = EngineHold::downgrade(&world.subject.engine);
+        world.net.calls_inside(SUBJECT, move || {
+            let engine = session.upgrade().expect("the session that sends");
+            engine.release_query(row);
+        });
+        assert!(
+            Arc::strong_count(&replies) > 1,
+            "CONTROL: {what}: the get stands"
+        );
+        write(&world);
+        assert!(
+            world.net.inside.lock().unwrap().is_none(),
+            "CONTROL: {what} was written"
+        );
+        world.settles("the get to end", |_| Arc::strong_count(&replies) == 1);
+        assert_eq!(*replies.lock().unwrap(), b"", "{what}: no reply was made");
     }
 }
 

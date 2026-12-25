@@ -689,11 +689,10 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
 /// its kind's arm of the one dispatch (`DirectSink::on_record`) and handed: a Push to its subscriber and a peer's
 /// reply to its get, each taking the session once (none of its own in the one-lock form, whose
 /// step hands the record the take the step is made under), a peer's query to its queryable, and a
-/// peer's token to the liveliness subscriber, whose Declare takes the session a second time, after its
-/// read, to pin the liveliness subscribers the token reaches (`Session::hand_peer_token`). The
-/// CONTROL is the count of the records of each kind handed. Turned red by an arm that takes the
-/// session again for a kind (a lookup and a read each under a take of its own), or that reads a
-/// kind as nothing.
+/// peer's token to the liveliness subscriber, which is pinned under the take that bound the token
+/// (`Session::hand_peer_token`). The CONTROL is the count of the records of each kind handed.
+/// Turned red by an arm that takes the session again for a kind (a lookup and a read, or a token's
+/// read and its subscribers' pin, each under a take of its own), or that reads a kind as nothing.
 #[cfg(all(
     feature = "push",
     all(feature = "query", feature = "queryable", feature = "liveliness")
@@ -824,8 +823,8 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
         );
         assert_eq!(
             holds(RecordKind::Declare),
-            own_take + 1,
-            "a token's Declare took the session other than for its lend and its subscribers' pin"
+            own_take,
+            "a token's Declare took the session other than once, or than under its step's take"
         );
     });
 }
@@ -3268,10 +3267,11 @@ fn each_of_a_clients_reads_waits_on_its_link() {
 /// The faces' table lies where the build's bound puts it: inline in the engine's place where the
 /// session has no place past the dial role's (neither `listen` nor `group`), its one row the
 /// dial role's, so a reach of that row is a constant offset of the engine; lent from the session's
-/// arena elsewhere, or made in an allocation of its own where the tables take their memory on use,
-/// the dial role's row the first of the table, so the engine holds no face of its own. Turned red by a table of one row lent from the arena (`FaceSlots`), by a build of groups
+/// arena elsewhere, the dial role's row the first of the table, so the engine holds no face of its
+/// own. Turned red by a table of one row lent from the arena (`FaceSlots`), by a build of groups
 /// without `listen` that keeps its one row inline, or by a build that keeps the dial role's row in
-/// the engine beside the rows past it (`direct::with_dial_row` leaving the table's first row unmade).
+/// the engine beside the rows past it (`direct::with_dial_row` leaving the table's first row
+/// unmade).
 #[test]
 fn the_dial_roles_row_lies_where_the_faces_table_does() {
     each_seed(|seed| {

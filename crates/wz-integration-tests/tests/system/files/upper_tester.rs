@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What an upper tester of the conformance suite answers to every service primitive, one row a
-//! request: done, or refused with the reason it names. A primitive that is done is held to what a
+//! request: done, or refused with the reason it names, as `conformance/suite/upper-testers.toml`
+//! states of it. A primitive that is done is held to what a
 //! node on the other end of the session saw of it, or to what the upper tester said it saw of that
 //! node.
 //!
@@ -17,7 +18,8 @@
 //! reached the other end before the next.
 
 use std::collections::VecDeque;
-use std::net::{TcpListener, TcpStream};
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -25,6 +27,7 @@ use std::time::Duration;
 
 use sce_forge_runtime::codec::SceCursor;
 use sce_forge_runtime::portable::{Heap, SceString};
+use wz_conformance_suite::upper::{UpperTester as Tester, UpperTesterFile};
 use wz_conformance_ut::executor::{text, Bytes, Confirm, Lower, Text, Upper, TMP_VERSION};
 use wz_conformance_ut::tmp::tmp_compound::TmpCompound;
 use wz_conformance_ut::tmp::tmp_ind_query::TmpIndQueryPayload;
@@ -83,7 +86,7 @@ use zenoh::{Config, Session, Wait};
 const NEVER: Duration = Duration::from_secs(24 * 3600);
 
 /// The program running, and the test's end of its connection.
-struct UpperTester {
+pub struct UpperTester {
     child: Child,
     stream: TcpStream,
     frames: Frames,
@@ -93,6 +96,13 @@ struct UpperTester {
 }
 
 impl UpperTester {
+    /// The program that the fixture of `tester` builds, started above its library.
+    pub fn of(tester: &Tester) -> Self {
+        let fixture = tester.fixture.as_deref();
+        let program = wz_codegen_build::ensure_fixture(fixture.expect("a tester that is written"));
+        Self::started(&program, &tester.implementation, tester.abi.as_deref())
+    }
+
     /// The program started above `implementation`, a hello of this version accepted.
     fn started(program: &Path, implementation: &str, abi: Option<&str>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
@@ -175,7 +185,7 @@ impl UpperTester {
     }
 
     /// The handle a request that must succeed made.
-    fn made(&mut self, request: TmpRequest<Heap>) -> u64 {
+    pub fn made(&mut self, request: TmpRequest<Heap>) -> u64 {
         let confirm = self.ask(request);
         assert_eq!(answer(&confirm), "Ok");
         confirm.handle.expect("the handle of what was made")
@@ -243,7 +253,7 @@ impl UpperTester {
     }
 
     /// Ends the connection, which ends the program.
-    fn end(mut self) {
+    pub fn end(mut self) {
         drop(self.stream);
         let status = until("the program's end", || {
             self.child.try_wait().expect("the program is this test's")
@@ -268,7 +278,7 @@ fn key(value: &str) -> SceString<1024, Heap> {
     SceString::from_text(value).expect("a key within the protocol's bound")
 }
 
-fn open(
+pub fn open(
     session_mode: TmpReqSessionOpenSessionMode,
     connect_to: Option<Text>,
     listen_on: Option<Text>,
@@ -297,7 +307,8 @@ fn put_by(publisher: u64, payload: &[u8]) -> TmpReqPublisherPutPayload<Heap> {
         payload: bytes(payload),
         encoding: None,
         attachment: None,
-        sample_timestamp: None,
+        timestamp_time: None,
+        timestamp_id: None,
     }
 }
 
@@ -353,19 +364,20 @@ fn end_of(query: u64) -> TmpRequest<Heap> {
 /// The node on the other end: a peer that looks for nobody, on a port the kernel chose, with a
 /// queryable that answers and one that answers an error, and a subscriber of what the upper tester
 /// puts.
-struct Node {
+pub struct Node {
     session: Session,
-    at: String,
+    pub at: String,
     samples: Subscriber<FifoChannelHandler<Sample>>,
 }
 
 impl Node {
-    fn listening() -> Self {
-        let config = Config::from_json5(
-            r#"{ mode: "peer",
-                 listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                 scouting: { multicast: { enabled: false } } }"#,
-        )
+    /// The node on the loopback, over the transport `link`.
+    pub fn listening(link: &str) -> Self {
+        let config = Config::from_json5(&format!(
+            r#"{{ mode: "peer",
+                  listen: {{ endpoints: ["{link}/127.0.0.1:0"] }},
+                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
+        ))
         .expect("a configuration zenoh reads");
         let session = zenoh::open(config).wait().expect("the node opens");
         let locators = session.info().locators().wait();
@@ -418,15 +430,55 @@ fn kept_address() -> (socket2::Socket, String) {
         .set_reuse_address(true)
         .expect("a number others may share");
     keeper
-        .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
+        .bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into())
         .expect("a port of the kernel's");
     let address = keeper.local_addr().expect("the port the kernel chose");
     let address = address.as_socket().expect("an address of the internet");
     (keeper, format!("tcp/{address}"))
 }
 
-/// A peer dials `at`, and has the session whose identifier is `zid` for a peer.
-fn a_peer_reaches(at: &str, zid: &[u8]) {
+/// A multicast group on the host's loopback, and a socket that is a member of it. The socket takes a
+/// number of the kernel's that nobody shares, and lets others share it once it has it: a session
+/// that joins the group binds beside it, and no socket that asks the kernel for a number is given
+/// this one.
+pub fn a_group() -> (UdpSocket, String) {
+    const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 233);
+    let member = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)
+        .expect("a UDP socket");
+    member
+        .bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into())
+        .expect("a port of the kernel's");
+    member
+        .set_reuse_address(true)
+        .expect("a number others may share");
+    let member = UdpSocket::from(member);
+    member
+        .join_multicast_v4(&GROUP, &Ipv4Addr::LOCALHOST)
+        .expect("a member of the group on the loopback");
+    member
+        .set_nonblocking(true)
+        .expect("a socket that is asked");
+    let port = member.local_addr().expect("the port the kernel chose");
+    let address = SocketAddr::from((GROUP, port.port()));
+    (member, format!("udp/{address}#iface=lo"))
+}
+
+/// Waits for a datagram on the group of `member` that carries the identifier `zid`.
+fn is_told_of(member: &UdpSocket, zid: &[u8]) {
+    // The wire carries an id without the zeros at its end.
+    let size = zid.iter().rposition(|&byte| byte != 0).expect("an id") + 1;
+    let mut datagram = vec![0; usize::from(u16::MAX)];
+    until("a datagram of the session on its group", || {
+        match member.recv(&mut datagram) {
+            Ok(len) => datagram[..len].windows(size).any(|at| *at == zid[..size]),
+            Err(why) if why.kind() == ErrorKind::WouldBlock => false,
+            Err(why) => panic!("the group is not read: {why}"),
+        }
+    });
+}
+
+/// A peer that dialled `at` and has the session whose identifier is `zid` for a peer.
+fn a_peer_of(at: &str, zid: &[u8]) -> Session {
     let config = Config::from_json5(&format!(
         r#"{{ mode: "peer",
               listen: {{ endpoints: [] }},
@@ -439,7 +491,7 @@ fn a_peer_reaches(at: &str, zid: &[u8]) {
         let mut peers = dialling.info().peers_zid().wait();
         peers.any(|peer| peer.to_le_bytes() == zid)
     });
-    dialling.close().wait().expect("the dialling peer closes");
+    dialling
 }
 
 /// What a sample carried apart from its quality of service.
@@ -479,6 +531,12 @@ impl Rows<'_> {
         self.made.push((what, said));
     }
 
+    /// Keeps the indication `what` as a row: one was read and held to what was sent.
+    fn indicated(&mut self, what: &'static str) {
+        println!("{} | {what} | Ok", self.of);
+        self.made.push((what, "Ok".to_owned()));
+    }
+
     /// Asks for `request` and keeps its answer as the row `what`.
     fn ask(
         &mut self,
@@ -492,41 +550,42 @@ impl Rows<'_> {
     }
 }
 
-/// Asks every service primitive of the upper tester `program`, which is above `implementation` and
-/// calls it through `abi`, and holds the answers to `expected`, row by row. `of` names the build in
-/// what is printed.
-pub fn holds(
-    of: &str,
-    program: &Path,
-    (implementation, abi): (&str, Option<&str>),
-    expected: &[(&str, &str)],
-) {
-    let seen = every_primitive(of, UpperTester::started(program, implementation, abi));
-    for ((what, said), (held_what, held)) in seen.iter().zip(expected) {
+/// Asks everything of the upper tester `of` of the suite's file, the program its fixture builds, and
+/// holds its answers, row by row, to those the file states of it. The answers, a line a row, are
+/// handed back for a test that has two of them.
+pub fn holds(of: &str) -> Vec<String> {
+    let file = UpperTesterFile::committed().expect("the suite's file of the upper testers");
+    let tester = file.tester(of).expect("a tester the suite's file names");
+    let expected = file.rows_of(tester);
+    let seen = every_primitive(of, UpperTester::of(tester));
+    for ((what, said), (held_what, held)) in seen.iter().zip(&expected) {
         assert_eq!(what, held_what);
         // A handle's number is the run's, so a handle nothing has is held by the result alone.
         let same = said == held || (*held == "UnknownHandle" && said.starts_with(held));
         assert!(same, "{of}, {what}: {said}, and it is held to: {held}");
     }
     assert_eq!(seen.len(), expected.len());
+    let lines = seen.iter().map(|(what, said)| format!("{what}: {said}"));
+    lines.collect()
 }
 
 /// Every service primitive asked of `upper`, in the order the rows are listed.
 fn every_primitive(of: &str, mut upper: UpperTester) -> Vec<(&'static str, String)> {
-    let node = Node::listening();
+    let node = Node::listening("tcp");
     let mut rows = Rows {
         of,
         made: Vec::new(),
     };
 
+    let (_router_keeper, router_at) = kept_address();
     rows.ask(
         &mut upper,
-        "SESSION-OPEN router",
+        "SESSION-OPEN router listen-on",
         // Its own address: a router that is given none may open one written down.
         open(
             TmpReqSessionOpenSessionMode::Router,
             None,
-            Some(text("tcp/127.0.0.1:0")),
+            Some(text(&router_at)),
         ),
     );
     let connect = Some(text(&node.at));
@@ -605,13 +664,36 @@ fn every_primitive(of: &str, mut upper: UpperTester) -> Vec<(&'static str, Strin
         .handle
         .expect("the session that listens");
     let zid = upper.ask(zid_of(listening)).answer.expect("its identifier");
-    a_peer_reaches(&address, zid.as_slice());
+    // It stays until the last request: a declaration that meets a peer on its way out fails on
+    // zenoh-pico, which writes to it before it has read that the peer is gone.
+    let dialling = a_peer_of(&address, zid.as_slice());
     upper.made(keyexpr(listening));
     upper.made(subscriber_of(listening, "node/left", None));
+    let (member, group) = a_group();
+    let joined = rows.ask(
+        &mut upper,
+        "SESSION-OPEN peer listen-on group",
+        peer(&group),
+    );
+    if let Some(joined) = joined.handle {
+        let zid = upper.ask(zid_of(joined)).answer.expect("its identifier");
+        is_told_of(&member, zid.as_slice());
+    }
+    let by_datagram = Node::listening("udp");
+    let connect = Some(text(&by_datagram.at));
+    let dialled = rows.ask(
+        &mut upper,
+        "SESSION-OPEN client connect-to datagram",
+        open(TmpReqSessionOpenSessionMode::Client, connect, None),
+    );
+    if let Some(dialled) = dialled.handle {
+        upper.settled(dialled);
+    }
     let reset = upper.confirmed(|sequence_number| {
         TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number })
     });
     rows.keep("reset", &reset);
+    dialling.close().wait().expect("the dialling peer closes");
     upper.end();
     rows.made
 }
@@ -665,14 +747,21 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
         (put.priority(), put.congestion_control(), put.express()),
         (Priority::InteractiveHigh, CongestionControl::Block, true)
     );
-    rows.ask(
+    let stamped = rows.ask(
         upper,
-        "PUBLISHER-PUT sample-timestamp",
+        "PUBLISHER-PUT timestamp",
         TmpRequest::PUBLISHERPUT(TmpReqPublisherPutPayload {
-            sample_timestamp: Some(bytes(&[1; 9])),
+            timestamp_time: Some(7),
+            timestamp_id: Some(bytes(&[1, 2])),
             ..put_by(publisher, b"stamped")
         }),
     );
+    if stamped.result == TmpResult::Ok {
+        let put = node.sample("PUBLISHER-PUT timestamp");
+        let stamp = put.timestamp().expect("the timestamp of the put");
+        assert_eq!(stamp.get_time().as_u64(), 7);
+        assert_eq!(&stamp.get_id().to_le_bytes()[..3], &[1, 2, 0]);
+    }
     let attached = rows.ask(
         upper,
         "PUBLISHER-DELETE attachment",
@@ -807,16 +896,26 @@ fn subscriptions(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &
         (None, None),
         "the default encoding is the absence of one"
     );
+    assert_eq!((plain.timestamp_time, plain.timestamp_id), (None, None));
+    let stamp = node.session.new_timestamp();
     put("full")
         .encoding(Encoding::TEXT_PLAIN)
         .attachment("beside")
         .priority(Priority::DataHigh)
+        .timestamp(stamp)
         .wait()
         .expect("a put of the node");
     let full = upper.sample(subscriber);
     assert_eq!(full.encoding, Some(text("text/plain")));
     assert_eq!(full.attachment, Some(bytes(b"beside")));
     assert_eq!(full.priority, Some(4));
+    assert_eq!(full.timestamp_time, Some(stamp.get_time().as_u64()));
+    // The wire carries an id without the zeros at its end.
+    let id = stamp.get_id();
+    assert_eq!(
+        full.timestamp_id,
+        Some(bytes(&id.to_le_bytes()[..id.size()]))
+    );
     node.session
         .delete("node/put")
         .wait()
@@ -824,6 +923,7 @@ fn subscriptions(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &
     let delete = upper.sample(subscriber);
     assert_eq!(delete.sample_kind, TmpIndSampleSampleKind::Delete);
     assert_eq!(delete.keyexpr.as_str(), "node/put");
+    rows.indicated("SAMPLE");
 
     rows.ask(
         upper,
@@ -855,17 +955,20 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
     upper.settled(session);
 
     // One query of the node, answered as the rows say it, ended, and what the node had of it.
-    let mut queried = |answers: &dyn Fn(u64) -> [(&'static str, TmpRequest<Heap>); 2]| {
-        let replies = node
-            .session
-            .get("upper/query?x=1")
-            .payload("asked")
-            .timeout(NEVER)
-            .wait()
-            .expect("a get of the node");
+    type Answers<'a> = &'a dyn Fn(u64) -> [(&'static str, TmpRequest<Heap>); 2];
+    let mut queried = |payload: Option<&'static str>, answers: Answers| {
+        let get = node.session.get("upper/query?x=1").timeout(NEVER);
+        let get = match payload {
+            Some(payload) => get.payload(payload),
+            None => get,
+        };
+        let replies = get.wait().expect("a get of the node");
         let query = upper.query(queryable);
         assert_eq!(query.selector.as_str(), "upper/query?x=1");
-        assert_eq!(query.payload, Some(bytes(b"asked")));
+        assert_eq!(
+            query.payload,
+            payload.map(|payload| bytes(payload.as_bytes()))
+        );
         for (what, request) in answers(query.query) {
             rows.ask(upper, what, request);
         }
@@ -885,7 +988,7 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
         });
         had
     };
-    let replied = queried(&|query| {
+    let replied = queried(Some("asked"), &|query| {
         [
             (
                 "QUERY-REPLY keyexpr",
@@ -895,7 +998,7 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
         ]
     });
     assert_eq!(replied, ["upper/query 7"]);
-    let refused = queried(&|query| {
+    let refused = queried(None, &|query| {
         [
             (
                 "QUERY-REPLY is-error keyexpr",
@@ -905,6 +1008,7 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
         ]
     });
     assert_eq!(refused, ["error 7"]);
+    rows.indicated("QUERY");
     rows.ask(
         upper,
         "QUERYABLE-UNDECLARE",
@@ -940,6 +1044,8 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
     };
     assert_eq!((error.is_error, &error.keyexpr), (true, &None));
     assert_eq!(error.payload.as_slice(), b"refused");
+    rows.indicated("REPLY");
+    rows.indicated("REPLY-END");
 }
 
 fn tokens(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) {

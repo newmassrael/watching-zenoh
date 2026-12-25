@@ -16,6 +16,11 @@
 //! statement reads, and whether it serves the pico ABI alone as `limits_pico`, beside the cfg
 //! `wz_limits_pico` the generated limits read.
 
+// `wz_script_alone` is no build's: `scripts/lib/leg_forms.py` compiles this script with it, by rustc
+// and without the build dependencies, to ask which cfgs a form sets. Only what needs a build
+// dependency, and states no cfg, stands under its absence.
+#![allow(unexpected_cfgs)]
+
 #[path = "src/ext_chains_cfg.rs"]
 mod ext_chains_cfg;
 
@@ -254,6 +259,20 @@ fn main() {
     .any(|feature| on(feature));
     if data_send {
         println!("cargo:rustc-cfg=wz_data_send");
+    }
+
+    // Whether a message that carries an express bit drains its conduit behind it
+    // (`SessionLinkActions::flush_express`): a build that batches on a unicast session and sends a
+    // put, a query or a reply. The condition of that drain and of what only it asks of the conduits,
+    // stated once, so that a build that sends none of the three compiles neither.
+    println!("cargo:rustc-check-cfg=cfg(wz_express_drain)");
+    let express_drain = on("CARGO_FEATURE_TRANSPORT_BATCHING")
+        && unicast_runtime_items
+        && ((on("CARGO_FEATURE_CODEC_PUSH") && on("CARGO_FEATURE_ALLOC"))
+            || on("CARGO_FEATURE_CODEC_REQUEST")
+            || on("CARGO_FEATURE_CODEC_RESPONSE"));
+    if express_drain {
+        println!("cargo:rustc-cfg=wz_express_drain");
     }
 
     // Whether a send made under promised room goes on to its end
@@ -547,6 +566,7 @@ fn main() {
     }
 
     build_profiles();
+    #[cfg(not(wz_script_alone))]
     feature_bits();
 }
 
@@ -554,6 +574,7 @@ fn main() {
 /// `src/lib.rs`), made from the declaration into the output directory, so that no tree holds a
 /// copy two lanes that move the declaration would both write. A declaration the word cannot be
 /// made of stops the build, naming why.
+#[cfg(not(wz_script_alone))]
 fn feature_bits() {
     let crate_dir =
         std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());

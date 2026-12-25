@@ -73,8 +73,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   a landing's profiles state otherwise than the ABI baselines record it (1j), each non-default
   feature decided in the feature-gate tables of `scripts/lib/feature_gate_diagnostic.py` (1k),
   no crate's tests waiting on the host outside the
-  one guard in more places than main's do (1n), no count of what the tree owes past main's
-  (1o; `scripts/lib/held_counts.py`, where a gate states no number, a rise is a row with
+  one guard in more places than main's do (1n), nothing the tree owes that main's does not, by its name
+  (1o; `scripts/lib/held_counts.py`, where a gate states no number, a new one is a row with
   its reason and a count is made anew for the files that moved alone), and the SSOT (2)
   (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
@@ -442,6 +442,16 @@ found current, and a bin unit's program, are not taken as built tests.
 
 Residue: a cargo outside `run-tests` that runs a test of the very unit a leg
 built is not covered by the run lock.
+
+### The tests owed a leg
+
+Each test no leg runs, as the last night's census read it, a line each (`<package> <test> asks
+<features>`): the newest artifact `tests-owed-a-leg` of `nightly.yml`.
+
+```
+id=$(gh api "repos/{owner}/{repo}/actions/artifacts?name=tests-owed-a-leg&per_page=1" --jq '.artifacts[0].id')
+gh api "repos/{owner}/{repo}/actions/artifacts/$id/zip" > owed.zip && unzip -p owed.zip
+```
 
 ### Oracles a machine builds once (the oracle store)
 

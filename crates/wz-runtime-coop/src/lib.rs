@@ -365,8 +365,8 @@ pub mod ip_link;
     target_has_atomic = "ptr"
 ))]
 pub mod faces;
-// A counted table of rows, each made at its first use and kept where it lies. Documented in its
-// own `//!`.
+// The rows of a session's faces in the blocks of its face table's span, each made at its first use
+// and kept where it lies. Documented in its own `//!`.
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
@@ -412,7 +412,8 @@ pub mod app_link;
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
-    not(feature = "session-slot")
+    not(feature = "session-slot"),
+    target_has_atomic = "ptr"
 ))]
 pub mod either_links;
 
