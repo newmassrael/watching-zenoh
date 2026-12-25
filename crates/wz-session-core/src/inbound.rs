@@ -1617,8 +1617,8 @@ pub(crate) fn frame_head_in_place(
     let mut cursor = SceCursor::new(unit);
     let mut view = TransportFrameHeaderView::default();
     let mut hook = crate::ext_admit::transport_read_hook(rules, wire_const::T_MID_FRAME);
-    let read = hook.judged(&mut cursor, |cursor, hook| {
-        TransportFrameHeaderView::decode_with(cursor, &mut view, hook)
+    let read = hook.read(&mut cursor, |reader, hook| {
+        TransportFrameHeaderView::read_into_with(reader, &mut view, hook)
     });
     hook.admitted(read)?;
     let head = FrameHead {

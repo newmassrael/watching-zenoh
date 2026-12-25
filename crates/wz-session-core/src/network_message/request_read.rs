@@ -28,8 +28,8 @@ pub(super) fn read_request_view<'f>(
     out: &mut RequestRead<'f>,
 ) -> Result<(), InboundParseError> {
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Request));
-    let read = hook.judged(cursor, |cursor, hook| {
-        RequestView::decode_with(cursor, &mut out.view, hook)
+    let read = hook.read(cursor, |reader, hook| {
+        RequestView::read_into_with(reader, &mut out.view, hook)
     });
     hook.admitted(read)
 }

@@ -33,8 +33,8 @@ pub(super) fn read_response_view<'f>(
         rules,
         crate::ext_admit::ExtCarrier::Network(crate::ext_admit::NetworkEnvelope::Response),
     );
-    let read = hook.judged(cursor, |cursor, hook| {
-        ResponseView::decode_with(cursor, &mut out.view, hook)
+    let read = hook.read(cursor, |reader, hook| {
+        ResponseView::read_into_with(reader, &mut out.view, hook)
     });
     // Asked of a read that failed too: it leaves in the view the entries before the one it stopped
     // at, and the first of them is what the rule refuses.
