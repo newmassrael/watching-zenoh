@@ -1677,17 +1677,24 @@ mod tests {
     #[test]
     fn a_tree_object_is_its_blobs_and_no_commit() {
         let fx = Fixture::new();
-        fx.commit(&[("a.txt", Some("a\n"))], &[]);
+        fx.commit(
+            &[
+                ("a.txt", Some("a\n")),
+                ("Cargo.toml", Some("[workspace]\n")),
+            ],
+            &[],
+        );
         std::fs::write(fx.root().join("a.txt"), "staged\n").unwrap();
         crate::git::git(fx.root(), &["add", "a.txt"]).unwrap();
         let id = crate::git::git_line(fx.root(), &["write-tree"]).unwrap();
         std::fs::write(fx.root().join("a.txt"), "on disk\n").unwrap();
+        std::fs::write(fx.root().join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
         let corpus = Corpus::tree(fx.root(), &id).unwrap();
         // Red when the disk is read, or the commit the index was staged on.
         assert_eq!(corpus.text("a.txt").unwrap(), Some("staged\n"));
         assert_eq!(corpus.tree_id(), Some(id.as_str()));
         assert_eq!(corpus.commit_id(), None);
-        // Red when a tree object's corpus is taken for a work tree.
+        // Red when a tree object's corpus is taken for a work tree: cargo would read the manifest on disk.
         assert!(corpus.cargo_metadata("", &[]).is_err());
         assert!(Corpus::tree(fx.root(), "no-such-tree").is_err());
     }
