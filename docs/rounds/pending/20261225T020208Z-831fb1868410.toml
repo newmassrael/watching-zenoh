@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The cooperative engine dialled a node its gossip named at the first locator a dial could be begun to, and when that dial ended without reaching the node it forgot the node until gossip named it anew. Upstream goes through all of a node's locators once. The session now keeps, with each dial under way, how many of the node's locators come after the one dialled, and a dial that ends names the node again at those: the session's gossip table does it for a peer, and the router for a node that routes, since the router reads the lists there. The locators stay where they were kept, in the table or in the router's graph. The tokio engine's test of the same promise is deleted.
+'''
+changes = '''
+- wz-capi-coop engine/gossip: a dial under way holds the locators left; a face that leaves the session ends its dial, which owes the node's next locator
+- wz-router-core gossip::rows: dial_ended names a node at the last of its locators; router_forward: name_rest_to_dial does the same from the router's graphs
+- wz-capi-coop tests: a node that names two locators is dialled at the second where the first is cut in its handshake, and at neither again where both are; one world for a peer and for a peer that routes
+- wz-runtime-tokio accept_loop: a_gossip_dial_that_does_not_open_is_tried_again_at_the_nodes_next_locator is deleted, held by the tests above
+- nondefault_test_legs: a leg runs engine::gossip with gossip and router
+'''
+verification = '''
+- the world's test was red before the fix, on a peer and on a peer that routes; all three of the engine's tests were red under a defect that dials every locator again
+- wz-capi-coop in the forms of its gossip and node_autoconnect legs, 26 and 31 passed; wz-router-core with router, 36 passed; wz-runtime-tokio accept_loop, 22 passed
+- clippy of all targets with warnings denied, exit 0: wz-capi-coop in both forms, wz-router-core with router, wz-runtime-tokio in its widest form
+- a leg with gossip and router now selects the engine's gossip tests, 11 passed, the routing node's among them; that both features are needed was missed by the first submission of this item
+- the static gates exit 0 but feature_public_surface_census, which names addressed-tokens of wz-capi-port, a feature this item does not touch
+- size of nostd, api and pdef against main at bf7e3707bb9: flash and ram +0 each, as none of them gossips; an image that gossips was not measured
+'''
+carry = '''
+- the modules of wz-runtime-tokio that are left and reach the host, and the targets under its tests, are taken in later items
+'''
