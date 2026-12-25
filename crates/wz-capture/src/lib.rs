@@ -6182,10 +6182,12 @@ pub struct DissectionLimits {
     /// first, so this bites only for a flow whose held messages themselves span
     /// more than this.
     pub stream_bytes_per_direction: Option<usize>,
-    /// Bytes of message bodies kept IN ALL: both directions of every TCP flow's
+    /// Bytes messages are read from, kept IN ALL: both directions of every TCP flow's
     /// reassembled stream, the plaintext a TLS or QUIC flow decrypted into, the
-    /// datagrams and WebSocket messages the lists keep a copy of, and the units a
-    /// list took over from a stream that let go of them. Beyond it the OLDEST
+    /// datagrams and WebSocket messages the lists keep a copy of, the units a
+    /// list took over from a stream that let go of them, and what is left of a
+    /// message whose body went. The fixed-size entry a list keeps for each message
+    /// is not among them: [`Self::frames_total`] bounds those. Beyond it the OLDEST
     /// held go, whichever flow and list holds them.
     ///
     /// # What it bounds, and what [`Self::stream_bytes_per_direction`] cannot
@@ -6199,11 +6201,17 @@ pub struct DissectionLimits {
     ///
     /// # What it takes
     ///
-    /// Bytes, never messages. The content of the oldest message is let go of and
+    /// Bodies first. The content of the oldest message is let go of and
     /// its row stays, with everything of it that is not content (its coordinates,
     /// its records, its key, the length of what went); from then its content reads
     /// as let go of and its bytes are retired. Counted in
-    /// [`DissectionDrops::bodies`]. What a stream stops holding is counted in
+    /// [`DissectionDrops::bodies`].
+    ///
+    /// What stays of such a message is bytes too, and so is a message that has no
+    /// body, as a declaration has none. Past half the ceiling the oldest messages
+    /// that hold any go whole, counted in [`DissectionDrops::frames`] as those the
+    /// message ceilings take are.
+    /// What a stream stops holding is counted in
     /// [`DissectionDrops::stream_bytes`] too, whether or not a message was read
     /// from it. The bytes a held TLS record still covers are not taken before the
     /// record goes.
@@ -7187,8 +7195,8 @@ fn least_recently_active<F>(
 /// [`SkippedPacket`] exists for one layer down.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DissectionDrops {
-    /// Decoded frames discarded to stay inside `frames_per_flow` or
-    /// `frames_total`: what EITHER ceiling took, counted once each.
+    /// Decoded frames discarded to stay inside `frames_per_flow`, `frames_total`
+    /// or `stream_bytes_total`: what ANY ceiling took, counted once each.
     pub frames: usize,
     /// Reassembled bytes discarded to stay inside `stream_bytes_per_direction`
     /// or `stream_bytes_total`. The units a held message is read from are the
@@ -11198,9 +11206,10 @@ impl Dissection {
         self.enforce_total_stream_bytes();
     }
 
-    /// The bytes of message bodies held, wherever they are kept: every TCP
+    /// The bytes messages are read from, wherever they are kept: every TCP
     /// flow's reassembled stream, the plaintext of the decrypted ones and of the
-    /// recovered QUIC streams, and what the message lists hold themselves. What
+    /// recovered QUIC streams, and what the message lists hold themselves, of a
+    /// message whose body went what is left of it included. What
     /// [`DissectionLimits::stream_bytes_total`] bounds. A scouting message is a
     /// few dozen bytes and carries no content, so its list is not among them.
     pub(crate) fn total_held_bytes(&self) -> usize {
@@ -11218,7 +11227,10 @@ impl Dissection {
             });
             flow.frames.body_bytes() + flow.quic_datagrams.body_bytes() + recovered.sum::<usize>()
         });
-        streams.sum::<usize>() + datagrams.sum::<usize>() + self.serial_frames.body_bytes()
+        streams.sum::<usize>()
+            + datagrams.sum::<usize>()
+            + self.serial_frames.body_bytes()
+            + self.rest_bytes()
     }
 
     /// The oldest bytes held that [`Self::total_held_bytes`] counts and that are
@@ -11292,9 +11304,14 @@ impl Dissection {
         oldest.map(|(_, bytes)| bytes)
     }
 
-    /// Hold the bytes of message bodies inside
+    /// Hold the bytes messages are read from inside
     /// [`DissectionLimits::stream_bytes_total`]: while more are held than the
-    /// ceiling allows, give up the oldest, whichever flow and list holds them.
+    /// ceiling allows, give up the oldest bodies, whichever flow and list holds them.
+    ///
+    /// What a message leaves when its body goes counts too, and nothing but the
+    /// message's own discard gives it back. It may take half the ceiling, and past
+    /// that the oldest messages go: were the bodies to go first until none was left,
+    /// messages of no body at all would push out the body that came last.
     ///
     /// Every body goes from ONE place, the list that holds its row. A unit still
     /// read from a stream is handed to its list as the stream's bytes go, and is
@@ -11309,16 +11326,26 @@ impl Dissection {
         let Some(cap) = self.limits.stream_bytes_total else {
             return;
         };
-        let mut held = self.total_held_bytes();
         let mut stuck: Vec<HeldBytes> = Vec::new();
-        while held > cap {
+        loop {
+            while self.rest_bytes() > cap / 2 {
+                let Some(at) = self.oldest_list_with_rest() else {
+                    break;
+                };
+                if !self.discard_oldest_of(at) {
+                    break;
+                }
+            }
+            let held = self.total_held_bytes();
+            if held <= cap {
+                return;
+            }
             let Some(bytes) = self.oldest_held_bytes(&stuck) else {
                 return;
             };
             if !self.give_up(bytes, held - cap) {
                 stuck.push(bytes);
             }
-            held = self.total_held_bytes();
         }
     }
 
@@ -11454,49 +11481,132 @@ impl Dissection {
             let Some((_, list, i)) = self.oldest_budgeted_message() else {
                 return;
             };
-            match list {
-                TotalList::Stream => {
-                    let Some(receipt) = self.flows.row_mut(i).discard_oldest_frame() else {
-                        return;
-                    };
-                    self.dropped_frames.absorb(receipt);
-                    self.drops.frames += 1;
-                    self.flows
-                        .row_mut(i)
-                        .release_stream_behind_held_messages()
-                        .behind_dropped_messages();
-                    self.cut_taken_ids(|d| Some(&mut d.flows.row_mut(i).taken));
-                }
-                TotalList::Datagram => {
-                    let Some(receipt) = self.datagram_flows.row_mut(i).discard_oldest_frame()
-                    else {
-                        return;
-                    };
-                    self.dropped_frames.absorb(receipt);
-                    self.drops.frames += 1;
-                    self.cut_taken_ids(|d| Some(&mut d.datagram_flows.row_mut(i).taken));
-                }
+            let gone = match list {
+                TotalList::Stream => self.discard_oldest_of(HeldList::Stream(i)),
+                TotalList::Datagram => self.discard_oldest_of(HeldList::Datagram(i)),
+                TotalList::QuicDatagram => self.discard_oldest_of(HeldList::QuicDatagram(i)),
                 TotalList::Scouting => {
                     if self.datagram_flows.row_mut(i).scouting.discard_oldest() {
                         self.drops.scouting += 1;
                     }
+                    true
                 }
-                TotalList::QuicDatagram => {
-                    let Some(receipt) = self
-                        .datagram_flows
-                        .row_mut(i)
-                        .discard_oldest_quic_datagram()
-                    else {
-                        return;
-                    };
-                    self.dropped_frames.absorb(receipt);
-                    self.drops.frames += 1;
-                    self.cut_taken_ids(|d| {
-                        Some(&mut d.datagram_flows.row_mut(i).quic_datagrams_taken)
-                    });
-                }
+            };
+            if !gone {
+                return;
             }
         }
+    }
+
+    /// Discard the oldest message of the list at `at` for a ceiling, with what
+    /// only it was read from, and account for it. `false` when there is none.
+    fn discard_oldest_of(&mut self, at: HeldList) -> bool {
+        let receipt = match at {
+            HeldList::Stream(i) => self.flows.row_mut(i).discard_oldest_frame(),
+            HeldList::Datagram(i) => self.datagram_flows.row_mut(i).discard_oldest_frame(),
+            HeldList::QuicDatagram(i) => self
+                .datagram_flows
+                .row_mut(i)
+                .discard_oldest_quic_datagram(),
+            HeldList::QuicStream(i, k) => {
+                let stream = &mut self.datagram_flows.row_mut(i).quic_streams[k];
+                let source = Plaintexts {
+                    bytes: &stream.plaintext,
+                    carried: &stream.carried,
+                };
+                discard_oldest_recovered(&mut stream.frames, &source, &mut stream.taken)
+            }
+            HeldList::Serial => discard_oldest(
+                &mut self.serial_frames,
+                &messages::NoBytes,
+                &mut self.serial_taken,
+                |_, _| None,
+            ),
+        };
+        let Some(receipt) = receipt else {
+            return false;
+        };
+        if at == HeldList::Serial {
+            // One envelope a row, appended together.
+            self.serial_origins.pop_front();
+        }
+        self.dropped_frames.absorb(receipt);
+        self.drops.frames += 1;
+        match at {
+            HeldList::Stream(i) => {
+                self.flows
+                    .row_mut(i)
+                    .release_stream_behind_held_messages()
+                    .behind_dropped_messages();
+                self.cut_taken_ids(|d| Some(&mut d.flows.row_mut(i).taken));
+            }
+            HeldList::Datagram(i) => {
+                self.cut_taken_ids(|d| Some(&mut d.datagram_flows.row_mut(i).taken));
+            }
+            HeldList::QuicDatagram(i) => {
+                self.cut_taken_ids(|d| Some(&mut d.datagram_flows.row_mut(i).quic_datagrams_taken));
+            }
+            HeldList::QuicStream(i, k) => {
+                self.datagram_flows.row_mut(i).quic_streams[k]
+                    .release_plaintext_behind_held()
+                    .behind_dropped_messages();
+                self.cut_taken_ids(|d| {
+                    Some(&mut d.datagram_flows.row_mut(i).quic_streams[k].taken)
+                });
+            }
+            HeldList::Serial => self.cut_taken_ids(|d| Some(&mut d.serial_taken)),
+        }
+        true
+    }
+
+    /// The bytes the message lists hold beside bodies
+    /// ([`messages::MessageList::rest_bytes`]).
+    fn rest_bytes(&self) -> usize {
+        let streams = self.flows.iter().map(|flow| flow.frames.rest_bytes());
+        let datagrams = self.datagram_flows.iter().map(|flow| {
+            let recovered = flow.quic_streams.iter().map(|s| s.frames.rest_bytes());
+            flow.frames.rest_bytes() + flow.quic_datagrams.rest_bytes() + recovered.sum::<usize>()
+        });
+        streams.sum::<usize>() + datagrams.sum::<usize>() + self.serial_frames.rest_bytes()
+    }
+
+    /// Of the lists that hold bytes beside bodies, the one whose oldest message
+    /// came first, by the packet it resolves to and then by where the list is.
+    fn oldest_list_with_rest(&self) -> Option<HeldList> {
+        let first = |list: messages::Messages<'_>| Some(list.heads_from(0).next()?.stream_offset);
+        let streams = self.flows.iter().enumerate().map(|(i, flow)| {
+            let packet = || flow.oldest_message_packet();
+            (&flow.frames, HeldList::Stream(i), packet())
+        });
+        let datagrams = self.datagram_flows.iter().enumerate();
+        let datagrams = datagrams.flat_map(|(i, flow)| {
+            let recovered = flow.quic_streams.iter().enumerate().map(move |(k, s)| {
+                let packet = s.oldest_message_packet();
+                (&s.frames, HeldList::QuicStream(i, k), packet)
+            });
+            [
+                (&flow.frames, HeldList::Datagram(i), first(flow.frames())),
+                (
+                    &flow.quic_datagrams,
+                    HeldList::QuicDatagram(i),
+                    first(flow.quic_datagrams()),
+                ),
+            ]
+            .into_iter()
+            .chain(recovered)
+        });
+        let serial = (
+            &self.serial_frames,
+            HeldList::Serial,
+            first(self.serial_frames()),
+        );
+        streams
+            .chain(datagrams)
+            .chain([serial])
+            .filter(|(list, _, _)| list.rest_bytes() > 0)
+            .filter_map(|(_, at, packet)| Some((packet?, at)))
+            .min()
+            .map(|(_, at)| at)
     }
 
     /// R311y594b — the one accumulation that cannot be trimmed in place.

@@ -8145,7 +8145,7 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  * fragments' bytes, and is a copy of its own only once the row of one of its
  * fragments is gone.
  *
- * PAST IT THE OLDEST BODIES GO, AND NOTHING ELSE. "Oldest" is by the packet that
+ * PAST IT THE OLDEST BODIES GO FIRST. "Oldest" is by the packet that
  * brought it, whichever flow or list has it, and within one packet a fixed order.
  * The message keeps its record, its rows and everything already said of it: its
  * names, keys, sizes and headers read on, its verdicts stand, and what a census
@@ -8167,6 +8167,13 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  *   field values     `state` `retired`, with no `values`.
  *   census           what it folded before stands; a payload first read
  *                    afterwards is counted under `retired` in the payload plane.
+ *
+ * WHAT STAYS OF A MESSAGE COUNTS TOO: its headers and keys, and a declaration
+ * whole, which has no body to let go of. That may come to half the ceiling. Past
+ * it the oldest messages that hold any go whole, with their records and rows, and
+ * are counted in `dropped_by_limits.frames` as those a message ceiling takes are.
+ * A key id such a message declared goes on naming its key for what follows. Until
+ * this was so, those bytes were held under no ceiling and in no figure.
  *
  * WHAT ARRIVES IS READABLE FIRST. The newest bodies go last, so when what arrived
  * between two of your calls comes to less than the ceiling, every one of those
