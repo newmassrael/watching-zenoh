@@ -115,6 +115,8 @@ fn a_put_names_a_listed_key_by_the_tables_id_on_a_link_that_agreed_the_table() {
 #[cfg(wz_push_runs)]
 #[test]
 fn the_tables_ids_take_turns_with_each_key_told_once() {
+    /// The row that heard each Push and the key it heard it on, in order.
+    type Told = Vec<(u8, String)>;
     use std::sync::atomic::Ordering;
     const TURNS: usize = 14;
     let table = &wz_session_core::static_key_ids::BUILT;
@@ -147,7 +149,7 @@ fn the_tables_ids_take_turns_with_each_key_told_once() {
         heard.lock().unwrap().len() == 2
     });
     let mut told = vec![(b'a', kept.to_owned()); 2];
-    let turn = |told: &mut Vec<(u8, String)>, rows: &dyn Fn(ExprId, &str) -> Vec<(u8, String)>| {
+    let turn = |told: &mut Told, rows: &dyn Fn(ExprId, &str) -> Told| {
         let named = engine.takes.keys_named.load(Ordering::SeqCst);
         let before = repeats(&engine);
         router.send(Command::PushNamed(
