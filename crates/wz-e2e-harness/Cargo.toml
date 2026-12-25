@@ -44,7 +44,11 @@ wz = { path = "../wz", default-features = false, features = [
 wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["std", "shared-sinks"] }
 wz-open-plan = { path = "../wz-open-plan", features = ["open-plan"] }
 wz-runtime-posix = { path = "../wz-runtime-posix" }
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["original-zenoh"] }
+# The document is zenoh's, so the limits it leaves unstated are zenoh's too: its default batch opens.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "limits-zenoh",
+    "original-zenoh",
+] }
 log = "0.4"
 env_logger = "0.11"
 
