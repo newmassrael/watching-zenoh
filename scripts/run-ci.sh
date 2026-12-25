@@ -30054,6 +30054,11 @@ layer_e19_zenoh_on_the_cooperative_engine() {
     _runci_leg zenoh-relinked -- _runci_guarded_test "Layer E19 (the cooperative engine's relinked dialler)" \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
         --test zenoh_relinked
+    # The conformance suite's upper tester of zenoh's Rust API above upstream's crate
+    # (`conformance/ut-zenoh`): every service primitive asked of the program over the test management
+    # protocol, each answer held to its row and to what an upstream node saw.
+    _runci_leg upper-tester-upstream -- _runci_guarded_test "Layer E19 (the upper tester above upstream's zenoh)" \
+        cargo test --locked --manifest-path ../conformance/ut-zenoh/Cargo.toml
     _runci_legs_close
 }
 
