@@ -853,13 +853,13 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 
     /// Dispatch a record that is not a Push, lent where its frame lies, by `entry`, the entry of
     /// its kind the one dispatch matched it to, into the face's tables `hand` reaches, the held
-    /// session's.
+    /// session's: what `entry` answers.
     #[inline(always)]
-    fn dispatch_record_by<'d, Rec: registry::RowParts, Eng, Held>(
+    fn dispatch_record_by<'d, Rec: registry::RowParts, Eng, Held, R>(
         &self,
         hand: &mut Dispatch<'d, Rec, Abi, Eng, Held>,
-        entry: impl FnOnce(&mut Dispatch<'d, Rec, Abi, Eng, Held>, HeldFace),
-    ) {
+        entry: impl FnOnce(&mut Dispatch<'d, Rec, Abi, Eng, Held>, HeldFace) -> R,
+    ) -> R {
         let face = self.face;
         // What the declaration watches are told of this record is this face's peer's.
         #[cfg(any(
@@ -867,7 +867,7 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
             feature = "declarations-synced-event"
         ))]
         hand.hear_decl_link(|| self.answer.record_peer());
-        entry(hand, face);
+        entry(hand, face)
     }
 
     /// Keep the key form of each query `event` carries by an id of the shared dictionary, so a
@@ -2426,28 +2426,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
     ) {
         self.begin_declare();
-        // Asked here and not in the callee, so a build that writes no log makes neither call.
-        const TELLS: bool = wz_session_core::dropped::DroppedLog::WRITES;
-        let refused = if TELLS {
-            super::dropped::refusals(core, self.records.face, declare)
-        } else {
-            None
-        };
-        self.engine.dispatch_declare(
+        let refused = self.engine.dispatch_declare(
             core,
             &self.records,
             declare,
             #[cfg(feature = "liveliness")]
             token,
         );
-        if TELLS {
+        // Asked here and not in the callee, so a build that writes no log makes no call.
+        if wz_session_core::dropped::DroppedLog::WRITES && refused {
             super::dropped::tell_refused(
                 core,
                 self.records.face,
                 #[cfg(wz_group_senders)]
                 self.sender(),
                 declare,
-                refused,
             );
         }
     }
@@ -16617,7 +16610,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`Self::dispatch_records`] for one Declare of the face `records` reads, lent where its
     /// frame lies: handed to the Declare's own entry into `core`, the state of the session held
-    /// (`ControlParts::dispatch_declare_record`), which lends its peer token into `token`.
+    /// (`ControlParts::dispatch_declare_record`), which lends its peer token into `token`. Whether
+    /// the face's rows refused the declaration.
     #[inline(always)]
     fn dispatch_declare<X: RecordActions>(
         &self,
@@ -16625,24 +16619,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &RecordsLent<'_, X, Abi>,
         declare: LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
-    ) {
+    ) -> bool {
         #[cfg(test)]
         self.takes.record_entries[RecordKind::Declare as usize].fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "tracing-spans")]
         let _demux = super::routing_spans::demux(&core.engine.transport.wire_zid);
-        records.dispatch_record_by(&mut core.hand(), |hand, face| {
+        let refused = records.dispatch_record_by(&mut core.hand(), |hand, face| {
             hand.control().dispatch_declare_record(
                 face,
                 declare,
                 #[cfg(feature = "liveliness")]
                 token,
-            );
+            )
         });
         #[cfg(feature = "gossip")]
         {
             core.engine.hear_handled(records.face.id(), declare);
             self.go_on_past_gateways(core);
         }
+        refused
     }
 
     /// A step of the answers to the peer's Interests of the face `face` reads, answered through

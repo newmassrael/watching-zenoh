@@ -1795,7 +1795,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// session reads the peer's declarations for: a declaration or an
     /// undeclaration whose key meets none of the session's own write filters moves nothing their
     /// verdicts or listeners read, nor does a token's, nor a Final but the one that ends the peer's
-    /// first declarations, nor a key's own record, which no plane is handed.
+    /// first declarations, nor a key's own record, which no plane is handed. Beside it, whether the
+    /// rows of the subscribers or the queryables refused the declaration.
     // Written into its caller: an engine hands a Declare in at one place, so a frame between that
     // one and this is a call and its arguments again for every declaration received.
     #[inline(always)]
@@ -1808,7 +1809,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         others: &O,
         taken: TakenAhead,
-    ) -> bool {
+    ) -> crate::declare::remote::DeclareCame {
         // A key's own record is the aliases' alone: a row keeps the text its key resolved to as it
         // was declared, so an alias bound or unbound after it moves no row. What it says beside
         // its body, that the peer answers Interests, is read of it as of any Declare.
@@ -1821,7 +1822,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 self.room.buffer(&mut frame),
             );
             let interest_id = declare.view().interest_id.as_option().copied();
-            return peers.remote.interest_named(interest_id);
+            return crate::declare::remote::DeclareCame::moving(
+                peers.remote.interest_named(interest_id),
+            );
         }
         self.declarations_of_record(
             cx,
@@ -2210,7 +2213,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         others: &O,
         taken: Taken,
-    ) -> bool {
+    ) -> crate::declare::remote::DeclareCame {
         // The planes of the tokens and of the snapshots read a record of any kind.
         #[cfg(any(
             feature = "liveliness-subscriber",
@@ -2305,7 +2308,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let of_token = false;
         // What a Declare says of the peer beside its declaration (an Interest answered, its first
         // declarations ended) is read by the plane that takes it, so one takes every record.
-        let moved = if of_token {
+        let came = if of_token {
             // A token moves no row of the tables below: its listeners are told, where any are.
             #[cfg(feature = "liveliness-token")]
             if (<K::Declared as DeclSink>::OBSERVES || <K::Undeclared as UndeclSink>::OBSERVES)
@@ -2319,7 +2322,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     .dispatch_record_unclaimed(record, peer_table, &claimed);
             }
             let interest_id = declare.view().interest_id.as_option().copied();
-            peers.remote.interest_named(interest_id)
+            crate::declare::remote::DeclareCame::moving(peers.remote.interest_named(interest_id))
         } else {
             // One place reads the record into the table of the kind its plane is, the subscribers'
             // and the queryables' being one table's body.
@@ -2356,7 +2359,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             // A build that keeps no table of a peer's declarations reads none.
             #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
             {
-                false
+                crate::declare::remote::DeclareCame::NOTHING
             }
         };
         #[cfg(feature = "liveliness-get")]
@@ -2365,7 +2368,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         // Read by the planes the build has, which a build with none of them lacks.
         let _ = (&cx, &peers, &requesters, declare, others, taken.ahead);
-        moved
+        came
     }
 
     /// The pending gets' plane of a Response or a ResponseFinal lent where its frame lies, unless
@@ -3225,17 +3228,19 @@ mod tests {
                 0,
                 crate::qos::Priority::DEFAULT,
             );
-            observer.dispatch_declare_record(
-                &mut (),
-                &mut f.peers,
-                &mut f.requesters,
-                record.lent_declare().expect("a Declare"),
-                &NoOtherPeers,
-                TakenAhead {
-                    tokens: true,
-                    ..Default::default()
-                },
-            )
+            observer
+                .dispatch_declare_record(
+                    &mut (),
+                    &mut f.peers,
+                    &mut f.requesters,
+                    record.lent_declare().expect("a Declare"),
+                    &NoOtherPeers,
+                    TakenAhead {
+                        tokens: true,
+                        ..Default::default()
+                    },
+                )
+                .moved()
         };
         let long = "a".repeat(crate::caps::MAX_KEYEXPR_BYTES);
         let past = || fx::declare(fx::decl_token(2, 7, Some(&long)));
@@ -3562,14 +3567,16 @@ mod tests {
                     0,
                     crate::qos::Priority::DEFAULT,
                 );
-                observer.dispatch_declare_record(
-                    &mut HandleLog::default(),
-                    &mut peers,
-                    &mut requesters,
-                    record.lent_declare().expect("a Declare"),
-                    &NoOtherPeers,
-                    TakenAhead::default(),
-                )
+                observer
+                    .dispatch_declare_record(
+                        &mut HandleLog::default(),
+                        &mut peers,
+                        &mut requesters,
+                        record.lent_declare().expect("a Declare"),
+                        &NoOtherPeers,
+                        TakenAhead::default(),
+                    )
+                    .moved()
             };
         assert!(
             !moves(&mut observer, subscriber(1, "other/b"), None),
@@ -3752,14 +3759,16 @@ mod tests {
                 0,
                 crate::qos::Priority::DEFAULT,
             );
-            observer.dispatch_declare_record(
-                &mut HandleLog::default(),
-                peers,
-                &mut requesters,
-                record.lent_declare().expect("a Declare"),
-                &NoOtherPeers,
-                TakenAhead::default(),
-            )
+            observer
+                .dispatch_declare_record(
+                    &mut HandleLog::default(),
+                    peers,
+                    &mut requesters,
+                    record.lent_declare().expect("a Declare"),
+                    &NoOtherPeers,
+                    TakenAhead::default(),
+                )
+                .moved()
         };
         let held = |peers: &PeerTables| {
             (

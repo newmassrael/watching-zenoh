@@ -1746,25 +1746,26 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// that get alone, then the declaration to the subscribers' aliases and the declaration planes
     /// against that face's tables (`SlotObserverOf::dispatch_declare_record`), and to the face's
     /// legs and the snapshots' rows. A face the face table no longer holds hears nothing and lends
-    /// no token.
+    /// no token. Whether the face's rows refused the declaration.
     pub(super) fn dispatch_declare_record(
         &mut self,
         face: HeldFace,
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: Option<&mut TokenRoom>,
-    ) {
+    ) -> bool {
+        use wz_session_core::declare::remote::DeclareCame;
         #[cfg(feature = "declarations-synced-event")]
         let was_final = declarations_final(&*self.faces, face);
         // The faces' tables are marked written only where the record moved what the write filters
         // read of them: a peer's declaration on a key no filter meets moves no verdict and no
         // listener, so the let-go after it publishes nothing again (`MatchingRead::written`).
-        let mut moves = false;
+        let mut came = DeclareCame::NOTHING;
         self.with_face(face, false, |app, delivery, set, asks, others| {
             // The token is read under the lookup the planes are handed, so the Declare looks
             // its face up once.
             #[cfg(feature = "liveliness")]
             if let Some(token) = token {
-                token.lent = lend_token(
+                let refused = lend_token(
                     app,
                     set,
                     #[cfg(feature = "liveliness-get")]
@@ -1777,8 +1778,11 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                 if matches!(token.lent, TokenLent::Token { .. }) {
                     return;
                 }
+                if refused {
+                    came = DeclareCame::REFUSED;
+                }
             }
-            moves = app.dispatch_declare_record(
+            let planes = app.dispatch_declare_record(
                 delivery,
                 &mut set.peer,
                 asks,
@@ -1786,8 +1790,9 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                 &others,
                 READ_TAKES,
             );
+            came = came | planes;
         });
-        if moves {
+        if came.moved() {
             self.matching.wrote();
         }
         // A declaration's Final ends a snapshot's leg, which every member of a group owes.
@@ -1802,6 +1807,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             #[cfg(feature = "declarations-synced-event")]
             was_final,
         );
+        came.refused()
     }
 
     /// What a face's legs and the gets' rows take of `record`, a reply lent where its frame lies: a
@@ -1913,7 +1919,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
 /// moved. An alive token answering a pending liveliness get is that get's, its key written into the
 /// key of `room`'s news (`TokenLent::Token`), and any other token bound or unbound is news for the
 /// liveliness subscribers, written into `room`'s news (`TokenLent::News`). Nothing for a token
-/// whose interest a pending get names. Called with a token's record alone.
+/// whose interest a pending get names. What it read is written in `room`; whether the face's rows
+/// refused the token is its answer. Called with a token's record alone.
 // Out of line: written into the entry, its places would stand on the stack of every declaration.
 #[cfg(feature = "liveliness")]
 #[inline(never)]
@@ -1923,7 +1930,7 @@ fn lend_token<Abi: EngineCallbacks>(
     #[cfg(feature = "liveliness-get")] (at, asks): (usize, &mut SnapshotAsks),
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
-) -> TokenLent {
+) -> bool {
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let declare = record.view();
     // A key the frame does not hold whole is composed in the session's room, no key of this chain.
@@ -1963,21 +1970,22 @@ fn lend_token<Abi: EngineCallbacks>(
             &mut oversize,
         );
         if claimed.is_some() {
-            return TokenLent::Token {
+            room.lent = TokenLent::Token {
                 interest_id: wz_session_core::wire_id::interest_id_as_read(interest_id),
                 get,
             };
+            return false;
         }
         asks.claimed = Some(interest_id);
-        return TokenLent::Nothing;
+        return false;
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.
     let historical = wz_session_core::extbound::answers_current_interest(
         declare.interest_id.as_option().copied(),
     );
     #[cfg(feature = "advanced")]
-    let (mut composed, refusals) = (composed, tokens.shared().refusals());
-    let told = tokens.take_token_view(
+    let mut composed = composed;
+    let came = tokens.take_token_view(
         &declare.body,
         spaces,
         historical,
@@ -1988,21 +1996,20 @@ fn lend_token<Abi: EngineCallbacks>(
         &mut room.news,
     );
     #[cfg(feature = "advanced")]
-    let missed = !told
-        && tokens.shared().refusals() != refusals
+    let missed = came.refused()
         && room
             .news
             .hold_refused(&declare.body, spaces, historical, link, composed);
+    let told = came.moved();
     #[cfg(feature = "advanced")]
     let told = told || missed;
     if told {
-        TokenLent::News {
+        room.lent = TokenLent::News {
             #[cfg(feature = "advanced")]
             missed,
-        }
-    } else {
-        TokenLent::Nothing
+        };
     }
+    came.refused()
 }
 
 /// The node each face's peer is, as the face's link said when it came up: what the faces of a
