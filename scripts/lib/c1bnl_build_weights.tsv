@@ -866,8 +866,6 @@ wz-runtime-tokio-test-support:26971d89 9
 wz-runtime-tokio:--test=node_peer_open_e2e:e7991daf 64 wz-runtime-tokio:5cf3f050
 wz-runtime-tokio:--test=session_close_ingress:5a42cb5b 36 wz-runtime-tokio:ce6f6a2f
 wz-runtime-tokio:--test=session_close_query:433b7d03 49 wz-runtime-tokio:68a3f9db
-wz-runtime-tokio:--test=session_program_time:af7d6dfc 16 wz-runtime-tokio:d5444f7e
-wz-runtime-tokio:--test=storage_manager_hosts_a_storage_e2e:417cffb1 32 wz-runtime-tokio:90c94748
 wz-runtime-tokio:05ba8304 24
 wz-runtime-tokio:1518e00e 25
 wz-runtime-tokio:1c8583ac 23

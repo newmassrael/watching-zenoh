@@ -1263,7 +1263,6 @@ cooperative engine holds its table by value, which stays. T7's commit takes out:
 | where | what goes |
 |---|---|
 | `crates/wz-runtime-tokio/src/extauth_usrpwd_store.rs` | `add_user`, `del_user`, the module's text on them, and the tests `add_user_replaces_rather_than_shadows` and `del_user_reports_whether_it_removed_anything` |
-| `crates/wz-runtime-tokio/tests/it/files/usrpwd_handshake_e2e.rs` | `a_user_added_after_the_method_was_built_authenticates`, `a_user_removed_at_runtime_stops_authenticating` |
 | `crates/wz-runtime-tokio/src/lib.rs` | the comment above `extauth_usrpwd_store`, where it names the two |
 | `crates/wz-auth/src/usrpwd.rs` | the text that names `add_user` and `del_user`: the sentence on their taking effect and the one after it on what remains, and the shared source's constructor |
 | `scripts/lib/depth_axis_census.py` | the comment that names the runtime `add_user` / `del_user` |

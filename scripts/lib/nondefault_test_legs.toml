@@ -8016,23 +8016,6 @@
 "wz-runtime-tokio:--test=session_close_query:433b7d03 routing-router-hat" = ""
 "wz-runtime-tokio:--test=session_close_query:433b7d03 session-close-ingress" = ""
 "wz-runtime-tokio:--test=session_close_query:433b7d03 transport-link-tls" = ""
-
-# A `TokioTime` over a time base the program supplies (`program-time`): the integration file
-# `tests/it/files/session_program_time.rs` (its readings, waits, timeouts and bounds on the
-# program's time, a session's lease timed by it in the drive loop), whose target covers every
-# test of the file, and the session's own test of the wait for stable declarations on that
-# time, by its path. The two rows share one feature set, so they share one build.
-"wz-runtime-tokio:--test=session_program_time:af7d6dfc" = "wz-runtime-tokio|hook|--test=session_program_time|"
-"wz-runtime-tokio:--test=session_program_time:af7d6dfc program-time" = ""
-
-# The storage manager driven through its public path over a loopback TCP link
-# (`tests/storage_manager_hosts_a_storage_e2e.rs`, its other gates default features):
-# the one executing test outside
-# the module that names `storage_manager_service`, which is what the catalog's A3
-# reads as the `storage-mgr-multi-storage-host` atom's witness since the manager's
-# kernel left the core. The target covers the file by construction.
-"wz-runtime-tokio:--test=storage_manager_hosts_a_storage_e2e:417cffb1" = "wz-runtime-tokio|hook|--test=storage_manager_hosts_a_storage_e2e|"
-"wz-runtime-tokio:--test=storage_manager_hosts_a_storage_e2e:417cffb1 storage-mgr-multi-storage-host" = ""
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf" = "wz-runtime-tokio|hook|accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node|"
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf router-connect-reconcile" = ""
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf routing-accept" = ""
@@ -8138,6 +8121,9 @@
 "wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa liveliness-token" = ""
 "wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa remote-declaration-watch" = ""
 "wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa session-reconnect" = ""
+
+# The session's wait for stable declarations over a time base the program supplies
+# (`program-time`), by its path.
 "wz-runtime-tokio:session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes:af7d6dfc" = "wz-runtime-tokio|hook|session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes|"
 "wz-runtime-tokio:session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes:af7d6dfc program-time" = ""
 

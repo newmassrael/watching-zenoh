@@ -500,6 +500,8 @@
 "C1z :: wz-runtime-tokio|src/lib.rs|storage_gc_service::tests::spawned_collector_sweeps_a_stale_registry_entry" = "its twin over the cooperative engine proves it"
 "C1z :: wz-runtime-tokio|src/lib.rs|storage_replication_service::tests::digest_subscriber_declares_on_the_subscribe_keyexpr" = "its twin over the cooperative engine proves it"
 "C1z :: wz-runtime-tokio|src/lib.rs|storage_replication_service::tests::spawned_publisher_emits_a_decodable_digest" = "its twin over the cooperative engine proves it"
+"C1z :: wz-runtime-tokio|tests/it/main.rs|files::storage_aligner_convergence_e2e::two_replicas_converge_via_digest_driven_alignment" = "held by wz-storage-host aligner::tests::two_replicas_converge_through_the_digest_and_the_aligner"
+"C1z :: wz-runtime-tokio|tests/it/main.rs|files::storage_manager_hosts_a_storage_e2e::a_storage_the_manager_hosts_answers_a_peer_with_its_put_and_ends_by_name" = "held by wz-storage-host manager::tests::an_added_storage_answers_what_is_put_under_its_key and a_removed_storage_answers_no_more"
 "Msr :: wz-capi-dissect|src/lib.rs|tests::measure_live_door_costs_at_a_large_holding" = "a measurement, now tests::benches of the same crate"
 "Msr :: wz-capi-dissect|src/lib.rs|tests::measure_live_steps_over_many_flows" = "a measurement, now tests::benches of the same crate"
 "Msr :: wz-capi-dissect|src/lib.rs|tests::measure_selection_since_step_cost_against_handle_size" = "a measurement, now tests::benches of the same crate"

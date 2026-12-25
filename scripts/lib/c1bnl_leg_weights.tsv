@@ -781,8 +781,6 @@ wz-runtime-tokio:--test=node_peer_open_e2e:e7991daf 2  # wz-runtime-tokio --feat
 wz-runtime-tokio:--test=passive_hold_over_mtls_e2e:0ae970fd 2  # wz-runtime-tokio --features <3> --test=passive_hold_over_mtls_e2e
 wz-runtime-tokio:--test=session_close_ingress:5a42cb5b 0  # wz-runtime-tokio --features <3> --test=session_close_ingress
 wz-runtime-tokio:--test=session_close_query:433b7d03 0  # wz-runtime-tokio --features <4> --test=session_close_query
-wz-runtime-tokio:--test=session_program_time:af7d6dfc 0  # wz-runtime-tokio --features <1> --test=session_program_time
-wz-runtime-tokio:--test=storage_manager_hosts_a_storage_e2e:417cffb1 0  # wz-runtime-tokio --features <1> --test=storage_manager_hosts_a_storage_e2e
 wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf 0  # wz-runtime-tokio --features <7> accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node
 wz-runtime-tokio:face_pump::tests:::02dad6f1 0  # wz-runtime-tokio --features <1> face_pump::tests::
 wz-runtime-tokio:lifecycle_seal:::feee384c 0  # wz-runtime-tokio --features <2> lifecycle_seal::

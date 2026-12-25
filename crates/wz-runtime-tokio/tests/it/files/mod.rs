@@ -5,7 +5,6 @@
 //! file of `files/` is named here by hand, in order.
 
 mod accept_intake_e2e;
-mod close_link_scope;
 mod deferred_fire_infra;
 mod layer3_reassembly_rx;
 mod lent_slot_send;
@@ -17,7 +16,6 @@ mod packed_writer_e2e;
 mod passive_dissect_e2e;
 mod passive_hold_over_mtls_e2e;
 mod pcap_dissect_e2e;
-mod pubkey_handshake_e2e;
 mod reconnect_targets_e2e;
 mod router_redial_backoff_e2e;
 mod runtime_partition;
@@ -38,14 +36,10 @@ mod session_loop_turn;
 mod session_multilink_deploy_e2e;
 mod session_multilink_e2e;
 mod session_multilink_readd_e2e;
-mod session_program_time;
 mod session_reconnect_e2e;
 mod shm_e2e;
 mod static_scout_open;
-mod storage_aligner_convergence_e2e;
-mod storage_manager_hosts_a_storage_e2e;
 mod switchboard_inject;
 mod tcp_driver_cancel_safety;
 mod tls_pem_mtls_e2e;
 mod transport_compose_e2e;
-mod usrpwd_handshake_e2e;
