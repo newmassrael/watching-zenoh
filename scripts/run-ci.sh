@@ -4454,6 +4454,9 @@ layer_c0_test_discipline() {
     # each lock held to its manifests as the landing's action reads them.
     _runci_leg cargo_locks.selftest -- python3 scripts/lib/cargo_locks.py --selftest
     _runci_leg cargo_locks --after cargo_locks.selftest -- python3 scripts/lib/cargo_locks.py --check
+    # The derives of the landing that build nothing, asked of an item before it lands
+    # (scripts/lib/derive_rehearsal.py).
+    _runci_leg derive_rehearsal.selftest -- python3 scripts/lib/derive_rehearsal.py --selftest
     # The merge of the build profiles (scripts/lib/kconfig_fragment.py): its fixtures and the replay
     # of history's profile merges, then every profile a fragment and the driver declared.
     _runci_leg kconfig_fragment.selftest -- python3 scripts/lib/kconfig_fragment.py --selftest
