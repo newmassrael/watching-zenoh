@@ -28,9 +28,10 @@
 //! ## The two drivers
 //!
 //! The multi-threaded driver is a client of a listening `wz-ap-demo`: a put, a delete (with
-//! congestion controls the enum does not name too) and a publisher before the close, the declarations and the publisher's writes after it, and a close
-//! and the undeclaration of a plain key and of a declared one through a dropped session. The program-driven reads (`zp_read`, `zp_send_keep_alive`, `zp_send_join`) are built only in
-//! zenoh-pico's single-threaded configuration, and the reference library is the multi-threaded
+//! congestion controls the enum does not name too) and a publisher before the close, the
+//! declarations, the publisher's writes and the three liveliness calls after it, and a close and
+//! the undeclaration of a plain key and of a declared one through a dropped session. The program-driven
+//! reads (`zp_read`, `zp_send_keep_alive`, `zp_send_join`) are built only in zenoh-pico's single-threaded configuration, and the reference library is the multi-threaded
 //! one: there the driver opens the session with no task and calls the library's own bodies of
 //! those three (`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _zp_read(_z_session_t *zn, bool single_read) {`),
 //! which the public doors call and nothing else (`vendor/zenoh-pico/src/api/api.c` @
@@ -93,6 +94,9 @@ static z_result_t publisher_put(const z_owned_publisher_t *p) {
     return z_publisher_put(z_loan(*p), z_move(payload), NULL);
 }
 
+static void on_token(z_loaned_sample_t *sample, void *ctx) { (void)sample; (void)ctx; }
+static void on_token_reply(z_loaned_reply_t *reply, void *ctx) { (void)reply; (void)ctx; }
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 2) {
@@ -137,6 +141,17 @@ int main(int argc, char **argv) {
         z_declare_publisher(z_loan(s), &on_declared, z_loan(declared), NULL));
     row("publisher-put-closed", publisher_put(&publisher));
     row("publisher-delete-closed", z_publisher_delete(z_loan(publisher), NULL));
+    z_owned_liveliness_token_t token;
+    row("liveliness-token-closed", z_liveliness_declare_token(z_loan(s), &token, z_loan(ke), NULL));
+    z_owned_closure_sample_t on_sample;
+    z_closure(&on_sample, on_token, NULL, NULL);
+    z_owned_subscriber_t tokens;
+    row("liveliness-subscriber-closed",
+        z_liveliness_declare_subscriber(z_loan(s), &tokens, z_loan(ke), z_move(on_sample), NULL));
+    z_owned_closure_reply_t on_reply;
+    z_closure(&on_reply, on_token_reply, NULL, NULL);
+    row("liveliness-get-closed",
+        z_liveliness_get(z_loan(s), z_loan(ke), z_move(on_reply), NULL));
 
     z_drop(z_move(publisher));
     z_drop(z_move(declared));
@@ -469,11 +484,11 @@ fn assert_arms_agree(wz: &str, reference: &str, what: &str) {
     );
 }
 
-/// A put, a delete, a publisher's declaration and its writes, a close and an undeclaration answer
-/// what zenoh-pico answers for an open session, a closed one and a loan of no session. A put and a
-/// delete that state a congestion control its enum does not name are the exception, held on each
-/// arm to that library's own code: zenoh-pico sends each as DROP, and wz refuses it, `Z_EINVAL`,
-/// the cell `z_put 0 scene-unnamed-congestion` and the cell `z_delete 0 scene-unnamed-congestion`.
+/// A put, a delete, a publisher's declaration and its writes, a liveliness token, subscriber and
+/// get, a close and an undeclaration answer what zenoh-pico answers for an open session, a closed
+/// one and a loan of no session. A put and a delete that state a congestion control its enum does
+/// not name are the exception, held on each arm to that library's own code: zenoh-pico sends each
+/// as DROP, and wz refuses it, `Z_EINVAL`, the cell `z_put 0 scene-unnamed-congestion` and the cell `z_delete 0 scene-unnamed-congestion`.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries and runs each against a wz-ap-demo \

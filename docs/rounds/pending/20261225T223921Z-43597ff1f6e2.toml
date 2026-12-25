@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: on a closed session the zenoh-c C ABI answers a liveliness get, a liveliness token and a liveliness subscriber with Z_EGENERIC, which is what libzenohc answers. Two earlier changes had set the three to zenoh-pico's closed-session code, read from zenoh-pico's source and never compared with libzenohc, and the comparison that does so runs only in a nightly lane.
+'''
+changes = '''
+- wz-capi-c liveliness.rs: a closed session's get, token and subscriber answer Z_EGENERIC; its three unit tests ask that code
+- wz-integration-tests: the return-code comparison with libzenohc asks a token and a subscriber on the open and on the closed session too
+- wz-integration-tests: the return-code comparison with libzenohpico asks the same three calls on a closed session, where wz-capi-pico is unchanged
+'''
+verification = '''
+- before the fix, against libzenohc: get, token and subscriber -8 on wz and -128 on libzenohc, the comparison red
+- before the fix, against libzenohpico: the three calls agree, the comparison green
+- after the fix: both comparisons pass, 2 of 2
+- wz-capi-c: the closed-session tests pass in the default form, 2 of 2, in the form of the cooperative lane, 2 of 2, and with the simulated world's features, 9 of 9
+- clippy of wz-capi-c and wz-integration-tests, all targets, warnings denied: exit 0
+- the door's judgement of the tip: exit 0
+- not run: the whole of Layers E and C1cc, and the image sizes, which do not link this library
+'''
+carry = '''
+- none
+'''
