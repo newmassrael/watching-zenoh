@@ -1869,7 +1869,11 @@ fn met_by_every_key(_: &str) -> bool {
     true
 }
 
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[cfg(all(
+    feature = "codec-declare",
+    feature = "storage-profile",
+    feature = "alloc"
+))]
 impl<'r> Reads<'r> {
     /// `local` with every key read as met: a caller that reads no answer of what moved.
     pub(crate) fn every(local: LocalMatch<'r>) -> Self {
