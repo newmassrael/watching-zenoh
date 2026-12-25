@@ -649,7 +649,7 @@ fn a_dial_and_a_port_are_placed_as_the_endpoint_states() {
     use wz_host_test_support::socket_place::{of, Place};
 
     let port = host::TcpDial::DEFAULT
-        .listen_for(at(0), "tcp/127.0.0.1:0#iface=lo;bind=127.0.0.9:9;dscp=0x28")
+        .listen_for(at(0), "tcp/127.0.0.1:0#iface=lo;bind=127.0.0.9:0;dscp=0x28")
         .expect("a placed port");
     let to = port.local();
     let placed = |device: &str, class, local: SocketAddr| {
