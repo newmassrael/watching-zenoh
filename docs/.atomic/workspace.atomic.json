@@ -12867,6 +12867,91 @@
       "carry_forward_bullets": [
         "708 functions are left in not-compared.toml: the callback answerers, the state returners and the rest"
       ]
+    },
+    "Round 7352": {
+      "decision_summary": "Every write of a publisher goes through one door and one body, and what the publisher sends each with is laid once, as it is changed. It is the fourth tip of LC-9's step after O-0. The family's door served publishers and sessions, and laid a publisher's encoding, source and attachment again at each put. Now its record keeps them as the body a Put carries, which each put of its payload alone copies after its kept head. The room of that record is read off its filter's facts, where it took the session's lock. A write of levels of its own joins its head in one word, where it laid a whole Push. All 22 cells of sixteen writes in a batch win with threads, and 18 with one: express, two of payloads in pieces and a delete with a report lose there still. The images grow over main by LC-9P1c and this step together.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/pubsub.rs: publisher_write is the publishers' door and WriteFilter::publish_stated its one body; write_family is a session's alone",
+        "crates/wz-capi-pico/src/publisher_record.rs: a record keeps its metadata as the body a Put carries, the one place its schema and its attachment lie; it holds up to 86 bytes more of the program's memory for each publisher that has one",
+        "crates/wz-session-core/src/lent_push.rs: lay_put_fields lays that body and PutHead::write_laid sends it; a body with a time, a field past its bound, or a field the build writes none of is laid nowhere, and its put reads the fields",
+        "crates/wz-session-core/src/lent_push.rs: KeptHead::riding joins the head of a write's own levels in one word",
+        "crates/wz-session-core/src/session_tables.rs: FilterFacts::room, the kept room's address read with no lock",
+        "crates/wz-capi-port/src/engine.rs: SessionApi::publish_kept_own takes KeptOwn, whose body is said by its fields or laid",
+        "Deleted: kept_write, FilterRoom, lay_body, the publisher's arm of write_family, a record's schema and attachment kept beside its body",
+        "deploy/size-steps/register/LC-9P1d.toml: the step, its images, the bodies that went with their bytes and those still to go"
+      ],
+      "verification_bullets": [
+        "On 41a7ba62570, named tests, all passed: wz-session-core 315 with filter-room, and 50 of the head and the write bodies in a form that builds the Push codec; wz-capi-pico 128 by default and 205 with publisher settings; wz-capi-coop 111 with a place per face, 46 with the send lock, 28 with one link and 44 with groups",
+        "The first run of wz-session-core named the head's tests in a form that does not build them, so none of them ran there; the 50 are of a second run, of the same commit",
+        "Clippy, all targets, warnings denied, exit 0 on 41a7ba62570: wz-session-core, wz-capi-coop by default and with all features, wz-capi-pico by default and with publisher settings",
+        "Mutations, each red: the attachment found a byte early, 5 tests of 12; a declared encoding passed over by a laid body, 1 of 12; a laid body's length one too long, 1 of 29; the head's id of three bytes without its mark, a_put_laid_from_its_head_fills_its_window_or_leaves_it",
+        "Size of 41a7ba62570 against main f384cf60a33, LC-9P1c among it, flash: pico-client-coop-nostd +1460, pico-default +1264, pico-api-coop-nostd +2272, the DLL +2268; RAM +0 in each",
+        "Instructions of the sending end, sixteen writes in a batch, at 41a7ba62570: with threads all 22 cells below the compared stack, a publisher's own encoding 53,205 to 36,565 against 47,685; with one thread 18 of 22, that cell 35,354 against 40,798",
+        "Main f3acc11be02 merged on a branch of its own with no conflict, where wz-capi-coop with a place per face and wz-capi-pico by default compile; no test was run there",
+        "The static gates and those of tools/wz-verify exit 0; the entity-holders verdict was not read, as fact_owner_gate refuses the option in this tree",
+        "Not run: the whole suites; clippy in the other forms; the cells of a write to several neighbours at this commit"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Four cells of one thread lose, sixteen writes in a batch: express by 4341 instructions, payloads in pieces by 1116, those with a time by 1879, a delete with a report by 408",
+        "The step raised cells that win: a time, an encoding, an attachment, a source and every option of a put by 448 to 592 a batch, a delete and a report by 864, every option of a delete by 1200",
+        "The images grow by 1460, 1264, 2272 and 2268 bytes with LC-9P1c; PushForm::Head and HeadBody, deleted on the next branch, are the first repayment",
+        "A kept put still passes five layers between its door and its link: publish_kept, legs_unheld, send_push_message, the dispatch and TxRoute::push. One body of them is the end of this replacement"
+      ]
+    },
+    "Round 7353": {
+      "decision_summary": "The conformance suite's upper tester of the pico API judges zenoh-pico's own library as it judges wz's, so what it answers there has to be the implementation's and not a defect of the tester. Four answers were the tester's own: an undeclaration that fails has taken the pico entity all the same, and its handle stayed for a second use of freed memory; a key expression outlived the session it was declared on; a priority outside the API's range reached the library; and the default encoding was reported as one that was sent. All four are put right, and every service primitive is now asked of three builds of zenoh-pico 1.10.2 and its answer held to a row. A primitive that is done is also held to what the node on the other end saw.",
+      "changes_bullets": [
+        "wz-conformance-ut: an adapter that fails to end an entity says whether the entity is there still; the handle of one that is over is gone.",
+        "wz-conformance-ut-c: the end functions of wz_conformance_ut.h take the address of the entity and write NULL where it is over; the listen address \"-\" names the listening socket the program was given as its standard input.",
+        "ut_pico.c: undeclarations free the entity whatever pico answers; a session's memory stays until the last key expression of it is gone; a priority outside 1 to 7 is refused by its name; the default encoding is reported as absent; a refused allocation leaks no configuration.",
+        "build-zenoh-pico-cli.sh builds zenoh-pico once more as its own CMake configures it, and wz-integration-tests names the directory of that library.",
+        "New system tests ask 38 requests of each of the default, the reference and the integration build; the old test that said only hello to zenoh-pico is deleted."
+      ],
+      "verification_bullets": [
+        "The three tests of conformance_upper_tester_on_pico pass, 38 rows a build, 9.8 s together on pc2.",
+        "What upstream has no door for, on every build: a router session, an attachment on a delete, a key expression on an error reply, a listener on port 0 (z_open answers -92). Off in the default build: reliability of a publisher (unstable API), locality of a subscriber (local subscriber); locality is off in the reference build too.",
+        "8 tests of wz-conformance-ut and 7 of wz-conformance-ut-c pass by name, ut_pico.c compiled with -Werror among them; the hello on wz's pico library passes.",
+        "Clippy of the three crates with all targets is clean in the default form. 14 static gates and 4 gates of wz-verify pass.",
+        "Not run: the whole suites of the three crates, Layer E as a lane, and fact_owner_gate --entities, an option the tool of this base does not have."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The primitives beside the hello are not yet asked of wz's pico library; the next steps add upstream's Rust API, then wz's two libraries.",
+        "A sample's timestamp is refused by every upper tester until the protocol states its form; a draft is with the lower tester's owner.",
+        "The node on the other end of the table is a wz node of the Rust API, not upstream's."
+      ]
+    },
+    "Round 7354": {
+      "decision_summary": "Until now a test that no leg runs was named only when a feature build alone compiles it. Three kinds were named by nothing: a test #[ignore] marks that no call asks for, a test of the default build that Layer C1 drops because its one joint build gives the member a feature the test needs off, and a test a lane was thought to run through a loop the reader did not follow.\n\nThe gate now asks a leg of every test of every member of the workspace. It reads C1's call as one build of all its members, a call of several packages as one build of them, and a loop over names a lane spells as a call for each name. An ignored test that no leg is to run says who does in the reason it is ignored for, and the statement is held where it can be: the parent of a child process has to be a test, and the bx command has to name the test.",
+      "changes_bullets": [
+        "leg_filter_gate: every test is owed a run, whether the default build, a feature build or an ignored run has it",
+        "leg_filter_gate: the features of a joint build are read for all its packages together, and the members C1 leaves out are read from the features nostd_workspace_members states",
+        "leg_filter_gate: a loop over spelled words or over an array of them is read once for each, so the names in it are read as filters",
+        "leg_filter_gate: an ignored test is owed no leg where its reason says a person reads it, another system's job runs it, a declared bx command that names it runs it, or it is the child run of a test of its package",
+        "bx.toml: the action that writes the owed table names bx.toml and the module that states what C1 leaves out among its inputs",
+        "The two capture tests that need the raw socket privilege name the layer that runs them"
+      ],
+      "verification_bullets": [
+        "leg_filter_gate --selftest: 45 cases, seven of them new",
+        "leg_filter_gate --check on this tree: 2001 filters read, each selects a test; filters it cannot read fell from 102 to 79; seven tests no leg runs have no row yet, and one row is of a test C1 already runs. The landing writes the table, so the check is red on the branch and is to be green on the landed tree",
+        "The features the gate reads for wz-session-core in C1's build are those cargo tree gives, none missing and none too many",
+        "wz-packet-socket with tap: clippy clean, its capture tests 1 passed and 2 ignored",
+        "The static gates run by hand exit 0",
+        "Not run: leg_filter_gate --file and --range, which the hook refuses here; Layer C0s; Layer C1bs"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The seven tests are named and still run nowhere: two of a group joined from a connect locator, the option struct layout against the reference headers, one of a thread's name, one of an aggregate refused, the silent peer's accept and the loopback adapter's name",
+        "A reason that says a person reads the output is taken at its word",
+        "Five calls are read without the features of their build, and a test one of them alone would run is named as owed"
+      ]
     }
   },
   "inventory_entries": {
