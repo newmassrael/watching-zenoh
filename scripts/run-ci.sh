@@ -8964,24 +8964,6 @@ through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." || {
         return "$rc"
     }
 
-    # alt-engine reads the demo's, the facade's and the zenoh crate's manifests: the demo key that
-    # names the cooperative engine qualifies while the preset names the tokio one, and a key of
-    # the demo's preset, which names no engine, does not.
-    _c0e_alt_engine() {
-        local rc=0
-        _c0e_reads yes alt-engine engine-coop "" || {
-            echo "  Layer C0e FAIL: the demo's engine-coop, which names the zenoh crate's cooperative" \
-                "engine beside a preset that names its tokio one, was not read as alt-engine" >&2
-            rc=1
-        }
-        _c0e_reads no alt-engine zenoh-config "" || {
-            echo "  Layer C0e FAIL: the demo's zenoh-config was read as alt-engine -- a key of the" \
-                "demo's preset could then be held back from it" >&2
-            rc=1
-        }
-        return "$rc"
-    }
-
     # An unknown category must be a hard error, not a silent False. A typo in
     # EXCLUSIONS is caught by main()'s own check; this pins that the probe seam
     # cannot report OK for a category that does not exist.
@@ -8993,9 +8975,8 @@ through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." || {
         return 1
     }
 
-    # The held-back table's judgment and its predicate over feature tables the script writes:
-    # what a declaration is refused for, with no manifest and no inventory read. Every reading
-    # below leans on it.
+    # The demo's rule and the predicate that reads the facade's manifest, over feature tables the
+    # script writes, with no manifest and no inventory read. Every reading below leans on it.
     _runci_legs_open C0e || return 1
     _runci_leg apfull_membership.selftest -- python3 scripts/lib/apfull_membership.py --selftest
     _runci_leg unbuilt --after apfull_membership.selftest -- _c0e_unbuilt
@@ -9004,7 +8985,6 @@ through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." || {
     _runci_leg alt-runtime --after apfull_membership.selftest -- _c0e_alt_runtime
     _runci_leg alt-abi --after apfull_membership.selftest -- _c0e_alt_abi
     _runci_leg own-engine --after apfull_membership.selftest -- _c0e_own_engine
-    _runci_leg alt-engine --after apfull_membership.selftest -- _c0e_alt_engine
     _runci_leg unknown-category --after apfull_membership.selftest -- _c0e_unknown_category
     _runci_legs_close
 }

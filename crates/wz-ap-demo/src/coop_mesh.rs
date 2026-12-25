@@ -28,8 +28,8 @@ use zenoh::{Config, Session, Wait};
 
 use crate::args::{NodeTimestamping, TransportTuning};
 use crate::coop_demo::{
-    json_list, json_text, locator_of, tokio_engine_refusal, tuning_is_carried, tuning_members,
-    ConnectPhase, TUNING_NOT_CARRIED,
+    json_list, json_text, locator_of, tuning_is_carried, tuning_members, ConnectPhase,
+    TUNING_NOT_CARRIED,
 };
 
 /// The cadence of the mesh's application, the tokio mesh's: a publishing node puts each tick, and
@@ -416,9 +416,6 @@ impl MeshApp {
 /// Run the mesh node `mesh` asks until the shutdown signal, as the tokio mesh does on its own
 /// engine.
 pub(crate) async fn run(mesh: CoopMesh) -> io::Result<()> {
-    if let Some(why) = tokio_engine_refusal() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, why));
-    }
     let refused = mesh.refused();
     if !refused.is_empty() {
         return Err(io::Error::new(

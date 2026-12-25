@@ -371,21 +371,12 @@ fn document_flag(argv: &[String], flag: &str) -> Option<Result<DocumentArgs, Str
 }
 
 /// Why this build cannot run a document on the cooperative engine when it is asked to: one
-/// without `engine-coop` refuses the flag as the flag table does, and one whose zenoh crate runs
-/// the tokio engine (another feature turned it on beside the cooperative one) refuses to say it
-/// runs one engine while it runs the other.
+/// without `engine-coop` refuses the flag as the flag table does.
 fn engine_refusal(coop_engine: bool) -> Option<String> {
     if !coop_engine {
         return None;
     }
-    if let Err(why) = crate::flags::check_argv(&[COOP_ENGINE.to_string()]) {
-        return Some(why);
-    }
-    #[cfg(feature = "engine-coop")]
-    if let Some(why) = crate::coop_demo::tokio_engine_refusal() {
-        return Some(why);
-    }
-    None
+    crate::flags::check_argv(&[COOP_ENGINE.to_string()]).err()
 }
 
 /// A sessions document judged for this build: the rules, then what this build
@@ -1498,16 +1489,13 @@ mod reader_tests {
         ] {
             let read = sessions_flag(&argv(given)).expect("present");
             #[cfg(feature = "engine-coop")]
-            match crate::coop_demo::tokio_engine_refusal() {
-                None => assert_eq!(
-                    read,
-                    Ok(DocumentArgs {
-                        path: "a.json5".to_string(),
-                        coop_engine: true
-                    })
-                ),
-                Some(why) => assert_eq!(read, Err(why)),
-            }
+            assert_eq!(
+                read,
+                Ok(DocumentArgs {
+                    path: "a.json5".to_string(),
+                    coop_engine: true
+                })
+            );
             #[cfg(not(feature = "engine-coop"))]
             assert!(
                 read.as_ref()
