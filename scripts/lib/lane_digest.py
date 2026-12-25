@@ -4180,6 +4180,31 @@ def _places(base: str, candidate: str) -> set[str]:
     return {p for p in options if not (p.startswith("../") or p in (".", ".."))}
 
 
+def _climbed(base: str, candidate: str, path: str, dirs: frozenset[str] | set[str]) -> bool:
+    """Whether `candidate`, read as `_places` reads it in `base`, may open as the directory `path`.
+    One that ends by climbing does where each `..` of it climbs out of a directory of the tree:
+    `docs/..` beside a script with no `docs` opens nothing, though its normal form is the script's
+    own directory. One that goes on after its `..` does, since a run may make what it climbs out of
+    (`build/../docs`)."""
+    parts = candidate.split("/")
+    if parts[-1] != "..":
+        return True
+    for start in ("", base):
+        for i in range(max(1, len(parts) - 1)):
+            at = start
+            for part in parts[i:]:
+                if part == "..":
+                    if not at or at not in dirs:
+                        break
+                    at = posixpath.dirname(at)
+                elif part not in ("", "."):
+                    at = f"{at}/{part}" if at else part
+            else:
+                if at == path:
+                    return True
+    return False
+
+
 def _module_paths(tree, base: str, mod: str) -> list[str]:
     """The files of the tree a python text in `base` imports as `mod`, as `names_in` finds them."""
     gitlinks = tree.gitlinks()
@@ -4233,7 +4258,8 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
             links.update(got_links)
             return
         for path in _places(base, candidate):
-            put(path, runs)
+            if path not in dirs or path in tree.entries or path in gitlinks or _climbed(base, candidate, path, dirs):
+                put(path, runs)
 
     if kind == "shell":
         body = executed(text)
@@ -7608,8 +7634,7 @@ class _Built(NamedTuple):
 
 
 #: What the closures of a tree's builds hold, and what they name, by the hash of the commit, the
-#: packages built, what is asked of each and, for what they name, the files the lane names
-#: itself: the parts of a lane, and many lanes, build alike. Those read last, up to 64 MB each,
+#: packages built and what is asked of each: the parts of a lane, and many lanes, build alike. Those read last, up to 64 MB each,
 #: each with what reading it asked of the tree's paths (`git_tree.kept`).
 _CLOSURES = git_tree.Bounded(64 << 20, lambda _key, pair: git_tree.held_bytes(pair))
 _BUILT = git_tree.Bounded(64 << 20, lambda _key, pair: git_tree.held_bytes(pair))
@@ -7637,14 +7662,13 @@ def _built(ctx: Ctx, builds: dict[str, set[str]], asks: dict[str, dict[str, lane
         return frozenset(paths), links, frozenset(lock), frozenset(paths - dropped), views
 
     paths, links, lock, kept, views = git_tree.kept(_CLOSURES, key, closure)
-    # A file the lane names itself is read whole, whatever else builds it.
-    whole = sorted(p for p in views if p in files)
-    if whole:
-        views = {p: v for p, v in views.items() if p not in files}
     # What the closure names outside its packages (an `include!` of a generated source, a build
     # script a manifest names) is read as the build reads it.
-    named, named_links = git_tree.kept(_BUILT, _sha(_canon([key, whole])),
+    named, named_links = git_tree.kept(_BUILT, key,
                                        lambda: _frozen(lane_graph.named_reach(tree, ctx.spaces, kept, views)))
+    # A file the lane names itself is listed whole, whatever else builds it.
+    if any(p in files for p in views):
+        views = {p: v for p, v in views.items() if p not in files}
     return _Built(paths, links, lock, kept, views, named, named_links)
 
 
@@ -11310,6 +11334,21 @@ def selftest() -> int:
         whole8 = moved8(reads_all)
         expect("a unit whose tool reads the table by itself reads it whole",
                all(said == moves for said in whole8.values()), whole8)
+    with Fixture() as fx9:
+        named9 = {**FIXTURE, "crates/core/src/b.rs": 'pub fn b() {}\n#[cfg(test)]\nmod t {\n'
+                                                     '    const T: &str = include_str!("../../../captures/far.txt");\n}\n',
+                  "captures/far.txt": "f\n",
+                  RUNCI: _RUNCI_FIXTURE.replace("layer_c_app() {\n", "layer_c_app() {\n    cat crates/core/src/b.rs\n")}
+        at9 = fx9.commit(named9, lane_graph.FIXTURE_LINKS)
+        got9 = {u: {row[0]: row[2] for row in record(fx9.root, at9, u, env_reader=reader)["inputs"]["files"]}
+                for u in ("C", "W")}
+        blob9 = GitTree(fx9.root, at9).entries["crates/core/src/b.rs"].oid
+        # Red if a dependency's source a lane names is listed without its test-only items, or if what
+        # those name is read by a lane that does not run them; the lane that does reads it.
+        expect("a dependency's source the lane names is held whole, and its tests' reads are not followed",
+               got9["C"].get("crates/core/src/b.rs") == blob9
+               and [("captures/far.txt" in got9[u]) for u in ("C", "W")] == [False, True],
+               {u: [p for p in held if "core/src" in p or "captures" in p] for u, held in got9.items()})
     # Red if a part of a lane parted by member (`runci_plan.CRATE_PARTED`) stops reading a source of
     # its crate (a link written there would land unjudged), or reads a package outside the crate's
     # closure (every member would run on any change). The fixture's lane W becomes C1bz.
@@ -13427,6 +13466,16 @@ def selftest() -> int:
                          "git diff HEAD -- .", "git -C docs diff HEAD -- .", 'git -C "$dir" diff HEAD -- docs')}
     expect("a dot pathspec under a directory the caller gives names nothing, every other what it named",
            list(dots.values()) == [set(), set(), {"scripts/lib"}, {"scripts/lib"}, {"docs"}], dots)
+    # Red if a literal that climbs out of a directory the tree does not have names the script's own (a
+    # refused case a selftest spells put all of scripts/lib in the key of every unit that runs it), or
+    # if one that does climb out of one, or goes on to another directory, names nothing.
+    climb_tree = git_tree.MemoryTree({"scripts/lib/a.py": "", "scripts/lib/sub/b.py": "", "docs/notes/x.md": ""})
+    climb_dirs = frozenset({"scripts", "scripts/lib", "scripts/lib/sub", "docs", "docs/notes"})
+    climbs = {path: names_in(f'open("{path}")\n', "scripts/lib", climb_tree, climb_dirs, "python").dirs
+              for path in ("docs/..", "sub/..", "sub/../..", "docs/../..", "docs/notes/..", "build/../docs")}
+    expect("a literal that ends by climbing names a directory where it climbs out of one of the tree",
+           climbs == {"docs/..": set(), "sub/..": {"scripts/lib"}, "sub/../..": {"scripts"}, "docs/../..": set(),
+                      "docs/notes/..": {"docs"}, "build/../docs": {"docs"}}, climbs)
     expect("a pathspec glob is matched as git matches it",
            bool(pathspec_regex("*.md").fullmatch("docs/notes/a.md"))
            and bool(pathspec_regex("a[!b]c").fullmatch("axc")) and not pathspec_regex("a[!b]c").fullmatch("abc")

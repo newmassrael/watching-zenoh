@@ -137,6 +137,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("state", offset_of!(Engine, state)));
     #[cfg(feature = "router")]
     engine.push(("router", offset_of!(Engine, router)));
+    #[cfg(feature = "router")]
+    engine.push(("gated_faces", offset_of!(Engine, gated_faces)));
     engine.push(("direct", offset_of!(Engine, direct)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("epoch_us", offset_of!(Engine, epoch_us)));
@@ -445,6 +447,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("gossip", offset_of!(Half, gossip)));
     #[cfg(feature = "router")]
     half.push(("router_tick_us", offset_of!(Half, router_tick_us)));
+    #[cfg(feature = "router")]
+    half.push(("hushed", offset_of!(Half, hushed)));
     #[cfg(feature = "router")]
     half.push(("routed_matches", offset_of!(Half, routed_matches)));
     #[cfg(feature = "scout-answer")]

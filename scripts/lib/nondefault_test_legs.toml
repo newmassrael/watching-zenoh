@@ -1650,6 +1650,15 @@
 "wz-capi-coop:open_plan::tests::a_peers_open_waits_for_its_start_conditions_in_one_window:32dbcbdb router" = ""
 "wz-capi-coop:open_plan::tests::a_peers_open_waits_for_its_start_conditions_in_one_window:32dbcbdb std" = ""
 
+# A peer's plan hands the session the node it becomes with its first client
+# (`CoopConfig::node_at_south`), but one under a namespace (`routing-namespace`) or whose entities
+# name their links (`link-sets`).
+"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:2d3cc466" = "wz-capi-coop|hook|open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes|"
+"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:2d3cc466 link-sets" = ""
+"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:2d3cc466 open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:2d3cc466 router" = ""
+"wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:2d3cc466 routing-namespace" = ""
+
 # A router's plan opens the session as a node (`CoopConfig::node`), a client's as none.
 "wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49" = "wz-capi-coop|hook|open_plan::tests::a_routers_plan_|"
 "wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49 open-plan" = ""
@@ -3740,6 +3749,14 @@
 "wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc" = "wz-capi-coop|hook|tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router|"
 "wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc interest-answer" = ""
 "wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc router" = ""
+
+# What is put and declared on a thread of its own as a peer's first client has it become a node, in
+# every schedule the model checker searches (`model`), 70 s of the module's 71: each reaches a peer
+# that stood there once (`tests::router_role::becomes::searches::`).
+"wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9" = "wz-capi-coop|lane|tests::router_role::becomes::searches::|"
+"wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 liveliness" = ""
+"wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 model" = ""
+"wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 router" = ""
 
 # A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
 # autoconnect admits, and its ports named in the lists it sends.
@@ -7067,11 +7084,13 @@
 "wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056" = "wz-ext-pubsub|hook|advanced_subscriber::state::tests::|"
 "wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056 advanced-subscriber" = ""
 
-# zenoh-ext's group membership: the union a C session reads one group as, and its tests (one
-# member seen through two copies, a copy gone, a retired copy, the leader, a callback that
-# reads the view, a waiter), compiled only with `group-membership`. NOT YET MEASURED.
-"wz-ext-pubsub:group::aggregate::tests:::0a118d86" = "wz-ext-pubsub|hook|group::aggregate::tests::|"
+# zenoh-ext's group membership: the options its events are published with (`pubsub-qos` carries
+# their priority), and the union a C session reads one group as, with its tests (one member seen
+# through two copies, a copy gone, a retired copy, the leader, a callback that reads the view, a
+# waiter), compiled only with `group-membership`. NOT YET MEASURED.
+"wz-ext-pubsub:group::aggregate::tests:::0a118d86" = "wz-ext-pubsub|hook|group::|"
 "wz-ext-pubsub:group::aggregate::tests:::0a118d86 group-membership" = ""
+"wz-ext-pubsub:group::aggregate::tests:::0a118d86 pubsub-qos" = ""
 
 # The advanced plane of an image with zenoh's contract alone (`contract-zenoh`), its number read
 # after the time and its periodic jobs one a source: each refuses the form the image lacks.
