@@ -2115,7 +2115,7 @@ fn load_tree(corpus: &Corpus) -> Result<Loaded<'_>, String> {
         }
     }
     let c_paths: Vec<&SourceFile> = corpus
-        .files_in(&["**/*.c", "**/*.h"])
+        .files_in(&C_EXT.map(|ext| format!("**/*{ext}")))
         .filter(|f| {
             let p = f.path();
             ends_with_c(p) && !p.starts_with("vendor/") && outside_target(p)
