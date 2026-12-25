@@ -197,3 +197,44 @@ fn read_beside<R, T>(
         ahead,
     })
 }
+
+#[cfg(all(test, feature = "std", wz_open_ahead))]
+mod tests {
+    use super::*;
+    use crate::tests::client_config;
+    use crate::tests::region::{taken_ahead, Paged};
+
+    /// What is read into a block taken ahead stands there for the next that asks its places, and a
+    /// read with no block has places of its own, which name none. Turned red by places that are
+    /// another's at the second ask, or by a read of no block that names one.
+    #[test]
+    fn what_is_read_into_the_block_stands_there() {
+        static PAGES: Paged = Paged::new();
+        let mut ahead = Some(taken_ahead::<()>(&client_config(), &PAGES));
+        let written = read_into(&mut ahead, |places| {
+            assert!(places.ahead.is_some());
+            let at = (places.limits.as_ptr(), places.config.as_ptr());
+            client_config().open_read_to(places, |_| ());
+            at
+        });
+        let read = read_into(&mut ahead, |places| {
+            let at = (places.limits.as_ptr(), places.config.as_ptr());
+            // SAFETY: both were written by the read above, in a block that stands.
+            let (limits, config) = unsafe {
+                (
+                    places.limits.assume_init_ref(),
+                    places.config.assume_init_ref(),
+                )
+            };
+            assert!(*limits == client_config().limits);
+            assert_eq!((config.batch_size, config.lease_ms), (1024, 10_000));
+            at
+        });
+        assert_eq!(written, read);
+        drop(ahead);
+        assert_eq!(PAGES.counts(), (1, 1), "one block, given back once");
+        assert!(read_into(&mut None::<OpenAhead<()>>, |places| places
+            .ahead
+            .is_none()));
+    }
+}
