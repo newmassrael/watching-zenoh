@@ -4863,6 +4863,26 @@
       "carry_forward_bullets": [
         "The fold still begins again, at the cost of the capture, where a message sorts before every place that was waiting: one a key opens later out of an encrypted record, and one of a recovered QUIC stream. A late message that declares a key, under a segment rule, makes the field document compare every row once. The work of a step still follows the messages that arrived since the hole, so a long wait is a long step."
       ]
+    },
+    "Round 7512": {
+      "decision_summary": "Each landing that carried a round generated the Rust code again since the locks became a derive. bx reads two patterns as meeting once one is used up, so the locks' input deploy/*/Cargo.toml met the file the filing of a round writes in deploy/, and through one lock the regeneration followed. The inputs name the directories they read now, and a gate refuses an input that goes below a file a derive writes.",
+      "changes_bullets": [
+        "bx.toml: cargo-locks reads deploy/host-*, deploy/mcu-* and deploy/zephyr-*; its chain is itself, and regen-codegen's is the feature models and the locks.",
+        "derive_outputs_gate.py: below_file_findings names an input that meets a derive's file only by going below it, over every action of bx.toml; no other action has one.",
+        "Its arm --order reads the declaration alone and runs at the submission of a change of bx.toml."
+      ],
+      "verification_bullets": [
+        "Before: six derives in a row called by a round ran regen-codegen for 122 to 521 s, two of them of items that moved no source (277 and 259 s of derive).",
+        "The gate named all six edges on the declaration as it was, and passes on this one; its selftest and --check pass.",
+        "land_preflight.py --tip passes; the static gates pass: 14 under scripts/lib and four checks of tools/wz-verify."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A change of a crate's manifest still calls the regeneration, by the lock of xtask that the locks' derive writes: 95 of the 783 first-parent commits since 2026-12-22 move one.",
+        "What a derive with no round takes after this is read from the queue's phases once it has landed."
+      ]
     }
   },
   "inventory_entries": {
