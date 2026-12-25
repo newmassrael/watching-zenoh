@@ -13063,8 +13063,9 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// filter's Interest, then the retraction of the key expression declaration let go of last
     /// ([`Self::tell_key_gone`]). The faces the told sets mark are owed theirs off the rows' going.
     /// The row, with the program's callback, is written to `taken` to be let go of after the lock
-    /// ([`TakenEntity`]), and the join of its calls in flight answered where `joins` asks for it. A write filter a matching listener is declared on answers that listener, which goes
-    /// first. For a row that stands in no slot, what the word that named it is of.
+    /// ([`TakenEntity`]), and the join of its calls in flight answered where `joins` asks for it. A
+    /// write filter a matching listener is declared on answers that listener, which goes first. For
+    /// a row that stands in no slot, what the word that named it is of.
     fn undo(
         &mut self,
         row: DeclaredRow,
