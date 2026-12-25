@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- the feature forms a change has to be compiled in before it lands,
+"""R<landing> (no register item) -- the feature forms a change has to be compiled in,
 read from the table of legs: the mode `forms` of `nondefault_legs.py`.
 
     nondefault_legs.py forms --range <base>..<tip>    what the commits since the merge base changed
@@ -90,7 +90,7 @@ A name is read by its spelling: two items of one name are one, a use in a macro'
 and a `pub` item left without a use is not asked for, since another package may use it. Whether a form
 compiles is the compiler's to say.
 
-## Ranked, and cut where a landing is judged
+## Ranked, and cut where the queue's tip is judged
 
 The forms are printed in one order across every workspace the change reaches (`ranked`): the forms of the features it
 switches; those of the places whose predicates the change moved and of the sides left off, both by how many conditions
@@ -101,12 +101,11 @@ the forms up to the cut, with the name of each form past it, and `--after N` tho
 prints them as the units of bx.toml's `[checks.land-forms]`, one JSON line a form, each run by
 `shape_runner.py` (the runner of `[checks.preflight]`).
 
-The landing queue's integrator compiles the first `LAND_FIRST` forms of each candidate before it
-lands (pre-push gate 1l, `land_judge`): a form that does not compile returns the item with the
-form, its command and the compiler's first error. The forms past the cut are named where it is judged
-and compiled after the landing with every other form of main, by the postsubmit tier
-(`postsubmit_forms.py`), which charges one that does not compile to the landing it starts failing at.
-Both are compile checks, not a run of a lane.
+No form is compiled on a landing's way. The postsubmit tier (`postsubmit_forms.py`) compiles every form a
+landing asked for after it, with every other form of main, and charges one that does not compile to the
+landing it starts failing at. While an item waits, the first `LAND_FIRST` forms of the queue's tip are compiled
+beside the queue (`queue_forms.py`, `judged_span`), and a red there is told and holds nothing. Both are compile
+checks, not a run of a lane.
 
 A form is linted, every warning refused, where a lane lints a package of its workspace, which the
 scripts' own clippy calls say (`linted`), and only compiled elsewhere (`cargo check`): a lint no lane
@@ -170,7 +169,7 @@ SLOT_GB_ENV = "WZ_FORM_SLOT_GB"
 #: The compiler's part of that request: nine in ten of the forms of six hours' landings held less
 #: (486 units, 2026-12-24: the median 1,148 MB, nine in ten below 1,562).
 FORM_MEM_GB = 1.6
-#: How many forms of a candidate the landing queue compiles before it lands it; the rest compile
+#: How many forms of the queue's tip are compiled while its items wait; the rest compile
 #: right after the landing. Measured 2026-12-19: changes asked for 1, 5, 92 and 233 forms.
 LAND_FIRST = 30
 #: The table that states the target of each image (`[[form]]`, `target`).
@@ -2006,24 +2005,19 @@ def failed(chosen: list[tuple[int, Form, int]], ran: Ran) -> list[tuple[int, For
 
 
 class Judged(NamedTuple):
-    """What the compile of a span's first forms said: the status of `land_judge`, the forms asked, those
-    that failed (`failed`), and those the run said nothing of."""
+    """What the compile of a span's first forms said: the forms asked, those that failed (`failed`), and those the run
+    said nothing of. The status is 0 where every one compiled (or none is asked), 1 where one did not, and 2 for
+    no verdict (the forms could not be read, or the set measured nothing it was asked)."""
     status: int
     chosen: list[tuple[int, Form, int]] = []
     broke: list[tuple[int, Form, str]] = []
     unmeasured: list[Form] = []
 
 
-def land_judge(root: Path, span: str, first: int, run=bx_run) -> int:
-    """Pre-push gate 1l: the first `first` forms of the landing `span` (`<main's tip>..<the commit
-    for main>`) compiled at the commit for main. 0 every one compiled (or none is asked), 1 one did
-    not, each said with its rank, its command and the compiler's first error, 2 no verdict (the
-    forms could not be read, or the set measured nothing it was asked)."""
-    return judged_span(root, span, first, run).status
-
-
 def judged_span(root: Path, span: str, first: int, run=bx_run) -> Judged:
-    """`land_judge`, with the forms it judged: queue_forms.py asks whose a red one is."""
+    """The first `first` forms of `span` (`<where it starts>..<the commit judged>`) compiled at the commit judged;
+    each that fails is said with its rank, its command and the compiler's first error. `queue_forms.py` asks whose
+    a red one is."""
     try:
         tip, base, changed = of_range(root, span)
         report = forms(tip, base, changed, tip.text(row_table.LEGS_TABLE) or "")
@@ -2054,7 +2048,7 @@ def judged_span(root: Path, span: str, first: int, run=bx_run) -> Judged:
               file=sys.stderr)
     if got.status == 2:
         print(f"land-forms: the set ended {ran.status} with no form failed: not every form was measured, "
-              f"so the landing is not judged", file=sys.stderr)
+              f"so the span is not judged", file=sys.stderr)
     if got.status == 0:
         print(f"land-forms: the {len(chosen)} form(s) up to rank {chosen[-1][0]} compile at {tip.commit[:12]}")
     return got
@@ -2570,8 +2564,8 @@ def selftest() -> None:
         with contextlib.redirect_stderr(io.StringIO()):
             assert said(f"{later}..{tip}", [])[0] == 0 and main(repo.root, f"{later}..{tip}", [], first=1, after=1) == 2
 
-        # The landing's compile (pre-push gate 1l), over a run that stands in for the fleet: the pair
-        # of features that left the use behind fails, and the item is returned with that form, its
+        # The compile of a span, over a run that stands in for the fleet: the pair
+        # of features that left the use behind fails, and is said with that form, its
         # command and the compiler's first error. Red if a failed form passes, if a form a run did
         # not measure reads as a pass, or if the first error is not the one the compiler printed.
         pair = next(f for _, f, _ in forms(MemoryTree({**FIXTURE, group: gone}), before, removed, legs).part()
@@ -2590,7 +2584,7 @@ def selftest() -> None:
         def judged(run, first=LAND_FIRST) -> tuple[int, str]:
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                status = land_judge(repo.root, f"{later}..{tip}", first, run)
+                status = judged_span(repo.root, f"{later}..{tip}", first, run).status
             return status, out.getvalue() + err.getvalue()
 
         status, text = judged(run_of({pair.unit_id(): 1}, 1))
@@ -2600,14 +2594,14 @@ def selftest() -> None:
         assert judged(run_of({}, 0))[0] == 0
         assert judged(run_of({pair.unit_id(): 3}, 2))[0] == 2
         assert judged(run_of({}, 2))[0] == 2
-        # A unit no machine started (bx writes `"exit": null`) is not a failed form: the landing is
-        # left unjudged, to be judged again, and never returned. Red if it reads as a compile error.
+        # A unit no machine started (bx writes `"exit": null`) is not a failed form: the span is
+        # left unjudged. Red if it reads as a compile error.
         status, text = judged(run_of({pair.unit_id(): None}, 2))
         assert status == 2 and "FAIL form" not in text, text
         status, text = judged(run_of({}, 0), first=1)
         assert status == 0 and "past the first 1 compile after the landing" in text, text
         with contextlib.redirect_stdout(io.StringIO()):
-            assert land_judge(repo.root, f"{tip}..{tip}", LAND_FIRST, run_of({}, 9)) == 0
+            assert judged_span(repo.root, f"{tip}..{tip}", LAND_FIRST, run_of({}, 9)).status == 0
 
     # More units than a command line takes reach the plan, by a program the kernel starts with the words. Red if they are
     # handed over as they are, if one is lost, or if few are packed, which a plan of an older commit cannot read.

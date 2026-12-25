@@ -253,16 +253,6 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
-        needles: &["scripts/lib/nondefault_legs.py forms --judge"],
-        seconds: "the fleet's compile of at most 30 forms, one package each, clippy with -D warnings; \
-                  a form a landing at the same tree compiled is read from the set's cache",
-        why: "no form a change reaches was compiled before it landed, and an item that changed the \
-              session core's rows left main red in a form of the cooperative C library that no \
-              build before the landing read; this refuses a landing to main whose first forms, \
-              ranked by the conditions of the change each answers, do not compile",
-        judges: true,
-    },
-    Required {
         needles: &["scripts/wz-verify.sh", "retired_script_gate"],
         seconds: "0.3 (its --check over this repository in the test profile, 2026-12-11, on the \
                   binary the test layer's check beside it runs)",

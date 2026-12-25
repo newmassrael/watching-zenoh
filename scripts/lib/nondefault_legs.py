@@ -108,9 +108,8 @@ file to tell a run that judged its legs from one that stopped before them, which
 that compile every place the change reaches, ranked by the conditions each answers. No lane runs
 before a landing, so its author runs them. `--first N` and `--after N` cut the ranking, `--units`
 prints the forms as the units of bx.toml's `[checks.land-forms]`, whose plan is `form-units` (the
-units it is handed, printed back), and `--judge` compiles the first forms of a landing in the fleet:
-pre-push gate 1l, the integrator's compile of a candidate's forms. `leg_forms.py` says what is asked,
-what answers it and how a landing is judged.
+units it is handed, printed back). `leg_forms.py` says what is asked, what answers it and where a
+landing's forms are compiled.
 
 ## What `plan` refuses
 
@@ -1629,25 +1628,12 @@ def selftest() -> int:
         asked.append((span, paths, cut["first"], cut["after"], cut["units"]))
         return 2
 
-    def judged(_root: Path, span: str, first: int) -> int:
-        asked.append(("judge", span, first))
-        return 1
-
     for words in ([], ["--range", "a..b", "c.rs"], ["a.rs", "b.rs"], ["--range", "a..b", "--first", "3", "--units"],
                   ["--range", "a..b", "--after", "30"]):
-        assert forms_mode(arguments().parse_args(["forms", *words]), answer, judged) == 2, words
+        assert forms_mode(arguments().parse_args(["forms", *words]), answer) == 2, words
     assert asked == [(None, [], None, None, False), ("a..b", ["c.rs"], None, None, False),
                      (None, ["a.rs", "b.rs"], None, None, False), ("a..b", [], 3, None, True),
                      ("a..b", [], None, 30, False)], asked
-    # The landing's compile: the range and the cut reach the judge, which compiles LAND_FIRST forms
-    # when no cut is given, and a judge asked of files, of a cut past, or of units is refused.
-    asked.clear()
-    for words in (["--range", "a..b", "--judge"], ["--range", "a..b", "--judge", "--first", "5"]):
-        assert forms_mode(arguments().parse_args(["forms", *words]), answer, judged) == 1, words
-    assert asked == [("judge", "a..b", leg_forms.LAND_FIRST), ("judge", "a..b", 5)], asked
-    for words in (["--judge", "a.rs"], ["--range", "a..b", "--judge", "--after", "3"], ["--range", "a..b", "--judge", "--units"]):
-        with contextlib.redirect_stderr(io.StringIO()):
-            assert forms_mode(arguments().parse_args(["forms", *words]), answer, judged) == 2, words
     # The set's plan prints the units it is handed and refuses what is no unit of a form.
     unit_word = json.dumps({"name": "form:p.0a1b2c3d", "argv": ["python3", "x.py"]})
     out = io.StringIO()
@@ -1752,14 +1738,8 @@ def shard_run(keys: list[Key], owner: dict[str, int], shard: int, weights: dict[
     return status
 
 
-def forms_mode(args: argparse.Namespace, ask: Callable[..., int], judge: Callable[..., int]) -> int:
-    """The mode `forms` over this checkout, answered by `ask` (`leg_forms.main`), or with `--judge`
-    by `judge` (`leg_forms.land_judge`, pre-push gate 1l), which compiles the first forms in the fleet."""
-    if args.judge:
-        if args.range is None or args.files or args.after is not None or args.units:
-            print("nondefault-legs: forms --judge takes --range <base>..<tip> and --first N alone", file=sys.stderr)
-            return 2
-        return judge(HERE.parents[1], args.range, leg_forms.LAND_FIRST if args.first is None else args.first)
+def forms_mode(args: argparse.Namespace, ask: Callable[..., int]) -> int:
+    """The mode `forms` over this checkout, answered by `ask` (`leg_forms.main`)."""
     return ask(HERE.parents[1], args.range, args.files, first=args.first, after=args.after, units=args.units)
 
 
@@ -1810,8 +1790,6 @@ def arguments() -> argparse.ArgumentParser:
     cut.add_argument("--first", type=int, metavar="N", help="the forms up to rank N")
     cut.add_argument("--after", type=int, metavar="N", help="the forms past rank N")
     reached.add_argument("--units", action="store_true", help="as the units of [checks.land-forms]")
-    reached.add_argument("--judge", action="store_true",
-                         help="compile the first forms (--first, default leg_forms.LAND_FIRST) in the fleet")
     reached.add_argument("files", nargs="*", help="sources, every line of them asked for")
     planned_units = sub.add_parser("form-units", help="the plan of [checks.land-forms]: the units it is given")
     planned_units.add_argument("units", nargs="+", help="a unit a form's leg_forms.unit printed, as JSON")
@@ -1841,8 +1819,8 @@ def main(argv: list[str]) -> int:
     if args.mode == "forms":
         import tool_memory
 
-        rc = forms_mode(args, leg_forms.main, leg_forms.land_judge)
-        # By how many items a landing holds, and a candidate past it is refused whatever its forms say.
+        rc = forms_mode(args, leg_forms.main)
+        # By how many items a landing holds: the turn after a landing derives the forms of all of them.
         if said := tool_memory.most_held():
             print(f"nondefault-legs: forms {said}", file=sys.stderr)
         return rc

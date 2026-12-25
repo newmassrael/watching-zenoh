@@ -13,17 +13,10 @@ The queue's push waits for the hook's pipe and runs the hook again when it loses
 program runs by `_prepush_judged`, which hands it no pipe of the hook, a line the hook passed before is
 not judged again in the integrator's clone, and the same tree starts no long check twice.
 
-The compile of the landing's forms is the hook's last gate and its longest, so bx.toml has the integrator
-start it beside the hook (`[land.ahead]`, bx RFC 0024, 4.5j): the units the two ask for run once, by their
-keys. Two commands that ask for other forms, or for the same with another flag, would each compile
-its own, and nothing would say so but the time. With no such table the hook compiles them alone.
-
   python3 scripts/lib/push_verdict_gate.py --check     the hook ends in 0, in 1, or by
                                     `_prepush_settle` of push-verdict.sh, which it sources; it runs
                                     its programs by `_prepush_judged`; and bash parses both, whose
-                                    error ends a script in 2; and the command bx.toml has the
-                                    integrator start beside the hook (`[land.ahead]`) is the hook's own
-                                    compile of the forms, word for word
+                                    error ends a script in 2
   python3 scripts/lib/push_verdict_gate.py --selftest  push-verdict.sh's functions in bash, each
                                     way a gate can end, the rule of --check, and the hook itself in
                                     a repository of its own, whose gates say that they ran
@@ -33,10 +26,8 @@ Exit codes: 0 the hook holds; 1 a finding; 2 usage, or the hook cannot be read.
 
 from __future__ import annotations
 
-import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -44,11 +35,9 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lane_graph import TomlError, read_toml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = ".githooks/pre-push"
-BX = "bx.toml"
 VERDICT = "scripts/lib/push-verdict.sh"
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 #: An `exit` in command position and the word it takes.
@@ -81,29 +70,6 @@ def findings(text: str) -> list[str]:
     return out
 
 
-#: The hook's compile of the forms: the words `_prepush_judged` runs, over lines a backslash joins.
-COMPILES = re.compile(r"_prepush_judged[ \t]+((?:[^;\n\\]|\\\n)*nondefault_legs\.py(?:[^;\n\\]|\\\n)*)")
-#: The range the hook judges, and what bx writes in its place.
-RANGE = {"${main_base}": "{base}", "${main_sha}": "{tip}"}
-
-
-def unlike_ahead(hook: str, bx: str) -> list[str]:
-    """What `[land.ahead]` of bx.toml's text runs that the hook's text does not, or the other way."""
-    ahead = (read_toml(bx).get("land") or {}).get("ahead")
-    if ahead is None:
-        return []
-    calls = [shlex.split(words.replace("\\\n", " ")) for words in COMPILES.findall(hook)]
-    if len(calls) != 1:
-        return [f"{HOOK}: compiles the landing's forms by {len(calls)} commands, and [land.ahead] of {BX} is one"]
-    own = calls[0]
-    for ours, theirs in RANGE.items():
-        own = [word.replace(ours, theirs) for word in own]
-    if ahead.get("command") == own:
-        return []
-    return [f"{BX}: [land.ahead] runs {ahead.get('command')!r}, and {HOOK} runs {own!r}: the two compile the "
-            "landing's forms apart; make them one command"]
-
-
 def unparsed(path: Path) -> list[str]:
     """What bash says of the script at `path` where it does not parse."""
     done = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True, check=False)
@@ -114,9 +80,8 @@ def check(root: Path) -> int:
     try:
         text = (root / HOOK).read_text(encoding="utf-8")
         found = findings(text) + [f"{rel}: {why}" for rel in (HOOK, VERDICT) for why in unparsed(root / rel)]
-        found += unlike_ahead(text, (root / BX).read_text(encoding="utf-8"))
-    except (OSError, ValueError, TomlError) as err:
-        print(f"push-verdict gate: {HOOK} or {BX} cannot be judged: {err}", file=sys.stderr)
+    except (OSError, ValueError) as err:
+        print(f"push-verdict gate: {HOOK} cannot be judged: {err}", file=sys.stderr)
         return EXIT_USAGE
     for line in found:
         print(f"push-verdict gate: {line}", file=sys.stderr)
@@ -155,8 +120,6 @@ PASSED_VAR = "BX_LAND_PRE_PUSH_VERDICT"
 #: The hook's gates whose answer a push cannot take back.
 PUBLIC = frozenset({"wz_nda_scan", "wz_home_path_scan", "wz_home_path_range", "wz_ident_gate_range"})
 QUEUE_IDENT = "wz_queue_log_identity_gate"
-#: The gate that takes minutes: the compile of the landing's forms.
-FORMS = "nondefault_legs.py"
 #: What the hook runs as it stands, the long check whose passes are kept and the module it reads git
 #: through; every other script it names is one that says it ran.
 REAL = ("push-verdict.sh", "bash-floor.sh", "push-refs.sh", "validate_once.py", "git_tree.py", "tool_memory.py")
@@ -252,26 +215,18 @@ def hook_cases(expect) -> None:
             # The long check's pass is kept from the first run on, so it says nothing of which gates ran.
             expect(name, got[0] == 0 and got[1] - {LONG} == want - {LONG}, (got[0], sorted(got[1] ^ want), got[2]))
 
-        # Red when a candidate a gate of seconds refuses waits for the compile, or a gate that records its
-        # refusal keeps another from saying its own.
-        def refused_early(got: tuple[int, set[str], str]) -> set[str] | None:
-            code, started, said = got
-            return started - {LONG} if code == 1 and "1 gate(s) above refused this push, so its forms were" in said else None
+        # Red when a gate that records its refusal keeps another from saying its own.
+        def refused(gate: str) -> None:
+            code, started, said = repo.push(line, refuses=gate)
+            expect(f"a push {gate} refuses still runs every other gate", code == 1 and started | {LONG} == every
+                   and "1 gate(s) above refused this push" in said, (code, sorted(started ^ every), said))
 
-        # First, while no pass of the long check, the last gate before the compile, is kept.
-        got = repo.push(line, refuses=LONG)
-        expect("the long check refuses it with no form compiled", refused_early(got) == every - {FORMS, LONG}, got)
-
+        # First, while no pass of the long check is kept.
+        refused(LONG)
         first = repo.push(line)
         expect("a push to main runs every gate", first[0] == 0 and first[1] == every,
                (first[0], sorted(first[1] ^ every), first[2]))
-        order = repo.log.read_text(encoding="utf-8").split()
-        expect("the forms are compiled after every other gate", order[-1:] == [FORMS] and order.count(FORMS) == 1, order)
-
-        got = repo.push(line, refuses="neutral_basis_gate.py")
-        expect("a gate of seconds refuses it with no form compiled", refused_early(got) == every - {FORMS, LONG}, got)
-        code, started, said = repo.push(line, refuses=FORMS)
-        expect("a form that does not compile refuses the push", code == 1 and "[gate 1l] a form" in said, (code, said))
+        refused("neutral_basis_gate.py")
 
         # Red when a tree's own long check is run again for the same tree.
         again = repo.push(line)
@@ -411,24 +366,6 @@ def selftest() -> int:
     quoted = good + "# it ended in exit 3\necho 'the hook would exit 3'\n"
     expect("CONTROL: a status a comment or a message names is not the hook's", findings(quoted) == [],
            findings(quoted))
-    # The command beside the hook, against the hook as it stands. Red if a word of either is not compared.
-    hook = (ROOT / HOOK).read_text(encoding="utf-8")
-    words = ["python3", "-I", "-B", "scripts/lib/nondefault_legs.py", "forms", "--judge", "--range", "{base}..{tip}"]
-
-    def ahead(command: list[str]) -> str:
-        return f"[land]\nremote = 'origin'\n[land.ahead]\ncommand = {json.dumps(command)}\n"
-
-    expect("CONTROL: the hook's own compile of the forms runs beside it", unlike_ahead(hook, ahead(words)) == [],
-           unlike_ahead(hook, ahead(words)))
-    expect("CONTROL: no command beside the hook is none to compare", unlike_ahead(hook, "[land]\nremote = 'origin'\n") == [])
-    for name, other in (("one word less", [w for w in words if w != "-B"]), ("another range", [*words[:-1], "{tip}"]),
-                        ("a flag of its own", [*words, "--first", "10"]), ("no command", [])):
-        found = unlike_ahead(hook, ahead(other))
-        expect(f"a command beside the hook with {name} is refused", len(found) == 1 and "apart" in found[0], found)
-    for name, text in (("moved", hook.replace("forms --judge", "forms --judge --first 10")),
-                       ("gone from the hook", hook.replace("nondefault_legs.py", "x.py")),
-                       ("asked twice by the hook", hook + "_prepush_judged python3 scripts/lib/nondefault_legs.py forms\n")):
-        expect(f"a compile {name} is refused", len(unlike_ahead(text, ahead(words))) == 1, unlike_ahead(text, ahead(words)))
     with tempfile.TemporaryDirectory() as tmp:
         script = Path(tmp) / "hook"
         script.write_text("if x; then\n", encoding="utf-8")

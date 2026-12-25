@@ -2192,11 +2192,11 @@ local = "never"
 plan = ["python3", "scripts/lib/preflight_shapes.py", "units"]
 local = "never"
 
-# THE FORMS A LANDING REACHES, compiled before it lands (pre-push gate 1l): a unit is one form of
+# THE FORMS A LANDING REACHES, compiled at the queue's tip and after it lands: a unit is one form of
 # `scripts/lib/leg_forms.py`, `cargo clippy --all-targets -- -D warnings` of one package in one
 # feature set, or its `cargo check` where no lane lints its workspace, run by `scripts/lib/shape_runner.py` as a preflight unit is. The forms are computed
-# from git by the caller, which hands them to the plan as arguments (`nondefault_legs.py forms
-# --judge` before the landing, `queue_forms.py` at the queue's tip and `postsubmit_forms.py` at main's):
+# from git by the caller, which hands them to the plan as arguments (`queue_forms.py`
+# at the queue's tip and `postsubmit_forms.py` at main's):
 # the plan runs confined, with the candidate's tree and no history. The default plan, with no units, is refused.
 #
 # `cache = true`: a form's verdict is a function of its command and of the files each unit names as
@@ -2204,13 +2204,12 @@ local = "never"
 # still not read by a later call: cargo looks for a configuration in the home and in the directories
 # above its copy, so bx keeps the pass by its read record alone (bx RFC 0020, 19), and a set is
 # answered by records only once its owner has decided it here (`[checks.land-forms.records]`, bx RFC
-# 0084, 18.4). Within one judging the units `[land.ahead]` and the hook both ask for do run once. A
-# unit whose inputs cannot be said names none and is keyed by the tree.
+# 0084, 18.4). A unit whose inputs cannot be said names none and is keyed by the tree.
 #
 # A form builds into one of a few target directories of its checkout (`shape_runner.py`, "A target
 # directory of a few"), so the units exclude nothing and run side by side as far as a machine's cores
 # and memory go. The two variables each unit names (`env`) move the directories and their number for a
-# measurement; a caller that sets neither, as the integrator does, puts nothing of them in a key.
+# measurement; a caller that sets neither puts nothing of them in a key.
 [checks.land-forms]
 plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
@@ -2338,14 +2337,6 @@ early          = "return"
 units   = 1
 minutes = 1
 bisect  = true
-
-# THE FORMS ARE ASKED FROM THE MOMENT THE JUDGING STARTS (bx RFC 0024, 4.5j). Gate 1l is the hook's
-# last and longest, and its first unit waited for every gate before it. The integrator starts this
-# command beside the hook on the same commit; a unit the two ask for runs once, and a form that does
-# not compile ends the judging there. The hook is still the judge. The words are gate 1l's own, held to
-# them by `scripts/lib/push_verdict_gate.py --check`: with another word each would compile its own.
-[land.ahead]
-command = ["python3", "-I", "-B", "scripts/lib/nondefault_legs.py", "forms", "--judge", "--range", "{base}..{tip}"]
 
 # THE MERGES ARE DECLARED HERE ONCE. A [land.merge.<name>] is a merge's one declaration: its paths
 # and its command. bx installs it in the integrator's clone as `merge.bx-land-<name>`, with a line
