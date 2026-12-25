@@ -1636,15 +1636,16 @@ impl SessionDatagramLink for SimEnd {
 
     fn unit_over(&self, _unit: HeldUnit, after: AfterUnit) -> bool {
         assert!(self.out.replace(false), "a unit is over once");
-        WORLD.with(|world| {
-            world.lending.set(false);
-            // A datagram is a receive of its own: what a session answers is counted alone.
-            if after == AfterUnit::ReadOn {
-                world.read_ons.set(world.read_ons.get() + 1);
-            }
-        });
+        WORLD.with(|world| world.lending.set(false));
         self.kept.set(after == AfterUnit::Keep);
         self.kept.get()
+    }
+
+    // A datagram is a receive of its own: what a session answers is counted alone.
+    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+        WORLD.with(|world| world.read_ons.set(world.read_ons.get() + 1));
+        self.unit_over(unit, AfterUnit::Passed);
+        None
     }
 
     // A kept datagram is input the end took from the network already: no wait finds it, and the
@@ -5601,7 +5602,8 @@ impl Sim {
         links_lent()
     }
 
-    /// How many datagrams the world's links were answered to read on from (`AfterUnit::ReadOn`).
+    /// How many datagrams the world's links were asked to read on from
+    /// (`SessionDatagramLink::unit_after`).
     #[cfg(feature = "push")]
     pub(super) fn read_ons(&self) -> usize {
         WORLD.with(|world| world.read_ons.get())
