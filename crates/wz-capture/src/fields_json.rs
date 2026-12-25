@@ -1947,21 +1947,6 @@ impl ContainerNotes {
                 self.commented.extend(CommentedPacket::of(frame));
             }
             crate::CaptureEvent::Interface(described) => self.interfaces.push(described.clone()),
-            crate::CaptureEvent::Section(header) => {
-                self.interfaces.push(crate::pcapng::InterfaceDescription {
-                    section: header.section,
-                    id: 0,
-                    link_type: header.link_type,
-                    name: None,
-                    // The `if_tsresol` byte that says the same unit.
-                    ts_resol: match header.timestamp_unit {
-                        crate::pcap::TimestampUnit::Microseconds => 6,
-                        crate::pcap::TimestampUnit::Nanoseconds => 9,
-                    },
-                    ts_offset: 0,
-                    comments: Vec::new(),
-                });
-            }
             crate::CaptureEvent::Secrets(_)
             | crate::CaptureEvent::Stats(_)
             | crate::CaptureEvent::Drops(_) => {}

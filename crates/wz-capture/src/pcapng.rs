@@ -496,10 +496,9 @@ pub struct PcapngFile {
     /// R311y658 (§1.2a) — the Decryption Secrets Blocks' payloads, in
     /// first-seen order. Empty for a file that carried none.
     pub decryption_secrets: Vec<DecryptionSecrets>,
-    /// Every interface the IDBs number, with the section it is numbered in
-    /// and the name it states, in file order. [`Self::interfaces`] holds the
-    /// last section's list only.
-    pub interface_names: Vec<InterfaceName>,
+    /// Every interface the IDBs describe, with the section it is numbered in,
+    /// in file order. [`Self::interfaces`] holds the last section's list only.
+    pub described_interfaces: Vec<InterfaceDescription>,
 }
 
 /// R311y658 (§1.2a) — one Decryption Secrets Block's payload, KEPT.
@@ -1130,8 +1129,10 @@ impl<'a> Iterator for ScannedBlocks<'a> {
     }
 }
 
-/// One interface a capture described, as the field document names it: which
-/// section's numbering it is in, its id there, and what its IDB said.
+/// One interface a capture described: which section's numbering it is in, its
+/// id there, and what its IDB said. What a walk yields for each IDB it reads, so
+/// a reader that keeps no capture bytes can still say which interface a
+/// packet's id names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceDescription {
     /// The section, counted from 0: an interface id restarts at each Section
@@ -1151,25 +1152,22 @@ pub struct InterfaceDescription {
     pub comments: Vec<Comment>,
 }
 
-/// The interface an Interface Description Block numbers, and the name it
-/// states: what a dissection keeps of an [`InterfaceDescription`], to say
-/// which interface a packet's id names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InterfaceName {
-    /// The section, counted from 0 as [`InterfaceDescription::section`] counts.
-    pub section: usize,
-    /// The interface id within the section.
-    pub id: u32,
-    /// `if_name`, when the IDB states one and it is UTF-8.
-    pub name: Option<alloc::string::String>,
-}
-
-impl From<InterfaceDescription> for InterfaceName {
-    fn from(described: InterfaceDescription) -> Self {
+/// The one interface a classic pcap's section has, as its file header describes
+/// it: unnamed, and clocked by the unit its magic declares.
+impl From<crate::pcap::SectionHeader> for InterfaceDescription {
+    fn from(header: crate::pcap::SectionHeader) -> Self {
         Self {
-            section: described.section,
-            id: described.id,
-            name: described.name,
+            section: header.section,
+            id: 0,
+            link_type: header.link_type,
+            name: None,
+            // The `if_tsresol` byte that says the same unit.
+            ts_resol: match header.timestamp_unit {
+                crate::pcap::TimestampUnit::Microseconds => 6,
+                crate::pcap::TimestampUnit::Nanoseconds => 9,
+            },
+            ts_offset: 0,
+            comments: Vec::new(),
         }
     }
 }
@@ -2147,7 +2145,7 @@ pub fn parse(bytes: &[u8]) -> Result<PcapngFile, PcapngError> {
     let mut packets: Vec<Packet> = Vec::new();
     let mut interface_stats: Vec<InterfaceStats> = Vec::new();
     let mut dsb: Vec<DecryptionSecrets> = Vec::new();
-    let mut interface_names: Vec<InterfaceName> = Vec::new();
+    let mut described_interfaces: Vec<InterfaceDescription> = Vec::new();
     // R311y607 — what the tool admitted losing, from both block types that can
     // say it. One ledger, because the two state it differently (a running total
     // and an increment) and only the ledger knows how each adds up.
@@ -2163,7 +2161,7 @@ pub fn parse(bytes: &[u8]) -> Result<PcapngFile, PcapngError> {
         PcapngYield::PacketBlockDrops { dropped, .. } => {
             reported_drops.note_block_increment(dropped);
         }
-        PcapngYield::Interface(i) => interface_names.push(i.into()),
+        PcapngYield::Interface(i) => described_interfaces.push(i),
     })?;
     // A FILE does not grow, so the tail a follower would wait for is this
     // reader's truncation.
@@ -2179,7 +2177,7 @@ pub fn parse(bytes: &[u8]) -> Result<PcapngFile, PcapngError> {
         reported_drops,
         skipped_blocks: cursor.skipped,
         decryption_secrets: dsb,
-        interface_names,
+        described_interfaces,
     })
 }
 

@@ -119,6 +119,12 @@ fn a_step_goes_over_the_bytes_that_arrived_however_long_the_capture_is() {
                         1 + usize::from(joined),
                         "{step}"
                     );
+                    assert_eq!(
+                        d.described_interfaces(),
+                        Dissection::from_capture(&after)
+                            .expect("the capture reads")
+                            .described_interfaces(),
+                    );
                     assert!(bytes > 0, "the step's packets were read");
                     bytes
                 });

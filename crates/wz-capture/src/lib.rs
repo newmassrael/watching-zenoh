@@ -6255,8 +6255,8 @@ mod message_list_census {
             released_frames: _,
             chain_bytes_lost: _,
             decryption_secrets: _,
-            // The names of the capture's interfaces: a table, not a list.
-            interface_names: _,
+            // The capture's interfaces: a table, not a list.
+            described_interfaces: _,
             // R2171 — a COORDINATE, not a list: one past the highest packet
             // index fed in, so a caller resuming after a capture file knows
             // where the file stopped. Nothing decoded is held here.
@@ -7683,11 +7683,11 @@ pub struct Dissection {
     /// only have fixed it by parsing the file a second time itself, which is a
     /// second reader of the same bytes and the drift this crate keeps closing.
     decryption_secrets: Vec<pcapng::DecryptionSecrets>,
-    /// Every interface the capture's Interface Description Blocks numbered, with
-    /// its section and the name it stated, as the walk met them: what a
-    /// selector's `iface` term reads a packet's interface id against. Empty for
-    /// a classic pcap, which names no interface, and for a live tap.
-    interface_names: Vec<pcapng::InterfaceName>,
+    /// Every interface the capture's headers described, with its section, as the
+    /// walk met them: what a selector's `iface` term reads a packet's interface
+    /// id against. One for each file header of a classic pcap, which names none;
+    /// empty for a live tap.
+    described_interfaces: Vec<pcapng::InterfaceDescription>,
     /// R2171 (open-debt item 547) — one past the highest `packet_index` any
     /// push has carried, and zero for a dissection nothing was fed.
     ///
@@ -7782,7 +7782,7 @@ impl Default for Dissection {
             released_frames: DroppedFrameCensus::default(),
             chain_bytes_lost: 0,
             decryption_secrets: Vec::new(),
-            interface_names: Vec::new(),
+            described_interfaces: Vec::new(),
             next_packet_index: 0,
             row_evidence: alloc::collections::BTreeMap::new(),
             touched: Vec::new(),
@@ -9303,10 +9303,11 @@ impl Dissection {
         &self.decryption_secrets
     }
 
-    /// Every interface the capture's IDBs numbered, with its section and the
-    /// name it stated, in the order the walk met them.
-    pub fn interface_names(&self) -> &[pcapng::InterfaceName] {
-        &self.interface_names
+    /// Every interface the capture's headers described (a pcapng's IDBs, or a
+    /// classic pcap's file headers), with its section, in the order the walk met
+    /// them.
+    pub fn described_interfaces(&self) -> &[pcapng::InterfaceDescription] {
+        &self.described_interfaces
     }
 
     /// Record that a decryption pass over this dissection held key material:
@@ -11684,6 +11685,7 @@ impl Dissection {
         // established as QUIC by its first datagram, so a declaration arriving
         // afterwards would have let that datagram through the zenoh decoder.
         out.declared_quic_ports = quic_udp_ports.to_vec();
+        out.described_interfaces = file.sections.iter().map(|&s| s.into()).collect();
         // Each packet under its own section's header: files joined end to end
         // may each declare another link type and timestamp unit.
         for packet in &file.packets {
@@ -11755,7 +11757,7 @@ impl Dissection {
         // R311y661 (§1.2a) — the file's own key material, carried instead of
         // discarded. See `Dissection::decryption_secrets`.
         out.decryption_secrets = file.decryption_secrets.clone();
-        out.interface_names = file.interface_names.clone();
+        out.described_interfaces = file.described_interfaces.clone();
         // R311y607 — carried BEFORE the packets, so a caller that stops early
         // still learns the capture was incomplete.
         out.capture_reported_drops = Some(file.reported_drops.clone());
@@ -12235,14 +12237,13 @@ impl Dissection {
                         .get_or_insert_with(pcapng::DropLedger::new)
                         .note_block_increment(dropped),
                     CaptureEvent::Interface(i) => {
-                        dissection.interface_names.push(pcapng::InterfaceName {
-                            section: first_section + i.section,
-                            ..i.into()
-                        })
+                        dissection
+                            .described_interfaces
+                            .push(pcapng::InterfaceDescription {
+                                section: first_section + i.section,
+                                ..i
+                            })
                     }
-                    // A classic pcap names no interface, and its packets carry
-                    // their section's link type.
-                    CaptureEvent::Section(_) => {}
                 }
                 core::ops::ControlFlow::Continue(())
             })
@@ -12518,14 +12519,15 @@ impl CaptureCursor {
             Some(Container::Pcap) => {
                 // A classic pcap declares ONE link type for each section (one
                 // file, or each of files joined end to end) and carries no
-                // interface, no statistics and no secrets, so its events are
-                // its file headers and its frames, on interface 0 of their
-                // section.
+                // statistics and no secrets, so its events are the interface
+                // each file header describes and the frames on it.
                 let walk = self
                     .pcap_mut()
                     .walk(bytes, |y| {
                         let (link_type, unit, p) = match y {
-                            pcap::Yield::Section(s) => return on(CaptureEvent::Section(s)),
+                            pcap::Yield::Section(s) => {
+                                return on(CaptureEvent::Interface(s.into()))
+                            }
                             pcap::Yield::Packet(link_type, unit, p) => (link_type, unit, p),
                         };
                         on(CaptureEvent::Frame(CapturedFrame {
@@ -12626,12 +12628,10 @@ pub enum CaptureEvent<'a> {
     /// A drop count taken from an obsolete Packet Block — an INCREMENT, not a
     /// total (pcapng only).
     Drops(u64),
-    /// An Interface Description Block's interface (pcapng only).
+    /// An interface the container's headers describe: a pcapng's Interface
+    /// Description Block, or the file header a classic pcap's section begins
+    /// with, whose packets are all on that one interface.
     Interface(pcapng::InterfaceDescription),
-    /// The file header a section of a classic pcap begins with (classic pcap
-    /// only): one for a single file, and one for each of files joined end to
-    /// end.
-    Section(pcap::SectionHeader),
 }
 
 /// Why [`CaptureCursor::walk`] stopped.
