@@ -94,11 +94,6 @@ pub(crate) struct Release {
 }
 
 impl Release {
-    /// Whether nothing is owed: the buffer has no deleter, so it is pico's "static".
-    fn owes_nothing(&self) -> bool {
-        self.deleter.is_none()
-    }
-
     /// Release `value` through `deleter` when this drops.
     pub(crate) fn new(
         deleter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
@@ -940,6 +935,15 @@ impl ByteBuf {
             extent: bytes.len(),
             block: None,
         }
+    }
+
+    /// The payload that takes over what an owned slice or string held. One with no block describes
+    /// bytes no deleter releases, so it stands.
+    fn taken_over(mut self) -> Self {
+        if self.block.is_none() {
+            self.extent |= STANDING;
+        }
+        self
     }
 
     /// An empty string's payload: no bytes, its start at the library's terminator, which the
@@ -2203,12 +2207,10 @@ unsafe fn slice_from(
                 Makes::SliceView | Makes::StringView => Z_ERR_NULL,
             };
         }
-        // A null source left here counts no bytes.
-        let bytes: &[u8] = if data.is_null() {
-            &[]
-        } else {
-            core::slice::from_raw_parts(data, len)
-        };
+        // A null source left here counts no bytes, so it is read as an empty one.
+        let start = NonNull::new(data.cast_mut()).unwrap_or(NonNull::dangling());
+        // SAFETY: `len` readable bytes, the caller's, or none at a pointer that is not null.
+        let bytes = unsafe { core::slice::from_raw_parts(start.as_ptr(), len) };
         // A payload, a slice and a string are each stored by one body (`store_bytes`); a copy
         // and an alias are already of the form a slice or a string keeps, one piece from the start
         // of a block of its own.
@@ -2222,23 +2224,27 @@ unsafe fn slice_from(
                 )
             }
             (makes @ (Makes::Bytes | Makes::Slice | Makes::String), false) => {
-                // Bytes that no deleter releases take no block; a slice's view reads its extent as a
-                // length, so only a payload stands.
-                if matches!(makes, Makes::Bytes) && release.owes_nothing() {
-                    // SAFETY: the caller's: `out` is a payload's place, and the bytes live as long
-                    // as any holder reads them.
-                    return unsafe { bytes_from_static_buf(out.cast(), data, len) };
+                // Bytes that no deleter releases take no block, and dropping the value does nothing.
+                if deleter.is_none() {
+                    // SAFETY: the caller's: `out` is the place of a payload, or of a slice or a
+                    // string, which lies as one, and the bytes live as long as any holder reads
+                    // them.
+                    unsafe {
+                        let made = bytes_from_static_buf(out.cast(), start.as_ptr(), len);
+                        // A slice's and a string's views read the extent as a length, so theirs is
+                        // marked as standing only once a payload takes it over
+                        // ([`ByteBuf::taken_over`]).
+                        if !matches!(makes, Makes::Bytes) {
+                            (*out.cast::<ByteBuf>()).extent = len;
+                        }
+                        return made;
+                    }
                 }
                 // A payload's and a slice's deleter is owed on every path, so its release is made
                 // before any refusal; a string's only once the string is made.
                 let release = match makes {
                     Makes::String => Release::new(deleter, data as *mut c_void, context),
                     _ => release,
-                };
-                // A null source here is an empty one: a refused null was answered above.
-                let (start, len) = match NonNull::new(data.cast_mut()) {
-                    Some(start) => (start, len),
-                    None => (NonNull::dangling(), 0),
                 };
                 ByteBuf::aliased(start.as_ptr(), len, release)
             }
@@ -2791,7 +2797,7 @@ pub unsafe extern "C" fn z_bytes_from_slice(
                 // The payload takes over the slice's storage rather than
                 // copying it (pico moves the allocation), so its address is
                 // the slice's and an aliased slice's deleter waits for it.
-                Some(run) => store_bytes(bytes, Ok(run)),
+                Some(run) => store_bytes(bytes, Ok(run.taken_over())),
                 None => Z_ERR_NULL,
             }
         };
@@ -5235,12 +5241,12 @@ mod slice_from_tests {
         }
     }
 
-    /// A slice and a string that take the caller's buffer with no deleter still describe it as
-    /// an alias, so their views read its length, while a payload of such bytes stands with no
-    /// block. Turned red by a slice or a string standing as a payload does, whose extent carries
-    /// the standing flag its view reads as a length.
+    /// A slice, a string and a payload that take the caller's buffer with no deleter describe it and
+    /// take no block, the slice's and the string's views reading its length alone. Turned red by a
+    /// slice or a string marked as standing before a payload has it, whose extent then carries the
+    /// flag its view reads as a length, or by one that takes a block of the pools.
     #[test]
-    fn a_buffer_taken_with_no_deleter_stands_only_as_a_payload() {
+    fn a_buffer_taken_with_no_deleter_takes_no_block() {
         // SAFETY: as above; the buffer outlives every value that describes it.
         unsafe {
             let source = *b"abc\0";
@@ -5258,10 +5264,15 @@ mod slice_from_tests {
             assert_eq!(z_slice_len(z_slice_loan(&slice)), 3);
             assert_eq!(z_slice_data(z_slice_loan(&slice)), at.cast_const());
             assert_eq!(z_string_len(z_string_loan(&string)), 3);
-            assert!(holds_block(&slice), "a slice holds its alias");
+            assert_eq!(
+                core::ffi::CStr::from_ptr(z_string_data(z_string_loan(&string))),
+                c"abc",
+                "the caller's text, its terminator read"
+            );
+            assert!(!holds_block(&slice), "a slice takes no block");
             assert!(
-                holds_block(core::ptr::from_ref(&string).cast()),
-                "as a string does"
+                !holds_block(core::ptr::from_ref(&string).cast()),
+                "nor does a string"
             );
             assert_eq!(payload_of(&bytes), b"abc");
             let held = &*core::ptr::from_ref(&bytes).cast::<ByteBuf>();
@@ -5269,6 +5280,63 @@ mod slice_from_tests {
             z_slice_drop(z_slice_move(&mut slice));
             z_string_drop(z_string_move(&mut string));
             z_bytes_drop(z_bytes_move(&mut bytes));
+        }
+    }
+
+    /// A payload that takes over a slice or a string made with no deleter reads the caller's buffer
+    /// where it lies, and so does its clone once the first is dropped: neither takes a block. A copy
+    /// of such a string has bytes of its own. Turned red by the payload left unmarked, whose clone
+    /// is then a copy in a block of the pools.
+    #[test]
+    fn a_payload_over_an_unowned_slice_or_string_stands_where_its_bytes_lie() {
+        // SAFETY: as above; the buffer outlives every value that describes it, and each owned value
+        // is dropped once.
+        unsafe {
+            let source = *b"abc\0";
+            let at = source.as_ptr().cast_mut();
+            let none = core::ptr::null_mut();
+            for from_string in [false, true] {
+                let mut bytes = z_owned_bytes_t::null_value();
+                let mut clone = z_owned_bytes_t::null_value();
+                if from_string {
+                    let mut string = z_owned_string_t::null_value();
+                    let mut copy = z_owned_string_t::null_value();
+                    assert_eq!(z_string_from_str(&mut string, at.cast(), None, none), Z_OK);
+                    assert_eq!(z_string_clone(&mut copy, z_string_loan(&string)), Z_OK);
+                    assert_eq!(
+                        z_bytes_from_string(&mut bytes, z_string_move(&mut string)),
+                        Z_OK
+                    );
+                    assert!(!z_internal_string_check(&string), "the string is consumed");
+                    assert_eq!(string_of(&copy), b"abc");
+                    assert_ne!(z_string_data(z_string_loan(&copy)), at.cast_const().cast());
+                    z_string_drop(z_string_move(&mut copy));
+                } else {
+                    let mut slice = z_owned_slice_t::null_value();
+                    assert_eq!(z_slice_from_buf(&mut slice, at, 3, None, none), Z_OK);
+                    assert_eq!(
+                        z_bytes_from_slice(&mut bytes, z_slice_move(&mut slice)),
+                        Z_OK
+                    );
+                    assert!(!z_internal_slice_check(&slice), "the slice is consumed");
+                }
+                assert_eq!(z_bytes_clone(&mut clone, z_bytes_loan(&bytes)), Z_OK);
+                z_bytes_drop(z_bytes_move(&mut bytes));
+                assert_eq!(
+                    z_bytes_len(z_bytes_loan(&clone)),
+                    3,
+                    "from_string {from_string}"
+                );
+                assert_eq!(payload_of(&clone), b"abc");
+                let held = &*core::ptr::from_ref(&clone).cast::<ByteBuf>();
+                assert!(held.block.is_none(), "the clone takes no block");
+                assert_eq!(
+                    held.as_slice().as_ptr(),
+                    at.cast_const(),
+                    "read where they lie"
+                );
+                z_bytes_drop(z_bytes_move(&mut clone));
+            }
         }
     }
 

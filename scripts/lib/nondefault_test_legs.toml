@@ -6358,6 +6358,7 @@
 "wz-capi-pico:placed_channel:ccaf5a50 scout" = ""
 "wz-capi-pico:placed_channel:ccaf5a50 unstable-api" = ""
 "wz-capi-pico:process_pool:::a031b592" = "wz-capi-pico|hook|process_pool::|"
+"wz-capi-pico:process_pool:::a031b592 log-sink" = ""
 "wz-capi-pico:process_pool:::a031b592 object-pool" = ""
 
 # One write to a set of nodes (`publication-targets`): the set read and admitted, the base of each

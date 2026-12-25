@@ -1,0 +1,21 @@
+title = "a session lies in one place in the order it is written: four pages at the open and one its entities and keys meet on"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.19"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# The replacement of the open's pages, the two sessions together. At 7105f524875 the library's two
+# forms hold 36 pages with several threads and 32 with one, and the program's session objects.
+# Complete at 12 and 11 pages: a run of four pages a session, the page its rows and its keys meet
+# on, the page of its published list where it publishes with several threads, and one page of the
+# process's pools. Packing the parts in the order of tables-at-open.md 6.12 stops at 16 and 13, by the ends its tables have and not by its bytes, so the first row of
+# the faces lies apart from the others and the run's two ends each take a table.
+# A run of three pages, 10 and 9 in all, is the step after: the first link is read where its queue
+# holds the bytes, and about 1 KB of fields leaves the run, each named with its size in the design
+# before that step is built.
+# Its steps are rows of their own, each with its pages and its images; no step of it takes RAM in a
+# build whose block is not the system's pages. The images' estimate is the finished replacement's.
+estimate = [-600, 0]
+deletes = ["the marks read of rows never made", "the log's ring between the context's head and the pools", "a mapping of its own for the first row of the table of engines", "a plan's words in its slot", "both copies of the limits in the engine and in a face's row", "the owner of each face and the reason of the end among the engine's written fields", "the pages of the state's and the engine's tables between their heads"]
+after = ["AO-dial-place"]
