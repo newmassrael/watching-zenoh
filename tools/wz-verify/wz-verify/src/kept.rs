@@ -19,7 +19,7 @@ use wz_corpus::cargo_answers;
 use wz_corpus::records::Records;
 use wz_corpus::{ObjectId, Read};
 
-use crate::gate::{declared_reads, held_main, Context, Gate, Report};
+use crate::gate::{declared_reads, held_main, Context, Gate, Reads, Report};
 
 /// The reports' own directory in the planner's store.
 const NAME: &str = "gate-reports";
@@ -131,8 +131,17 @@ fn told(text: &str) -> Option<Report> {
 /// `sources`; None where its port declares no reads or one outside the tree, or the tree cannot
 /// be read.
 fn key(cx: &Context, sources: &str, gate: &dyn Gate, argv: &[String]) -> Option<String> {
-    let reads = declared_reads(gate, argv).filter(|reads| reads.outside.is_empty())?;
-    let mut said = format!("gate-report 1\n{sources}\n{} {argv:?}\n", gate.name());
+    let reads = declared_reads(gate, argv)?;
+    let run = format!("gate-report 1\n{sources}\n{} {argv:?}\n", gate.name());
+    named_with(cx, run, reads)
+}
+
+/// The name of `said` with what `reads` declares of the tree; None where that is not all of what
+/// a run reads, or the tree cannot be read.
+fn named_with(cx: &Context, mut said: String, reads: Reads) -> Option<String> {
+    if !reads.outside.is_empty() {
+        return None;
+    }
     for name in reads.env {
         said.push_str(&format!("{name} {:?}\n", cx.tracer().var_os(name)));
     }
@@ -153,6 +162,44 @@ fn key(cx: &Context, sources: &str, gate: &dyn Gate, argv: &[String]) -> Option<
     Some(ObjectId::of_blob(said.as_bytes()).to_string())
 }
 
+/// The holds' own directory in the planner's store.
+#[cfg(test)]
+pub const HOLDS: &str = "gate-holds";
+
+/// `hold`, which holds `gate` over the tree at `root` to what its port declares and panics on what
+/// it finds, unless one of the same binary (`binary` names its content) found nothing over the
+/// same content before: that content decides what every run of the gate reads, so what a hold
+/// finds. Whether it was held now. A hold is asked every time where its runs take what the
+/// declaration does not name: a read outside the tree, an input made first, a file its lane writes.
+#[cfg(test)]
+pub fn hold_unless_kept(
+    records: Option<&Records>,
+    binary: &str,
+    gate: &'static dyn Gate,
+    root: &Path,
+    hold: impl FnOnce(),
+) -> bool {
+    let key = || {
+        let said = format!("gate-hold 1\n{binary}\n{}\n", gate.name());
+        named_with(&Context::new(root.to_path_buf()), said, gate.reads()?)
+    };
+    let scratch = wz_corpus::scratch::TempDir::new("wz-verify-lane-asked-").expect("a directory");
+    let declared = gate.fixtures().is_empty() && gate.lane_runs(&scratch.path).is_empty();
+    let Some((records, named)) = records.filter(|_| declared).zip(key()) else {
+        hold();
+        return true;
+    };
+    if records.read(&named).is_some() {
+        return false;
+    }
+    hold();
+    // A tree that moved under the hold is not the one it was named of.
+    if key().as_ref() == Some(&named) {
+        records.write(&named, "held\n");
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -162,17 +209,28 @@ mod tests {
     use wz_corpus::records::Records;
     use wz_corpus::scratch::{Fixture, TempDir};
 
-    use super::{key, KeptReports};
-    use crate::gate::{Context, Gate, Origin, Reads, Report};
+    use super::{hold_unless_kept, key, KeptReports};
+    use crate::gate::{Context, Gate, LaneRun, Origin, Reads, Report};
 
     /// A gate that says how many bytes `a.txt` holds and counts its runs.
     struct Counted {
         reads: Reads,
         code: u8,
         runs: AtomicUsize,
+        fixtures: &'static [&'static str],
+        /// Whether its lane hands it a file.
+        handed: bool,
     }
 
     impl Gate for Counted {
+        fn fixtures(&self) -> &'static [&'static str] {
+            self.fixtures
+        }
+
+        fn lane_runs(&self, _scratch: &Path) -> Vec<LaneRun> {
+            Vec::from_iter(self.handed.then(|| LaneRun::of(&["--handed", "a file"])))
+        }
+
         fn origin(&self) -> Origin {
             Origin::Script("scripts/lib/counted_gate.py")
         }
@@ -207,6 +265,8 @@ mod tests {
             reads,
             code,
             runs: AtomicUsize::new(0),
+            fixtures: &[],
+            handed: false,
         }))
     }
 
@@ -290,5 +350,76 @@ mod tests {
         std::fs::write(fx.root().join("a.txt"), "moved\n").unwrap();
         reports.keep();
         assert_eq!(Records::at(dir.path.join("kept")).read(&key), None);
+    }
+
+    /// Whether `gate` is held over the tree at `root` by the binary `binary`, with what was held
+    /// before in `dir`, by a hold that does `hold`.
+    fn held(
+        root: &Path,
+        dir: &Path,
+        binary: &str,
+        gate: &'static Counted,
+        hold: fn(&Path),
+    ) -> bool {
+        let records = Records::at(dir.to_path_buf());
+        hold_unless_kept(Some(&records), binary, gate, root, || hold(root))
+    }
+
+    #[test]
+    fn a_hold_that_found_nothing_is_asked_again_once_what_the_gate_reads_moves() {
+        let (fx, dir) = (tree(), TempDir::new("wz-kept-").unwrap());
+        let gate = gate(ONE_FILE, 0);
+        let now = |binary: &str| held(fx.root(), &dir.path, binary, gate, |_| {});
+        assert!(now("b1"));
+        std::fs::write(fx.root().join("b.txt"), "moved\n").unwrap();
+        // Red when a file the gate does not read asks for the hold again, or nothing is read back.
+        assert!(!now("b1"));
+        std::fs::write(fx.root().join("a.txt"), "longer\n").unwrap();
+        // Red when what the gate reads, or the binary that holds it, is no part of the name.
+        assert!(now("b1"));
+        assert!(!now("b1"));
+        assert!(now("b2"));
+        // A machine with no records holds it every time.
+        assert!(hold_unless_kept(None, "b2", gate, fx.root(), || {}));
+    }
+
+    #[test]
+    fn a_hold_whose_runs_take_what_no_declaration_names_is_asked_every_time() {
+        let outside = Reads {
+            outside: &["the clock"],
+            ..ONE_FILE
+        };
+        let of = |reads, fixtures, handed| -> &'static Counted {
+            Box::leak(Box::new(Counted {
+                reads,
+                code: 0,
+                runs: AtomicUsize::new(0),
+                fixtures,
+                handed,
+            }))
+        };
+        let (fx, dir) = (tree(), TempDir::new("wz-kept-").unwrap());
+        for gate in [
+            of(outside, &[], false),
+            of(ONE_FILE, &["made"], false),
+            of(ONE_FILE, &[], true),
+        ] {
+            assert!(held(fx.root(), &dir.path, "b", gate, |_| {}));
+            assert!(held(fx.root(), &dir.path, "b", gate, |_| {}));
+        }
+    }
+
+    #[test]
+    fn a_hold_that_failed_or_whose_tree_moved_is_not_kept() {
+        let (fx, dir) = (tree(), TempDir::new("wz-kept-").unwrap());
+        let gate = gate(ONE_FILE, 0);
+        let red = std::panic::catch_unwind(|| {
+            held(fx.root(), &dir.path, "b", gate, |_| panic!("a finding"))
+        });
+        assert!(red.is_err());
+        let moves = |root: &Path| std::fs::write(root.join("a.txt"), "moved\n").unwrap();
+        assert!(held(fx.root(), &dir.path, "b", gate, moves));
+        std::fs::write(fx.root().join("a.txt"), "one\n").unwrap();
+        assert!(held(fx.root(), &dir.path, "b", gate, |_| {}));
     }
 }

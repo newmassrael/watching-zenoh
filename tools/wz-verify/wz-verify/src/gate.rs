@@ -5,12 +5,20 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::LazyLock;
 use std::sync::OnceLock;
 
 use wz_corpus::cargo_answers::CargoAnswers;
+#[cfg(test)]
+use wz_corpus::records::Records;
 use wz_corpus::trace::{LOCATION, STDIN};
+#[cfg(test)]
+use wz_corpus::ObjectId;
 use wz_corpus::{Corpus, Error, Read, Tracer};
 
+#[cfg(test)]
+use crate::kept::{hold_unless_kept, HOLDS};
 use crate::text::fnmatch;
 
 pub use wz_corpus::argparse::{Arg, Cli, Exit};
@@ -605,13 +613,39 @@ pub fn lane_file(scratch: &Path, name: &str, text: &str) -> String {
 /// ([`JUDGED`]), as does a read a declaration does not cover, and a port that declares no
 /// `READS`, each with the declaration that covers what the runs read ([`covering`]),
 /// of every run and of the selftest alone. A run whose pass is kept is made again over a tree that
-/// holds nothing else as it is ([`crate::apart`]), and says the same there.
+/// holds nothing else as it is ([`crate::apart`]), and says the same there. A hold that found
+/// nothing stands while what its gate reads does ([`hold_unless_kept`]).
 #[cfg(test)]
 pub fn hold_over_this_repository(gate: &'static dyn Gate) {
-    // Beside the build's products, on the disk of the checkout where it holds them, so a tree is
-    // links and no copy.
-    hold_within(gate, HOLD_RUN_LIMIT, Some(Path::new(env!("OUT_DIR"))));
+    static RECORDS: LazyLock<Option<Records>> =
+        LazyLock::new(|| Records::of_this_machine(HOLDS).filter(|_| !cfg!(windows)));
+    let held = hold_unless_kept(
+        RECORDS.as_ref(),
+        &THIS_BINARY,
+        gate,
+        &this_repository(),
+        // Beside the build's products, on the disk of the checkout where it holds them, so a tree
+        // is links and no copy.
+        || hold_within(gate, HOLD_RUN_LIMIT, Some(Path::new(env!("OUT_DIR")))),
+    );
+    if !held {
+        let name = gate.name();
+        wz_corpus::hold::note(&format!(
+            "{HOLD} hold {name}: held over this content before"
+        ));
+    }
 }
+
+/// The name of what this test binary holds: its bytes, since a build says no digest of its sources.
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the binary is read before any run of a gate, in no run's record"
+)]
+static THIS_BINARY: LazyLock<String> = LazyLock::new(|| {
+    let bytes = std::env::current_exe().and_then(std::fs::read);
+    ObjectId::of_blob(&bytes.expect("this test binary reads")).to_string()
+});
 
 /// How much time of its own (`wz_corpus::own_time`) one run of a hold over this repository may take
 /// without saying it got further (`wz_corpus::hold::got_further`) before the hold fails and
