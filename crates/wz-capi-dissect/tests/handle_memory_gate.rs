@@ -799,18 +799,19 @@ fn run_rules() -> CString {
     .expect("no NUL")
 }
 
-/// What the round publishes beside its own: a message in two pieces, and a counted frame.
-fn pieces_and_a_frame(round: usize) -> Vec<(&'static str, Vec<u8>)> {
+/// What a round publishes beside its own: a message in two pieces.
+fn pieces(round: usize) -> Vec<(&'static str, Vec<u8>)> {
     let half = |at: u32| synthetic::piece(1, round as u8, 16, at, b"12345678");
+    vec![("split/large", half(0)), ("split/large", half(8))]
+}
+
+/// And a counted frame.
+fn counted(round: usize) -> Vec<(&'static str, Vec<u8>)> {
     let mut frame = vec![0u8; 4];
     frame.extend_from_slice(&12u16.to_be_bytes());
     frame.extend_from_slice(&(round as u16).to_be_bytes());
     frame.extend_from_slice(b"body");
-    vec![
-        ("split/large", half(0)),
-        ("split/large", half(8)),
-        ("frame/one", frame),
-    ]
+    vec![("frame/one", frame)]
 }
 
 unsafe fn ask_values(
@@ -966,47 +967,70 @@ fn held_along(
     held
 }
 
-/// A tap at its row ceiling holds what it held, however long it runs, whichever door asks and
-/// whatever the traffic makes it keep beside the rows. The most held over a span is compared
-/// and not two moments, because the buffers turn over a chunk at a time.
-#[test]
-fn a_tap_at_its_row_ceiling_holds_no_more_the_longer_it_runs() {
-    let flows = [
+/// Packets a tap at its ceiling has taken at the first of the points it is measured at; the
+/// others are at twice and at four times as many.
+const FIRST: usize = 6_000;
+
+/// The flows a tap at its ceiling is run over, each `packets` long: rows alone, chains of
+/// both transports, and each kind of traffic that makes a reader keep something beside the
+/// rows, alone and all together.
+fn long_flows(packets: usize) -> Vec<(&'static str, Vec<u8>)> {
+    let left = packets - HANDSHAKE_ROWS;
+    let nothing = |_: usize| Vec::new();
+    let both = |round: usize| [pieces(round), counted(round)].concat();
+    vec![
         (
             "samples",
-            declared_push_run_capture("gate/row", 12_000 - HANDSHAKE_ROWS - 1, 16),
+            declared_push_run_capture("gate/row", left - 1, 16),
+        ),
+        ("datagram chains", chain_sequence_capture(left / 2)),
+        ("stream chains", stream_chain_sequence_capture(left / 2)),
+        (
+            "keys",
+            turning_over_capture(left / 2, true, false, &nothing),
         ),
         (
-            "datagram chains",
-            chain_sequence_capture((12_000 - HANDSHAKE_ROWS) / 2),
+            "queries",
+            turning_over_capture(left / 3, false, true, &nothing),
         ),
         (
-            "stream chains",
-            stream_chain_sequence_capture((12_000 - HANDSHAKE_ROWS) / 2),
+            "pieces",
+            turning_over_capture(left / 2, false, false, &pieces),
         ),
+        ("frames", turning_over_capture(left, false, false, &counted)),
         (
-            "turning over",
-            turning_over_capture((12_000 - HANDSHAKE_ROWS) / 8, &pieces_and_a_frame),
+            "all of them",
+            turning_over_capture(left / 8, true, true, &both),
         ),
-    ];
+    ]
+}
+
+/// A tap at its row ceiling holds what it held, however long it runs, whichever door asks and
+/// whatever the traffic makes it keep beside the rows. The most held over a span is compared
+/// and not two moments, because the buffers turn over a chunk at a time; and the packets are
+/// doubled twice, because what follows the capture adds twice as much the second time and
+/// what fills a buffer does not.
+#[test]
+fn a_tap_at_its_row_ceiling_holds_no_more_the_longer_it_runs() {
+    let spans = [FIRST, 2 * FIRST, 4 * FIRST].map(|end| end - FIRST / 2..end + 1);
     let mut grew = Vec::new();
-    for (flow, file) in &flows {
+    for (flow, file) in &long_flows(4 * FIRST) {
         for at in 0..=DOORS.len() {
             let (name, doors) = match DOORS.get(at) {
                 Some(door) => (door.0, core::slice::from_ref(door)),
                 None => ("every door", &DOORS[..]),
             };
-            let held = held_along(file, doors, &[2_000..6_000, 8_000..12_001]);
-            let more = held[1].0 - held[0].0;
+            let held = held_along(file, doors, &spans);
+            let more = [held[1].0 - held[0].0, held[2].0 - held[1].0];
             eprintln!(
-                "{flow}, {name}: {} B at most early, {more} B more late",
-                held[0].0
+                "GROWTH {flow}, {name}: {} B at most, {} more at twice, {} more at four times",
+                held[0].0, more[0], more[1]
             );
-            // Under a byte for each packet between the two spans.
-            if more > 4_000 {
+            // One chunk of a buffer, and under a byte for each packet.
+            if more[1] > 40_000 {
                 grew.push(format!(
-                    "{flow}, {name}: {more} B more\n  {}\n  {}",
-                    held[0].1, held[1].1
+                    "{flow}, {name}: {more:?} B more\n  {}\n  {}",
+                    held[1].1, held[2].1
                 ));
             }
         }
