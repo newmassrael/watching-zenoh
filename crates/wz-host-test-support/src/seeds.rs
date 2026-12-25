@@ -45,7 +45,7 @@ fn seeds_of(named: Option<&str>) -> Result<Vec<u64>, String> {
     Ok(seeds)
 }
 
-/// The seeds of this run: [`seeds_of`] what [`SEEDS_VARIABLE`] holds, read once for the process
+/// The seeds of this run: `seeds_of` what [`SEEDS_VARIABLE`] holds, read once for the process
 /// and handed to every world as a value, so no test reads the environment. A value that does not
 /// read fails each test that asks, naming the variable.
 pub fn run_seeds() -> &'static [u64] {

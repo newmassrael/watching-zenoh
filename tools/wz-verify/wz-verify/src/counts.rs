@@ -3,8 +3,9 @@
 
 //! `wz-verify counts <tree>...`: what each gate that holds a count counts in each tree named
 //! ([`Gate::counts`]), as one JSON object: the tree as it was named, the gate, the count, and for
-//! each count `held`, what holds it with how many each holds, and `repair`, what a change does in
-//! place of raising it.
+//! each count `held`, what holds it with how many each holds, `repair`, what a change does in
+//! place of raising it, and `summed`, whether its holders are held to main's by their sum alone
+//! ([`Tally`](crate::gate::Tally)).
 //!
 //! A count is kept by the content of what its gate reads for it ([`Gate::count_reads`]) and by the
 //! sources of this binary, so main's tip, which was a landing's tree before, is not counted again, and a
@@ -198,7 +199,7 @@ fn counted(
     let of_gate: Map<String, Value> = tallies
         .into_iter()
         .map(|(count, tally)| {
-            let of = json!({"held": tally.held, "repair": tally.repair});
+            let of = json!({"held": tally.held, "repair": tally.repair, "summed": tally.summed});
             (count, of)
         })
         .collect();
@@ -299,6 +300,7 @@ mod tests {
             let tally = Tally {
                 held: BTreeMap::from([("lines.txt".to_string(), text.lines().count())]),
                 repair: "write fewer".to_string(),
+                summed: true,
             };
             Some(Ok(BTreeMap::from([("lines".to_string(), tally)])))
         }
@@ -437,7 +439,7 @@ mod tests {
         let report = counted(&fx, &[&one, &two]);
         assert_eq!(report.code, 0, "{}", report.stderr);
         let said: Value = serde_json::from_str(&report.stdout).expect("one JSON object");
-        let held = |n: usize| json!({"lines_gate": {"lines": {"held": {"lines.txt": n}, "repair": "write fewer"}}});
+        let held = |n: usize| json!({"lines_gate": {"lines": {"held": {"lines.txt": n}, "repair": "write fewer", "summed": true}}});
         // Red when a tree is counted by the other's content, or left out.
         assert_eq!(said, json!({one.as_str(): held(1), two.as_str(): held(2)}));
     }

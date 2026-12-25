@@ -128,11 +128,11 @@ impl Held {
     #[inline(never)]
     fn key_at(&self, id: NonZeroU32, order: Order) -> u64 {
         // SAFETY: a record of the hold-back's, kept while its chain or its holder names it.
-        let (sn, time) = unsafe { Record::keys(at(self.area, id)) };
+        let keys = unsafe { Record::keys(at(self.area, id)) };
         match order {
-            Order::Sn => u64::from(sn),
+            Order::Sn => u64::from(keys.0),
             #[cfg(feature = "advanced-history")]
-            Order::Time => time,
+            Order::Time => keys.1,
         }
     }
 
