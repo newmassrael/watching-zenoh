@@ -5086,6 +5086,53 @@
         "The eight purposes have no test case; TP-CLOSE-3 needs the end of the link on the adapter's control port",
         "The undeclarations of queryables, tokens and key expressions have no purpose"
       ]
+    },
+    "Round 7522": {
+      "decision_summary": "A row of a session's pool can be lent any number of times. The rows a peer writes (the keys it declares by number, its declared entities) lie in pools whose slots are those of the one slot core, and from f739e291d00 on that core retires a slot for good once it has served 65,536 rows, so that a handle kept past its row never names a later one. No handle names a pool's row, so nothing was protected there, and a peer that declared and undeclared for long enough used the pool up: its later declarations were dropped without a word. A pool's slot now goes back with no generation counted.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/slot_map.rs: a chain table gives a slot back by a body of its own, Core::give_back, which puts it last on the free list at the generation it has; the tables whose rows handles name count as before",
+        "crates/wz-session-core/src/row_pool.rs: a test sends the one row of a pool round 65,537 times",
+        "crates/wz-capi-coop/src/engine/replay.rs, tests/congestion.rs: a test reads which face a row is owed to that a link was not lent for"
+      ],
+      "verification_bullets": [
+        "The new pool test on the body as it stood: refused at the 65,537th round of its one row, exit 101; with the fix it passes",
+        "cargo test by name on the tip 6c199756fe5, wz-session-core --lib without default features, exit 0: row_pool:: ran 20 in the lent-send form; slot_map:: ran 86",
+        "cargo clippy --all-targets with warnings denied on the tip, exit 0: wz-session-core default and all features",
+        "The test of the row not lent, on e22fc4d3299, exit 0: ran 7 in the many-thread lent-send form with gossip and groups, ran 7 in the one-lock form; red in both where the engine owes the row to every face",
+        "land_preflight --tip exit 0 onto 6f0bd337c4b; the static gates exit 0 but logic_census_coverage_gate, exit 1 for crates/wz-capi-pico/src/zext_headers.rs, a file this change does not touch"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "That a pool of 16 rows ends after 1,048,576 declarations is counted from the code; no run through the C ABI went that far.",
+        "The tables whose rows handles name (pending gets, subscribers, write filters) still retire a slot after 65,536 rows on purpose, so a bounded one can end within a session; that is another lane's item.",
+        "The size of the images was not measured for this fix."
+      ]
+    },
+    "Round 7523": {
+      "decision_summary": "A live run of the conformance suite had once left an open of the library unanswered for ten seconds: the test case's log says it sent the InitAck, and no OpenSyn followed. The InitAck never left the test system. The thread that takes the implementation's dial started the link's reader before it handed the link to the run, so on one processor the run heard the InitSyn, answered it, and held no link to answer on. A link is now read only once it is handed over. The open itself was searched for the same fault in the simulated world and has none: a test stays that brings each answer of an open early and late.",
+      "changes_bullets": [
+        "crates/wz-conformance-lt/src/stream_link.rs: StreamLink::unread makes a link whose reader waits for Unbegun::begin; StreamLink::over begins it at once, as before; a link let go of unread ends its reader.",
+        "crates/wz-conformance-lt/src/adapter.rs: the thread that accepts the dial hands the link over and then lets it be read.",
+        "crates/wz-capi-coop/src/tests/open_answer.rs: an open whose connection is made as its dial returns or after, whose peer answers inside the write or after it, and whose thread is held up at any read of the clock while the peer goes on, over 512 seeds; it opens with no wait's time spent.",
+        "crates/wz-capi-coop/src/tests/sim.rs: a dial of the world's streams answered late, an answer inside a write, and a clock that moves as it is read; the world's stream names the wait of its dial as a host's does.",
+        "docs/zenoh-logic-as-sce-kinds/files.md: the row of the new test file."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-lt --lib stream_link -- adapter: 32 passed.",
+        "cargo test -p wz-capi-coop --lib open_answer -- dial stream_ ended_session held (default features): 120 passed.",
+        "the same in the features wz-capi-c builds the engine with: 319 passed, 1 failed, listen_names::a_host_resolved_later_is_dialled_by_the_opens_retry, which fails alike without this change and which no leg runs in that form.",
+        "cargo clippy --all-targets -D warnings of wz-conformance-lt and of wz-capi-coop in its default features: clean.",
+        "land_preflight.py --tip: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A send the test system could not carry is still logged as sent, and a send before the dial still ends in the case's verdict; the next change of the conformance cases takes both.",
+        "listen_names::a_host_resolved_later_is_dialled_by_the_opens_retry fails in the features wz-capi-c builds the engine with: its retry lasts 1 ms, and that build holds the handshake of the last dial to the retry's end."
+      ]
     }
   },
   "inventory_entries": {
