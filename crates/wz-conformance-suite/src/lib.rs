@@ -14,7 +14,8 @@
 //! [`Suite`], [`AnswerFile`] and [`structure::Structure`] and held to their formats by
 //! [`check()`], [`check_answers()`] and [`structure::check_structure()`]. How each id is spelled
 //! where the abstract test suite reads it is [`names`]; the parts of the abstract test suite
-//! the proformas and the purposes decide are written from them by [`ats`]. The test management
+//! the proformas and the purposes decide are written from them by [`ats`], and every document of
+//! the suite is carried in [`documents`]. The test management
 //! protocol's SCE codec documents are generated from its files by [`tmp_codec`], and the event
 //! schemas of the lower tester's adapter control port from `ac.toml` by [`ac`].
 //!
@@ -45,6 +46,7 @@ pub mod ac;
 mod answer;
 pub mod ats;
 mod check;
+pub mod documents;
 pub mod names;
 pub mod programs;
 mod selection;

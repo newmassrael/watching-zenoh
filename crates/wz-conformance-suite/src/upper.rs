@@ -229,17 +229,32 @@ fn support(pics: &BTreeMap<String, PicsAnswer>) -> impl Fn(&str) -> Option<bool>
     }
 }
 
-/// How a test purpose stands above one library.
+/// Whether a library's PICS selects a test purpose.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Standing<'a> {
-    /// The PICS selects it, and the upper tester does all it asks.
-    Runs,
-    /// The PICS does not select it, for the answers to these items.
-    Unselected(Vec<String>),
+pub enum Selected {
+    /// It does.
+    Yes,
+    /// It does not, for the answers to these items.
+    No(Vec<String>),
     /// The suite has no PICS answers of the library, so nothing selects it.
     Unanswered,
-    /// The upper tester does not do these requests.
-    Lacks(Vec<(String, Ability<'a>)>),
+}
+
+/// How a test purpose stands above one library: two answers, neither of which stands for the
+/// other, nor for the purpose having a test case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing<'a> {
+    /// Whether the library's PICS selects it.
+    pub pics: Selected,
+    /// The requests it makes that the upper tester does not do.
+    pub lacks: Vec<(String, Ability<'a>)>,
+}
+
+impl Standing<'_> {
+    /// Whether the upper tester does all the purpose asks.
+    pub fn does(&self) -> bool {
+        self.lacks.is_empty()
+    }
 }
 
 /// How one test purpose stands above every library.
@@ -247,9 +262,18 @@ pub enum Standing<'a> {
 pub struct PurposeRow<'a> {
     pub purpose: &'a Purpose,
     /// Whether the abstract test suite has its test case.
-    pub realised: bool,
+    pub has_case: bool,
     /// One for each upper tester, in the file's order.
     pub standings: Vec<Standing<'a>>,
+}
+
+impl PurposeRow<'_> {
+    /// Whether it runs above the library of the upper tester numbered `at`: the PICS selects it,
+    /// the upper tester does what it asks, and it has a test case.
+    pub fn runs(&self, at: usize) -> bool {
+        let standing = &self.standings[at];
+        self.has_case && standing.pics == Selected::Yes && standing.does()
+    }
 }
 
 /// The upper testers counted against the suite.
@@ -338,14 +362,19 @@ impl Count {
 
     /// How `purpose` stands above the library of the upper tester numbered `at`.
     fn standing(&self, purpose: &Purpose, at: usize) -> Result<Standing<'_>, String> {
-        if let Some(pics) = &self.pics[at] {
-            let selection = selection_of(self.configuration_of(purpose)?, purpose)?;
-            let unmet = selection.iter().flat_map(|s| s.unmet(&support(pics)));
-            let unmet: Vec<String> = unmet.map(str::to_string).collect();
-            if !unmet.is_empty() {
-                return Ok(Standing::Unselected(unmet));
+        let pics = match &self.pics[at] {
+            None => Selected::Unanswered,
+            Some(pics) => {
+                let selection = selection_of(self.configuration_of(purpose)?, purpose)?;
+                let unmet = selection.iter().flat_map(|s| s.unmet(&support(pics)));
+                let unmet: Vec<String> = unmet.map(str::to_string).collect();
+                if unmet.is_empty() {
+                    Selected::Yes
+                } else {
+                    Selected::No(unmet)
+                }
             }
-        }
+        };
         let tester = &self.file.testers[at];
         let mut lacks = Vec::new();
         for asked in self.asked_by(purpose)? {
@@ -354,11 +383,7 @@ impl Count {
                 ability => lacks.push((asked, ability)),
             }
         }
-        Ok(match &self.pics[at] {
-            _ if !lacks.is_empty() => Standing::Lacks(lacks),
-            None => Standing::Unanswered,
-            Some(_) => Standing::Runs,
-        })
+        Ok(Standing { pics, lacks })
     }
 
     /// How every purpose stands above every library, in the files' order.
@@ -369,7 +394,7 @@ impl Count {
                 let standings = (0..self.file.testers.len()).map(|at| self.standing(purpose, at));
                 out.push(PurposeRow {
                     purpose,
-                    realised: self.ats.realises(&file.part, &purpose.id),
+                    has_case: self.ats.realises(&file.part, &purpose.id),
                     standings: standings.collect::<Result<_, _>>()?,
                 });
             }
@@ -377,16 +402,16 @@ impl Count {
         Ok(out)
     }
 
-    /// The requests that are not built and hold a purpose back, the one that holds back most
-    /// first.
+    /// The requests that are not built and hold back a purpose the PICS does not leave out, the
+    /// one that holds back most first.
     pub fn owed(&self) -> Result<Vec<Owed>, String> {
         let mut out: Vec<Owed> = Vec::new();
         for row in self.standings()? {
             for (tester, standing) in self.file.testers.iter().zip(row.standings) {
-                let Standing::Lacks(lacks) = standing else {
+                if matches!(standing.pics, Selected::No(_)) {
                     continue;
-                };
-                for (asked, ability) in lacks {
+                }
+                for (asked, ability) in standing.lacks {
                     if ability != Ability::NotBuilt {
                         continue;
                     }
@@ -413,11 +438,8 @@ impl Count {
         for tester in &self.file.testers {
             write!(f, " {} |", tester.id)?;
         }
-        write!(f, "\n|---|")?;
-        for _ in &self.file.testers {
-            write!(f, "---|")?;
-        }
-        writeln!(f)
+        let columns = first.split('|').count() + self.file.testers.len();
+        writeln!(f, "\n|{}", "---|".repeat(columns))
     }
 }
 
@@ -436,20 +458,27 @@ impl fmt::Display for Ability<'_> {
     }
 }
 
-impl fmt::Display for Standing<'_> {
+impl fmt::Display for Selected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Standing::Runs => write!(f, "runs"),
-            Standing::Unselected(items) => write!(f, "not selected: {}", items.join(", ")),
-            Standing::Unanswered => write!(f, "no PICS answers"),
-            Standing::Lacks(lacks) => {
-                let each = lacks.iter().map(|(asked, ability)| match ability {
-                    Ability::NotBuilt => format!("`{asked}`"),
-                    other => format!("`{asked}` ({other})"),
-                });
-                write!(f, "LACKS {}", each.collect::<Vec<_>>().join(", "))
-            }
+            Selected::Yes => write!(f, "yes"),
+            Selected::No(items) => write!(f, "no: {}", items.join(", ")),
+            Selected::Unanswered => write!(f, "unanswered"),
         }
+    }
+}
+
+impl fmt::Display for Standing<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} / ", self.pics)?;
+        if self.does() {
+            return write!(f, "yes");
+        }
+        let each = self.lacks.iter().map(|(asked, ability)| match ability {
+            Ability::NotBuilt => format!("`{asked}`"),
+            other => format!("`{asked}` ({other})"),
+        });
+        write!(f, "LACKS {}", each.collect::<Vec<_>>().join(", "))
     }
 }
 
@@ -464,19 +493,38 @@ impl fmt::Display for Count {
             writeln!(f)?;
         }
         writeln!(f)?;
-        self.head(f, "purpose")?;
         // A file whose purposes do not hold together is refused by `check_structure`.
-        for row in self.standings().map_err(|_| fmt::Error)? {
-            let case = if row.realised {
-                ""
-            } else {
-                " (no test case yet)"
-            };
-            write!(f, "| {}{case} |", row.purpose.id)?;
-            for standing in row.standings {
+        let rows = self.standings().map_err(|_| fmt::Error)?;
+        writeln!(
+            f,
+            "Each cell: the PICS selects it / the upper tester does it.\n"
+        )?;
+        self.head(f, "purpose | test case")?;
+        for row in &rows {
+            let case = if row.has_case { "yes" } else { "NONE" };
+            write!(f, "| {} | {case} |", row.purpose.id)?;
+            for standing in &row.standings {
                 write!(f, " {standing} |")?;
             }
             writeln!(f)?;
+        }
+        let of =
+            |holds: &dyn Fn(&PurposeRow<'_>) -> bool| rows.iter().filter(|row| holds(row)).count();
+        writeln!(
+            f,
+            "\n| of {} purposes | selected | done | have a test case | all three |\n|---|---|---|---|---|",
+            rows.len()
+        )?;
+        for (at, tester) in self.file.testers.iter().enumerate() {
+            writeln!(
+                f,
+                "| {} | {} | {} | {} | {} |",
+                tester.id,
+                of(&|row| row.standings[at].pics == Selected::Yes),
+                of(&|row| row.standings[at].does()),
+                of(&|row| row.has_case),
+                of(&|row| row.runs(at)),
+            )?;
         }
         writeln!(f, "\n| not built | purposes | testers |\n|---|---|---|")?;
         for owed in self.owed().map_err(|_| fmt::Error)? {
@@ -693,6 +741,14 @@ mod tests {
         row.standings.remove(at)
     }
 
+    /// How a purpose stands above an upper tester that does all it asks.
+    fn stands(pics: Selected) -> Standing<'static> {
+        Standing {
+            pics,
+            lacks: Vec::new(),
+        }
+    }
+
     #[test]
     fn the_committed_file_holds() {
         let found = violations(UPPER_TESTERS);
@@ -866,44 +922,86 @@ mod tests {
     #[test]
     fn a_purpose_stands_by_the_pics_and_by_what_the_upper_tester_does() {
         let count = Count::committed().unwrap();
-        assert_eq!(standing_of(&count, "TP-REQ-1", "zenoh"), Standing::Runs);
         assert_eq!(
-            standing_of(&count, "TP-ROUTE-1", "zenoh-pico"),
-            Standing::Unselected(vec!["T-ROLE-ROUTER".into()])
+            standing_of(&count, "TP-REQ-1", "zenoh"),
+            stands(Selected::Yes)
+        );
+        assert_eq!(
+            standing_of(&count, "TP-ROUTE-1", "zenoh-pico").pics,
+            Selected::No(vec!["T-ROLE-ROUTER".into()])
         );
         assert_eq!(
             standing_of(&count, "TP-REQ-1", "zenoh-pico-reference"),
-            Standing::Unanswered
+            stands(Selected::Unanswered)
         );
-        assert_eq!(standing_of(&count, "TP-REQ-1", "wz-zenoh"), Standing::Runs);
-        assert_eq!(
-            standing_of(&count, "TP-ROUTE-1", "wz-zenoh"),
-            Standing::Runs
-        );
-        let group = r#"    { asks = "SESSION-OPEN peer listen-on group", said = { every = "Ok" } },
-"#;
-        let alone = count_of(&edited(group, ""));
-        let lacks = "SESSION-OPEN peer listen-on group";
-        let lacks = Standing::Lacks(vec![(lacks.into(), Ability::NotBuilt)]);
-        for tester in ["zenoh", "wz-zenoh", "zenoh-pico"] {
-            assert_eq!(standing_of(&count, "TP-JOIN-1", tester), Standing::Runs);
-            assert_eq!(standing_of(&alone, "TP-JOIN-1", tester), lacks, "{tester}");
+        for purpose in ["TP-REQ-1", "TP-ROUTE-1"] {
+            assert_eq!(
+                standing_of(&count, purpose, "wz-zenoh"),
+                stands(Selected::Yes)
+            );
         }
+        assert_eq!(
+            standing_of(&count, "TP-JOIN-1", "wz-zenoh").pics,
+            Selected::No(vec!["T-MCAST".into()]),
+            "the build the upper tester links has no multicast link"
+        );
         let mute = count_of(&edited(
             r#"    { asks = "GET target consolidation query-timeout payload", said = { every = "Ok" } },
 "#,
             "",
         ));
-        let lacks = Standing::Lacks(vec![("GET".into(), Ability::NotBuilt)]);
+        let lacks = Standing {
+            pics: Selected::Yes,
+            lacks: vec![("GET".into(), Ability::NotBuilt)],
+        };
         for tester in ["zenoh", "wz-zenoh", "zenoh-pico"] {
             assert_eq!(standing_of(&mute, "TP-REQ-2", tester), lacks);
         }
-        assert_eq!(standing_of(&mute, "TP-REQ-1", "zenoh"), Standing::Runs);
+        assert_eq!(
+            standing_of(&mute, "TP-REQ-1", "zenoh"),
+            stands(Selected::Yes)
+        );
         assert_eq!(
             lacks.to_string(),
-            "LACKS `GET`",
+            "yes / LACKS `GET`",
             "what is not built is named alone"
         );
+    }
+
+    #[test]
+    fn a_purpose_runs_when_the_pics_the_upper_tester_and_a_test_case_all_say_so() {
+        let mut count = count_of(&with_one_unwritten());
+        count.ats.parts.clear();
+        count.ats.purposes = ["TP-OPEN-1", "TP-ROUTE-1", "TP-JOIN-1"]
+            .map(String::from)
+            .to_vec();
+        let runs = |count: &Count, tester: &str| -> Vec<String> {
+            let testers = &count.file.testers;
+            let at = testers.iter().position(|t| t.id == tester).unwrap();
+            let rows = count.standings().unwrap();
+            let rows = rows.iter().filter(|row| row.runs(at));
+            rows.map(|row| row.purpose.id.clone()).collect()
+        };
+        assert_eq!(runs(&count, "zenoh-pico"), ["TP-OPEN-1"]);
+        assert_eq!(runs(&count, "wz-zenoh"), ["TP-OPEN-1", "TP-ROUTE-1"]);
+        let none: [&str; 0] = [];
+        assert_eq!(runs(&count, "zenoh-pico-reference"), none);
+        assert_eq!(runs(&count, "wz-zenoh-c"), none);
+        let printed = count.to_string();
+        let row = |id: &str| {
+            let head = format!("| {id} | ");
+            printed
+                .lines()
+                .filter_map(move |line| line.strip_prefix(&head))
+        };
+        assert!(row("TP-OPEN-1").any(|rest| rest.starts_with("yes |")));
+        assert!(row("TP-REQ-1").any(|rest| rest.starts_with("NONE |")));
+        assert!(
+            row("wz-zenoh").any(|rest| rest.ends_with("| 3 | 2 |")),
+            "{printed}"
+        );
+        count.ats.purposes.clear();
+        assert_eq!(runs(&count, "wz-zenoh"), none);
     }
 
     #[test]
