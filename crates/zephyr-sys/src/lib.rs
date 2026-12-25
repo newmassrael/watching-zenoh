@@ -23,6 +23,9 @@
 //! - [`socket`] holds the network ones (R2916).
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 /// Zephyr's BSD sockets, through its POSIX layer — the route zenoh-pico's
 /// Zephyr port takes (`vendor/zenoh-pico/src/system/zephyr/network.c`).
 ///

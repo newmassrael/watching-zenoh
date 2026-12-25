@@ -2959,7 +2959,8 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     }
 
     fn read_alone(&mut self, wire: &[u8]) {
-        K::read_alone(&mut *self.on_event, wire);
+        let place = self.place;
+        K::read_alone(&mut *self.on_event, wire, place.reliable, place.priority);
     }
 }
 
@@ -2998,7 +2999,7 @@ trait Knows<F: ?Sized> {
     fn asks(host: &mut F) -> bool;
 
     /// [`RepeatSink::read_alone`].
-    fn read_alone(host: &mut F, wire: &[u8]);
+    fn read_alone(host: &mut F, wire: &[u8], reliable: bool, priority: crate::qos::Priority);
 }
 
 /// A host that knows no record by its bytes ([`walk_lent_payload`]).
@@ -3049,7 +3050,7 @@ impl<F: ?Sized> Knows<F> for KnowsNone {
         false
     }
 
-    fn read_alone(_: &mut F, _: &[u8]) {}
+    fn read_alone(_: &mut F, _: &[u8], _: bool, _: crate::qos::Priority) {}
 }
 
 /// A host that knows some ([`walk_lent_repeats`]).
@@ -3113,8 +3114,8 @@ impl<F: RepeatSink> Knows<F> for KnowsRepeats {
         host.asks_repeats()
     }
 
-    fn read_alone(host: &mut F, wire: &[u8]) {
-        host.read_alone(wire);
+    fn read_alone(host: &mut F, wire: &[u8], reliable: bool, priority: crate::qos::Priority) {
+        host.read_alone(wire, reliable, priority);
     }
 }
 
@@ -3306,8 +3307,9 @@ pub trait RepeatSink: EventSink {
     /// ([`Self::take_repeats`]); else it reads what is left of the payload through.
     fn asks_repeats(&mut self) -> bool;
 
-    /// The record just handed, read alone ([`Self::asks_repeats`]), is `wire`.
-    fn read_alone(&mut self, wire: &[u8]);
+    /// The record just handed, read alone ([`Self::asks_repeats`]), is `wire`, of a frame of
+    /// `reliable` and `priority`.
+    fn read_alone(&mut self, wire: &[u8], reliable: bool, priority: crate::qos::Priority);
 }
 
 /// [`EventSink::walk_lent`] into a host that knows records by their bytes ([`RepeatSink`]): the
@@ -4514,7 +4516,8 @@ mod repeats_tests {
             self.alone.len() < self.asks
         }
 
-        fn read_alone(&mut self, wire: &[u8]) {
+        fn read_alone(&mut self, wire: &[u8], reliable: bool, priority: Priority) {
+            assert_eq!((reliable, priority), (true, Priority::DataHigh));
             self.alone.push(wire.to_vec());
         }
     }

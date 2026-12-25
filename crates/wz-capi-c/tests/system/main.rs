@@ -6,6 +6,8 @@
 //! of a file is `files::<name>::<test>`.
 #![cfg(all(feature = "os-host", feature = "peer"))]
 
+use wz_test_panics as _;
+
 mod files;
 // The members a file joins to a group.
 #[cfg(all(

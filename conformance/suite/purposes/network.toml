@@ -14,7 +14,7 @@ requirements = ["B-PUSH-1", "B-NET-2", "B-KE-2"]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "A session is established, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
-when = 'The UT puts the payload "put" on a/b.'
+when = 'The UT puts the payload "put" on a/b with congestion control block.'
 then = "The LT reads a Push whose wire expression stands for a/b, in canon form, carrying the payload."
 
 [[purpose]]
@@ -51,7 +51,7 @@ configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE"]
 with = "A session is established, the UT has declared a subscriber on a/b and one on c/d, and the LT has read both declarations."
 when = "The UT undeclares the subscriber on a/b."
-then = "The LT reads a Declare holding one subscriber undeclaration whose id is that of the declaration on a/b; when it carries the wire expression extension (id 0x0f), the extension stands for a/b."
+then = "The LT reads a Declare holding one subscriber undeclaration whose id is that of the declaration on a/b; when it carries the wire expression extension (id 0x0f) with a key, the key stands for a/b."
 
 [[purpose]]
 id = "TP-DECL-4"

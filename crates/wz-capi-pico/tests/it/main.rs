@@ -14,6 +14,8 @@
 //! Every test of `files/` opens with its program's permit (`programs::admit`), which holds the
 //! tests running at once to the share of the process pools the harness reserved for them.
 
+use wz_test_panics as _;
+
 mod files;
 mod programs;
 

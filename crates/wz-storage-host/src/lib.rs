@@ -45,6 +45,9 @@
 //! library with `storage-mgr-dynamic-volume-loading`). They are the volumes every engine's host
 //! resolves, not this host's own.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::sync::{Mutex, PoisonError};
 
 use zenoh::bytes::{Encoding, ZBytes};

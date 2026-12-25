@@ -7,14 +7,12 @@
 
 use super::*;
 use wz_session_core::driver_loop::{InPlaceRecord, OwedToProjection};
-#[cfg(wz_pushes_apart)]
-use wz_session_core::pubsub::{KeptNaming, NotKept};
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::PinnedFanOut;
 use wz_session_core::wireexpr_resolve::KeyexprRow;
 
 use super::super::pinned::Walk;
-use super::super::registry::OnFace;
+use super::super::registry::{OnFace, PushCame, NOTHING_CAME};
 
 /// What the in-place receive cost the peers of every face `faces` holds, summed: among it each key
 /// past the row a face composes keys in, refused where it lay.
@@ -26,62 +24,6 @@ pub(in crate::engine) fn in_place_fallbacks(
         sum = core::mem::take(&mut sum).plus(face.peer.subscribers().in_place_fallbacks());
     }));
     sum
-}
-
-/// What the read of one link keeps for the Pushes it hands with nothing of the session held
-/// ([`Session::hand_push_apart`]): its peer's naming and the facts of its face a Push's walk
-/// reads, each written by a Push the read handed with the session held
-/// ([`Session::hand_lent_push_held`]) and forgotten at every record or event of the link that
-/// is no Push ([`Self::forget`]). Only the link's own records write its peer's naming, and the read
-/// that keeps this reads them in their order: a face that holds a link of another row beside its
-/// own, whose peer may name over either, keeps none (`DirectSink::one_link`).
-#[cfg(wz_pushes_apart)]
-pub(crate) struct PushApart {
-    pub(in crate::engine) naming: KeptNaming,
-    pub(in crate::engine) face: Option<FaceKept>,
-    /// How many links had joined the face as this was kept (`DirectFace::joins`).
-    #[cfg(wz_face_joins)]
-    joins: usize,
-}
-
-/// What a Push's walk reads of the face its link serves: the class its key gate asks with, the link
-/// the rows' sets of links admit, and the node at the link's far end.
-#[cfg(wz_pushes_apart)]
-#[derive(Clone, Copy)]
-pub(in crate::engine) struct FaceKept {
-    pub(in crate::engine) class: Option<wz_session_core::key_gate::ClassId>,
-    pub(in crate::engine) link: wz_session_core::link_restriction::FaceLink,
-    #[cfg(feature = "link-peer")]
-    pub(in crate::engine) link_peer: Option<SessionZid>,
-}
-
-#[cfg(wz_pushes_apart)]
-impl PushApart {
-    /// Nothing kept.
-    pub(crate) const fn new() -> Self {
-        Self {
-            naming: KeptNaming::new(),
-            face: None,
-            #[cfg(wz_face_joins)]
-            joins: 0,
-        }
-    }
-
-    /// Forget what was kept: a record or event of the link that is no Push may change it.
-    pub(in crate::engine) fn forget(&mut self) {
-        self.naming.forget();
-        self.face = None;
-    }
-
-    /// `joins` links have joined the face by now: what was kept before the last of them is
-    /// forgotten, the peer having named its keys over it as well.
-    #[cfg(wz_face_joins)]
-    pub(in crate::engine) fn joined_at(&mut self, joins: usize) {
-        if self.joins != joins {
-            self.forget();
-            self.joins = joins;
-        }
-    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -102,11 +44,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// reaches, one call at a time with the session let go of: the sample over the frame, or, for a
     /// Push the lent form does not represent, its owned projection. The hold is let go of before
     /// the first callback, as the subscribers' walk lets it go.
-    ///
-    /// Where `apart` is named, what this read of the peer's naming and of the face is kept there,
-    /// for the Pushes the face's link reads after it with nothing of the session held
-    /// ([`Self::hand_push_apart`]). Where `repeats` is, the Push is kept there for the ones that
-    /// repeat it (`Self::hand_repeat`).
     // Out of line: the read's two hands of a Push send it through this one body.
     #[inline(never)]
     pub(in crate::engine) fn hand_lent_push_held(
@@ -114,28 +51,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         record: &InPlaceRecord<'_, '_>,
-        #[cfg(wz_pushes_apart)] mut apart: Option<&mut PushApart>,
-        #[cfg(wz_push_runs)] repeats: Option<&mut super::repeats::PushRepeats<Abi>>,
     ) {
         // Before the sample, which may borrow the stamp it is given.
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
         let mut key = KeyexprRow::new_static();
-        let mut came = (
-            None,
-            None,
-            wz_session_core::link_restriction::FaceLink::UNNAMED,
-        );
+        let mut came = NOTHING_CAME;
         #[cfg(all(test, feature = "std"))]
         let lookups = held.0.delivery.counts.lookups();
-        let mut push = held.0.hand().lend_push(
-            face,
-            record,
-            &mut key,
-            &mut came,
-            #[cfg(wz_pushes_apart)]
-            apart.as_deref_mut().map(|apart| &mut apart.naming),
-        );
+        let mut push = held.0.hand().lend_push(face, record, &mut key, &mut came);
         // The sample is worked where the lend wrote it, and handed from there.
         let sample = match &mut push {
             Ok(sample) => sample,
@@ -146,8 +70,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     record,
                     #[cfg(all(test, feature = "std"))]
                     lookups,
-                    #[cfg(wz_pushes_apart)]
-                    apart,
                 );
             }
         };
@@ -172,10 +94,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face,
             sample,
             came,
-            #[cfg(wz_pushes_apart)]
-            apart,
-            #[cfg(wz_push_runs)]
-            repeats.map(|repeats| (repeats, record)),
         );
         #[cfg(test)]
         if reached > 0 {
@@ -196,15 +114,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: HeldFace,
         record: &InPlaceRecord<'_, '_>,
         #[cfg(all(test, feature = "std"))] lookups: u64,
-        #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
     ) {
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
-        let mut came = (
-            None,
-            None,
-            wz_session_core::link_restriction::FaceLink::UNNAMED,
-        );
+        let mut came = NOTHING_CAME;
         let owned: Option<Sample> = held.0.hand().project_push(face, record, &mut came);
         #[cfg(all(test, feature = "std"))]
         held.0.delivery.counts.counted_push(lookups);
@@ -223,10 +136,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face,
             &mut sample,
             came,
-            #[cfg(wz_pushes_apart)]
-            apart,
-            #[cfg(wz_push_runs)]
-            None,
         );
     }
 
@@ -238,7 +147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where the clock drops the Push.
     #[cfg(feature = "stamp-received")]
     #[inline(always)]
-    fn stamp_received<'s>(
+    pub(super) fn stamp_received<'s>(
         &self,
         sample: &mut SampleRef<'s>,
         stamp: &'s mut Option<wz_session_core::sample::TimestampHint>,
@@ -261,8 +170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand `sample`, a Push of face `face` read under `held`, to each subscriber its key reaches
     /// ([`Self::pin_and_call`]), stamped by its caller (`Self::stamp_received`) and written
-    /// where its caller made it, and keep what `apart`
-    /// reads of the face: the one tail of a lent Push's hand and of its owned projection's, inlined
+    /// where its caller made it: the one tail of a lent Push's hand and of its owned projection's, inlined
     /// into each so neither adds a frame. `came` is what the read of the Push found: its key's
     /// delivery plan where the lend read one (`PinnedFanOut::of_peer`), and the class and the link
     /// the face's peer is gated by and heard through, so the face is not looked up again. How many
@@ -273,16 +181,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: LiveCore<'_, L, C, Abi>,
         #[cfg(any(feature = "link-peer", feature = "link-dispatch"))] face: HeldFace,
         sample: &mut SampleRef<'_>,
-        came: (
-            Option<wz_session_core::session_tables::Planned>,
-            Option<wz_session_core::key_gate::ClassId>,
-            wz_session_core::link_restriction::FaceLink,
-        ),
-        #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
-        #[cfg(wz_push_runs)] repeats: Option<(
-            &mut super::repeats::PushRepeats<Abi>,
-            &InPlaceRecord<'_, '_>,
-        )>,
+        came: PushCame,
     ) -> usize {
         #[cfg(feature = "link-peer")]
         {
@@ -290,44 +189,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let (plan, class, link) = came;
         // A Push of a path whose dispatch task runs goes into the path's lane, its callbacks run
-        // there. Neither the Pushes after it handed apart from the session's hold nor a kept run
-        // reads past the lane: every Push of the path comes here, so none overtakes one waiting.
+        // there. None is known by its bytes past the lane (`DirectSink::reads_repeats`): every Push of
+        // the path comes here, so none overtakes one waiting.
         #[cfg(feature = "link-dispatch")]
-        let dispatched = self.paths.dispatch_of_row(face.at());
-        #[cfg(feature = "link-dispatch")]
-        if let Some(task) = dispatched {
+        if let Some(task) = self.paths.dispatch_of_row(face.at()) {
             let came = super::path_tasks::Came::new(class, link);
             if self.dispatch_sample(task, sample, came) {
                 return 0;
             }
         }
-        #[cfg(all(feature = "link-dispatch", wz_pushes_apart))]
-        let apart = match apart {
-            Some(apart) if dispatched.is_some() => {
-                apart.forget();
-                None
-            }
-            apart => apart,
-        };
-        #[cfg(all(feature = "link-dispatch", wz_push_runs))]
-        let repeats = repeats.filter(|_| dispatched.is_none());
-        #[cfg(wz_pushes_apart)]
-        if let Some(apart) = apart {
-            apart.face = Some(FaceKept {
-                class,
-                link,
-                #[cfg(feature = "link-peer")]
-                link_peer: sample.link_peer,
-            });
-        }
         let mut fan = PinnedFanOut::of_peer(sample.keyexpr, class, plan).through(link);
-        let reached = self.pin_and_call(
-            held,
-            Walk::Sample(sample, &mut fan),
-            false,
-            #[cfg(wz_push_runs)]
-            repeats,
-        );
+        let reached = self.pin_and_call(held, Walk::Sample(sample, &mut fan), false);
         #[cfg(test)]
         if reached > 0 {
             self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
@@ -335,94 +207,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached
     }
 
-    /// Hand the Push `record` of a link with nothing of the session held, read over what the
-    /// link's read keeps in `apart` of its peer's naming and of its face, which a Push it read
-    /// before with the session held kept ([`Self::hand_lent_push_held`]), to each subscriber its
-    /// key reaches among the rows the session's tables told (`published`): the sample the hand
-    /// with the session held makes, handed through the same calls in the same order
-    /// ([`Self::call_pinned`]). A list short of a row, and a key gate that asks something of the
-    /// message, leave the pin to the session's hold, which takes it up where the walk stands.
-    /// `false`, with nothing handed, for a Push `apart` keeps nothing to read by: the caller
-    /// hands it with the session held. Where `repeats` is named, a Push that reached one row alone
-    /// is kept there for the ones that repeat it, as [`Self::hand_lent_push_held`] keeps it.
-    // Out of line: the sample and the calls it makes lie in its frame, and the record's hand, which
-    // calls it, stands under the Push handed with the session held as well.
+    /// Put in `calls` a call begun on each row `fan` reaches among the rows the tables told, read with
+    /// nothing of the session held: whether the walk reached the last of them, one a key gate asks
+    /// something of, or whose list is short of a row, being left for the session's hold to take up
+    /// ([`Self::call_pinned`]); and, where the gate asks nothing, the count of the rows' moves they were
+    /// read under, for a run of Pushes to stand on.
     #[cfg(wz_pushes_apart)]
-    #[inline(never)]
-    pub(in crate::engine) fn hand_push_apart(
+    #[inline(always)]
+    pub(in crate::engine) fn pin_told(
         &self,
-        apart: &PushApart,
-        record: &InPlaceRecord<'_, '_>,
-        #[cfg(wz_push_runs)] repeats: Option<&mut super::repeats::PushRepeats<Abi>>,
-    ) -> bool {
-        let Some(face) = apart.face.as_ref() else {
-            return false;
-        };
-        // A closed session hands the record nothing, as `Session::live` refuses it.
-        if self.closed.load(Ordering::Acquire) {
-            return true;
-        }
-        // Before the sample, which may borrow it.
-        #[cfg(feature = "stamp-received")]
-        let mut stamp = None;
-        // The sample is worked where the lend wrote it, and handed from there.
-        let mut lent = apart.naming.lend(record);
-        let sample = match &mut lent {
-            Ok(Some(sample)) => sample,
-            // Nothing to hand anyone, as the hand with the session held finds.
-            Ok(None) => return true,
-            Err(NotKept) => return false,
-        };
-        #[cfg(wz_links_lent)]
-        {
-            sample.payload_cell = self.rx_shares.cell();
-        }
-        // As the hand with the session held stamps it, before any subscriber is handed it.
-        #[cfg(feature = "stamp-received")]
-        if !self.stamp_received(sample, &mut stamp) {
-            return true;
-        }
-        #[cfg(feature = "link-peer")]
-        {
-            sample.link_peer = face.link_peer;
-        }
-        let mut fan = PinnedFanOut::new(sample.keyexpr, face.class).through(face.link);
-        let mut calls = wz_session_core::session_tables::PinnedSubscribers::<CoopRows<Abi>>::new();
-        #[cfg(wz_push_runs)]
-        let (open, reached_at);
-        let whole = {
-            let reading = self.published.read();
-            let gate_open = reading.gate_open();
-            #[cfg(wz_push_runs)]
-            {
-                (open, reached_at) = (gate_open, reading.moves());
-            }
-            reading.rows().is_some_and(|rows| {
-                fan.pin_published(gate_open, rows, &mut calls, EntityLatched::<Abi>::begin)
-                    .unwrap_or(false)
-            })
-        };
-        #[cfg(wz_push_runs)]
-        if let (Some(repeats), true, Some(call)) = (repeats, whole && open, calls.only()) {
-            repeats.note(record, sample, call, reached_at);
-        }
-        let reached = self.call_pinned(
-            &mut calls,
-            whole,
-            &mut Walk::Sample(sample, &mut fan),
-            false,
-        );
-        #[cfg(test)]
-        {
-            self.takes.pushes_apart.fetch_add(1, Ordering::Relaxed);
-            if reached > 0 {
-                self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
-                self.takes.pinned_lent.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        #[cfg(not(test))]
-        let _ = reached;
-        true
+        fan: &mut PinnedFanOut<'_>,
+        calls: &mut wz_session_core::session_tables::PinnedSubscribers<CoopRows<Abi>>,
+    ) -> (bool, Option<usize>) {
+        let reading = self.published.read();
+        let gate_open = reading.gate_open();
+        let whole = reading.rows().is_some_and(|rows| {
+            fan.pin_published(gate_open, rows, calls, EntityLatched::<Abi>::begin)
+                .unwrap_or(false)
+        });
+        (whole, gate_open.then(|| reading.moves()))
     }
 
     /// A publish's leg to the session's own subscribers, when its destination admits them: each
@@ -471,7 +274,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             opts.loopback_record(keyexpr, payload)
         };
         let mut fan = PinnedFanOut::local(keyexpr);
-        Ok(self.pin_and_hand(held, Walk::Sample(&sample, &mut fan), false))
+        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
     }
 
     /// [`Self::publish_to_subscribers`] of a put whose caller hands its buffer of shared memory over
@@ -509,6 +312,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let sample = opts.loopback_record_shared(keyexpr, &view);
         let mut fan = PinnedFanOut::local(keyexpr);
-        Ok(self.pin_and_hand(held, Walk::Sample(&sample, &mut fan), false))
+        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
     }
 }
