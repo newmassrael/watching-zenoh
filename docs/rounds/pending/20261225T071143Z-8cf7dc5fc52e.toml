@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A change of job_reads.toml is judged before it lands. That file says what a hosted job builds where its steps do not, and a row taken out that its job still needs keyed the job by the whole tree and was found by Layer C0 after the landing. The preflight now asks each job whose row the item changes, and no other, whether it is read as the row says or whole without one.
+'''
+changes = '''
+- scripts/lib/lane_digest.py: --range A..B judges the changed rows; what the base already holds of a job is not the change's.
+- scripts/lib/land_preflight.py: gate job-reads, asked only of an item that moves job_reads.toml.
+- scripts/lib/land_preflight.py: its selftest drops the no-build word it inherits as a gate of --tip, which refused every tip that changed the file.
+'''
+verification = '''
+- lane_digest.py --selftest: 562 cases, eight of them new. land_preflight.py --selftest: OK, three cases new.
+- land_preflight.py --tip: rc 0; gate job-reads read ten jobs in 140 s the first time and 44 s the second, beside the other gates.
+'''
+carry = '''
+- A job whose row stands while a script it runs changed is found by Layer C0 after the landing, as before; the preflight's text says so.
+'''
