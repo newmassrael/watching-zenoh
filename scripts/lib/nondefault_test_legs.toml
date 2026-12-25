@@ -8441,6 +8441,33 @@
 "wz-session-control:change::tests:::fc6af907" = "wz-session-control|hook|change::tests::|"
 "wz-session-control:change::tests:::fc6af907 group" = ""
 
+# A client that reads no Request, answers no Interest, replies with no Err, keeps no shared half and
+# names no wildcard: what such a build refuses, crosses or tells is behind the features it leaves
+# out, which the defaults and the wide legs turn on.
+"wz-session-core:*:3db5835f" = "wz-session-core|hook||"
+"wz-session-core:*:3db5835f -default" = ""
+"wz-session-core:*:3db5835f action-trace" = ""
+"wz-session-core:*:3db5835f alloc" = ""
+"wz-session-core:*:3db5835f clock-quality" = ""
+"wz-session-core:*:3db5835f codec-declare" = ""
+"wz-session-core:*:3db5835f codec-frame" = ""
+"wz-session-core:*:3db5835f codec-init-body" = ""
+"wz-session-core:*:3db5835f codec-push" = ""
+"wz-session-core:*:3db5835f codec-response" = ""
+"wz-session-core:*:3db5835f codec-response-final" = ""
+"wz-session-core:*:3db5835f declare-final" = ""
+"wz-session-core:*:3db5835f declare-subscriber" = ""
+"wz-session-core:*:3db5835f liveliness-subscriber" = ""
+"wz-session-core:*:3db5835f pubsub-encoding" = ""
+"wz-session-core:*:3db5835f pubsub-put" = ""
+"wz-session-core:*:3db5835f request-query" = ""
+"wz-session-core:*:3db5835f rx-control" = ""
+"wz-session-core:*:3db5835f rx-response" = ""
+"wz-session-core:*:3db5835f session-fixed-storage" = ""
+"wz-session-core:*:3db5835f session-matching" = ""
+"wz-session-core:*:3db5835f session-unicast" = ""
+"wz-session-core:*:3db5835f storage-profile" = ""
+
 # The receive key plans (`rx-key-plans`): a delivery plan in each alias row of a peer's,
 # read by the message that names the key by the alias, whose tests (the plan's compile, its count
 # of moves and its turn) only a build that keeps plans compiles; with the storage profile and the
@@ -8642,6 +8669,15 @@
 "wz-session-core:*:991a4e99 transport-qos" = ""
 "wz-session-core:*:991a4e99 transport-shm" = ""
 "wz-session-core:*:991a4e99 transport-stats" = ""
+
+# A node that answers an Interest once and keeps none (`interest-answer` without `interest-future`),
+# and one whose codec crosses the Query of a Request (`codec-request` without `request-query`).
+"wz-session-core:*:9fe212f8" = "wz-session-core|hook||"
+"wz-session-core:*:9fe212f8 -default" = ""
+"wz-session-core:*:9fe212f8 alloc" = ""
+"wz-session-core:*:9fe212f8 codec-request" = ""
+"wz-session-core:*:9fe212f8 declare-subscriber" = ""
+"wz-session-core:*:9fe212f8 interest-answer" = ""
 
 # The key ids the build is made with (`static-key-ids`), with a dictionary handed beside it
 # (`shared-key-ids`), the Put's head (`codec-push`) and a dialled and accepted unicast session
@@ -9285,6 +9321,16 @@
 "wz-session-core:multicast_member_scope:::1983b24d codec-join" = ""
 "wz-session-core:multicast_member_scope:::1983b24d rx-in-place" = ""
 "wz-session-core:multicast_member_scope:::1983b24d session-multicast" = ""
+
+# A walk with the codec of a Push that reads none off the wire (`rx-push` off), which `declare-subscriber`
+# and every session that accepts turn on.
+"wz-session-core:network_message::record_walk_tests:::97a01f1a" = "wz-session-core|hook|network_message::record_walk_tests::|"
+"wz-session-core:network_message::record_walk_tests:::97a01f1a -default" = ""
+"wz-session-core:network_message::record_walk_tests:::97a01f1a alloc" = ""
+"wz-session-core:network_message::record_walk_tests:::97a01f1a codec-frame" = ""
+"wz-session-core:network_message::record_walk_tests:::97a01f1a codec-push" = ""
+"wz-session-core:network_message::record_walk_tests:::97a01f1a rx-control" = ""
+"wz-session-core:network_message::record_walk_tests:::97a01f1a storage-profile" = ""
 
 # The same build's Request reader: a crossed Query is read past to the record's end and its
 # verdict is the envelope chain's, then unjudged.
@@ -10541,6 +10587,11 @@
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 session-multicast" = ""
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 storage-profile" = ""
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 transport-batching" = ""
+
+# The slot profile with no allocator: no stage probes the room, so every deadline waits.
+"wz-session-core:tx_deadline:::bd4d938f" = "wz-session-core|hook|tx_deadline::|"
+"wz-session-core:tx_deadline:::bd4d938f -default" = ""
+"wz-session-core:tx_deadline:::bd4d938f session-slot" = ""
 
 # The unicast receive's per-path counts (`rx-path-counts`, over `rx-in-place`, which the
 # cooperative runtime forwards): a receive built in place starts with none, and each path is
