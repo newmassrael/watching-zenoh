@@ -1152,9 +1152,10 @@
 
 # An endpoint's `iface`, `bind` and `dscp` handed to the engine (`link-socket-place`), and the
 # sockets of a `quic/` link placed by them, read back from the kernel.
-"wz-capi-coop:endpoint_tails::tests:::2356639d" = "wz-capi-coop|hook|endpoint_tails::tests::|"
-"wz-capi-coop:endpoint_tails::tests:::2356639d link-socket-place" = ""
-"wz-capi-coop:endpoint_tails::tests:::2356639d quic" = ""
+"wz-capi-coop:endpoint_tails::tests:::1dcecea5" = "wz-capi-coop|hook|endpoint_tails::tests::|"
+"wz-capi-coop:endpoint_tails::tests:::1dcecea5 link-socket-place" = ""
+"wz-capi-coop:endpoint_tails::tests:::1dcecea5 open-plan" = ""
+"wz-capi-coop:endpoint_tails::tests:::1dcecea5 quic" = ""
 
 # What the program runs after an answer is over (`replay-cache`): the table a session keeps it
 # in, looked through while a node waits, and none kept once over or closed.
@@ -1670,9 +1671,10 @@
 # dial and a listener that meet, and a role it gives no material for is refused.
 "wz-capi-coop:quic::tests:::1ed0b3c0" = "wz-capi-coop|hook|quic::tests::|"
 "wz-capi-coop:quic::tests:::1ed0b3c0 quic" = ""
-"wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:2356639d" = "wz-capi-coop|hook|quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state|"
-"wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:2356639d link-socket-place" = ""
-"wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:2356639d quic" = ""
+"wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5" = "wz-capi-coop|hook|quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state|"
+"wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5 link-socket-place" = ""
+"wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5 open-plan" = ""
+"wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5 quic" = ""
 
 # A scout window's capabilities zenoh-pico's scout does not have (`scout::tests::`): the
 # group socket asking where no other member can (`scout-group-socket`), each datagram the
@@ -7930,6 +7932,10 @@
 # A vsock locator is its own kind, its widest text written whole (`vsock`).
 "wz-runtime-coop:session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole:e9a5fd35" = "wz-runtime-coop|hook|session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole|"
 "wz-runtime-coop:session_drive::locator_kind_tests::a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole:e9a5fd35 vsock" = ""
+
+# A build that places no socket (`link-socket-place` off) reads nothing of an endpoint's place.
+"wz-runtime-coop:socket_place::tests:::1ed0b3c0" = "wz-runtime-coop|hook|socket_place::tests::|"
+"wz-runtime-coop:socket_place::tests:::1ed0b3c0 quic" = ""
 "wz-runtime-coop:socket_place::tests:::2356639d" = "wz-runtime-coop|hook|socket_place::tests::|"
 "wz-runtime-coop:socket_place::tests:::2356639d link-socket-place" = ""
 "wz-runtime-coop:socket_place::tests:::2356639d quic" = ""
