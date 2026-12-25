@@ -282,7 +282,8 @@ fn told(text: &str) -> Option<Report> {
 }
 
 /// What `corpus` holds at the paths `reads` declares, by git's names; None where it cannot be read.
-pub fn content(corpus: &Corpus, reads: &Reads) -> Option<String> {
+#[cfg(test)]
+fn content(corpus: &Corpus, reads: &Reads) -> Option<String> {
     let entries = corpus.entries().keys();
     let read: Vec<Read> = entries.map(|path| Read::Path(path.clone())).collect();
     named_of(read.iter().filter(|read| reads.covers(read)), corpus)
