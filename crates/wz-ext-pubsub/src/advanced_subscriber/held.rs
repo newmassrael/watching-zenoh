@@ -276,7 +276,7 @@ mod tests {
     use wz_session_core::sample::{QosLevel, SampleKind, SourceInfo};
 
     /// The block a sample [`numbered`] makes takes.
-    const BLOCK: usize = 64;
+    const BLOCK: usize = 48;
 
     /// An arena of some bytes of blocks, and the share over it.
     struct Span {

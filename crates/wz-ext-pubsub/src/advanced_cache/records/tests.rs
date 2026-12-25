@@ -416,8 +416,9 @@ fn past_its_depth_a_cache_lets_its_own_oldest_go() {
     assert_eq!(table.free_bytes(), free, "every block back");
 }
 
-/// A put stamped with a longer id than it was admitted with is not kept, and its room goes back.
-/// Turned red by a record written past its block.
+/// A put stamped with a longer id than it was admitted with is not kept, and its room goes back: a
+/// whole id beside its source's is a granule more, past what rounding leaves. Turned red by a
+/// record written past its block.
 #[test]
 fn a_sample_longer_than_its_admission_is_not_kept() {
     let mut span = Span::new(1024);
@@ -428,8 +429,9 @@ fn a_sample_longer_than_its_admission_is_not_kept() {
     let reserved = queue
         .admit(&mut table, &body, Overflow::RefuseNew)
         .expect("room");
-    let time = TimestampHint::new(5, &[9; 16]).expect("an id");
-    queue.keep(&mut table, reserved, &body, Some(stamps(1).0.view()), &time);
+    let source = SourceInfo::new(&[1; ZID_BYTES], 7, 1);
+    let time = TimestampHint::new(5, &[9; ZID_BYTES]).expect("an id");
+    queue.keep(&mut table, reserved, &body, Some(source.view()), &time);
     assert_eq!((queue.len(&table), table.free_bytes()), (0, free));
 }
 
