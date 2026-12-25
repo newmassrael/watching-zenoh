@@ -121,7 +121,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut known: Vec<(u64, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut cursor = registry::HistoryCursor::default();
+        let mut cursor = registry::HistoryCursor::new(registry::FaceId::MAX);
         while let Some(key) = registry::next_known_token(&self.app, &self.faces, reads, &mut cursor)
         {
             if seen.insert(key) {
@@ -142,37 +142,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
-        while let Some(taken) = {
-            let mut guard = self.lock();
-            let core = &mut guard.0;
-            let taken = core
-                .departed
-                .take_lost_token(&core.matching, &mut core.faces, &mut news);
-            // Every token handed: the places departed faces kept for theirs go.
-            #[cfg(feature = "listen")]
-            if taken.is_none() {
+        loop {
+            let mut held = LiveCore::of(self.lock());
+            let core = &mut held.0;
+            let Some(at) =
+                core.departed
+                    .take_lost_token(&core.matching, &mut core.faces, &mut news)
+            else {
+                // Every token handed: the places departed faces kept for theirs go.
+                #[cfg(feature = "listen")]
                 core.let_go_retracted();
-            }
+                return;
+            };
             #[cfg(feature = "liveliness-to-self")]
-            let taken = taken.map(|at| core.news_holders(&news, at));
-            taken
-        } {
+            let holders = core.news_holders(&news, at);
             #[cfg(not(feature = "liveliness-to-self"))]
-            let _ = taken;
+            let _ = at;
             self.hand_peer_token(
+                held,
                 &news,
                 #[cfg(feature = "liveliness-to-self")]
-                taken,
+                holders,
                 true,
             );
         }
     }
 
     /// Hand the peer token `news` tells of to each liveliness subscriber it reaches, by the one
-    /// pinned walk a sample takes ([`Self::pin_and_call`]): every row it reaches is pinned in one
-    /// hold of the session's lock and handed the token after it, so a row a callback declares is
-    /// handed the next token and not this one. A closed session pins no row, unless `past_close`:
-    /// the retractions of a link whose loss ended the session. A row that hears the key alive
+    /// pinned walk a sample takes ([`Self::pin_and_call`]): every row it reaches is pinned under
+    /// `held`, the hold that bound the token or let go of it, and handed the token after it, so a
+    /// row a callback declares is handed the next token and not this one. A walk that fills its
+    /// room is pinned again under a hold of its own, which a closed session refuses unless
+    /// `past_close`: the retractions of a link whose loss ended the session. A row that hears the key alive
     /// through one of `holders` is passed over (`EngineState::key_holders`).
     // Out of line: the caller that reads a token (`DirectSink::declare_token`) dispatches it before
     // it is handed, and that chain of calls is not to carry the places of this one.
@@ -180,6 +181,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(super) fn hand_peer_token(
         &self,
+        held: LiveCore<'_, L, C, Abi>,
         news: &TokenNews,
         #[cfg(feature = "liveliness-to-self")] holders: KeyHolders,
         past_close: bool,
@@ -189,9 +191,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "liveliness-to-self")]
         let fan = fan.beside(holders);
         let mut fan = fan;
-        let Some(held) = self.pin_hold(past_close) else {
-            return;
-        };
         self.pin_and_hand(held, Walk::Token(sample, Some(&mut fan)), past_close);
     }
 
@@ -221,6 +220,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where the last stood. A session closed meanwhile, or the subscriber undeclared, hands no
     /// more; a row whose last call one of these was is let go of as that call ends.
     ///
+    /// `before` is the number the first face to come up since the subscriber was declared takes, whose
+    /// peer's tokens it hears as news (`registry::HistoryCursor::new`).
+    ///
     /// `known` is the history of a session told of keys (`EngineState::known_keys`), read as the
     /// subscriber was declared; none has each pin read the tokens as they are then.
     // Out of line: the walk holds a key's whole text, which would stand on the stack under the
@@ -230,6 +232,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn tell_history(
         &self,
         handle: LivelinessSubscriberHandle,
+        before: registry::FaceId,
         #[cfg(feature = "liveliness-to-self")] known: Option<KnownKeys>,
     ) {
         const {
@@ -241,7 +244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        let mut history = HistoryWalk::new(handle);
+        let mut history = HistoryWalk::new(handle, before);
         #[cfg(feature = "liveliness-to-self")]
         {
             history.known = known;
@@ -606,16 +609,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's state for one pin of a walk: as [`Self::live`] hands it, `None` once the
     /// session is closed, or past the session's end when `past_close` (a build without liveliness
-    /// hands nothing past it). One hold for every pin, so a walk pins its rows at one place.
+    /// hands nothing past it): the hold of a walk's pins after its first.
     fn pin_hold(&self, past_close: bool) -> Option<LiveCore<'_, L, C, Abi>> {
         if !(cfg!(feature = "liveliness") && past_close) {
             return self.live();
         }
-        Some(LiveCore {
-            core: core::mem::ManuallyDrop::new(self.lock()),
-            #[cfg(wz_send_lock)]
-            send: core::mem::ManuallyDrop::new(None),
-        })
+        Some(LiveCore::of(self.lock()))
     }
 }
 
@@ -746,11 +745,12 @@ pub(super) struct HistoryWalk {
 
 #[cfg(feature = "liveliness")]
 impl HistoryWalk {
-    /// The history owed to the subscriber `handle` names, before its first token.
-    fn new(handle: LivelinessSubscriberHandle) -> Self {
+    /// The history owed to the subscriber `handle` names of the faces numbered `before` it was
+    /// declared, before its first token.
+    fn new(handle: LivelinessSubscriberHandle, before: registry::FaceId) -> Self {
         Self {
             handle,
-            walk: registry::KnownWalk::new(),
+            walk: registry::KnownWalk::new(before),
             #[cfg(feature = "liveliness-to-self")]
             known: None,
         }

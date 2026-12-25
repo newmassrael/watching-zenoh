@@ -6902,7 +6902,7 @@ fn retraction_of<K: KeyBacking>(
 
 /// The callbacks of an entity this engine keeps a row of, by kind: a kind the port states and this
 /// build keeps no row of, which another crate of the build turned on in the port, names
-/// [`core::convert::Infallible`], so an ask of it cannot be made ([`built_ask`]) and the declaration
+/// [`core::convert::Infallible`], so an ask of it cannot be made (`built_ask`) and the declaration
 /// under the session's lock has no arm for it.
 pub trait BuiltCallbacks: EngineCallbacks {
     /// A liveliness subscriber's.
@@ -7592,7 +7592,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The hold `core`, a take of the session's lock its maker made itself, as an operation's
     /// hold: a step made under the session's lock (a group's, and a link's in the one-lock form)
     /// hands the hold it is made under to the record or event it dispatches.
-    #[cfg(feature = "threads")]
+    #[inline(always)]
     fn of(core: CoreGuard<'a, L, C, Abi>) -> Self {
         Self {
             core: core::mem::ManuallyDrop::new(core),
@@ -17610,7 +17610,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: a session ends once, and more than one walk may end it.
     #[cold]
     #[inline(never)]
-    fn end_with_links(&self) {
+    pub(crate) fn end_with_links(&self) {
         #[cfg(any(feature = "engine-rows", test))]
         self.reach.end();
         self.closed.mark();
@@ -20434,7 +20434,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Whether a liveliness subscriber is handed tokens before the peers are asked for the rest,
         // and the declarations of its key the peers are told with that ask.
         #[cfg(feature = "liveliness")]
-        let (mut owes_history, mut held_back) = (false, HeldBack::default());
+        let (mut owes_history, mut held_back) = (None, HeldBack::default());
         // Whether the entity is a subscriber standing on an aggregate, which the router does not
         // host, and the aggregate's row made with it, which it does.
         #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -20539,11 +20539,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 // A build that tells each change as it is made sends the key and the ask apart either
                 // way, and looks for no token.
-                owes_history = !CoopTables::<Abi>::TOLD_KEPT || knows();
+                let owes = !CoopTables::<Abi>::TOLD_KEPT || knows();
+                owes_history = owes.then(|| (handle, core.engine.transport.links.next_face_id()));
                 // The key goes with the ask that names it, once the history is handed: an entity the
                 // history's callback declares on it tells it first. A client tells it now, as its one
                 // link's refusal of it fails the declaration whole.
-                if owes_history
+                if owes
                     && CoopTables::<Abi>::TOLD_KEPT
                     && !replay::fails_whole(true, core.engine.config.whatami)
                 {
@@ -20633,7 +20634,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A history of a session that knows no token asks at once, as no history does.
             #[cfg(feature = "liveliness")]
             if let Some(handle) = row.handle().filter(|_| interest) {
-                if !owes_history {
+                if owes_history.is_none() {
                     core.ask_liveliness_subscriber(handle, HeldBack::default(), legs);
                 } else if CoopTables::<Abi>::TOLD_KEPT {
                     // One that asks after its history is handed is held told to the faces up now,
@@ -20714,9 +20715,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A liveliness subscriber is handed its history now, past the lock.
         #[cfg(feature = "liveliness")]
-        if owes_history {
+        if let Some((handle, before)) = owes_history {
             self.liveliness_subscriber_declared(
-                word,
+                handle,
+                before,
                 held_back,
                 #[cfg(feature = "liveliness-to-self")]
                 known,
@@ -22896,7 +22898,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own: places.owes(registry::LOCAL_PLACE),
             ..registry::KnownTokens::of_faces(keyexpr, RowLinks::ANY)
         };
-        let mut walk = registry::KnownWalk::new();
+        let mut walk = registry::KnownWalk::new(registry::FaceId::MAX);
         while let Some(mut held) = self.live() {
             let core = &mut held.0;
             if !walk.step(&core.app, &core.faces, known) {
@@ -23830,19 +23832,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Hand the liveliness subscriber `declared` names ([`Self::declare_row`]) the tokens the
-    /// session knows, and then ask the peers for the rest, told the declarations of its key
-    /// `held_back` names with that ask.
+    /// Hand the liveliness subscriber `handle` names ([`Self::declare_row`]) the tokens the
+    /// session knows of the peers of the faces numbered `before` it was declared, and then ask the
+    /// peers for the rest, told the declarations of its key `held_back` names with that ask.
     #[cfg(feature = "liveliness")]
     fn liveliness_subscriber_declared(
         &self,
-        declared: EntityRow,
+        handle: LivelinessSubscriberHandle,
+        before: registry::FaceId,
         held_back: HeldBack,
         #[cfg(feature = "liveliness-to-self")] known: Option<pinned::KnownKeys>,
     ) -> Result<(), DeclareRefusal> {
-        let gone = DeclareRefusal::Entity(Declined::Closed);
-        // The row is a liveliness subscriber's, named by its handle's bits.
-        let handle: LivelinessSubscriberHandle = row_of(declared.row_id()).ok_or(gone)?;
         // The subscriber is handed the tokens the session already knows before
         // the peers are asked for the rest, as zenoh-pico's is
         // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_z_liveliness_subscription_trigger_history`):
@@ -23850,12 +23850,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // a peer's answer repeats is not handed again: the first declaration of an id wins.
         self.tell_history(
             handle,
+            before,
             #[cfg(feature = "liveliness-to-self")]
             known,
         );
         // A subscriber its own history's callback undeclared has no row left: it asks nothing.
         self.planned(|core, legs| core.ask_liveliness_subscriber(handle, held_back, legs))
-            .ok_or(gone)
+            .ok_or(DeclareRefusal::Entity(Declined::Closed))
     }
 }
 

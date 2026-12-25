@@ -57,7 +57,7 @@
     </transition>
   </state>
   <state id="checking">
-    <transition cond="T_FSN_RES == 64" target="resetting">
+    <transition cond="T_FSN_RES === 64" target="resetting">
       <sce:setverdict value="inconclusive"
                       reason="'the PICS states the widest frame sequence number resolution'"/>
     </transition>

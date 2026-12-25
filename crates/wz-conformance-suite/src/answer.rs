@@ -12,11 +12,17 @@
 //! The catalogue is what the answer file is checked against: the capabilities, limits, policies
 //! and protocol facts `deploy/wz-config.toml` declares.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
-use crate::{AnswerFile, AnswerKind, PicsProforma, WZ_CONFIG};
+use crate::{
+    AnswerFile, AnswerKind, CitedAnswers, PicsProforma, WZ_CONFIG, WZ_RUST_MANIFEST,
+    WZ_RUST_UPPER_TESTER_MANIFEST,
+};
+
+/// The `abi` of a row that answers for zenoh's Rust API.
+pub(crate) const RUST_API: &str = "rust";
 
 /// The committed pin of the protocol facts, `crates/wz-conformance-suite/facts_pin.toml`.
 pub const FACTS_PIN: &str = include_str!("../facts_pin.toml");
@@ -168,6 +174,19 @@ pub struct Catalogue {
     pub limits: BTreeMap<String, u64>,
     pub policies: BTreeMap<String, CataloguePolicy>,
     pub facts: BTreeMap<String, CatalogueFact>,
+    /// The features of wz's crate of zenoh's Rust API, each with what it turns on.
+    pub rust_features: BTreeMap<String, Vec<String>>,
+}
+
+/// The features of a crate's manifest, each with what it turns on.
+fn features(manifest: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        features: BTreeMap<String, Vec<String>>,
+    }
+    toml::from_str::<Manifest>(manifest)
+        .map(|manifest| manifest.features)
+        .map_err(|e| format!("the manifest of the Rust API's crate: {e}"))
 }
 
 fn rows<'a>(table: &'a toml::Table, key: &str) -> Result<&'a [toml::Value], String> {
@@ -205,7 +224,8 @@ fn texts(row: &toml::Value, kind: &str, key: &str) -> Result<Vec<String>, String
 }
 
 impl Catalogue {
-    /// Reads the catalogue from a declaration's text. A declaration without protocol facts has
+    /// Reads the catalogue from a declaration's text, which names no feature of the Rust API's
+    /// crate. A declaration without protocol facts has
     /// none; one with a fact that names no ABI's value, names nothing that holds it, or has an
     /// entry that is not `<file> @ <text>`, is refused.
     pub fn parse(declaration: &str) -> Result<Catalogue, String> {
@@ -283,12 +303,17 @@ impl Catalogue {
             limits,
             policies,
             facts,
+            rust_features: BTreeMap::new(),
         })
     }
 
-    /// The catalogue of the committed `deploy/wz-config.toml`.
+    /// The catalogue of the committed `deploy/wz-config.toml`, with the features of the committed
+    /// crate of zenoh's Rust API.
     pub fn committed() -> Result<Catalogue, String> {
-        Catalogue::parse(WZ_CONFIG)
+        Ok(Catalogue {
+            rust_features: features(WZ_RUST_MANIFEST)?,
+            ..Catalogue::parse(WZ_CONFIG)?
+        })
     }
 }
 
@@ -329,6 +354,75 @@ impl Statement {
                 .collect(),
         }
     }
+
+    /// What a build of wz's crate of zenoh's Rust API with `features` states: each feature of the
+    /// crate with whether the build has it, itself or by another, and each policy at its default.
+    ///
+    /// Refused: a feature the crate has not, and a build that does not run the cooperative engine,
+    /// which the Rust API's rows answer for (the tokio engine is the one of a build with both).
+    pub fn of_rust_build(catalogue: &Catalogue, features: &[&str]) -> Result<Statement, String> {
+        let known = &catalogue.rust_features;
+        let mut on = BTreeSet::new();
+        let mut asked: Vec<&str> = features.to_vec();
+        while let Some(feature) = asked.pop() {
+            let turns_on = known
+                .get(feature)
+                .ok_or_else(|| format!("the crate of the Rust API has no feature {feature}"))?;
+            if on.insert(feature) {
+                // An entry that is no feature of the crate is a dependency's.
+                asked.extend(
+                    turns_on
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|entry| known.contains_key(*entry)),
+                );
+            }
+        }
+        if on.contains("engine-tokio") || !on.contains("engine-coop") {
+            return Err("the build does not run the cooperative engine".to_string());
+        }
+        Ok(Statement {
+            capabilities: known
+                .keys()
+                .map(|id| (id.clone(), on.contains(id.as_str())))
+                .collect(),
+            limits: BTreeMap::new(),
+            ..Statement::defaults(catalogue, RUST_API)
+        })
+    }
+
+    /// What the build of wz's crate of zenoh's Rust API states that the suite's upper tester of it
+    /// is linked with, by that program's manifest.
+    ///
+    /// Refused: as [`Statement::of_rust_build`], and a manifest that names no build of the crate.
+    pub fn of_rust_upper_tester(catalogue: &Catalogue) -> Result<Statement, String> {
+        let manifest: LinksRust = toml::from_str(WZ_RUST_UPPER_TESTER_MANIFEST)
+            .map_err(|e| format!("the manifest of the upper tester of the Rust API: {e}"))?;
+        let features: Vec<&str> = manifest
+            .dependencies
+            .zenoh
+            .features
+            .iter()
+            .map(String::as_str)
+            .collect();
+        Statement::of_rust_build(catalogue, &features)
+    }
+}
+
+/// The manifest of a program linked with the crate of the Rust API, as far as it is read here.
+#[derive(Deserialize)]
+struct LinksRust {
+    dependencies: RustDependency,
+}
+
+#[derive(Deserialize)]
+struct RustDependency {
+    zenoh: RustBuild,
+}
+
+#[derive(Deserialize)]
+struct RustBuild {
+    features: Vec<String>,
 }
 
 /// One PICS item's answer.
@@ -429,6 +523,37 @@ pub fn answer(
     Ok(out)
 }
 
+/// The PICS of the implementation `answers` is of, by item id: a value it reads from its
+/// configuration is the PIXIT item's to state ([`resolve()`]).
+///
+/// Refused: a row the proforma has no item for, an answer the item does not take, and a row that
+/// answers in none of the ways.
+pub fn answer_cited(
+    proforma: &PicsProforma,
+    answers: &CitedAnswers,
+) -> Result<BTreeMap<String, PicsAnswer>, String> {
+    let mut out = BTreeMap::new();
+    for row in &answers.answers {
+        let item = proforma
+            .items
+            .iter()
+            .find(|i| i.id == row.item)
+            .ok_or_else(|| format!("{} is no PICS item", row.item))?;
+        let value = match (&row.answer, &row.pixit) {
+            (Some(word), None) if item.takes(word) => worded(item.answer, word),
+            (Some(word), None) => {
+                return Err(format!("{}: {word} is no answer the item takes", row.item))
+            }
+            (None, Some(pixit)) => Some(PicsAnswer::Configured(pixit.clone())),
+            _ => None,
+        };
+        let value =
+            value.ok_or_else(|| format!("{}: the row answers in none of the ways", row.item))?;
+        out.insert(row.item.clone(), value);
+    }
+    Ok(out)
+}
+
 /// `pics` with each configured answer replaced by the value one test environment's PIXIT states
 /// for it (`pixit`, by PIXIT item id).
 ///
@@ -471,7 +596,7 @@ pub fn resolve(
 mod tests {
 
     use super::*;
-    use crate::Suite;
+    use crate::{CitedAnswers, Suite};
 
     fn committed() -> (PicsProforma, AnswerFile, Catalogue) {
         (
@@ -673,6 +798,97 @@ mod tests {
             c["T-BATCH-UNICAST"],
             PicsAnswer::Configured("X-IUT-BATCH-UNICAST".into())
         );
+    }
+
+    /// A build of the Rust API is a drop-in for upstream's default build, which has the same links,
+    /// so the two answer every item alike.
+    #[test]
+    fn a_rust_build_answers_as_upstream_s_does() {
+        let (pics, answers, catalogue) = committed();
+        let statement = Statement::of_rust_build(
+            &catalogue,
+            &["engine-coop", "transport_tcp", "transport_udp"],
+        )
+        .unwrap();
+        let rust = answer(&pics, &answers, &statement).unwrap();
+        let cited = CitedAnswers::committed().unwrap();
+        let (_, upstream) = cited
+            .iter()
+            .find(|(_, cited)| cited.implementation == "zenoh")
+            .expect("upstream's answers");
+        assert_eq!(rust, answer_cited(&pics, upstream).unwrap());
+    }
+
+    #[test]
+    fn the_upper_tester_s_build_of_the_rust_api_has_no_datagram_link() {
+        let (pics, answers, catalogue) = committed();
+        let statement = Statement::of_rust_upper_tester(&catalogue).unwrap();
+        let rust = answer(&pics, &answers, &statement).unwrap();
+        assert_eq!(rust["T-DGRAM-LINK"], PicsAnswer::Support(false));
+        assert_eq!(rust["T-MCAST"], PicsAnswer::Support(false));
+        assert_eq!(rust["T-STREAM-LINK"], PicsAnswer::Support(true));
+        assert_eq!(rust["T-ROLE-ROUTER"], PicsAnswer::Support(true));
+    }
+
+    #[test]
+    fn a_rust_build_has_what_its_features_bring() {
+        let catalogue = Catalogue::committed().unwrap();
+        let app = Statement::of_rust_build(&catalogue, &["app-transport"]).unwrap();
+        assert!(app.capabilities["engine-coop"], "by app-transport");
+        assert!(!app.capabilities["transport_udp"]);
+
+        let refused =
+            |features: &[&str]| Statement::of_rust_build(&catalogue, features).unwrap_err();
+        assert_eq!(
+            refused(&["engine-coop", "no-such-link"]),
+            "the crate of the Rust API has no feature no-such-link"
+        );
+        for other in [
+            &["transport_tcp"][..],
+            &["engine-coop", "engine-tokio"],
+            &["default"],
+        ] {
+            assert_eq!(
+                refused(other),
+                "the build does not run the cooperative engine",
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cited_answer_file_answers_every_item() {
+        let (pics, _, _) = committed();
+        let cited = CitedAnswers::committed().unwrap();
+        let of = |name| &cited.iter().find(|(file, _)| *file == name).unwrap().1;
+        let zenoh = answer_cited(&pics, of("answers/zenoh.toml")).unwrap();
+        assert_eq!(zenoh.len(), pics.items.len());
+        assert_eq!(zenoh["T-ROLE-ROUTER"], PicsAnswer::Support(true));
+        assert_eq!(zenoh["T-FSN-RES"], PicsAnswer::Value("32".into()));
+        assert_eq!(
+            zenoh["T-LEASE"],
+            PicsAnswer::Configured("X-IUT-LEASE".into())
+        );
+        let pico = answer_cited(&pics, of("answers/zenoh-pico.toml")).unwrap();
+        assert_eq!(pico["T-ROLE-ROUTER"], PicsAnswer::Support(false));
+    }
+
+    #[test]
+    fn a_cited_row_that_answers_nothing_the_item_takes_is_refused() {
+        let (pics, _, _) = committed();
+        let refused = |edit: &dyn Fn(&mut crate::CitedAnswer)| {
+            let (_, mut answers) = CitedAnswers::committed().unwrap().remove(0);
+            edit(&mut answers.answers[0]);
+            answer_cited(&pics, &answers).unwrap_err()
+        };
+        let unknown = refused(&|row| row.item = "T-NONE".into());
+        assert_eq!(unknown, "T-NONE is no PICS item");
+        let maybe = refused(&|row| row.answer = Some("maybe".into()));
+        assert!(maybe.contains("maybe is no answer the item takes"));
+        let silent = refused(&|row| row.answer = None);
+        assert!(silent.contains("answers in none of the ways"), "{silent}");
+        let both = refused(&|row| row.pixit = Some("X-IUT-LEASE".into()));
+        assert!(both.contains("answers in none of the ways"), "{both}");
     }
 
     #[test]
