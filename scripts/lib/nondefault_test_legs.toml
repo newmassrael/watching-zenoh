@@ -4910,6 +4910,27 @@
 "wz-capi-pico:--test=segment_sender_doors:6056c827 segment-sender" = ""
 "wz-capi-pico:--test=segment_sender_doors:6056c827 session-step" = ""
 "wz-capi-pico:--test=segment_sender_doors:6056c827 time-base" = ""
+
+# The memory of a session dropped beside another over one transport of the program's, which goes back
+# as the drop ends (`memory-provider`), in a build of one thread (`single-thread`) under the clock of
+# the model checker (`model`): a process of its own, as the memory of sessions is one's. Scope `lane`,
+# as the leg of the hand-in is.
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b" = "wz-capi-pico|lane|--test=session_memory_beside_a_session|"
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b -default" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b app-transport" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b config-drive" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b link-tcp" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b link-udp" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b memory-provider" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b model" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b object-pool" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b os-host" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b peer" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b query" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b queryable" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b session-step" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b single-thread" = ""
+"wz-capi-pico:--test=session_memory_beside_a_session:d063552b time-base" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9" = "wz-capi-pico|hook|--test=session_memory_door|"
 "wz-capi-pico:--test=session_memory_door:af8920e9 app-transport" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9 config-drive" = ""
@@ -5622,6 +5643,27 @@
 "wz-capi-pico:files::key_ids:::ecab29a3 shared-key-ids" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 time-base" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 unstable-api" = ""
+
+# The last commit of a lent place (`app-transport-lend`) on a program's own thread, beside a call of
+# the library in a build of one thread (`files::last_commit_beside_a_call::`): it gives back the
+# memory of a session dropped before it (`memory-provider`), under the schedules of the two threads
+# the model checker searches (`model`). Scope `lane`, as the leg of the hand-in is.
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808" = "wz-capi-pico|lane|files::last_commit_beside_a_call::|"
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 -default" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 app-transport-lend" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 config-drive" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 link-tcp" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 link-udp" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 memory-provider" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 model" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 object-pool" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 os-host" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 peer" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 query" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 queryable" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 session-step" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 single-thread" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::1d026808 time-base" = ""
 
 # The lease a document states (`tests/it/files/lease_door.rs`, `config-document` and the doors of
 # the simulated world; `it` needs `object-pool`).
@@ -7073,6 +7115,11 @@
 "wz-open-plan:zenoh_config::wz_member_tests:::19dc3af3" = "wz-open-plan|hook|zenoh_config::wz_member_tests::|"
 "wz-open-plan:zenoh_config::wz_member_tests:::19dc3af3 shared-key-ids" = ""
 "wz-open-plan:zenoh_config::wz_member_tests:::19dc3af3 zenoh-config" = ""
+
+# The ownership kernel where every count is one thread's alone (`one-thread`): its counts are read and
+# written apart, and hold what they hold in every other build.
+"wz-own:*:064cf814" = "wz-own|hook||"
+"wz-own:*:064cf814 one-thread" = ""
 "wz-packet-socket:*:7ff5b2fa" = "wz-packet-socket|hook||"
 "wz-packet-socket:*:7ff5b2fa tap" = ""
 
@@ -8661,6 +8708,12 @@
 "wz-session-core:address_text::tests:::912fb12d" = "wz-session-core|hook|address_text::tests::|"
 "wz-session-core:address_text::tests:::912fb12d host-address-text" = ""
 
+# The table where a count is one thread's alone to let go of (`wz-own`'s `one-thread`): a wake is made
+# in its hold, the waker kept by its side until a wait or the release, and counted as every other.
+"wz-session-core:app_link_table:::72ce76f8" = "wz-session-core|hook|app_link_table::|"
+"wz-session-core:app_link_table:::72ce76f8 app-link" = ""
+"wz-session-core:app_link_table:::72ce76f8 wz-own/one-thread" = ""
+
 # The same with a place of a stream's storage lent to the program's stack (`app-link-lend`): the row's
 # queue is two places, read where they lie, so every test of the table runs in both forms.
 "wz-session-core:app_link_table:::8e093e99" = "wz-session-core|hook|app_link_table::|"
@@ -8671,6 +8724,12 @@
 # module gated on `app-link` alone.
 "wz-session-core:app_link_table:::eed4bd40" = "wz-session-core|hook|app_link_table::|"
 "wz-session-core:app_link_table:::eed4bd40 app-link" = ""
+
+# The transport object where a count is one thread's alone to let go of (`wz-own`'s `one-thread`): a
+# call of the program's wakes in the table's hold and leaves what it retired for the library's next.
+"wz-session-core:app_transport:::72ce76f8" = "wz-session-core|hook|app_transport::|"
+"wz-session-core:app_transport:::72ce76f8 app-link" = ""
+"wz-session-core:app_transport:::72ce76f8 wz-own/one-thread" = ""
 
 # The transport object in the form whose storage is lent to the program's stack too: a commit of
 # bytes the program was lent a place for is a test no other row builds.

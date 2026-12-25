@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+In a build of one thread the counts of a session's memory are read and written apart where every build locked them, and a hand-in of the program's own thread lets go of none: it wakes a link's waits by the waker the link's row keeps, with the table's lock held, and leaves a run of rows it retired for the library's next call. So a put in an open batch runs no locked instruction, as the compared stack's runs none, and one sent alone runs 8 where it ran 16, each on a word the program's threads reach. The last commit of a place lent to the program's stack gives back what the place kept on whichever thread makes it, so a build that lends places keeps its counts locked, and the memory of the sessions waits on the lock of threads in every build. The header lets any thread of the program call the transport beside a call of the library in a build of one thread too. The switch of the package that turns that build on is a step of its own.
+'''
+changes = '''
+- crates/wz-own: one-thread and threads-let-go, ONE_THREAD_LETS_GO; the counts read and written apart under it
+- crates/wz-session-core app_transport.rs and app_link_table.rs: Performer::Program, a wake in the table's hold by the kept waker, a retired run left for the library's next call
+- crates/wz-capi-pico: single-thread turns the counts on; the memory areas of the sessions wait on the lock of threads (memory_provider.rs)
+- crates/wz-capi-core/include/zext/transport.h: what a program's thread may call in a build of one thread
+- docs/size/steps/one-thread.md and link-reads-into-the-place.md, deploy/size-steps/register OT-2 and OT-3, four test legs
+- a debt filed: the accept-pending of a listen entry over its session's stated limit is refused by nothing at the open
+'''
+verification = '''
+- on 6f36bfd106b: files::last_commit_beside_a_call 1 passed, files::locked_instructions 2 passed, wz-own count:: with one-thread 4 passed
+- on the same sources of wz-session-core, before the legs and documents: app_transport:: 31 passed in the one-thread form and 32 with app-link-lend, a_wake_is 1 passed in the one-thread form; files::hand_in_beside_a_step 1 passed
+- turned red on purpose, not committed here: the areas of the sessions behind the build's flag, a waker its row does not take back, a release that does not owe the row's wake, and a program's call that lets go
+- not turned red: the object pools behind the build's flag, which no last commit reaches; that half was taken out
+- clippy rc 0, all targets: wz-own (one-thread), wz-session-core (default, and app-link and app-link-lend with wz-own/one-thread), wz-capi-pico (default and the two one-thread forms), wz-platform
+- size against d930f3885dd, with OT-1 in it: nostd -208, api -288, pdef -288 bytes of flash, RAM 0 in each; ship was not measured
+- 14 static gates and 4 wz-verify checks rc 0
+'''
+carry = '''
+- The package builds no library for one thread until OT-3. A put sent alone keeps 8 locked instructions there, which the program's threads need. The tests of app_link_table that assert the hand-out of wakes hold in the builds of threads alone and have no leg in the one-thread form.
+'''

@@ -1,0 +1,4 @@
+[[inventory_add]]
+id = "debt-listen-entry-handshakes-over-the-sessions-limit"
+status = "active"
+reason = '''OPEN (filed 2026-12-25): the accept-pending of an entry of zext/listen-entries is held, as the document is read, to the build's MAX_ACCEPT_PENDING (crates/wz-capi-pico/src/config_members.rs) and by nothing at the open. A session's own transport/unicast/accept_pending over the MAX_ACCEPT_PENDING it states refuses its open by the limit's name (`hold`, crates/wz-capi-coop/src/arena.rs); an entry's over it opens, and the entry is answered success for a number of handshakes the session has no places for. Read in the code and not turned into a failing test. Paid when the open holds each entry's value as it holds the session's own, refusing one over the session's limit by its name, held by a test of a session that states a limit under the build's and an entry between the two.'''

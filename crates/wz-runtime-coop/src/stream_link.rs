@@ -3073,7 +3073,7 @@ mod tx_half {
         /// it adds [`HELD`] alone. Out of line: every let-go is this one body.
         #[cfg(feature = "keeps-rest")]
         #[inline(never)]
-        fn let_go(&self) {
+        pub(super) fn let_go(&self) {
             let word = self.word.load(Ordering::Relaxed);
             let owed = if word & MOVED == 0 {
                 word & OWED
@@ -9987,6 +9987,9 @@ mod tests {
             let held = tx_half::OWED | tx_half::HELD;
             assert_eq!(link.tx.mark_held(one_thread), held, "the word is left held");
             assert_eq!(link.tx.mark_held(one_thread), held, "a mark twice is one");
+            // The link's drop takes the half, so the marks are let go of as a hold's are.
+            link.tx.let_go();
+            assert_eq!(link.tx.owed_if_free(), Some(true), "free, and owing still");
         }
     }
 
