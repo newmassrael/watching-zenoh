@@ -254,6 +254,15 @@ pub struct OutOfBand<R: SessionRuntime> {
     /// raise and take as it lets go, and read with no hold: what a drive loop asks at every step
     /// (`Self::staged`), which then takes no lock while nothing is staged.
     any: R::Flag,
+    /// The peer closed this session at session scope (a Close with
+    /// `FLAG_T_CLOSE_S` set, on an established link): every link of the
+    /// transport ends, not only the one the Close arrived on. Sticky, unlike the
+    /// requests of `state`, because it is owed to each link's loop once and not to
+    /// the session once: the loops take it link by link
+    /// ([`SessionLinkActions::take_transport_deleted`]). Written under `state`'s hold, so a loop
+    /// that parks there does not miss it, and read with none, as `any` is.
+    #[cfg(feature = "transport-multilink")]
+    transport_deleted: R::Flag,
 }
 
 /// The requests an [`OutOfBand`] can hold, and the waker of the loop parked on
@@ -280,14 +289,6 @@ pub struct OutOfBandState {
     /// lock and not a request, so it wakes no one and `Self::any` does not read it.
     #[cfg(feature = "tx-expiry-run")]
     pub expiry_run: crate::tx_deadline::ExpiryRun,
-    /// The peer closed this session at session scope (a Close with
-    /// `FLAG_T_CLOSE_S` set, on an established link): every link of the
-    /// transport ends, not only the one the Close arrived on. Sticky, unlike the
-    /// requests above, because it is owed to each link's loop once and not to
-    /// the session once: the loops take it link by link
-    /// ([`SessionLinkActions::take_transport_deleted`]).
-    #[cfg(feature = "transport-multilink")]
-    pub transport_deleted: bool,
     parked: ParkedLoops,
 }
 
@@ -344,6 +345,8 @@ impl<R: SessionRuntime> OutOfBand<R> {
             state: R::new_local(OutOfBandState::default()),
             congestion_close_ordered: Default::default(),
             any: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+            #[cfg(feature = "transport-multilink")]
+            transport_deleted: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
         }
     }
 
@@ -393,6 +396,26 @@ impl<R: SessionRuntime> OutOfBand<R> {
         crate::runtime_cell::FlagCell::load(&self.any, Ordering::Acquire)
     }
 
+    /// The peer deleted the transport: told under the hold the loops park under, and each parked
+    /// is woken, as each is owed it.
+    #[cfg(feature = "transport-multilink")]
+    fn tell_deleted(&self) {
+        self.raise(|_| self.write_deleted(true));
+    }
+
+    /// Write whether the peer deleted the transport. What a session that opens anew takes back
+    /// wakes no one, so it needs no hold.
+    #[cfg(feature = "transport-multilink")]
+    fn write_deleted(&self, deleted: bool) {
+        crate::runtime_cell::FlagCell::store(&self.transport_deleted, deleted, Ordering::Release);
+    }
+
+    /// Whether the peer deleted the transport: one load, with no hold of the state.
+    #[cfg(feature = "transport-multilink")]
+    fn deleted(&self) -> bool {
+        crate::runtime_cell::FlagCell::load(&self.transport_deleted, Ordering::Acquire)
+    }
+
     /// Resolves once any request is staged — the branch a parked drive loop
     /// selects on so a request reaches it without waiting for the link.
     /// Taking the request stays the loop's job; this only says there is one.
@@ -431,7 +454,7 @@ impl<R: SessionRuntime> core::future::Future for OutOfBandSignalled<'_, R> {
         // with no waker to wake it.
         R::with_local(&self.slot.state, |s| {
             #[cfg(feature = "transport-multilink")]
-            if deletion_owed && s.transport_deleted {
+            if deletion_owed && self.slot.deleted() {
                 return core::task::Poll::Ready(());
             }
             if s.any() {
@@ -1722,7 +1745,7 @@ pub struct LinkState<R: SessionRuntime> {
     /// read of the link's facts at every step of its pump does.
     close_reason: R::Word,
     /// Whether this link's loop has taken the session's deleted transport
-    /// ([`OutOfBandState::transport_deleted`]): set once the loop has raised it,
+    /// (`OutOfBand::transport_deleted`): set once the loop has raised it,
     /// and by the link the session-scope Close arrived on, which ends by that
     /// Close itself. Per link, because the deletion is owed to every link once.
     #[cfg(feature = "transport-multilink")]
@@ -10729,7 +10752,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "transport-multilink")]
     pub fn peer_deleted_transport(&self) {
         R::with_mutex_mut(&self.link.transport_deletion_taken, |taken| *taken = true);
-        self.core.out_of_band.raise(|s| s.transport_deleted = true);
+        self.core.out_of_band.tell_deleted();
     }
 
     /// Whether the peer has deleted this session's transport
@@ -10737,7 +10760,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// re-added, since the others are leaving too.
     #[cfg(feature = "transport-multilink")]
     pub fn transport_deleted(&self) -> bool {
-        self.core.out_of_band.take(|s| s.transport_deleted)
+        self.core.out_of_band.deleted()
     }
 
     /// Take the deleted transport for THIS link: true once per link after the
@@ -11165,7 +11188,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Whether the transport was deleted on another link and this one has not taken it yet; a
-    /// build without multilink has no other link. The mutex is taken only when nothing is staged.
+    /// build without multilink has no other link. The mutex is taken only once a deletion stands.
     fn transport_deletion_owed(&self) -> bool {
         #[cfg(feature = "transport-multilink")]
         {
@@ -20124,7 +20147,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "transport-multilink")]
             {
                 R::with_mutex_mut(&self.link.transport_deletion_taken, |taken| *taken = false);
-                self.core.out_of_band.take(|s| s.transport_deleted = false);
+                self.core.out_of_band.write_deleted(false);
             }
             // R2774 — the negotiated capabilities are handshake-scoped too,
             // and they were the ones left standing: every merge on them moves
