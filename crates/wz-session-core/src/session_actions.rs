@@ -3173,7 +3173,7 @@ impl HeadWrite<'_> {
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let HeadPut { head, value } = self.put;
         match self.body {
-            KeptBody::Said(body) => head.write_body(out, body.kind, value, &body.metadata(None)),
+            KeptBody::Said(body) => head.write_body(out, value, body),
             KeptBody::Laid(laid) => head.write_laid(out, laid, value),
         }
     }

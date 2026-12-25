@@ -2614,6 +2614,7 @@ impl WriteFilter {
         };
         let bare = retry.is_none() && !stated.is_some_and(|stated| !stated.goes_by_plan());
         let asks = stated.and_then(WriteStatements::asks);
+        let whole;
         let mut filled = None;
         let mut own = None;
         if let Some(facts) = self.facts(engine).filter(|_| bare) {
@@ -2631,10 +2632,11 @@ impl WriteFilter {
                         return written(FilteredPut::Sent(sent), stated);
                     }
                 }
-                let whole = match self.filled(engine, body) {
-                    Ok(whole) => filled.insert(whole),
+                whole = match self.filled(engine, body) {
+                    Ok(whole) => whole,
                     Err(code) => return refused(code),
                 };
+                filled = Some(&whole);
                 (
                     whole.levels,
                     (!whole.retries()).then_some(Some(&whole.body)),
@@ -2741,14 +2743,21 @@ impl WriteFilter {
         &'a self,
         engine: &'h crate::session::EngineHold,
         payload: &[u8],
-        (body, filled): (Option<&WriteBody<'a>>, Option<Filled<'a, 'h>>),
+        (body, filled): (Option<&WriteBody<'a>>, Option<&Filled<'a, 'h>>),
         retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
         stated: Option<&'a WriteStatements>,
     ) -> ZResult {
         // Held until the write is sent.
-        let filled = match filled.map_or_else(|| self.filled(engine, body), Ok) {
-            Ok(filled) => filled,
-            Err(code) => return code,
+        let made;
+        let filled = match filled {
+            Some(filled) => filled,
+            None => {
+                made = match self.filled(engine, body) {
+                    Ok(filled) => filled,
+                    Err(code) => return code,
+                };
+                &made
+            }
         };
         let mut opts = put_options();
         #[cfg(feature = "publish-retry")]
@@ -3435,6 +3444,19 @@ impl LevelFacts {
     }
 }
 
+/// The pointer field of the struct at `options` at `offset`; null where the row names none, or for
+/// NULL options.
+///
+/// # Safety
+/// `options` is null or points at a live struct with a pointer field at `offset`.
+unsafe fn pointer_at(options: *const c_void, offset: Option<usize>) -> *mut c_void {
+    match offset {
+        // SAFETY: the caller's.
+        Some(offset) if !options.is_null() => unsafe { field(options, offset) },
+        _ => core::ptr::null_mut(),
+    }
+}
+
 /// What a write or reply door's options moved in, taken once ([`Self::of`]) and held for as long
 /// as the door sends from it: the moved attachment and encoding, each read where it lies and let go
 /// when this is dropped. What the options state beside them, the stamps and the levels, is read
@@ -3463,47 +3485,46 @@ impl SendParts {
     /// values this crate produced, its timestamp and source info null or valid.
     #[inline(always)]
     pub(crate) unsafe fn of(options: *const c_void, facts: &'static SendFacts) -> Self {
-        let mut parts = Self {
-            attachment: core::mem::ManuallyDrop::new(Ok(None)),
-            encoding: core::mem::ManuallyDrop::new(None),
-            options,
-            facts,
-        };
-        if !options.is_null() {
-            // SAFETY: the caller's.
-            unsafe { parts.take_moved() };
+        if options.is_null() {
+            return Self {
+                attachment: core::mem::ManuallyDrop::new(Ok(None)),
+                encoding: core::mem::ManuallyDrop::new(None),
+                options,
+                facts,
+            };
         }
-        parts
+        // SAFETY: the caller's.
+        unsafe { Self::moved_in(options, facts) }
     }
 
-    /// Take what the options move in ([`Self::of`]). One body for every write and reply door,
-    /// out of line so that no door holds a copy of it.
+    /// [`Self::of`] options that are not null. One body for every write and reply door, out of line
+    /// so that no door holds a copy of it, and made where the door keeps it.
     ///
     /// # Safety
-    /// As [`Self::of`]'s, for options that are not null.
+    /// As [`Self::of`]'s.
     #[inline(never)]
-    unsafe fn take_moved(&mut self) {
+    unsafe fn moved_in(options: *const c_void, facts: &'static SendFacts) -> Self {
         #[cfg(test)]
-        send_rows::read(self.facts);
+        send_rows::read(facts);
         // SAFETY: the caller's: each pointer is null or a moved value of its kind.
         unsafe {
-            *self.attachment =
-                crate::bytes::take_moved_bytes(self.pointer(self.facts.attachment).cast());
-            *self.encoding =
-                crate::encoding::take_moved_encoding(self.pointer(self.facts.encoding));
+            Self {
+                attachment: core::mem::ManuallyDrop::new(crate::bytes::take_moved_bytes(
+                    pointer_at(options, facts.attachment).cast(),
+                )),
+                encoding: core::mem::ManuallyDrop::new(crate::encoding::take_moved_encoding(
+                    pointer_at(options, facts.encoding),
+                )),
+                options,
+                facts,
+            }
         }
     }
 
-    /// The pointer field of the options at `offset`; null where the row names none, or for NULL
-    /// options.
+    /// The pointer field of the options at `offset` ([`pointer_at`]).
     fn pointer(&self, offset: Option<usize>) -> *mut c_void {
-        match offset {
-            Some(offset) if !self.options.is_null() => {
-                // SAFETY: `Self::of`'s caller's: each offset is a pointer field of the live struct.
-                unsafe { field(self.options, offset) }
-            }
-            _ => core::ptr::null_mut(),
-        }
+        // SAFETY: `Self::of`'s caller's: each offset is a pointer field of the live struct.
+        unsafe { pointer_at(self.options, offset) }
     }
 
     /// The timestamp the options state, read where it lies and not taken.
@@ -3598,36 +3619,22 @@ impl SendParts {
 
     /// What a write of `kind` brings after its key: the moved attachment and encoding, read where
     /// they lie for as long as these parts are, and the stamps. The one reading of what these parts
-    /// carry, whichever way the write goes; out of line so that no door holds a copy of it.
+    /// carry, whichever way the write goes, with `beside`, the attachment a door states beside them,
+    /// where they carry none; out of line so that no door holds a copy of it.
     #[inline(never)]
-    fn body(&self, kind: SampleKind) -> WriteBody<'_> {
+    fn body<'a>(&'a self, kind: SampleKind, beside: Option<&'a [u8]>) -> WriteBody<'a> {
         WriteBody {
             kind,
             timestamp: self.timestamp(),
             encoding: self.encoding(),
             source_info: self.source_info(),
-            attachment: self.sent_attachment().ok().flatten(),
+            attachment: self.sent_attachment().ok().flatten().or(beside),
         }
     }
 
     /// Whether the options moved in an attachment.
     fn attaches(&self) -> bool {
         matches!(&*self.attachment, Ok(Some(_)))
-    }
-
-    /// What a write of `kind` brings after its key ([`Self::body`]) with the attachment `stated`
-    /// states, where a door states any; `None` for a put of its payload alone.
-    fn brought<'a>(
-        &'a self,
-        kind: SampleKind,
-        stated: Option<&'a WriteStatements>,
-    ) -> Option<WriteBody<'a>> {
-        let stated = stated.and_then(WriteStatements::attachment);
-        (kind == SampleKind::Del || self.carry() || stated.is_some()).then(|| {
-            let mut body = self.body(kind);
-            body.attachment = body.attachment.or(stated);
-            body
-        })
     }
 
     /// The options a write of `kind` is sent with: what every put starts from ([`put_options`])
@@ -3637,7 +3644,7 @@ impl SendParts {
     #[inline(never)]
     fn options(&self, kind: SampleKind, levels: Option<QosLevels>) -> PublishOptions<'_> {
         let mut opts = put_options();
-        self.body(kind).lay_under(&mut opts);
+        self.body(kind, None).lay_under(&mut opts);
         if let Some(levels) = levels {
             levels.apply(&mut opts);
         }
@@ -5687,12 +5694,21 @@ pub(crate) unsafe fn publisher_write(
                 return code;
             }
         }
-        let body = parts.brought(write.kind, stated);
+        // What the write brings after its key, made where it is read; none for a put of its payload
+        // alone.
+        let brought;
+        let beside = stated.and_then(WriteStatements::attachment);
+        let body = if write.kind == SampleKind::Del || parts.carry() || beside.is_some() {
+            brought = parts.body(write.kind, beside);
+            Some(&brought)
+        } else {
+            None
+        };
         let publish = |payload: &ByteBuf| {
             handle.publisher.publish_stated(
                 &handle.engine,
                 payload,
-                body.as_ref(),
+                body,
                 retry,
                 stated,
                 write.asked,
