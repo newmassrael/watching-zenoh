@@ -10,11 +10,13 @@ owner = "s2stack-1222"
 # Pays back what S2Q-10 and S2Q-11 cost every receive and every read that finds nothing. Read at S2Q-11
 # (b4d6a6601e3), two threads, against main 98c14191105: a put received +4, recovery +142 in session 2 and
 # +106 in session 1, links up +109 and +75, in the walk of a face's read, the receive's end and the
-# unit's hand. The instructions of this step are not read yet: section 9.8 counts them from the code.
+# unit's hand. Read at this step (6c4383280a5), two threads, against the same main: a put received
+# 3,622 to 3,609, a query received 12,569 to 12,537, recovery +1 in session 2 and +58 in session 1;
+# section 9.8 has the rest and what is left.
 # The images, read at 07bca26338e with S2Q-11 under it against main d930f3885dd, which holds S2Q-10:
 # nostd -64, pdef +192, api +192, static RAM 0 in each. Less S2Q-11's row this step is the figures
 # below, a difference of two readings. By the symbols in pdef over S2Q-11: the walk +32, let_go_lent +19,
-# the receive -18. S2Q-9 pays them, with the 160 of S2Q-11.
+# the receive -18. S2Q-13 pays them, with what S2Q-11 left.
 measured = ["nostd=-16", "pdef=+32", "api=+32"]
 estimate = [-20, 40]
 deletes = [
