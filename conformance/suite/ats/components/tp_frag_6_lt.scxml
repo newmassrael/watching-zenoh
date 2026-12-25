@@ -5,14 +5,13 @@
 -->
 <!--
   The lower tester of TP-FRAG-6, in CF-UC-IUT-DIALS: it opens the session the client dials with
-  sequence numbers of 8 bits, whose last is 127, a batch size of 512 bytes and no patch. The upper
+  sequence numbers of 8 bits, whose last is 127, and a batch size of 512 bytes. The upper
   tester declares a subscriber on fence, and the lower tester sends its Declare of a subscriber on
   a/** and then a Push on fence: the sample of that Push shows that the implementation has taken the
   Declare before it, with no wait on a time. The upper tester then puts 2000 bytes on a/b, each put
   once the last Fragment of the one before it was read, until a Fragment of 0 follows a message of
   127. Every Frame and Fragment the client sends must be of the number after the one before it on its
-  channel, the first on a channel of the one its OpenSyn states, and no Fragment may have the first or
-  the drop marker, which only a session of the patch has.
+  channel, the first on a channel of the one its OpenSyn states.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -67,7 +66,6 @@
     <data id="last_best_effort" sce:type="bool" expr="false"/>
     <data id="misnumbered" sce:type="bool" expr="false"/>
     <data id="begun_again" sce:type="bool" expr="false"/>
-    <data id="marked" sce:type="bool" expr="false"/>
     <data id="framed" sce:type="bool" expr="false"/>
   </datamodel>
   <state id="greeting">
@@ -236,11 +234,6 @@
       <sce:setverdict value="fail"
                       reason="'a sequence number is not the one after the last on its channel, nor the initial one where it is the first'"/>
     </transition>
-    <transition cond="marked" target="resetting">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="fail"
-                      reason="'a Fragment has the first or the drop marker, on a session with no patch'"/>
-    </transition>
     <transition cond="framed" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'a put of 2000 bytes came in no Fragments'"/>
@@ -295,13 +288,6 @@
             </if>
             <assign location="last_best_effort" expr="transport.arm.sn === 127"/>
             <assign location="next_best_effort" expr="(transport.arm.sn + 1) % 128"/>
-          </if>
-          <if cond="transport.arm.extensions !== null">
-            <foreach array="transport.arm.extensions.value" item="extension">
-              <if cond="extension.header_ext_id === 2 || extension.header_ext_id === 3">
-                <assign location="marked" expr="true"/>
-              </if>
-            </foreach>
           </if>
           <if cond="!transport.arm.header_m">
             <assign location="pushed" expr="true"/>

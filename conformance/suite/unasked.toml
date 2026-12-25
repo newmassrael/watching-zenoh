@@ -389,6 +389,12 @@ No case agrees on channels of priorities, so none sends or reads the extension.
 '''
 
 [[unasked]]
+requirement = "B-FRAG-3"
+text = "or Join,"
+because = "unwritten"
+why = "The cases of the markers are of a unicast session: none states a patch in a Join."
+
+[[unasked]]
 requirement = "B-JOIN-1"
 text = "the reliable channel's then the best-effort channel's"
 because = "unwritten"

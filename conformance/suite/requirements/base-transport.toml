@@ -848,12 +848,23 @@ kind = "dynamic"
 aspect = "procedure"
 binds = "both"
 text = '''
-The first and drop markers of a Fragment are used only on a session whose two sides both stated
-a patch of 1 or more in their Init or Join.
+On a session whose two sides both stated a patch of 1 or more in their Init or Join, the first
+Fragment of a message, and no other, has the first marker. A receiver begins a message there alone,
+and drops what it has of one at the drop marker. On any other session it takes no account of either
+marker.
 '''
 sources = [
     '`commons/zenoh-protocol/src/transport/init.rs` @ `/// if >= 1, then fragmentation first/drop markers`',
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if self.config.patch.has_fragmentation_markers() {`',
+    '`io/zenoh-transport/src/common/pipeline.rs` @ `fragment.ext_first = None;`',
 ]
+issue = '''
+The definition says that the markers come with the patch 1, and not whether a sender may use them
+where none was agreed. The pinned implementation marks what it sends on every session
+(`io/zenoh-transport/src/common/pipeline.rs` @ `ext_first: Some(fragment::ext::First::new()),`),
+and as both extensions have M = 0 a receiver without the patch reads past them. So no rule holds
+a sender to leave them out.
+'''
 
 [[requirement]]
 id = "B-FRAG-4"

@@ -5,7 +5,7 @@
 -->
 <!--
   TP-FRAG-6 (purposes/transport.toml): the implementation numbers the Fragments it sends with its
-  Frames, one by one and from 0 after the largest, and marks none where no patch was agreed.
+  Frames, one by one and from 0 after the largest.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
