@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A call on a handle of the additional features that is refused tells why by a sentence of the library's image, held by a string no deleter releases, so it takes no pool block and cannot be refused its own reason. The sentence names the rule; the numbers of the call stay in its code and its result, and the path, the field and the message's name are no longer told. What a handle is made of is still told with its names and places. In a build of one thread the pools' lock is therefore the build's flag again, but in a library with the segment sender: its split joins each piece in a block of the pools under its own lock, which another sender's split does not hold. session.h states the arm's rule: one call at a time, from any thread in turn, the making of a handle and the drop of its refusal under it.
+'''
+changes = '''
+- wz-app-frame: sentence() on the seven refusal types of the frame builder, the senders, the receiver, the catalog's handles and the payload
+- wz-capi-pico refusal_slot: tell_refusal, which describes the sentence where it lies; fifteen refusals of handle calls and of fixed texts use it, and the payload's say is gone
+- wz-capi-c: tell_refusal for the shared transfer endpoint body, a copy as its strings are
+- an encoding refused for a required field left out says that a get of the field answers ZEXT_ERR_PAYLOAD_ABSENT
+- wz-capi-pico process_pool: the lock of threads by segment-sender alone, seven features before
+- session.h: one call at a time is not one thread always
+- tests hold the rule told and not its text; two segment senders at once and calls made in turn have a test each, and the first a leg
+'''
+verification = '''
+- on ea2ca8e97a87fcc22a9020b726ba1dbc2bb912a5 land_preflight.py --tip rc 0; 14 static gates and 4 wz-verify gates rc 0, each by its exit code
+- size nostd, api and pdef 0 bytes of flash and RAM on 5285fac294c, from which the tip differs in tests and the leg table; ship was not measured
+- locked instructions in one thread, on 5285fac294c: a refused call read and dropped 2, 7 before; a copied put 1 with the shared handles, 5 before, and 5 with the segment sender
+- unit tests: wz-app-frame 2, wz-capi-pico 134 with every handle and 25 of the bound endpoint, wz-capi-c 16; door tests 37 threaded (on b4c7d5cdd80); in one thread with the model checker 5, and 8 with the segment sender
+- control: the split's lock made the build's flag fails the two senders' test; a refusal put back in the pools fails the test of two threads refused at once (both on 5285fac294c)
+- clippy rc 0, all targets, in twelve forms of the four crates, eleven of them on 5285fac294c
+'''
+carry = '''
+- The segment sender's split still takes a pool block on the calling thread, so the package's one-thread libraries, which have it, keep four locked instructions a copied put.
+- The refusals of the additional library dropped by the core are in additional_split_scenario.c, which was not run here.
+'''
