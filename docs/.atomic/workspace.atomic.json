@@ -13854,6 +13854,24 @@
         "That a pause of zero sleeps not at all is read from its code alone: only a time could tell it from the host's shortest sleep",
         "A wake that reaches no sleeper is a hang the runner ends, and no red of its own"
       ]
+    },
+    "Round 7395": {
+      "decision_summary": "The coop C library's tests build again with every feature on.\n\nA group link's hop limit, its bound address and its traffic class moved under one field that holds what its sockets send by. The test of a group endpoint's keys read them at their old places, and it is built with multicast-locator-keys alone, so no form that was compiled then showed it. The test reads them where they are held.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/host_group.rs: the test of a group endpoint's keys reads ttl, bind and dscp under sends"
+      ],
+      "verification_bullets": [
+        "On main before it, clippy of wz-capi-coop with every feature and every target stopped with six E0609 in that test",
+        "After: the same clippy with warnings denied exits 0, and cargo test of wz-capi-coop with every feature, filtered by host_group, exits 0",
+        "land_preflight.py --tip on 88527d8b28d onto 68d818671354: rc 0",
+        "No product line changes, so no size was measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
     }
   },
   "inventory_entries": {
