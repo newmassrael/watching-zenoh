@@ -15790,6 +15790,26 @@
       "carry_forward_bullets": [
         "The selftest takes near a minute where its source or what it reads moves, and is asked before the landing then."
       ]
+    },
+    "Round 7485": {
+      "decision_summary": "A send held back is handed to its sender again where the sender asked once or came back for the rest of\na message. Neither exists in a build with no heap, yet the answer of a held send named NoRoom there too,\nwhich that build's Dispatched does not have, so wz-session-core's fixed form did not compile.",
+      "changes_bullets": [
+        "SessionLinkActions::answer_held_back takes again, and answers by it, in alloc builds alone",
+        "its caller works again out in alloc builds alone"
+      ],
+      "verification_bullets": [
+        "wz-session-core:",
+        "clippy -D warnings of Layer C1bf's fixed form: E0599 on main 068b7b6c718, rc 0 on the fix",
+        "clippy -D warnings --all-features --all-targets: rc 0",
+        "the tests of a session that holds its sends, with session-unicast, codec-linkstate, pubsub-qos, transport-fragmentation and codec-push: 2 pass",
+        "land_preflight.py --tip: rc 0. No size was measured: an alloc build compiles what it did."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
