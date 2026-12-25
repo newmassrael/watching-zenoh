@@ -1051,8 +1051,10 @@ struct LinkData {
     /// Whether the link has been up: only then does the session dial again after its dials all
     /// failed at `redial_ms`; before, it does while its open's retry lasts (`pace`).
     has_been_up: bool,
-    /// Whether the endpoints are those of a node the session looks up ([`UnicastLink::walk_over`]).
-    looked_up: bool,
+    /// Whether the time the open's retry has bounds the dials: until the link was up, and never of
+    /// the endpoints of a node looked up ([`UnicastLink::walk_over`]), which are dialled once it is
+    /// found, however long that took of it.
+    bounded: bool,
     /// The pace of the open's retry, counted from its open.
     pace: RetryPace,
     /// The wait the next round of a session that dials again waits, grown from the first since
@@ -1251,18 +1253,11 @@ impl LinkData {
         #[cfg(not(feature = "link-settings"))]
         let open_us = session_us;
         let deadline_us = now_us.saturating_add(open_us);
-        if self.is_bounded() {
+        if self.bounded {
             deadline_us.min(self.pace.until_us)
         } else {
             deadline_us
         }
-    }
-
-    /// Whether the time the open's retry has bounds the dials: until the link was up, and of the
-    /// endpoints the session states. The endpoints of a node looked up are dialled once it is
-    /// found, however long that took of it.
-    const fn is_bounded(&self) -> bool {
-        !self.has_been_up && !self.looked_up
     }
 
     /// What a dial after a loss is given: the endpoint's own attempt timeout where it states one,
@@ -1369,7 +1364,7 @@ impl UnicastLink {
                 #[cfg(feature = "link-times")]
                 addresses_left: 0,
                 has_been_up: false,
-                looked_up: false,
+                bounded: true,
                 pace: RetryPace::ended(times.pace),
                 #[cfg(feature = "retry-schedule")]
                 redial_next_ms: None,
@@ -1493,7 +1488,7 @@ impl UnicastLink {
     /// report, not what is left of the lookup's.
     pub fn walk_over(&mut self, rows: usize) {
         self.data.endpoints = rows;
-        self.data.looked_up = true;
+        self.data.bounded = false;
         // The lookup is no host's address, and the dial begun in its place tells its own.
         #[cfg(feature = "link-times")]
         {
@@ -1537,6 +1532,9 @@ impl UnicastLink {
     /// given its share of what is left of the open's time ([`Self::dial_addresses`]), or, where
     /// the handshake has a time of its own, the open's timeout again, as the first was. Nothing
     /// for a link with no dial under way.
+    // Out of line: no dial that its first address answers comes here.
+    #[cold]
+    #[inline(never)]
     pub fn dial_passed(&mut self, now_us: u64) {
         if self.dial_under_way() {
             if self.data.times.counts.is_from_dial() {
@@ -1823,6 +1821,7 @@ impl UnicastLink {
                 UnicastLinkState::Handshaking => match input {
                     LinkInput::Established => {
                         self.data.has_been_up = true;
+                        self.data.bounded = false;
                         #[cfg(feature = "carries-peer-close-final")]
                         {
                             self.data.peer_closed = false;
@@ -1930,13 +1929,10 @@ impl UnicastLink {
     ) -> Option<UnicastLinkEvent> {
         let stage = self.data.stage;
         match input {
-            LinkInput::DialPending if stage == DialStage::Owed => {
-                self.data.deadline_us = self.data.deadline_from(now_us);
-                self.data.share_time(now_us);
-                self.data.stage = DialStage::Pending;
-                None
-            }
-            LinkInput::DialMade if stage != DialStage::Made => {
+            LinkInput::DialPending | LinkInput::DialMade
+                if stage == DialStage::Owed
+                    || matches!(input, LinkInput::DialMade) && stage == DialStage::Pending =>
+            {
                 // Of a dial answered at once the two are one instant.
                 self.data.deadline_us =
                     if stage == DialStage::Pending && self.data.times.counts.is_from_dial() {
@@ -1944,8 +1940,14 @@ impl UnicastLink {
                     } else {
                         self.data.deadline_from(now_us)
                     };
-                self.data.stage = DialStage::Made;
-                Some(UnicastLinkEvent::DialMade)
+                if matches!(input, LinkInput::DialMade) {
+                    self.data.stage = DialStage::Made;
+                    Some(UnicastLinkEvent::DialMade)
+                } else {
+                    self.data.share_time(now_us);
+                    self.data.stage = DialStage::Pending;
+                    None
+                }
             }
             LinkInput::HandshakeBegun if stage == DialStage::Made => {
                 Some(UnicastLinkEvent::HandshakeBegun)
@@ -2004,7 +2006,7 @@ impl UnicastLink {
             }
         }
         // Past the time the open's retry has, an endpoint left has none.
-        let spent = self.data.is_bounded() && self.data.pace.is_past(now_us);
+        let spent = self.data.bounded && self.data.pace.is_past(now_us);
         if row < self.walk_end() && !spent {
             self.dial_row(row);
             return from.next;
@@ -5010,7 +5012,7 @@ mod tests {
     /// The time an open's retry has bounds no dial once the link was up, nor one of a node the
     /// session looked up, each of which has the open's timeout from its report. The CONTROL is the
     /// dial of the open, given up where that time is over. Turned red by a time read whatever the
-    /// link was (`LinkData::is_bounded`), or a lookup that leaves its endpoints as the session's.
+    /// link was (`LinkData::bounded` left as it was built), or a lookup that leaves its endpoints as the session's.
     #[test]
     fn a_redial_and_a_dial_of_a_node_looked_up_have_their_own_time() {
         let times = LinkTimes {
