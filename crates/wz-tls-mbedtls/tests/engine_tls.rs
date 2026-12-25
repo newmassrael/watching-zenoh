@@ -122,6 +122,7 @@ fn base_config() -> CoopConfig {
         shared_memory: None,
         scout_answer: None,
         sample_judge: None,
+        peer_slots: None,
         stats: None,
     }
 }

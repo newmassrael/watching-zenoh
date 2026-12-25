@@ -184,7 +184,8 @@ typedef struct {
     int (*token_declare)(void *context, void *session, const char *keyexpr, void **token,
                          wzut_detail *detail);
     int (*token_undeclare)(void *context, void **token, wzut_detail *detail);
-    /* Returns an entity a reset or a new hello takes back; never NULL. */
+    /* Returns an entity a reset or a new hello takes back; never NULL. A session is returned before
+     * what was made on it. */
     void (*release)(void *context, uint8_t kind, void *entity);
 } wzut_adapter;
 
