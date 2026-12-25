@@ -1174,8 +1174,8 @@ reader-never-waits = [
 prepared-group-puts = []
 # The Pushes of one publisher on one link handed as a run (`build.rs`, `wz_push_runs`;
 # `docs/design/one-message-paths.md`, R1 and R2): a link's read knows a Push that repeats one of
-# the last it handed by the bytes up to its Put's header, and hands it, with its own time, encoding
-# and payload, to that one's subscriber with no
+# the last it handed by the bytes up to its body's header, and
+# hands it, with what its own body says, to that one's subscriber with no
 # key read, no row matched and no lock of the session's taken. Without it each Push is read and
 # matched, as zenoh-pico reads each, and the links' reads keep none. Named by the pico ABI's
 # capability of the same name, which the zenoh-pico preset leaves off. A build of one thread hands
@@ -1955,8 +1955,10 @@ model = ["std", "wz-host-sync/model", "wz-runtime-coop/model"]
 [dev-dependencies]
 # The far end's handshake that opens the session `tests/fuzz_coop_read.rs` feeds.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
-# The spans a session opens under `tracing-spans`, read by a test's own subscriber.
+# The spans a session opens under `tracing-spans`, read by a test's own subscriber, and the span
+# a session is opened in, which its owner's turns run in; the registry gives those their ids.
 tracing = "0.1.41"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 # A peer's declarations, built apart from the session's writer: what a test hands the engine as
 # a face's peer declared it, and what a test's stand-in peer sends.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }

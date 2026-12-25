@@ -36,7 +36,7 @@ use crate::caps;
 use crate::limits::SessionLimits;
 use crate::policy::SubscriberOverload;
 use crate::reliability::Reliability;
-use crate::sample::{QosLevel, SourceInfo, TimestampHint};
+use crate::sample::{QosLevel, SourceInfo, SourceRef, TimestampHint};
 use crate::sample_kind::SampleKind;
 use crate::sink::SampleRef;
 
@@ -109,7 +109,7 @@ impl<'a> Captured<'a> {
                     .timestamp
                     .and_then(|(time, id)| TimestampHint::new(time, id)),
                 encoding_id: record.encoding.map(|(packed_id, _)| packed_id),
-                source_info: record.source_info.cloned(),
+                source_info: record.source_info.map(SourceRef::to_info),
                 #[cfg(feature = "pubsub-ts-stack")]
                 routed: record.routed,
                 #[cfg(feature = "pubsub-ts-stack")]
@@ -555,7 +555,7 @@ impl<'a> LaneSample<'a> {
                 .meta
                 .encoding_id
                 .map(|packed_id| (packed_id, self.parts.schema)),
-            source_info: self.meta.source_info.as_ref(),
+            source_info: self.meta.source_info.as_ref().map(SourceInfo::view),
             #[cfg(feature = "pubsub-ts-stack")]
             routed: self.meta.routed,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -634,7 +634,7 @@ mod tests {
             attachment: Some(&b"meta"[..]),
             timestamp: Some((0x1234, &[0x11, 0x22][..])),
             encoding: Some((7, Some(&b"schema"[..]))),
-            source_info: Some(&source),
+            source_info: Some(source.view()),
             ..SampleRef::new("demo/k", b"value", SampleKind::Put, Reliability::Reliable)
         };
         let mut lane = CopiedLane::new(&SessionLimits::defaults());
@@ -652,7 +652,7 @@ mod tests {
         assert_eq!(record.attachment, Some(&b"meta"[..]));
         assert_eq!(record.encoding, Some((7, Some(&b"schema"[..]))));
         assert_eq!(record.timestamp, Some((0x1234, &[0x11, 0x22][..])));
-        assert_eq!(record.source_info, Some(&source));
+        assert_eq!(record.source_info, Some(source.view()));
         assert_eq!(record.kind, SampleKind::Put);
         assert_eq!(record.reliability, Reliability::Reliable);
         assert_eq!(record.qos, Some(QosLevel::DEFAULT));

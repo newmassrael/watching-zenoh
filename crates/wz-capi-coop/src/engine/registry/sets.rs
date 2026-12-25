@@ -51,8 +51,8 @@ pub(in crate::engine) struct SetSource {
 }
 
 impl SetSource {
-    /// What builds the sets of the faces `peers` counts, one for each of its sets' places, the
-    /// first the dial role's: every place, of `header` bytes, lent from `arena` as one run now and
+    /// What builds the sets of the faces `peers` counts, one for each of their
+    /// places: every place, of `header` bytes, lent from `arena` as one run now and
     /// written by none of this; each set's keys kept in `keys`, whose directory names the session's
     /// pools what its peer writes lies in. Refused when the arena has not the run, which one reserved by the plan that counts the places
     /// (`ArenaPlan::lay_face_rows`) always has. The tests' form; an open lends the places as its
@@ -65,7 +65,7 @@ impl SetSource {
         header: usize,
     ) -> Result<Self, LendRefused> {
         let stride = Arena::span(header);
-        let count = peers.sets();
+        let count = peers.tables;
         let first = arena.lend_span(stride.and_then(|stride| stride.checked_mul(count)))?;
         Ok(Self {
             first,
@@ -122,17 +122,12 @@ impl SetSource {
     }
 
     /// Build in `place`, which is overwritten without dropping what it held, the set columns of
-    /// the row of the face that takes place `at`: its peer's tables written over zero bytes, held
+    /// a face's row: its peer's tables written over zero bytes, held
     /// to the session's `limits` and handed the session's key arena, whose directory names the
     /// session's pools where the arena lent them. The record that holds the row writes the face's
     /// number and life into it.
     #[inline(never)]
-    pub(super) fn build(
-        &mut self,
-        _at: usize,
-        place: &mut MaybeUninit<RowHold>,
-        limits: &SessionLimits,
-    ) {
+    pub(super) fn build(&mut self, place: &mut MaybeUninit<RowHold>, limits: &SessionLimits) {
         // SAFETY: a `RowHold` is its row, so this is the place of a row, reached by
         // nothing else. Its peer's tables are written zero and its other set columns by
         // `write_set_over_zero`, whose peer's tables are those bytes (`ZeroEmpty`); the row's

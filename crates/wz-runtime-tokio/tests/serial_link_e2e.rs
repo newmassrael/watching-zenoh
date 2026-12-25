@@ -515,8 +515,7 @@ async fn wz_to_wz_over_serial_pty_handshakes_and_delivers_push() {
 /// R311nw — an oversize Put (> `SERIAL_MTU`) published over the wz<->wz
 /// serial link FRAGMENTS at the transport layer to chunks the serial frame
 /// can carry, and the peer REASSEMBLES them into exactly one byte-exact
-/// Sample. The serial complement of `layer3_reassembly_tx`'s TCP oversize
-/// test.
+/// Sample, as the cooperative engine's `tests::namespace` holds over TCP.
 ///
 /// The fragmentation precondition here is LINK-driven, not
 /// batch-negotiated: both ends advertise the default (65535) batch, so

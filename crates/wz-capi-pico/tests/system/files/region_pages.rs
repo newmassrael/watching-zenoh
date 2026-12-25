@@ -823,6 +823,7 @@ unsafe fn close(mut session: z_owned_session_t) {
 #[test]
 #[ignore = "a measurement of a listening session's resident pages; run with --ignored --nocapture"]
 fn a_listening_sessions_resident_pages_measured() {
+    let _program = crate::programs::admit();
     if let Ok(endpoint) = std::env::var(CLIENT_OF) {
         be_a_client(&endpoint);
         return;
@@ -1059,6 +1060,7 @@ unsafe fn subscribe(
 #[test]
 #[ignore = "a measurement of the pages an entity writes; run with --ignored --nocapture"]
 fn the_pages_an_open_and_each_entity_write_measured() {
+    let _program = crate::programs::admit();
     // A port of the test's own network, which no other process has: not the network a lane runs its
     // tests in, which they share.
     if enter_network(
@@ -1107,6 +1109,7 @@ fn the_pages_an_open_and_each_entity_write_measured() {
 #[test]
 #[ignore = "a measurement of the pages of a program's links; run with --ignored --nocapture"]
 fn the_pages_of_two_sessions_over_a_programs_transport_measured() {
+    let _program = crate::programs::admit();
     use pipe_pair::{config_over, drop_transport, make_transport, Pipe, Side};
     let _alone = alone();
     let (pipe, teller) = Pipe::start();
@@ -1156,6 +1159,7 @@ const OUTSIDE_THE_BLOCK: &[&str] = &[
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
 #[test]
 fn the_session_memory_door_states_the_bytes_the_open_mapped() {
+    let _program = crate::programs::admit();
     // A port of the test's own network, which no other process has: not the network a lane runs its
     // tests in, which they share.
     if enter_network(
@@ -1199,6 +1203,7 @@ fn the_session_memory_door_states_the_bytes_the_open_mapped() {
 /// mapped, or a grown range found from its old start.
 #[test]
 fn what_was_mapped_between_two_reads_is_found_by_its_new_parts() {
+    let _program = crate::programs::admit();
     let before = [(0x1000, 0x3000), (0x8000, 0x9000)];
     let after = [(0x1000, 0x3000), (0x5000, 0x7000), (0x8000, 0xb000)];
     assert_eq!(added(&before, &after), [(0x5000, 0x7000), (0x9000, 0xb000)]);
@@ -1211,6 +1216,7 @@ fn what_was_mapped_between_two_reads_is_found_by_its_new_parts() {
 /// keeps taken for a reservation.
 #[test]
 fn a_stack_and_a_reservation_mapped_together_are_told_apart() {
+    let _program = crate::programs::admit();
     let before = "1000-3000 rw-p 00000000 00:00 0\n";
     let after = "1000-3000 rw-p 00000000 00:00 0\n\
                  5000-6000 rw-p 00000000 00:00 0\n\
@@ -1239,6 +1245,7 @@ fn a_stack_and_a_reservation_mapped_together_are_told_apart() {
 /// red by the hard limit read in its place.
 #[test]
 fn a_threads_stack_is_the_soft_limit_of_the_process() {
+    let _program = crate::programs::admit();
     let head = "Limit                     Soft Limit           Hard Limit           Units\n";
     let of = |soft: &str| {
         format!("{head}Max stack size            {soft}              unlimited            bytes\n")
@@ -1252,6 +1259,7 @@ fn a_threads_stack_is_the_soft_limit_of_the_process() {
 /// late, or by a run of one written as a range.
 #[test]
 fn held_pages_are_read_as_runs() {
+    let _program = crate::programs::admit();
     assert_eq!(
         held_runs(&[true, true, false, true, false, false, true, true, true]),
         "0-1,3,6-8"
@@ -1263,6 +1271,7 @@ fn held_pages_are_read_as_runs() {
 /// none is not. Turned red by a guard read off another mapping's start, or off its permissions.
 #[test]
 fn a_range_behind_a_guard_is_a_stack() {
+    let _program = crate::programs::admit();
     let maps = "1000-2000 ---p 0 0:0 0\n2000-4000 rw-p 0 0:0 0\n4000-5000 rw-p 0 0:0 0\n";
     assert!(behind_a_guard(maps, 0x2000));
     assert!(
@@ -1276,6 +1285,7 @@ fn a_range_behind_a_guard_is_a_stack() {
 /// Turned red by a range read in decimal or with its ends swapped.
 #[test]
 fn the_maps_lines_are_read_as_ranges() {
+    let _program = crate::programs::admit();
     let maps = "7f00a000-7f00c000 rw-p 00000000 00:00 0\nnot a mapping\n10-20 r--p 0 0:0 0 [x]\n";
     assert_eq!(ranges(maps), [(0x7f00_a000, 0x7f00_c000), (0x10, 0x20)]);
 }
@@ -1284,6 +1294,7 @@ fn the_maps_lines_are_read_as_ranges() {
 /// Turned red by a read of the first `Rss` line.
 #[test]
 fn the_rss_read_is_the_mappings_that_holds_the_address() {
+    let _program = crate::programs::admit();
     let smaps = "1000-2000 rw-p 0 0:0 0\nSize: 4 kB\nRss: 4 kB\n\
                  5000-9000 rw-p 0 0:0 0\nSize: 16 kB\nRss: 8 kB\n";
     assert_eq!(vma_rss_kib(smaps, 0x6000), Some(8));
@@ -1299,6 +1310,7 @@ fn the_rss_read_is_the_mappings_that_holds_the_address() {
 /// by a read of `Rss` or of the first number of the file.
 #[test]
 fn the_written_pages_are_the_rolled_up_maps_anonymous() {
+    let _program = crate::programs::admit();
     let rollup = "00400000-7fff [rollup]\nRss: 900 kB\nPss: 800 kB\nAnonymous:\t  412 kB\n";
     assert_eq!(anonymous_kib(rollup), Some(412));
     assert_eq!(anonymous_kib("Rss: 900 kB\n"), None, "no anonymous line");
@@ -1309,6 +1321,7 @@ fn the_written_pages_are_the_rolled_up_maps_anonymous() {
 /// that can run read as one that waits.
 #[test]
 fn a_thread_that_waits_is_read_with_its_switches() {
+    let _program = crate::programs::admit();
     let status = |state: &str| {
         format!(
             "Name:\tread\nState:\t{state}\nvoluntary_ctxt_switches:\t41\nnonvoluntary_ctxt_switches:\t7\n"
@@ -1324,6 +1337,7 @@ fn a_thread_that_waits_is_read_with_its_switches() {
 /// that ends past its last byte not zero, or by two spans the gap holds left apart.
 #[test]
 fn the_bytes_not_zero_are_read_as_spans() {
+    let _program = crate::programs::admit();
     let mut bytes = vec![0u8; 64];
     for at in [3, 4, 10, 40, 63] {
         bytes[at] = 1;
@@ -1341,6 +1355,7 @@ fn the_bytes_not_zero_are_read_as_spans() {
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 #[test]
 fn the_written_bytes_are_listed_by_page() {
+    let _program = crate::programs::admit();
     assert_eq!(
         written_runs(&[(0, 12), (3, 0), (9, 4096)]),
         (4108, String::from("0:12,3:0,9:4096"))
@@ -1353,6 +1368,7 @@ fn the_written_bytes_are_listed_by_page() {
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 #[test]
 fn the_bytes_a_block_wrote_are_counted_on_their_page() {
+    let _program = crate::programs::admit();
     let mut block = vec![0u8; 4 * PAGE];
     let first = (block.as_ptr() as usize).div_ceil(PAGE) * PAGE - block.as_ptr() as usize;
     block[first] = 1;
@@ -1369,6 +1385,7 @@ fn the_bytes_a_block_wrote_are_counted_on_their_page() {
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 #[test]
 fn the_spans_of_a_blocks_pages_are_read_by_offset() {
+    let _program = crate::programs::admit();
     let mut block = vec![0u8; 4 * PAGE];
     let first = (block.as_ptr() as usize).div_ceil(PAGE) * PAGE - block.as_ptr() as usize;
     block[first + 5] = 1;
@@ -1386,6 +1403,7 @@ fn the_spans_of_a_blocks_pages_are_read_by_offset() {
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 #[test]
 fn the_pages_a_block_wrote_are_read_present() {
+    let _program = crate::programs::admit();
     let mut block = vec![0u8; 16 * PAGE];
     for page in [0, 5, 15] {
         block[page * PAGE] = 1;

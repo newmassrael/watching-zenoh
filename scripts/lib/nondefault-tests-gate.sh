@@ -227,8 +227,8 @@ a test that starts the TLS library's memory once for its process, run by lane C1
     # `--ignored` (`pico-session-groups`).
     "wz-capi-pico|files::session_groups_sockets::a_session_in_two_groups_hears_each_and_the_groups_stay_apart|\
 a test that needs a multicast route, run by Layer M with --ignored; this table never passes --ignored"
-    # The C ABI's node beside a REAL zenohd (`tests/it/files/router_node_zenohd_interop.rs`, a
-    # module of the merged target `it`, named by its path there; needs `router-node`; the last
+    # The C ABI's node beside a REAL zenohd (`tests/system/files/router_node_zenohd_interop.rs`, a
+    # module of the target `wz_capi_c_system`, named by its path there; needs `router-node`; the last
     # three also need `advanced` and `group`): `#[ignore]` because it
     # spawns `target/zenohd/zenohd`, which only Layer Z provisions, so a leg of this table, which
     # never passes `--ignored`, would run none of them. Layer Z runs the six with `--ignored`,
@@ -377,6 +377,8 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::an_open_its_peer_never_answers_fails_as_its_time_passes|\
+Layer C1mc's, in its part quick; a run of the model this table would run again"
     "wz-capi-pico|models::a_session_opened_without_its_read_task_is_stepped_by_the_program|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     # The allocations after open counted per operation family (`tests/no_heap_after_open.rs`):
@@ -1418,6 +1420,13 @@ if [[ -n "${WZ_LEGS_TIMES_DIR:-}" ]]; then
     times_dir="$WZ_LEGS_TIMES_DIR"
     [[ "$times_dir" == /* ]] || times_dir="$repo/$times_dir"
     times=(--times "$times_dir/shard-$legs_shard-of-$legs_shards.log")
+fi
+# The record of times is of the hosted machines alone: their shards are what the weights balance, and
+# a row a machine of the fleet for each leg would hold it to no use.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    # shellcheck source=scripts/lib/host-tier.sh
+    source "$here/host-tier.sh"
+    times+=(--timed-tier "$(wz_host_tier)")
 fi
 python3 "$here/nondefault_legs.py" run "${legs_plan[@]}" --repo "$repo" \
     --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/target}" \

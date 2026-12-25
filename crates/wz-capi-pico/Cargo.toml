@@ -2428,7 +2428,9 @@ name = "client_put_heap"
 required-features = ["os-host", "peer", "multi-thread"]
 
 # The tests whose subject is the host itself (`docs/design/system-test-place.md`), a process of
-# their own: the pages a session's open and its faces write.
+# their own: the links a session opens on the host's sockets, in a build with the doors that state
+# them, which states its share of the pools as `wz_capi_pico_it` does, and the pages a session's open
+# and its faces write. Its modules carry the build each is of (`tests/system/main.rs`).
 [[test]]
 name = "wz_capi_pico_system"
 path = "tests/system/main.rs"
