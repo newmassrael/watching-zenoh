@@ -17,6 +17,10 @@
 //! so the record holds two copies of it: a write is lent the one that stands ([`Lent`]), and a
 //! change writes the other and then has it stand ([`Changing`]). A change is refused while a write
 //! still holds what it would write over, so neither waits for the other.
+//!
+//! A copy's schema and attachment lie where a put carries them, among the bytes of the body its puts
+//! are sent with ([`Lent::laid`]): written as the change is made, and copied by each put that brings
+//! nothing of its own.
 
 use core::cell::Cell;
 #[cfg(feature = "publisher-metadata")]
@@ -26,9 +30,11 @@ use core::ptr::NonNull;
 
 use wz_platform::sync::Lock;
 #[cfg(feature = "publisher-metadata")]
+use wz_session_core::lent_push::{lay_put_fields, LaidFields, PUT_FIELDS_MAX, SENDS_LAID_BODIES};
+#[cfg(feature = "publisher-metadata")]
 use wz_session_core::publish_options::WriteBody;
 #[cfg(feature = "publisher-metadata")]
-use wz_session_core::sample::EncodingRef;
+use wz_session_core::sample::{EncodingRef, SampleKind};
 
 #[cfg(feature = "publisher-metadata")]
 use crate::encoding::{z_loaned_encoding_t, EncodingState};
@@ -59,11 +65,13 @@ impl MetadataRoom {
         attachment: 0,
     };
 
-    /// The bytes of one copy's schema and attachment; `None` past what the target can address.
+    /// The bytes of one copy's body, its schema and its attachment among them; `None` past what the
+    /// target can address.
     fn copy_bytes(self) -> Option<usize> {
         usize::try_from(self.schema)
             .ok()?
-            .checked_add(usize::try_from(self.attachment).ok()?)
+            .checked_add(usize::try_from(self.attachment).ok()?)?
+            .checked_add(PUT_FIELDS_MAX)
     }
 
     /// The bytes asked for a record of this room: its fields, and each copy's bytes past them.
@@ -76,6 +84,12 @@ impl MetadataRoom {
 /// alignment.
 const FIELDS_BYTES: usize = size_of::<Fields>() + align_of::<Fields>() - 1;
 
+/// The bytes asked for a record of a publisher declared with room for no schema and no attachment.
+#[cfg(feature = "publisher-metadata")]
+const LEAST_BYTES: usize = FIELDS_BYTES + 2 * PUT_FIELDS_MAX;
+#[cfg(not(feature = "publisher-metadata"))]
+const LEAST_BYTES: usize = FIELDS_BYTES;
+
 /// One copy of a publisher's metadata, beside its bytes.
 #[cfg(feature = "publisher-metadata")]
 #[repr(C)]
@@ -84,6 +98,11 @@ struct Stored {
     lent: Cell<u32>,
     /// Which members it holds ([`Holds`]).
     holds: Cell<u32>,
+    /// The bytes of the body its puts carry, laid from the start of the copy's; zero where a put
+    /// cannot carry them as they are, and is refused as it is made.
+    laid: Cell<usize>,
+    /// Where among the copy's bytes the attachment starts, and how many it is.
+    attachment_at: Cell<usize>,
     attachment_len: Cell<usize>,
     /// The encoding, its schema among the copy's bytes, and the loan of it a program reads
     /// ([`Record::read`]).
@@ -233,7 +252,7 @@ pub(crate) struct MetadataAt {
 #[derive(Clone, Copy)]
 pub(crate) struct Record<'h> {
     fields: &'h Fields,
-    /// Where the copies' bytes start: the first's schema, its attachment, then the second's.
+    /// Where the copies' bytes start: the first's, then the second's.
     #[cfg(feature = "publisher-metadata")]
     bytes: NonNull<u8>,
     held: &'h Lock<()>,
@@ -281,7 +300,7 @@ impl<'h> Record<'h> {
     /// answered none, and where the session has no room for it.
     pub(crate) fn kept_held(held: &crate::session::HeldFilter<'h>) -> Result<Self, ZResult> {
         let lock = SessionValue::in_held(held).ok_or(Z_ERR_GENERIC)?.settings();
-        let at = WriteFilter::keep_room_held(held, FIELDS_BYTES)?;
+        let at = WriteFilter::keep_room_held(held, LEAST_BYTES)?;
         // SAFETY: as in [`Self::of`].
         unsafe { Self::in_room(at, lock) }.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)
     }
@@ -370,8 +389,8 @@ impl<'h> Record<'h> {
         let copy = fields.copy(second);
         let held = |member: u32| copy.holds.get() & member != 0;
         let (attachment, attachment_len) = if held(Holds::ATTACHMENT) {
-            let at = self.attachment_at(second);
-            (at.as_ptr().cast_const(), copy.attachment_len.get())
+            let bytes = self.attachment(second);
+            (bytes.cast::<u8>().as_ptr().cast_const(), bytes.len())
         } else {
             (core::ptr::null(), 0)
         };
@@ -418,25 +437,26 @@ impl<'h> Record<'h> {
         })
     }
 
-    /// Where the second copy's schema starts, or the first's.
+    /// The second copy's bytes, or the first's, where they lie.
     #[cfg(feature = "publisher-metadata")]
-    fn schema_at(&self, second: bool) -> NonNull<u8> {
-        // The room was asked for with twice these bytes past the fields, so each sum holds.
-        let before = if second {
-            self.room().copy_bytes().unwrap_or(0)
-        } else {
-            0
-        };
+    fn copy_at(&self, second: bool) -> NonNull<[u8]> {
+        // The room was asked for with twice these bytes past the fields, so the sum holds.
+        let bytes = self.room().copy_bytes().unwrap_or(0);
         // SAFETY: the copy's bytes lie whole inside the room (`MetadataRoom::record_bytes`).
-        unsafe { self.bytes.add(before) }
+        let start = unsafe { self.bytes.add(if second { bytes } else { 0 }) };
+        NonNull::slice_from_raw_parts(start, bytes)
     }
 
-    /// Where the second copy's attachment starts, or the first's.
+    /// The second copy's attachment, or the first's, where it lies; for a copy that holds one.
     #[cfg(feature = "publisher-metadata")]
-    fn attachment_at(&self, second: bool) -> NonNull<u8> {
-        let schema = usize::try_from(self.room().schema).unwrap_or(0);
-        // SAFETY: as in [`Self::schema_at`].
-        unsafe { self.schema_at(second).add(schema) }
+    fn attachment(&self, second: bool) -> NonNull<[u8]> {
+        let copy = self.fields.copy(second);
+        // SAFETY: it was written there, inside the copy's bytes ([`Changing::write`]).
+        let start = unsafe {
+            let bytes = self.copy_at(second).cast::<u8>();
+            bytes.add(copy.attachment_at.get())
+        };
+        NonNull::slice_from_raw_parts(start, copy.attachment_len.get())
     }
 
     /// What the second copy holds, or the first.
@@ -453,12 +473,7 @@ impl<'h> Record<'h> {
         unsafe {
             Metadata {
                 encoding: held(Holds::ENCODING).then(|| (*copy.state.get()).view()),
-                attachment: held(Holds::ATTACHMENT).then(|| {
-                    core::slice::from_raw_parts(
-                        self.attachment_at(second).as_ptr(),
-                        copy.attachment_len.get(),
-                    )
-                }),
+                attachment: held(Holds::ATTACHMENT).then(|| self.attachment(second).as_ref()),
                 source_info: held(Holds::SOURCE_INFO).then(|| *copy.source_info.get()),
             }
         }
@@ -481,6 +496,26 @@ impl Lent<'_> {
     pub(crate) unsafe fn metadata<'a>(&self) -> Metadata<'a> {
         // SAFETY: the caller's; the copy is lent while this is held.
         unsafe { self.record.metadata(self.second) }
+    }
+
+    /// The body a put that brings nothing of its own carries, laid already, of a publisher whose
+    /// declaration gave it an encoding where `declared`: `None` where the metadata holds none in
+    /// that one's place, where a put cannot carry it as it is, and in a build that sends none so.
+    ///
+    /// # Safety
+    /// As [`Self::metadata`].
+    pub(crate) unsafe fn laid<'a>(&self, declared: bool) -> Option<&'a [u8]> {
+        if !SENDS_LAID_BODIES {
+            return None;
+        }
+        let copy = self.record.fields.copy(self.second);
+        let len = copy.laid.get();
+        if len == 0 || (declared && copy.holds.get() & Holds::ENCODING == 0) {
+            return None;
+        }
+        let bytes = self.record.copy_at(self.second).cast::<u8>();
+        // SAFETY: the caller's; so many were written there, and none are while the copy is lent.
+        Some(unsafe { core::slice::from_raw_parts(bytes.as_ptr(), len) })
     }
 }
 
@@ -509,38 +544,64 @@ impl Changing<'_> {
     ///
     /// # Safety
     /// `change` fits the record's room ([`MetadataChange::fits`]), and its bytes stand for the
-    /// call; they may be what a read of either copy handed ([`Record::read`]).
+    /// call, no part of the copy written; they may be what a read of the one that stands handed
+    /// ([`Record::read`]).
     pub(crate) unsafe fn write(&self, change: MetadataChange<'_>) {
         let record = &self.record;
         // SAFETY: the copy that stands is written by no one while this is the one change begun.
         let next = change.over(unsafe { record.metadata(!self.second) });
+        let mut body = WriteBody::of_kind(SampleKind::Put);
+        next.lay_under(&mut body);
+        let schema = next.encoding.and_then(|encoding| encoding.schema);
+        let (schema_len, attachment_len) = (
+            schema.map_or(0, <[u8]>::len),
+            next.attachment.map_or(0, <[u8]>::len),
+        );
         let copy = record.fields.copy(self.second);
-        let mut holds = 0;
         // SAFETY: the copy written is lent to no write and does not stand, so this alone reaches
-        // it; each run of bytes fits its place (the caller's, or the copy it came from), and is
-        // copied as one that may lie in that place.
-        unsafe {
-            let keep = |bytes: &[u8], at: NonNull<u8>| {
-                core::ptr::copy(bytes.as_ptr(), at.as_ptr(), bytes.len());
-                core::slice::from_raw_parts(at.as_ptr().cast_const(), bytes.len())
-            };
-            if let Some(EncodingRef { packed_id, schema }) = next.encoding {
-                let schema = schema.map(|schema| keep(schema, record.schema_at(self.second)));
-                copy.state
-                    .get()
-                    .write(EncodingState::lent(packed_id, schema));
+        // its bytes, and nothing of the change lies in them (the caller's).
+        let bytes = unsafe { record.copy_at(self.second).as_mut() };
+        let laid = lay_put_fields(bytes, &body);
+        let (len, schema_at, attachment_at) = match laid {
+            Some(LaidFields { len, schema_at }) => {
+                (len, schema_at, len.saturating_sub(attachment_len))
+            }
+            // Kept to be read back alone, one after the other.
+            None => {
+                let runs = schema.into_iter().chain(next.attachment).flatten();
+                bytes
+                    .iter_mut()
+                    .zip(runs)
+                    .for_each(|(kept, byte)| *kept = *byte);
+                (0, 0, schema_len)
+            }
+        };
+        copy.laid.set(len);
+        let mut holds = 0;
+        if let Some(EncodingRef { packed_id, schema }) = next.encoding {
+            let schema = schema.map(|_| {
+                bytes
+                    .get(schema_at..schema_at.saturating_add(schema_len))
+                    .unwrap_or_default()
+            });
+            // SAFETY: the copy is this alone's to write, as above, and the state reads its schema
+            // in the copy's bytes, which it lies beside.
+            unsafe {
+                let state = EncodingState::lent(packed_id, schema);
+                copy.state.get().write(state);
                 (*copy.encoding.get()).handle = copy.state.get().cast();
-                holds |= Holds::ENCODING;
             }
-            if let Some(attachment) = next.attachment {
-                let kept = keep(attachment, record.attachment_at(self.second));
-                copy.attachment_len.set(kept.len());
-                holds |= Holds::ATTACHMENT;
-            }
-            if let Some(info) = next.source_info {
-                copy.source_info.get().write(info);
-                holds |= Holds::SOURCE_INFO;
-            }
+            holds |= Holds::ENCODING;
+        }
+        if next.attachment.is_some() {
+            copy.attachment_at.set(attachment_at);
+            copy.attachment_len.set(attachment_len);
+            holds |= Holds::ATTACHMENT;
+        }
+        if let Some(info) = next.source_info {
+            // SAFETY: as above.
+            unsafe { copy.source_info.get().write(info) };
+            holds |= Holds::SOURCE_INFO;
         }
         copy.holds.set(holds);
     }
@@ -749,6 +810,68 @@ mod tests {
         change(&record, none).expect("it fits");
         assert!(record.with(|fields| record.lend(fields)).is_none());
         assert!(!record.with(Fields::says));
+    }
+
+    /// The body a copy keeps laid is the one its metadata makes, whichever copy stands: nothing of a
+    /// member held no more is left in it, and there is none where the publisher's own encoding is
+    /// missing from it. A schema no put can carry is kept and read back with the attachment beside
+    /// it, laid nowhere, until a change takes it away. Turned red by a body not laid again, by one
+    /// handed out short of the declared encoding, or by a place read as the laid body's.
+    #[cfg(feature = "publisher-metadata")]
+    #[test]
+    fn a_record_keeps_the_body_its_puts_carry() {
+        let held = Lock::new(());
+        let room = MetadataRoom {
+            schema: 300,
+            attachment: 6,
+        };
+        let mut bytes = bytes(room);
+        // SAFETY: the bytes are this frame's, zero, and borrowed no other way meanwhile.
+        let record = unsafe { record(&mut bytes, room, &held) };
+        let typed = |schema| EncodingRef {
+            packed_id: 9 << 1 | 1,
+            schema: Some(schema),
+        };
+        // What the record hands a put of a publisher declared with no encoding, and with one.
+        let laid = || {
+            let lent = record.with(|fields| record.lend(fields)).expect("held");
+            // SAFETY: read while it is lent.
+            [false, true].map(|declared| unsafe { lent.laid(declared) }.map(<[u8]>::to_vec))
+        };
+        let made = |body: &WriteBody<'_>| {
+            let mut run = [0; PUT_FIELDS_MAX + 16];
+            let made = lay_put_fields(&mut run, body).expect("room for it");
+            SENDS_LAID_BODIES.then(|| run[..made.len].to_vec())
+        };
+        let attached = MetadataChange {
+            attachment: Some(Some(b"sealed")),
+            ..MetadataChange::default()
+        };
+        change(&record, attached).expect("it fits");
+        let mut body = WriteBody::of_kind(SampleKind::Put);
+        body.attachment = Some(b"sealed");
+        assert_eq!(laid(), [made(&body), None], "no encoding in it");
+        let encoded = |encoding| MetadataChange {
+            encoding: Some(encoding),
+            ..MetadataChange::default()
+        };
+        for schema in [&b"utf8"[..], b"b"] {
+            change(&record, encoded(Some(typed(schema)))).expect("it fits");
+            body.encoding = Some(typed(schema));
+            assert_eq!(laid(), [made(&body), made(&body)]);
+        }
+        let long = [b'l'; 300];
+        change(&record, encoded(Some(typed(&long)))).expect("it fits");
+        assert_eq!(laid(), [None, None], "no put carries it");
+        let lent = record.with(|fields| record.lend(fields)).expect("held");
+        // SAFETY: read while it is lent.
+        let kept = unsafe { lent.metadata() };
+        assert_eq!(kept.encoding, Some(typed(&long)));
+        assert_eq!(kept.attachment, Some(&b"sealed"[..]));
+        drop(lent);
+        change(&record, encoded(None)).expect("it fits");
+        body.encoding = None;
+        assert_eq!(laid(), [made(&body), None], "laid again without it");
     }
 
     /// A change waits for no write and writes over none: one made while a write is sent with what

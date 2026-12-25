@@ -9187,6 +9187,7 @@ fn groups_up<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallba
 fn link_times(config: &CoopConfig) -> LinkTimes {
     LinkTimes {
         open_timeout_ms: config.open_timeout_ms,
+        open_counts: wz_session_core::link_life::OpenCounts::of(config.wire_dialect),
         redial_ms: config.redial_ms,
         dial_look_ms: DIAL_LOOK_MS,
         accept_timeout_ms: config.timeouts.accepting_inactivity_ms,
@@ -27243,7 +27244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: FilterId,
         payload: &wz_session_core::byte_run::RunRef<'_>,
         facts: &wz_session_core::session_tables::FilterFacts,
-        own: &wz_session_core::publish_options::WriteOwn<'_>,
+        own: &wz_session_core::publish_options::KeptOwn<'_>,
     ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
         Session::publish_kept_own(self, filter, payload, facts, own)
     }

@@ -626,18 +626,6 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.read_out_turn(now_us, waits)
     }
 
-    fn keeps_input(&self) -> bool {
-        self.0.keeps_input()
-    }
-
-    fn keep(&self) {
-        self.0.keep();
-    }
-
-    fn read_on(&self) {
-        self.0.read_on();
-    }
-
     fn leave_lent(&self) -> bool {
         self.0.leave_lent()
     }

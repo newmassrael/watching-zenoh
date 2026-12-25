@@ -65,6 +65,7 @@ use crate::prelude::*;
 
 use wz_session_core::caps;
 use wz_session_core::group_locator::{read_udp_endpoint, PairRule, UdpEndpoint};
+use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 use wz_session_core::scouting_host::{
     MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
@@ -845,10 +846,17 @@ fn scouted_address(locator: &UdpEndpoint<'_>) -> (core::net::IpAddr, u16) {
 /// scout on finds nobody, and the open answers `_Z_ERR_SCOUT_NO_RESULTS` at once, as zenoh-pico's
 /// open answers a lookup that returned no Hello (`vendor/zenoh-pico/src/net/session.c` @
 /// `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
-pub(crate) fn look_ask(
+///
+/// The walk's source of endpoints is written at `at`, the engine's config's own place of it.
+// Out of line: only a config that names no locator is opened on a lookup, and the place its group's
+// locator is read into would stand in the open's frame of every other, as its answer would.
+#[cold]
+#[inline(never)]
+pub(crate) fn look_ask<'p>(
     cfg: &ConfigState,
     policy: &SessionPolicy,
-) -> Result<wz_capi_coop::look_up::LookAsk, ZResult> {
+    at: ValuePlace<'p, wz_capi_coop::DialFrom>,
+) -> Result<ValueWritten<'p, wz_capi_coop::DialFrom>, ZResult> {
     let read = ScoutConfig::read(Some(cfg), None)?;
     let locator = scouting_locator(read.locator).ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)?;
     // A test that stands up a scouting group of its own looks there.
@@ -856,28 +864,30 @@ pub(crate) fn look_ask(
     let port = crate::scout_world::lookup().unwrap_or(LOOKUP);
     #[cfg(not(test))]
     let port = LOOKUP;
-    Ok(wz_capi_coop::look_up::LookAsk {
-        port,
-        scout: ScoutAsk::under(
-            scouted_address(&locator),
-            read.what,
-            None,
-            read.budget_ms,
-            policy,
-        ),
-        sockets: wz_capi_coop::look_up::LookSockets {
-            interface: locator.iface().map(alloc::string::String::from),
-            ttl: None,
-            loopback: policy.multicast_loopback(),
+    Ok(at.write(wz_capi_coop::DialFrom::LookedUp(
+        wz_capi_coop::look_up::LookAsk {
+            port,
+            scout: ScoutAsk::under(
+                scouted_address(&locator),
+                read.what,
+                None,
+                read.budget_ms,
+                policy,
+            ),
+            sockets: wz_capi_coop::look_up::LookSockets {
+                interface: locator.iface().map(alloc::string::String::from),
+                ttl: None,
+                loopback: policy.multicast_loopback(),
+            },
+            names_session: true,
+            asks_again: false,
+            after_loss: policy.lookup_after_loss(),
+            // A pico session's open states no runtime limit of its own: it opens under the build's.
+            dials: wz_capi_coop::look_up::LookAsk::dials_under(
+                &wz_session_core::limits::RuntimeLimits::defaults(),
+            ),
         },
-        names_session: true,
-        asks_again: false,
-        after_loss: policy.lookup_after_loss(),
-        // A pico session's open states no runtime limit of its own: it opens under the build's.
-        dials: wz_capi_coop::look_up::LookAsk::dials_under(
-            &wz_session_core::limits::RuntimeLimits::defaults(),
-        ),
-    })
+    )))
 }
 
 /// Active multicast scouting (pico `z_scout`).
@@ -966,8 +976,8 @@ pub unsafe extern "C" fn zext_scout_storage_size(
 /// storage is the program's again. It answers as `z_scout` does, and `Z_ERR_NULL` for a null
 /// `storage`, `Z_EINVAL` for storage not aligned to 16 and `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a
 /// `len` under what `zext_scout_storage_size` answers for the config, each before anything is
-/// sent or written at `storage`; the config and the closure are consumed on every answer but
-/// `Z_EINVAL` for either null, as `z_scout` consumes them.
+/// sent or written at `storage`; the config and the closure are consumed on every answer, as
+/// `z_scout` consumes them.
 ///
 /// # Safety
 /// As `z_scout`'s; `storage` is null or `len` writable bytes nothing else reaches during the call.
@@ -985,7 +995,7 @@ pub unsafe extern "C" fn zext_scout_in(
 }
 
 /// The body of `z_scout` and `zext_scout_in`: the scout over the window laid in `storage`,
-/// `config` and `callback` consumed on every answer but `Z_EINVAL` for either null.
+/// `config` and `callback` consumed on every answer.
 ///
 /// # Safety
 /// `config` and `callback` are null or live moved values; `options` is null or live.
@@ -996,7 +1006,9 @@ unsafe fn scout_lent(
     storage: Option<Lent<'_>>,
 ) -> ZResult {
     if config.is_null() || callback.is_null() {
-        return crate::result::Z_EINVAL;
+        crate::z_config_drop(config);
+        z_closure_hello_drop(callback);
+        return crate::result::Z_ERR_NULL;
     }
     // Take the closure APART first, exactly as upstream does: the context is
     // lifted out and the slot nulled, so the `drop` this function runs at the
@@ -1241,14 +1253,24 @@ mod tests {
             let mut cfg = ConfigState::default();
             cfg.insert(Z_CONFIG_MULTICAST_LOCATOR_KEY, locator);
             assert_eq!(
-                look_ask(&cfg, &SessionPolicy::defaults()).err(),
+                look_ask(
+                    &cfg,
+                    &SessionPolicy::defaults(),
+                    ValuePlace::new(&mut core::mem::MaybeUninit::uninit())
+                )
+                .err(),
                 Some(crate::result::Z_ERR_SCOUT_NO_RESULTS),
                 "{locator}"
             );
         }
         let cfg = ConfigState::default();
         assert!(
-            look_ask(&cfg, &SessionPolicy::defaults()).is_ok(),
+            look_ask(
+                &cfg,
+                &SessionPolicy::defaults(),
+                ValuePlace::new(&mut core::mem::MaybeUninit::uninit())
+            )
+            .is_ok(),
             "the control: the default group is looked up on"
         );
     }
@@ -1424,7 +1446,12 @@ mod tests {
         let mut cfg = ConfigState::default();
         cfg.insert(Z_CONFIG_SCOUTING_TIMEOUT_KEY, "250ms");
         assert_eq!(
-            look_ask(&cfg, &SessionPolicy::defaults()).err(),
+            look_ask(
+                &cfg,
+                &SessionPolicy::defaults(),
+                ValuePlace::new(&mut core::mem::MaybeUninit::uninit())
+            )
+            .err(),
             Some(crate::result::Z_EINVAL)
         );
     }
@@ -1561,6 +1588,47 @@ mod tests {
                 "the policy moves the rules alone"
             );
         }
+    }
+
+    /// A scout handed no config or no closure answers `Z_ERR_NULL` and lets go of the other, the
+    /// config's place given back and the closure's drop run once. Turned red by a refusal that
+    /// leaves either with the caller.
+    #[test]
+    fn a_scout_handed_a_null_lets_go_of_the_other() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        unsafe extern "C" fn count_drop(context: *mut c_void) {
+            (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
+        }
+
+        let drops = AtomicUsize::new(0);
+        let mut closure = z_moved_closure_hello_t {
+            _this: z_owned_closure_hello_t {
+                context: &drops as *const AtomicUsize as *mut c_void,
+                call: None,
+                drop: Some(count_drop),
+            },
+        };
+        let mut config = crate::abi::z_moved_config_t {
+            _this: crate::abi::z_owned_config_t {
+                handle: Box::into_raw(Box::new(ConfigState::default())) as *mut c_void,
+                _pad: [core::ptr::null_mut(); 3],
+            },
+        };
+        // SAFETY: each value is null or a live local, which `z_scout` consumes.
+        let answered = unsafe {
+            (
+                z_scout(core::ptr::null_mut(), &mut closure, core::ptr::null()),
+                z_scout(&mut config, core::ptr::null_mut(), core::ptr::null()),
+            )
+        };
+        assert_eq!(
+            answered,
+            (crate::result::Z_ERR_NULL, crate::result::Z_ERR_NULL)
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "the drop ran once");
+        assert!(closure._this.drop.is_none(), "the closure was taken");
+        assert!(config._this.handle.is_null(), "the config was taken");
     }
 
     /// `z_scout` with a stated id the open refuses answers `Z_EINVAL` before it scouts: the
