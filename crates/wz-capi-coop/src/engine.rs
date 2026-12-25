@@ -11430,13 +11430,13 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     }
     #[cfg(feature = "app-transport")]
     let program_links = if holds.links.program_queues {
-        shape.program_links()
+        shape.program_links(limits.app_link_queue_bytes())
     } else {
         None
     };
     #[cfg(wz_queues_parted)]
     if let Some(links) = program_links {
-        plan.lay_program_rows(links, limits.app_link_queue_bytes());
+        plan.lay_program_rows(links);
     }
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(sets, holds.face_row);
@@ -11474,7 +11474,7 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_program_queues();
     #[cfg(all(feature = "app-transport", not(wz_queues_parted)))]
     if let Some(links) = program_links {
-        plan.lay_program_rows(links, limits.app_link_queue_bytes());
+        plan.lay_program_rows(links);
     }
     // The head is whole, so what lies past it is placed by its length.
     #[cfg(wz_links_lent)]

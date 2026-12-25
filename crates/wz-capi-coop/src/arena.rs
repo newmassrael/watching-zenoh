@@ -2398,7 +2398,7 @@ pub(crate) struct ProgramLinks {
     /// The rows that hold none, one for each endpoint it listens on.
     bare: Count,
     /// The bound each queue holds (`APP_LINK_QUEUE_BYTES`), of rows the plan laid out
-    /// ([`Self::queue`]).
+    /// ([`Self::links`]).
     held_to: Count,
     rows_at: At,
     #[cfg(wz_queues_parted)]
@@ -2421,23 +2421,27 @@ impl ProgramLinks {
         further_at: At::START,
     };
 
-    /// The bound of each row's queue: `None` where the plan laid out no row, as for a session whose
-    /// links keep none.
-    const fn queue(&self) -> Option<Quota> {
+    /// The rows the plan laid out: `None` where it laid out none, as for a session whose links keep
+    /// none.
+    const fn links(&self) -> Option<QueueRows> {
         if self.rows.is_none() && self.bare.is_none() {
             return None;
         }
-        Some(Quota::at_most(self.held_to.get()))
+        Some(QueueRows::of(
+            self.rows.get(),
+            self.bare.get(),
+            Quota::at_most(self.held_to.get()),
+        ))
     }
 
     /// The links past the first and the bytes of each one's queue: none where the plan laid out no
     /// queue for one.
     #[cfg(wz_queues_parted)]
     pub(crate) const fn further(&self) -> (usize, usize) {
-        match self.queue() {
-            Some(queue) if self.rows.get() > 1 => (
-                self.rows.get().saturating_sub(1),
-                LentQueues::row_bytes(queue),
+        match self.links() {
+            Some(links) if links.rows > 1 => (
+                links.rows.saturating_sub(1),
+                LentQueues::row_bytes(links.queue),
             ),
             _ => (0, 0),
         }
@@ -2452,8 +2456,7 @@ impl ProgramLinks {
         laid: &Laid,
         #[cfg(wz_queues_parted)] apart: Option<&'static dyn LinkQueueMemory>,
     ) -> Option<LentQueues> {
-        let (rows, bare) = Count::both((self.rows, self.bare));
-        let queue = self.queue()?;
+        let links = self.links()?;
         #[cfg(wz_queues_parted)]
         {
             let base = laid.span(self.rows_at, LentQueues::parted_bytes(links)?);
@@ -3634,18 +3637,17 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// takes, lie past the rows, or in rows of their own where a memory may give a link its own
     /// (`wz_queues_parted`) ([`Self::lay_program_queues`]). A bound of none lays out nothing. Laid out once, at the open, the plan not settled.
     #[cfg(feature = "app-transport")]
-    pub(crate) const fn lay_program_rows(&mut self, links: (usize, usize), queue: Quota) {
-        let (rows, bare) = links;
+    pub(crate) const fn lay_program_rows(&mut self, links: QueueRows) {
         #[cfg(wz_queues_parted)]
-        let bytes = LentQueues::parted_bytes(rows, bare, queue);
+        let bytes = LentQueues::parted_bytes(links);
         #[cfg(not(wz_queues_parted))]
-        let bytes = LentQueues::bytes(rows, bare, queue);
-        match (bytes, queue.most()) {
+        let bytes = LentQueues::bytes(links);
+        match (bytes, links.queue.most()) {
             (Some(0), _) => {}
             (Some(bytes), Some(most)) => {
                 self.laid.places.program_links = ProgramLinks {
-                    rows: self.held(rows),
-                    bare: self.held(bare),
+                    rows: self.held(links.rows),
+                    bare: self.held(links.bare),
                     held_to: self.held(most),
                     rows_at: self.put(ArenaPart::ProgramLinkRows, 1, bytes),
                     ..ProgramLinks::NONE
@@ -3662,8 +3664,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// ([`Self::reserved_over`]), and every row before it stands.
     #[cfg(wz_queues_parted)]
     pub(crate) const fn lay_program_queues(&mut self) {
-        let laid = self.laid.places.program_links;
-        if let (Some(queue), false) = (laid.queue(), laid.rows.is_none()) {
+        if let Some(QueueRows {
+            rows: 1.., queue, ..
+        }) = self.laid.places.program_links.links()
+        {
             self.laid.places.program_links.first_at =
                 self.put(ArenaPart::FirstLinkQueue, 1, LentQueues::row_bytes(queue));
         }
@@ -5325,16 +5329,16 @@ impl PlanShape {
         }
     }
 
-    /// The rows a table of a program's links takes: one that holds a queue for each link and group the
-    /// session may hold, and one of no queue for each endpoint it listens on. `None` past the address
-    /// space.
+    /// The rows a table of a program's links takes, each queue held to `queue`: one for each link and
+    /// group the session may hold, and one of no queue for each endpoint it listens on. `None` past
+    /// the address space.
     #[cfg(feature = "app-transport")]
-    pub(crate) const fn program_links(&self) -> Option<(usize, usize)> {
+    pub(crate) const fn program_links(&self, queue: Quota) -> Option<QueueRows> {
         let Some(links) = self.links() else {
             return None;
         };
         match links.checked_add(self.groups) {
-            Some(rows) => Some((rows, self.listens)),
+            Some(rows) => Some(QueueRows::of(rows, self.listens, queue)),
             None => None,
         }
     }
@@ -6483,8 +6487,8 @@ mod tests {
 
     /// Lay out on `plan` everything an open lays out of the links over a program's transport.
     #[cfg(feature = "app-transport")]
-    fn lay_program_links(plan: &mut ArenaPlan, links: (usize, usize), queue: Quota) {
-        plan.lay_program_rows(links, queue);
+    fn lay_program_links(plan: &mut ArenaPlan, links: QueueRows) {
+        plan.lay_program_rows(links);
         #[cfg(wz_queues_parted)]
         {
             plan.lay_program_queues();
@@ -6518,16 +6522,16 @@ mod tests {
     fn a_plan_lays_out_the_rows_and_the_queues_of_a_programs_links() {
         let queue = Quota::at_most(64);
         let mut unbounded = empty_plan();
-        lay_program_links(&mut unbounded, (3, 1), Quota::UNBOUNDED);
+        lay_program_links(&mut unbounded, QueueRows::of(3, 1, Quota::UNBOUNDED));
         assert_eq!(unbounded.rows().count(), 0, "a bound of none");
         assert!(lent_program_links(&unbounded, &AllocatorMemory).is_none());
         let mut past = empty_plan();
-        lay_program_links(&mut past, (usize::MAX, 1), queue);
+        lay_program_links(&mut past, QueueRows::of(usize::MAX, 1, queue));
         assert_eq!(past.rows().count(), 0, "rows past the address space");
         assert!(past.refused.is_some(), "refused by the plan");
 
         let mut plan = empty_plan();
-        lay_program_links(&mut plan, (3, 1), queue);
+        lay_program_links(&mut plan, QueueRows::of(3, 1, queue));
         let laid: alloc::vec::Vec<_> = plan
             .rows()
             .map(|row| (row.name, row.count, row.entry_bytes))
@@ -6561,7 +6565,7 @@ mod tests {
         let lent = lent_program_links(&plan, &AllocatorMemory).expect("a table laid out");
         assert_eq!(lent.links(), QueueRows::of(3, 1, queue));
         let mut alone = empty_plan();
-        lay_program_links(&mut alone, (1, 0), queue);
+        lay_program_links(&mut alone, QueueRows::of(1, 0, queue));
         assert_eq!(
             alone
                 .rows()
@@ -6584,8 +6588,10 @@ mod tests {
         let shape = PlanShape::listening(0, faces, pending, 1024, &policy);
         let mut plan = ArenaPlan::planned(shape, &limits).expect("the build's limits are laid out");
         if keep {
-            let links = shape.program_links().expect("within the address space");
-            lay_program_links(&mut plan, links, limits.app_link_queue_bytes());
+            let links = shape
+                .program_links(limits.app_link_queue_bytes())
+                .expect("within the address space");
+            lay_program_links(&mut plan, links);
         }
         plan
     }
@@ -6603,12 +6609,12 @@ mod tests {
         let apart = HostPages.link_queues().is_some();
         assert!(apart, "a host's pages give each further link its queue");
         let links = *kept.places().program_links();
-        let queue = links.queue().expect("the build bounds a link's queue");
+        let rows = links.links().expect("the build bounds a link's queue");
         assert!(
             links.further().0 > 0,
             "CONTROL: the limits admit further links"
         );
-        let table = LentQueues::parted_bytes(links.rows.get(), links.bare.get(), queue)
+        let table = LentQueues::parted_bytes(rows)
             .and_then(Arena::span)
             .expect("the rows");
         let first = Arena::span(LentQueues::row_bytes(rows.queue)).expect("a queue");
@@ -6651,7 +6657,7 @@ mod tests {
     fn a_plan_lends_its_links_over_an_arena_with_no_further_queue() {
         let queue = Quota::at_most(64);
         let mut plan = empty_plan();
-        lay_program_links(&mut plan, (3, 1), queue);
+        lay_program_links(&mut plan, QueueRows::of(3, 1, queue));
         let lent = lent_program_links(&plan, &HostPages).expect("a table laid out");
         assert_eq!(lent.links(), QueueRows::of(3, 1, queue));
         assert_eq!(
