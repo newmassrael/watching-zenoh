@@ -76,6 +76,11 @@ pub const ALLOWED: &[Site] = &[
         "creator: resolves the snapshot (build defaults until a run-time document is read)",
     ),
     Site::new(
+        "crates/wz-capi-coop/src/engine.rs",
+        "OPEN_ROWS_HELD",
+        "a build-time check of the rows an open writes ahead of its face's row, on the layout of the build's own policy; it runs as the engine is compiled, before any session hands a snapshot",
+    ),
+    Site::new(
         "crates/wz-open-plan/src/open_plan.rs",
         "resolve_snapshot",
         "creator: the snapshots the document's zext member resolved, else the build defaults",
