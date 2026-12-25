@@ -6622,10 +6622,13 @@ def gate_reads(tree, gate: str, selftest: bool = False) -> tuple[bool, list[str]
 
 class _Way(NamedTuple):
     """One reading of a text by a walk, and the reading that led to it, None where the walk began:
-    `names` are the module's names or the shell's function this reading is of, none for a whole text."""
+    `names` are the module's names or the shell's function this reading is of, none for a whole text.
+    `used` is every name a module was read for then, those other importers asked for among them, which
+    `_asked_way` narrows to the one that led on; None for a text run."""
     path: str
     names: tuple[str, ...] = ()
     before: _Way | None = None
+    used: frozenset[str] | None = None
 
     def said(self) -> str:
         """The readings up to the walk's start, each as its text and the names it was read for. A
@@ -6665,18 +6668,50 @@ def _lines_said(text: str, said: str) -> list[int]:
     return found
 
 
-def _unread(tree, r: _Reach) -> list[str]:
+def _asked_way(ctx: Ctx, r: _Reach, way: _Way | None, to: tuple[str, str | None] | None = None,
+               seen: frozenset[tuple[str, str]] = frozenset()) -> _Way | None:
+    """`way` with each module on it read for the one name that leads to the text after it (`to`, and
+    the name asked of that one), and led to by the first importer that asks for that name. The walk
+    reads a module for the names of every importer so far at once, so the reading alone would name
+    an importer that has nothing to do with the call."""
+    if way is None:
+        return None
+    if way.used is None or to is None:
+        return way._replace(before=_asked_way(ctx, r, way.before, (way.path, None), seen))
+    text = ctx.tree.text(way.path) or ""
+
+    def leads(name: frozenset[str]) -> bool:
+        got = names_in(text, posixpath.dirname(way.path), ctx.tree, ctx.dirs, "python", None, name)
+        for part in (got, *(p for _, p in got.pending)):
+            asked = part.imported.get(to[0], frozenset())
+            if to[0] in part.scripts or asked is None or (to[0] in part.imported and (to[1] is None or to[1] in asked)):
+                return True
+        return False
+
+    if not leads(frozenset()):
+        for name in sorted(way.used):
+            if (way.path, name) not in seen and leads(frozenset((name,))):
+                before = r.asked.get((way.path, name), way.before)
+                return _Way(way.path, (name,),
+                            _asked_way(ctx, r, before, (way.path, name), seen | {(way.path, name)}))
+    # Loading the module leads on whatever it is read for, or no one name does.
+    return _Way(way.path, (), _asked_way(ctx, r, way.before, (way.path, None), seen))
+
+
+def _unread(ctx: Ctx, r: _Reach) -> list[str]:
     """Each thing the walk could not read, with the file and the lines it is at and the way the walk
-    came there (`_Way`): a reason that leaves them out sends its reader to look for the one call
-    among every script the unit reaches. The way is that reading's own, not the first to reach the
-    text (`_Reach.via`): a module is read again for each name another importer uses."""
+    came there (`_asked_way`): a reason that leaves them out sends its reader to look for the one
+    call among every script the unit reaches."""
+    tree = ctx.tree
     out: list[str] = []
     for why, way, said in r.unresolved:
         where = way.path
         lines = _lines_said(tree.text(where) or "", said) if where in tree.entries else []
         place = where + (":" + ",".join(map(str, lines[:3])) + (",..." if len(lines) > 3 else "") if lines
                          else f" ({' '.join(said.split())})" if said else "")
-        out.append(f"{why}, at {place}" + (f" <- {way.before.said()}" if way.before else ""))
+        with git_tree.unrecorded():
+            came = _asked_way(ctx, r, way)
+        out.append(f"{why}, at {place}" + (f" <- {came.before.said()}" if came.before else ""))
     return out
 
 
@@ -6720,6 +6755,8 @@ class _Reach:
         #: one), by workspace
         self.tested: dict[str, dict[str, frozenset[str] | None]] = {}
         self.unresolved: list[_Unread] = []
+        #: of each (module path, name), the reading of the first importer that asks for it
+        self.asked: dict[tuple[str, str], _Way] = {}
         #: each cargo call this reader read, as (workspace, subcommand, packages, features or None
         #: for every one, with the default set, dev) (`form`): each is one resolution of features,
         #: which the lane's merged `asks` are not
@@ -7188,14 +7225,15 @@ def _apply_named(ctx: Ctx, r: _Reach, named: Named, kind: str, text: str, way: _
         before = r.names_read.get(key)
         if before is not None and names <= before:
             continue
-        new = tuple(sorted(names - (before or frozenset())))
+        for name in names:
+            r.asked.setdefault((path, name), way)
         names = names if before is None else before | names
         r.names_read[key] = names
         r.scripts[path] = tree.entries[path].oid
         if sub != "code":
             r.via.setdefault(path, where)
         queue.append(((tree.read(path) or b"").decode("utf-8", "replace"), posixpath.dirname(path),
-                      sub, path, None, names, where, "", _Way(path, new, way)))
+                      sub, path, None, names, where, "", _Way(path, (), way, names)))
 
 
 def _translated(tree, where: str, base: str, conds: frozenset) -> frozenset | None:
@@ -7558,7 +7596,7 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         links.update(format_links)
     # A declaration of what the lane builds stands for the calls this reader cannot read.
     if r.unresolved and not (entry.packages or entry.legs):
-        opaque.extend(_unread(tree, r))
+        opaque.extend(_unread(ctx, r))
     made = _built(ctx, builds, r.asks, files)
     built, named, views, lock = made.paths, made.named, dict(made.views), made.lock
     links.update(made.links)
@@ -8564,7 +8602,7 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
         for root, key in got:
             r.build(root, key, lane_graph.EVERY_FEATURE)
     if r.unresolved and entry is None:
-        opaque.extend(_unread(tree, r))
+        opaque.extend(_unread(ctx, r))
     files, links = set(r.files), dict(r.links)
     for d in r.named_dirs:
         for p in tree.under(d):
@@ -8742,7 +8780,7 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     if r.unresolved or r.builds or r.runs_runci or r.environ:
         built = sorted({k for keys in r.builds.values() for k in keys})
         UNKEYED[refused] = "; ".join(
-            ([_unread(tree, r)[0] + (f" (and {len(r.unresolved) - 1} more)" if len(r.unresolved) > 1 else "")]
+            ([_unread(ctx, r)[0] + (f" (and {len(r.unresolved) - 1} more)" if len(r.unresolved) > 1 else "")]
              if r.unresolved else [])
             + ([f"it builds {', '.join(built[:3])}" + (f" and {len(built) - 3} more" if len(built) > 3 else "")]
                if built else [])
@@ -9875,6 +9913,10 @@ def selftest() -> int:
             expect("the way named is the reading's own, with the names each module is read for",
                    len(why_two) == 1
                    and "far.sh:3 <- scripts/tool.py for build <- scripts/build.py <- scripts/job.sh" in why_two[0], why_two)
+            # Red if the importer named is the last of several to ask the module for anything.
+            back = fxj.commit({"scripts/job.sh": "python3 scripts/build.py\npython3 scripts/word.py\n"})
+            why_back = record(fxj.root, back, job_unit("w.yml", "plain"))["opaque"]
+            expect("the way does not change with the order the importers are read in", why_back == why_two, why_back)
             fxj.commit({"scripts/job.sh": "cat docs/notes/a.md\n", "scripts/far.sh": None, "scripts/word.py": None,
                         "scripts/build.py": None, "scripts/tool.py": None})
             jobs_at = [job_unit("w.yml", j) for j in ("plain", "win", "computed")]
