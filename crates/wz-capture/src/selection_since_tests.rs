@@ -630,7 +630,7 @@ pub(crate) fn init_wire(zid: &[u8]) -> Vec<u8> {
 }
 
 /// A stream message: its length as a little-endian u16, then the message.
-fn framed(message: &[u8]) -> Vec<u8> {
+pub(crate) fn framed(message: &[u8]) -> Vec<u8> {
     let mut out = (message.len() as u16).to_le_bytes().to_vec();
     out.extend_from_slice(message);
     out
@@ -741,15 +741,20 @@ impl Reconnecting {
     /// The packet that carries `message` on connection `n`, after what its
     /// sender sent on it before.
     pub(crate) fn packet(&mut self, n: u8, from_low: bool, message: &[u8]) -> Vec<u8> {
+        self.segment(n, from_low, &framed(message))
+    }
+
+    /// The packet that carries `bytes` of connection `n`'s stream, after what
+    /// its sender sent on it before.
+    pub(crate) fn segment(&mut self, n: u8, from_low: bool, bytes: &[u8]) -> Vec<u8> {
         let port = 40_000 + u16::from(n);
-        let wire = framed(message);
         let seq = self.next.entry((port, from_low)).or_insert(0);
         let packet = if from_low {
-            tcp_packet_on(port, *seq, &wire)
+            tcp_packet_on(port, *seq, bytes)
         } else {
-            tcp_packet_reverse_on(port, *seq, &wire)
+            tcp_packet_reverse_on(port, *seq, bytes)
         };
-        *seq += wire.len() as u32;
+        *seq += bytes.len() as u32;
         packet
     }
 

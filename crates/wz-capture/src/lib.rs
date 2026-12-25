@@ -303,6 +303,10 @@ mod selection_since_tests;
 // front of the datagram flows it holds.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod list_moves_tests;
+// The same readings, over messages that become readable after ones that sort
+// behind them.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod late_order_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod window_tests;
 // A map that is cheap to copy while it is being grown, which is what lets a plane
