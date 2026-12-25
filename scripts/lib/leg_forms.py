@@ -2445,9 +2445,11 @@ def selftest() -> None:
     unlinted = MemoryTree(trees)
     assert linted(unlinted, lane_graph.workspaces(unlinted)) == set(homes)
     ours = GitTree(Path(__file__).resolve().parents[2], "HEAD")
-    # Red if a script of this tree says its lint in a way the reader does not follow.
-    lints = linted(ours, lane_graph.workspaces(ours))
-    assert {"", "crates/wz-fuzz", "deploy/host-slot-node"} <= lints and "conformance/patch-control" not in lints, lints
+    # Red if a script of this tree says its lint in a way the reader does not follow: it then answers every workspace,
+    # and with them one put beside this tree's that no script can name.
+    none = {"none/Cargo.toml": homes["a"].replace("pa", "of-no-lane"), "none/Cargo.lock": lock.format("of-no-lane")}
+    lints = linted(ours, {**lane_graph.workspaces(ours), **lane_graph.workspaces(MemoryTree(none))})
+    assert {"", "crates/wz-fuzz", "deploy/host-slot-node"} <= lints and "none" not in lints, lints
     # Red if a build script of this tree that states a cfg, or a word another reads, is one no form can be asked of. The
     # session core's was, from 2026-12-17 to 2026-12-25: 196 conditions of one landing were UNKNOWN, and it broke a form
     # no one compiled.
