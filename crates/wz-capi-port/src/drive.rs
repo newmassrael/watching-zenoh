@@ -166,7 +166,8 @@ pub trait SessionDrive: Send + Sync + 'static {
     fn read_task_is_running(&self) -> bool;
 
     /// Read what the session's links hold and dispatch it (zenoh-pico `zp_read`); with
-    /// `single`, one message at most.
+    /// `single`, one batch of a link or one datagram at most, in a session its program alone reads
+    /// (one built without threads).
     fn read(&self, single: bool) -> Result<(), SessionClosed>;
 
     /// Send a keep-alive on each link now (zenoh-pico `zp_send_keep_alive`).

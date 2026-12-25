@@ -412,7 +412,7 @@ pub type FaceId = u64;
 
 /// The write filters' rows at the build's bound of them: a publisher's and a querier's each, and
 /// the one each matching listener declared on a key judges through.
-pub type FilterSlots<T> = SlotRows<
+pub type FilterSlots<T, E = ()> = SlotRows<
     T,
     {
         let publishers = caps::MAX_PUBLISHERS;
@@ -420,6 +420,8 @@ pub type FilterSlots<T> = SlotRows<
         let matching = caps::MAX_MATCHING_LISTENERS;
         publishers.saturating_add(queriers).saturating_add(matching)
     },
+    (),
+    E,
 >;
 
 /// The build's bound of the write filters, the rows of their table ([`FilterSlots`]).
@@ -432,7 +434,7 @@ pub const FILTER_ROWS: usize = FilterSlots::<()>::ROWS;
 /// subscriber kinds as one subscription row
 /// (`vendor/zenoh-pico/src/session/subscription.c` @
 /// `_z_subscription_rc_t _z_register_subscription(_z_session_t *zn, _z_subscriber_kind_t kind`).
-pub type SubscriberSlots<T> = SlotRows<
+pub type SubscriberSlots<T, E = ()> = SlotRows<
     T,
     {
         let subscriptions = caps::MAX_SUBSCRIPTIONS;
@@ -451,6 +453,8 @@ pub type SubscriberSlots<T> = SlotRows<
             })
             .saturating_add(matching)
     },
+    (),
+    E,
 >;
 
 /// The build's bound of the one table of entities, the rows of its table ([`SubscriberSlots`]).
@@ -3337,12 +3341,13 @@ impl EndedGets {
 }
 
 /// The key expression declarations' table.
-pub type Keyexprs<P> = SlotMap<
+pub type Keyexprs<F, P> = SlotMap<
     kind::Keyexpr,
     KeyDeclarationRow<<P as Storage>::Key>,
     { caps::MAX_DECLARED_KEYEXPRS },
     P,
     KeyexprHead<<P as Storage>::KeyLen>,
+    told::KeyexprTail<F, P>,
 >;
 /// The callback of a row of the one table of entities of a build's tables, the kind its variant.
 pub type ListenerCallback<F> = Listener<
@@ -3358,10 +3363,11 @@ pub type SubscriberCallback<F> = Latched<ListenerCallback<F>, <F as RowCallbacks
 /// A row of the subscribers' one table of a build's tables.
 pub type Subscriber<F, P> = SubscriberRow<<P as Storage>::Key, SubscriberCallback<F>>;
 /// The subscribers' one table: the subscribers and the liveliness subscribers.
-pub type Subscribers<F, P> = SlotMap<kind::Subscriber, Subscriber<F, P>, SUBSCRIBER_ROWS, P>;
+pub type Subscribers<F, P> =
+    SlotMap<kind::Subscriber, Subscriber<F, P>, SUBSCRIBER_ROWS, P, (), told::EntityTail<F, P>>;
 /// The write filters' table where the tables keep one.
 pub type WriteFiltersKept<F, P> =
-    <<F as RowCallbacks>::FilterPresence as Presence>::Table<WriteFilters<P>>;
+    <<F as RowCallbacks>::FilterPresence as Presence>::Table<WriteFilters<F, P>>;
 /// The pending gets' table where the tables keep one.
 pub type PendingGetsKept<F, P> =
     <<F as RowCallbacks>::GetPresence as Presence>::Table<PendingGets<F, P>>;
@@ -3573,8 +3579,14 @@ fn liveliness_row_of<'a, F: RowCallbacks, P: Storage>(
 }
 
 /// The write filters' table.
-pub type WriteFilters<P> =
-    SlotMap<kind::WriteFilter, WriteFilterRow<<P as Storage>::Key>, FILTER_ROWS, P>;
+pub type WriteFilters<F, P> = SlotMap<
+    kind::WriteFilter,
+    WriteFilterRow<<P as Storage>::Key>,
+    FILTER_ROWS,
+    P,
+    (),
+    told::FilterTail<F, P>,
+>;
 /// A matching listener's row of a build's tables.
 pub type Matching<F> = MatchingRow<<F as RowCallbacks>::Matching>;
 /// A pending get's row of a build's tables.
@@ -4777,6 +4789,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// The next key expression id to try: 0 is tried as 1, so tables of all zero bytes mint 1
     /// first.
     next_expr: ExprId,
+    /// Whether an id from `next_expr` on may have been minted already: the count went past the last
+    /// id, or was set back ([`Self::expr_ids_from`]). Until then no row holds the next one.
+    exprs_reused: bool,
     /// What the session's policies say of its declarations' life on the wire
     /// ([`Self::rule`]).
     keyexpr_rules: KeyexprRules,
@@ -4812,7 +4827,7 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// told nothing, as their zero bytes are.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     drops_interests: bool,
-    keyexprs: Keyexprs<P>,
+    keyexprs: Keyexprs<F, P>,
     /// The one table of entities: the subscribers, the liveliness subscribers, the tokens, the
     /// queryables and the matching listeners, one table of rows of any of those kinds.
     subscribers: Subscribers<F, P>,
@@ -4841,7 +4856,7 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// rows ([`Storage::ROWS_LENT_BY_SET`]), which the walk of the tables' description writes: of
     /// the provenance of the block they lie in, so a row read in place by a call made after the
     /// tables are let go is reached through no reference to them. Nothing elsewhere.
-    rows: P::Lend<SessionRows<F, P>>,
+    rows: P::Lend<SessionTableRows<F, P>>,
 }
 
 /// The session's own tokens are the rows of its tokens' table, where the tables keep one: what a
@@ -5238,6 +5253,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_entity: EntityIds::default(),
             generation_floor: 0,
             next_expr: 1,
+            exprs_reused: false,
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
             // zenoh-pico's own where the build's domain holds it, as the tables' zero bytes are,
@@ -5257,7 +5273,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             keyexprs: SlotMap::new(),
             subscribers: SlotMap::new(),
             subscriber_bounds: SubscriberBounds::UNBOUND,
-            write_filters: <F::FilterPresence as Presence>::empty::<WriteFilters<P>>(),
+            write_filters: <F::FilterPresence as Presence>::empty::<WriteFilters<F, P>>(),
             plane_bounds: PlaneBounds::UNBOUND,
             pending_gets: <F::GetPresence as Presence>::empty::<PendingGets<F, P>>(),
             #[cfg(feature = "liveliness-get")]
@@ -5441,10 +5457,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// keep none of, and for a count of no table of theirs.
     pub const fn row_bytes(count: RowCount) -> usize {
         match count {
-            RowCount::Keyexprs => <Keyexprs<P>>::ROW_BYTES,
+            RowCount::Keyexprs => <Keyexprs<F, P>>::ROW_BYTES,
             RowCount::EntityRows => <Subscribers<F, P>>::ROW_BYTES,
             RowCount::WriteFilters if <F::FilterPresence as Presence>::KEPT => {
-                <WriteFilters<P>>::ROW_BYTES
+                <WriteFilters<F, P>>::ROW_BYTES
             }
             RowCount::PendingGets if <F::GetPresence as Presence>::KEPT => {
                 <PendingGets<F, P>>::ROW_BYTES
@@ -5593,7 +5609,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.subscriber_bounds = SubscriberBounds::of(rows);
         self.subscribers.limit_to(Self::subscriber_rows(rows));
         if let Some(table) =
-            <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)
+            <F::FilterPresence as Presence>::get_mut::<WriteFilters<F, P>>(&mut self.write_filters)
         {
             table.limit_to(rows.write_filters());
         }
@@ -5967,7 +5983,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> KeyexprHeld<'c, P::Key, P::KeyLen> {
         const {
             assert!(
-                Keyexprs::<P>::ROWS_STAY_APART,
+                Keyexprs::<F, P>::ROWS_STAY_APART,
                 "a declaration's row read at its address with no lock of the session lies out of every &mut of the tables: apart from them"
             );
         }
@@ -6098,16 +6114,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The next key expression id: from 1, past any still declared, any `usable` refuses and any
     /// of the build's table, which every node holds declared already; `None` when every id is one
-    /// of those.
+    /// of those. The rows are searched for the id only once ids are minted again: two keys share
+    /// none before then.
     fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
         for _ in 0..=usize::from(ExprId::MAX) {
             let id = self.next_expr.max(1);
             self.next_expr = id.wrapping_add(1);
+            // The last id is none the count went past yet: no row holds it but where one below was
+            // minted again.
+            let reused = self.exprs_reused;
+            self.exprs_reused = reused || self.next_expr == 0;
             #[cfg(feature = "static-key-ids")]
             if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
                 continue;
             }
-            if usable.admits(id) && keyexpr_row_by_id(self.keyexprs(), id).is_none() {
+            if usable.admits(id) && (!reused || keyexpr_row_by_id(self.keyexprs(), id).is_none()) {
                 return Some(id);
             }
         }
@@ -6145,6 +6166,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Mint key expression ids from `next` on, past the last to 1 as every mint goes on: for a
     /// test that reaches the wrap of the space without spending it.
     pub fn expr_ids_from(&mut self, next: ExprId) {
+        self.exprs_reused |= next < self.next_expr;
         self.next_expr = next;
     }
 
@@ -6267,7 +6289,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let keyexprs = self.keyexprs_lend();
         let vacant = if filter {
             let lend = self.write_filters_lend();
-            <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)
+            <F::FilterPresence as Presence>::get_mut::<WriteFilters<F, P>>(&mut self.write_filters)
                 .and_then(|filters| filters.vacant_in(lend))
                 // SAFETY: the caller writes it as a filter's, by the quota it asked under.
                 .map(|vacant| unsafe { vacant.retyped() })
@@ -6911,10 +6933,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         gone: &mut RowGone<TakenRow<F>, P::Key>,
     ) -> Option<Result<(), MatchingListenerHandle>> {
         let lend = self.write_filters_lend();
-        let mut entry =
-            <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)?
-                .lend(lend)
-                .into_entry(filter)?;
+        let mut entry = <F::FilterPresence as Presence>::get_mut::<WriteFilters<F, P>>(
+            &mut self.write_filters,
+        )?
+        .lend(lend)
+        .into_entry(filter)?;
         if generation.is_some_and(|named| named != entry.generation()) {
             return None;
         }
@@ -8806,8 +8829,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // ---- the tables, to read ---------------------------------------------------------------
 
     /// What the tables' set lends the table of the key expression declarations: its rows in the
-    /// set's [`SessionRows`] on the lent and the region policies, nothing where the table keeps
+    /// set's [`SessionTableRows`] on the lent and the region policies, nothing where the table keeps
     /// them itself.
+    #[allow(clippy::type_complexity)] // An alias of it would be a type that keeps the rows.
     fn keyexprs_lend(
         &self,
     ) -> SlotsLend<
@@ -8815,33 +8839,59 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         { caps::MAX_DECLARED_KEYEXPRS },
         P,
         KeyexprHead<P::KeyLen>,
+        told::KeyexprTail<F, P>,
     > {
-        P::lend_field::<
-            SessionRows<F, P>,
-            SlotRows<
-                KeyDeclarationRow<P::Key>,
-                { caps::MAX_DECLARED_KEYEXPRS },
-                KeyexprHead<P::KeyLen>,
-            >,
-        >(
-            self.rows,
-            core::mem::offset_of!(SessionRows<F, P>, keyexprs),
+        Self::lend_keyexprs(self.rows)
+    }
+
+    /// [`Self::keyexprs_lend`], of the set's `rows`.
+    #[allow(clippy::type_complexity)] // As `keyexprs_lend`'s.
+    fn lend_keyexprs(
+        rows: P::Lend<SessionTableRows<F, P>>,
+    ) -> SlotsLend<
+        KeyDeclarationRow<P::Key>,
+        { caps::MAX_DECLARED_KEYEXPRS },
+        P,
+        KeyexprHead<P::KeyLen>,
+        told::KeyexprTail<F, P>,
+    > {
+        P::lend_field::<SessionTableRows<F, P>, _>(
+            rows,
+            core::mem::offset_of!(SessionTableRows<F, P>, keyexprs),
         )
     }
 
     /// What the tables' set lends the one table of entities ([`Self::keyexprs_lend`]).
-    fn subscribers_lend(&self) -> SlotsLend<Subscriber<F, P>, SUBSCRIBER_ROWS, P> {
-        P::lend_field::<SessionRows<F, P>, SlotRows<Subscriber<F, P>, SUBSCRIBER_ROWS>>(
-            self.rows,
-            core::mem::offset_of!(SessionRows<F, P>, subscribers),
+    fn subscribers_lend(
+        &self,
+    ) -> SlotsLend<Subscriber<F, P>, SUBSCRIBER_ROWS, P, (), told::EntityTail<F, P>> {
+        Self::lend_subscribers(self.rows)
+    }
+
+    /// [`Self::subscribers_lend`], of the set's `rows`.
+    fn lend_subscribers(
+        rows: P::Lend<SessionTableRows<F, P>>,
+    ) -> SlotsLend<Subscriber<F, P>, SUBSCRIBER_ROWS, P, (), told::EntityTail<F, P>> {
+        P::lend_field::<SessionTableRows<F, P>, _>(
+            rows,
+            core::mem::offset_of!(SessionTableRows<F, P>, subscribers),
         )
     }
 
     /// What the tables' set lends the write filters' table ([`Self::keyexprs_lend`]).
-    fn write_filters_lend(&self) -> SlotsLend<WriteFilterRow<P::Key>, FILTER_ROWS, P> {
-        P::lend_field::<SessionRows<F, P>, SlotRows<WriteFilterRow<P::Key>, FILTER_ROWS>>(
-            self.rows,
-            core::mem::offset_of!(SessionRows<F, P>, write_filters),
+    fn write_filters_lend(
+        &self,
+    ) -> SlotsLend<WriteFilterRow<P::Key>, FILTER_ROWS, P, (), told::FilterTail<F, P>> {
+        Self::lend_write_filters(self.rows)
+    }
+
+    /// [`Self::write_filters_lend`], of the set's `rows`.
+    fn lend_write_filters(
+        rows: P::Lend<SessionTableRows<F, P>>,
+    ) -> SlotsLend<WriteFilterRow<P::Key>, FILTER_ROWS, P, (), told::FilterTail<F, P>> {
+        P::lend_field::<SessionTableRows<F, P>, _>(
+            rows,
+            core::mem::offset_of!(SessionTableRows<F, P>, write_filters),
         )
     }
 
@@ -8856,14 +8906,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// What the set lends its held replies their rows by.
     #[cfg(feature = "storage-profile")]
     fn held_lend(&self) -> crate::reply_hold::HeldLend<P> {
-        P::lend_field(self.rows, core::mem::offset_of!(SessionRows<F, P>, held))
+        P::lend_field(
+            self.rows,
+            core::mem::offset_of!(SessionTableRows<F, P>, held),
+        )
     }
 
     /// What the tables' set lends the pending gets' table ([`Self::keyexprs_lend`]).
     fn pending_gets_lend(&self) -> SlotsLend<PendingGet<F, P>, PENDING_GET_ROWS, P> {
-        P::lend_field::<SessionRows<F, P>, SlotRows<PendingGet<F, P>, PENDING_GET_ROWS>>(
+        P::lend_field::<SessionTableRows<F, P>, SlotRows<PendingGet<F, P>, PENDING_GET_ROWS>>(
             self.rows,
-            core::mem::offset_of!(SessionRows<F, P>, pending_gets),
+            core::mem::offset_of!(SessionTableRows<F, P>, pending_gets),
         )
     }
 
@@ -9058,7 +9111,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The key expressions' table itself, apart from its rows: its bound and whether it took the
     /// memory of its rows. Its rows are read through [`Self::keyexprs`].
-    pub fn keyexprs_table(&self) -> &Keyexprs<P> {
+    pub fn keyexprs_table(&self) -> &Keyexprs<F, P> {
         &self.keyexprs
     }
 
@@ -9070,8 +9123,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The write filters' table itself, apart from its rows, where the tables keep one: what its
     /// room is read off.
-    fn write_filters_table(&self) -> Option<&WriteFilters<P>> {
-        <F::FilterPresence as Presence>::get::<WriteFilters<P>>(&self.write_filters)
+    fn write_filters_table(&self) -> Option<&WriteFilters<F, P>> {
+        <F::FilterPresence as Presence>::get::<WriteFilters<F, P>>(&self.write_filters)
     }
 
     /// The write filters' table, where the tables keep one.
@@ -9084,8 +9137,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn kept_write_filters_mut(&mut self) -> Option<WriteFiltersMut<'_, P>> {
         let lend = self.write_filters_lend();
         Some(
-            <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)?
-                .lend(lend),
+            <F::FilterPresence as Presence>::get_mut::<WriteFilters<F, P>>(
+                &mut self.write_filters,
+            )?
+            .lend(lend),
         )
     }
 
@@ -9123,7 +9178,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: WriteFilterHandle,
     ) -> Option<&mut WriteFilterRow<P::Key>> {
         let lend = self.write_filters_lend();
-        <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)?
+        <F::FilterPresence as Presence>::get_mut::<WriteFilters<F, P>>(&mut self.write_filters)?
             .get_mut_in(lend, handle)
     }
 
@@ -9271,9 +9326,9 @@ impl<F: RowCallbacks, P: Storage> Drop for SessionTables<F, P> {
         unsafe {
             self.keyexprs.drop_lent_rows(keyexprs);
             self.subscribers.drop_lent_rows(entities);
-            if let Some(table) =
-                <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)
-            {
+            if let Some(table) = <F::FilterPresence as Presence>::get_mut::<WriteFilters<F, P>>(
+                &mut self.write_filters,
+            ) {
                 table.drop_lent_rows(filters);
             }
             if let Some(table) =
@@ -9298,7 +9353,7 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
             .field("subscribers", &self.subscribers)
             .field(
                 "write_filters",
-                &<F::FilterPresence as Presence>::get::<WriteFilters<P>>(&self.write_filters),
+                &<F::FilterPresence as Presence>::get::<WriteFilters<F, P>>(&self.write_filters),
             )
             .field(
                 "pending_gets",
@@ -9310,7 +9365,7 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
 
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena): the ids are counts of ids handed out, the generation floor of zero is the
-// first, a zero expression id is minted as 1, the declarations' rules of zero are each policy's
+// first, a zero expression id is minted as 1 and none is minted again, the declarations' rules of zero are each policy's
 // first value, upstream's, or no byte where the build fixes it (`KeyexprRules`,
 // `own_key::DeclareRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero
@@ -9331,15 +9386,20 @@ pub const SESSION_TABLE_LINES: usize = 6;
 /// The rows of a [`SessionTables`]: each table's [`SlotRows`] at the build's bound of it, none of a
 /// kind the build keeps none of, what names, as a type, the rows the set's handle lends the tables
 /// ([`Storage::Lend`]).
-pub struct SessionRows<F: RowCallbacks, P: Storage = Region> {
+// Each table's rows are written out here and nowhere else: a name for them would be a second type that
+// keeps the rows.
+#[allow(clippy::type_complexity)]
+pub struct SessionTableRows<F: RowCallbacks, P: Storage = Region> {
     keyexprs: SlotRows<
         KeyDeclarationRow<<P as Storage>::Key>,
         { caps::MAX_DECLARED_KEYEXPRS },
         KeyexprHead<<P as Storage>::KeyLen>,
+        told::KeyexprTail<F, P>,
     >,
-    subscribers: SubscriberSlots<Subscriber<F, P>>,
-    write_filters:
-        <F::FilterPresence as Presence>::Table<FilterSlots<WriteFilterRow<<P as Storage>::Key>>>,
+    subscribers: SubscriberSlots<Subscriber<F, P>, told::EntityTail<F, P>>,
+    write_filters: <F::FilterPresence as Presence>::Table<
+        FilterSlots<WriteFilterRow<<P as Storage>::Key>, told::FilterTail<F, P>>,
+    >,
     pending_gets: <F::GetPresence as Presence>::Table<PendingGetSlots<PendingGet<F, P>>>,
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldRows<P>,
@@ -9347,7 +9407,7 @@ pub struct SessionRows<F: RowCallbacks, P: Storage = Region> {
 
 // SAFETY: each table's rows are `SlotRows` (`ZeroEmpty`) or, of a kind not kept, no bytes
 // (`Presence` is sealed to the two); the held replies' rows are `MaybeUninit`.
-unsafe impl<F: RowCallbacks, P: Storage> ZeroEmpty for SessionRows<F, P> {}
+unsafe impl<F: RowCallbacks, P: Storage> ZeroEmpty for SessionTableRows<F, P> {}
 
 impl TableRows {
     /// The counts the lines of the tables' description are lent ([`SessionTables::places`]) but
@@ -9384,7 +9444,7 @@ impl<F: RowCallbacks, P: Described> SessionTables<F, P> {
             .set_handle::<P>(at.wrapping_add(core::mem::offset_of!(Self, rows)));
         lines = lines
             .seq(
-                <Keyexprs<P>>::place(at.wrapping_add(core::mem::offset_of!(Self, keyexprs)))
+                <Keyexprs<F, P>>::place(at.wrapping_add(core::mem::offset_of!(Self, keyexprs)))
                     .counted(RowCount::Keyexprs)
                     .of_slots(SlotsLie::Beside),
             )
@@ -9397,7 +9457,7 @@ impl<F: RowCallbacks, P: Described> SessionTables<F, P> {
             );
         if <F::FilterPresence as Presence>::KEPT {
             lines = lines.seq(
-                <WriteFilters<P>>::place(
+                <WriteFilters<F, P>>::place(
                     at.wrapping_add(core::mem::offset_of!(Self, write_filters)),
                 )
                 .counted(RowCount::WriteFilters)
