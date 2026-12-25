@@ -1425,3 +1425,39 @@ tables read it by; the listeners are handed the record where one is installed.
 | a key past the room, none installed | counted as not told | not counted: nobody was to be told |
 
 Memory: none.
+
+### 15.4 The detach
+
+A row taken out of its table had its run cut before it was unlinked, in a body that asked again where the row lies. The
+two are one branch now: the row's place says which link is written and whether the run is.
+
+| the row taken out | before | after |
+|---|---|---|
+| the one row of its table | the row after it, the first row's run, the link and the count | the head set to that of an empty table |
+| the first of several | the row after it, the run, both written | the same, the place asked once |
+| any other | the row after it, the run, both written | the same, the place asked once |
+
+A peer that declares one entity of a kind and lets it go is the first line, and is what the undeclarations of a token
+and of a subscriber measure.
+
+What goes: the body that cut the run (`cut_run`) and its second compare of the row's place. Memory: none.
+
+## 16. A matching listener declared, its bound read off the filters: DRX-15
+
+A program that declares a matching listener on a writer is held to a bound: the listeners that stand and those a writer
+was promised. The listeners that stand were counted by a walk of the table of entities, though each writer's filter keeps
+the count of its own; the filter was looked for once before that walk, once in it for what it was promised, and the
+other filters were walked beside.
+
+One walk of the filters answers it. Each needs the more of what stands on it and what it was promised, the one declared
+on counts one more, and a filter the walk does not meet is gone.
+
+| declaring one listener | before | after |
+|---|---|---|
+| the filter looked for | twice, and once more at each other filter's sum | in the walk |
+| the table of entities | walked whole | not read |
+| the filters | walked for what each is owed | walked for what each needs |
+| refused, the filter gone | before the bound is asked | by the walk, before the bound is judged |
+
+What goes: the count of the entities of the listeners' kind, the reading of what a filter is owed (`listeners_owed`) and
+the look for the filter before the bound. Memory: none.

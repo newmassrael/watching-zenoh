@@ -1,0 +1,12 @@
+title = "a row alone in its table is let go of with its run unread, and a row's place is asked once"
+design = "docs/size/steps/decl-receive.md"
+section = "15"
+status = "branch"
+branch = "drx-undecl-cut-1226"
+change = "I106471e8b49505381d52d78223a36c70d6b384c3"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-14-first"]
+estimate = [-96, 32]
+deletes = ["the body that cut a table's run apart from the row's unlinking, and its second compare of the row's place"]
