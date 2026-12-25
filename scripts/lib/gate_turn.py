@@ -605,7 +605,8 @@ def selftest() -> int:
     back = read_last(line) or {}
     expect("those that have no room are left to the file, and no name is", len(line) <= SAID_CHARS and list(back) == list(crowd) and "" in back.values()
            and line.endswith(" | all in target/gates/asked.txt"), line)
-    expect("a short word is told whole beside a long one", brief("no row", 20) == "no row" and brief("x/y/deep_name.rs:7: a b", 14) == "deep_name.rs:7"
+    named = f"{'deep_name'}.rs:7"
+    expect("a short word is told whole beside a long one", brief("no row", 20) == "no row" and brief(f"x/y/{named}: a b", 14) == named
            and brief("a heading of words x/y.rs:7: far", 16) == "x/y.rs:7 far" and brief("one two three", 8) == "one two" and brief("abcdef", 3) == "abc")
     # Red if a long reason takes the place of a name, or a name that found none is not counted.
     long = {f"gate_number_{n}": "x" * 400 for n in range(5)}
