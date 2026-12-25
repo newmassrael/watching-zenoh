@@ -19,9 +19,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{SubscriberSink, WireKey};
+use wz_host_test_support::stall::until;
 use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::CongestionControl;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -204,7 +206,8 @@ fn write_all(fd: RawFd, mut bytes: &[u8], stop: &AtomicBool) {
 }
 
 /// A session that dials the listener's tty over the wire reaches it, and a put it makes, several
-/// serial frames long, arrives whole at the listener's subscriber. Turned red by links that are
+/// serial frames long, arrives whole at the listener's subscriber, which the put behind it on the
+/// same line, whose order the line keeps, says it did. Turned red by links that are
 /// not placed beside a line (the serial links' `SessionLinks` does not hold, and this does not
 /// compile), by a stack without the serial links (the `serial/` listener is refused and the
 /// listener's open fails), by a link that loses or alters what it carries, or by one that tells
@@ -255,24 +258,33 @@ fn a_put_crosses_a_serial_wire_between_two_sessions() {
         )
         .expect("the dialler reaches the listener over the wire")
     });
-    let stalled = Instant::now() + STALL;
-    while heard.lock().unwrap().is_empty() {
-        assert!(
-            Instant::now() < stalled,
-            "STALL: no put reached the listener"
-        );
-        let payload = payload.clone();
+    let put = |payload: Arc<[u8]>, congestion| {
         dialler.call(move |engine| {
-            let remote = PublishOptions::put().with_locality(Locality::Remote);
+            let remote = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(congestion);
             engine
                 .publish_on_wire_all(KEY, &WireKey::literal(), &payload, &remote)
                 .expect("a put the link carries");
         });
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    };
+    let last = || heard.lock().unwrap().last().cloned();
+    until("the dialler to know of the subscriber", || {
+        put(Arc::from(*b"known"), CongestionControl::Drop);
+        last()
+    });
+    put(payload.clone(), CongestionControl::Block);
+    put(Arc::from(*b"behind"), CongestionControl::Block);
+    until("the put behind the long one", || {
+        last().is_some_and(|came| came == b"behind")
+    });
     assert!(
-        heard.lock().unwrap()[0][..] == payload[..],
-        "the payload arrived whole"
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|came| came[..] == payload[..]),
+        "the long put arrived whole before the one behind it"
     );
 }
 
