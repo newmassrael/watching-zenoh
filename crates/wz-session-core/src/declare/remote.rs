@@ -1001,8 +1001,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Bind `id` in the rows of `kind` to `resolved`, of completeness `complete`: a declaration of
     /// an id already held replaces it, as zenoh's session does
-    /// (`zenoh/src/api/session.rs` @ `state.remote_subscribers.insert(m.id, expr.clone());`), where
-    /// zenoh-pico keeps the key first declared, but a token's: the first declaration
+    /// (`zenoh/src/api/session.rs` @ `state.remote_subscribers.insert(m.id, expr.clone());`), but a
+    /// token's: the first declaration
     /// of a token's id wins, as zenoh's session keeps it
     /// (`zenoh/src/api/session.rs` @ `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id)`),
     /// so its retraction, which carries the id alone, names the key it was declared on; a token's
