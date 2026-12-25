@@ -19,7 +19,9 @@ pub(crate) fn note(bytes: usize) {
     BYTES.with(|count| count.set(count.get() + bytes));
 }
 
-/// What `read` answers, and how many bytes of containers it went over.
+/// What `read` answers, and how many bytes of containers it went over. Under the
+/// features its tests are.
+#[cfg(all(feature = "dissect", feature = "network-codecs"))]
 pub(crate) fn during<T>(read: impl FnOnce() -> T) -> (T, usize) {
     let before = BYTES.with(Cell::get);
     let answer = read();
