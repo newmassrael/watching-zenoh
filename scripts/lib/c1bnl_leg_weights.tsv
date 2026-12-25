@@ -434,7 +434,7 @@ wz-capi-core:*:1119f98e 3  # wz-capi-core --features <2> <whole crate>
 wz-capi-core:drive::multicast_face_tests:::a128c2a0 1  # wz-capi-core --features <1> drive::multicast_face_tests::
 wz-capi-core:drive::router_node:::896e84c3 1  # wz-capi-core --features <2> drive::router_node::
 wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 1  # WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER=on wz-capi-core --features <2> drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says
-wz-capi-core:faces:::1396b1d4 0  # wz-capi-core --features <3> faces::
+wz-capi-core:faces:::1396b1d4 0  # wz-capi-core --features <2> faces::
 wz-capi-core:faces::declared_key_put_tests:::ae7c9025 0  # wz-capi-core --features <2> faces::declared_key_put_tests::
 wz-capi-core:faces::face_reception_tests:::e5734ccf 0  # wz-capi-core --features <3> faces::face_reception_tests::
 wz-capi-core:open_plan:::6a211afb 0  # wz-capi-core --features <3> open_plan::
@@ -469,7 +469,7 @@ wz-capi-pico:--test=instance_key_doors:4e4f4cef 0  # wz-capi-pico --features <2>
 wz-capi-pico:--test=instance_key_doors:9d5f9dc4 0  # wz-capi-pico --features <5> --test=instance_key_doors
 wz-capi-pico:--test=local_delivery:993993b7 0  # wz-capi-pico --features <4> --test=local_delivery
 wz-capi-pico:--test=local_delivery:b32d534d 0  # wz-capi-pico --features <3> --test=local_delivery
-wz-capi-pico:--test=log_sink:16d8302e 0  # wz-capi-pico --features <3> --test=log_sink
+wz-capi-pico:--test=log_sink:16d8302e 0  # wz-capi-pico --features <5> --test=log_sink
 wz-capi-pico:--test=memory_provider_doors:7d06827f 0  # wz-capi-pico --features <2> --test=memory_provider_doors
 wz-capi-pico:--test=memory_provider_session_door:2ecee502 0  # wz-capi-pico --features <5> --test=memory_provider_session_door
 wz-capi-pico:--test=message_catalog_doors:04381534 0  # wz-capi-pico --features <4> --test=message_catalog_doors
@@ -569,7 +569,7 @@ wz-capi-pico:files::link_facts_doors:::37120f9b 0  # wz-capi-pico --features <3>
 wz-capi-pico:files::listen_set_peers:::a2c0f848 0  # wz-capi-pico --features <6> files::listen_set_peers::
 wz-capi-pico:files::listen_set_sockets:::091e8a33 20  # wz-capi-pico --features <3> files::listen_set_sockets::
 wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 0  # wz-capi-pico --features <8> files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber
-wz-capi-pico:files::local_delivery::closing:::80880267 0  # wz-capi-pico --features <9> files::local_delivery::closing::
+wz-capi-pico:files::local_delivery::closing:::80880267 0  # wz-capi-pico --features <10> files::local_delivery::closing::
 wz-capi-pico:files::matching_listener_refused:::6775da02 0  # wz-capi-pico --features <2> files::matching_listener_refused::
 wz-capi-pico:files::message_catalog_doors::supervision:::8d58921e 0  # wz-capi-pico --features <4> files::message_catalog_doors::supervision::
 wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 0  # wz-capi-pico --features <6> files::noncanon_keys_refused::

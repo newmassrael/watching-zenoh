@@ -5847,7 +5847,8 @@
 "wz-capi-pico:files::local_delivery::a_publisher_for_its_own_session_alone_counts_no_peers_subscriber:b6823d41 time-base" = ""
 
 # A close that waits for its session's threads under a deadline (`close-keep-closing`) while a call
-# of the session's own queryable runs on another thread (`files::local_delivery::closing::`).
+# of the session's own queryable runs on another thread (`files::local_delivery::closing::`), in the
+# orders of the two the model checker's search reaches.
 "wz-capi-pico:files::local_delivery::closing:::80880267" = "wz-capi-pico|hook|files::local_delivery::closing::|"
 "wz-capi-pico:files::local_delivery::closing:::80880267 app-transport" = ""
 "wz-capi-pico:files::local_delivery::closing:::80880267 close-keep-closing" = ""
@@ -5855,9 +5856,24 @@
 "wz-capi-pico:files::local_delivery::closing:::80880267 config-policy" = ""
 "wz-capi-pico:files::local_delivery::closing:::80880267 local-queryable" = ""
 "wz-capi-pico:files::local_delivery::closing:::80880267 local-subscriber" = ""
+"wz-capi-pico:files::local_delivery::closing:::80880267 model" = ""
 "wz-capi-pico:files::local_delivery::closing:::80880267 object-pool" = ""
 "wz-capi-pico:files::local_delivery::closing:::80880267 session-step" = ""
 "wz-capi-pico:files::local_delivery::closing:::80880267 time-base" = ""
+
+# The drop of a session's own queryable, and the session's close, under a call of it on another
+# thread (`files::local_delivery::threads::`), in the build of the leg above.
+"wz-capi-pico:files::local_delivery::threads:::42818391" = "wz-capi-pico|hook|files::local_delivery::threads::|"
+"wz-capi-pico:files::local_delivery::threads:::42818391 app-transport" = ""
+"wz-capi-pico:files::local_delivery::threads:::42818391 close-keep-closing" = ""
+"wz-capi-pico:files::local_delivery::threads:::42818391 config-drive" = ""
+"wz-capi-pico:files::local_delivery::threads:::42818391 config-policy" = ""
+"wz-capi-pico:files::local_delivery::threads:::42818391 local-queryable" = ""
+"wz-capi-pico:files::local_delivery::threads:::42818391 local-subscriber" = ""
+"wz-capi-pico:files::local_delivery::threads:::42818391 model" = ""
+"wz-capi-pico:files::local_delivery::threads:::42818391 object-pool" = ""
+"wz-capi-pico:files::local_delivery::threads:::42818391 session-step" = ""
+"wz-capi-pico:files::local_delivery::threads:::42818391 time-base" = ""
 
 # The same in a library with the handles threads share (`files::ext_handles_across_threads`): what a
 # call of one costs, and a put of copied bytes, whose block the pools' lock of threads guards there.
@@ -6065,6 +6081,23 @@
 "wz-capi-pico:files::session_groups:::bdcc1bd0 session-groups" = ""
 "wz-capi-pico:files::session_groups:::bdcc1bd0 session-step" = ""
 "wz-capi-pico:files::session_groups:::bdcc1bd0 time-base" = ""
+
+# A step of a session beside another thread's read of it (`files::session_step_beside_a_read::`), in
+# the orders the model checker's search reaches: the build of `files::local_delivery::threads::`.
+"wz-capi-pico:files::session_step_beside_a_read:::42818391" = "wz-capi-pico|hook|files::session_step_beside_a_read::|"
+"wz-capi-pico:files::session_step_beside_a_read:::42818391 app-transport" = ""
+"wz-capi-pico:files::session_step_beside_a_read:::42818391 close-keep-closing" = ""
+"wz-capi-pico:files::session_step_beside_a_read:::42818391 config-drive" = ""
+"wz-capi-pico:files::session_step_beside_a_read:::42818391 config-policy" = ""
+"wz-capi-pico:files::session_step_beside_a_read:::42818391 local-queryable" = ""
+"wz-capi-pico:files::session_step_beside_a_read:::42818391 local-subscriber" = ""
+"wz-capi-pico:files::session_step_beside_a_read:::42818391 model" = ""
+"wz-capi-pico:files::session_step_beside_a_read:::42818391 object-pool" = ""
+"wz-capi-pico:files::session_step_beside_a_read:::42818391 session-step" = ""
+"wz-capi-pico:files::session_step_beside_a_read:::42818391 time-base" = ""
+
+# A session opened to start later (`files::session_task_door::start_later::`), whose door no leg above
+# holds beside the tasks a program runs.
 "wz-capi-pico:files::session_task_door::start_later:::16961652" = "wz-capi-pico|hook|files::session_task_door::start_later::|"
 "wz-capi-pico:files::session_task_door::start_later:::16961652 config-drive" = ""
 "wz-capi-pico:files::session_task_door::start_later:::16961652 object-pool" = ""
