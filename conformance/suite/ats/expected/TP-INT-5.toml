@@ -24,9 +24,9 @@ sources = [
 [[why]]
 libraries = ["zenoh", "wz-zenoh", "zenoh-c", "wz-zenoh-c"]
 text = '''
-The pinned implementation holds what it told a client past the end of the Interest it told it for,
-and tells the client of its undeclaration; between peers it does not. wz's libraries do as it does,
-where they are to do as the definition says. This is to be mended in them.
+The definition has the Interest of mode final stop the undeclarations too. The pinned implementation
+holds what it told a client past that Interest, as the client does, and tells it of the undeclaration;
+between peers it does not. wz's libraries do as it does.
 '''
 sources = [
     '`zenoh/src/net/routing/hat/broker/pubsub.rs` @ `.remove_simple_resource(res)`',
