@@ -61,8 +61,7 @@ const SHUT_PEERS: u32 = 1 << 7;
 pub struct RowVerdict {
     /// The filter holds what it filters back on this session, by the reach its row keeps.
     pub holds_back: bool,
-    /// One of the session's own subscribers wants what the row's key carries, and the row is
-    /// addressed to no node, whose writes none of them is handed.
+    /// One of the session's own subscribers wants what the row's key carries.
     pub wanted_here: bool,
     /// By the session's own entities, the filter holds a write back: what a write that states its
     /// own reach is judged by beside [`Self::shut_peers`], whatever reach the row keeps.
