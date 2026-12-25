@@ -154,48 +154,47 @@ unset legs_listed leg_name leg_row
 # census treats the name as claimed. Both readings come from this one table, so
 # "what we do not run" and "what we do not count" cannot drift apart.
 SKIPS=(
-    # A pinned OpenMetrics body. `transport-stats` adds four counters (tx_bytes,
-    # rx_bytes, wz_tx_batches, wz_rx_batches) that the pinned text does not
-    # carry, so the equality fails on a body that is CORRECT for the wider build.
-    # Not a defect and not a network risk -- the pin simply describes a narrower
-    # build than this leg makes.
-    "wz-runtime-tokio|session::tests::declare_adminspace_metrics_get_returns_openmetrics_text|\
-the pinned OpenMetrics text describes a build without transport-stats' four counters"
     # A session over the kernel's loopback vsock transport (`vsock_loopback`), which the machines of
     # the legs do not load: `bx --require module:vsock_loopback --command vsock-loopback` runs it.
     "wz-capi-c|files::links::a_client_reaches_a_peer_over_vsock|\
 needs the vsock_loopback kernel module, run by the bx command vsock-loopback"
     # The `tls/` link of the COOPERATIVE engine through the pico ABI
-    # (`tests/it/files/tls_coop_roundtrip.rs`, `tls-mbedtls`; a module of the merged target `it`,
+    # (`tests/system/files/tls_coop_roundtrip.rs`, `tls-mbedtls`; a module of the target `system`,
     # so a row names its test by the path `-- --list` reports there). `run-ci.sh` runs the file
-    # whole in the lane `C1co tls os-host`, with 13 passed guarded; a row for each.
+    # whole in the lane `C1co tls os-host`, with 14 passed guarded; a row for each.
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_the_listeners_certificate_opens_a_session_that_carries_a_put_each_way|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_another_certificate_does_not_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::the_path_keys_open_the_session_the_base64_keys_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_path_that_names_an_empty_file_or_none_refuses_the_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_whose_roots_hold_no_certificate_does_not_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_states_no_name_check_checks_the_listeners_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_own_tls_keys_stand_over_the_sessions|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_listen_locators_own_tls_keys_make_its_listener|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_whose_roots_only_its_locator_names_opens_and_checks_the_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_of_a_host_name_checks_the_certificate_against_that_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_of_one_address_each_take_their_own_keys|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_that_differ_only_in_their_config_each_take_their_own_keys|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_mutual_tls_keys_present_its_client_certificate|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
-    # The listener's event for a dropped handshake (`tests/tls_handshake_drop_event.rs`, needs
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+    "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locator_of_long_material_paths_presents_its_client_certificate|\
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+    # The `quic/` listen (`tests/system/files/quic_listen_cert.rs`), whose link needs a `host-std`
+    # build: a listening link of the lane C1bm, which reads its features off `pico-listen-links`.
+    "wz-capi-pico|files::quic_listen_cert::z_open_listen_quic_with_cert_config_binds|\
+a host-std build's test, run by lane C1bm quic_listen_cert under transport-link-quic"
+    # The listener's event for a dropped handshake (`tests/system/tls_handshake_drop_event.rs`, needs
     # `tls-mbedtls` and `event-ring`): the same cooperative engine, run by lane C1co tls handshake
     # drop event, with 2 passed guarded.
     "wz-capi-pico|a_client_that_is_not_speaking_tls_is_dropped_and_the_event_log_is_told|\

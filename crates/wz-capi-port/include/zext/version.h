@@ -57,10 +57,10 @@ extern "C" {
  * zext/revision.h, which this header includes, defines both. */
 
 /* THE LAYOUT. A switch of zenoh-pico's that changes the size of a struct a
- * program allocates makes the library one arm of the header among several,
- * and a program runs only on a library of the arm it was compiled against.
- * zext_version_info_t's layout holds one bit per such switch the library was
- * built with, and one for a 64-bit pointer. Since revision
+ * program allocates makes the library one configuration of the header among
+ * several, and a program runs only on a library of the configuration it was
+ * compiled against. zext_version_info_t's layout holds one bit per such switch
+ * the library was built with, and one for a 64-bit pointer. Since revision
  * @abi-revision(zext-final-form). */
 typedef uint32_t zext_layout_t;
 #define ZEXT_LAYOUT_MULTI_THREAD ((zext_layout_t)1u << 0)
@@ -72,8 +72,8 @@ typedef uint32_t zext_layout_t;
 
 /* The layout of the header this program is compiled against: the bits
  * above, read from the zenoh-pico config.h it includes and from the width of
- * its pointers. ZEXT_LAYOUT is what a library of the same arm answers. The
- * ZEXT_LAYOUT_HEADER_* parts exist only to build it. Since revision
+ * its pointers. ZEXT_LAYOUT is what a library of the same configuration
+ * answers. The ZEXT_LAYOUT_HEADER_* parts exist only to build it. Since revision
  * @abi-revision(zext-final-form). */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
 #define ZEXT_LAYOUT_HEADER_MULTI_THREAD ZEXT_LAYOUT_MULTI_THREAD
@@ -135,7 +135,7 @@ typedef uint32_t zext_capability_t;
  *
  *   abi_major  the library's ABI major (ZEXT_ABI_MAJOR of its header)
  *   revision   the library's revision (ZEXT_ABI_REVISION of its header)
- *   layout     the ZEXT_LAYOUT_* bits of the arm the library is
+ *   layout     the ZEXT_LAYOUT_* bits of the library's configuration
  *   reserved   zero */
 typedef struct zext_version_info_t {
     size_t struct_size;
@@ -165,8 +165,8 @@ typedef struct zext_version_info_t {
  *
  * The header says what the program was compiled against and only this call
  * says what it runs on: a library of an older revision may lack a function or
- * a member the header declares, and a library of another arm lays the
- * program's structs out otherwise, which turns the first sized call into a
+ * a member the header declares, and a library of another configuration lays
+ * the program's structs out otherwise, which turns the first sized call into a
  * crash rather than an error. A library of a later revision than the header
  * answers every function and member the header declares, as the header
  * declares it.

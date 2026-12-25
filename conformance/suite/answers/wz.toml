@@ -92,6 +92,12 @@ map = { "0" = "no", "1" = "yes" }
 
 [[answer]]
 abi = "pico"
+item = "T-QOS"
+fixed = "no"
+why = "The door of the pico ABI states no QoS mode to its engine, so no session offers the extension whatever the build has."
+
+[[answer]]
+abi = "pico"
 item = "N-QUERY"
 capability = "query"
 
@@ -104,6 +110,14 @@ capability = "queryable"
 abi = "pico"
 item = "N-TOKEN"
 capability = "liveliness"
+
+# Off by default, as zenoh-pico has it: a session that answers no Interest lacks an optional
+# function and mistakes nothing it reads, for it tells its peer of every declaration unasked.
+[[answer]]
+abi = "pico"
+item = "N-INTEREST"
+policy = "interest-answer"
+map = { "off" = "no", "on" = "yes" }
 
 [[answer]]
 abi = "pico"
@@ -211,6 +225,12 @@ map = { "0" = "no", "1" = "yes" }
 
 [[answer]]
 abi = "c"
+item = "T-QOS"
+fixed = "yes"
+why = "The cooperative engine of the ABI is built with the QoS transport in every build, and a session offers it unless its configuration turns it off."
+
+[[answer]]
+abi = "c"
 item = "N-QUERY"
 capability = "query"
 
@@ -223,6 +243,12 @@ capability = "queryable"
 abi = "c"
 item = "N-TOKEN"
 capability = "liveliness"
+
+[[answer]]
+abi = "c"
+item = "N-INTEREST"
+policy = "interest-answer"
+map = { "off" = "no", "on" = "yes" }
 
 [[answer]]
 abi = "c"
@@ -335,6 +361,12 @@ why = "Every wz session states the one patch level of its session core, 1."
 
 [[answer]]
 abi = "rust"
+item = "T-QOS"
+fixed = "yes"
+why = "The cooperative engine's feature brings the QoS transport with it, and a session offers it unless its configuration turns it off."
+
+[[answer]]
+abi = "rust"
 item = "N-QUERY"
 fixed = "yes"
 why = "The cooperative engine's feature brings the queries with it."
@@ -350,6 +382,12 @@ abi = "rust"
 item = "N-TOKEN"
 fixed = "yes"
 why = "The cooperative engine's feature brings the liveliness tokens with it."
+
+[[answer]]
+abi = "rust"
+item = "N-INTEREST"
+fixed = "yes"
+why = "The cooperative engine's feature brings the answers to Interests with it."
 
 [[answer]]
 abi = "rust"

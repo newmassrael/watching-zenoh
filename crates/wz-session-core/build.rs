@@ -228,11 +228,11 @@ fn main() {
     }
 
     // Whether a delivery of this build reads the source info of a body lent where its frame lies
-    // (`network_message::LentBody`): a publication's does, and a reply's under the feature its
+    // (`network_message::LentBody`): a publication's and a reply's do, each under the feature its
     // record says it by. A body of any other build keeps none.
     println!("cargo:rustc-check-cfg=cfg(wz_lent_source_info)");
-    if on("CARGO_FEATURE_PUBSUB_PUT")
-        || on("CARGO_FEATURE_PUBSUB_DELETE")
+    if (on("CARGO_FEATURE_PUBSUB_SOURCE_INFO")
+        && (on("CARGO_FEATURE_PUBSUB_PUT") || on("CARGO_FEATURE_PUBSUB_DELETE")))
         || (on("CARGO_FEATURE_CODEC_RESPONSE") && on("CARGO_FEATURE_REPLY_SOURCE_INFO"))
     {
         println!("cargo:rustc-cfg=wz_lent_source_info");
@@ -309,6 +309,17 @@ fn main() {
         && unicast_runtime_items
     {
         println!("cargo:rustc-cfg=wz_chain_to_end");
+    }
+
+    // Whether a send made under promised room may be a message of the group its link sends to
+    // (`FramesRoom::on_group`): a build whose links promise room, in one that sends to groups.
+    println!("cargo:rustc-check-cfg=cfg(wz_group_promises)");
+    if on("CARGO_FEATURE_ROOM_PROMISES")
+        && on("CARGO_FEATURE_SESSION_MULTICAST")
+        && on("CARGO_FEATURE_CODEC_PUSH")
+        && on("CARGO_FEATURE_ALLOC")
+    {
+        println!("cargo:rustc-cfg=wz_group_promises");
     }
 
     // Whether a link's send place keeps a batch its link had no room to begin

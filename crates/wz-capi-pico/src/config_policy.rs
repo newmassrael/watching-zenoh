@@ -35,9 +35,9 @@
 //! `zext_runtime_limits_apply_document`, from the `zext/limits` of a document of their own, before the
 //! first machine of the process that reads them is made.
 //!
-//! Each door checks its change the way the open will compose it, so a change the build would
-//! refuse is refused when it is made, with `Z_ERR_CONFIG_INVALID_VALUE`, and leaves the config as
-//! it was. The document is the zenoh JSON5 document the zenoh-c ABI reads: its `zext` member states
+//! Each door refuses what the open would, with `Z_ERR_CONFIG_INVALID_VALUE`, and leaves the config
+//! as it was: a statement is judged by its own row of the build's table, a profile by the build, and
+//! a document's key ids by the one limit they are counted against, so no door composes the layers. The document is the zenoh JSON5 document the zenoh-c ABI reads: its `zext` member states
 //! the policies here, so one document gives both ABIs the same policies, and its other members are
 //! written to a config's keys (`crate::config_members`).
 //!
@@ -51,8 +51,6 @@ use core::ffi::{c_char, CStr};
 
 #[cfg(feature = "config-document")]
 use wz_session_core::caps;
-#[cfg(feature = "config-document")]
-use wz_session_core::json5::number_as_u64;
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 use wz_session_core::json5_lex::Json5Keyword;
 #[cfg(all(
@@ -65,7 +63,7 @@ use wz_session_core::json5_lex::Lexer;
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 use wz_session_core::json5_rows::{after_element, first, next_element, open_list};
 #[cfg(feature = "config-document")]
-use wz_session_core::json5_rows::{after_member, open_object, Refused};
+use wz_session_core::json5_rows::{after_member, open_object, read_whole, Refused};
 #[cfg(all(
     feature = "config-document",
     any(feature = "entity-link-table", feature = "session-groups")
@@ -87,7 +85,7 @@ use wz_session_core::policy_document::Resolved;
 use wz_session_core::policy_document::{self, PlacedLayers, PolicySet, Profile};
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{
-    DocumentLayers, LimitSet, LimitStatement, Reason, StatedLimits,
+    DocumentLayers, LimitNotAdmitted, LimitSet, LimitStatement, StatedLimits,
 };
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{DocumentTransport, DOCUMENT_VERSION};
@@ -216,8 +214,15 @@ impl PolicyStatements {
         limits: &mut SessionLimits,
     ) -> Result<(), ZResult> {
         // The doors found every name when they took it, so the open resolves by places alone and,
-        // answering a code, links none of the ids. Without a document only the profile a door
-        // names states limits, and only where the build declares a profile with limits.
+        // answering a code, links none of the ids.
+        policy_document::resolve_placed_into(self.layers(), policy, limits)
+            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
+    }
+
+    /// What the doors took, each layer by the places of the build's tables. Without a document only
+    /// the profile a door names states limits, and only where the build declares a profile with
+    /// limits.
+    fn layers(&self) -> PlacedLayers<'_> {
         #[cfg(feature = "config-document")]
         let (profile, document) = (
             self.profile.or(self.document.profile),
@@ -225,15 +230,24 @@ impl PolicyStatements {
         );
         #[cfg(not(feature = "config-document"))]
         let (profile, document) = (self.profile, None);
-        let layers = PlacedLayers {
+        PlacedLayers {
             profile,
             document,
             api: Some(&self.api),
-        };
-        policy_document::resolve_placed_into(layers, policy, limits)
-            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
-        #[cfg(feature = "config-document")]
-        self.document.check_key_ids(limits)?;
+        }
+    }
+
+    /// The key ids the document states counted against the `MAX_SHARED_KEY_IDS` an open composes of
+    /// the layers, or `Z_ERR_CONFIG_INVALID_VALUE`: the one thing of a layer that another layer
+    /// moves, so a door that changes a profile or a limit asks it, and composes nothing.
+    fn check_key_ids(&self) -> Result<(), ZResult> {
+        #[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
+        if let Some(ids) = self.document.key_ids.ids.as_deref() {
+            let quota = self
+                .layers()
+                .max_shared_key_ids(&crate::session::opening_limits());
+            ids.within(quota).map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        }
         Ok(())
     }
 
@@ -402,12 +416,12 @@ impl PolicyStatements {
     /// The profile of the build whose id is `id` is the one the sessions start from; a profile
     /// the build does not have, or one that states what the build refuses, is
     /// `Z_ERR_CONFIG_INVALID_VALUE`, the code the open's resolution gives it, and the profile
-    /// named before stays. It states limits too, which the key ids of a document are counted
-    /// against, so it is judged with the rest ([`crate::session::resolve_snapshots`]).
+    /// named before stays. The build judged what it states ([`Profile::composes`]); it states
+    /// limits too, which the key ids of a document are counted against.
     fn state_profile(&mut self, id: &str) -> Result<(), ZResult> {
-        let found = Profile::find(id).ok_or(Z_ERR_CONFIG_INVALID_VALUE)?;
+        let found = composed_profile(id).ok_or(Z_ERR_CONFIG_INVALID_VALUE)?;
         let held = self.profile.replace(found);
-        let judged = crate::session::resolve_snapshots(self).map(|_| ());
+        let judged = self.check_key_ids();
         if judged.is_err() {
             self.profile = held;
         }
@@ -579,10 +593,11 @@ const IPV4_TEXT_MAX: usize = 15;
 /// ([`DOCUMENT_VERSION`]); any other is refused, as the document's resolution refuses it.
 #[cfg(feature = "config-document")]
 fn read_version(lex: &mut Lexer<'_>) -> Result<(), Refused> {
-    if !lex.at_number() || number_as_u64(lex.number()?) != Some(DOCUMENT_VERSION) {
-        return Err(Refused);
+    if read_whole(lex)? == DOCUMENT_VERSION {
+        Ok(())
+    } else {
+        Err(Refused)
     }
-    Ok(())
 }
 
 /// Whether the value next is a keyword (`true`, `false`, `null`) rather than a string, a number,
@@ -977,6 +992,17 @@ impl DocumentRows {
         !stated
     }
 
+    /// Whether the rows hold nothing of any document, what no resolution reads among it: the keys of
+    /// `scouting/gossip` and the groups of `listen/endpoints`.
+    fn hold_nothing(&self) -> bool {
+        let nothing = self.states_nothing();
+        #[cfg(feature = "gossip")]
+        let nothing = nothing && self.gossip == crate::gossip::DocumentGossip::default();
+        #[cfg(feature = "session-groups")]
+        let nothing = nothing && self.listened_groups.is_empty();
+        nothing
+    }
+
     /// The layers the rows state, as a resolution by ids reads a document's.
     #[cfg(test)]
     fn layers(&self) -> DocumentLayers<'_, 'static> {
@@ -991,18 +1017,6 @@ impl DocumentRows {
     /// resolution by places reads them.
     fn sets(&self) -> (&PolicySet, &LimitSet) {
         (&self.statements, &self.limits)
-    }
-
-    /// The key ids the document states counted against `limits`, a session's as its open resolved
-    /// them, or `Z_ERR_CONFIG_INVALID_VALUE`.
-    fn check_key_ids(&self, limits: &SessionLimits) -> Result<(), ZResult> {
-        #[cfg(feature = "shared-key-ids")]
-        self.key_ids
-            .check_limits(limits)
-            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
-        #[cfg(not(feature = "shared-key-ids"))]
-        let _ = limits;
-        Ok(())
     }
 
     /// The open's resolution of the rows over `base` with where each value came from
@@ -1200,7 +1214,7 @@ impl DocumentRows {
         }
         let mut room = KnownRoom::new();
         let id = lex.string()?.text_in(&mut room).ok_or(Refused)?;
-        self.profile = Some(Profile::find(id).ok_or(Refused)?);
+        self.profile = Some(composed_profile(id).ok_or(Refused)?);
         Ok(())
     }
 
@@ -1215,7 +1229,10 @@ impl DocumentRows {
             let (mut policy_room, mut value_room) = (KnownRoom::new(), KnownRoom::new());
             let policy = policy.text_in(&mut policy_room).ok_or(Refused)?;
             let value = lex.string()?.text_in(&mut value_room).ok_or(Refused)?;
-            if !self.statements.state_once(policy, value) {
+            if !self
+                .statements
+                .admit_once(policy.as_bytes(), value.as_bytes())
+            {
                 return Err(Refused);
             }
             after_member(lex)?;
@@ -1235,27 +1252,26 @@ impl DocumentRows {
         while let Some(limit) = lex.next_member()? {
             let mut room = KnownRoom::new();
             let limit = limit.text_in(&mut room).ok_or(Refused)?;
-            let value = if lex.at_number() {
-                number_as_u64(lex.number()?)
-                    .and_then(|number| usize::try_from(number).ok())
+            let value = if !lex.at_string() {
+                usize::try_from(read_whole(lex)?)
                     .map(LimitValue::Integer)
-                    .ok_or(Refused)?
-            } else if lex.at_string() && lex.string()?.eq_str(UNBOUNDED) {
+                    .map_err(|_| Refused)?
+            } else if lex.string()?.eq_str(UNBOUNDED) {
                 LimitValue::Unbounded
             } else {
                 return Err(Refused);
             };
-            match self.limits.state(LimitStatement::new(limit, value)) {
+            match self.limits.admit(limit, value) {
                 Ok(()) => {}
                 // No limit of a session: a runtime's, where the document is one's.
-                Err(Reason::UnknownLimit { .. }) => {
+                Err(LimitNotAdmitted::NoLimitOfASession) => {
                     let rows = runtime.as_deref_mut().ok_or(Refused)?;
                     let entry = LimitEntry::place_in(&RUNTIME_LIMITS, limit)
                         .and_then(|place| RUNTIME_LIMITS.get(place))
                         .ok_or(Refused)?;
                     rows.state(entry.id(), value)?;
                 }
-                Err(_) => return Err(Refused),
+                Err(LimitNotAdmitted::Refused) => return Err(Refused),
             }
             after_member(lex)?;
         }
@@ -1306,6 +1322,12 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
             RowsForm::Gossip => self.rows.read_gossip(lex),
         }
     }
+}
+
+/// The profile of the build whose id is `id`, when an open composes it ([`Profile::composes`]).
+#[cfg(feature = "config-policy")]
+fn composed_profile(id: &str) -> Option<&'static Profile> {
+    Profile::find(id).filter(|profile| profile.composes())
 }
 
 /// `change` made to what `config` states of its policies, where it lies: `change` leaves it as it
@@ -1464,10 +1486,26 @@ pub unsafe extern "C" fn zext_config_apply_document(
     })
 }
 
-/// The document `text` applied to `state` whole or not at all: what the config held of a document is
-/// taken out, the text's is read in its place, and a refusal at any step puts back what was held.
+/// The document `text` applied to `state` whole or not at all: read where the config holds its
+/// document, which holds none before the first, and emptied again by a refusal.
 #[cfg(feature = "config-document")]
 fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
+    if !state.policies.document.hold_nothing() {
+        return replace_document(state, text);
+    }
+    let code = take_document(state, text);
+    if code != Z_OK {
+        state.policies.document = DocumentRows::default();
+    }
+    code
+}
+
+/// The document `text` in place of the one `state` holds, which is set aside while the text's is
+/// read and put back by a refusal. A frame of its own: the first document sets nothing aside.
+#[cfg(feature = "config-document")]
+#[cold]
+#[inline(never)]
+fn replace_document(state: &mut ConfigState, text: &str) -> ZResult {
     let held = core::mem::take(&mut state.policies.document);
     let code = take_document(state, text);
     if code != Z_OK {
@@ -1477,13 +1515,13 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
 }
 
 /// The document `text` read into `state`, which holds none: its `zext` member into the document's
-/// rows, checked with the config's other statements as the open composes them, its other members
-/// into rows of keys, resolved for the session's mode, and the keys written, all of them or none; a
-/// document that states no key, only policies and limits, leaves them as they are. Refused, the
-/// document's rows are left as far as they were read, for the caller to replace. The
-/// check and the write are each a frame of its own, so what one of them holds while it works is
-/// not beside the other's.
+/// rows, each statement judged as it is read, its other members into rows of keys, resolved for the
+/// session's mode, and the keys written, all of them or none; a document that states no key, only
+/// policies and limits, leaves them as they are. Refused, the document's rows are left as far as
+/// they were read, for the caller to replace. The write is a frame of its own, so what it holds
+/// while it works is not beside the reading's.
 #[cfg(feature = "config-document")]
+#[inline(never)]
 fn take_document(state: &mut ConfigState, text: &str) -> ZResult {
     let mut keys = DocumentKeys::new();
     if let Err(code) = state.policies.document.read(text, None, Some(&mut keys)) {
@@ -1499,9 +1537,8 @@ fn take_document(state: &mut ConfigState, text: &str) -> ZResult {
 }
 
 /// Whether `statements`, a document read into them, are ones the open composes, or the code it
-/// refuses them with.
+/// refuses them with: what the reader could not judge of a member by itself.
 #[cfg(feature = "config-document")]
-#[inline(never)]
 fn judge_document(statements: &PolicyStatements) -> Result<(), ZResult> {
     // What `zext/e2e` asks of the node, judged by making the session's table of it once: a shape
     // this form does not take yet is `ZEXT_ERR_UNSUPPORTED`, apart from one that is wrong.
@@ -1512,7 +1549,7 @@ fn judge_document(statements: &PolicyStatements) -> Result<(), ZResult> {
     {
         return Err(code);
     }
-    crate::session::resolve_snapshots(statements).map(|_| ())
+    statements.check_key_ids()
 }
 
 /// The keys a document's rows `keys` resolve to for `state`'s mode, written to `state` all of
@@ -2688,9 +2725,9 @@ mod tests {
 
     /// A refused statement or profile leaves what the config stated as it was, byte for byte: the
     /// statements of the policies and the profile, with one of each stated before. A policy or a
-    /// value that is no UTF-8 is refused as any other unknown name. The profile is refused by a
-    /// config that holds a statement no door keeps. Turned red by a door that writes before it
-    /// judged and does not put back what it took.
+    /// value that is no UTF-8 is refused as any other unknown name. A profile the build has is
+    /// refused by a document's dictionary past its limit, set here as no document door keeps it.
+    /// Turned red by a door that writes before it judged and does not put back what it took.
     #[test]
     fn a_refused_door_leaves_what_the_config_stated_as_it_was() {
         let (entry, value) = one_allowed();
@@ -2723,17 +2760,23 @@ mod tests {
         );
         assert_eq!(stated(&config), before);
 
-        // A build that refuses no statement has none to refuse the profile by.
-        let Against::Refused(refused) = PolicyStatements::against_the_resolution() else {
-            return;
-        };
-        config.state_mut().policies = refused;
-        let standard = Profile::find("standard").expect("declared");
-        for held in [None, Some(standard)] {
-            config.state_mut().policies.profile = held;
-            let before = stated(&config);
-            assert_eq!(config.profile("standard"), Z_ERR_CONFIG_INVALID_VALUE);
-            assert_eq!(stated(&config), before, "the profile named before stays");
+        #[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
+        {
+            use wz_session_core::shared_key_ids::KeyIds;
+            let two = KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("two keys");
+            let document = &mut config.state_mut().policies.document;
+            document.key_ids.ids = Some(alloc::sync::Arc::new(two));
+            document
+                .limits
+                .admit("MAX_SHARED_KEY_IDS", LimitValue::Integer(1))
+                .expect("the build takes a lower bound");
+            let standard = Profile::find("standard").expect("declared");
+            for held in [None, Some(standard)] {
+                config.state_mut().policies.profile = held;
+                let before = stated(&config);
+                assert_eq!(config.profile("standard"), Z_ERR_CONFIG_INVALID_VALUE);
+                assert_eq!(stated(&config), before, "the profile named before stays");
+            }
         }
     }
 
@@ -4636,6 +4679,98 @@ mod tests {
             assert_eq!(config.keys(), keys, "{refused}");
             assert_eq!(config.resolved(), resolved, "{refused}");
         }
+    }
+
+    /// A document refused after it stated something leaves a config that was handed none as it was,
+    /// what no resolution reads among it, and the config takes a later document. Turned red by a
+    /// refusal that leaves the rows as far as they were read.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_refused_first_document_leaves_no_row_behind() {
+        let (entry, value) = one_allowed();
+        let policy = format!("policies: {{ \"{}\": \"{value}\" }}", entry.id());
+        let mut config = Config::new();
+        for refused in [
+            format!("{{ zext: {{ {policy}, no_such_member: 1 }} }}"),
+            format!("{{ zext: {{ {policy}, limits: {{ MAX_SUBSCRIPTIONS: 1, NO_SUCH_LIMIT: 1 }} }} }}"),
+            format!("{{ zext: {{ limits: {{ MAX_SUBSCRIPTIONS: 1, MAX_SUBSCRIPTIONS: 1 }}, {policy} }} }}"),
+            format!("{{ zext: {{ {policy}, limits: {{ MAX_SUBSCRIPTIONS: 0 }} }} }}"),
+            format!("{{ zext: {{ {policy} }}, mode: \"router\" }}"),
+            #[cfg(feature = "gossip")]
+            "{ scouting: { gossip: { enabled: true } }, no_such_member: 1 }".to_string(),
+        ] {
+            assert_eq!(
+                config.document(&refused),
+                Z_ERR_CONFIG_INVALID_VALUE,
+                "{refused}"
+            );
+            assert!(config.state().policies.document.hold_nothing(), "{refused}");
+            assert_eq!(config.resolved(), stating_nothing(), "{refused}");
+        }
+        assert_eq!(
+            config.document(&format!("{{ zext: {{ {policy} }} }}")),
+            Z_OK
+        );
+        assert!(!config.state().policies.document.hold_nothing());
+        let document = &config.state().policies.document;
+        assert_eq!(document.statements.value_of(entry.id()), Some(value));
+        assert!(document.limits.is_empty(), "nothing of a refused one");
+    }
+
+    /// The door takes a policy's value and a limit's where the open composes a document that states
+    /// it alone, and refuses every other with the open's code: each value of each policy of the
+    /// build, and each limit of a session at `0`, `1` and `unbounded`. Turned red by a reader that
+    /// holds what the open refuses, or refuses what it composes.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn the_document_door_takes_what_the_open_composes_and_no_more() {
+        let base = || policy_document::Base {
+            policy: SessionPolicy::defaults(),
+            session_limits: crate::session::opening_limits(),
+            runtime_limits: None,
+        };
+        let (mut taken, mut refused) = (0, 0);
+        let mut judged = |document: &str, layers: DocumentLayers<'_, 'static>| {
+            let composes =
+                policy_document::resolve_layers_under(base(), layers, Overrides::default()).is_ok();
+            let mut config = Config::new();
+            let code = config.document(document);
+            let expected = if composes {
+                Z_OK
+            } else {
+                Z_ERR_CONFIG_INVALID_VALUE
+            };
+            assert_eq!(code, expected, "{document}");
+            taken += usize::from(composes);
+            refused += usize::from(!composes);
+        };
+        for entry in &POLICIES {
+            for value in entry.values() {
+                judged(
+                    &policies_document(&[(entry.id(), value)]),
+                    DocumentLayers {
+                        statements: Stated::Read(&[Statement::new(entry.id(), value)]),
+                        ..DocumentLayers::default()
+                    },
+                );
+            }
+        }
+        for entry in &wz_session_core::limits::SESSION_LIMITS {
+            for (text, value) in [
+                ("0", LimitValue::Integer(0)),
+                ("1", LimitValue::Integer(1)),
+                ("\"unbounded\"", LimitValue::Unbounded),
+            ] {
+                judged(
+                    &format!("{{ zext: {{ limits: {{ {}: {text} }} }} }}", entry.id()),
+                    DocumentLayers {
+                        limits: StatedLimits::Read(&[LimitStatement::new(entry.id(), value)]),
+                        ..DocumentLayers::default()
+                    },
+                );
+            }
+        }
+        assert!(taken > 0 && refused > 0, "CONTROL: both answers");
     }
 
     /// A document whose values the config's text has no room for is refused with pico's code for
