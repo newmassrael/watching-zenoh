@@ -181,7 +181,9 @@ fn replies_waited_for_in_callbacks(asking: usize, refused: usize) -> Vec<Result<
         .callback({
             let (session, told) = (listener.clone(), Mutex::new(told));
             move |_| {
-                let replies = session.get(ASKED).wait().expect("asks");
+                // A bound no run comes to: the get ends answered, or the test does not.
+                let get = session.get(ASKED).timeout(Duration::from_secs(3_600));
+                let replies = get.wait().expect("asks");
                 let got = replies.recv().map(|reply| {
                     let sample = reply.into_result().expect("a sample");
                     let text = sample.payload().try_to_string().expect("a text");

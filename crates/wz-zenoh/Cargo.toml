@@ -96,6 +96,8 @@ engine-coop = [
     # other faces are read while it waits, and its worker's place in the receive runtime is given to
     # another thread (`tokio::task::block_in_place`, a call of the runtime of several workers).
     "wz-capi-coop/callback-waits",
+    # A get is asked of the peers that may answer it alone, as upstream's route asks them.
+    "wz-capi-coop/get-asks-answerers",
     "tokio/rt-multi-thread",
     # On Windows each thread of that team waits on a completion port of its own, its faces' sockets
     # moved there (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.

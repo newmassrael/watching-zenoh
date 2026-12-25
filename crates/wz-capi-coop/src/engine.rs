@@ -10931,6 +10931,33 @@ fn narrow_to_target<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
     })
 }
 
+/// Leave out of `asked`, the faces a query on `keyexpr` is asked of, those whose peers are known to
+/// have declared no queryable its key meets (`get-asks-answerers`), as upstream's route holds the
+/// faces with a matching queryable and those whose declarations it does not hold whole
+/// (`zenoh/src/net/routing/hat/peer/queries.rs` @ `fn compute_query_route(`): what a peer that
+/// answers nothing owes the query is its Final alone, which one whose link is not read, as while a
+/// callback of it waits for the query's replies, keeps the query pending for until its deadline.
+#[cfg(all(
+    feature = "get-asks-answerers",
+    any(feature = "listen", feature = "group")
+))]
+#[inline(never)]
+fn leave_out_the_silent<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    keyexpr: &str,
+    asked: &mut AskedFaces,
+) {
+    let _ = asked.narrow(false, |at| {
+        core.faces.face(at).is_some_and(|face| {
+            face.row
+                .peer
+                .remote_queryables()
+                .answers_query(keyexpr, false)
+                || !told_whole(face)
+        })
+    });
+}
+
 /// Whether the peer of `face`, whose link is up, told all it declares, so what it did not name it
 /// does not declare: it ended its initial declarations, or is a client, which tells each as it
 /// makes it and ends none. A router tells a declaration only where it is asked, so it is never one.
@@ -21710,6 +21737,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(test)]
                         self.takes.get_choices.fetch_add(1, Ordering::Relaxed);
                         chosen = narrow_to_target(core, keyexpr, stated, asked);
+                    }
+                    #[cfg(feature = "get-asks-answerers")]
+                    if !chosen {
+                        leave_out_the_silent(core, keyexpr, asked);
                     }
                 }
                 #[cfg(all(feature = "listen", not(feature = "group")))]
