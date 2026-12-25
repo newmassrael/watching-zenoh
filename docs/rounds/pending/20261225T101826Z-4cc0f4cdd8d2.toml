@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A send held back is handed to its sender again where the sender asked once or came back for the rest of
+a message. Neither exists in a build with no heap, yet the answer of a held send named NoRoom there too,
+which that build's Dispatched does not have, so wz-session-core's fixed form did not compile.
+'''
+changes = '''
+- SessionLinkActions::answer_held_back takes again, and answers by it, in alloc builds alone
+- its caller works again out in alloc builds alone
+'''
+verification = '''
+- wz-session-core:
+- clippy -D warnings of Layer C1bf's fixed form: E0599 on main 068b7b6c718, rc 0 on the fix
+- clippy -D warnings --all-features --all-targets: rc 0
+- the tests of a session that holds its sends, with session-unicast, codec-linkstate, pubsub-qos, transport-fragmentation and codec-push: 2 pass
+- land_preflight.py --tip: rc 0. No size was measured: an alloc build compiles what it did.
+'''
+carry = '''
+- none
+'''
