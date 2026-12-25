@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A unit of the gates told a red leg by words it had not said. Legs run side by side are shown once each before them has ended, by which time the ledger's own lines no longer part one leg's output from the next, so what the green legs before a red one wrote was read as the red one's. A selftest that printed 0 failing was read as the one that failed. The ledger now says each leg's name over what it wrote, both readers begin there, and a count of nothing failed is no failure. A unit that hung also named its own log's tee and a leg's reader as what it waited in, which every run has: they are left out where anything else is there.
+'''
+changes = '''
+- scripts/run-ci.sh: at a width, the line that heads what a leg wrote
+- scripts/lib/leg_words.py, scripts/lib/gate_turn.py: a red leg's words begin at that line; what reads as a selftest's own failure; what a hung unit waits in
+'''
+verification = '''
+- gate_turn.py --selftest: 65 cases, exit 0, with a red leg shown after a green one that printed a mark; the static gates a branch runs before it lands: exit 0
+- the cases of leg_words.py that runci_plan.py holds, and those of the ledger in run-ci.sh, were not run here; their answers are the gates' next turn
+'''
+carry = '''
+- The cause of pico_upstream_programs.selftest, red in six turns, is read from the next turn's line
+'''
