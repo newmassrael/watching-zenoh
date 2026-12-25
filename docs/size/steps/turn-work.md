@@ -181,6 +181,7 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-13 | a message on a key with a plan is walked by the rows the plan names (section 9.6) | the question put to every row of the table whether the plan names it | 1,396 instructions a message on two keys in turn with sixteen subscriptions **M** | made |
 | ST-RX3-14 | a key's facts are read where a row's answer asks for them (section 9.6) | the facts read as each message's fan and each query's pin is made, the depth of the key asked before the match, and the match of two keys handed both keys' facts | 143 instructions a message on a planned key and 179 on a new one a wildcard meets **M** at main | made |
 | ST-RX3-15 | a link knows a Push by the bytes of one it kept, whatever key it is on (section 9.7) | the four Pushes kept with threads and their search, the noting of a Push by its hand, the naming a read team kept beside it, and that team's own hand of a Push | 1,470 to 1,570 instructions a message on another key in one thread **E** | made |
+| ST-RX3-15b | the keys a peer's ids name are kept as they are told, sixteen a link with threads (section 9.8) | the hold of the session for each message on another id than the last | 811 to 300 instructions a message on an id told before, with threads **E** | made |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | dropped: no lost cell is shown to move by it |
 
 The figures above are the design's estimates, and the 80 B is the frame of `read_direct` as painted at `69c8dff1743`.
@@ -642,7 +643,8 @@ the peer's keys anew: it forgets the key and leaves the bytes.
 A read team's build had a second way to the same end: a copy of the peer's naming a link, and a hand of a Push over it with nothing of the
 session held. It is deleted, and `read-team` names `push-runs`. What the one way costs beside it is said here:
 
-- a message on another id takes the session's lock once, where the copy of the last id's key was read with none; a key said whole takes none;
+- a message on another id takes the session's lock once, where the copy of the last id's key was read with none; a key said whole takes none.
+  Two keys in turn, which the read had remembered with threads, took it for every message: section 9.8;
 - a build whose repeats are not walked (`transport-stats`, `rx-shared-bytes`), a session with an interceptor, a peer with a routing
   namespace that does not keep all, and a face of several links hand each Push under the lock;
 - a build without the receive key plans matches a key told by its id against every row, as one said whole is, where four keys in turn
@@ -662,3 +664,56 @@ read at the step's tip by the measuring lane, and is not read yet:
 | threads, a read each | 5,600 | 3,554 to 3,684 | 3,755 |
 | threads, gathered | 2,467 | 1,060 to 1,190 | 1,335 |
 | threads, a new key said whole | 6,029 | 4,730 | 5,494 |
+
+### 9.8 The keys a peer's ids name, kept as they are told (ST-RX3-15b, made)
+
+Section 9.7's step was read at its tip with threads, and three cells won before it were lost: two keys in turn took the hold of the
+session for every message, and with it the whole naming. Of a message on another id, twenty link orders **M**:
+
+| part | before 9.7 | at 9.7 |
+|---|---:|---:|
+| finding what is known of the key | 99 | - |
+| beginning the call | 54 | - |
+| `name_repeat`, the hold, the naming, the plan and the pin | - | 524 |
+| what it calls: the id's row, the two copies of the key, the rows' walk, the lock's drop | - | 287 |
+| lines of the first cache over sixteen messages | 11.6 | 84.3, and 25.0 by which every other body is put out |
+
+The estimate of 9.7 counted 24 to 34 lines for the naming; the body is 46.4 and what it calls 37.9.
+
+The read of a link now keeps the names told last (`KeptNames`): an id, the place of its one row in the lists a read team reads, and the
+key's text. A message on an id kept is named by one look, renames the Push kept and begins its call in one read of the lists, with nothing
+of the session held; none of the bodies of the table's second half is called. They stand on what the row kept stands on and are forgotten with it.
+
+| one message on an id told before | instructions **E** |
+|---|---:|
+| the key read off the record, the rest compared | 70 |
+| the name found | 15 |
+| the Push renamed: two copies | 90 |
+| the lists read, the row, its call begun, the lists let go of | 75 |
+| the body's own | 30 |
+| together, in place of 811 | 280 to 320 |
+
+| cell, with threads | at 9.7 **M** | now **E** | target **M** |
+|---|---:|---:|---:|
+| gathered, two keys | 27,226 | 19,000 to 19,700 | 20,977 |
+| gathered, eight | 27,754 | 19,600 to 20,300 | 21,361 |
+| gathered, fourteen | 28,282 | 20,100 to 20,800 | 21,683 |
+| a read each, two keys | 4,096 | 3,570 to 3,620 | 3,735 |
+| lines, gathered | 301 to 321 | 210 to 225 | 227 to 277 |
+
+The names are of a build whose threads read the links side by side alone; elsewhere a key is still told in a hold no other thread
+waits for. Their room, by link:
+
+| bytes of a link's kept Pushes | |
+|---|---:|
+| before 9.7: four Pushes, each with its key | 504 |
+| at 9.7: one | 144 |
+| now: one, sixteen names of 6 B, 256 B of text | 504 |
+
+Sixteen and 256 follow from the widths: a name tells its text's place and length by a byte each, which is 256 places, and sixteen ids that follow
+each other take a place each by their low bits. Past either the key is told under the lock again, at 9.7's cost, and answered the same:
+
+- of ids that share their low four bits, the last alone is kept, so two of them in turn cost 811 a message;
+- the longest key a kept Push has room for is 86 B, of which two are kept; three or more so long in turn cost 811 a message, each, and
+  put out the shorter names their texts are written over, which are told again once;
+- a longer key is never kept, and its messages are read whole, as before.

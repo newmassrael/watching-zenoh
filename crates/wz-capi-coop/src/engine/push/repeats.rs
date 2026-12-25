@@ -11,8 +11,10 @@
 //! hands every other record (`Session::call_pinned`).
 //!
 //! In a build whose threads read the links side by side (`wz_pushes_apart`) none of this takes the
-//! session's lock for a key a Push says whole, nor for one told before: a lock taken for each Push
-//! would make a convoy of the links' reads.
+//! session's lock for a key a Push says whole, nor for one told before, the keys named by an id alone
+//! being kept as they are told, some of them at once (`names`): a lock taken for each Push would make a
+//! convoy of the links' reads, and a peer whose keys take turns would pay for each what the first of
+//! its key costs.
 //!
 //! What the key told of the Push kept stands on, and what forgets it where that changes:
 //!
@@ -55,7 +57,13 @@ use wz_session_core::pubsub::{FrameRepeat, RepeatedPush};
 use wz_session_core::qos::Priority;
 use wz_session_core::row_callback::{Listener, RowCall};
 use wz_session_core::session_tables::{PinReach, PinnedFanOut, PinnedSubscribers};
-use wz_session_core::wireexpr_resolve::KeyexprRow;
+use wz_session_core::wireexpr_resolve::{KeyexprRow, ViewedParts};
+
+// The keys a link's peer named by an id alone that a read team's thread hands with no lock taken.
+#[cfg(wz_pushes_apart)]
+mod names;
+#[cfg(wz_pushes_apart)]
+use names::KeptNames;
 
 /// A call begun on a subscriber's row.
 type SubscriberCall<Abi> = RowCall<EntityLatched<Abi>>;
@@ -115,8 +123,11 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     push: RepeatedPush,
     /// The row of the one subscriber the key told reaches; none where several hear it, or no one.
     row: Option<NonNull<EntityLatched<Abi>>>,
-    /// The count (`Session::rows_moves`) the row was reached at.
+    /// The count (`Session::rows_moves`) the row was reached at, and the rows of `names`.
     reached_at: usize,
+    /// The keys named by an id alone that were told of the Push kept last.
+    #[cfg(wz_pushes_apart)]
+    names: KeptNames,
     /// The node at the link's far end, read with the key.
     #[cfg(feature = "link-peer")]
     link_peer: Option<SessionZid>,
@@ -140,6 +151,8 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             push: RepeatedPush::new(),
             row: None,
             reached_at: 0,
+            #[cfg(wz_pushes_apart)]
+            names: KeptNames::new(),
             #[cfg(feature = "link-peer")]
             link_peer: None,
             #[cfg(wz_pushes_apart)]
@@ -179,6 +192,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         #[cfg(wz_pushes_apart)]
         {
             self.heard = None;
+            self.names.forget();
         }
     }
 
@@ -322,12 +336,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // No call of the run's is held while the session is, nor while another row's is made.
                 run.end();
                 let of = (face, reliable, priority);
-                let Some(after) = self.name_repeat(repeats, &mut run, left, of, runs) else {
+                let Some(named) = repeats.push.renamed_by(left, reliable, priority) else {
                     break;
                 };
-                left = after;
-                if repeats.row.is_none() {
-                    continue;
+                #[cfg(wz_pushes_apart)]
+                let known = runs && self.name_known(repeats, &mut run, &named);
+                #[cfg(not(wz_pushes_apart))]
+                let known = false;
+                if !known {
+                    let Some(after) = self.name_repeat(repeats, &mut run, left, named, of, runs)
+                    else {
+                        break;
+                    };
+                    left = after;
+                    if repeats.row.is_none() {
+                        continue;
+                    }
                 }
             }
             if self
@@ -342,13 +366,74 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         rest.len().saturating_sub(left.len())
     }
 
+    /// The Push kept is on the key `parts` name from here, the record's beginning with `front`, where that
+    /// is an id whose name is kept, and `run`'s call is begun on the row it reaches: nothing of the
+    /// session is held. Whether it is; the key is else to be told by [`Self::name_repeat`], and no row
+    /// is kept until it is.
+    #[cfg(wz_pushes_apart)]
+    #[inline(never)]
+    fn name_known(
+        &self,
+        repeats: &mut PushRepeats<Abi>,
+        run: &mut PushRun<'_, L, C, Abi>,
+        (parts, front): &(ViewedParts<'_>, &[u8]),
+    ) -> bool {
+        if parts.suffix.is_some() {
+            return false;
+        }
+        let Some((key, at)) = repeats.names.of(parts.id) else {
+            return false;
+        };
+        // The row kept is of the key before.
+        repeats.row = None;
+        if !repeats.push.rename(key, front) {
+            return false;
+        }
+        let reading = self.published.read();
+        if reading.moves() != repeats.reached_at {
+            cold_path();
+            return false;
+        }
+        // Begun while the list is held, which keeps the row until the call does.
+        let Some(call) = reading.row_at(at).and_then(|row| row.callback().begin()) else {
+            cold_path();
+            return false;
+        };
+        drop(reading);
+        repeats.row = Some(call.place().cast());
+        run.call = Some(call);
+        true
+    }
+
+    /// Keep that `id` names `key`, which the row of `call` alone hears, reached when the rows had moved
+    /// `reached_at` times ([`Self::name_known`]).
+    #[cfg(wz_pushes_apart)]
+    fn keep_name(
+        &self,
+        names: &mut KeptNames,
+        (id, key): (wz_session_core::wire_id::ExprId, &str),
+        call: &SubscriberCall<Abi>,
+        reached_at: usize,
+    ) {
+        let reading = self.published.read();
+        if reading.moves() != reached_at {
+            return;
+        }
+        let at = reading.rows().and_then(|mut rows| {
+            rows.position(|(_, row)| NonNull::from(row.callback()).cast() == call.place())
+        });
+        if let Some(at) = at {
+            names.keep(id, key, at);
+        }
+    }
+
     /// The Push kept is on the key the record at the front of `rest` names from here, where it says all
-    /// else the same: what the key names and the rows that hear it are read together, a call begun on
-    /// each. The call of a row alone is `run`'s, for the record and those behind it, where `runs` lets
+    /// else the same (`named`, [`RepeatedPush::renamed_by`]): what the key names and the rows that hear it
+    /// are read together, a call begun on each. The call of a row alone is `run`'s, for the record and those behind it, where `runs` lets
     /// one call hand them; elsewhere `repeats` keeps no row and the record is handed here
     /// (`Self::call_pinned`). The records left to hand; `None`, with nothing handed, for a record that
-    /// says something else, one that is no whole read of what a repeat says, and a key the peer never
-    /// named or the Push kept has no room for: the read of the whole Push says what becomes of those.
+    /// is no whole read of what a repeat says, and a key the peer never named or the Push kept has no
+    /// room for: the read of the whole Push says what becomes of those.
     // Out of line: the room of the calls and of the key is given back before the callbacks of a run.
     #[inline(never)]
     fn name_repeat<'f>(
@@ -356,11 +441,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         repeats: &mut PushRepeats<Abi>,
         run: &mut PushRun<'_, L, C, Abi>,
         rest: &'f [u8],
+        (parts, front): (ViewedParts<'f>, &'f [u8]),
         (face, reliable, priority): (HeldFace, bool, Priority),
         runs: bool,
     ) -> Option<&'f [u8]> {
         let push = &mut repeats.push;
-        let (parts, front) = push.renamed_by(rest, reliable, priority)?;
         let mut came = NOTHING_CAME;
         let mut held = None;
         #[cfg(wz_pushes_apart)]
@@ -416,6 +501,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let (true, true, Some(reached_at), Some(call)) = (runs, whole, reached_at, calls.only())
         {
             repeats.row = Some(call.place().cast());
+            #[cfg(wz_pushes_apart)]
+            {
+                if repeats.reached_at != reached_at {
+                    repeats.names.forget();
+                }
+                if parts.suffix.is_none() {
+                    let named = (parts.id, sample.keyexpr);
+                    self.keep_name(&mut repeats.names, named, call, reached_at);
+                }
+            }
             repeats.reached_at = reached_at;
             run.call = calls.take();
             return Some(rest);
@@ -596,9 +691,10 @@ mod tests {
     use core::mem::size_of;
     use wz_capi_port::PortCallbacks;
 
-    /// A link holds the Push its read keeps and two words and a link count that say where it goes and
-    /// whether it stands: nothing that says the same for every link of the session, and no second
-    /// Push for a second publisher. Red on the pool of the receive buffers held here again.
+    /// A link holds the Push its read keeps, two words and a link count that say where it goes and
+    /// whether it stands, and, where the links are read side by side, the names its peer's ids were told
+    /// by: nothing that says the same for every link of the session, and no second Push for a second
+    /// publisher. Red on the pool of the receive buffers held here again.
     #[test]
     fn a_link_holds_its_kept_push_and_two_words() {
         let word = size_of::<usize>();
@@ -606,7 +702,10 @@ mod tests {
         let all = size_of::<PushRepeats<PortCallbacks>>();
         std::println!("a link's kept Push: {all} B, {push} B of them the Push");
         let joins = if cfg!(wz_face_joins) { word } else { 0 };
-        let heard = if cfg!(wz_pushes_apart) { 2 * word } else { 0 };
+        #[cfg(not(wz_pushes_apart))]
+        let heard = 0;
+        #[cfg(wz_pushes_apart)]
+        let heard = 2 * word + size_of::<KeptNames>().next_multiple_of(word);
         #[cfg(not(feature = "link-peer"))]
         let peer = 0;
         #[cfg(feature = "link-peer")]
