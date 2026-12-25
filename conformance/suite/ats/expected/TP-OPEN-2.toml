@@ -1,0 +1,28 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "fail"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico", "wz-pico"]
+text = '''
+A listening zenoh-pico states an empty cookie and reads none back. wz's library does as it does
+without the capability `accept-cookie`, which its default build leaves off.
+'''
+sources = [
+    '`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `_z_slice_t cookie = _z_slice_null();`',
+]
+
+[faults]
+SendsNothing = "pass"
+TakesOtherCookie = "fail"
+SpeaksUnopened = "fail"
+GivesHeldCookie = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

@@ -4,6 +4,9 @@
 //! Answers a foreign zenoh-pico `z_get`: one queryable whose callback answers each query with one
 //! Put, the engine ending the reply chain as the callback returns.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::io;
 use std::process::ExitCode;
 
@@ -37,12 +40,12 @@ fn main() -> ExitCode {
                 let Some(engine) = answering.hold() else {
                     return;
                 };
-                let answer = AnswerParts::keyed(query.keyexpr, reply.as_bytes()).into();
+                let answer = AnswerParts::keyed(query.keyexpr, reply.as_bytes());
                 match SessionApi::reply_query(
                     &*engine,
                     row,
                     query.keyexpr,
-                    &answer,
+                    &(&answer).into(),
                     ReplyFrom::default(),
                 ) {
                     Ok(()) => log::info!(

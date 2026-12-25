@@ -20,6 +20,9 @@
 //! `wz-mcu-session-acceptor`) keeps the wire format a single editable point:
 //! a spec change touches one definition, not four drifting ones.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The `Vec`-returning forms are behind `alloc` (on by default); the forms of
 // `fixed` write into a buffer the caller's stack holds and need no allocator, which
 // is what an image on the fixed-memory profile drives its reactive peer with

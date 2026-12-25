@@ -778,6 +778,14 @@ where = "local"
 mem_mb = 1536
 where = "local"
 
+[tool."gate_turn.py"]
+mem_mb = 512
+where = "local"
+
+[tool."gate_turn.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."git_scratch.py"]
 mem_mb = 512
 where = "local"

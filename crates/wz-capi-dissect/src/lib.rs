@@ -67,6 +67,9 @@
 //! Freezing the shape would reintroduce exactly the coupling this design
 //! exists to avoid.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::ffi::{c_char, c_int, c_uint};
 use std::ffi::CString;
 

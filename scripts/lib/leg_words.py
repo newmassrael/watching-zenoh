@@ -67,6 +67,12 @@ RED_MARK = re.compile(r"^\s*error(\[E\d+\])?:|: (fatal )?error:|CMake Error|^mak
                       r"|^test .* \.\.\. FAILED|FATAL ERROR|^ERROR:|^[\w.]*(Error|Exception)\b|(^|[\s:])FAIL(ED)?([\s:]|$)")
 #: What a selftest prints of an arm that passed, which may name the failure it made; and what a run says of itself.
 _NO_REASON = re.compile(r"^\s*(ok|PASS)\b|^\[\d{4}-\S+\] INFO|^run-ci: full log|^runci_plan: |^runci legs ")
+#: The marks that say which leg or test failed and not why: one is said until what the failure prints after it says more.
+_LEG_FAILED = re.compile(r"^nondefault-tests: FAIL -- ")
+_TEST_FAILED = re.compile(r"^test .* \.\.\. FAILED")
+_EXITED = re.compile(r"\(exit -?\d+\)$")
+#: The line after a compiler's error, which holds its place.
+_ERROR_PLACE = re.compile(r"^\s*--> ")
 _COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 #: How much of a line is kept of a reason.
 REASON_MOST = 240
@@ -75,7 +81,9 @@ REASON_MOST = 240
 class RedReader:
     """The line that says why `lane` is red, read from the lines of its run as they come: of the first leg its ledger
     failed, or of the lane where it has no ledger, the first line of a mark (`RED_MARK`), or the last it printed where
-    none has one. A panic is said with the line after it, which holds its message."""
+    none has one. A panic is said with the line after it, which holds its message, and a compiler's error with its place.
+    A line that only names the test that failed gives way to the first panic after it, and one that only names the leg to any
+    mark."""
 
     def __init__(self, lane: str) -> None:
         self.lane = lane
@@ -86,7 +94,7 @@ class RedReader:
 
     def _clear(self) -> None:
         self._marked = self._last = ""
-        self._panicked = False
+        self._more: re.Pattern[str] | None = None
 
     def feed(self, line: str) -> None:
         line = _COLOUR.sub("", line).rstrip()
@@ -102,13 +110,51 @@ class RedReader:
             if m.group(1) != FAILED:
                 self._clear()
         elif _NO_REASON.search(line) is None:
-            if self._panicked:
-                self._marked, self._panicked = f"{self._marked} {line.strip()}", False
-            elif not self._marked and RED_MARK.search(line):
-                self._marked, self._panicked = line.strip(), "panicked at" in line
+            more, self._more = self._more, None
+            if more is not None and more.search(line):
+                self._marked = f"{self._marked} {line.strip()}"
+            elif RED_MARK.search(line) and self._says_more(line):
+                self._marked = line.strip()
+                follows = "panicked at" in line or (_LEG_FAILED.search(line) and not _EXITED.search(line))
+                self._more = re.compile("") if follows else _ERROR_PLACE
             self._last = line.strip()
+
+    def _says_more(self, line: str) -> bool:
+        """Whether `line`, a mark, says more of the failure than the one kept."""
+        if not self._marked or _LEG_FAILED.search(self._marked):
+            return True
+        return _TEST_FAILED.search(self._marked) is not None and "panicked at" in line
 
     def said(self) -> str:
         """The reason in one line, "" where the run printed none."""
         why = self.reason or self._marked or self._last
         return why if len(why) <= REASON_MOST else why[:REASON_MOST - 6] + " [...]"
+
+
+_OF_LEG = re.compile(r"^leg ([a-z0-9][a-z0-9._-]*):? (.*)$")
+
+
+class RedLegs:
+    """Each leg the ledger of `lane` failed and why (`RedReader`), read from the lines of its run as they come; the lane
+    itself where it is red for no leg."""
+
+    def __init__(self, lane: str) -> None:
+        self.lane = lane
+        self.reds: dict[str, str] = {}
+        self._reader = RedReader(lane)
+
+    def feed(self, line: str) -> None:
+        self._reader.feed(line)
+        if self._reader.reason:
+            leg = _OF_LEG.match(self._reader.said())
+            if leg is not None:
+                self.reds.setdefault(leg.group(1), leg.group(2))
+            elif not self.reds:
+                self.reds[self.lane] = self._reader.said()
+            self._reader = RedReader(self.lane)
+
+    def ended(self, code: int) -> dict[str, str]:
+        """The reds of a run that ended `code`: one that failed and named none is red for the last it said."""
+        if code != 0 and not self.reds:
+            self.reds[self.lane] = self._reader.said() or f"exit {code}, and it printed nothing"
+        return self.reds

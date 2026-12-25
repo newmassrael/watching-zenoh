@@ -66,7 +66,7 @@ fn text_of(corpus: &Corpus, path: &str) -> Option<String> {
 /// Package name to crate directory, read from each `crates/*/Cargo.toml`.
 fn package_dirs(corpus: &Corpus) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&["crates/*/Cargo.toml"]) {
         let path = file.path();
         let Some(dir) = path.strip_suffix("/Cargo.toml") else {
             continue;

@@ -46,7 +46,10 @@
  * payload reader's seek and the deserializers answer as zenoh-pico's do:
  * ZEXT_ERR_DID_NOT_READ for a read or a seek past the bytes, Z_EDESERIALIZE
  * for a payload that is not one value of its type, and
- * ZEXT_ERR_MESSAGE_DESERIALIZATION_FAILED for a length that does not decode. */
+ * ZEXT_ERR_MESSAGE_DESERIALIZATION_FAILED for a length that does not decode.
+ * z_open answers ZEXT_ERR_TRANSPORT_OPEN_SN_RESOLUTION, named here since
+ * revision @abi-revision(open-sizes-code), when the far end's answer states a
+ * resolution or a batch size larger than the ones it was asked for. */
 #define ZEXT_ERR_GENERIC (-128)                   /* _Z_ERR_GENERIC */
 #define ZEXT_ERR_NULL (-127)                      /* _Z_ERR_NULL */
 #define ZEXT_ERR_FAILED_TO_SPAWN_TASK (-121)      /* _Z_ERR_FAILED_TO_SPAWN_TASK */
@@ -61,6 +64,8 @@
                                 /* _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY */
 #define ZEXT_ERR_TRANSPORT_NOT_AVAILABLE (-103)   /* _Z_ERR_TRANSPORT_NOT_AVAILABLE */
 #define ZEXT_ERR_TRANSPORT_OPEN_FAILED (-102)     /* _Z_ERR_TRANSPORT_OPEN_FAILED */
+#define ZEXT_ERR_TRANSPORT_OPEN_SN_RESOLUTION (-101)
+                                      /* _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION */
 #define ZEXT_ERR_TRANSPORT_TX_FAILED (-100)       /* _Z_ERR_TRANSPORT_TX_FAILED */
 #define ZEXT_ERR_TRANSPORT_RX_FAILED (-99)        /* _Z_ERR_TRANSPORT_RX_FAILED */
 #define ZEXT_ERR_TRANSPORT_NOT_ENOUGH_BYTES (-97)

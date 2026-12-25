@@ -325,8 +325,7 @@ pub struct CarriedQuery<'a> {
 impl<'a> QueryParts<'a> {
     /// What the Query body carries of this query. `LengthOutOfRange` for what the wire cannot
     /// carry, as the owned builder refuses it: parameters, a value or an attachment past the
-    /// `u32` length upstream reads each with, a schema past the codec's 255 bytes, and a source
-    /// info whose id is not 1 to 16 bytes, the lengths the wire's nibble writes.
+    /// `u32` length upstream reads each with, and a schema past the codec's 255 bytes.
     pub fn carried(&self) -> Result<CarriedQuery<'a>, CodecError> {
         let carried = self.slots();
         let past_u32 = |len: usize| u32::try_from(len).is_err();
@@ -339,10 +338,7 @@ impl<'a> QueryParts<'a> {
                     .is_some_and(|schema| schema.len() > SCHEMA_MAX_LEN)
         }) || carried
             .attachment
-            .is_some_and(|attachment| past_u32(attachment.len()))
-            || carried
-                .source_info
-                .is_some_and(|info| !(1..=16).contains(&info.zid.len()));
+            .is_some_and(|attachment| past_u32(attachment.len()));
         if refused {
             return Err(CodecError::LengthOutOfRange);
         }
@@ -588,19 +584,10 @@ mod tests {
     }
 
     /// What the wire cannot carry is refused, in a build that composes the slot, and only there:
-    /// a source info naming no id and a schema past 255 bytes; a schema of 255 bytes is carried.
+    /// a schema past 255 bytes; a schema of 255 bytes is carried.
     /// Turned red by a bound off by one, or by a refusal of a slot the build leaves out.
     #[test]
     fn carried_refuses_what_the_wire_cannot_carry() {
-        let nobody = SourceInfo::default();
-        let unnamed = QueryParts {
-            source_info: Some(nobody.view()),
-            ..QueryParts::PLAIN
-        };
-        assert_eq!(
-            unnamed.carried().err(),
-            SOURCE_INFO_RIDES.then_some(CodecError::LengthOutOfRange)
-        );
         let schema = [b's'; SCHEMA_MAX_LEN + 1];
         let with_schema = |len: usize| QueryParts {
             value: Some((

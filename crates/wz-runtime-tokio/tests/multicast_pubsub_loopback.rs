@@ -32,6 +32,8 @@
     feature = "transport-link-udp"
 ))]
 
+use wz_test_panics as _;
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;

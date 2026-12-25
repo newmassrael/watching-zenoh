@@ -1551,9 +1551,11 @@ z_result_t wz_capi_c_identity_make(const char *certificate,
  * owned fields of the options are consumed on a refusal as on a
  * success, which is what the z_* twins do on every path.
  *
- * A session opened as a router (the `router-node` role) routes
- * between its own faces and carries these statements as any session
- * does.
+ * A session opened as a router (the `router-node` role) sends by its
+ * router's tables on every link they name. It carries a target node as
+ * any session does and refuses the other statements with
+ * Z_EUNAVAILABLE, whatever the policies: a set of links, a retry and
+ * the all-or-none form. Nothing is sent or declared.
  * ------------------------------------------------------------------ */
 
 /* A call stated something this build's policy does not allow. Nothing
@@ -2594,6 +2596,12 @@ z_result_t wz_capi_c_transfer_endpoint_send_keyed(
     uint32_t *out_message, z_owned_string_t *refusal);
 
 /* Give up the message sent numbered message, telling its receivers reason.
+ * Each receiver that may hold some of it is owed that word, a sample put as
+ * any other is (wz_capi_c_transfer_endpoint_next_put): the message's
+ * WZ_CAPI_C_TRANSFER_EVENT_OVER comes once none is owed one, and at once
+ * where nothing of the message was put or the word cannot be (the protocol
+ * has none, the receiver's node is not known, reason does not fit its
+ * place).
  * Z_OK; Z_ENULL for a NULL or dropped endpoint; WZ_CAPI_C_E_NOT_FOUND for
  * no message of that number, or one that is over. */
 z_result_t wz_capi_c_transfer_endpoint_cancel(

@@ -17,7 +17,7 @@ use wz_runtime_coop::stream_link::{StreamListen, StreamSocket};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_posix::host;
 
-use super::{waits, LONG_US};
+use super::named::{waits, LONG_US};
 
 /// The IPv4 loopback, on a port the system picks.
 const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);

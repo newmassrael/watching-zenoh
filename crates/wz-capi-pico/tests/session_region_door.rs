@@ -25,6 +25,8 @@
 //! (`streams`), at a locator of its own: the arena is the subject, and no socket of the host is
 //! opened.
 
+use wz_test_panics as _;
+
 #[path = "support/program_streams.rs"]
 mod streams;
 #[path = "support/program_world.rs"]

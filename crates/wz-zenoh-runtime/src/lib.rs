@@ -43,6 +43,9 @@
 //! (`GlobalRuntimeParam`, the lazy statics, `ZRuntime::iter`, the `Borrow` and `Display` impls) are
 //! written by hand under the same names.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::{
     borrow::Borrow,
     collections::HashMap,

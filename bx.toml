@@ -786,11 +786,24 @@ keep = false
 # measurement here is (`only_on`); the width is the command's own. The caller states the tree, as for every
 # Windows command: `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source --clean)"`. The run
 # directory comes back (perf.json, report.txt, cells.jsonl, the programs' outputs). Two package builds one after
-# the other, each what pico-upstream-windows's build holds.
+# the other, each what pico-upstream-windows's build holds. Each DLL is laid out by the plan of its own build, as a
+# package's is (docs/design/rss-parity.md section 7.7), which only a Linux host traces: `bx --command
+# pico-windows-plans` with the same WZ_BUILD_SOURCE first, whose two plans come back into this tree and are sent to
+# the runs that name them. A run without them, or with another commit's, is refused.
+[commands.pico-windows-plans]
+run = "python3 scripts/lib/pico_windows_package.py --plan build/pico-windows-plans/zenoh-pico.json --preset zenoh-pico && python3 scripts/lib/pico_windows_package.py --plan build/pico-windows-plans/zenoh-pico-udp-listen.json --preset zenoh-pico --with udp-listen"
+needs = ["valgrind", "callgrind_annotate", "cmake", "cc"]
+artifacts = ["build/pico-windows-plans/*.json"]
+
+[[untracked_input]]
+name = "windows-plans"
+paths = ["build/pico-windows-plans/*.json"]
+
 [commands.pico-perf-windows-x64]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-perf build/pico-perf-windows-x64 --width x64"
 artifacts = ["build/pico-perf-windows-x64/work/runs"]
+untracked_inputs = ["windows-plans"]
 alone = true
 only_on = ["measure"]
 network = "allow"
@@ -801,6 +814,7 @@ memory = { floor_mb = 5120, want_mb = 6144 }
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-perf build/pico-perf-windows-x86 --width x86"
 artifacts = ["build/pico-perf-windows-x86/work/runs"]
+untracked_inputs = ["windows-plans"]
 alone = true
 only_on = ["measure"]
 network = "allow"
@@ -1444,6 +1458,7 @@ inputs = [
     "crates/wz-switchboard-example/sources/**",
     "crates/wz-switchboard-example/wz-switchboard.yaml",
     "crates/wz-switchboard-schema/**",
+    "crates/wz-test-panics/**",
     "deploy/codec_node.yaml",
     "deploy/mcu-noheap-probe/sources/**",
     "deploy/mcu-noheap-probe/wz-switchboard.yaml",
@@ -1477,7 +1492,9 @@ memory = { floor_mb = 2048, want_mb = 2048 }
 #
 # `codec-gen` is compiled from the xtask's `forge` module; cargo reads the manifests and compiles the
 # libraries of the xtask's other path crates too, and the xtask's `main.rs`, which moves with every
-# list of documents, is not among them.
+# list of documents, is not among them. cargo opens the crate those crates' tests link too, which no
+# generator is built from, so it is declared here and in regen-codegen; it has no dependency, which keeps
+# the crates of tests, and what moves with them, out (derive_outputs_gate.py, `cargo_findings`).
 [actions.sce-codegen]
 run = "bash scripts/build-sce.sh --product products/sce-codegen"
 inputs = [
@@ -1509,6 +1526,7 @@ inputs = [
     "crates/wz-session-core/src/keyexpr_canon/pass.rs",
     "crates/wz-switchboard-codegen/**",
     "crates/wz-switchboard-schema/**",
+    "crates/wz-test-panics/**",
     "rust-toolchain.toml",
     "scripts/build-codec-gen.sh",
     "scripts/build-sce.sh",
@@ -1668,6 +1686,9 @@ outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
+# The tool's own budget (scripts/lib/tool_budgets.toml) and the sixteenth bx's grant keeps back, by
+# which its probes run side by side; it held 1,071 MB with the compilers it runs (2026-12-10).
+memory = { floor_mb = 2560, want_mb = 2560 }
 
 # THE GATES BINARY OF tools/wz-verify, made once for its sources (docs/design/land-submit-side.md,
 # 4): a product of bx RFC 0105, kept by bx under the key of these inputs and placed at
@@ -2295,7 +2316,6 @@ inputs = [
     "crates/wz-codegen-build/Cargo.toml",
     "crates/wz-switchboard-codegen/Cargo.toml",
     "crates/wz-switchboard-schema/Cargo.toml",
-    "third-party/*/Cargo.toml",
     "vendor/sce/.cargo/config.toml",
     "vendor/sce/Cargo.toml",
     "vendor/sce/*/Cargo.toml",
@@ -2398,9 +2418,9 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in four sets. One turn of a set runs
-# at a time, so the lanes no landing waits for, the static gates first, are a set of some 340 units of their own, as is what
-# the landing costs in instructions, and none waits for the turn that compiles forms for hours.
+# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in five sets. One turn of a set runs
+# at a time, so the static gates are a set of a few units of their own (`postsubmit-gates`), as are the other lanes no landing
+# waits for and what the landing costs in instructions, and none waits for the turn that compiles forms for hours.
 #
 # `postsubmit-lanes` judges each part of those lanes that main moved. `postsubmit-forms` judges the
 # forms the landing asks for, what is red or was not answered, and those that waited longest
@@ -2412,6 +2432,14 @@ local = "never"
 #
 # `cache` is each unit's to say: a form keeps its pass, a lane does not, for the reason `[checks.ci]` gives. `priority` is
 # the fleet's lowest band, so that no landing waits for a machine a turn holds.
+#
+# `postsubmit-gates` judges every leg of Layer C0 at each landing, in the units of `scripts/lib/gate_turn.py`, and is to
+# answer within five minutes of it. So it asks for no lower band than any run's, which is still below a landing's: in the
+# lowest, one unit waited 30 to 276 s for each place it was given (2026-12-25).
+[checks.postsubmit-gates]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-gates"]
+local = "never"
+
 [checks.postsubmit-lanes]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-lanes"]
 local = "never"
@@ -2538,7 +2566,7 @@ window_max     = 2
 # gate 0c of the hook refused every item judged so (2026-12-20).
 alone          = true
 # Judged at each landing once it is on main; a red of these returns nothing and holds nothing.
-after          = ["postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs"]
+after          = ["postsubmit-gates", "postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs"]
 # Not "mark", which only writes down that an item conflicts with main as it is now: the item then cut a
 # round's candidate before the two ahead of it, and the round was lost (bx RFC 0103, 4.5).
 early          = "return"

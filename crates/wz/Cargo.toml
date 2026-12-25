@@ -47,6 +47,9 @@ links = "wz-facade"
 name = "wz"
 path = "src/lib.rs"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true
 
@@ -1462,12 +1465,13 @@ api-compat-c = [
 # build graph, so the feature turns on no runtime of the facade, and a build that also names
 # `runtime-tokio` (preset-ap-full among them) stops at the runtime's own refusal: the tokio AP
 # is preset-ap-full, the C library on its own engine is api-compat-pico alone.
-# The pico ABI's capabilities (query, queryable, liveliness, advanced pub/sub, gossip) are named
-# here, as the dependency takes no default features: the drop-in exports what the reference
-# build does.
+# The pico ABI's capabilities (query, queryable, liveliness, advanced pub/sub, gossip) and its
+# threading arm (`multi-thread`, on as upstream's `Z_FEATURE_MULTI_THREAD` is) are named here, as
+# the dependency takes no default features: the drop-in exports what the reference build does.
 api-compat-pico = [
     "dep:wz-capi-pico",
     "wz-capi-pico/os-host",
+    "wz-capi-pico/multi-thread",
     "wz-capi-pico/query",
     "wz-capi-pico/queryable",
     "wz-capi-pico/liveliness",

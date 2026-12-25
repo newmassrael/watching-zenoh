@@ -138,6 +138,7 @@ bincode = "1.3"
 # The tests share a storage's data under the host's lock.
 wz-platform = { path = "../wz-platform" }
 serde = { version = "1", features = ["derive"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

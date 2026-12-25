@@ -283,22 +283,11 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete_options_default(
     unsafe { write_defaults(options.cast(), DELETE_DEFAULTS) };
 }
 
-/// The bytes of an advanced publisher's or subscriber's owned block whose 64-bit measurement is
-/// `lp64`: pico's on a 64-bit host, and on a 32-bit one the handle and the weak hold of its
-/// session ([`AdvBlock`]), which pico's block, holding a plain entity and its state's count, is
-/// never smaller than (`crate::abi::element_bytes`).
-const fn adv_block_bytes(lp64: usize) -> usize {
-    let element = crate::abi::element_bytes(lp64);
-    let block = core::mem::size_of::<AdvBlock<c_void>>();
-    if element > block {
-        element
-    } else {
-        block
-    }
-}
-
-/// The padding after the handle of an advanced publisher, to [`adv_block_bytes`]'s.
-const PUBLISHER_PAD: usize = adv_block_bytes(224) - core::mem::size_of::<*mut c_void>();
+/// The padding after the handle of an advanced publisher: to pico's 224 B on a 64-bit host, to what
+/// [`AdvPubBlock`] holds on a 32-bit one (`crate::abi::element_bytes_holding`).
+const PUBLISHER_PAD: usize =
+    crate::abi::element_bytes_holding(224, core::mem::size_of::<AdvPubBlock>())
+        - core::mem::size_of::<*mut c_void>();
 
 /// What an advanced publisher's or subscriber's owned block holds: its state in the place its
 /// session lent it, first, so the block's first word is never null while the entity stands and a
@@ -312,6 +301,21 @@ pub(crate) struct AdvBlock<T> {
     state: *mut T,
     engine: crate::session::EngineWeak,
 }
+
+/// An advanced publisher's owned block: [`AdvBlock`] and, in a word of what pico's block is longer
+/// than it by, the loan of the key of the publisher inside, which a door lends as long as the
+/// block stands, as pico's block holds that publisher and its key: null in a null block.
+#[repr(C)]
+pub(crate) struct AdvPubBlock {
+    block: AdvBlock<AdvPubState>,
+    key: *const crate::abi::z_loaned_keyexpr_t,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<AdvPubBlock>() <= core::mem::size_of::<ze_owned_advanced_publisher_t>()
+        && core::mem::align_of::<AdvPubBlock>()
+            <= core::mem::align_of::<ze_owned_advanced_publisher_t>()
+);
 
 /// An advanced entity a loaned block names, reached for one call.
 pub(crate) enum Reached<T> {
@@ -677,7 +681,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
             zs,
             keyexpr,
             crate::session::OnClosed::Declare,
-            crate::session::Told::Filter,
+            Some(crate::session::Told::Filter),
             #[cfg(feature = "entity-link-table")]
             (
                 Some(wz_session_core::key_gate::EntityKind::Publisher),
@@ -730,7 +734,10 @@ pub(crate) unsafe fn declare_advanced_publisher(
             storage,
         ) {
             Ok(state) => {
-                write_block(pub_.cast(), state, EngineHold::weak(engine_held(handle)));
+                let engine = EngineHold::weak(engine_held(handle));
+                write_block(pub_.cast(), state, engine);
+                let block = pub_.cast::<AdvPubBlock>();
+                core::ptr::addr_of_mut!((*block).key).write((*state).publisher.lend());
                 Z_OK
             }
             Err(code) => code,
@@ -1075,9 +1082,11 @@ mod option_default_tests {
     }
 }
 
-/// The padding after the handle of an advanced subscriber: to pico's 152 B on a 64-bit host, none
-/// on a 32-bit one (`crate::abi::element_bytes`).
-const SUBSCRIBER_PAD: usize = adv_block_bytes(152) - core::mem::size_of::<*mut c_void>();
+/// The padding after the handle of an advanced subscriber: to pico's 152 B on a 64-bit host, to what
+/// [`AdvBlock`] holds on a 32-bit one (`crate::abi::element_bytes_holding`).
+const SUBSCRIBER_PAD: usize =
+    crate::abi::element_bytes_holding(152, core::mem::size_of::<AdvBlock<c_void>>())
+        - core::mem::size_of::<*mut c_void>();
 
 /// Owned advanced subscriber (pico `ze_owned_advanced_subscriber_t`, 152 B
 /// measured on a 64-bit host).
@@ -1330,6 +1339,8 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
             facts.announced_on_callers(self.keys),
             crate::session::RowAsk::Listener(&mut Some(order)),
             self.links,
+            core::ptr::null(),
+            false,
         )
         .map(|(row, _)| row)
         .map_err(|code| {
@@ -1652,7 +1663,7 @@ unsafe fn declare_subscriber_state(
         zs,
         keyexpr,
         crate::session::OnClosed::Refuse,
-        crate::session::Told::Declaration,
+        Some(crate::session::Told::Declaration),
         #[cfg(feature = "entity-link-table")]
         (
             Some(wz_session_core::key_gate::EntityKind::Subscriber),
@@ -2402,16 +2413,21 @@ unsafe fn detect_publishers_on(
 //
 // The miss is a global id and a count, the same bytes on every host; the closure and the
 // listener are three words on any host; the publisher and the subscriber are a handle and a weak
-// hold of their session padded to the 64-bit measurement, and the two alone elsewhere
-// (`adv_block_bytes`).
+// hold of their session, the publisher's key loan after them, padded to the 64-bit measurement and
+// alone elsewhere, where `csrc/pico_layout_pins.c` holds them against pico's header.
 const _: () = {
     use core::mem::size_of;
     const WORD: usize = size_of::<*mut c_void>();
     assert!(size_of::<ze_miss_t>() == 24);
     assert!(size_of::<ze_owned_closure_miss_t>() == 3 * WORD);
-    assert!(size_of::<ze_owned_advanced_publisher_t>() == adv_block_bytes(224));
-    assert!(size_of::<ze_owned_advanced_subscriber_t>() == adv_block_bytes(152));
-    assert!(size_of::<AdvBlock<c_void>>() == 2 * WORD);
+    assert!(
+        size_of::<ze_owned_advanced_publisher_t>()
+            == crate::abi::element_bytes_holding(224, 3 * WORD)
+    );
+    assert!(
+        size_of::<ze_owned_advanced_subscriber_t>()
+            == crate::abi::element_bytes_holding(152, 2 * WORD)
+    );
     assert!(size_of::<ze_owned_sample_miss_listener_t>() == 3 * WORD);
     // A listener's block holds its session's weak hold in its last word.
     assert!(size_of::<crate::session::EngineWeak>() == WORD);
@@ -2599,20 +2615,19 @@ pub(crate) unsafe fn advanced_publisher_identity(
 /// The loan of the key of the publisher a loaned advanced publisher wraps, in the words of its
 /// filter's row ([`crate::write_filter::WriteFilter::lend`]): the wrapped publisher's own key,
 /// declaration and all, as pico's `z_publisher_keyexpr(&pub->_publisher)` is, so a put made on
-/// the loan aliases.
+/// the loan aliases; lent past its session, as that is.
 ///
 /// # Safety
 /// As [`advanced_publisher_identity`].
 pub(crate) unsafe fn advanced_publisher_keyexpr(
     pub_: *const ze_loaned_advanced_publisher_t,
 ) -> *const crate::abi::z_loaned_keyexpr_t {
-    // SAFETY: the caller's.
-    let Reached::Live(state, engine) = (unsafe { reach_block::<AdvPubState>(pub_.cast()) }) else {
+    if pub_.is_null() {
         return core::ptr::null();
-    };
-    // SAFETY: the engine held keeps the state's place standing for the call; the loan lies in
-    // the filter's row, which stands while the publisher does.
-    unsafe { &(*state).publisher }.lend(&engine)
+    }
+    // SAFETY: the caller's: a publisher's block, its loan written with it, or a null one. The loan
+    // lies in the memory of the session, which the block's weak hold keeps.
+    unsafe { core::ptr::addr_of!((*pub_.cast::<AdvPubBlock>()).key).read() }
 }
 
 /// The `eid` of a loaned advanced subscriber and the engine whose session's zid it is said of, for
@@ -4856,7 +4871,7 @@ mod tests {
     /// its session weakly: the session's drop drops the engine, whose last holder retires the
     /// publisher's place first, its cache's key and its beacon with it, and then every door
     /// answers what pico's does with no session: a put and a delete `Z_ERR_SESSION_CLOSED`, a
-    /// matching status `Z_ERR_SESSION_CLOSED`, a matching listener `Z_ERR_GENERIC`, no key and
+    /// matching status `Z_ERR_SESSION_CLOSED`, a matching listener `Z_ERR_GENERIC`, its key and
     /// the empty id, and the undeclaration `Z_OK`, leaving the block null.
     ///
     /// # Control
@@ -4959,9 +4974,10 @@ mod tests {
                 ),
                 crate::result::Z_ERR_GENERIC
             );
-            assert!(
-                ze_advanced_publisher_keyexpr(loaned_pub).is_null(),
-                "no key is lent"
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(ze_advanced_publisher_keyexpr(loaned_pub)),
+                Some("demo/adv/past"),
+                "the publisher's key is its own"
             );
             let id = ze_advanced_publisher_id(loaned_pub);
             assert_eq!((id.zid.id, id.eid), ([0; 16], 0), "the empty id");

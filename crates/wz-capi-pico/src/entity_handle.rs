@@ -83,23 +83,11 @@ impl<T> EntityHandle<T> {
 }
 
 impl EntityHandle {
-    /// The handle of the entity `row` of `engine`'s session, the engine written as the owner of
-    /// the loan of its key the session wrote in the row's own words: a weak hold of the engine, for
-    /// the block. An entity gone before its declaration returned has no row, and nothing is written.
+    /// The handle of the entity `row` of `engine`'s session: a weak hold of the engine, for the
+    /// block. The loan of its key, of a kind that lends one, lies whole in the row, as zenoh-pico
+    /// lends an entity's key from its session's record
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `Retrieve keyexpr from session`).
     pub(crate) fn declared(engine: &EngineHold, row: EntityRow) -> Self {
-        if let Some(words) = engine.entity_key_loan(row) {
-            // SAFETY: the words lie in the row, which stands while the entity and its session do,
-            // and no one reads them before the handle is handed out; the loan is lent no longer
-            // than the row stands, as zenoh-pico lends an entity's key from its session's record
-            // (`vendor/zenoh-pico/src/api/api.c` @ `Retrieve keyexpr from session`).
-            unsafe { crate::keyexpr::write_row_owner(words, engine) };
-        }
-        Self::keyless(engine, row)
-    }
-
-    /// The handle of the entity `row` of `engine`'s session, of a kind that lends no key (a
-    /// token, whose key no door asks for): a weak hold of the engine, for the block.
-    pub(crate) fn keyless(engine: &EngineHold, row: EntityRow) -> Self {
         Self::of(engine, BlockWord::new(row.bits()))
     }
 

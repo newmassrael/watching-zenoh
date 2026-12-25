@@ -791,9 +791,26 @@ const fn strip_name<'t>(text: &'t [u8], name: &[u8]) -> Option<&'t [u8]> {
     }
 }
 
-/// `text` from its first NUL, or empty where it holds none.
+/// `text` from its first NUL, or empty where it holds none: a word at a time while a whole one is
+/// left.
 const fn past_name(text: &[u8]) -> &[u8] {
+    const WORD: usize = size_of::<usize>();
+    const LOWS: usize = usize::from_ne_bytes([0x01; WORD]);
+    const HIGHS: usize = usize::from_ne_bytes([0x80; WORD]);
     let mut rest = text;
+    while let Some((word, tail)) = rest.split_first_chunk::<WORD>() {
+        let word = usize::from_le_bytes(*word);
+        // The high bit of the first byte that is zero, and of bytes past it alone.
+        let nuls = word.wrapping_sub(LOWS) & !word & HIGHS;
+        if nuls != 0 {
+            let before = (nuls.trailing_zeros() >> 3) as usize;
+            return match rest.split_at_checked(before) {
+                Some((_, from)) => from,
+                None => &[],
+            };
+        }
+        rest = tail;
+    }
     while let [byte, tail @ ..] = rest {
         if *byte == 0 {
             break;
@@ -1689,6 +1706,26 @@ mod tests {
             next = Some(names.as_ptr().wrapping_add(names.len() + 1));
         }
         assert!(next.is_some(), "the build has no policy");
+    }
+
+    /// The text from its first NUL is found wherever that lies, in a word or past the last whole
+    /// one, whatever bytes come before and after it, and nothing is left of a text without one.
+    /// Turned red by a byte whose high bit is set, or a one after the NUL, read as a NUL.
+    #[test]
+    fn a_name_ends_at_its_first_nul_wherever_it_lies() {
+        for byte in [b'a', 0x01, 0x7f, 0x80, 0x81, 0xff] {
+            for len in 0..=20 {
+                let text = std::vec![byte; len];
+                assert!(past_name(&text).is_empty(), "{byte} {len}");
+                for at in 0..len {
+                    let mut text = text.clone();
+                    text[at] = 0;
+                    assert_eq!(past_name(&text), &text[at..], "{byte} {len} {at}");
+                    text[len - 1] = 0;
+                    assert_eq!(past_name(&text), &text[at..], "{byte} {len} {at}");
+                }
+            }
+        }
     }
 
     /// Every row of the build's table reads back each value at its place, finds each by its id,

@@ -14,6 +14,10 @@
 #[cfg(all(feature = "session-matching", feature = "declare-interest"))]
 use alloc::string::String;
 
+/// The kind of an entity of any node, in every build: what a node that tells for other nodes too
+/// names one by, where [`DeclaredKind`] has the kinds the build's own session declares.
+pub use wz_package_face::RetractedEntity as EntityKind;
+
 /// The kind of an entity the session declares, as data: the one send of every entity's declaration
 /// and retraction reads it (the session actions' `send_declare_entity` and
 /// `send_undeclare_entity`), so an engine that tells a declaration from a row of its tables names
@@ -43,6 +47,18 @@ pub enum DeclaredKind {
     feature = "declare-token"
 ))]
 impl DeclaredKind {
+    /// This kind among those of every build ([`EntityKind`]).
+    pub const fn entity(self) -> EntityKind {
+        match self {
+            #[cfg(feature = "declare-subscriber")]
+            Self::Subscriber => EntityKind::Subscriber,
+            #[cfg(feature = "declare-queryable")]
+            Self::Queryable => EntityKind::Queryable,
+            #[cfg(feature = "declare-token")]
+            Self::Token => EntityKind::Token,
+        }
+    }
+
     /// Whether upstream zenoh's session retracts an entity of this kind beside an empty key
     /// rather than by its id alone: a subscriber and a queryable
     /// (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`), and not a token

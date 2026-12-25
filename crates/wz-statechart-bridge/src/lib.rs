@@ -46,6 +46,9 @@
 //! there against `SessionFsmUnicastPolicy` at the gc-2c integration point
 //! rather than reconstructed behind a hand-written fake policy here.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use sce_rust_runtime::{Engine, StatePolicy};
 use wz_session_core::switchboard::EventInjector;
 

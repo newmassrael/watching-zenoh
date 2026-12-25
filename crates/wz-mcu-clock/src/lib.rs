@@ -83,6 +83,9 @@
 
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::cell::Cell;
 use critical_section::Mutex;
 

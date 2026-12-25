@@ -14,7 +14,7 @@ requirements = ["B-PUSH-1", "B-NET-2", "B-KE-2"]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "A session is established, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
-when = 'The UT puts the payload "put" on a/b.'
+when = 'The UT puts the payload "put" on a/b with congestion control block.'
 then = "The LT reads a Push whose wire expression stands for a/b, in canon form, carrying the payload."
 
 [[purpose]]
@@ -81,6 +81,36 @@ primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
 with = "A session is established."
 when = "The UT gets a/b; the LT answers the Request it reads with one Response and one ResponseFinal of its id."
 then = "The Request's id fits the agreed request id resolution; the UT indicates one reply, then the end of the query."
+
+[[purpose]]
+id = "TP-REQ-3"
+requirements = ["B-RESP-3", "B-RESP-2"]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-END"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on c/d with request id 5, then one on a/b with request id 6; the UT ends the query it is indicated with no reply."
+then = "The UT indicates the query on a/b alone; the LT reads one ResponseFinal of request id 5 before the one of request id 6, and no Response."
+
+[[purpose]]
+id = "TP-REQ-4"
+requirements = ["B-RESP-4", "B-REQ-3"]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b, then c/d; the LT answers the second Request it reads with one Response and one ResponseFinal of its id and then with another Response of it, and then answers the first with one Response and one ResponseFinal of its id."
+then = "The two Requests have different ids; the UT indicates the reply and the end of the get on c/d, then those of the get on a/b, and the late reply of neither."
+
+[[purpose]]
+id = "TP-REQ-5"
+requirements = ["B-ERR-1", "B-BODY-1"]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b; the LT answers the Request it reads with one Response whose body is an Err, and one ResponseFinal of its id."
+then = "The UT indicates one reply, an error with the bytes of the Err, then the end of the query."
 
 [[purpose]]
 id = "TP-INT-1"

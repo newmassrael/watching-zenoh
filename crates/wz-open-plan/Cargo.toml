@@ -172,6 +172,7 @@ tempfile = "3"
 # `pubkey_identity`'s verdicts are pinned against the crate whose checks it transcribes.
 rsa = "0.9"
 rand = "0.8"
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true
