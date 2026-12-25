@@ -217,7 +217,19 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
 
 /// The drawn sample of [`every_schedule`] alone: of a scenario whose sessions pass so many points
 /// that every schedule of one preemption takes minutes, which a test run by name searches whole.
-#[cfg(all(feature = "router", feature = "threads", feature = "model"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "model",
+    any(
+        feature = "router",
+        all(
+            wz_atomic_tx,
+            feature = "group",
+            feature = "app-transport",
+            any(feature = "multicast-beside-unicast", feature = "multicast-send-hold")
+        )
+    )
+))]
 pub(super) fn drawn_schedules(test: impl Fn(&Sim) + Sync + Send + 'static) {
     search_schedules(false, test);
 }

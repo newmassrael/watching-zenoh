@@ -147,7 +147,10 @@ ARM_READS_NAME = "ARM_READS"
 #: Said here and not in `tool_memory.py`: every tool imports that module, so a file it named each
 #: tool would be read as reading; and an install of bx.toml runs it (`install_inputs`), with no table
 #: beside it and none needed, so a change to its text repeats that install on every machine.
-READ_THROUGH = {"scripts/lib/tool_memory.py": ("scripts/lib/tool_budgets.toml",)}
+READ_THROUGH = {
+    "scripts/lib/tool_memory.py": ("scripts/lib/tool_budgets.toml",),
+    "scripts/lib/lane_units.py": ("tools/wz-verify/wz-plan/lane_units.toml",),
+}
 #: Where a machine keeps the passes of the selftests that declare what they read (plan_store.py).
 PASSES_STORE = "gate-arms"
 #: How many lines of a failed arm's output are shown, and how many undeclared reads are named.
