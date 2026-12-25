@@ -2367,12 +2367,22 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         });
     }
 
-    /// The answer `asked` holds, a reply or the end of a request's replies, handed on (`Self::hand_asked`).
-    // Out of line: what an answer's arms keep would stand under every queryable's callback.
+    /// The Request `asked` holds, handed on, and the place back in the sink (`Self::hand_asked`).
+    // Out of line, as the answer's: what either keeps would stand under the callbacks of the other.
     #[cfg(feature = "queryable")]
     #[inline(never)]
-    fn hand_answer(&mut self, asked: &mut AskPlace) {
+    fn hand_request_at(&mut self, asked: &'a mut AskPlace) {
+        asked.hand_request(self);
+        self.asked = Some(asked);
+    }
+
+    /// The answer `asked` holds, a reply or the end of a request's replies, as
+    /// `Self::hand_request_at` hands a Request.
+    #[cfg(feature = "queryable")]
+    #[inline(never)]
+    fn hand_answer_at(&mut self, asked: &'a mut AskPlace) {
         asked.hand_answer(self);
+        self.asked = Some(asked);
     }
 
     /// A Request, under `held`: its query read under the session's lock and handed to each
@@ -2769,11 +2779,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn hand_asked(&mut self) {
         if let Some(asked) = self.asked.take() {
             if asked.holds_answer() {
-                self.hand_answer(asked);
+                self.hand_answer_at(asked);
             } else {
-                asked.hand_request(self);
+                self.hand_request_at(asked);
             }
-            self.asked = Some(asked);
         }
     }
 
