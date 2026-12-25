@@ -372,12 +372,6 @@
       "why": "the queryable's answer reads the query's key and replies with a document or the latest value. It is handed the query and the session's responder as their own types (`impl QuerySinkOf<V, O> for Answer`), so the six images make none of these calls through a register (pins 0); a call through a register that appears in this file is read against these callees"
     },
     {
-      "id": "link-unit-lent",
-      "where": {"file": "wz-runtime-coop/src/session_drive.rs", "anchor": "wz_session_core::thin_fn_mut! {"},
-      "callees": "^<wz_runtime_coop::session_drive::OnUnit>::new::call$",
-      "why": "a link hands each unit it read to the callback it was lent (`session_drive::OnUnit`, a closure's address and the one function that calls it). The type is declared by a macro of another crate, whose code the line table places on the line that names the macro, so every link's call through it is on that line (`StreamFlow::receive` in a slot build, a datagram socket's link's too). The function is the `call` that `OnUnit::new` made for the closure it was given, and it calls that closure directly: in a slot build the closure is the session's input turn (`LinkSession::take_input`)"
-    },
-    {
       "id": "fmt-arg",
       "where": {"file": "fmt/mod.rs", "line": 1665, "library": "rustc"},
       "callees": "::fmt$",
