@@ -421,8 +421,7 @@ LANE_TOOLS = lane_units.UNITS.tools
 LANE_MODULES = lane_units.UNITS.modules
 # Lanes cut into parts (see the docstring): the env key the lane's function reads its part from, and
 # the command, run from the repository root, that prints the parts one per line, the name first.
-# Z8c is folded into Z8 on this side.
-PARTED_LANES = {lane: parts for lane, parts in lane_units.UNITS.parted.items() if lane != "Z8c"}
+PARTED_LANES = lane_units.UNITS.parted
 #: What a lister may not run: a plan runs confined, on a tree it cannot write (bx docs/rfc/0066), so a
 #: lister reads its parts and builds nothing, and `scripts/wz-verify.sh` builds its gate on every call.
 #: The lane holds the part it is given to its gate's own list before it runs (`layer_cmut`).

@@ -53,8 +53,7 @@ no lane waits for a directory it does not use (`shares_findings`).
 The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved. A lane is one of them when a landing can break it and nothing else on the way of that
 landing runs it: zenoh on the cooperative engine (E19), C0s, the tests of the static gates with what each reads (C0wv), the
 programs of zenoh-pico and of the conformance suite's upper tester against wz's pico library (E), the suite's upper
-testers above every library, zenoh-c among them (C1ut), upstream's own tests over that engine (Z8c), whose hosted night
-has no hour of its own, and the two shards of Layer C1 that its run leaves out: the tests of `zenoh` and `zenoh-ext` (C1zen)
+testers above every library, zenoh-c among them (C1ut), upstream's own tests and examples over that engine (Z8), and the two shards of Layer C1 that its run leaves out: the tests of `zenoh` and `zenoh-ext` (C1zen)
 and those of `wz-capture` (C1cap), which no push run judges.
 Every other lane that `nightly.yml` does not run goes round in a set of its own (`--plan-rest`, `rest_of`): `ci.yml` alone judged
 them, whose last 60 push runs ended without an answer on 2026-12-26 and whose night ended three times in the two weeks before. A turn takes the lanes that have
@@ -173,10 +172,10 @@ SETS = (GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET, REST_SET)
 #: The option that prints the plan of each set planned here.
 PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates", REST_SET: "--plan-rest"}
 #: The lanes a set of their own judges.
-LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8c", "C1zen", "C1cap")
-#: What a unit of such a lane leaves beside its answer, by lane: a pass of Z8c says that no file of the suite did less than
+LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8", "C1zen", "C1cap")
+#: What a unit of such a lane leaves beside its answer, by the unit or its lane: a pass of Z8 says that no file of the suite did less than
 #: its row, and how many tests of each passed stands in the report alone.
-LEFT = {"Z8c": ["target/z8-suite-coop/report.tsv"]}
+LEFT = {"Z8": ["target/z8-suite/report.tsv"], "Z8:examples": ["target/z8-examples/report.tsv"]}
 #: The lanes a unit of which is a leg of a table, by the table: a landing asks for the legs of the forms it asks for.
 LEG_LANES = {"C1bnl": row_table.LEGS_TABLE}
 #: The lanes whose parts, `<package>.<feature>`, no landing asks for: each is judged when it has waited longest.
@@ -213,7 +212,7 @@ SHARES: dict[str, tuple[str, ...]] = {
     "E": (ROOT_TARGET, SCOUTING),
     "Z": (ROOT_TARGET, SCOUTING),
     # Its parts write one report and build one package.
-    "Z8c": ("z8-suite-coop", SCOUTING),
+    "Z8": ("z8-suite", SCOUTING),
 }
 _NO_RECORD = "completeness_gate.py reads the tests it ran, and deploy/test-sets holds no record of it"
 _NO_ANSWER = "the newest night of ci.yml that had ended on 2026-12-26 gave no answer of it"
@@ -473,7 +472,7 @@ def plan_lanes(tip: str, known: dict[str, Last], lanes: Callable[[list[str]], li
 
 def lane_line(row: dict, stamp: str) -> dict:
     """The line of a bx plan that asks a unit of a lane."""
-    left = LEFT.get(ledger.split_id(row["id"])[0])
+    left = LEFT.get(row["id"], LEFT.get(ledger.split_id(row["id"])[0]))
     line = {**row["unit"], "stamp": stamp, **({"artifacts": left} if left else {})}
     line.pop("exclusive", None)
     shared = shares_of(row["id"])
@@ -1520,7 +1519,9 @@ def selftest() -> int:
         # Red if the report of upstream's tests stays on the machine that made it, or another lane's unit is asked for one.
         expect("a unit of the lane whose pass says no number leaves its report, and no other does",
                {u["name"]: u["artifacts"] for u in plan_lanes(tip, {}, lane_rows) if "artifacts" in u}
-               == {f"Z8c:{part}": ["target/z8-suite-coop/report.tsv"] for part in ("one", "two")}, plan_lanes(tip, {}, lane_rows))
+               == {f"Z8:{part}": ["target/z8-suite/report.tsv"] for part in ("one", "two")}, plan_lanes(tip, {}, lane_rows))
+        expect("the part that runs the examples leaves the report it writes",
+               lane_line({**planned_row, "id": "Z8:examples"}, "s")["artifacts"] == ["target/z8-examples/report.tsv"])
         # The set of every other lane. Red if a lane that never answered waits behind one that did, a lane is cut, one answered at
         # its stamp takes a place, or a unit the tree lost keeps its lane the first of every turn.
         of_rest = {"R1": ["R1"], "R2": ["R2:a", "R2:b", "R2:c"], "R3": ["R3"], "R4": ["R4"]}
