@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a hold's let-go writes (`CoreGuard::letting_go`): nothing where what the write filters'
-//! verdicts and the session's own due are read off stands as the last let-go that wrote them left
-//! it, and both where it moved, counted through the engine's test seam
+//! verdicts and the session's own due are read off stands as each was last written, and each part
+//! where its own moved, counted through the engine's test seam
 //! (`Session::let_goes_written`). Each test runs in the simulated world (`tests::sim`): what the
 //! session read is the script's, and no clock or thread of the host is waited on.
 
@@ -60,8 +60,7 @@ fn a_let_go_after_the_faces_were_written_writes_again() {
 }
 
 /// A write of a filter's row asks the next let-go to publish whatever it reads
-/// (`EngineHalf::republish`), and it does. Turned red by a `republish` that forgets the verdicts'
-/// memo and leaves the let-go's.
+/// (`EngineHalf::republish`), and it does. Turned red by a `republish` that leaves the memo.
 #[test]
 fn a_let_go_asked_to_publish_writes_again() {
     let sim = Sim::new(SEED);
@@ -70,16 +69,34 @@ fn a_let_go_asked_to_publish_writes_again() {
     assert_eq!(engine.let_goes_written(BetweenLetGoes::Republished), 1);
 }
 
-/// The verdicts' memo forgotten with the let-go's left as it was: the let-go reads its inputs
-/// unmoved and writes nothing, and the tests' check of such a let-go finds the verdicts
-/// unpublished. Turned red by that check missing (`CoreGuard::check_let_go_skipped`).
+/// An entity declared before the session's links come up moves what the verdicts are read off and
+/// nothing the session's own due is: the let-go of its declaration writes the verdicts once and
+/// reads no due. The CONTROL is a write of the faces' tables, which moves both. Turned red by a
+/// let-go that writes both parts where one moved (`CoreGuard::let_go_moved`).
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
-#[should_panic(expected = "left verdicts unpublished")]
-fn a_let_go_that_skips_a_publish_it_was_asked_for_is_caught() {
+fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
+    use wz_capi_port::{ListenerAsk, SubscriberSink};
+    use wz_session_core::sink::SampleRef;
+
     let sim = Sim::new(SEED);
-    let _router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
-    let _ = engine.let_goes_written(BetweenLetGoes::VerdictsForgotten);
+    let engine = sim.assembled(sim.config());
+    engine.hold_links_to_first_step();
+    let written = || (engine.verdict_writes(), engine.due_readings());
+    let before = written();
+    let heard = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+    engine
+        .declare_entity_on_wire(
+            "demo/let-go/early",
+            WireKey::literal(),
+            None,
+            ListenerAsk::subscriber(Locality::Any, heard),
+        )
+        .expect("a row is free");
+    let after = written();
+    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 0));
+    assert_eq!(engine.let_goes_written(BetweenLetGoes::FacesWritten), 1);
+    assert_eq!(written().1 - after.1, 1, "CONTROL: a write that moves both");
 }
 
 /// A peer's declaration on a key no write filter of the session meets moves nothing the filters'

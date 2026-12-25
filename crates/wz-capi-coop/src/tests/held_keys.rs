@@ -1189,6 +1189,7 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_declaration_takes_the_session_once_and_reads_its_links_under_it() {
+    use wz_capi_port::PeerLists;
     use wz_session_core::session_tables::own_key::KeyStated;
 
     each_seed(|seed| {

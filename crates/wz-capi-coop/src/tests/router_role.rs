@@ -451,7 +451,7 @@ fn an_interest_asked_before_the_router_is_made(sim: &Sim, (hub, hub_at): (Handed
 /// bare put is not plain, and goes with options, which the router routes by its own tables
 /// (`Session::route_own_put`). CONTROL: before the router is made, a bare put after the first two
 /// is sent as prepared. Turned red by a make of the router whose let-go leaves the put kept
-/// (`Declarations::publish_verdicts_at` and the inputs' `speaks`), or by a prepared put read
+/// (`Declarations::write_verdicts_at` and the inputs' `speaks`), or by a prepared put read
 /// before the router's case (`Session::put_on_links`).
 #[cfg(wz_prepared_puts)]
 #[test]

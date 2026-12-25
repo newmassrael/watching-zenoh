@@ -377,7 +377,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("link_came_up", offset_of!(Half, link_came_up)));
     #[cfg(feature = "link-history-gate")]
     half.push(("history_gates", offset_of!(Half, history_gates)));
-    half.push(("verdicts_at", offset_of!(Half, verdicts_at)));
     #[cfg(not(wz_prepared_puts))]
     half.push(("plans_at", offset_of!(Half, plans_at)));
     half.push(("let_go_at", offset_of!(Half, let_go_at)));
