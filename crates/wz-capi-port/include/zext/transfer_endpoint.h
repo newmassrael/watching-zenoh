@@ -206,9 +206,13 @@ typedef uint8_t zext_transfer_has_t;
  * A refusal string is the program's to drop.
  *
  * THREADS. One endpoint may be called from several threads, each function
- * under its lock. In the single-threaded arm a call of a session's functions
- * on another thread meanwhile, another endpoint's drive among them, is a
- * second call at once (session.h). */
+ * under its lock.
+ * @arm(single-threaded)
+ * In the single-threaded arm a call of a session's functions on another thread
+ * meanwhile, another endpoint's drive among them, is a second call at once
+ * (session.h).
+ * @arm-end
+ */
 
 typedef struct zext_owned_transfer_endpoint_t {
   void *_handle;

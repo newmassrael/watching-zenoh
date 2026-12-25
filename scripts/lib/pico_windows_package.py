@@ -458,7 +458,8 @@ on a finding.
   its header, its crate and the licence it carries). `--build` refuses such a package and `--test`,
   `--verify` and `--release` find it.
   wz's headers are written in wz's default names and packaged in the package's (`copy_text_named`),
-  so a header names wz's header by the name the package gives it. `--dll-repro` builds the DLL twice
+  so a header names wz's header by the name the package gives it, and holds the text of the package's
+  threading arm alone (`capi_headers.arm_text`). `--dll-repro` builds the DLL twice
   and holds the two to the same bytes, and `--compare-builds` holds two `--build` outputs to each
   other.
 * The package DLL tells a reader nothing of how it is made (owner, 2026-12-15): it holds no
@@ -538,7 +539,7 @@ import capi_library_build  # noqa: E402  (the library's crate and its build comm
 import run_text  # noqa: E402  (the list a library's code is laid out by)
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 import abi_register  # noqa: E402  (what each ABI revision says, which no packaged text holds)
-import capi_headers  # noqa: E402  (a header as packaged, each note's revision written in)
+import capi_headers  # noqa: E402  (a header as packaged: its notes' revisions, its arm's text)
 import build_inputs  # noqa: E402  (what a build reads, and the digest a package is keyed by)
 import jobs as wz_jobs  # noqa: E402  (the count every pool of the tools takes, from what a run was given)
 
@@ -775,9 +776,9 @@ THREAD_SWITCH = "multi-thread"
 # (deploy/wz-config.toml) and the single-threaded profiles leave out: their program steps every
 # session with zenoh-pico's own calls.
 THREAD_ARM_DOORS = frozenset({"session-step", "config-drive"})
-THREAD_MACRO = "Z_FEATURE_MULTI_THREAD"
+THREAD_MACRO = capi_headers.THREAD_MACRO
 THREAD_EXPORTS = {True: "zp_start_read_task", False: "zp_spin_once"}
-THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
+THREAD_WORDS = {True: capi_headers.MULTI_THREADED, False: capi_headers.SINGLE_THREADED}
 # The features the all-doors DLL has over `LIKE_PROFILE`, as both profiles resolve, in two lists,
 # each feature held apart by a row of the twin and that feature alone, as capability_cost_gate.py
 # pairs a capability with the build without it: wz's own doors, each to a size budget the owner
@@ -2558,7 +2559,7 @@ def thread_arm_findings(statement: object, header: str, exports: dict[str, list[
         return [str(err)]
     word = THREAD_WORDS[multi]
     findings = []
-    defined = re.findall(rf"^[ \t]*#[ \t]*define[ \t]+{THREAD_MACRO}[ \t]+([0-9]+)[ \t]*$", header, re.M)
+    defined = capi_headers.THREAD_DEFINE.findall(header)
     if len(defined) != 1:
         findings.append(f"its config.h defines {THREAD_MACRO} {len(defined)} times, not once")
     elif (defined[0] != "0") != multi:
@@ -5084,17 +5085,17 @@ def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str, licensing: Lic
     dst.write_text(text if licensing is None else licensed_text(text, licensing), encoding="utf-8", newline="")
 
 
-def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licensing: Licensing,
+def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
                     numbers: capi_headers.Numbers | None = None) -> None:
     """Copy a text of wz's own the package carries as a program reads it (a header), written in wz's
     default names, with the package's names in it (`named_text`), so it names no file the package
-    does not carry, its licence tags with the package's (`licensed_text`), and each note's revision
-    written in (`capi_headers.shipped_text`), numbered by `numbers` where a caller copying many reads
-    the registers once for them all."""
+    does not carry, its licence tags with the package's (`licensed_text`), the text of the threading
+    arm `multi` alone and each note's revision written in (`capi_headers.shipped_text`), numbered by
+    `numbers` where a caller copying many reads the registers once for them all."""
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
     try:
-        text = capi_headers.shipped_text(src, numbers=numbers)
+        text = capi_headers.shipped_text(src, THREAD_WORDS[multi], numbers=numbers)
     except capi_headers.Unshippable as err:
         raise Refusal(f"{src.name} cannot be packaged: {err}") from err
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -5125,16 +5126,16 @@ def renamed_away(naming: Naming) -> tuple[str, ...]:
     return () if naming.ext_header == DEFAULT_EXT_HEADER else (DEFAULT_EXT_HEADER,)
 
 
-def stage_headers(stage: pathlib.Path, naming: Naming, licensing: Licensing) -> None:
-    """The headers a package carries but its `config.h`, written under `stage`'s `include` in `naming`'s
-    names and with `licensing`'s licence tags: zenoh-pico's and wz's own (`EXT_HEADER`,
-    `SPI_HEADER`, the headers of `EXT_DIR`)."""
+def stage_headers(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool) -> None:
+    """The headers a package of the threading arm `multi` carries but its `config.h`, written under
+    `stage`'s `include` in `naming`'s names and with `licensing`'s licence tags: zenoh-pico's and wz's
+    own (`EXT_HEADER`, `SPI_HEADER`, the headers of `EXT_DIR`)."""
     numbers = capi_headers.Numbers(ROOT)
     stage_pico_headers(PICO_TREE, stage / "include")
-    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing, numbers)
-    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing, numbers)
+    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing, multi, numbers)
+    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing, multi, numbers)
     for src in sorted(EXT_DIR.glob("*.h")):
-        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming, licensing, numbers)
+        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming, licensing, multi, numbers)
 
 
 def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
@@ -5143,11 +5144,12 @@ def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing
     the package carries them, in `naming`'s names and with `licensing`'s licence tags: zenoh-pico's
     headers, wz's own (`EXT_HEADER`, `SPI_HEADER`, the headers of `EXT_DIR`), the configuration
     documents (`fixed_files_of`), the usage notes of the directory `notes` its maker gives, which
-    list them (`config_rows`), none where it is None, and the examples of the threading arm `multi`
-    the build of `statement` carries (`build_examples`), every one of them where it is None.
+    list them (`config_rows`), none where it is None, and the examples the build of `statement`
+    carries (`build_examples`), every one of them where it is None: the headers, the notes and the
+    examples those of the threading arm `multi`.
     What a build adds (its `config.h`, the libraries, the notices, the facts of the release notes)
     is `build`'s; `--check` stages these alone, with no build."""
-    stage_headers(stage, naming, licensing)
+    stage_headers(stage, naming, licensing, multi)
     for fixed in fixed_files_of(statement):
         copy(fixed.src, stage / fixed.rel)
     if notes is not None:
@@ -8494,7 +8496,7 @@ def build_header_doors(decl: dict, features: list[str], env: dict[str, str], arc
     `config.h` has on (`config_switches`): its headers in the default names (`stage_headers`) and
     its `config.h` (`package_header`), staged under `work`."""
     stage = work / "stage"
-    stage_headers(stage, Naming(), CHECK_LICENSING)
+    stage_headers(stage, Naming(), CHECK_LICENSING, THREAD_SWITCH in features)
     config_h = package_header(decl, features, env, arch)
     (stage / "include" / "zenoh-pico" / "config.h").write_text(config_h, encoding="utf-8", newline="\n")
     return (*host_header_doors(stage / "include", DEFAULT_EXT_HEADER, arch, work), config_switches(config_h))
@@ -10286,8 +10288,8 @@ def selftest() -> int:
         src.parent.mkdir()
         src.write_bytes(b'/* Part of zext.h; wz_capi_pico.dll */\n#include "zext/api.h"\n')
         kept, named = pathlib.Path(tmp) / "kept" / "h.h", pathlib.Path(tmp) / "named" / "h.h"
-        copy_text_named(src, kept, Naming(), licensing)
-        copy_text_named(src, named, renamed, licensing)
+        copy_text_named(src, kept, Naming(), licensing, True)
+        copy_text_named(src, named, renamed, licensing, True)
         expect("wz's headers are packaged byte for byte under the default names, and in the package's names under "
                "its own, their includes of the zext/ headers kept",
                kept.read_bytes() == src.read_bytes()
@@ -10302,7 +10304,7 @@ def selftest() -> int:
 
         abi_register.record_numbers = counted_numbers
         try:
-            stage_headers(pathlib.Path(tmp) / "staged-once", Naming(), licensing)
+            stage_headers(pathlib.Path(tmp) / "staged-once", Naming(), licensing, True)
         finally:
             abi_register.record_numbers = record_numbers
         expect(f"the headers one staging copies are numbered by one reading of the registers ({len(readings)})",
@@ -10313,14 +10315,33 @@ def selftest() -> int:
         crlf.write_bytes(b'/* zext.h */\r\n#include "zext.h"\r\n')
         crlf_kept, crlf_named, crlf_example = (pathlib.Path(tmp) / where / "crlf.h"
                                                for where in ("kept-crlf", "named-crlf", "example-crlf"))
-        copy_text_named(crlf, crlf_kept, Naming(), licensing)
-        copy_text_named(crlf, crlf_named, renamed, licensing)
+        copy_text_named(crlf, crlf_kept, Naming(), licensing, True)
+        copy_text_named(crlf, crlf_named, renamed, licensing, True)
         copy_named(crlf, crlf_example, renamed.ext_header, licensing)
         expect("a header and an example of CRLF line ends are packaged with them, under the default names and the "
                "package's",
                crlf_kept.read_bytes() == crlf.read_bytes()
                and crlf_named.read_bytes() == b'/* pinned_ext.h */\r\n#include "pinned_ext.h"\r\n'
                and crlf_example.read_bytes() == b'/* zext.h */\r\n#include "pinned_ext.h"\r\n')
+        # Red where a package's headers are staged for no arm, or for the other one.
+        armed = pathlib.Path(tmp) / "src" / "armed.h"
+        armed.write_bytes(b"/* zext.h\n * @arm(multi-threaded)\n * m\n * @arm-end\n"
+                          b" * @arm(single-threaded)\n * s\n * @arm-end\n */\n")
+        arm_copies = {multi: pathlib.Path(tmp) / f"arm-{multi}" / "armed.h" for multi in (True, False)}
+        for multi, copied in arm_copies.items():
+            copy_text_named(armed, copied, renamed, licensing, multi)
+        expect("a header is packaged with the text of the package's threading arm alone, and without its marks",
+               arm_copies[True].read_bytes() == b"/* pinned_ext.h\n * m\n */\n"
+               and arm_copies[False].read_bytes() == b"/* pinned_ext.h\n * s\n */\n")
+        for multi, word in THREAD_WORDS.items():
+            staged_arm = pathlib.Path(tmp) / f"staged-{multi}"
+            stage_headers(staged_arm, Naming(), licensing, multi)
+            staged_ext = staged_arm / "include" / EXT_DIR.name
+            wrong = [path.name for path in sorted(staged_ext.glob("*.h"))
+                     if re.search(rf"{re.escape(THREAD_WORDS[not multi])}|{capi_headers.MARK.pattern}",
+                                  path.read_text(encoding="utf-8"))]
+            expect(f"the headers of a package of the {word} library hold that arm's text alone, and no mark ({wrong})",
+                   wrong == [] and word in (staged_ext / "session.h").read_text(encoding="utf-8"))
         stage = pathlib.Path(tmp) / "stage"
         (stage / "include" / "zext").mkdir(parents=True)
         (stage / "config").mkdir()

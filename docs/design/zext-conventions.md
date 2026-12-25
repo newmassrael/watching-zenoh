@@ -805,6 +805,32 @@ implementation answer a value that is not its own.
 `shipped_names.IMPLEMENTATION_WORDS` in the comments, the string and
 character literals and the words of the identifiers of those texts.
 
+### H9. A sentence of one threading arm stands in that arm's block
+
+**Rule.** A package holds the library of one threading arm
+(`Z_FEATURE_MULTI_THREAD` 1 or 0), and its headers speak of that arm alone.
+The lines of a comment that say what one arm does stand between
+` * @arm(multi-threaded)` or ` * @arm(single-threaded)` and ` * @arm-end`,
+each a whole line of the comment, and name their arm, since the reference
+facts hold the lines of both. A line in no block is true of both arms and
+names neither: not by its word, not by the switch at a value, and not by a
+function its builds alone have. A comment that names the switch, as the
+Requires line of a declaration under it does, may name the functions the
+switch brings. A block holds lines of one comment, never a declaration:
+which functions an arm has, the preprocessor says.
+
+**Rationale.** The two libraries are delivered as two packages. A program's
+author reads the headers of the one they have, and a sentence about the other
+is a rule that does not bind them, told as if it might. Both arms are written
+in the one header, side by side, so a change to one is made in sight of the
+other and no second copy can fall behind.
+
+**As built.** `capi_headers.py` (`arm_text`) writes the copy a package
+carries, with its arm's lines and no mark, and refuses a mark that is
+misplaced by its file and line. `capi_manual.py --check` holds each header,
+as a package of either arm would carry it, to naming no other arm
+(`capi_headers.arm_findings`).
+
 ### G1. Every function is in the gate's population
 
 **Rule.** The ABI gate's population includes every exported function,
@@ -822,6 +848,6 @@ The doors, their signatures, their `Requires:` lines and their constant
 families are the headers' (section 1); each door's "since revision" note and
 the register `docs/abi/capi-pico/register.toml` say when it came. The rules
 above are checked where section 2 names a check: the ABI gate
-(`capi_abi_baseline_gate.py`, G1 and G2), `capi_manual.py --check` (H8 and
-the bare rule ids), `result::tests` of `wz-capi-pico` (E3), and
+(`capi_abi_baseline_gate.py`, G1 and G2), `capi_manual.py --check` (H8, H9
+and the bare rule ids), `result::tests` of `wz-capi-pico` (E3), and
 `wz_config.py --check` (H4).

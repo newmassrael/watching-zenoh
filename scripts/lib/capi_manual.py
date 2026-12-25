@@ -37,6 +37,8 @@ keyed by, so a manual kept elsewhere reads them at the commit it pins.
   it runs on itself, a tool of its own, the landing that took a change in, its own record of the ABI,
   or the library's own tests and their files: a program's author has the package, not the runs
   that judged it;
+- no comment of a package header names, in the text a package of one threading arm holds, the other
+  arm (capi_headers.arm_findings): a sentence of one arm stands between that arm's marks;
 - the register reads;
 - the export holds to its committed schema, and the schema to its version: its digest is the one
   'deploy/capi-reference-versions.json' recorded for that version, and every version recorded at
@@ -140,7 +142,7 @@ CONTRACT_TEXTS = (Path("crates/wz-capi-pico/tests/c/pico_app_transport.c"), Path
                   Path("crates/wz-app-frame/catalog/synthetic.json5"))
 SCHEMA = "wz-manual/1"
 LANGS = ("en", "ko")
-ARMS = {"multi": "multi-threaded", "single": "single-threaded"}
+ARMS = {"multi": capi_headers.MULTI_THREADED, "single": capi_headers.SINGLE_THREADED}
 ASSETS = ("style.css", "manual.js")
 PAGE_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 # The ids the generated pages take; a page of a directory may not take one. The revisions of the
@@ -254,7 +256,7 @@ class Header:
     path: Path
     page: str
     units: list[Unit]
-    text: str  # as a package holds it (capi_headers.shipped_text)
+    text: str  # each note's revision written in (capi_headers.numbered_text), its lines the file's
 
 
 def is_public(name: str) -> bool:
@@ -409,10 +411,12 @@ def lex(text: str) -> list[tuple]:
     return events
 
 
-def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str]]:
+def parse_header(text: str, shown: str, page: str, lines: list[int] | None = None) -> tuple[list[Unit], list[str]]:
     """The units of a header: its opening comment, its sections (a comment whose first line is a
     rule of '=' or '-'), its notes (a comment with no declaration under it) and its blocks of
-    declarations, each with the comment above it."""
+    declarations, each with the comment above it. 'lines' is the line of the file each line of
+    'text' is, where 'text' is not the whole file (capi_headers.arm_text): every line said is the
+    file's."""
     try:
         events = lex(text)
     except ValueError as err:
@@ -428,6 +432,9 @@ def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str
     guard_name: str | None = None
     banner_open = False
     used: dict[str, int] = {}
+
+    def at(line: int) -> int:
+        return line if lines is None else lines[line - 1]
 
     def uid(base: str) -> str:
         used[base] = used.get(base, 0) + 1
@@ -493,7 +500,7 @@ def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str
                 frames[-1].update(skip=False, feats=())
             elif verb == "endif":
                 if not frames:
-                    findings.append(f"{shown}:{event[1]}: an #endif with no #if")
+                    findings.append(f"{shown}:{at(event[1])}: an #endif with no #if")
                 else:
                     frames.pop()
             elif verb == "define" and not skipped():
@@ -552,6 +559,10 @@ def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str
     flush_pending()
     if frames:
         findings.append(f"{shown}: an #if that does not end")
+    for unit in units:
+        unit.line = at(unit.line)
+        for decl in unit.decls:
+            decl.line = at(decl.line)
     return units, findings
 
 
@@ -1023,12 +1034,14 @@ def reference_facts(root: Path) -> tuple[list[Header], dict | None, list[str]]:
             findings.append(f"{INCLUDE.as_posix()}/{shown}: missing")
             continue
         try:
-            # Line ends as a text read is given them, as the header was read before it was staged.
-            text = capi_headers.shipped_text(path, root).replace("\r\n", "\n")
+            # Line ends as a text read is given them, as the header was read before it was staged. The
+            # facts are of the library in either threading arm, so each unit holds the lines of both.
+            text = capi_headers.numbered_text(path, root).replace("\r\n", "\n")
+            both_arms, lines = capi_headers.arm_text(text, capi_headers.BOTH, f"{INCLUDE.as_posix()}/{shown}")
         except capi_headers.Unshippable as err:
-            findings.append(f"{INCLUDE.as_posix()}/{shown}: {err}")
+            findings.append(str(err))
             continue
-        units, more = parse_header(text, shown, page)
+        units, more = parse_header(both_arms, shown, page, lines)
         findings += [f"{INCLUDE.as_posix()}/{f}" for f in more]
         headers.append(Header(shown, path, page, units, text))
     try:
@@ -2148,6 +2161,7 @@ def reference_check(root: Path, base_versions: str | None) -> tuple[dict, list[s
     """What '--check' judges with no manual: the export and its findings, the export held to its
     schema, and the schema's version."""
     doc, findings = export_document(root)
+    findings += capi_headers.arm_findings(root)
     findings += bundle_vocabulary_findings(root)
     findings += schema_version_findings(root, base_versions)
     try:
@@ -2422,6 +2436,9 @@ FIXTURE_DECL = ("[[limit]]\nid = \"MAX_A\"\nkconfig = \"WZ_LIMIT_MAX_A\"\nkind =
 FIXTURE_BUNDLE_CRATE = CRATES / "wz-x"
 FIXTURE_BUNDLE_HEADER = ("/* x.h -- the functions of library x. */\n"
                          "int x_door_count(void); /* How many, on a link of the L2 kind. */\n")
+# The sources of the ABI: a function the builds of each threading arm alone have.
+FIXTURE_ABI = ('#[cfg(feature = "multi-thread")]\n#[no_mangle]\npub unsafe extern "C" fn zp_start(a: u8) {}\n'
+               '#[cfg(not(feature = "multi-thread"))]\n#[no_mangle]\npub unsafe extern "C" fn zp_spin(a: u8) {}\n')
 # A header of the zenoh-c ABI's library.
 FIXTURE_C_HEADER = "/* c.h -- the functions of the zenoh-c ABI's library. */\nint zc_count(void);\n"
 FIXTURE_KO_USE = "# 사용하기\n\n시험용 라이브러리를 사용할 때 읽습니다.\n\n## 단계\n\n- 하나\n- 둘\n"
@@ -2446,6 +2463,7 @@ def lay_fixture(root: Path) -> None:
     put(root / FIXTURE_BUNDLE_CRATE / "Cargo.toml", '[package]\nversion = "1.0.0"\nname = "wz-x"\n\n[lib]\nname = "x"\n')
     put(root / FIXTURE_BUNDLE_CRATE / "include" / "x.h", FIXTURE_BUNDLE_HEADER)
     put(root / abi_register.CAPI_C.headers / "c.h", FIXTURE_C_HEADER)
+    put(root / capi_headers.ABI_SOURCES / "session.rs", FIXTURE_ABI)
     put(root / WORKSPACE_MANIFEST, '[workspace.package]\nversion = "9.8.7"\n')
     schema_text = (ROOT / REFERENCE_SCHEMA).read_text(encoding="utf-8")
     put(root / REFERENCE_SCHEMA, schema_text)
@@ -2818,6 +2836,31 @@ def selftest() -> int:
                 finally:
                     put(path, before)
 
+            armed = FIXTURE_A.replace(
+                "/* A handle, opaque.\n", "/* A handle, opaque.\n * @arm(multi-threaded)\n * Multi-threaded: m.\n"
+                " * @arm-end\n * @arm(single-threaded)\n * Single-threaded: s, by zp_spin.\n * @arm-end\n")
+            put(a_path, armed)
+            read = next(h for h in reference_facts(root)[0] if h.shown == "zext/a.h")
+            handle = next(u for u in read.units if u.uid == "zext_owned_thing_t")
+            under = armed.split("\n").index("  void *_handle; /* opaque */")
+            expect("a unit of the reference holds the lines of both threading arms, without their marks",
+                   handle.doc.startswith("A handle, opaque.\nMulti-threaded: m.\nSingle-threaded: s, by zp_spin.\n"),
+                   handle.doc)
+            expect("a line past a mark is the header's own", handle.line == under, (handle.line, under))
+            expect("a sentence of each arm in its block is no finding", reference_check(root, None)[1] == [],
+                   reference_check(root, None)[1])
+            put(a_path, FIXTURE_A)
+            found = reference_with(a_path, armed.replace("/* How a thing is driven. */",
+                                                         "/* How a thing is driven: by zp_spin. */"))
+            expect("a comment in no block that names a function of one arm is a finding at its line",
+                   has(found, f"zext/a.h:{armed.split(chr(10)).index('/* How a thing is driven. */') + 1}: ", "'zp_spin'")
+                   and len(found) == 1, found)
+            put(a_path, armed.replace(" * @arm-end\n", "", 1))
+            found = reference_check(root, None)[1]
+            expect("a mark that is refused is one finding, and --check exits 1",
+                   len(found) == 1 and has(found, "zext/a.h:", "inside the one")
+                   and run(["--check"], root, sink, sink, base_versions=no_base) == 1, found)
+            put(a_path, FIXTURE_A)
             expect("the clean fixture's reference says no word of the core's design",
                    not any("says" in f for f in reference_check(root, None)[1]), reference_check(root, None)[1])
             put(root / CONVENTIONS, "# Conventions\n\n### L2. Every handle has the full set of forms\n")
