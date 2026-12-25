@@ -488,16 +488,19 @@ impl KeyIds {
     /// the dictionary declares its next key expression under. `None` when `from` is 0 (a spent
     /// counter) or every id from it on is the dictionary's.
     pub fn next_free_id(&self, from: ExprId) -> Option<ExprId> {
+        if from == 0 {
+            return None;
+        }
+        let at = self.entries.partition_point(|entry| entry.id < from);
+        // The entries from there on ascend, so the ids held in a row from `from` lie in a row too.
         let mut id = from;
-        loop {
-            if id == 0 {
-                return None;
-            }
-            if !self.reserves(id) {
-                return Some(id);
+        for entry in self.entries.get(at..).unwrap_or_default() {
+            if entry.id != id {
+                break;
             }
             id = id.checked_add(1)?;
         }
+        Some(id)
     }
 
     /// The longest entry that covers a prefix of `key` up to one of its `/`, and the rest of the
@@ -1733,6 +1736,14 @@ mod tests {
             "no id is left past the last"
         );
         assert_eq!(top.next_free_id(u16::MAX - 1), Some(u16::MAX - 1));
+        // The answer is the one each id asked in its turn gives.
+        for from in 1..=6 {
+            assert_eq!(
+                ids.next_free_id(from),
+                (from..=u16::MAX).find(|id| !ids.reserves(*id)),
+                "from {from}"
+            );
+        }
     }
 
     #[test]

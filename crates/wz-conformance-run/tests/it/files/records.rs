@@ -134,14 +134,23 @@ fn each_record_replays_to_the_verdict_of_its_run() {
     }
 }
 
-/// A test case is added to the suite with a record of a run that passed.
+/// A test case is added to the suite with a record of a run that passed, or of one that did not
+/// where no library passes it.
 #[test]
 fn every_case_has_a_record_that_passes() {
+    let expected = expected::read(&data_dir("conformance/suite/ats/expected")).expect("verdicts");
     let records = records();
     let listed = cases(&answers("wz-zenoh-c")).expect("the cases of the suite");
     for case in listed {
+        let of_libraries = expected.iter().find(|(id, _)| *id == case.id);
+        let (_, of_libraries) = of_libraries.expect("the verdicts of the case");
+        let passes = of_libraries.libraries.values().any(|of| of == "pass");
         let mut of_case = records.iter().filter(|of| of.case == case.id);
-        assert!(of_case.any(|of| of.expected == "pass"), "{}", case.id);
+        assert!(
+            of_case.any(|of| !passes || of.expected == "pass"),
+            "{}",
+            case.id
+        );
     }
 }
 
