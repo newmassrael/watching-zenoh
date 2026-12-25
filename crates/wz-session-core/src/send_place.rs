@@ -1074,7 +1074,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     /// transport whose sender states them with each message, as a link's are its channel's.
     pub fn frame_by(&mut self, frame_budget: usize, sn_mask: Sn) {
         self.state.limits.frame_budget = frame_budget;
-        self.state.limits.sn_mask = sn_mask;
+        self.sns.on_ring(sn_mask);
     }
 
     /// The channel and number of the frame open at the end of the batch, which a message of its
@@ -2283,7 +2283,7 @@ impl PlaceState {
         let plan = crate::frame_encode::FragmentPlan::measured_by_first(
             self.batch(io),
             sns.next(lane.priority, lane.reliable),
-            self.limits.sn_mask,
+            sns.ring(),
             ext_qos(lane.priority),
         );
         self.chain_from::<KEEPS, _, _, _>(io, sns, lane, deadline, body, plan)
@@ -3732,6 +3732,27 @@ mod tests {
         }
         assert!(seen.last().is_some_and(|last| last.ends_with(b"GHIJ")));
         assert_eq!(advertised(&place).0, seen.len() as u64);
+    }
+
+    /// A chain is numbered on the ring its sender stated last, across the end of it, whatever ring
+    /// the place was made on. Turned red by a chain that walks the ring of the place's own limits,
+    /// which numbers the fragment after the ring's last one past it.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_chain_is_numbered_on_the_ring_its_sender_stated() {
+        const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
+        let ring = mask_from_res(0);
+        let socket = Socket::with_room(16);
+        let mut place = place(24, false);
+        assert_ne!(ring, limits(24).sn_mask, "CONTROL: made on another ring");
+        place.frame_by(24, ring);
+        place.start_at(u64::from(ring) - 1);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), LONG),
+            PushOutcome::Pushed
+        );
+        let numbers: Vec<u8> = socket.seen().iter().map(|fragment| fragment[1]).collect();
+        assert_eq!(numbers[..3], [0x7e, 0x7f, 0], "{numbers:?}");
     }
 
     /// The batch ends where its budget does, to the byte: a message that fills it leaves as one

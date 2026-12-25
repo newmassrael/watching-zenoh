@@ -463,6 +463,12 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
         }
     }
 
+    /// The ring the counts are read on: the one its sender stated last.
+    #[inline(always)]
+    pub fn ring(&self) -> Sn {
+        self.ring
+    }
+
     /// Read the counts on the ring of `ring` from now on; the counts are kept.
     #[inline(always)]
     pub fn on_ring(&mut self, ring: Sn) {
