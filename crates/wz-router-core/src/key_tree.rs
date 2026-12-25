@@ -108,7 +108,7 @@ impl AskedKey for String {
     }
 }
 
-impl AskedKey for HeldKey {
+impl AskedKey for TreeKey {
     fn text(&self) -> &str {
         self
     }
