@@ -14599,6 +14599,99 @@
       "carry_forward_bullets": [
         "one-read step 5b: turn_marked's loop and step_asks beside pump and seat_wait, which do the same work"
       ]
+    },
+    "Round 7431": {
+      "decision_summary": "The node's instruments imported MaybeUninit, which the event log's place alone uses, in a build of the program's clocks with no event log, and their tests imported AtomicBool, which a test clock alone uses, in a build with no clock. Each import is compiled with what uses it, so either feature alone builds with warnings denied.",
+      "changes_bullets": [
+        "crates/wz-node-time/src/instruments.rs: MaybeUninit is imported with event-ring, the tests' AtomicBool with clock-source"
+      ],
+      "verification_bullets": [
+        "clippy with warnings denied: wz-node-time with event-ring and with clock-source, wz-capi-pico with clock-source",
+        "the door's judgment of the tip alone (land_preflight --tip) answers 0",
+        "no image can move: two imports",
+        "not run: whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7432": {
+      "decision_summary": "What a landing derives: it wrote docs/test-legs/owed.toml, the tests no leg runs, from every source of the workspace, for nearly every candidate. The table is a function of the tree, refused nothing and had one reader, the census of the night, and its unit was 53 to 204 s of a round's derive on 2026-12-25. What main hears of its static gates: after each landing they were judged in one set with the forms, whose turn of some 1,500 units had not ended after 95 minutes on 2026-12-25, and a turn's answers are read at its end. The hosted run of the same gates, where one ran to its end, was cut off by its own limit.",
+      "changes_bullets": [
+        "No landing writes the tests owed a leg: the action, the table, its merge and what wrote and compared it are gone.",
+        "The census reads the list from the sources once a night, leaves it beside its units, and the night keeps it as the artifact tests-owed-a-leg; docs/agent-reference.md says how a lane reads it.",
+        "The gate of an item reads the commit it left main at in place of the table: only the packages the item leaves a test of without a leg, and only the sources it moved.",
+        "The lanes E19, C0, C0s and C0wv are a set of their own of [land] after, named first, whose turn asks for the parts main moved and for those with no answer.",
+        "While a turn of that set runs another asks for nothing, so main's tip is asked when it ends and not once a landing.",
+        "The plan of the forms asks for no lane; both plans are printed by one function."
+      ],
+      "verification_bullets": [
+        "leg_filter_gate.py --selftest passes 37 cases, with a test main owes in a source the item moves, a feature its test did not ask for before, and the list of a workspace that is not read; derive_outputs_gate.py --selftest and --check pass over the 14 derives left.",
+        "On the last twenty merges of main the gate of an item says what it said. The list it reads is the table each tree held, but for two merges whose table the landing's next commit wrote anew, and there the two agree.",
+        "Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify.",
+        "postsubmit_forms.py --selftest passes, with arms for a part that moved, one with no answer, a red answered at its stamp, a turn beside a running one and a lane its reader gives no unit."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The night's first list is made by the first census after this lands; until then the last table of the history is the list.",
+        "A landing nothing lands after while a turn runs is not asked for; bx is asked to start the newest landing's turn alone.",
+        "What a turn of the set costs is to be read from its first one."
+      ]
+    },
+    "Round 7433": {
+      "decision_summary": "A reply the program makes from inside a write of its own transport (app-transport) is refused at once, with the answer a reply its link has no room for gets. Made there it waited for good on what the write it is made in holds: the session's lock, the send lock or a face's place under a put, the link's transmit half alone under a KeepAlive; a debug build failed the first of these. It cannot be owed, as a reply is written into bytes by the link's own session, which is out on that write. A query let go of there can be owed: its Final stays in the query's row, and the look at the face that sends it is due at once. Which thread is inside the program is asked of the transport, which marks its calls already, so a build of one thread and a transport bound to a drive thread are told alike.",
+      "changes_bullets": [
+        "AppTransport::calls_program_here, LinkWaits::calls_program_here and Session::is_in_program_call: whether the calling thread is inside a call the session's stack makes into the program; a build of one thread reads the mark of a transport no session bound too",
+        "Session::reply_query answers ReplyError::NoRoom there, and Session::end_answer leaves the Final in its row, marks the row and arms the face's look",
+        "two tests, each with a put and with a KeepAlive as the write the call is made in, and the leg tests::app_step:::ff695d0c, the first that runs the program's transport on one thread"
+      ],
+      "verification_bullets": [
+        "tests::app_step:: 13 passed in the one-thread leg, 17 with threads, 17 with threads and face-send-places, 10 in the leg b145e275; wz-session-core a_call_into_the_program_is_marked_for_its_length 1 passed",
+        "without the refusal the reply's test ends at the check of a lock its thread holds; without the armed look the let go's test fails, its Final never sent",
+        "on the merge with main: the one-thread leg 13 passed, and with app-transport-lend,listen,push,query,queryable 18 passed, clippy of that form exit 0",
+        "the leg tests::link_interest::searches:: 6 passed, run on 0f349643ac2",
+        "clippy exit 0: wz-capi-coop by default, on one thread with the program's transport, in the leg 329fc648 and with app-transport,connectivity,listen,query,queryable,udp-listen; wz-session-core with app-link; wz-runtime-coop with every feature",
+        "against 0f349643ac2: nostd 0, pdef 0, api 0, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "in a build with threads, a transport no session bound to a drive thread names no thread, so a reply made inside its write still waits on itself",
+        "every other call that writes to a session made from inside the transport's write (a put, a declaration, a get, the let go of a session's own query, a router's routed reply) still waits on itself; only a step, a reply and a let go are answered there"
+      ]
+    },
+    "Round 7434": {
+      "decision_summary": "The 103 functions of the C ABI that answer by a callback are compared with zenoh-pico cell by cell: the closures of eleven kinds, the lists of links, transports and nodes, the matching and miss listeners, and the constructors that keep a deleter. 750 cells, each with its row. The harness makes what only a session hands a program: a sample, a reply and its error, a link, a transport, the events of both as they come and as they go, and a scouted hello. A string made of the caller's buffer now runs its deleter when the call is refused, as a payload and a slice did; the lists of a value that holds no session answer Z_EINVAL; a miss listener of a subscriber whose session closed is refused with Z_ERR_CANCELLED, as zenoh-pico refuses it.",
+      "changes_bullets": [
+        "cells.toml: 609 compared, 109 stronger, 18 pico-defect, 14 exempt; not-compared.toml: 103 functions fewer, 605 functions left",
+        "capi_pico_differential.py: makers of the values a callback lends, counting closures and deleters, and the context of a closure not made told apart from a moved value",
+        "wz-capi-pico: the constructors of a payload, a slice and a string owe their deleter by one rule on every path; the lists of nodes and transports read their session by session_of; a late miss listener is Z_ERR_CANCELLED",
+        "the tests of a publisher's write doors keep one stand-in for a door a build lacks, which lets go of the payload it is handed",
+        "the rows of the empty payloads and string cite zenoh-pico's own answer against its header; the runner's header says zenoh-c's text agrees and its answer does not",
+        "deleted: the per-constructor flag that said whether a deleter was owed, and the second release a string made of its own"
+      ],
+      "verification_bullets": [
+        "the runner test of the cells: 1 passed, 1672 cells over 194 functions, 1246 equal, 370 differ as their rows say, 56 unmade or exempt",
+        "wz-capi-pico unit tests named by the answers changed: 376 passed in the default form and 539 in the form with the advanced entities, none failed",
+        "clippy of the 8 forms the change selects: no warning",
+        "the gate of the upstream citations: its --check exited 0 on an earlier commit of the change; not judged on this tip",
+        "not judged here: the gates of the host test rules and of the accept deadlines, which this lane may not run",
+        "flash against the merge base: nostd -168 bytes and RAM +0 on this tip; pdef -152, api -152, ship -48 on the tip before the last merge of main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "605 functions are left in not-compared.toml: the state returners and the rest",
+        "the 4 cells of a length past the buffer of z_bytes_from_buf and z_slice_from_buf are exempt though they can be made: neither call reads the buffer",
+        "28 values of the options' enums have no scene"
+      ]
     }
   },
   "inventory_entries": {
