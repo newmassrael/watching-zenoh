@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The two generators as products bx makes and lays ("The products" in
-//! `scripts/lib/sce-codegen-oracle.sh`), and the regeneration that runs on them: the scripts
+//! The generator as a product bx makes and lays ("The products" in
+//! `scripts/lib/sce-codegen-oracle.sh`), and the regeneration that runs on it: the scripts
 //! themselves, in a fixture checkout, over a `cargo` that writes a program and keeps a log of its
 //! calls. The scripts use GNU coreutils and util-linux, which is where bx runs them.
 #![cfg(target_os = "linux")]
@@ -16,9 +16,8 @@ use wz_codegen_build::{checkout_root, sce_codegen_store_entry};
 
 use super::provenance::{git, init_sce_fixture};
 
-const SCRIPTS: [&str; 7] = [
+const SCRIPTS: [&str; 6] = [
     "scripts/build-sce.sh",
-    "scripts/build-codec-gen.sh",
     "scripts/regen-codegen.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/build-evidence.sh",
@@ -26,31 +25,12 @@ const SCRIPTS: [&str; 7] = [
     "scripts/lib/vendored-oracle.sh",
 ];
 
-/// What build-codec-gen.sh digests beside itself.
-const XTASK: [&str; 6] = [
-    "xtask/Cargo.toml",
-    "xtask/Cargo.lock",
-    "xtask/src/lib.rs",
-    "xtask/src/codec_set.rs",
-    "xtask/src/forge.rs",
-    "xtask/src/bin/codec_gen.rs",
-];
-
 /// Builds the program its arguments name, runs none, and says each call in `$CARGO_LOG`.
 const CARGO: &str = r#"#!/usr/bin/env bash
 set -eu
 case "$*" in
     *"--bin sce-codegen"*) made=target/release/sce-codegen; said="build sce-codegen" ;;
-    *"--bin codec-gen"*)
-        target=""
-        while (($#)); do
-            [[ "$1" != --target-dir ]] || target="$2"
-            shift
-        done
-        made="$target/release/codec-gen"
-        said="build codec-gen"
-        ;;
-    *"-- regen") made=""; said="regen store=$WZ_ORACLE_STORE codec-gen=$WZ_CODEC_GEN" ;;
+    *"-- regen") made=""; said="regen store=$WZ_ORACLE_STORE" ;;
     *) echo "cargo stand-in: no such call: $*" >&2; exit 9 ;;
 esac
 echo "$said" >>"$CARGO_LOG"
@@ -79,9 +59,6 @@ impl Checkout {
             &root.join("rust-toolchain.toml"),
             b"[toolchain]\nchannel = \"1.0.0\"\n",
         );
-        for file in XTASK {
-            put(&root.join(file), file.as_bytes());
-        }
         git(&root, &["init", "--quiet"]);
         init_sce_fixture(&made.sce());
         let cargo = made.host().join("bin/cargo");
@@ -114,10 +91,6 @@ impl Checkout {
         self.root().join("products/sce-codegen")
     }
 
-    fn codec_product(&self) -> PathBuf {
-        self.root().join("products/codec-gen")
-    }
-
     /// Run `script` of the checkout, as the bx action `action` where one is named.
     fn run(&self, action: Option<&str>, script: &str, args: &[&str]) -> Output {
         let path = std::env::join_paths(std::iter::once(self.host().join("bin")).chain(
@@ -134,7 +107,6 @@ impl Checkout {
             .env("RUNCI_LOG_DIR", self.host().join("logs"))
             .env_remove("WZ_ARTIFACT_ROOT")
             .env_remove("WZ_SCE_ORACLE_REQUIRE")
-            .env_remove("WZ_CODEC_GEN")
             .env_remove("BX_ACTION");
         if let Some(action) = action {
             cmd.env("BX_ACTION", action);
@@ -147,14 +119,6 @@ impl Checkout {
             Some("sce-codegen"),
             "scripts/build-sce.sh",
             &["--product", "products/sce-codegen"],
-        )
-    }
-
-    fn make_codec_gen(&self) -> Output {
-        self.run(
-            Some("codec-gen"),
-            "scripts/build-codec-gen.sh",
-            &["--product", "products/codec-gen"],
         )
     }
 
@@ -212,17 +176,13 @@ fn said(out: &Output) -> String {
     )
 }
 
-/// The action's regeneration runs both laid programs, compiles neither, and leaves the products and
-/// the machine's store as they were.
+/// The action's regeneration runs the laid program, compiles none, and leaves the product and the
+/// machine's store as they were.
 #[test]
-fn a_regeneration_runs_the_laid_generators_and_builds_none() {
+fn a_regeneration_runs_the_laid_generator_and_builds_none() {
     let checkout = Checkout::new();
     passed(&checkout.make_sce_codegen());
-    passed(&checkout.make_codec_gen());
-    assert_eq!(
-        checkout.cargo_calls(),
-        ["build sce-codegen", "build codec-gen"]
-    );
+    assert_eq!(checkout.cargo_calls(), ["build sce-codegen"]);
 
     let entry = sce_codegen_store_entry(&checkout.sce_product(), &checkout.root(), &checkout.sce())
         .expect("an entry");
@@ -237,23 +197,9 @@ fn a_regeneration_runs_the_laid_generators_and_builds_none() {
     );
 
     passed(&checkout.regenerate(Some("regen-codegen")));
-    let calls = checkout.cargo_calls();
-    let [call] = calls.as_slice() else {
-        panic!("one call was wanted: {calls:?}");
-    };
-    let codec_gen = laid
-        .iter()
-        .map(|(path, _)| path)
-        .find(|path| path.is_file() && path.ends_with("codec-gen"))
-        .expect("the codec generator");
-    assert!(codec_gen.starts_with(checkout.codec_product()));
     assert_eq!(
-        *call,
-        format!(
-            "regen store={} codec-gen={}",
-            checkout.sce_product().display(),
-            codec_gen.display()
-        )
+        checkout.cargo_calls(),
+        [format!("regen store={}", checkout.sce_product().display())]
     );
     assert_eq!(tree(&products), laid, "a reader wrote into a laid product");
     assert!(
@@ -262,26 +208,20 @@ fn a_regeneration_runs_the_laid_generators_and_builds_none() {
     );
 }
 
-/// The action holds the memory of a generation alone, so with either generator missing, or of
-/// another pin, it stops before any compile.
+/// The action holds the memory of a generation alone, so with the generator missing, or of another
+/// pin, it stops before any compile.
 #[test]
-fn the_action_refuses_where_a_generator_of_this_pin_is_not_laid() {
+fn the_action_refuses_where_no_generator_of_this_pin_is_laid() {
     let none_laid = "holds no build of this tree's pin";
     let checkout = Checkout::new();
     refused(&checkout.regenerate(Some("regen-codegen")), none_laid);
     passed(&checkout.make_sce_codegen());
-    refused(&checkout.regenerate(Some("regen-codegen")), none_laid);
-    std::fs::remove_dir_all(checkout.sce_product()).expect("take the product away");
-    passed(&checkout.make_codec_gen());
-    refused(&checkout.regenerate(Some("regen-codegen")), none_laid);
-    passed(&checkout.make_sce_codegen());
     passed(&checkout.regenerate(Some("regen-codegen")));
-    checkout.cargo_calls();
 
     // The checkout keeps the program of its own build, which is no product.
-    std::fs::remove_dir_all(checkout.codec_product()).expect("take the product away");
+    std::fs::remove_dir_all(checkout.sce_product()).expect("take the product away");
     refused(&checkout.regenerate(Some("regen-codegen")), none_laid);
-    passed(&checkout.make_codec_gen());
+    passed(&checkout.make_sce_codegen());
     checkout.cargo_calls();
 
     std::fs::write(checkout.sce().join("README"), b"another revision\n").expect("edit");
@@ -303,21 +243,18 @@ fn the_action_refuses_where_a_generator_of_this_pin_is_not_laid() {
     assert_eq!(checkout.cargo_calls(), [""; 0]);
 }
 
-/// Outside the action a checkout with no product builds both once and keeps them in the machine's
-/// store, which the next regeneration takes.
+/// Outside the action a checkout with no product builds the generator once and keeps it in the
+/// machine's store, which the next regeneration takes.
 #[test]
 fn a_regeneration_by_hand_builds_what_is_not_laid_and_keeps_it() {
     let checkout = Checkout::new();
     passed(&checkout.regenerate(None));
     let calls = checkout.cargo_calls();
-    assert_eq!(calls[..2], ["build sce-codegen", "build codec-gen"]);
-    assert_eq!(calls.len(), 3, "{calls:?}");
-    let regen = &calls[2];
-    let in_store = format!("codec-gen={}/", checkout.store().display());
-    assert!(regen.contains(&in_store), "{regen}");
+    assert_eq!(calls[0], "build sce-codegen");
+    assert_eq!(calls.len(), 2, "{calls:?}");
 
     passed(&checkout.regenerate(None));
-    assert_eq!(checkout.cargo_calls(), calls[2..]);
+    assert_eq!(checkout.cargo_calls(), calls[1..]);
     assert!(!checkout.root().join("products").exists());
 }
 
@@ -330,8 +267,6 @@ fn an_edited_submodule_makes_no_product() {
         b"nobody committed it\n",
     )
     .expect("write");
-    let no_product = "there is no product to make";
-    refused(&checkout.make_sce_codegen(), no_product);
-    refused(&checkout.make_codec_gen(), no_product);
+    refused(&checkout.make_sce_codegen(), "there is no product to make");
     assert_eq!(checkout.cargo_calls(), [""; 0]);
 }

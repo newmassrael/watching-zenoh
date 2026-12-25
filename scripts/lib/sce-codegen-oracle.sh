@@ -103,9 +103,9 @@
 #
 # ## The products
 #
-# The store is a machine's, so each machine of the fleet built the generators of a new pin again. bx
-# makes them once (`[actions.sce-codegen]` and `[actions.codec-gen]` of bx.toml, `--product` of the
-# two build scripts) and lays each at products/<name> of a run whose action names it. A product is a
+# The store is a machine's, so each machine of the fleet built the generator of a new pin again. bx
+# makes it once (`[actions.sce-codegen]` of bx.toml, `--product` of build-sce.sh) and lays it at
+# products/sce-codegen of a run whose action names it. A product is a
 # store of one entry, so what the entry's name says of the binary is asked of it as of any other;
 # `sce_codegen_use_product` makes it the store of the process that calls it. A reader leaves a laid
 # product as it is: no use is recorded in it, and it is never pruned.
