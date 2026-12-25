@@ -15482,7 +15482,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         {
-            std::vec![self.direct.dial().ask_room()]
+            std::vec![self.direct.dial().body.ask_room()]
         }
     }
 
