@@ -2596,6 +2596,12 @@ z_result_t wz_capi_c_transfer_endpoint_send_keyed(
     uint32_t *out_message, z_owned_string_t *refusal);
 
 /* Give up the message sent numbered message, telling its receivers reason.
+ * Each receiver that may hold some of it is owed that word, a sample put as
+ * any other is (wz_capi_c_transfer_endpoint_next_put): the message's
+ * WZ_CAPI_C_TRANSFER_EVENT_OVER comes once none is owed one, and at once
+ * where nothing of the message was put or the word cannot be (the protocol
+ * has none, the receiver's node is not known, reason does not fit its
+ * place).
  * Z_OK; Z_ENULL for a NULL or dropped endpoint; WZ_CAPI_C_E_NOT_FOUND for
  * no message of that number, or one that is over. */
 z_result_t wz_capi_c_transfer_endpoint_cancel(
