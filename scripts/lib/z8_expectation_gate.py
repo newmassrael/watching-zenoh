@@ -150,6 +150,13 @@ def parse_report(text: str) -> dict[str, tuple[str, int]]:
     return rows
 
 
+def failed_tests(text: str) -> dict[str, str]:
+    """`name -> the tests a report says failed` of each row that names them (`[a, b]` after its counts)."""
+    rows = (line.split("\t") for line in text.splitlines() if not line.startswith("#"))
+    said = ((cells[0], re.search(r"\bignored=\d+ \[([^\]]+)\]", cells[2])) for cells in rows if len(cells) > 2)
+    return {name: found.group(1) for name, found in said if found}
+
+
 def report_engines(text: str) -> list[str]:
     """The engines a report says it measured: one, in a report a measurement wrote whole."""
     return [line[len(ENGINE_LINE):].strip() for line in text.splitlines() if line.startswith(ENGINE_LINE)]
@@ -391,6 +398,10 @@ def judge(text: str, engine: str, expected: dict[str, tuple[str, int, str]]) -> 
     # grades that part, and a file it does not run is neither passed nor failed.
     scope = {name: row for name, row in expected.items() if name in measured}
     failures, notes = grade(scope, measured)
+    # A count below its row does not say which test went, and the run's log stays on its machine.
+    failed = failed_tests(text)
+    names = [failure.split(":")[0] for failure in failures]
+    failures = [f"{failure}; failed: {failed[name]}" if name in failed else failure for name, failure in zip(names, failures)]
     return failures, notes, len(scope)
 
 
@@ -515,6 +526,10 @@ def selftest_engines() -> None:
     assert len(failures) == 1 and "measured the engine tokio" in failures[0] and (notes, scope) == ([], 0), (
         failures, notes, scope)
     assert judge("# engine: coop\n", "coop", expected) == (["the report grades no file"], [], 0)
+    # Red if a file below its row does not say which of its tests failed, or one within it is told of.
+    failures, _, _ = judge("# engine: coop\nacl\tfail\tran=3 passed=2 ignored=0 [m::c] 1x boom\n"
+                           "qos\tfail\tran=2 passed=0 ignored=0 [m::a, m::b] 2x [x] boom\n", "coop", expected)
+    assert failures == ["qos: expected pass, measured fail (0 passed); failed: m::a, m::b"], failures
     both = "acl\tpass\t10\tyes\tx\nqos\tpass\t2\tyes\tx\n"
     assert pair_findings(both, "qos\tunmeasured\t0\tyes\ty\nacl\tfail\t0\tyes\ty\n") == []
     assert pair_findings(both, "acl\tpass\t10\tno\tx\nshm\tpass\t1\tyes\tx\n") == [

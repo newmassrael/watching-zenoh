@@ -197,6 +197,10 @@ pub(crate) struct ReadEndpoints<'cfg> {
     /// The codes of the first and of the last connect locator the reading refuses, in the order
     /// pico's open walks them.
     refused: Option<(ZResult, ZResult)>,
+    /// Whether the config names an endpoint and every one it names is a `tcp/` one the reading takes,
+    /// which the program's transport carries: no locator is then read again to be judged for it.
+    #[cfg(feature = "app-transport")]
+    all_tcp: bool,
 }
 
 impl<'cfg> ReadEndpoints<'cfg> {
@@ -227,6 +231,8 @@ impl<'cfg> ReadEndpoints<'cfg> {
             #[cfg(not(feature = "multi-thread"))]
             read_wait: Default::default(),
             refused: None,
+            #[cfg(feature = "app-transport")]
+            all_tcp: false,
         }
     }
 
@@ -239,6 +245,9 @@ impl<'cfg> ReadEndpoints<'cfg> {
         let listens = open.listen_each();
         #[cfg(not(feature = "listen-set"))]
         let listens = open.listen.into_iter();
+        // An address not read here, a group's or a client build's, is none known to be `tcp/`.
+        #[cfg(feature = "app-transport")]
+        let mut all_tcp = open.listen.is_none() || (cfg!(feature = "peer") && !open.joins_group());
         for (at, endpoint) in listens.enumerate() {
             // A client build links no reading of a listener.
             if !cfg!(feature = "peer") {
@@ -250,6 +259,10 @@ impl<'cfg> ReadEndpoints<'cfg> {
             }
             match crate::endpoint::checked(endpoint, open.listen_side(port_zero)) {
                 Ok(taken) => {
+                    #[cfg(feature = "app-transport")]
+                    {
+                        all_tcp &= taken.tcp;
+                    }
                     // An address past the build's rows has no view: `read_open` refuses the list.
                     let _ = self.listens.push(taken.row);
                     #[cfg(feature = "listen-set")]
@@ -266,6 +279,10 @@ impl<'cfg> ReadEndpoints<'cfg> {
         for endpoint in open.connect.iter() {
             match crate::endpoint::checked(endpoint, side) {
                 Ok(taken) => {
+                    #[cfg(feature = "app-transport")]
+                    {
+                        all_tcp &= taken.tcp;
+                    }
                     // A dial past the region's rows has no view; the count holds it, to be refused.
                     let _ = self.dials.push(taken.row);
                     self.dialled = self.dialled.and([taken.row.written()]);
@@ -277,6 +294,13 @@ impl<'cfg> ReadEndpoints<'cfg> {
                     self.refused = Some((first, code));
                 }
             }
+        }
+        #[cfg(feature = "app-transport")]
+        {
+            self.all_tcp = all_tcp
+                && self.listen_refused.is_none()
+                && self.refused.is_none()
+                && (self.dialled.count != 0 || !self.listens.is_empty());
         }
     }
 
@@ -1810,12 +1834,20 @@ fn read_open_in<'r, 'cfg>(
     let open = lent;
     let zid = or_refuse!(session_zid(open), OpenRefused::Zid);
     let scouts = names_no_link(cfg, open);
+    let resolved = resolve_open(cfg, stated.again());
+    // Each endpoint is read here, once, whatever the resolution was: the rows of the dials beside a
+    // listener follow the listener the policy takes, and a material the reading refuses is
+    // answered before a resolution the build refuses, either way.
+    endpoints.fill(
+        open,
+        resolved.as_ref().is_ok_and(SessionPolicy::listen_port_zero),
+    );
     // A config that carries the program's transport opens on it every link no statement moves to
     // the system's sockets (`crate::link_settings`), so a locator of those the transport does not
     // carry, and an open that would scout on the system's sockets, are refused before anything
-    // else is read.
+    // else the reading refuses, the policies it has composed by now among it.
     #[cfg(feature = "app-transport")]
-    if cfg.transport.is_some() {
+    if cfg.transport.is_some() && !endpoints.all_tcp {
         let rides = |locator: &&str| rides_transport(cfg, locator);
         // Every address of a listen list is one the transport carries or is refused.
         #[cfg(feature = "listen-set")]
@@ -1841,19 +1873,11 @@ fn read_open_in<'r, 'cfg>(
         cold_path();
         return Err(OpenRefused::NoTransport(code));
     }
-    let resolved = resolve_open(cfg, stated.again());
     // R311y406 / R311y534 — the TLS material, RESOLVED here (path or inline
     // base64 -> PEM bytes) because the key numbers are this ABI's knowledge.
     // A malformed value fails the open rather than degrading to a plaintext
     // or trust-free session: a caller that asked for TLS and silently got
     // something else is the one outcome worse than a failed z_open.
-    // Each endpoint is read here, once, whatever the resolution was: the rows of the dials beside a
-    // listener follow the listener the policy takes, and a material the reading refuses is
-    // answered before a resolution the build refuses, either way.
-    endpoints.fill(
-        open,
-        resolved.as_ref().is_ok_and(SessionPolicy::listen_port_zero),
-    );
     #[cfg(any(
         feature = "tls-mbedtls",
         feature = "transport-link-tls",
@@ -2393,9 +2417,9 @@ fn open_persistence(
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY,
         ];
         debug_assert!(keys.iter().all(|key| (FIRST..=LAST).contains(key)));
-        // Most configs state none of the four, which follow one another: one read of the keys'
-        // word tells it.
-        if cfg.entries.may_hold_any::<FIRST, LAST>() {
+        // Most configs state none of the four, which follow one another: one walk of the rows held
+        // tells it.
+        if cfg.entries.holds_any::<FIRST, LAST>() {
             keys.map(|key| cfg.get(key))
         } else {
             [None; 4]
@@ -3709,6 +3733,41 @@ mod read_open_tests {
             Ok(false),
             "a locator to dial"
         );
+    }
+
+    /// The reading of the endpoints says that every one is a `tcp/` one it takes, which an open over
+    /// the program's transport asks no more of, only where that is so: not for a config that names
+    /// none, nor where one of them, dialled or listened on, is of another scheme or is refused.
+    /// Turned red by a reading that leaves out either list, or a locator it refuses.
+    #[test]
+    #[cfg(all(feature = "app-transport", feature = "link-tcp"))]
+    fn the_endpoints_are_all_tcp_only_where_each_is_one_the_reading_takes() {
+        let all_tcp = |entries: &[(u8, &str)]| {
+            let mut cfg = ConfigState::default();
+            for (key, value) in entries {
+                cfg.insert(*key, value);
+            }
+            let open = open_config(&cfg).expect("a mode pico takes");
+            let mut endpoints = ReadEndpoints::unread();
+            endpoints.fill(&open, false);
+            endpoints.all_tcp
+        };
+        let dial = |locator| (Z_CONFIG_CONNECT_KEY, locator);
+        let listen = |locator| (crate::config::Z_CONFIG_LISTEN_KEY, locator);
+        let (one, two) = ("tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448");
+        assert!(all_tcp(&[dial(one)]));
+        assert!(all_tcp(&[dial(one), dial(two)]));
+        assert!(!all_tcp(&[]), "a config that names none");
+        for other in ["udp/127.0.0.1:7447", "vsock/2:7447", "tcp/", "tcp"] {
+            assert!(!all_tcp(&[dial(other)]), "{other}");
+            assert!(!all_tcp(&[dial(one), dial(other)]), "{other} read first");
+            assert!(!all_tcp(&[dial(other), dial(one)]), "{other} read last");
+            assert!(!all_tcp(&[listen(other), dial(one)]), "{other} listened on");
+        }
+        // A client build reads no listener, and says nothing of its scheme.
+        let peer = cfg!(feature = "peer");
+        assert_eq!(all_tcp(&[listen(one)]), peer);
+        assert_eq!(all_tcp(&[listen(one), dial(two)]), peer);
     }
 
     /// The reading refuses a config at the first of its steps that refuses it, in `z_open`'s
