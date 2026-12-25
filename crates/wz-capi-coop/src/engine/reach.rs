@@ -907,9 +907,10 @@ mod tests {
     }
 
     /// A row is the place of its engine and a mark of 32 bits beside it, under no lock of its own;
-    /// a reach is where the row lies and its generation. The heap policy's table holds no row in
-    /// static memory, only the word that keeps its rows of the heap and the flag of its count, and
-    /// the fixed policy's holds the build's rows beside the same; the process's table is the
+    /// a reach is where the row lies and its generation. The heap policy's table holds in static
+    /// memory the word that keeps its rows of the heap, the flag of its count and the build's first
+    /// rows ([`HOST_ROWS`]), none but on a host whose rows are its pages', and the fixed policy's
+    /// holds the build's rows beside the same; the process's table is the
     /// build's policy's. Turned red by a row that holds a lock or a table of operations, or a
     /// policy that names the other's table.
     #[test]
@@ -921,11 +922,13 @@ mod tests {
             core::mem::size_of::<EngineAt>()
         );
         let heap = core::mem::size_of::<<Heap as RowSource>::Rows>();
-        assert!(heap <= 2 * word, "no row of the heap policy's is static");
+        let rows = HOST_ROWS * core::mem::size_of::<Row>();
+        assert_eq!(rows == 0, cfg!(not(feature = "host-pages")));
+        assert!(heap - rows <= 2 * word, "the heap policy's word and flag");
         let fixed = core::mem::size_of::<<Static as RowSource>::Rows>();
         assert_eq!(
             fixed,
-            caps::ENGINE_ROWS * core::mem::size_of::<Row>() + heap
+            caps::ENGINE_ROWS * core::mem::size_of::<Row>() + heap - rows
         );
         let built = if wz_session_core::bounded::ENFORCES_CAPACITY {
             fixed
