@@ -1322,6 +1322,8 @@ pub enum KeyIdsReason<'a> {
         /// Where and why the text stops being one.
         refusal: KeyexprRefusal,
     },
+    /// No memory was given for the dictionary.
+    NoRoom,
     /// The dictionary has more entries than the `MAX_SHARED_KEY_IDS` the document resolves to:
     /// the one it states, or the build's.
     TooMany {
@@ -1422,6 +1424,7 @@ impl fmt::Display for KeyIdsReason<'_> {
                  expression ({:?} at byte {})",
                 refusal.fault, refusal.offset
             ),
+            Self::NoRoom => write!(f, "was given no memory for `{DICTIONARY}`"),
             Self::TooMany { stated, limit } => write!(
                 f,
                 "states {stated} entries in `{DICTIONARY}`, and the session's limit admits \

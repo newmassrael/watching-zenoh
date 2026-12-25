@@ -3354,7 +3354,7 @@ pub struct SessionResources {
 #[cfg(feature = "shared-key-ids")]
 #[derive(Clone)]
 pub struct KeyIdPlan {
-    ids: Option<wz_session_core::shared_key_ids::SharedKeyIds>,
+    ids: Option<wz_session_core::shared_key_ids::KeyIds>,
     forms: wz_session_core::shared_key_ids::LinkKeyForms,
     connect: Vec<String>,
     listen: Vec<String>,
@@ -3469,7 +3469,7 @@ impl KeyIdPlan {
 
     /// The dictionary, when the node holds one.
     fn ids(&self) -> Option<&wz_session_core::shared_key_ids::KeyIds> {
-        self.ids.as_deref()
+        self.ids.as_ref()
     }
 }
 
@@ -11849,9 +11849,7 @@ mod declared_key_put_tests {
         const DECLARED_AT: &str = "tcp/127.0.0.1:7448";
         let resources = || {
             let at_open = KeyIdsAtOpen {
-                ids: Some(Arc::new(
-                    KeyIds::new([(1, "wz/other")]).expect("a valid dictionary"),
-                )),
+                ids: Some(KeyIds::new([(1, "wz/other")]).expect("a valid dictionary")),
                 links: vec![(SHARED_AT.to_owned(), KeyWireForm::Shared)],
             };
             let mut resources = zenoh_c();
@@ -14024,9 +14022,7 @@ mod face_reception_tests {
         use wz_session_core::policy::KeyWireForm;
         use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
         let at_open = KeyIdsAtOpen {
-            ids: Some(Arc::new(
-                KeyIds::new([(1, KEY)]).expect("a valid dictionary"),
-            )),
+            ids: Some(KeyIds::new([(1, KEY)]).expect("a valid dictionary")),
             links: vec![(LISTEN_AT.to_owned(), KeyWireForm::Shared)],
         };
         let mut resources = SessionResources::under(SessionPolicy::of_original(
@@ -14103,9 +14099,7 @@ mod face_reception_tests {
         use wz_session_core::policy::KeyWireForm;
         use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
         let at_open = KeyIdsAtOpen {
-            ids: Some(Arc::new(
-                KeyIds::new([(1, KEY), (2, PROBE)]).expect("a valid dictionary"),
-            )),
+            ids: Some(KeyIds::new([(1, KEY), (2, PROBE)]).expect("a valid dictionary")),
             links: vec![(LISTEN_AT.to_owned(), KeyWireForm::Shared)],
         };
         let mut resources = SessionResources::under(policy);

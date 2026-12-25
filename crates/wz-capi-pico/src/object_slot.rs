@@ -80,6 +80,16 @@ pub(crate) enum Kind {
     // 23 was a bytes writer's and a serializer's, which are the five words of the program's own
     // struct (`crate::serde::WriterState`).
     // 24 is the payload arena's.
+    /// The dictionary of key ids a document states, in the block its holders share
+    /// (`wz_session_core::shared_key_ids`). Its pool is the last, and no door's number names it:
+    /// the pools of its size class report it.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "os-host",
+        any(unix, windows)
+    ))]
+    Dictionary = crate::process_pool::DICTIONARY_POOL as isize,
     /// A cancellation token the program holds (`crate::cancellation`), lodged with its counts.
     /// Its pool follows the payload arena's, and no door's number names it: the pools of its size
     /// class report it.

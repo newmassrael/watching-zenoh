@@ -259,9 +259,7 @@ mod enforcement {
             (id, key.as_str())
         });
         crate::shared_key_ids::KeyIdsAtOpen {
-            ids: Some(std::sync::Arc::new(
-                crate::shared_key_ids::KeyIds::new(entries).expect("a valid dictionary"),
-            )),
+            ids: Some(crate::shared_key_ids::KeyIds::new(entries).expect("a valid dictionary")),
             links: std::vec::Vec::new(),
         }
     }
@@ -315,7 +313,7 @@ mod enforcement {
     #[cfg(feature = "shared-key-ids")]
     fn noted_after(limits: &SessionLimits, count: u32) -> std::vec::Vec<u32> {
         use crate::shared_key_ids::{KeyIds, LinkKeys, ReplyKey};
-        let ids = std::sync::Arc::new(KeyIds::new([(41, "bound/rig")]).expect("valid"));
+        let ids = KeyIds::new([(41, "bound/rig")]).expect("valid");
         let mut keys = LinkKeys::new(
             Some(ids),
             crate::policy::KeyWireForm::Shared,
