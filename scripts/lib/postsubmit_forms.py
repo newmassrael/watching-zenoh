@@ -12,9 +12,13 @@
 
 ## Why
 
-Pre-push gate 1l compiles the first `leg_forms.LAND_FIRST` forms a landing reaches, and chooses them by what
-the change touched. A form it cut, or one its rules do not know to ask for, is compiled here, after the landing
-and in front of nothing. This is the one place that does it.
+No form is compiled on a landing's way. The forms a landing reaches, and those no rule knows to ask for, are
+compiled here, after the landing and in front of nothing. This is the one place that does it.
+
+Until 2026-12-25 pre-push gate 1l compiled the first 30 before the landing, and every item behind waited for it, as
+the queue judges one candidate at a time: of 42 candidates on 2026-12-24 the median took 841 s to derive and judge. The
+owner moved it here once each of ten landings had its turn started, and it goes back (the commit that took the gate out
+is one revert) if half a day shows landings no faster.
 
 ## A turn
 
@@ -44,7 +48,7 @@ is confirmed once and its landing searched for, and the outcomes come back here 
 again only when what it reads moves, once, and keeps the landing it was charged to (`postsubmit.py`, "Flakes"). A lane
 is one of them when a landing can break it and nothing else on the way of that landing runs it: zenoh on the cooperative
 engine (E19), and the static gates (C0, a verdict a gate with what follows it, and C0s), which the hosted run judges at
-the commits it is not cancelled at.
+the commits it is not cancelled at, and the tests of those gates with what each reads (C0wv).
 
 ## The plan of a turn bx takes
 
@@ -69,9 +73,9 @@ of every file it reads (`leg_forms.read_key`, a lane's own digest), which its li
 of the whole tree (its run read past its inputs) is of no stamp. One that runs in another turn at the same stamp is left
 to it. The first two parts are never cut: a change none of whose units is judged is what this tier exists against.
 
-The hook before a landing derives the same change's forms within a budget of memory and refuses the landing past it. So
-a turn whose derivation held `tool_memory.NEAR_SHARE` of that budget or more has a unit `MEMORY_UNIT` that fails and says
-both numbers, and the next derivation under it has one that passes.
+An author derives the same change's forms within a budget of memory (`nondefault_legs.py forms`), past which none are
+listed. So a turn whose derivation held `tool_memory.NEAR_SHARE` of that budget or more has a unit `MEMORY_UNIT` that
+fails and says both numbers, and the next derivation under it has one that passes.
 
 ## A red form
 
@@ -128,7 +132,7 @@ HOME = ("postsubmit", "forms")
 KNOWN, LOG = "known.json", "log"
 MAIN_REF = "refs/wz/postsubmit-forms/main"
 #: The lanes each turn judges beside the forms ("The lanes of a turn").
-LANES = ("E19", "C0", "C0s")
+LANES = ("E19", "C0", "C0s", "C0wv")
 #: The lanes a unit of which is a leg of a table, by the table: a landing asks for the legs of the forms it asks for.
 LEG_LANES = {"C1bnl": row_table.LEGS_TABLE}
 #: The lanes whose parts, `<package>.<feature>`, no landing asks for: each is judged when it has waited longest.
@@ -149,7 +153,7 @@ AHEAD, LOOK_BACK = 30, 2
 NAMED_AT_ONCE = 1000
 #: What bx hands the plan of its after-landing set: the commit the turn before asked at, main's new tip, what is known.
 BASE_ENV, TIP_ENV, KNOWN_ENV = "BX_LAND_BASE", "BX_LAND_TIP", "BX_LAND_KNOWN"
-#: The unit that says a change's derivation came near the budget of the tool that derives it before a landing.
+#: The unit that says a change's derivation came near the budget of the tool that derives it for its author.
 MEMORY_UNIT, MEMORY_TOOL = "postsubmit-forms:memory", "nondefault_legs.py"
 #: How long a landing of main may be without a turn at it or after it.
 GRACE_SECS = 3600
@@ -417,7 +421,7 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
 
 
 def memory_budget() -> int:
-    """The MB the tool that derives a change's forms before a landing holds itself to."""
+    """The MB the tool that derives a change's forms for its author holds itself to."""
     return tool_memory.read_table(Path(__file__).with_name(tool_memory.TABLE))[MEMORY_TOOL].mem_mb
 
 
@@ -427,7 +431,7 @@ def memory_unit(known: dict[str, Last], span: str, most: int, budget: int) -> li
     if not near and MEMORY_UNIT not in known:
         return []
     said = (f"the forms of {span} took {most} MB to derive, {'near' if near else 'not near'} the {budget} MB past which "
-            f"{MEMORY_TOOL} refuses a landing")
+            f"{MEMORY_TOOL} lists none")
     return [{"name": MEMORY_UNIT, "argv": ["sh", "-c", 'echo "$1"; exit "$2"', "sh", said, str(int(near))],
              "inputs": [f"scripts/lib/{tool_memory.TABLE}"], "stamp": stamp}
             for _, stamp in to_judge(known, {MEMORY_UNIT: MEMORY_UNIT}, [MEMORY_UNIT],

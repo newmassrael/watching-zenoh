@@ -2430,6 +2430,22 @@ mod tests {
         fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, NoIpv6> {
             Ok(None)
         }
+
+        fn lost_cause_of(_: &NoIpv6) -> Option<wz_session_core::link::LostCause> {
+            None
+        }
+
+        fn lost_datagram(_: &NoIpv6) -> Option<crate::datagram_loss::DatagramLoss> {
+            None
+        }
+
+        fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+            DatagramSocket::local(self)
+        }
+
+        fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+            false
+        }
     }
 
     /// A socket made inside a network that hands each socket bound to port 0 the port the network
@@ -2464,6 +2480,22 @@ mod tests {
         }
         fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
             Ok(None)
+        }
+
+        fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+            None
+        }
+
+        fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+            None
+        }
+
+        fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+            DatagramSocket::local(self)
+        }
+
+        fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+            false
         }
     }
 
@@ -3081,6 +3113,22 @@ mod tests {
         }
         fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
             Ok(None)
+        }
+
+        fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+            None
+        }
+
+        fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+            None
+        }
+
+        fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+            DatagramSocket::local(self)
+        }
+
+        fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+            false
         }
     }
 
@@ -4527,6 +4575,22 @@ mod tests {
             fn input_wait(&self) -> Option<WaitOn> {
                 Some(WaitOn::Socket(3))
             }
+
+            fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+                None
+            }
+
+            fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+                None
+            }
+
+            fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+                DatagramSocket::local(self)
+            }
+
+            fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+                false
+            }
         }
 
         let waited = IpLinks::<Waitable, Dial>::new(NODE, Dial).waited_by_owner();
@@ -4591,6 +4655,22 @@ mod tests {
         }
         fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
             Ok(None)
+        }
+
+        fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+            None
+        }
+
+        fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+            None
+        }
+
+        fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+            DatagramSocket::local(self)
+        }
+
+        fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+            false
         }
     }
 
@@ -5637,6 +5717,22 @@ mod tests {
                     buf[..bytes.len()].copy_from_slice(&bytes);
                     Received::whole(bytes.len(), from)
                 }))
+            }
+
+            fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+                None
+            }
+
+            fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+                None
+            }
+
+            fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+                DatagramSocket::local(self)
+            }
+
+            fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+                false
             }
         }
 

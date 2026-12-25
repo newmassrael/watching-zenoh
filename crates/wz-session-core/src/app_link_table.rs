@@ -54,6 +54,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::hint::cold_path;
 use core::num::NonZeroU8;
 use core::ptr::NonNull;
 use core::task::Waker;
@@ -1219,12 +1220,15 @@ impl Link {
     #[cfg(feature = "app-link-lend")]
     fn admit_placed(&mut self, len: usize) -> Result<(), InboundRefusal> {
         if self.places.is_lent() {
+            cold_path();
             return Err(InboundRefusal::Lent);
         }
         if len > rx_capacity(self.kind, self.queue) {
+            cold_path();
             return Err(InboundRefusal::TooLarge);
         }
         if len > self.places.room() {
+            cold_path();
             self.refused_full = true;
             return Err(InboundRefusal::Full);
         }
@@ -1401,6 +1405,7 @@ impl Link {
     fn admit(&mut self, len: usize, stored: usize) -> Result<(), InboundRefusal> {
         let widest = self.queue.most().map(|most| most.max(1));
         if widest.is_some_and(|widest| len > widest) {
+            cold_path();
             return Err(InboundRefusal::TooLarge);
         }
         if widest.is_none() {
@@ -1409,11 +1414,13 @@ impl Link {
         // A bounded link's storage takes the widest item whole, so this refuses only a link of a
         // row that holds no queue (a lent row of none, which a listener takes).
         if stored > self.rx.capacity() {
+            cold_path();
             return Err(InboundRefusal::TooLarge);
         }
         if !self.rx.is_empty()
             && (!self.admits(self.queued().saturating_add(len)) || stored > self.rx.free())
         {
+            cold_path();
             self.refused_full = true;
             return Err(InboundRefusal::Full);
         }
@@ -2581,11 +2588,18 @@ impl HeldTable<'_> {
         meta: DatagramMeta<'_>,
     ) -> Result<Effects, InboundRefusal> {
         let facts = self.facts;
-        let (link, mut dues) = self.link_owed(handle).ok_or(InboundRefusal::NoSuchLink)?;
+        // The arms said cold (`cold_path`) lie behind the body, so that the lines a call passes hold
+        // what it runs.
+        let Some((link, mut dues)) = self.link_owed(handle) else {
+            cold_path();
+            return Err(InboundRefusal::NoSuchLink);
+        };
         if link.kind.is_listener() {
+            cold_path();
             return Err(InboundRefusal::WrongKind);
         }
         if link.kind == AppLinkKind::Group {
+            cold_path();
             let missing = (facts.contains(DatagramFacts::DESTINATION)
                 && meta.destination.is_none())
                 || (facts.contains(DatagramFacts::INTERFACE) && meta.interface.is_none());
@@ -2597,18 +2611,26 @@ impl HeldTable<'_> {
             }
         }
         match link.state() {
-            AppLinkState::Opening => return Err(InboundRefusal::NotOpen),
+            AppLinkState::Opening => {
+                cold_path();
+                return Err(InboundRefusal::NotOpen);
+            }
             AppLinkState::Closing
             | AppLinkState::Closed
             | AppLinkState::Withdrawing
-            | AppLinkState::Refused => return Err(InboundRefusal::Closed),
+            | AppLinkState::Refused => {
+                cold_path();
+                return Err(InboundRefusal::Closed);
+            }
             AppLinkState::Open | AppLinkState::Blocked => {}
         }
         if link.kind == AppLinkKind::Group && meta.source.is_none() {
+            cold_path();
             return Err(InboundRefusal::NoSource);
         }
         // An empty stream chunk carries nothing; an empty datagram is a datagram.
         if bytes.is_empty() && link.kind.is_stream() {
+            cold_path();
             return Ok(Effects::default());
         }
         let datagram = link.kind.is_datagram();
@@ -2621,6 +2643,7 @@ impl HeldTable<'_> {
         if datagram
             && (bytes.len() > DATAGRAM_MAX || source.is_some_and(|named| named.len() > SOURCE_MAX))
         {
+            cold_path();
             return Err(InboundRefusal::TooLarge);
         }
         link.admit(bytes.len(), stored_len(datagram, bytes, source))?;
@@ -3093,7 +3116,10 @@ impl HeldTable<'_> {
                 }
             }
         };
-        effects.absorb(self.free_if_done(handle));
+        // Asked of the link found, so the row is looked for again only where it goes.
+        if link.is_done() {
+            effects.absorb(self.free_if_done(handle));
+        }
         (step, effects)
     }
 
@@ -6115,6 +6141,29 @@ mod tests {
         );
         let (_, effects) = table.send_answered(ticket, 2, ProgramSend::Wrote(2));
         assert_eq!(perform(&mut table, effects).close, [handle]);
+    }
+
+    /// The answer of a send frees the row of a link that ended and was let go while the send was out:
+    /// nothing else is left to. The CONTROL is the row before the answer, which the call out keeps.
+    /// Turned red by an answer that does not ask whether the link it found is done.
+    #[test]
+    fn an_answer_frees_the_row_of_a_link_that_went_while_its_send_was_out() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let handle = open_stream(&mut table);
+        let SendGate::Go(ticket) = table.begin_send(handle, None) else {
+            panic!("an open link takes a send");
+        };
+        let _ = table.event(handle, ProgramEvent::Closed).unwrap();
+        let effects = table.release(handle);
+        assert!(
+            perform(&mut table, effects).close.is_empty(),
+            "the program closed it"
+        );
+        assert!(table.state(handle).is_some(), "CONTROL: the send is out");
+        let (step, _) = table.send_answered(ticket, 2, ProgramSend::Wrote(2));
+        assert_eq!(step, SendStep::Closed);
+        assert_eq!(table.state(handle), None, "forgotten");
     }
 
     /// A link is let go between the program answering its send closed or failed and the table
