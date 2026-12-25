@@ -3,7 +3,8 @@
 
 //! What the tests of `it` whose subject is the order of threads share: the search their scenarios
 //! run under (`wz_host_sync::model`), a wait for what another thread does, and a handle one thread
-//! of a run lends another.
+//! of a run lends another. Each file uses the part of it its scenarios need.
+#![allow(dead_code)]
 
 use std::time::Duration;
 
