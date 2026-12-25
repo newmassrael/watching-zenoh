@@ -15398,6 +15398,29 @@
       "carry_forward_bullets": [
         "A message on another key than the last still costs more than the target's in the build of one thread, 4,656 against 4,315 with a read each and 2,028 against 1,190 gathered, and with threads from five keys on. A query received costs 16 instructions more than on main 24aba89a32a. pdef and api owe 140 B each of the price of the cold arms. The marked turn's own body is deleted by one-read-5b."
       ]
+    },
+    "Round 7467": {
+      "decision_summary": "A test of what a declaration counts said the second one put on a full link was left, and a build whose\nlinks hold more than one took it: it was red with every feature on from the commit that brought it\n(4e64c8a9fbe). Twelve more tests failed in builds no leg runs, each for a thing the build does not have.",
+      "changes_bullets": [
+        "The declaration left is the one the face says it owes; every one before it is held to count nothing",
+        "The simulated resolver answers a host written as an address, as a host's does (seven tests without dial-address-reader)",
+        "A blocking put whose wait is spent may be answered as no room, where a face alone waits (three tests)",
+        "A cut chain's marker is read off the wire; the plan of every row counts no room beside links of a pipeline",
+        "A leg runs the whole suite with query, push, std and app-transport alone (20 s); two narrow legs it covers go"
+      ],
+      "verification_bullets": [
+        "At 15ef7fd7ade (over main 0db17f6ad93 and 4c55e1fccba), wz-capi-coop, tests and the leg table only:",
+        "query, push, std and app-transport alone: every test passes (642 at the merge before)",
+        "every feature: app_step, arena, tx_expiry and the group's cut chains pass, a_plan_with_every_row among them",
+        "row_table.py --check, eighteen static gates, land_preflight.py --tip: exit 0",
+        "Not run: the leg by its own runner; clippy after the merge, which changed one expression of a test"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "c1bnl_leg_weights.tsv weighs a leg of wz-capi-pico no table names (listen_set_sockets): main's red, not this item's"
+      ]
     }
   },
   "inventory_entries": {
