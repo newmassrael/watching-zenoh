@@ -26,8 +26,7 @@ use serde_json::json;
 use wz_corpus::cargo_answers;
 use wz_corpus::records::Records;
 use wz_corpus::trace::LOCATION;
-use wz_corpus::tree::glob_regex;
-use wz_corpus::{Corpus, Entry, ObjectId, Read};
+use wz_corpus::{glob_regex, Corpus, Entry, ObjectId, Read};
 
 use crate::gate::{declared_reads, held_main, held_run, Context, Gate, Reads, Report};
 

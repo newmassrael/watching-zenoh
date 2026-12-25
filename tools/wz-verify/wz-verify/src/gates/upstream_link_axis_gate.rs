@@ -684,7 +684,6 @@ fn upstream_root(cx: &Context) -> Result<Option<Checkout>, String> {
         return Ok(None);
     };
     let corpus = pin.tree()?;
-    let prefix = format!("{LINKS}/");
     let has_links = corpus.holds_under(LINKS);
     Ok(has_links.then(|| (pin.shown().to_string(), corpus)))
 }

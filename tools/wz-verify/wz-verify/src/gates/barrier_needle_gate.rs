@@ -2114,15 +2114,15 @@ fn load_tree(corpus: &Corpus) -> Result<Loaded<'_>, String> {
             srcs.push(Src::with_views(rust[k].path, Arc::clone(&rust[k].views)));
         }
     }
-    let c_paths: Vec<&SourceFile> = files
-        .iter()
+    let c_paths: Vec<&SourceFile> = corpus
+        .files_in(&["**/*.c", "**/*.h"])
         .filter(|f| {
             let p = f.path();
             ends_with_c(p) && !p.starts_with("vendor/") && outside_target(p)
         })
         .collect();
-    let scripts: Vec<&SourceFile> = files
-        .iter()
+    let scripts: Vec<&SourceFile> = corpus
+        .files_in(&["scripts/**/*.sh"])
         .filter(|f| {
             let p = f.path();
             p.starts_with("scripts/") && p.ends_with(".sh") && outside_target(p)

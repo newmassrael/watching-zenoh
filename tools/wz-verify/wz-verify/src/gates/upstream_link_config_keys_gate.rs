@@ -247,7 +247,6 @@ fn rs_under<'c>(corpus: &'c Corpus, dir: &str) -> Vec<&'c SourceFile> {
 
 /// Whether `dir` is a directory of the corpus: some file is below it.
 fn is_dir(corpus: &Corpus, dir: &str) -> bool {
-    let prefix = format!("{dir}/");
     corpus.holds_under(dir)
 }
 

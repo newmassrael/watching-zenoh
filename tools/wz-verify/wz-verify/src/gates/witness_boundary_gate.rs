@@ -229,7 +229,6 @@ fn findings(corpus: &Corpus) -> Result<(Vec<String>, Vec<String>), wz_corpus::Er
             segments[segments.len() - 1],
         );
         let src_root = format!("crates/{}/src", crate_snake.replace('_', "-"));
-        let src_prefix = format!("{src_root}/");
         if !corpus.holds_under(&src_root) {
             problems.push(format!(
                 "{codec}: witness `{path_str}` names crate `{crate_snake}`, but {src_root} is not \

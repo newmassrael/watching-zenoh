@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 use wz_corpus::readings::Readings;
 use wz_corpus::records::Records;
-use wz_corpus::{Corpus, ObjectId, Read, SourceFile, Tracer};
+use wz_corpus::{Corpus, ObjectId, SourceFile, Tracer};
 
 use crate::change::read;
 use crate::gate::{Gate, Report};

@@ -315,7 +315,6 @@ fn run(corpus: &Corpus, floor: usize) -> Result<Report, String> {
     let mut crate_text: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for binary in crate_dirs {
         let src = format!("crates/{binary}/src");
-        let prefix = format!("{src}/");
         if !corpus.holds_under(&src) {
             failures.push(format!(
                 "genuine-axis: the corpus drives {} and there is no {src} to read its reports \
