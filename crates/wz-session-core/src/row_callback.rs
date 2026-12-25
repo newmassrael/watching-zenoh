@@ -587,6 +587,7 @@ pub enum Listener<
     T = core::convert::Infallible,
     Q = core::convert::Infallible,
     M = core::convert::Infallible,
+    C = core::convert::Infallible,
 > {
     /// A subscriber's.
     Samples(S),
@@ -605,9 +606,46 @@ pub enum Listener<
     /// A row that outlives its callback, of the kind it keeps: one the session's close keeps for
     /// the key a handle reads (`closed-entity-key` = `keep`), or one that went and is held until
     /// every face it was told to took its retraction (`told-rows`). It calls nothing and hears
-    /// nothing.
-    #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
-    Closed(ListenerKind),
+    /// nothing. Tables that hold no such row name its kind a type of no value ([`OutlivedKind`]).
+    Closed(C),
+}
+
+/// The kind of a row that outlives its callback ([`Listener::Closed`]), as the tables keep it: the
+/// kind itself where a row may, and [`core::convert::Infallible`] where none does, so its variant
+/// takes no room and every arm that reads it is left out of the build.
+pub trait OutlivedKind: Copy + core::fmt::Debug {
+    /// Whether a row of the tables may outlive its callback.
+    const HELD: bool;
+
+    /// A row of `kind` as it is kept: `None` where none is.
+    fn of(kind: ListenerKind) -> Option<Self>;
+
+    /// The kind kept.
+    fn kind(self) -> ListenerKind;
+}
+
+impl OutlivedKind for ListenerKind {
+    const HELD: bool = true;
+
+    fn of(kind: ListenerKind) -> Option<Self> {
+        Some(kind)
+    }
+
+    fn kind(self) -> ListenerKind {
+        self
+    }
+}
+
+impl OutlivedKind for core::convert::Infallible {
+    const HELD: bool = false;
+
+    fn of(_: ListenerKind) -> Option<Self> {
+        None
+    }
+
+    fn kind(self) -> ListenerKind {
+        match self {}
+    }
 }
 
 /// The callback a declaration of an entity hands its row, its kind the variant: the kinds of
@@ -629,10 +667,10 @@ pub enum EntityCallback<S, L, T, Q> {
 impl<S, L, T, Q> EntityCallback<S, L, T, Q> {
     /// The callback as a row of the one table of entities keeps it, a token's made by `token`:
     /// a token `token` refuses is handed back as it was.
-    pub fn into_listener<T2, M>(
+    pub fn into_listener<T2, M, C>(
         self,
         token: impl FnOnce(T) -> Result<T2, T>,
-    ) -> Result<Listener<S, L, T2, Q, M>, Self> {
+    ) -> Result<Listener<S, L, T2, Q, M, C>, Self> {
         Ok(match self {
             Self::Samples(callback) => Listener::Samples(callback),
             Self::Tokens(callback) => Listener::Tokens(callback),
@@ -698,7 +736,7 @@ impl ListenerKind {
     }
 }
 
-impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
+impl<S, L, T, Q, M, C: OutlivedKind> Listener<S, L, T, Q, M, C> {
     /// The row's kind.
     pub fn kind(&self) -> ListenerKind {
         match self {
@@ -709,8 +747,7 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Matching(_) => ListenerKind::Matching,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => ListenerKind::Aggregate,
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
-            Self::Closed(kind) => *kind,
+            Self::Closed(kind) => kind.kind(),
         }
     }
 
@@ -721,7 +758,6 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
             Self::Closed(_) => None,
         }
     }
@@ -733,7 +769,6 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
             Self::Closed(_) => None,
         }
     }
@@ -745,7 +780,6 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
             Self::Closed(_) => None,
         }
     }
@@ -757,7 +791,6 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
             Self::Closed(_) => None,
         }
     }
@@ -769,7 +802,6 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
             Self::Closed(_) => None,
         }
     }
@@ -781,7 +813,6 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
             Self::Closed(_) => None,
         }
     }
@@ -793,7 +824,6 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
             Self::Closed(_) => None,
         }
     }
@@ -801,8 +831,14 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
 
 // A row of the one table of entities is called as its kind's callback says, and told as that
 // callback is; its latch is the row's ([`Latched`]), so no kind's arm reaches a latch.
-impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallback> RowCallback
-    for Listener<S, L, T, Q, M>
+impl<
+        S: RowCallback,
+        L: RowCallback,
+        T: RowCallback,
+        Q: RowCallback,
+        M: RowCallback,
+        C: OutlivedKind,
+    > RowCallback for Listener<S, L, T, Q, M, C>
 {
     const CALLED: bool = S::CALLED || L::CALLED || T::CALLED || Q::CALLED || M::CALLED;
 
@@ -817,7 +853,6 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             // No call runs on it: its retirer lets it go.
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => false,
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
             Self::Closed(_) => false,
         }
     }
@@ -832,7 +867,6 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Matching(callback) => callback.retiring(),
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => {}
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
             Self::Closed(_) => {}
         }
     }
@@ -846,7 +880,6 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Matching(callback) => callback.numbered(id),
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => {}
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
             Self::Closed(_) => {}
         }
     }
@@ -966,8 +999,9 @@ impl<
         T: RowCallback,
         Q: RowCallback,
         M: RowCallback,
+        C: OutlivedKind,
         Lt: RowLatch,
-    > Latched<Listener<S, L, T, Q, M>, Lt>
+    > Latched<Listener<S, L, T, Q, M, C>, Lt>
 {
     /// Begin a call of the row as a row of `kind`: `None` for a row of another kind and for one
     /// no call begins on. What a caller whose kind is known, a word of the one table of entities
@@ -981,14 +1015,17 @@ impl<
     }
 }
 
-#[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
-impl<S, L, T, Q, M, Lt> Latched<Listener<S, L, T, Q, M>, Lt> {
+impl<S, L, T, Q, M, C: OutlivedKind, Lt> Latched<Listener<S, L, T, Q, M, C>, Lt> {
     /// Take the callback out of a row held past it, the row left [`Listener::Closed`] of its kind:
     /// the callback, for the caller to let go of with no lock held. Called once no call of the row
-    /// runs, since a call reads the callback where it lies.
-    pub fn close(&mut self) -> Listener<S, L, T, Q, M> {
-        let kind = self.callback.kind();
-        core::mem::replace(&mut self.callback, Listener::Closed(kind))
+    /// runs, since a call reads the callback where it lies. `None`, and the row as it was, in tables
+    /// no row of which outlives its callback.
+    pub fn close(&mut self) -> Option<Listener<S, L, T, Q, M, C>> {
+        let kind = C::of(self.callback.kind())?;
+        Some(core::mem::replace(
+            &mut self.callback,
+            Listener::Closed(kind),
+        ))
     }
 
     /// Whether the row's callback was taken ([`Self::close`]).
@@ -1433,12 +1470,9 @@ mod tests {
             !reads_in_place::<Listener<Tagged, core::convert::Infallible>, NoCalls>(),
             "a latch of no calls reads no row"
         );
-        // A row the close keeps (`carries-zenoh-session-rules`) is a variant of no payload, as an
-        // aggregate's: it takes the niche or the tag an `Option` of the kind would.
-        let alone = if cfg!(any(
-            feature = "declaration-aggregation",
-            feature = "carries-zenoh-session-rules"
-        )) {
+        // Its tables hold no row past its callback, so that variant takes no room either; an
+        // aggregate's, of no payload, takes the niche or the tag an `Option` of the kind would.
+        let alone = if cfg!(feature = "declaration-aggregation") {
             core::mem::size_of::<Option<Tagged>>()
         } else {
             core::mem::size_of::<Tagged>()
@@ -1448,6 +1482,35 @@ mod tests {
             alone,
             "the absent kind's variant takes no room"
         );
+    }
+
+    /// A row closed keeps its kind and hands its callback back once, where its tables hold a row past
+    /// its callback; where they hold none, no row is closed and the callback stays. Turned red by a
+    /// close that loses the kind, or by one that takes the callback where nothing holds the row.
+    #[test]
+    fn a_row_is_closed_only_where_its_tables_hold_one_past_its_callback() {
+        type Row<O> = Latched<
+            Listener<
+                Tagged,
+                Tagged,
+                core::convert::Infallible,
+                Tagged,
+                core::convert::Infallible,
+                O,
+            >,
+            LocalLatch,
+        >;
+        const { assert!(ListenerKind::HELD && !core::convert::Infallible::HELD) };
+
+        let mut held = Row::<ListenerKind>::new(Listener::Queries(Tagged::default()));
+        assert!(!held.closed());
+        assert!(matches!(held.close(), Some(Listener::Queries(_))));
+        assert!(held.closed() && held.queries().is_none());
+        assert_eq!(held.kind(), ListenerKind::Queries);
+
+        let mut alone = Row::<core::convert::Infallible>::new(Listener::Queries(Tagged::default()));
+        assert!(alone.close().is_none());
+        assert!(!alone.closed() && alone.queries().is_some());
     }
 
     /// A retired latch begins no call, and exactly one party is told it may let the row go: the

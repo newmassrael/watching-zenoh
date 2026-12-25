@@ -354,6 +354,8 @@ fn a_listener_widens_no_row_of_the_one_table() {
         <Rows as RowCallbacks>::LivelinessSubscriber,
         <<Rows as RowCallbacks>::LivelinessPresence as Presence>::Uncalled,
         <Rows as RowCallbacks>::Queryable,
+        core::convert::Infallible,
+        <<Rows as RowCallbacks>::Told as wz_session_core::session_tables::told::ToldState>::Outlived,
     >;
     assert_eq!(
         core::mem::size_of::<ListenerCallback<Rows>>(),

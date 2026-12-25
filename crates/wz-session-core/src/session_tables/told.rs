@@ -348,6 +348,12 @@ pub unsafe trait ToldState: ZeroEmpty + Default {
     /// The set of faces a row is told to.
     type Faces: Copy + Default + core::fmt::Debug;
 
+    /// The kind an entity's row keeps past its callback ([`Listener::Closed`]): of no value where no
+    /// row outlives it.
+    ///
+    /// [`Listener::Closed`]: crate::row_callback::Listener::Closed
+    type Outlived: crate::row_callback::OutlivedKind;
+
     /// Whether the build keeps anything: `false` leaves every read and write of it out.
     const KEPT: bool;
 
@@ -439,6 +445,12 @@ unsafe impl ZeroEmpty for Untold {}
 // SAFETY: of no bytes; it tells nothing and owes nothing.
 unsafe impl ToldState for Untold {
     type Faces = FaceBits<0>;
+
+    // The session's close keeps a row for its key whatever a build tells.
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    type Outlived = crate::row_callback::ListenerKind;
+    #[cfg(not(feature = "carries-zenoh-session-rules"))]
+    type Outlived = core::convert::Infallible;
 
     const KEPT: bool = false;
 
@@ -724,6 +736,7 @@ impl<const WORDS: usize> ToldRows<WORDS> {
 #[cfg(feature = "told-rows")]
 unsafe impl<const WORDS: usize> ToldState for ToldRows<WORDS> {
     type Faces = FaceBits<WORDS>;
+    type Outlived = crate::row_callback::ListenerKind;
 
     const KEPT: bool = WORDS > 0;
 
