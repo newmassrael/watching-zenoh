@@ -9695,6 +9695,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "group"))]
             core.join_groups()?;
         }
+        #[cfg(feature = "router")]
+        self.ports_bound();
         #[cfg(feature = "group")]
         self.settle_groups()?;
         let (partial, waits) = {
