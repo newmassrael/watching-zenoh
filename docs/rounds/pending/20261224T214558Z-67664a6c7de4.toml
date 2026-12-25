@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Tests of a C ABI session's engine opened links on the host, on ports read as free and against the clock, inside the library's own test executable. They meet in the simulated world now, whose time and links the test moves, so what they say follows from what the session does. The lease of a silent peer and a callback that blocks past a lease are judged in that world's time, to the millisecond, where they took 26 seconds of the host's.
+
+A test that registers a clock for the whole process runs in an executable of its own, since every other test of the library reads the same registry.
+
+The debt of the 4 MB chain that never arrived whole on Windows says what is paid and what is left: the chain arrives, and the package jobs of that workflow are red and unread. The two relay tests it named are gone, their facts held by the engine's fragmentation tests in the world.
+'''
+changes = '''
+- wz-capi-c src/session/coop_engine.rs: its host tests are in tests/ beside it, in the simulated world: credentials, link options, links a call states, stamps, the publication cache, a session's own space, an offloaded callback, two links under one transport, a get's own timeout
+- wz-capi-c src/session/coop_engine/tests: lease_expiry and blocked_callback run in the simulated world
+- wz-capi-c tests/registered_clock.rs: a registered clock is the stamping node's clock, in a process of its own
+- wz-capi-c tests/it: fragmentation_roundtrip is gone
+- deploy/test-sets/removed.toml: 16 rows, each naming where a test's fact is held
+- scripts/lib/nondefault_test_legs.toml: eleven legs name the places their tests went to
+- docs/rounds/pending/capi-c-chain-in-the-world.inventory.toml: the Windows chain debt restated, still open
+'''
+verification = '''
+- wz-capi-c --lib session::coop_engine::tests with the doors these tests need: 159 passed, 2 ignored (their own layer runs them); registered_clock: 1 passed
+- stated_links in the forms of its legs 3ed11361 and b6fd1cf8: 3 passed in each
+- mutations, each seen red: a get's timeout read from the default, a lease kept beside a read that should keep it, a stamp left off, a stated link set and a stated target dropped, a transport told gone before its link, compression, a credential, an identity and a second link left out of the engine's config, received bytes not counted, a Close written on a peer's lost lease
+- wz-capi-coop: the client whose node is not where it answers is red where a dial given up is told as no node found
+- clippy, all targets and warnings denied, exit 0: wz-capi-c by default, with the doors above, and os-host,liveliness-get,switch-doors,timestamping
+- the host test rule over the repository: 1 passed; the static gates and the ported gates a lane may run: exit 0
+- not run: the other forms the change reaches, the whole suites, sizes; no mutation was made for the offloaded callback, the lean transport, the QoS band and the publication cache
+'''
+carry = '''
+- three files of wz-capi-c still meet a stock zenohd from tests/it, and the unit tests of wz-capi-pico src/scout.rs and wz-capi-core src/drive.rs still run on the host's clock or threads.
+'''

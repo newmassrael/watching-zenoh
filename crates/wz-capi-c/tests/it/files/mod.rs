@@ -6,7 +6,6 @@
 
 mod e2e_sender_roundtrip;
 mod enum_options_refused;
-mod fragmentation_roundtrip;
 mod key_form;
 mod listener_auth;
 mod open_refusals;
