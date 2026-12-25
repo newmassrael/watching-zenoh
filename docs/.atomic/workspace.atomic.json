@@ -6672,6 +6672,28 @@
         "TP-KA-1 and TP-LEASE-1 wait for the runtime of the next SCE pin",
         "TP-JOIN-2 has no verdict when the network loses the second Push, because a group may lose a datagram"
       ]
+    },
+    "Round 7594": {
+      "decision_summary": "The tokio engine's own tests are paired up to its resource snapshot, and a refused plugin write leaves the section as it was",
+      "changes_bullets": [
+        "The tests of wz-runtime-tokio are read for their twins before the crate is deleted (docs/design/tokio-engine-exit.md, runtime-twins), second part of the first half: 122 tests of the 16 modules from link_tx_pool to resource_snapshot_host. 48 have a twin that holds the same promise, 23 are answered by the seventeen tests written here, 35 read a mechanism of the engine that goes with it, 1 waits for the demo's peer modes, 15 wait for the owner's word.",
+        "Defect fixed in zenoh-config: a write below a plugin the plugins section lacked, refused by the validator or by the merge, left that plugin in the section as null, as upstream's insert does. The plugin is entered once the write is accepted.",
+        "Seventeen tests are new. Thirteen hold what the links of one session settle: which link a send leaves by, the band and the class the handshake settled, a batch's frames each on its own link, a frame open in a lent slot when its link changes or leaves, and a deleted transport told once to each other link. Two hold the writes and removals of a plugin's document. One holds that an endpoint a peer lists twice is dialled twice, one that a client that looks its node up passes over a locator it cannot dial.",
+        "No shipped library reads zenoh-config's plugins section: its dependents are wz, zenoh and wz-runtime-tokio, so no size was measured."
+      ],
+      "verification_bullets": [
+        "Each new test passes on the tip, and fails under a defect of its own on two branches that are not to land; five of the thirteen of the joined links were seen red under a second defect as well.",
+        "wz-session-core, the leg of files::handshake, joined_links: 13 passed. wz-capi-coop all features, the new two and the three beside them: 5 passed. zenoh-config plugin: 3 passed.",
+        "clippy -D warnings, all targets: wz-session-core in its default form and in that leg's, wz-capi-coop default, all features and lookup-walk with scout-datagram, zenoh-config default and all features.",
+        "The 48 twins that stood already were paired by reading their bodies and their texts; no defect was put under them in this item."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "15 more tests of the engine hold what the cooperative engine does not do and wait for the owner: the connect list and the plugins section replaced whole at run time (2), the report of a loop that stopped turning (8), and the lifecycle queries' status, grants and open of a node (5).",
+        "The rest of the first half: the modules from router_forward to session/subscriber.rs with the two multicast ones, and tests/it."
+      ]
     }
   },
   "inventory_entries": {
