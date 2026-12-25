@@ -918,6 +918,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-link-lwip/src/tcp.rs` | S9 | |
 | `crates/wz-link-lwip/src/tx_pool.rs` | S9 | |
 | `crates/wz-link-quic/src/lib.rs` | S9 | |
+| `crates/wz-link-quic/src/tuning.rs` | S9 | |
 | `crates/wz-link-quic/src/wire.rs` | S9 | |
 | `crates/wz-link-quic/src/wire/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-mcu-clock/src/lib.rs` | S9 | |

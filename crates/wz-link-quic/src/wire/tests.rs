@@ -304,9 +304,17 @@ fn connect_at(
     listening: QuicListener<Udp>,
     carriage: QuicCarriage,
 ) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
-    let mut dial = dialler
+    let dial = dialler
         .dial(listening.local(), carriage, DialPeer::NONE)
         .expect("a dial");
+    connected(dial, listening)
+}
+
+/// The two ends of the connection `dial` makes to `listening`, once its handshake is done.
+fn connected(
+    mut dial: QuicConnection<Udp>,
+    listening: QuicListener<Udp>,
+) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
     let mut accepted = None;
     until(|| {
         if accepted.is_none() {
@@ -554,6 +562,54 @@ fn frames_cross_as_datagrams_on_a_connection_of_datagrams_alone() {
     assert_eq!(read(&mut dial, &mut accepted, 6), frame(b"back"));
 }
 
+/// The payload an endpoint assumes of its path bounds the datagrams of its own end from the first:
+/// a dial and a listener that state one each start past the bound of an end that states none (the
+/// CONTROL), whichever end that is, and a frame that long crosses; a value no link reads refuses
+/// the dial and the listener alike. Turned red by an endpoint's text not read for its link
+/// (`transport`), or one end's read for the other.
+#[test]
+fn an_endpoints_assumed_payload_bounds_its_own_datagrams() {
+    const STATED: &str = "quic/127.0.0.1:0?rel=0#initial_mtu=1400";
+    let pki = Pki::new();
+    let host = pki.host();
+    let met = |dialled: &str, listened: &str| {
+        let listening = host.listen(LOOPBACK, QuicCarriage::Datagrams, listened);
+        let listening = listening.expect("a listener");
+        let dial = host.dial(
+            listening.local(),
+            QuicCarriage::Datagrams,
+            DialPeer::of(dialled),
+        );
+        connected(dial.expect("a dial"), listening)
+    };
+    let bounds = |met: &(QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>)| {
+        [&met.0, &met.1].map(|end| end.with(|conn| conn.datagram_mtu).flatten())
+    };
+    let [bare, _] = bounds(&met("", ""));
+    let bare = bare.expect("a bound");
+    let stated = Some(bare + 200);
+    assert_eq!(bounds(&met("", "")), [Some(bare); 2], "CONTROL");
+    assert_eq!(bounds(&met(STATED, "")), [stated, Some(bare)]);
+    assert_eq!(bounds(&met("", STATED)), [Some(bare), stated]);
+
+    let mut both = met(STATED, STATED);
+    let widest = vec![7u8; bare + 200];
+    assert_eq!(both.0.send_apart(&widest), Ok(true));
+    assert_eq!(
+        read(&mut both.1, &mut both.0, widest.len() + 2),
+        frame(&widest)
+    );
+
+    let refused = "quic/127.0.0.1:0?rel=0#initial_mtu=wide";
+    assert!(host
+        .listen(LOOPBACK, QuicCarriage::Datagrams, refused)
+        .is_err());
+    let peer = DialPeer::of(refused);
+    assert!(host
+        .dial(both.2.local(), QuicCarriage::Datagrams, peer)
+        .is_err());
+}
+
 /// A dial of datagrams offers the legacy protocol alone, so a listener whose streams leave it
 /// out refuses the handshake; the same dial reaches a listener of datagrams, the CONTROL. Turned
 /// red by a dial of datagrams that offers a streamed protocol.
@@ -710,7 +766,12 @@ fn a_datagram_the_peer_never_takes_ends_the_connection_behind_what_it_sent() {
     });
     let listener = tls(Some(pki.server.clone()), Some(pki.roots));
     let mut config = ServerConfig::clone(
-        &crate::server_config(listener.server().expect("a server"), carriage).expect("a config"),
+        &crate::server_config(
+            listener.server().expect("a server"),
+            crate::transport(carriage, "").expect("no key is stated"),
+            carriage,
+        )
+        .expect("a config"),
     );
     let mut takes_none = TransportConfig::default();
     takes_none.datagram_receive_buffer_size(None);
