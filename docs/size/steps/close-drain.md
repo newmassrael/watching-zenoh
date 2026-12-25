@@ -214,3 +214,20 @@ turns it red:
 
 Overlap: `links-map.md` 4.2 (TX, the room's ask) owns `close_turn`'s write and stays apart. RXU
 and WW-ROW touch the receive, not `try_read`'s close caller.
+
+## 6. close-W1: one body closes a link with a Close
+
+A link was closed with a Close by two bodies, one calling the other, and each of its callers sent the
+batches still open before it called: a link's end walked its conduits twice, once in
+`tell_link_end` or `send_close_with_reason` and once in the write of the Close. `close_and_take_down`
+wrote the same steps out a third time.
+
+`SessionLinkActions::close_here` is the one body, and `ClosedBy` names who closes. The order is the
+Close's own: the cause is noted, the send gate is shut, the open batches leave, the Close goes behind
+them. The gate is shut before the walk, so the one walk finds every frame a sender opened. Who closes
+decides what differs: the machine's step and the answer to a peer's Close wait for no conduit a sender
+holds, and a session taken down at once has its Close overtake what the link holds.
+
+The Close and the last open frame stay two writes. In one batch zenoh-pico's receiver reads the Close
+as another message of the Frame and refuses the unit (`vendor/zenoh-pico/src/transport/unicast/rx.c`), and an
+ordinary close has no frame open.
