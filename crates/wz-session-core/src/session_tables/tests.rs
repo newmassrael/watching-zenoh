@@ -14337,8 +14337,9 @@ fn a_row_declared_on_a_set_is_reached_through_the_faces_of_its_set_alone() {
 }
 
 /// A liveliness subscriber declared on a set hears a token that came over a face of its set
-/// alone. The CONTROL is the same token through the face of its set. Turned red by a token's
-/// fan that reads no face (`FanReach::hears`).
+/// alone, and one of the session's own, which came over none. The CONTROL is the same token through
+/// the face of its set. Turned red by a token's fan that reads no face, or that asks the row's links
+/// of an own token (`FanReach::hears`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_liveliness_subscriber_on_a_set_hears_the_tokens_of_its_faces_alone() {
@@ -14351,20 +14352,25 @@ fn a_liveliness_subscriber_on_a_set_hears_the_tokens_of_its_faces_alone() {
             only(0),
         )
         .unwrap();
-    let pinned = |tables: &mut LatchedTables, face| {
-        let mut fan = PinnedFanOut::token("demo/t", false).through(face);
+    let walked = |tables: &mut LatchedTables, mut fan: PinnedFanOut<'_>| {
         let mut calls = BoundedVec::<_, 8, Static>::new_static();
         assert!(tables.pin_subscribers(&mut fan, &mut calls));
         let rows = numbers(&calls);
         assert!(!end_all(&mut calls));
         rows
     };
+    let token = || PinnedFanOut::token("demo/t", false);
     assert_eq!(
-        pinned(&mut tables, face_of(0)),
+        walked(&mut tables, token().through(face_of(0))),
         std::vec![1],
         "CONTROL: a token over a face of the set"
     );
-    assert!(pinned(&mut tables, face_of(3)).is_empty());
+    assert!(walked(&mut tables, token().through(face_of(3))).is_empty());
+    assert!(
+        walked(&mut tables, token()).is_empty(),
+        "a peer's token over a face no slot names"
+    );
+    assert_eq!(walked(&mut tables, token().own()), std::vec![1]);
 }
 
 /// A peer's Interest is answered with the subscribers and tokens whose links admit the face it
