@@ -117,8 +117,9 @@ fn an_idle_link_sends_the_keep_alives_in_a_lease_that_the_pics_answers() {
         let mut last = keep_alive_at();
         for _ in 0..2 {
             let next = keep_alive_at();
+            // A tick is judged at the first turn past its end, and the next begins where it ended.
             assert!(
-                (every_ms..=every_ms + TURN_MS).contains(&(next - last)),
+                (next - last).abs_diff(every_ms) <= TURN_MS,
                 "session {session} sent one after {} ms, not {every_ms}",
                 next - last
             );
