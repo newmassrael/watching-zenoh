@@ -11,8 +11,11 @@
 # o.<n> optional with at least one item of group <n> supported, x excluded, and c conditional:
 # `condition` is a selection expression over other support items, and `then` and `else` are the
 # status when it holds and when it does not (n/a, not applicable, among them). `reference` names
-# the requirements whose selection or whose value the item decides. A profile adds selections
-# and values to this proforma; it never removes an item.
+# the requirements whose selection or whose value the item decides. `stated_in` names the messages
+# of a session's opening that carry the value of a value item, by which an answer to it is held to
+# what the implementation sends; the answer to a value item without it is read from a source and
+# held by nothing sent. A profile adds selections and values to this proforma; it never removes an
+# item.
 
 format = "wz-conformance-pics-proforma"
 format_version = 1
@@ -142,6 +145,7 @@ question = "Which protocol version does the implementation state in its Init and
 status = "m"
 answer = "value"
 values = ["9"]
+stated_in = ["Init", "Join"]
 reference = ["B-INIT-3"]
 
 [[item]]
@@ -150,6 +154,7 @@ question = "Which frame sequence number resolution, in bits, does the implementa
 status = "m"
 answer = "value"
 values = ["8", "16", "32", "64"]
+stated_in = ["Init", "Join"]
 reference = ["B-INIT-1", "B-INIT-2", "B-INIT-8", "B-JOIN-1", "B-JOIN-4", "B-SN-1", "B-SN-2"]
 
 [[item]]
@@ -158,6 +163,7 @@ question = "Which request id resolution, in bits, does the implementation state?
 status = "m"
 answer = "value"
 values = ["8", "16", "32", "64"]
+stated_in = ["Init", "Join"]
 reference = ["B-INIT-1", "B-INIT-2", "B-INIT-8", "B-JOIN-1"]
 
 [[item]]
@@ -171,6 +177,7 @@ answer = "value"
 min = 1
 max = 65535
 unit = "byte"
+stated_in = ["Init"]
 reference = ["B-INIT-1", "B-INIT-2", "B-BATCH-5"]
 
 [[item]]
@@ -184,6 +191,7 @@ answer = "value"
 min = 1
 max = 65535
 unit = "byte"
+stated_in = ["Join"]
 reference = ["B-JOIN-1", "B-JOIN-2", "B-BATCH-5"]
 
 [[item]]
@@ -193,6 +201,7 @@ status = "m"
 answer = "value"
 min = 1
 unit = "millisecond"
+stated_in = ["Open", "Join"]
 reference = ["B-OPEN-1", "B-JOIN-1", "B-LEASE-1"]
 
 [[item]]

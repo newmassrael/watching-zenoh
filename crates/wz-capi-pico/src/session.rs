@@ -9214,13 +9214,14 @@ fn entity_id_of(
     entity: Option<(EngineHold, wz_session_core::wire_id::EntityId)>,
 ) -> crate::entity::z_entity_global_id_t {
     match entity {
-        Some((engine, eid)) => crate::entity::z_entity_global_id_t {
+        // A closed session's entity has the null id, whichever of its records still keeps an eid.
+        Some((engine, eid)) if !engine.is_closed() => crate::entity::z_entity_global_id_t {
             zid: crate::zid::z_id_t {
                 id: wz_capi_port::SessionApi::zid(&*engine),
             },
             eid,
         },
-        None => crate::entity::z_entity_global_id_t {
+        _ => crate::entity::z_entity_global_id_t {
             zid: crate::zid::z_id_t::empty(),
             eid: 0,
         },

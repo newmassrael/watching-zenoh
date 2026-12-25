@@ -2819,9 +2819,8 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         found: &mut [SocketAddr],
     ) -> usize {
         uncounted(|| {
-            // An address answers itself, as a host's resolver answers one: a build that reads no
-            // address of its own (without `dial-address-reader`) hands it every host.
-            let written = name.host().parse::<IpAddr>().ok();
+            // A host written as an address is read and looked up nowhere, as a host's resolver does.
+            let written = name.host().parse().ok();
             let net = WORLD.with(World::net);
             let mut state = net.state();
             let said: &[IpAddr] = match state.named.get_mut(name.host()) {

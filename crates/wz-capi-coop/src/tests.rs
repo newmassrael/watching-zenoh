@@ -3080,7 +3080,7 @@ fn longer_than_a_ring() -> Vec<u8> {
 
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
 /// of itself.
-fn client_config() -> Stated {
+pub(crate) fn client_config() -> Stated {
     Stated::of(CoopConfig {
         endpoints: crate::open_source::Counted::default(),
         dial_set: crate::DialSet::FirstAnswering,
@@ -8383,7 +8383,7 @@ mod queryable;
 pub(crate) mod redial_heap;
 mod redial_wait;
 // The state of a session whose shape the build fixes: a build that plans at the open has none.
-mod region;
+pub(crate) mod region;
 // The rows of a session's tables committed as they are first used, over a memory that faults where
 // they were not.
 #[cfg(all(wz_rows_late, feature = "memory-rows", unix))]
