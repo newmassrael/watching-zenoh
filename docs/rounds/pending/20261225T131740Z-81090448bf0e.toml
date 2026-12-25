@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- wz-capi-coop tests::step, tests::app_step: ask wz_runtime_link_steps, whether a link of the runtime keeps a timer of its own
+A link whose own layer keeps a timer has no row that rests on its input alone: its owner asks it at each step. A test of that rest left builds with quic out by the name of the feature, and a build with a DTLS link, which keeps such a timer too, failed it.
+
+The test asks the runtime's own statement now, which every such link sets, so the next one needs no edit here. In a build with one it no longer goes away: it holds the answer to 0. The tests of the marked links ask the same statement.
+'''
+changes = '''
+- wz-capi-coop tests/step.rs: a row's rest is held in builds with a link that keeps its own timer, as 0
+- wz-capi-coop tests/app_step.rs, engine/direct.rs: the tests' cfg asks wz_runtime_link_steps in place of the feature quic
+'''
+verification = '''
+- tests::step:: in the form of leg ee1e8921: 14 passed and 1 failed before, 15 passed after
+- a_row_answers_until in a form with no such link: 1 passed; tests::app_step:: with app-transport and link-dtls: 7 passed
+- with stands_at_rest left out of Session::rests_until the test fails in the ee1e8921 form
+- clippy of wz-capi-coop, all targets, warnings denied, two forms: exit 0
+- the static gates and the door's judgement of the tip: exit 0
+- not run: the layers, a form with quic
+'''
+carry = '''
+- none
+'''
