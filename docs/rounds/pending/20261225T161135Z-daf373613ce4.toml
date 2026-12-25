@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A 32-bit build of wz-capi-pico with the advanced plane stopped compiling at the assertion that an advanced publisher's owned block holds what the library writes into it: the publisher's key loan, which it lends past its session, took a third word, and the block's size on a 32-bit target counted two. The block is now sized by the struct that is written into it, and both advanced blocks are pinned against zenoh-pico's own header at each width, as the other owned types already were.
+'''
+changes = '''
+- An advanced publisher's padding is measured from its own block and an advanced subscriber's from its own, by the one function that sizes the other elements; adv_block_bytes, which counted the smaller block for both, is gone.
+- csrc/pico_layout_pins.c pins three words for the publisher and two for the subscriber, and the layout_pins test holds both counts to the Rust blocks.
+- No layout of a C program changes: its storage is zenoh-pico's struct, 120 bytes for the publisher and 76 for the subscriber on a 32-bit Linux host, of which the library writes 12 and 8.
+'''
+verification = '''
+- i686-unknown-linux-gnu, the features of Layer C1p32's pico-coop leg: wz-capi-pico --lib advanced::, layout_pins::, publisher and querier, 70 passed.
+- i686-pc-windows-msvc, the same features: cargo check exits 0.
+- 64-bit: --lib layout_pins:: 4 passed in the default form; clippy --all-targets -D warnings exits 0 in the features of the pico-coop leg.
+- The pins file compiles with gcc -m32 and -m64 against zenoh-pico's headers.
+- Not run here: Layer C1p32 whole.
+'''
+carry = '''
+- None.
+'''
