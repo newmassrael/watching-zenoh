@@ -3373,7 +3373,8 @@ pub struct FaceRead {
 pub enum HandshakeEnd {
     /// This end closed the link, with this reason.
     Closed(CloseReason),
-    /// It ended with no Close of this end's, in the way `.0` names.
+    /// It ended in the way `.0` names: with no Close of this end's, or with one whose reason says
+    /// less than that (`HandshakeLoss::is_refusal`).
     Ended(HandshakeLoss),
 }
 
@@ -5476,7 +5477,8 @@ impl<
     }
 
     /// End the handshake of the face at `at` that is over, say why, and let go of its link: the
-    /// Close this end staged for it, else `loss`, how its session's one record of the end reads
+    /// answer this end refused where `loss` names it, else the Close this end staged for it, else
+    /// `loss`, how its session's one record of the end reads
     /// (`SessionLinkActions::handshake_loss`), which a face's view of its link holds nothing of,
     /// its task's end included. The link's task is told to end once it is read, and the face holds
     /// no link after. A face that holds no link ended with it.
@@ -5490,6 +5492,7 @@ impl<
         // bodies every end and put of a link goes through (`Self::abort_link`, `Self::put_link`),
         // not through copies of them in the look that ends the handshake.
         let (closed, loss) = match faces.face(at).and_then(|face| face.link.wire()) {
+            Some(_) if loss.is_refusal() => (None, loss),
             Some(wire) => (wire.close_reason(), loss),
             None => (None, HandshakeLoss::LinkLost),
         };
@@ -14041,11 +14044,11 @@ mod tests {
         }
     }
 
-    /// A handshake that ended names the Close this end staged over how its session's record says
-    /// it ended, else how that record says it, its task's end read as nothing of it, and leaves
-    /// its face holding no link. Turned red by a record's loss read over the Close this end
-    /// staged, a loss read as another, a task's end read as a loss of its own, or a link left in
-    /// its face.
+    /// A handshake that ended names the answer this end refused, else the Close this end staged
+    /// over how its session's record says it ended, else how that record says it, its task's end
+    /// read as nothing of it, and leaves its face holding no link. Turned red by a refused answer
+    /// read as its Close's reason, a record's loss read over the Close this end staged, a loss
+    /// read as another, a task's end read as a loss of its own, or a link left in its face.
     #[test]
     fn a_handshake_end_names_the_close_the_task_end_or_the_deadline() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -14062,6 +14065,18 @@ mod tests {
             HandshakeEnd::Closed(CloseReason::Generic),
             "this end's Close first"
         );
+        for refused in [HandshakeLoss::SizesRefused, HandshakeLoss::MessageRefused] {
+            let closed = Session {
+                closed: Some(CloseReason::Invalid),
+                ..session(false, None)
+            };
+            faces.put_link(0, opening(closed));
+            assert_eq!(
+                faces.end_handshake(0, refused),
+                HandshakeEnd::Ended(refused),
+                "what this end refused over the reason its Close carries"
+            );
+        }
         for loss in [
             HandshakeLoss::LinkLost,
             HandshakeLoss::ClosedByPeer,

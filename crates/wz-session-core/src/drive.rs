@@ -914,10 +914,31 @@ fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
 ) -> DriverLoopOutcome {
     use crate::link_step::{judge_refused, Verdict};
     if judge_refused(actions.params.policy.handshake_stray_message()) == Verdict::Reject {
+        note_refused(&outcome, actions);
         *to_engine = Some(event);
         return outcome;
     }
     DriverLoopOutcome::HandshakeStrayIgnored
+}
+
+/// Tell the session its handshake ended on an answer this end refused, where `outcome` names one
+/// the reason of its Close does not say apart: an InitAck past the sizes offered, and a message out
+/// of its step. Told before the machine is handed the end, whose own cause then finds it told; any
+/// other outcome tells nothing here.
+#[cfg(feature = "codec-frame")]
+fn note_refused<R: SessionRuntime, T: TimeSource>(
+    outcome: &DriverLoopOutcome,
+    actions: &SessionLinkActions<R, T>,
+) {
+    use crate::link::{LinkCause, LinkCauseKind};
+    use crate::transport_refusal::HandshakeLoss;
+    let how = match outcome {
+        #[cfg(feature = "codec-init-body")]
+        DriverLoopOutcome::InitAckCapsRejected => HandshakeLoss::SizesRefused,
+        DriverLoopOutcome::HandshakeStrayRejected => HandshakeLoss::MessageRefused,
+        _ => return,
+    };
+    actions.note_end(LinkCause::new(LinkCauseKind::Other, 0), how);
 }
 
 /// The verdict of the link's step on a unit that reaches a session that is not open, judged off
@@ -960,6 +981,7 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
     };
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(actions);
+    note_refused(&outcome, actions);
     Some((outcome, decided, unit.len()))
 }
 
@@ -3800,8 +3822,8 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     sink.sends(
         true,
         crate::thin_call::Step::new(&mut || {
-            if let Some((cause, peer_close)) = end_cause_of(event) {
-                engine.policy().actions().note_end(cause, peer_close);
+            if let Some((cause, how)) = end_cause_of(event) {
+                engine.policy().actions().note_end(cause, how);
             }
             let before = engine.get_current_state();
             engine.process_event(event);
@@ -3825,21 +3847,25 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with
 /// a cause of their own: the peer's Close, and a message this side refused,
-/// which it closes the link for; and whether it is the peer's Close, which the session's record
-/// marks apart from a link its peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
+/// which it closes the link for; and how a handshake it ends ended, which tells the peer's Close
+/// apart from a link its peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
 /// link itself, and the lease's end, are told with their cause where they are read
 /// ([`dispatch_link_lost`], [`judge_lease`]).
 fn end_cause_of(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
-) -> Option<(crate::link::LinkCause, bool)> {
+) -> Option<(
+    crate::link::LinkCause,
+    crate::transport_refusal::HandshakeLoss,
+)> {
     use crate::link::{LinkCause, LinkCauseKind};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    let (kind, peer_close) = match event {
-        E::PeerClose => (LinkCauseKind::ClosedByPeer, true),
-        E::FramingError => (LinkCauseKind::Other, false),
+    use crate::transport_refusal::HandshakeLoss;
+    let (kind, how) = match event {
+        E::PeerClose => (LinkCauseKind::ClosedByPeer, HandshakeLoss::ClosedByPeer),
+        E::FramingError => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
         _ => return None,
     };
-    Some((LinkCause::new(kind, 0), peer_close))
+    Some((LinkCause::new(kind, 0), how))
 }
 
 /// Build a session machine ([`SessionFsmUnicastMachine`]) over the generated engine-free
@@ -4556,6 +4582,7 @@ mod end_cause_tests {
     use super::end_cause_of;
     use crate::link::{LinkCause, LinkCauseKind};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    use crate::transport_refusal::HandshakeLoss;
 
     /// The peer's Close ends the link as the peer's close, marked as its Close, and a message this
     /// side refused as another failure; an event that ends nothing of its own tells no cause, a
@@ -4565,11 +4592,17 @@ mod end_cause_tests {
     fn an_event_that_ends_the_link_names_its_cause() {
         assert_eq!(
             end_cause_of(E::PeerClose),
-            Some((LinkCause::new(LinkCauseKind::ClosedByPeer, 0), true))
+            Some((
+                LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+                HandshakeLoss::ClosedByPeer
+            ))
         );
         assert_eq!(
             end_cause_of(E::FramingError),
-            Some((LinkCause::new(LinkCauseKind::Other, 0), false))
+            Some((
+                LinkCause::new(LinkCauseKind::Other, 0),
+                HandshakeLoss::LinkLost
+            ))
         );
         assert_eq!(end_cause_of(E::LinkLost), None);
         assert_eq!(end_cause_of(E::SessionClose), None);
