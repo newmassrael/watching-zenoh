@@ -301,8 +301,7 @@ pub fn cfg_test_files(corpus: &Corpus, roots: &[&str]) -> BTreeSet<String> {
 /// Every `crates/*/src/**.rs` outside the substrate and the whole-file test modules, sorted.
 fn production_sources(corpus: &Corpus) -> Vec<String> {
     let all: Vec<&str> = corpus
-        .files()
-        .iter()
+        .files_in(&["crates/*/src/**/*.rs"])
         .map(|f| f.path())
         .filter(|p| {
             let parts: Vec<&str> = p.split('/').collect();

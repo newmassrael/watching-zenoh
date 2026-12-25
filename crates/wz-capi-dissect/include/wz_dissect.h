@@ -9326,9 +9326,10 @@ int wz_dissect_pcap_local_options_of_link_type(
  * What no longer folds again. A flow that appears in front of others, as every
  * TCP connection does in front of the UDP flows, and a session named on it
  * number the ones behind them again; the planes keep what they folded of those
- * under the new numbers. Each scouting list is read once as it grows, and
- * again only when the ceiling trims its front; what it named is applied to the
- * census at every call. Each exchange still open is judged once, when the walk
+ * under the new numbers. Each scouting list is read once as it grows, and what
+ * it named is applied to the census at every call; a node only a scouting message
+ * named stays named when a ceiling takes that message, as one a handshake named
+ * does. Each exchange still open is judged once, when the walk
  * that took it ends, and keeps its verdict until a response to it arrives, so a
  * capture whose queries never close pays for each of them once; a call still
  * passes over the exchanges open to count them, without judging them again.
@@ -9852,8 +9853,8 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  * writes them (`1`, `4.1`, `$.x`), at most 64. `after_seq` is the cursor, as
  * for wz_dissect_live_fields_since.
  *
- *     {"document":{"name":"field_values","revision":8},
- *      "window":{"after_seq":0,"through_seq":2},"paths":["1"],
+ *     {"document":{"name":"field_values","revision":9},
+ *      "window":{"after_seq":0,"through_seq":2,"rows_trimmed":0},"paths":["1"],
  *      "records":[{"seq":1,"record":0,"time_ns":1000000,"keyexpr":"demo/pose",
  *                  "keyexpr_source":"wire","segment":null,
  *                  "transfer_message":null,
@@ -9878,6 +9879,13 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  * reached it. It carries nothing more, its `seq`, `time_ns` and `keyexpr` read as
  * ever, and asking again will not bring values. A payload that arrived since the
  * last call is not one, unless more than the ceiling arrived with it.
+ *
+ * WHAT A CEILING TOOK, at values-document revision 9. A handle that keeps so many
+ * messages lets the oldest go as others arrive, and a cursor that has fallen
+ * behind may not have reached them. `window.rows_trimmed` is how many of the
+ * numbers in the window are rows the handle no longer holds: no record of them is
+ * written, and asking again will not bring one. 0 says the window lost nothing;
+ * `null` is a reader that cannot say what it holds, which no live handle is.
  *
  * HOW ITS FORMAT WAS CHOSEN, at values-document revision 5. A `decoded` and a
  * `refused` record close, after their other keys, on the field document's
@@ -9911,14 +9919,18 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  *
  *     "segment":{"profile":"split-a","transfer":N,"whole_bytes":N,
  *                "place":"first","unjoined":null,"missing_ranges":[[from,to]],
+ *                "front_trimmed":false,
  *                "ended_transfers":[{"transfer":N,"whole_bytes":N,
  *                                    "received_bytes":N,"evicted":false}]}
  *
  * with the field document's words: `place` where the piece sits (`first`,
  * `continuing`, `closing`, `whole`, `after_closing`), or `unjoined` why it
  * joins none (`crc_mismatch`, `total_disagrees`, ...); `missing_ranges` what
- * of the message is still missing below the furthest byte received; and
- * `ended_transfers` the messages of its stream it ended before they were whole,
+ * of the message is still missing below the furthest byte received;
+ * `front_trimmed` (since values-document revision 9) whether the first byte is
+ * missing on a flow a ceiling took rows or payloads of before the walk read them,
+ * so that the front may have been in one of those and the message is not one the
+ * wire lost; and `ended_transfers` the messages of its stream it ended before they were whole,
  * which are never read. A piece is written when a rule covers the message's
  * key, the condition a whole message is written on; a piece whose key is
  * unknown is written as an unknown key is (`keyexpr_unresolved` on the piece
@@ -9945,11 +9957,12 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  *
  *     "transfer_message":{"protocol":"handover-a","id":N,"fault":null,
  *                         "place":"closing","missing_ranges":[[from,to]],
- *                         "ended_transfers":[...],
+ *                         "front_trimmed":false,"ended_transfers":[...],
  *                         "joined":{"target":257,"target_keyexpr":"demo/pose",
  *                                   "target_cause":null,"whole_bytes":N}}
  *
- * in the words of the field document's block of that name. The piece that
+ * in the words of the field document's block of that name, and `front_trimmed` as
+ * in `segment`, for a `fault` of `first_piece_missing` too. The piece that
  * completed its message is written with the MESSAGE's reading, by the rules of
  * `joined.target_keyexpr`, the key it was announced by; `keyexpr` stays the
  * key the piece came on, and it is that key the selector reads, so a plot of
@@ -9986,7 +9999,10 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  * since. The handle keeps the payloads the selector picked past the cursor until
  * a cursor passes them, so another declaration text or path list reads them
  * without walking again; another selector, a lower cursor, or a `row` term
- * whose rows moved walks from the first message.
+ * whose rows moved walks from the oldest message held. A ceiling taking the
+ * oldest messages does not begin the walk again: what it read of them it knows, so
+ * a key id declared in one still names its key, for another selector too, and a
+ * message whose first pieces went is still joined.
  *
  * WZ_DISSECT_ERR_INVALID_ARG for a null pointer, text that is not UTF-8, or a
  * path list that names no path, more than 64, or a line with a control character

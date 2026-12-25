@@ -7,6 +7,8 @@
 
 #![cfg(all(feature = "vendored", feature = "quic"))]
 
+use wz_test_panics as _;
+
 use wz_quic::crypto::{Crypto, Refused, IV_LEN, KEY_LEN, SAMPLE_LEN, TAG_LEN};
 use wz_tls_mbedtls::channel::start;
 use wz_tls_mbedtls::quic::PsaQuic;

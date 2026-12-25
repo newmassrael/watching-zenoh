@@ -289,6 +289,20 @@ use wz_session_core::driver_loop::{AskPlace, AskRoom};
 use wz_session_core::response_sink::FaceSink;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 
+/// Where a reader of a session's policies and limits reads them, for a test.
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "local-queryable"
+))]
+pub(crate) type SettingsAt = (
+    *const wz_session_core::policy::SessionPolicy,
+    *const wz_session_core::limits::SessionLimits,
+);
+
 /// The record of a face's link, its session and the transport it is stepped with, which the read
 /// steps itself with no loop and no runtime, reading the link as the type the stack's links are
 /// (`LinkOf`): where their set is closed, with no table.
@@ -9350,6 +9364,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the link carries lands in the face's tables.
         if let (Some(held), RowRecords::Link(records)) = (joined, self.slot.beside_mut()) {
             records.face = held;
+            // A link the session's gossip dialled gives its node's next locator the turn.
+            #[cfg(feature = "gossip")]
+            if let Some(id) = state.faces.get(at).map(|place| place.id) {
+                state.engine.gossip_dial_ended(id);
+            }
         }
         true
     }
@@ -9424,6 +9443,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             row.words.joins.fetch_add(1, Ordering::AcqRel);
         }
         self.cut_runs();
+    }
+}
+
+#[cfg(all(wz_face_joins, any(feature = "gossip", feature = "scout-autoconnect")))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// Whether the face at `at` of `core` takes no link dialled at `locator`: its peer ran no
+    /// multilink extension, so a second link would be refused, or a link of the face carries the
+    /// same priorities with the same reliability already.
+    pub(super) fn face_takes_no_link(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        at: usize,
+        locator: &str,
+    ) -> bool {
+        let up = core.faces.get(at).is_some_and(|place| {
+            matches!(place.life.phase(), LinkPhase::Up) && FaceRec::facts(place).is_some()
+        });
+        let Some(row) = self.direct.get(at).filter(|_| up) else {
+            return true;
+        };
+        // SAFETY: the face stands, its link up, read under the session's lock the caller holds: the
+        // row's parts, the actions among them, go only after the face's record let go of its wire
+        // under that lock (`DirectRowOwn::drop_recorded_link`).
+        let actions = unsafe { row.placed_actions() };
+        !actions.multilink_negotiated() || actions.holds_link_as(locator)
     }
 }
 
@@ -9633,6 +9679,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "group"))]
             core.join_groups()?;
         }
+        #[cfg(feature = "router")]
+        self.ports_bound();
         #[cfg(feature = "group")]
         self.settle_groups()?;
         let (partial, waits) = {
@@ -19762,6 +19810,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn links_held(&self) -> usize {
         super::links_held(&self.lock_called().0)
+    }
+
+    /// Where the engine reads the policies and the limits the session runs under, and where the
+    /// link of each of its faces reads them.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
+    pub(crate) fn settings_read(&self) -> (SettingsAt, std::vec::Vec<SettingsAt>) {
+        let own = {
+            let held = self.lock_called();
+            (
+                &raw const *held.0.engine.policy,
+                &raw const *held.0.engine.limits,
+            )
+        };
+        let of_links = self
+            .turned()
+            .filter_map(|face| {
+                face.site
+                    .lend(|parts| {
+                        parts.tx.wire().map(|wire| {
+                            let params = &wire.actions.params;
+                            (&raw const *params.policy, &raw const *params.limits)
+                        })
+                    })
+                    .flatten()
+            })
+            .collect();
+        (own, of_links)
     }
 
     /// The rows of the session's face table, and the faces of them a read turns: the dial

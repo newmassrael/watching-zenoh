@@ -427,6 +427,7 @@ quic = [
     "secure-stream",
     "endpoint-metadata",
     "wz-session-core/link-wire-reports",
+    "wz-session-core/quic-tuning-keys",
 ]
 
 # The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, and wz's own
@@ -844,6 +845,7 @@ wz-platform = { path = "../wz-platform" }
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection", "tcp-mss-batch", "test-doors"] }
 # A program's time base the tests count the links' waits on, in every build of them.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-base"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

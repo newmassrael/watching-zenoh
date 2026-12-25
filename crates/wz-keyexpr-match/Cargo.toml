@@ -71,5 +71,8 @@ required-features = [
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
 sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", default-features = false }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

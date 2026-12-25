@@ -6,6 +6,9 @@
 //! rustc's search path for the linker holds, in a place of its own where each directory of the link
 //! stands under its token. Why, and the rules it links by: `wz_cdylib_build::stable_link`.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::error::Error;
 use std::fs;
 use std::io;

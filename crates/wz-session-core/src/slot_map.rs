@@ -1156,22 +1156,29 @@ impl ChainSlots {
         let _ = self.with(|head| head.held(at, |mut row| row.set_next(next)));
     }
 
-    /// The run noted at the held row at `at` ([`Self::rerun`]): zero from when it is taken.
-    pub(crate) fn run(self, at: u16) -> u16 {
-        self.with(|head| head.held(at, |row| row.run()))
-            .unwrap_or_default()
+    /// The run noted at the held row at `at` ([`Self::set_run`]): zero from when it is taken.
+    ///
+    /// # Safety
+    /// The slot at `at` is held.
+    #[inline(always)]
+    pub(crate) unsafe fn run(self, at: u16) -> u16 {
+        // SAFETY: the metadata of a slot made, as the caller's holds, reached by this alone while
+        // `with` lends the head.
+        self.with(|head| unsafe {
+            ChainedMark(
+                head.marks_at()
+                    .place(usize::from(at))
+                    .cast::<Meta>()
+                    .as_mut(),
+            )
+            .run()
+        })
     }
 
     /// Note at the held row at `at` how many rows of its chain from it on its owner finds by
-    /// counting ([`crate::row_pool`]), `to` of what is noted there, kept until the row is
-    /// released. `to` reaches no table.
-    pub(crate) fn rerun(self, at: u16, to: impl FnOnce(u16) -> u16) {
-        let _ = self.with(|head| {
-            head.held(at, |mut row| {
-                let run = to(row.run());
-                row.set_run(run);
-            })
-        });
+    /// counting ([`crate::row_pool`]), kept until the row is released.
+    pub(crate) fn set_run(self, at: u16, run: u16) {
+        let _ = self.with(|head| head.held(at, |mut row| row.set_run(run)));
     }
 
     /// The place of the row at `at`, the rows `stride` bytes each.

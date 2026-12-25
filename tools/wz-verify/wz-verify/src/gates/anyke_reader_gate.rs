@@ -130,8 +130,7 @@ fn findings(corpus: &Corpus) -> Vec<String> {
     let mut seen_owner_literal = vec![false; OWNERS.len()];
     let mut population = 0;
     let tracked: Vec<&String> = corpus
-        .entries()
-        .iter()
+        .entries_in(&["crates/**/*.rs"])
         .filter(|(path, entry)| {
             entry.is_blob()
                 && path.starts_with("crates/")

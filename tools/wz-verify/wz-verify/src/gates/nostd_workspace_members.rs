@@ -247,8 +247,9 @@ fn asked(member: &str, target: &str, reach: &Reach) -> bool {
 
 /// `member`'s own build inverted at `target`; empty when it does not depend on it at all.
 fn member_tree(corpus: &Corpus, member: &str, target: &str) -> Result<String, String> {
+    // Locked, so an answer is one the machine keeps while no manifest moves.
     let args = [
-        "-p", member, "-e", "features", "-i", target, "--prefix", "depth",
+        "--locked", "-p", member, "-e", "features", "-i", target, "--prefix", "depth",
     ];
     let run = corpus
         .cargo_tree(WORKSPACE, &args)

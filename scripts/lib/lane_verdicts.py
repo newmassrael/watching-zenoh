@@ -2501,8 +2501,19 @@ def replaced(info: dict, jobs: list[dict]) -> bool:
     return info.get("conclusion") == "cancelled" and not jobs
 
 
+def listed_here(only: set[str]) -> list[dict]:
+    """The units of the parted lanes `only` names, listed from this checkout as the planner lists them
+    and none analysed: a check of the workflows asks which parts there are, not what each reads."""
+    import runci_plan
+
+    return [{"id": f"{lane}:{part}"} for lane in sorted(only)
+            for part in runci_plan.read_parts(lane, runci_plan.PARTED_LANES[lane][1])]
+
+
 def cmd_check() -> int:
     import yaml
+
+    os.chdir(ROOT)  # where a lister is run
 
     docs = load_docs(ROOT)
     bad, notes = check_guards(docs)
@@ -2516,9 +2527,12 @@ def cmd_check() -> int:
         callers, {lane: runci_plan.PARTED_LANES[lane][0] for lane in runci_plan.PRODUCT_PARTED})
     bad += judged
     notes += judged_by
-    parts = parts_reader(checkout_at(ROOT, "HEAD"))
-    bad += check_calls(callers, parts)
-    bad += check_runs(docs, parts)
+    parts = parts_reader(checkout_at(ROOT, "HEAD")._replace(lanes=listed_here))
+    try:
+        bad += check_calls(callers, parts)
+        bad += check_runs(docs, parts)
+    except ValueError as err:
+        bad.append(f"the parts of a dynamic matrix cannot be listed: {err}")
     bad += check_selecting(docs)
     for line in notes:
         print(f"  {line}")
@@ -2643,6 +2657,7 @@ def cmd_simulate(bases: str, head: str) -> int:
 def selftest() -> int:
     import io
     import tempfile
+    from unittest import mock
 
     import runci_plan
 
@@ -3232,6 +3247,11 @@ def selftest() -> int:
     check("the parts of a lane parted by a product are not read from a checkout, which would make the product",
           reader({"env": {runci_plan.PARTED_LANES["FM"][0]: "${{ matrix.part }}"}}, "part") is None and product_asked == [],
           product_asked)
+    # Red if a check of the workflows analysed the lanes whose parts it only names, or named others than the planner.
+    with mock.patch.object(runci_plan, "read_parts", lambda lane, argv: [f"{lane}-{argv[-1]}", "z"]):
+        named_here = parts_reader(checkout(lanes=listed_here))(
+            {"env": {runci_plan.PARTED_LANES["E19"][0]: "${{ matrix.part }}"}}, "part")
+    check("the parts of a lane are listed from the checkout by its lister", named_here == ["E19-E19", "z"], named_here)
     shards_text = test_sets.render_shards(2)
     shown = parts_reader(checkout(show=lambda path: shards_text if path == test_sets.SHARDS_FILE else None))
     absent_shards = parts_reader(checkout(show=lambda path: None))

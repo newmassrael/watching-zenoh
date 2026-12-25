@@ -2533,6 +2533,7 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 # the three session_fsm_* test files (and re-rolled in wz-mcu-session-
 # acceptor); they now live once in this shared fixture crate.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

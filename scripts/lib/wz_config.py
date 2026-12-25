@@ -298,6 +298,8 @@ import hashlib
 import importlib
 import importlib.util
 import argparse
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -4093,6 +4095,11 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
                 "the defective side (deploy/capi-pico-differential)"]
     if ORIGINAL_DEFAULT_KEY not in pol:
         return []
+    first = "off" if pol.get("kind") == "bool" else (pol.get("choices") or [None])[0]
+    if DEFECT_KEY in pol and "capability" in pol and first != pol.get("default"):
+        return [f"{where}: a build without capability {pol['capability']!r} has its first value {first!r} alone, "
+                f"which is not the `default` that keeps the promise the cell of its `{DEFECT_KEY}` judges "
+                "broken: every build carries the code of a judged defect's cure, or the first value is the cure"]
     own = pol[ORIGINAL_DEFAULT_KEY]
     if not isinstance(own, dict) or not own:
         return [f"{where}: `{ORIGINAL_DEFAULT_KEY}` is a table of an original to its own value"]
@@ -11898,6 +11905,17 @@ def _profile_counts(stated: dict) -> tuple[str, int, str | None]:
     return asserted.split(" == ")[1].removesuffix(");"), gated, flag
 
 
+def _run_here(*words: str) -> tuple[int, str]:
+    """What a run of this file given `words` exits with and prints, asked of `main` in this process."""
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            code = main(list(words))
+        except SystemExit as exc:
+            code = exc.code
+    return code, printed.getvalue()
+
+
 def cmd_selftest() -> int:
     ok = bad = 0
 
@@ -12920,7 +12938,8 @@ def cmd_selftest() -> int:
                {"WZ_LIMIT_NO_SUCH_LIMIT": "1"}, {lim0["kconfig"]: "0x10"}, {lim0["kconfig"]: ""},
                {lim0["kconfig"]: str(1 << 64)}, {pol0["kconfig"]: "maybe"}))
            and not _refuses_env(decl, {lim0["kconfig"]: str((1 << 64) - 1)}))
-    vectors = statement_vectors(decl)
+    emitted_vectors = emit_statement_vectors(decl)
+    vectors = json.loads(emitted_vectors)["vectors"]
     alone = {(v["abi"], v["features"][0]) for v in vectors
              if v["case"].endswith(" alone") and len(v["features"]) == 1}
     stated_env = {(name, value) for v in vectors for name, value in v["env"].items()}
@@ -12970,6 +12989,7 @@ def cmd_selftest() -> int:
                != value
                for pol in plain_pols for value in policy_values(pol) if value != pol["default"]
                if any(unstated_policy_value(pol, abi, [], {}) != value for abi in ABIS)))
+    parameter_ranges = {lim["kconfig"]: lim["range"] for lim in decl["limits"] if lim["kind"] == "parameter"}
     vectors = [v for v in vectors if not v.get("refused")]
     by_case = {(v["abi"], v["case"]): v["digest"] for v in vectors}
     twins = [(abi, case, twin) for (abi, case) in by_case for c, twin in same_as.items()
@@ -12984,10 +13004,11 @@ def cmd_selftest() -> int:
                      for v in vectors if v["case"] == f"{pol['id']} {value} with {pol['capability']}"
                      and unstated_policy_value(pol, v["abi"], [pol["capability"]], {}) == value]
     twin_cases = set(same_as) | {case for _, case, _ in carried_twins}
-    expect("the statement vectors are the same on every run and every digest is distinct where "
-           "the build differs",
-           emit_statement_vectors(decl) == emit_statement_vectors(decl)
-           and len({v["digest"] for v in vectors if v["case"] not in twin_cases})
+    outside = [(v["case"], k, x) for v in vectors for k, x in v["env"].items()
+               if k in parameter_ranges and not parameter_ranges[k][0] <= int(x) <= parameter_ranges[k][1]]
+    expect("every statement vector states a parameter inside its range, as a build can", outside == [])
+    expect("every digest of a statement vector is distinct where the build differs",
+           len({v["digest"] for v in vectors if v["case"] not in twin_cases})
            == len(vectors) - len(twins) - len(carried_twins))
     expect("each vector that states a build another states has that build's digest",
            len(twins) == 2 * len(ABIS)
@@ -13870,24 +13891,31 @@ Close early.
         return original_default_problems(pid, pol, {})
 
     judged = "z_close 0 scene-told"
+    flawed_pol = {"id": "k", "kind": "bool", "default": "on", "binding": "open", "kconfig": "WZ_POLICY_K",
+                  ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}, DEFECT_KEY: judged}
     expect("a default is zenoh-pico's own value where no cell judges that a defect, and is not where one does",
            defect_of("eager-flush", "off", "off") == []
            and any("the default is zenoh-pico's own value" in p for p in defect_of("eager-flush", "on", "off"))
            and defect_of("eager-flush", "on", "off", judged) == []
            and any("the default is what upstream runs" in p for p in defect_of("eager-flush", "off", "off", judged)))
+    with_carrier = {**flawed_pol, "capability": "a"}
+    expect("a policy with a defect is carried by no capability whose absence leaves the defect alone",
+           any("has its first value 'off' alone" in p for p in original_default_problems("k", with_carrier, {"a": ["pico"]}))
+           and original_default_problems("k", {**with_carrier, "kind": "choice", "choices": ["told", "silent"],
+                                                "default": "told", ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "silent"}},
+                                         {"a": ["pico"]}) == [])
     expect("a defect is named by the key of a cell",
            all(any("not the key of a cell" in p for p in defect_of("eager-flush", "on", "off", cell))
                for cell in ("z_close", "", 3)))
-    flawed = {"id": "k", "kind": "bool", "default": "on", "binding": "open", "kconfig": "WZ_POLICY_K",
-              ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}, DEFECT_KEY: judged}
     expect("a stand-in for zenoh-pico runs the default where its own value is a defect, and the Kconfig with it",
-           original_own_value(flawed, "zenoh-pico") == "off"
-           and original_policy_default(flawed, "zenoh-pico") == "on" == own_build_policy_value(flawed, "zenoh-pico", set())
-           and own_defaults(flawed) == {} == own_defaults({**flawed, ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off", "zenoh": "on"}})
-           and kconfig_policy_default(flawed, set()) == "on")
+           original_own_value(flawed_pol, "zenoh-pico") == "off"
+           and original_policy_default(flawed_pol, "zenoh-pico") == "on"
+           and own_build_policy_value(flawed_pol, "zenoh-pico", set()) == "on"
+           and own_defaults(flawed_pol) == {}
+           and kconfig_policy_default(flawed_pol, set()) == "on")
     expect("a note says zenoh-pico runs its own value of a policy, a defect too",
-           note_original_value_problems("k", {**flawed, "upstream": "zenoh-pico says nothing: `off`."}) == []
-           and note_original_value_problems("k", {**flawed, "upstream": "zenoh-pico says so: `on`."}) != [])
+           note_original_value_problems("k", {**flawed_pol, "upstream": "zenoh-pico says nothing: `off`."}) == []
+           and note_original_value_problems("k", {**flawed_pol, "upstream": "zenoh-pico says so: `on`."}) != [])
     expect("an original's own value that is no value of the policy is refused",
            own_refused("wire-mode", {"zenoh-pico": "loud"},
                        "zenoh-pico's value 'loud' is not one of its values"))
@@ -15457,10 +15485,6 @@ Close early.
            and "const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_A);"
            in emit_rust_limit_snapshots(decl_of(read_decl_toml(limit_text(binding_fixed='"open"')))))
     shipped = load_decl()
-    ranges = {lim["kconfig"]: lim["range"] for lim in shipped["limits"] if lim["kind"] == "parameter"}
-    outside = [(v["case"], k, x) for v in statement_vectors(shipped) for k, x in v["env"].items()
-               if k in ranges and not ranges[k][0] <= int(x) <= ranges[k][1]]
-    expect("every statement vector states a parameter inside its range, as a build can", outside == [])
     shipped_snap = emit_rust_limit_snapshots(shipped)
     shipped_by_type = {camel_limit(lim["id"]): lim for lim in shipped["limits"]}
     shipped_words = re.findall(r"(#\[cfg\([^\n]*\)\]\n)?unsafe impl LimitField<SessionLimits> for (\w+) \{\n"
@@ -16836,11 +16860,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                                                      ["app-link"]))))
             # The mode as Layer C1nh runs it prints what the function gives: a mode the count of modes
             # left out answered with the usage text and failed the lane.
-            linked_run = subprocess.run(
-                [sys.executable, __file__, "--resolve-linked-env", "pico", "wz-runtime-coop", "app-link",
-                 str(release)], capture_output=True, text=True, check=False)
             expect("the linked environment's mode prints what its function gives",
-                   (linked_run.returncode, linked_run.stdout)
+                   _run_here("--resolve-linked-env", "pico", "wz-runtime-coop", "app-link", str(release))
                    == (0, "".join(f"{line}\n" for line in linked_build_env(
                        decl, release_kconf, "wz-runtime-coop", ["app-link"]))))
             expect("a linked crate carries what its features reach of the session core, and one that "
@@ -16884,11 +16905,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                 not_standing_in = "original-zenoh" in str(exc)
             expect("a crate that does not turn on the original's feature of the session core stands in "
                    "for no original and is refused", not_standing_in)
-            stand_in_run = subprocess.run(
-                [sys.executable, __file__, "--resolve-stand-in-env", "core", "wz-zenoh", "engine-coop"],
-                capture_output=True, text=True, check=False)
             expect("the stand-in environment's mode prints what its function gives",
-                   (stand_in_run.returncode, stand_in_run.stdout)
+                   _run_here("--resolve-stand-in-env", "core", "wz-zenoh", "engine-coop")
                    == (0, "".join(f"{line}\n" for line in stand_in_build_env(
                        decl, zenoh_kconf, "core", "wz-zenoh", ["engine-coop"]))))
             # The cooperative arm of pico-compare's Rust examples builds the family's zenoh with its
@@ -17375,39 +17393,37 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    and resolved_policy_env(owndecl, owned_tree(), "core", []) == [])
     # Red if a mode prints other than its function gives, an engine between a mode and its words is
     # not read, or a run of no mode, two modes, an engine alone or the wrong words is not refused.
-    def mode(*words: str) -> tuple[int, str]:
-        done = subprocess.run([sys.executable, __file__, *words], capture_output=True, text=True, check=False)
-        return done.returncode, done.stdout
-
     expect("a mode prints what its function gives",
-           mode("--build-cargo-args", "coop", "app-transport")
+           _run_here("--build-cargo-args", "coop", "app-transport")
            == (0, build_cargo_args("coop", ["app-transport"], pico_table) + "\n"))
-    # Red if a run ends its lines as the host's python does: the run is given a stdout that writes
-    # CRLF, as a Windows one does, before this file is its program.
-    on_crlf_host = ("import pathlib, runpy, sys; sys.stdout.reconfigure(newline='\\r\\n'); "
-                    "sys.argv = sys.argv[1:]; sys.path[0] = str(pathlib.Path(sys.argv[0]).parent); "
-                    "runpy.run_path(sys.argv[0], run_name='__main__')")
-    done = subprocess.run([sys.executable, "-c", on_crlf_host, __file__, "--build-cargo-args", "coop", "app-transport"],
-                          capture_output=True, check=False)
-    expect("a mode ends its lines with LF where the host's python writes CRLF",
-           (done.returncode, done.stdout)
-           == (0, (build_cargo_args("coop", ["app-transport"], pico_table) + "\n").encode("utf-8")))
     try:
         coop_header = (0, pico_config_header(decl, pico_build_features("coop", ["query", "queryable"], pico_table),
                                              dict(os.environ)))
     except (OSError, ValueError):
         coop_header = (1, "")
     expect("an engine between a mode and its words is read",
-           mode("--pico-config-h", "--engine", "coop", "query,queryable") == coop_header)
+           _run_here("--pico-config-h", "--engine", "coop", "query,queryable") == coop_header)
     expect("a run of no mode, two modes, an engine alone or the wrong words is refused",
-           [mode()[0], mode("--check", "--write")[0], mode("--engine", "coop")[0], mode("--check", "x")[0],
-            mode("--emit", "no-such-file")[0], mode("--build-cargo-args")[0],
-            mode("--resolve-build", "no-such-abi")[0]] == [2] * 7)
-    # Red if an output only printed is written into the tree again, or `--emit` no longer prints it.
-    expect("an output `--emit` prints for its reader is written by no `--write`, and is printed",
-           not set(EMITTED) & set(generated_files(decl))
-           and mode("--emit", "statement-vectors") == (0, emit_statement_vectors(decl))
-           and mode("--emit", "statement-vectors", "x")[0] == 2)
+           [_run_here(*words)[0] for words in (
+               (), ("--check", "--write"), ("--engine", "coop"), ("--check", "x"), ("--emit", "no-such-file"),
+               ("--emit", "statement-vectors", "x"), ("--build-cargo-args",), ("--resolve-build", "no-such-abi"))]
+           == [2] * 8)
+    # The file as a program, the one run of it here that is a process: on a host whose python writes
+    # CRLF, as a Windows one does, and with a seed of its own for the hashes of its strings, by which a
+    # set's order moves. Red if a run ends its lines as the host does, or prints the vectors in another
+    # order than this process, or `--emit` prints other than its function gives.
+    on_crlf_host = ("import pathlib, runpy, sys; sys.stdout.reconfigure(newline='\\r\\n'); "
+                    "sys.argv = sys.argv[1:]; sys.path[0] = str(pathlib.Path(sys.argv[0]).parent); "
+                    "runpy.run_path(sys.argv[0], run_name='__main__')")
+    done = subprocess.run([sys.executable, "-c", on_crlf_host, __file__, "--emit", "statement-vectors"],
+                          capture_output=True, check=False)
+    expect("a mode ends its lines with LF where the host's python writes CRLF",
+           done.returncode == 0 and done.stdout.endswith(b"\n") and b"\r" not in done.stdout)
+    expect("another process prints the same statement vectors, line for line",
+           done.stdout.replace(b"\r\n", b"\n").decode("utf-8") == emitted_vectors)
+    # Red if an output only printed is written into the tree again.
+    expect("an output `--emit` prints for its reader is written by no `--write`",
+           not set(EMITTED) & set(generated_files(decl)))
     # Red if a form is written otherwise than declared, or a profile's form is derived without its
     # profile's features, or from features the file stands with under another profile.
     declared = {form.name: form for form in image_forms_declared()}
@@ -17534,7 +17550,7 @@ MODE_FLAGS = (
 )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     # Each mode is a flag of its own and its operands are words, so that a run given one mode
     # reaches that mode's branch of the one chain below alone, and is keyed by what it reads.
     ap = argparse.ArgumentParser(add_help=False)
@@ -17544,7 +17560,7 @@ def main() -> int:
         ap.add_argument(flag, action="store_true")
     ap.add_argument("--engine", action="store_true")
     ap.add_argument("words", nargs="*")
-    args = ap.parse_intermixed_args()
+    args = ap.parse_intermixed_args(argv)
     w = args.words
     modes = [getattr(args, flag[2:].replace("-", "_")) for flag in MODE_FLAGS]
     # `--engine` names the engine of a pico build and is no mode of its own.

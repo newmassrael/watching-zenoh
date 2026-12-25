@@ -37,7 +37,7 @@ impl RowCoordinates for Numbered {
     }
 }
 
-fn pose(x: i64, heading: f64) -> Vec<u8> {
+pub(crate) fn pose(x: i64, heading: f64) -> Vec<u8> {
     crate::proto_encode::encode_message(
         "pkg.Pose",
         &[ProtoFile {
@@ -50,7 +50,7 @@ fn pose(x: i64, heading: f64) -> Vec<u8> {
     .expect("a Pose")
 }
 
-fn declarations() -> String {
+pub(crate) fn declarations() -> String {
     let mut text = String::from("#@pose.proto=");
     wz_session_core::json::escape_into(SCHEMA, &mut text);
     text.push_str("\ndemo/pose=protobuf@pkg.Pose\n");
@@ -104,7 +104,7 @@ fn each_record_writes_the_typed_values_of_the_asked_paths_only() {
     assert!(doc.starts_with(&alloc::format!("{{{head}")), "{doc}");
     assert!(
         doc.contains(
-            "\"window\":{\"after_seq\":0,\"through_seq\":2},\"paths\":[\"1\",\"3\"],\"records\":["
+            "\"window\":{\"after_seq\":0,\"through_seq\":2,\"rows_trimmed\":null},\"paths\":[\"1\",\"3\"],\"records\":["
         ),
         "{doc}"
     );

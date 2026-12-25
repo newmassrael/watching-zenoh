@@ -26,6 +26,9 @@
 
 #![cfg(unix)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::future::{poll_fn, Future};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::atomic::{AtomicBool, Ordering};

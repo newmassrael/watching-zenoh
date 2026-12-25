@@ -913,9 +913,10 @@ fn judge(corpus: &Corpus, paths: &[String], allowed: &[Allowed]) -> Judged {
 
 /// Every `.rs` file under the scanned directories and every named file, in path order.
 fn population(corpus: &Corpus) -> Vec<String> {
+    let globs = SRCS.map(|dir| format!("{dir}/**/*.rs"));
+    let globs = Vec::from_iter(globs.iter().map(String::as_str).chain(SRC_FILES));
     corpus
-        .files()
-        .iter()
+        .files_in(&globs)
         .map(|f| f.path())
         .filter(|p| {
             (p.ends_with(".rs") && SRCS.iter().any(|d| p.starts_with(&format!("{d}/"))))

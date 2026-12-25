@@ -368,7 +368,7 @@ pub(super) fn ahead<
                 continue;
             };
             // The entity is named by a key expression its peer was not told.
-            if !matches!(send(core, at, legs, change, push_id), Sent::Took) {
+            if !matches!(send(core, at, legs, Some(change), push_id), Sent::Took) {
                 break;
             }
         }

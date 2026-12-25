@@ -213,6 +213,7 @@ impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
     type Driver = dyn BoxedLinkDriver;
     type Shared<U> = Arc<U>;
     type IterationWork = ();
+    type Settings = crate::session_settings::OwnSettings;
     type KernelPeer = crate::peer_row::PeerCommon<core::sync::atomic::AtomicU64>;
     type EntropyDraw = NoEntropy;
     type Flag = core::sync::atomic::AtomicBool;
@@ -1562,6 +1563,79 @@ fn a_sessions_link_subject_is_the_placed_links_and_none_once_retired() {
     assert_eq!(kind(), Some(LinkKind::Tcp), "the live link's");
     assert!(actions.link.tx.place().retire());
     assert_eq!(kind(), None, "no link, no subject");
+}
+
+/// A link of the session is one a locator would repeat where it carries the priorities the locator
+/// states and delivers as it would: by `rel=` where the locator states it, whatever its link, and by
+/// its scheme's link where it does not. A band is one priority or a range of them, one that does
+/// not read is none, and the links that joined the session's count as its first does. Turned red by
+/// a comparison of the band or the reliability alone, by `rel=` passed over, or by a scheme read as
+/// another's link.
+#[cfg(all(
+    feature = "transport-multilink",
+    feature = "session-extqos",
+    feature = "session-unicast",
+    not(feature = "tx-lend-only"),
+    feature = "codec-init-body",
+    feature = "session-unicast-open"
+))]
+#[test]
+fn a_locator_repeats_a_link_of_its_priorities_and_reliability() {
+    use crate::link::LinkKind;
+    let over = |kind: LinkKind| {
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> =
+            Arc::new(BoundLink::new(512, ("here", "there"), kind));
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+            .expect("the heap has room")
+    };
+    let banded = |stated: &str| {
+        crate::extqos::qos_link_from_metadata(stated)
+            .expect("reads")
+            .expect("stated")
+            .priorities
+    };
+    let actions = over(LinkKind::Tcp);
+    let hold = |cases: &[(&str, bool)]| {
+        for (locator, held) in cases {
+            assert_eq!(actions.holds_link_as(locator), *held, "{locator}");
+        }
+    };
+    hold(&[
+        ("tcp/127.0.0.1:7447", true),
+        ("tcp/127.0.0.2:7447", true),
+        ("tls/127.0.0.3:7447", true),
+        ("ws/127.0.0.4:7447", true),
+        ("quic/127.0.0.1:7447", true),
+        ("unixsock-stream//tmp/wz-peer.sock", true),
+        ("udp/127.0.0.1:7447", false),
+        ("udp/127.0.0.1:7447?rel=1", true),
+        ("serial//dev/ttyUSB0#baudrate=115200", false),
+        ("tcp/127.0.0.1:7447?rel=0", false),
+        ("quic/127.0.0.1:7447?rel=0", false),
+        ("tcp/127.0.0.1:7447?prio=3", false),
+        ("tcp/127.0.0.1:7447?prio=9", true),
+        ("tcp/127.0.0.1:7447?prio=1-4-6", true),
+    ]);
+    actions.set_link_priority_range(banded("prio=3"));
+    hold(&[
+        ("tcp/127.0.0.1:7447", false),
+        ("tcp/127.0.0.1:7447?prio=3-3", true),
+        ("udp/127.0.0.1:7447?prio=3", false),
+        ("tcp/127.0.0.1:7447?prio=1-4", false),
+    ]);
+    let joined = over(LinkKind::Udp);
+    joined.set_link_priority_range(banded("prio=1-4"));
+    actions
+        .links
+        .lock()
+        .unwrap()
+        .extend([actions.link.clone(), joined.link.clone()]);
+    hold(&[
+        ("tcp/127.0.0.1:7447?prio=3", true),
+        ("udp/127.0.0.1:7447?prio=1-4", true),
+        ("tcp/127.0.0.1:7447?prio=1-4", false),
+        ("udp/127.0.0.1:7447?prio=3", false),
+    ]);
 }
 
 /// A link whose receive bound the test moves after the link is placed, named by its two ends and

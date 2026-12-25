@@ -310,6 +310,18 @@ kept is made, and its gates wait for it: bx is asked from the submitting clone (
 the merge's commit for it. The wait has an end, `ENDS_SECS`, which nothing reaches where the machine and the
 fleet answer; past it bx goes on, and the next submission finds the binary.
 
+**An item's generated code is made before it is submitted** (`generated`). The integrator derives out/** and the
+transport chart's modules of its candidate, and a document the generator refuses returned the item minutes after its
+wait. Until 2026-12-26 the preflight asked bx whether it kept a result for the item's inputs and refused the item where
+it kept none, with a command for a person to run once and land again; since the generators became products of actions
+of their own, that question had no key to look by and let every item pass unasked. The preflight now runs the action
+itself, `bx --actions`, once nothing else refuses the item: a kept result is an answer of seconds, a run is one bx keeps, and
+the integrator takes it. It runs on the merge, so the inputs are the candidate's and not a folder's that left main
+before; in a worktree of the clone kept for it (`door-generates`), since bx reads a clone the fleet knows and lays a
+submodule out at the commit the merge records; one submission at a time, behind a lock. What it writes stays there. An
+item stacked on one ahead that changes the same inputs is derived again by the integrator. A run that ends otherwise
+than in 0 or 1 is no refusal of the item's and is said as `NOT JUDGED`. `--tip` runs none and says so.
+
 **The preflight asked is main's** (`land.sh`, step `door`). Until 2026-12-25 `land.sh` ran the folder's copy, so a
 repair of the preflight reached an item only once its branch had merged it: an item whose branch left main before
 the gates were asked of the merge was judged over the range from its merge base and ran sixteen selftests of

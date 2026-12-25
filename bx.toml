@@ -1458,6 +1458,7 @@ inputs = [
     "crates/wz-switchboard-example/sources/**",
     "crates/wz-switchboard-example/wz-switchboard.yaml",
     "crates/wz-switchboard-schema/**",
+    "crates/wz-test-panics/**",
     "deploy/codec_node.yaml",
     "deploy/mcu-noheap-probe/sources/**",
     "deploy/mcu-noheap-probe/wz-switchboard.yaml",
@@ -1491,7 +1492,9 @@ memory = { floor_mb = 2048, want_mb = 2048 }
 #
 # `codec-gen` is compiled from the xtask's `forge` module; cargo reads the manifests and compiles the
 # libraries of the xtask's other path crates too, and the xtask's `main.rs`, which moves with every
-# list of documents, is not among them.
+# list of documents, is not among them. cargo opens the crate those crates' tests link too, which no
+# generator is built from, so it is declared here and in regen-codegen; it has no dependency, which keeps
+# the crates of tests, and what moves with them, out (derive_outputs_gate.py, `cargo_findings`).
 [actions.sce-codegen]
 run = "bash scripts/build-sce.sh --product products/sce-codegen"
 inputs = [
@@ -1523,6 +1526,7 @@ inputs = [
     "crates/wz-session-core/src/keyexpr_canon/pass.rs",
     "crates/wz-switchboard-codegen/**",
     "crates/wz-switchboard-schema/**",
+    "crates/wz-test-panics/**",
     "rust-toolchain.toml",
     "scripts/build-codec-gen.sh",
     "scripts/build-sce.sh",
@@ -1571,8 +1575,10 @@ cache = true
 # main's six were stale from 2026-12-15 on, since the commit that moved the source had to write them.
 # What the judge is told of the model beside them (models.json, the configurations) is written by hand.
 # The inputs are the document and the feature model it imports (derive_outputs_gate.py holds them to its
-# imports), the pinned SCE the generator is built from, the cargo configuration and toolchain pin that
-# build reads and the scripts the run sources, as `regen-codegen` declares them for the same build.
+# imports), the generator as `sce-codegen` makes it, once for the fleet and laid at products/, and what
+# the run reads to name that build and to call it: the pinned SCE with its schemas, the toolchain pin and
+# the scripts it sources. It built the generator itself until 2026-12-26, and took 992 seconds once.
+# The memory is `regen-codegen`'s, which runs the same program over every document.
 #
 # `cache = true`: the modules are a function of those inputs, and the action runs before
 # `formal-units`, whose inputs read them, where bx takes no action that has no key (bx RFC 0105,
@@ -1580,8 +1586,8 @@ cache = true
 [actions.formal-transport-models]
 run = "bash scripts/formal/regen-transport-models.sh"
 inputs = [
-    ".cargo/**",
     ".gitmodules",
+    "products/sce-codegen",
     "rust-toolchain.toml",
     "scripts/build-sce.sh",
     "scripts/formal/regen-transport-models.sh",
@@ -1603,24 +1609,24 @@ outputs = [
     "docs/formal/transport/TransportChartLeaseCloseFlat.tla",
 ]
 cache = true
+memory = { floor_mb = 2048, want_mb = 2048 }
 
 # THE UNITS OF LAYER FM (scripts/lib/formal_units.py): what the judge of the SCE revision wz pins
 # lists of every manifest of docs/formal (`sce-codegen formal models --list`, SCE docs/adr/0226),
 # each unit with the files it reads and its key. A product of bx RFC 0105, made once for what it
 # reads and laid at products/formal-units (ignored by git) by `bx --product formal-units --at
 # <commit> --into <dir>`, which a planner calls for each commit whose units it needs
-# (runci_plan.py, PRODUCT_PARTED; lane_digest.py). The inputs are the models, the pinned SCE the
-# judge is built from, the scripts that build and find it (those `regen-codegen` declares for the
-# same build) and the reader with the modules it imports and the memory table its hold reads. The
-# list is a function of them, so bx's two runs agree to the byte (`reproducible` unset). The build
-# fetches only the crates vendor/sce's Cargo.lock pins by checksum. The floor is the build of the
-# pinned sce-codegen's, which `[commands.formal-models]` measured.
+# (runci_plan.py, PRODUCT_PARTED; lane_digest.py). The inputs are the models, the judge as
+# `sce-codegen` makes it, once for the fleet, the scripts that find it and the pinned SCE they name it
+# by, and the reader with the modules it imports and the memory table its hold reads. The
+# list is a function of them, so bx's two runs agree to the byte (`reproducible` unset). The memory is
+# `regen-codegen`'s, which runs the same program over every document of the sources.
 [actions.formal-units]
 run = "bash scripts/formal/formal-units.sh products/formal-units/units.json"
 inputs = [
-    ".cargo/**",
     ".gitmodules",
     "docs/formal/**",
+    "products/sce-codegen",
     "rust-toolchain.toml",
     "scripts/build-sce.sh",
     "scripts/formal/formal-units.sh",
@@ -1638,8 +1644,7 @@ inputs = [
 ]
 products = ["products/formal-units"]
 cache = true
-network = "pinned"
-memory = { floor_mb = 8192, want_mb = 8192 }
+memory = { floor_mb = 2048, want_mb = 2048 }
 
 # THE C ABIS' NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
 # pending records a commit carries are numbered as one revision of each family they name (the pico
@@ -1682,6 +1687,9 @@ outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
+# The tool's own budget (scripts/lib/tool_budgets.toml) and the sixteenth bx's grant keeps back, by
+# which its probes run side by side; it held 1,071 MB with the compilers it runs (2026-12-10).
+memory = { floor_mb = 2560, want_mb = 2560 }
 
 # THE GATES BINARY OF tools/wz-verify, made once for its sources (docs/design/land-submit-side.md,
 # 4): a product of bx RFC 0105, kept by bx under the key of these inputs and placed at
@@ -2309,7 +2317,6 @@ inputs = [
     "crates/wz-codegen-build/Cargo.toml",
     "crates/wz-switchboard-codegen/Cargo.toml",
     "crates/wz-switchboard-schema/Cargo.toml",
-    "third-party/*/Cargo.toml",
     "vendor/sce/.cargo/config.toml",
     "vendor/sce/Cargo.toml",
     "vendor/sce/*/Cargo.toml",

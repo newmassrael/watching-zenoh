@@ -217,7 +217,7 @@ impl WriteFilter {
     /// stands.
     pub(crate) fn asked_key(&self) -> &str {
         // SAFETY: the loan's first words are the key's text where the filter's row keeps it, a
-        // `str` there, lent at the declaration (`crate::keyexpr::write_row_owner`) and
+        // `str` there, lent at the declaration (`crate::keyexpr::row_owner`) and
         // standing at one address until the filter is undeclared, which is when the querier goes.
         unsafe {
             let loan = &*self.key_words().as_ptr().cast::<z_loaned_keyexpr_t>();
@@ -398,7 +398,6 @@ pub(crate) static QUERIER: crate::door::DeclareRow = crate::door::DeclareRow {
 pub(crate) const QUERIER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Querier,
     retraction: crate::door::Retraction::ById,
-    lends_key: true,
     door: crate::refusal::Door::WriteFilter,
     encoding_at: crate::door::encoding_place(
         crate::option_fields::field_at!(z_querier_options_t, encoding: *mut c_void),

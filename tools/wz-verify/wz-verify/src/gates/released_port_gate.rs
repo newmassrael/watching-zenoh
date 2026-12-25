@@ -590,8 +590,7 @@ fn sites(rel: &str, raw: &str) -> Vec<Site> {
 /// Every member of the tree, the files in the order of their paths.
 fn population(corpus: &Corpus) -> Result<Vec<Site>, String> {
     let mut files: Vec<&wz_corpus::SourceFile> = corpus
-        .files()
-        .iter()
+        .files_in(&["crates/**/*.rs"])
         .filter(|f| f.path().starts_with("crates/") && f.path().ends_with(".rs"))
         .collect();
     files.sort_by(|a, b| a.path().cmp(b.path()));

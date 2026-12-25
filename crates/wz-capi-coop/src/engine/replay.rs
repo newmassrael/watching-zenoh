@@ -962,6 +962,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(not(wz_told_at_once))]
     fn owe_made(&mut self, at: usize, made: &Made, from: usize);
 
+    /// Whether a declaration made now is told to anyone: a face is up or a group is joined. While
+    /// none is, a declaration is its row alone, which the replay tells each face as its link comes
+    /// up and each group as it is joined. A build that tells each change as it is made keeps no set
+    /// of the faces up, and finds them as it tells.
+    fn hears_declarations(&self) -> bool;
+
     /// Tell each group the declaration `declared` names reaches of it, in the group's own words.
     #[cfg(not(wz_told_at_once))]
     fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
@@ -1194,6 +1200,15 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 
     /// `Self::replay_turn_ms` while a replay is under way: the earliest turn of every face's.
     fn paced_turn_ms(&self) -> Option<u64>;
+}
+
+/// Whether the session whose table `faces` is joined a group.
+#[cfg(all(feature = "group", not(wz_told_at_once)))]
+#[inline(always)]
+fn joins_a_group<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    faces: &super::FaceTable<super::FaceRec<C, L, Abi>>,
+) -> bool {
+    crate::engine::groups_of(faces).joins().next().is_some()
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -1440,15 +1455,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(not(wz_told_at_once))]
+    #[inline(always)]
+    fn hears_declarations(&self) -> bool {
+        #[cfg(feature = "group")]
+        if joins_a_group(&self.faces) {
+            return true;
+        }
+        !super::tables(&self.app).up_faces().is_empty()
+    }
+
+    #[cfg(wz_told_at_once)]
+    #[inline(always)]
+    fn hears_declarations(&self) -> bool {
+        true
+    }
+
+    #[cfg(not(wz_told_at_once))]
     fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
         #[cfg(feature = "group")]
         {
             // The row is read for a group's words alone: a session that joined none reads it not.
-            if crate::engine::groups_of(&self.faces)
-                .joins()
-                .next()
-                .is_none()
-            {
+            if !joins_a_group(&self.faces) {
                 return;
             }
             #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]

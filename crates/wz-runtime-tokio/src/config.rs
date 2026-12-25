@@ -1112,7 +1112,7 @@ impl WzConfig {
     /// Populate the read-at-open mirror from the handshake params — the
     /// "the session reads the config at open" leg. The live interceptor
     /// config is left at its current value (it is not a handshake param).
-    pub fn from_init_params(params: &SessionInitParams) -> Self {
+    pub fn from_init_params<P, M>(params: &SessionInitParams<P, M>) -> Self {
         Self {
             whatami: params.whatami,
             batch_size: params.effective_batch_size(),
