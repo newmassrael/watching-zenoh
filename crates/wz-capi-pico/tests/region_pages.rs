@@ -52,8 +52,6 @@ use std::ffi::CString;
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use std::process::{Child, Command, Stdio};
-#[cfg(all(target_os = "linux", feature = "link-tcp"))]
-use std::time::Duration;
 
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use wz_capi_pico::{
@@ -63,7 +61,7 @@ use wz_capi_pico::{
     Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-use wz_host_test_support::free_port;
+use wz_host_test_support::{free_port, stall::until};
 
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "app-transport"))]
 #[path = "support/pipe_pair.rs"]
@@ -72,10 +70,6 @@ mod pipe_pair;
 /// The bytes of a page, as `/proc/self/pagemap` counts them.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const PAGE: usize = 4096;
-
-/// How long a step is given to settle: a link made or ended reaches the peer's read task.
-#[cfg(all(target_os = "linux", feature = "link-tcp"))]
-const SETTLE: Duration = Duration::from_millis(300);
 
 /// The variable that runs the test as a client of the endpoint it names.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
@@ -396,6 +390,82 @@ fn alone() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The voluntary switches of the thread whose `status` (`/proc/self/task/<tid>/status`) this is, one
+/// each time it began to wait, while it waits now; none while it runs or can.
+fn waits(status: &str) -> Option<u64> {
+    let field = |name: &str| status.lines().find_map(|line| line.strip_prefix(name));
+    field("State:")?
+        .trim_start()
+        .starts_with('S')
+        .then(|| field("voluntary_ctxt_switches:")?.trim().parse().ok())?
+}
+
+/// Every thread of the process but this one with the switches [`waits`] reads of it, in the order of
+/// their ids; none while one runs or can, or ended as it was read.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn others_waiting() -> Option<Vec<(String, u64)>> {
+    let own = std::fs::read_link("/proc/thread-self").expect("this thread's directory");
+    let mut others = Vec::new();
+    for task in std::fs::read_dir("/proc/self/task").expect("the process's threads") {
+        let task = task.expect("a thread's directory");
+        if own.file_name() == Some(&task.file_name()) {
+            continue;
+        }
+        let status = std::fs::read_to_string(task.path().join("status")).ok()?;
+        others.push((
+            task.file_name().to_string_lossy().into_owned(),
+            waits(&status)?,
+        ));
+    }
+    others.sort_unstable();
+    Some(others)
+}
+
+/// Wait until the sessions of the process have done all they were woken for: every thread but this
+/// one waits, and none woke between two reads of them all, so there was an instant at which each
+/// waited. A byte sent to a link of this host wakes its reader in the call that sends it, so none is
+/// on its way then.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn at_rest() {
+    until("every thread of the process to wait", || {
+        others_waiting().is_some_and(|first| others_waiting() == Some(first))
+    });
+}
+
+/// Wait until `session` holds links to `count` nodes (`z_info_peers_zid`), and what the last of them
+/// sent and was sent is read ([`at_rest`]).
+///
+/// # Safety
+/// `session` is open.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn holds(session: &z_owned_session_t, count: usize) {
+    use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid};
+    extern "C" fn counted(_: *const z_id_t, seen: *mut std::ffi::c_void) {
+        // SAFETY: the context is the count of the frame below, which outlives the call.
+        unsafe { *seen.cast::<usize>() += 1 };
+    }
+    until(format_args!("the session to hold {count} faces"), || {
+        let mut seen = 0_usize;
+        // SAFETY: the session is the caller's, open; the closure and the count are this frame's, and
+        // the call has run and dropped the closure by its return.
+        unsafe {
+            let mut closure = std::mem::zeroed();
+            let context = std::ptr::from_mut(&mut seen).cast();
+            assert_eq!(
+                z_closure_zid(&mut closure, Some(counted), None, context),
+                Z_OK
+            );
+            let session = wz_capi_pico::z_session_loan(session);
+            assert_eq!(
+                z_info_peers_zid(session, z_closure_zid_move(&mut closure)),
+                Z_OK
+            );
+        }
+        seen == count
+    });
+    at_rest();
+}
+
 /// The process's mappings now, as `/proc/self/maps` lists them.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn mappings() -> String {
@@ -480,7 +550,7 @@ unsafe fn open_read_with(made: impl FnOnce() -> z_owned_config_t) -> Opened {
         // A session whose tables take their memory on use maps no reservation of its own.
         println!("region-pages: no reservation");
     }
-    std::thread::sleep(SETTLE);
+    at_rest();
     let [_, pools] = mapped_between(&bare, &configured, thread_stack);
     let [stack, _] = mapped_between(&opened, &reading, thread_stack);
     let beside = Beside { pools, stack };
@@ -765,7 +835,7 @@ fn a_listening_sessions_resident_pages_measured() {
     // A second session of the same process, dialling the first: what one more session takes of
     // the pools both lie beside and of its own reservation.
     let second = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, &endpoint) };
-    std::thread::sleep(SETTLE);
+    unsafe { holds(&peer, 1) };
     report(
         "second-session",
         1,
@@ -789,14 +859,14 @@ fn a_listening_sessions_resident_pages_measured() {
         second.written_before,
     );
     unsafe { close(second.session) };
-    std::thread::sleep(SETTLE);
+    unsafe { holds(&peer, 0) };
     let mut clients = Vec::new();
     while clients.len() < wz_session_core::caps::MAX_FACES.min(MOST_CLIENTS) {
         let Some(client) = dial(&endpoint, clients.is_empty()) else {
             break;
         };
         clients.push(client);
-        std::thread::sleep(SETTLE);
+        unsafe { holds(&peer, clients.len()) };
         if clients.len() == 1 {
             report("one-face", 1, reservation, written_before);
         }
@@ -808,7 +878,7 @@ fn a_listening_sessions_resident_pages_measured() {
         drop(client.stdin.take());
         let _ = client.wait();
     }
-    std::thread::sleep(SETTLE * 2);
+    unsafe { holds(&peer, 0) };
     report("all-left", 0, reservation, written_before);
     unsafe {
         z_close(z_session_loan_mut(&mut peer), std::ptr::null());
@@ -977,7 +1047,7 @@ fn the_pages_an_open_and_each_entity_write_measured() {
     report("listener-open", 0, listener.reservation, before);
     let dialler = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, &endpoint) };
     let both = |point: &str| {
-        std::thread::sleep(SETTLE);
+        unsafe { holds(&listener.session, 1) };
         report(
             &format!("listener-{point}"),
             1,
@@ -1016,7 +1086,7 @@ fn the_pages_of_two_sessions_over_a_programs_transport_measured() {
     let listener = unsafe { open_read_with(|| config_over(Z_CONFIG_LISTEN_KEY, transports[0])) };
     let alone = mappings();
     let dialler = unsafe { open_read_with(|| config_over(Z_CONFIG_CONNECT_KEY, transports[1])) };
-    std::thread::sleep(SETTLE);
+    unsafe { holds(&listener.session, 1) };
     let before = listener.written_before;
     report("program-listener-joined", 1, listener.reservation, before);
     report("program-dialler-joined", 1, dialler.reservation, before);
@@ -1198,6 +1268,22 @@ fn the_written_pages_are_the_rolled_up_maps_anonymous() {
     let rollup = "00400000-7fff [rollup]\nRss: 900 kB\nPss: 800 kB\nAnonymous:\t  412 kB\n";
     assert_eq!(anonymous_kib(rollup), Some(412));
     assert_eq!(anonymous_kib("Rss: 900 kB\n"), None, "no anonymous line");
+}
+
+/// A thread that waits is read with the times it began to, and one that runs, or ran out of its
+/// turn, is not at rest. Turned red by a count read of the turns taken from a thread, or by a thread
+/// that can run read as one that waits.
+#[test]
+fn a_thread_that_waits_is_read_with_its_switches() {
+    let status = |state: &str| {
+        format!(
+            "Name:\tread\nState:\t{state}\nvoluntary_ctxt_switches:\t41\nnonvoluntary_ctxt_switches:\t7\n"
+        )
+    };
+    assert_eq!(waits(&status("S")), Some(41));
+    for state in ["R", "D", "Z"] {
+        assert_eq!(waits(&status(state)), None, "{state}");
+    }
 }
 
 /// The bytes not zero are read as spans, two closer than the gap joined. Turned red by a span
