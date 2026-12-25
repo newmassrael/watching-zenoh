@@ -14,7 +14,10 @@
 //!    it, where the Python hands cargo the absolute path; cargo answers both the same.
 //! 2. A refused run is an error with the Python's `RuntimeError` text, which the caller prints;
 //!    the Python raises it.
-//! 3. The script's `--selftest` reads the real workspaces and is no CI leg; it is not a cargo
+//! 3. [`metadata`] is the whole document, and [`merged_active`] cuts it to the package built
+//!    ([`BUILT_PACKAGE`]), which is the only reader of a workspace so cut. The Python's cut drops the
+//!    packages the built one does not reach too, which is what the activation leaves out here.
+//! 4. The script's `--selftest` reads the real workspaces and is no CI leg; it is not a cargo
 //!    test, which reads no work tree.
 
 use std::sync::Arc;
@@ -25,11 +28,46 @@ use wz_corpus::{CargoMetadata, Corpus};
 use super::cargo_activation;
 
 /// name -> manifest, relative to the root. The one place the list is written.
-pub const MANIFESTS: [(&str, &str); 2] = [
+pub const MANIFESTS: [(&str, &str); 3] = [
     // The wz stack: its packages are under `crates/`, its manifest is the root's.
     ("crates", "Cargo.toml"),
     ("xtask", "xtask/Cargo.toml"),
+    ("sce", "vendor/sce/Cargo.toml"),
 ];
+
+/// A workspace this repository builds one package of: its other members, and what only they
+/// reach, are no build of this repository.
+pub const BUILT_PACKAGE: [(&str, &str); 1] = [
+    // `scripts/build-sce.sh`.
+    ("sce", "sce-build"),
+];
+
+/// `built_part()`: `meta` with `package` as its one member, which is where
+/// [`cargo_activation::activated_packages`] starts.
+fn built_part(meta: &Value, package: &str) -> Result<Value, String> {
+    let members = meta
+        .get("workspace_members")
+        .and_then(Value::as_array)
+        .ok_or("KeyError: 'workspace_members'")?;
+    let kept: Vec<Value> = meta
+        .get("packages")
+        .and_then(Value::as_array)
+        .ok_or("KeyError: 'packages'")?
+        .iter()
+        .filter(|p| p.get("name").and_then(Value::as_str) == Some(package))
+        .filter_map(|p| p.get("id"))
+        .filter(|id| members.contains(id))
+        .cloned()
+        .collect();
+    if kept.is_empty() {
+        return Err(format!(
+            "no member of the workspace is `{package}`, the package built from it"
+        ));
+    }
+    let mut cut = meta.clone();
+    cut["workspace_members"] = Value::Array(kept);
+    Ok(cut)
+}
 
 /// `metadata(name)`: `cargo metadata --all-features` of one workspace.
 pub fn metadata(corpus: &Corpus, name: &str) -> Result<Arc<CargoMetadata>, String> {
@@ -77,7 +115,12 @@ pub fn merged_active(corpus: &Corpus) -> Result<Merged, String> {
     let mut ids: Vec<String> = Vec::new();
     for (name, _) in MANIFESTS {
         let run = metadata(corpus, name)?;
-        let meta = run.json()?;
+        let whole = run.json()?;
+        let cut = match BUILT_PACKAGE.iter().find(|(n, _)| *n == name) {
+            Some((_, package)) => Some(built_part(whole, package)?),
+            None => None,
+        };
+        let meta = cut.as_ref().unwrap_or(whole);
         let active = cargo_activation::activated_packages(meta)?;
         for pkg in meta
             .get("packages")
@@ -104,4 +147,36 @@ pub fn merged_active(corpus: &Corpus) -> Result<Merged, String> {
         }
     }
     Ok(merged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn whole() -> Value {
+        json!({
+            "packages": [
+                {"id": "gen 1", "name": "gen"},
+                {"id": "other 1", "name": "other"},
+                {"id": "dep 1", "name": "dep"},
+            ],
+            "workspace_members": ["gen 1", "other 1"],
+        })
+    }
+
+    #[test]
+    fn cargo_workspaces_a_cut_workspace_holds_the_built_package_alone() {
+        let cut = built_part(&whole(), "gen").expect("a member");
+        assert_eq!(cut["workspace_members"], json!(["gen 1"]));
+        assert_eq!(cut["packages"], whole()["packages"]);
+    }
+
+    #[test]
+    fn cargo_workspaces_a_package_that_is_no_member_is_refused() {
+        for absent in ["gone", "dep"] {
+            let refusal = built_part(&whole(), absent).expect_err("no member");
+            assert!(refusal.contains(&format!("`{absent}`")), "{refusal}");
+        }
+    }
 }

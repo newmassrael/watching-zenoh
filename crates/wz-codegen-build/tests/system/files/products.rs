@@ -37,15 +37,11 @@ const SCRIPTS: [&str; 15] = [
 ];
 
 /// What build-xtask.sh digests beside itself, and what wz-verify.sh does.
-const SOURCES: [&str; 16] = [
+const SOURCES: [&str; 12] = [
     "Cargo.toml",
     "xtask/Cargo.toml",
     "xtask/Cargo.lock",
     "xtask/src/main.rs",
-    "xtask/src/lib.rs",
-    "xtask/src/codec_set.rs",
-    "xtask/src/forge.rs",
-    "xtask/src/bin/codec_gen.rs",
     "crates/wz-codegen-build/Cargo.toml",
     "crates/wz-codegen-build/src/lib.rs",
     "crates/wz-switchboard-codegen/Cargo.toml",
@@ -99,13 +95,11 @@ if [[ "$program" == wz-verify ]]; then
 else
     printf '#!/bin/sh\necho a program\n' >"$made"
 fi
-printf 'echo "%s $* store=$WZ_ORACLE_STORE codec-gen=$WZ_CODEC_GEN" >>"$RUN_LOG"\n' "$program" >>"$made"
+printf 'echo "%s $* store=$WZ_ORACLE_STORE" >>"$RUN_LOG"\n' "$program" >>"$made"
 chmod 0755 "$made"
 "#;
 
-/// The programs of the xtask workspace, each the product of the action of its name.
-const PROGRAMS: [&str; 2] = ["codec-gen", "xtask"];
-const ALL_BUILT: [&str; 3] = ["build sce-codegen", "build codec-gen", "build xtask"];
+const ALL_BUILT: [&str; 2] = ["build sce-codegen", "build xtask"];
 
 struct Checkout {
     dir: tempfile::TempDir,
@@ -186,9 +180,8 @@ impl Checkout {
         self.root().join("products/sce-codegen")
     }
 
-    /// Where a program of the xtask workspace is laid.
-    fn product(&self, program: &str) -> PathBuf {
-        self.root().join("products").join(program)
+    fn xtask_product(&self) -> PathBuf {
+        self.root().join("products/xtask")
     }
 
     /// Run `script` of the checkout, as the bx action `action` where one is named.
@@ -209,7 +202,6 @@ impl Checkout {
             .env("RUNCI_LOG_DIR", self.host().join("logs"))
             .env_remove("WZ_ARTIFACT_ROOT")
             .env_remove("WZ_SCE_ORACLE_REQUIRE")
-            .env_remove("WZ_CODEC_GEN")
             .env_remove("WZ_TOOL_BUILD")
             .env_remove("WZ_VERIFY_AS_OF")
             .env_remove("WZ_VERIFY_ASK_IN")
@@ -228,21 +220,17 @@ impl Checkout {
         )
     }
 
-    /// Make `program` of the xtask workspace as the action of its name does.
-    fn make(&self, program: &str) -> Output {
-        let at = format!("products/{program}");
+    fn make_xtask(&self) -> Output {
         self.run(
-            Some(program),
+            Some("xtask"),
             "scripts/build-xtask.sh",
-            &[program, "--product", &at],
+            &["--product", "products/xtask"],
         )
     }
 
     fn make_all(&self) {
         passed(&self.make_sce_codegen());
-        for program in PROGRAMS {
-            passed(&self.make(program));
-        }
+        passed(&self.make_xtask());
         assert_eq!(self.cargo_calls(), ALL_BUILT);
     }
 
@@ -341,18 +329,11 @@ fn a_regeneration_runs_the_laid_programs_and_builds_none() {
 
     passed(&checkout.regenerate(Some("regen-codegen")));
     assert_eq!(checkout.cargo_calls(), [""; 0]);
-    let codec_gen = laid
-        .iter()
-        .map(|(path, _)| path)
-        .find(|path| path.is_file() && path.ends_with("codec-gen"))
-        .expect("the codec generator");
-    assert!(codec_gen.starts_with(checkout.product("codec-gen")));
     assert_eq!(
         checkout.runs("xtask"),
         [format!(
-            "xtask regen store={} codec-gen={}",
-            checkout.sce_product().display(),
-            codec_gen.display()
+            "xtask regen store={}",
+            checkout.sce_product().display()
         )]
     );
     assert_eq!(tree(&products), laid, "a reader wrote into a laid product");
@@ -377,21 +358,20 @@ fn the_action_refuses_where_a_program_of_this_tree_is_not_laid() {
     refused(&regenerate(), none_laid);
     passed(&checkout.make_sce_codegen());
     // The checkout keeps the program of its own build, which is no product.
-    for program in PROGRAMS {
-        std::fs::remove_dir_all(checkout.product(program)).expect("take the product away");
-        refused(&regenerate(), &format!("products/{program} {none_laid}"));
-        passed(&checkout.make(program));
-    }
+    let no_xtask = format!("products/xtask {none_laid}");
+    std::fs::remove_dir_all(checkout.xtask_product()).expect("take the product away");
+    refused(&regenerate(), &no_xtask);
+    passed(&checkout.make_xtask());
     passed(&regenerate());
     checkout.cargo_calls();
 
-    // A crate the xtask links, which the codec generator is not kept by.
+    // A crate the xtask links.
     let linked = checkout
         .root()
         .join("crates/wz-switchboard-codegen/src/lib.rs");
     std::fs::write(&linked, b"another source\n").expect("edit");
-    refused(&regenerate(), &format!("products/xtask {none_laid}"));
-    passed(&checkout.make("xtask"));
+    refused(&regenerate(), &no_xtask);
+    passed(&checkout.make_xtask());
     passed(&regenerate());
     checkout.cargo_calls();
 
@@ -409,10 +389,9 @@ fn a_regeneration_by_hand_builds_what_is_not_laid_and_keeps_it() {
     passed(&checkout.regenerate(None));
     assert_eq!(checkout.cargo_calls(), ALL_BUILT);
     let first = checkout.runs("xtask");
-    let in_store = format!("codec-gen={}/", checkout.store().display());
-    assert!(
-        first.len() == 1 && first[0].contains(&in_store),
-        "{first:?}"
+    assert_eq!(
+        first,
+        [format!("xtask regen store={}", checkout.store().display())]
     );
 
     passed(&checkout.regenerate(None));
@@ -497,10 +476,8 @@ fn an_edited_submodule_makes_no_product() {
         b"nobody committed it\n",
     )
     .expect("write");
-    let no_product = "there is no product to make";
-    refused(&checkout.make_sce_codegen(), no_product);
-    refused(&checkout.make("codec-gen"), no_product);
+    refused(&checkout.make_sce_codegen(), "there is no product to make");
     assert_eq!(checkout.cargo_calls(), [""; 0]);
     // The xtask is made of no source of the submodule's.
-    passed(&checkout.make("xtask"));
+    passed(&checkout.make_xtask());
 }

@@ -166,7 +166,7 @@ OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 COUNTS_FILE_RUN = held_counts.FILE_RUN
 HOSTED_READ_RUN = hosted_artifacts.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
-XTASK_RUNS = tuple(f"bash scripts/build-xtask.sh {program} --product products/{program}" for program in ("codec-gen", "xtask"))
+XTASK_RUN = "bash scripts/build-xtask.sh --product products/xtask"
 GENERATE_RUN = derived_merge.GENERATE_RUN
 TRANSPORT_MODELS = "scripts/formal/regen-transport-models.sh"
 TRANSPORT_MODELS_RUN = f"bash {TRANSPORT_MODELS}"
@@ -175,7 +175,7 @@ TRANSPORT_MODELS_RUN = f"bash {TRANSPORT_MODELS}"
 BUDGETS = "scripts/lib/tool_budgets.toml"
 
 #: The runs that have cargo build a workspace of the tree where it stands, and that workspace.
-CARGO_RUNS = dict.fromkeys(XTASK_RUNS, "xtask")
+CARGO_RUNS = {XTASK_RUN: "xtask"}
 
 
 Read = Callable[[Path], str]
@@ -725,7 +725,7 @@ def selftest() -> int:
             (Path(made) / at / "src").mkdir(parents=True)
             (Path(made) / at / "src/lib.rs").touch()
             (Path(made) / at / "Cargo.toml").write_text(f'[package]\nname = "{posixpath.basename(at)}"\n{deps}', "utf-8")
-        builds = {"g": {"run": XTASK_RUNS[0], "inputs": ["xtask/**", "crates/lib/**"]}, "o": {"run": "bash x.sh"}}
+        builds = {"g": {"run": XTASK_RUN, "inputs": ["xtask/**", "crates/lib/**"]}, "o": {"run": "bash x.sh"}}
         found = cargo_findings(builds, Path(made))
         expect("a crate the tests of a built package link is one its action declares, whole",
                [f.partition("'")[2].partition("'")[0] for f in found]
@@ -735,7 +735,7 @@ def selftest() -> int:
         expect("an action that declares each passes", cargo_findings(builds, Path(made)) == [],
                cargo_findings(builds, Path(made)))
     built = sorted(name for name, action in tree_decl["actions"].items() if action.get("run") in CARGO_RUNS)
-    expect("the tree's actions that build the xtask are read as such", len(built) == len(CARGO_RUNS), built)
+    expect("the tree's action that builds the xtask is read as such", len(built) == len(CARGO_RUNS), built)
     count = [tree_decl["actions"][name] for name in tree_decl["land"]["derive"]
              if tree_decl["actions"][name].get("run", "").strip() == CENSUS_COUNT_RUN]
     # Red if a landing that adds a leg and nothing pending leaves the census's count behind: bx calls a

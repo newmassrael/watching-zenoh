@@ -151,7 +151,7 @@ without `libxml2-dev` stopped at *"The system library `libxml-2.0` required
 by crate `libxml` was not found"*, which names the crate and not the package
 — the error a consumer of this tree actually met. What still needs
 `libxml2-dev` is regenerating the committed `out/**` (`scripts/regen-codegen.sh`,
-which runs the `xtask` codegen driver and links SCE's XML toolchain); nothing
+which builds SCE's generator, and that links its XML toolchain); nothing
 that only builds or tests does.
 
 The list above is DERIVED, not maintained by hand: it is the set of
