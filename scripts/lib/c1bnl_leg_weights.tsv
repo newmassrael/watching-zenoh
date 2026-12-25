@@ -423,6 +423,7 @@ wz-capi-pico:*:eaea6203 2  # wz-capi-pico --features <1> <whole crate>
 wz-capi-pico:--test-target=it:80ccec16 35  # wz-capi-pico --features <45> --test-target=it
 wz-capi-pico:--test-target=it:a031b592 8  # wz-capi-pico --features <1> --test-target=it
 wz-capi-pico:--test-target=it:a33780ce 17  # carried from wz-capi-pico:--test-target=it:1237d70e (the leg before it was renamed)
+wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 1  # wz-capi-pico --features <8> --test-target=wz_capi_pico_system
 wz-capi-pico:--test=admin_space_roundtrip:176f90eb 2  # wz-capi-pico --features <5> --test=admin_space_roundtrip
 wz-capi-pico:--test=batch_size_per_session:6775da02 0  # wz-capi-pico --features <2> --test=batch_size_per_session
 wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa 0  # wz-capi-pico --features <4> --test=client_publisher_reaches_a_peer
