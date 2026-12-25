@@ -520,26 +520,29 @@ impl SenderDeadline for PushDeadline {
 
 /// The deadline of a message whose sender reads it off its session, the lease of the link among
 /// it, once and only where the push has something to wait for ([`SenderDeadline`]).
+///
+/// It lies in its sender's frame (`made`) and not in this, so a push that hands it to its link
+/// lends out that alone, and what `make` reads stays in registers.
 #[derive(Debug)]
-pub struct LateDeadline<F> {
+pub struct LateDeadline<'d, F> {
     droppable: bool,
     make: F,
-    made: Option<PushDeadline>,
+    made: &'d mut Option<PushDeadline>,
 }
 
-impl<F: Fn() -> PushDeadline> LateDeadline<F> {
-    /// The deadline `make` makes, of a message that may be dropped where `droppable`.
+impl<'d, F: Fn() -> PushDeadline> LateDeadline<'d, F> {
+    /// The deadline `make` makes in `made`, of a message that may be dropped where `droppable`.
     #[inline(always)]
-    pub const fn new(droppable: bool, make: F) -> Self {
+    pub const fn new(droppable: bool, make: F, made: &'d mut Option<PushDeadline>) -> Self {
         Self {
             droppable,
             make,
-            made: None,
+            made,
         }
     }
 }
 
-impl<F: Fn() -> PushDeadline> SenderDeadline for LateDeadline<F> {
+impl<F: Fn() -> PushDeadline> SenderDeadline for LateDeadline<'_, F> {
     #[inline(always)]
     fn droppable(&self) -> bool {
         self.droppable
@@ -547,8 +550,7 @@ impl<F: Fn() -> PushDeadline> SenderDeadline for LateDeadline<F> {
 
     #[inline(always)]
     fn made(&mut self) -> &mut PushDeadline {
-        let Self { make, made, .. } = self;
-        made.get_or_insert_with(&*make)
+        self.made.get_or_insert_with(&self.make)
     }
 }
 
@@ -564,10 +566,12 @@ mod tests {
     fn a_late_deadline_is_made_once_where_it_is_first_asked() {
         let conf = blocking_conf(None);
         let makes = core::cell::Cell::new(0);
-        let mut late = LateDeadline::new(true, || {
+        let mut made = None;
+        let make = || {
             makes.set(makes.get() + 1);
             PushDeadline::new(true, &conf)
-        });
+        };
+        let mut late = LateDeadline::new(true, make, &mut made);
         assert!(late.droppable());
         assert_eq!(makes.get(), 0, "nothing asked it");
         let whole = late.made().left_us();

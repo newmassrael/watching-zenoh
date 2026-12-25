@@ -12018,7 +12018,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Made once, where the push first has something to wait for, on the conduit's lock: a message
         // that joins the frame open for it waits for nothing, and its sender reads no lease. What it
         // reads of the session is read off words, with no lock taken under the conduit's.
-        let made = || {
+        let make = move || {
             let deadline = if covered {
                 PushDeadline::covered(droppable, &self.params.tx_queue)
             } else {
@@ -12174,6 +12174,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
             ..route
         };
+        let mut made = None;
         let pushed = route.push(
             take,
             crate::transport_tx::PushOn {
@@ -12189,13 +12190,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 lean,
             },
             worst_case_payload,
-            &mut crate::tx_deadline::LateDeadline::new(droppable, made),
+            &mut crate::tx_deadline::LateDeadline::new(droppable, make, &mut made),
             encode_body,
         );
+        // Told once: what a push that did not end so is answered is read off below.
+        let sent = matches!(pushed, Pushed::Written(Ok(PushOutcome::Pushed)));
         #[cfg(feature = "alloc")]
-        let held_dropped = matches!(pushed, Pushed::NotTaken);
+        let held_dropped = !sent && matches!(pushed, Pushed::NotTaken);
         #[cfg(feature = "alloc")]
-        if probing && held_dropped {
+        if held_dropped && probing {
             return Ok(Dispatched::NoRoom);
         }
         // The window is the link's (`set_auto_batching`): a frame may now be open in
@@ -12210,9 +12213,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // once its conduit's lock is let go: a drain that took the frame in between leaves the
             // mark raised over an empty conduit, which costs the next sender an empty drain.
             #[cfg(feature = "transport-qos")]
-            if priority == Priority::Control
-                && matches!(pushed, Pushed::Written(Ok(PushOutcome::Pushed)))
-            {
+            if sent && priority == Priority::Control {
                 self.tx.conduits.leave_control_open();
             }
             // Whatever the outcome, not only a message staged: the writer's flush skips a
@@ -12233,6 +12234,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             if !self.tx.conduits.caller_window_open() {
                 self.tell_staged(conduit.rides.is_held());
             }
+        }
+        if sent {
+            count_pushed();
+            return Ok(Dispatched::Sent);
         }
         match pushed {
             // R2923 — upstream's `handle_push_result`
