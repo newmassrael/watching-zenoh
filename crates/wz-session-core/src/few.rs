@@ -35,7 +35,7 @@ impl<T, const N: usize> Few<T, N> {
         match self.first.get_mut(self.used) {
             Some(entry) => {
                 *entry = Some(value);
-                self.used += 1;
+                self.used = self.used.saturating_add(1);
             }
             None => self.rest.push(value),
         }
