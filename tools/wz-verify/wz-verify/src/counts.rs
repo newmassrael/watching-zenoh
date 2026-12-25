@@ -18,15 +18,17 @@
 //! gate cannot count fails the run with nothing printed: a count left out would read as one that fell.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
+use wz_corpus::readings::Readings;
 use wz_corpus::records::Records;
 use wz_corpus::{Corpus, ObjectId, Read, SourceFile, Tracer};
 
 use crate::change::read;
 use crate::gate::{Gate, Report};
-use crate::kept::{content, Code};
+use crate::kept::{Code, Listing};
 
 /// The counts' own directory in the planner's store, and that of what each file gave to one.
 const NAME: &str = "gate-counts";
@@ -36,22 +38,24 @@ const FILES: &str = "gate-count-files";
 pub struct Kept {
     records: Records,
     files: Records,
+    readings: Arc<Readings>,
     code: Code,
 }
 
 impl Kept {
-    /// The machine's, named by `code`; a binary that has none keeps none.
-    pub fn of_this_machine(code: Option<Code>) -> Option<Kept> {
+    /// The machine's, named by `code`, with what the grammar reads of a file told by `readings`.
+    pub fn of_this_machine(code: Code, readings: Arc<Readings>) -> Option<Kept> {
         Some(Kept {
             records: Records::of_this_machine(NAME)?,
             files: Records::of_this_machine(FILES)?,
-            code: code?,
+            readings,
+            code,
         })
     }
 
-    /// The name of everything that decides what `gate` counts in `tree`.
-    fn key(&self, gate: &dyn Gate, tree: &Corpus) -> Option<String> {
-        let content = content(tree, &gate.count_reads()?)?;
+    /// The name of everything that decides what `gate` counts in the tree `listing` lists.
+    fn key(&self, gate: &dyn Gate, listing: &Listing) -> Option<String> {
+        let content = listing.content(&gate.count_reads()?)?;
         let said = format!(
             "gate-counts 1\n{}\n{}\n{content}",
             (self.code)(gate.name())?,
@@ -167,19 +171,20 @@ struct Took {
 }
 
 /// What `gate` counts in `tree`, which the call names `id`: None for a gate that holds no count, and
-/// a failure in `report`. Kept in `kept` where the count read the tree alone.
+/// a failure in `report`. Kept in `kept`, by what it lists the tree to hold, where the count read the
+/// tree alone.
 fn counted(
     gate: &dyn Gate,
     id: &str,
     tree: &Corpus,
     tracer: &Tracer,
-    kept: Option<&Kept>,
+    kept: Option<&(&Kept, Listing)>,
     report: &mut Report,
     took: &mut Took,
 ) -> Option<Value> {
     let name = gate.name();
     let asked = Instant::now();
-    let key = kept.and_then(|kept| Some((kept, kept.key(gate, tree)?)));
+    let key = kept.and_then(|(kept, listing)| Some((*kept, kept.key(gate, listing)?)));
     let told = key.as_ref().and_then(|(kept, key)| kept.told(key));
     took.naming += asked.elapsed();
     if told.is_some() {
@@ -189,7 +194,7 @@ fn counted(
     let began = Instant::now();
     tracer.begin();
     let parts = Parts {
-        kept: kept.map(|kept| (kept, name)),
+        kept: kept.map(|(kept, _)| (*kept, name)),
     };
     let counted = gate.counts(tree, &parts);
     let reads = tracer.end();
@@ -259,6 +264,10 @@ pub fn command(
             Err(why) => return Report::refused(format!("counts: FAIL -- {why}")),
         };
         took.reading += asked.elapsed();
+        let asked = Instant::now();
+        let tree = tree.reading(kept.as_ref().map(|kept| Arc::clone(&kept.readings)));
+        let kept = kept.as_ref().map(|kept| (kept, Listing::of(&tree)));
+        took.naming += asked.elapsed();
         let of_tree: Map<String, Value> = gates
             .iter()
             .filter_map(|gate| {
@@ -268,6 +277,9 @@ pub fn command(
             })
             .collect();
         trees.insert(id.clone(), Value::Object(of_tree));
+    }
+    if let Some(kept) = &kept {
+        kept.readings.keep();
     }
     if report.code == 0 {
         report.out(Value::Object(trees).to_string());
@@ -357,6 +369,7 @@ mod tests {
         Kept {
             records: Records::at(dir.join("counts")),
             files: Records::at(dir.join("files")),
+            readings: Arc::new(Readings::new(Records::at(dir.join("readings")), sources)),
             code: match sources {
                 "s1" => |_| Some("s1"),
                 _ => |_| Some("s2"),

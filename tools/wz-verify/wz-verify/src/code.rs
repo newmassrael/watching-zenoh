@@ -16,6 +16,19 @@ const GATES: &str = "wz-verify/src/gates/";
 /// It hands a gate its turn by the list of all of them, and nothing a gate says is made there.
 const MAIN: &str = "wz-verify/src/main.rs";
 
+const READER: &str = "wz-corpus/";
+
+/// The paths of `sources` that decide what the grammar reads of a file (`wz_corpus::readings`): the
+/// crate that reads it, and what every build of the workspace reads.
+pub fn of_reader(sources: &BTreeMap<String, String>) -> BTreeSet<String> {
+    let of_no_crate = |path: &&String| !path.contains('/') || path.starts_with('.');
+    let paths = sources.keys();
+    paths
+        .filter(|path| path.starts_with(READER) || of_no_crate(path))
+        .cloned()
+        .collect()
+}
+
 /// By each gate's name, the paths of `sources` that decide what it says. `sources` holds the texts
 /// by their paths in the workspace: each file of its crates, and what the build reads beside them.
 pub fn of_gates(sources: &BTreeMap<String, String>) -> BTreeMap<String, BTreeSet<String>> {
@@ -91,11 +104,11 @@ fn words_of(text: &str) -> BTreeSet<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::of_gates;
+    use super::{of_gates, of_reader};
     use std::collections::{BTreeMap, BTreeSet};
 
-    /// The sources of `gate` in a small workspace with `moved` laid on it.
-    fn has(gate: &str, moved: &[(&str, &str)]) -> BTreeSet<String> {
+    /// A small workspace with `moved` laid on it.
+    fn workspace(moved: &[(&str, &str)]) -> BTreeMap<String, String> {
         let files = [
             ("Cargo.lock", ""),
             (".cargo/config.toml", ""),
@@ -112,10 +125,13 @@ mod tests {
             ("wz-verify/src/gates/c_gate.rs", "x(); // of its own"),
         ];
         let laid = files.iter().chain(moved);
-        let sources: BTreeMap<String, String> = laid
-            .map(|(path, text)| (path.to_string(), text.to_string()))
-            .collect();
-        of_gates(&sources)
+        laid.map(|(path, text)| (path.to_string(), text.to_string()))
+            .collect()
+    }
+
+    /// The sources of `gate` in [`workspace`].
+    fn has(gate: &str, moved: &[(&str, &str)]) -> BTreeSet<String> {
+        of_gates(&workspace(moved))
             .remove(gate)
             .expect("a gate of the workspace")
             .into_iter()
@@ -133,6 +149,16 @@ mod tests {
 
     fn shared_and(more: &[&str]) -> BTreeSet<String> {
         SHARED.iter().chain(more).map(|p| p.to_string()).collect()
+    }
+
+    #[test]
+    fn the_reader_is_its_crate_and_what_every_build_reads() {
+        // Red when a gate's change makes every file be parsed again, or the reader's own does not.
+        let want = [".cargo/config.toml", "Cargo.lock", "wz-corpus/src/lib.rs"];
+        assert_eq!(
+            of_reader(&workspace(&[])),
+            BTreeSet::from(want.map(String::from))
+        );
     }
 
     #[test]

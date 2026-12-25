@@ -47,9 +47,12 @@ mod unmodeled_locks;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use std::sync::Arc;
 
 use gate::{traced_main, Context, Gate, Origin, Report};
 use kept::KeptReports;
+use wz_corpus::readings::Readings;
+use wz_corpus::records::Records;
 use wz_corpus::Read;
 
 const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
@@ -70,6 +73,12 @@ const SOURCES: Option<&str> = option_env!("WZ_VERIFY_SOURCES");
 /// nothing.
 fn code() -> Option<kept::Code> {
     SOURCES.map(|_| gates::code_of as kept::Code)
+}
+
+/// The machine's readings of the grammar, by the reader this binary has; None where it keeps nothing.
+fn readings() -> Option<Arc<Readings>> {
+    let records = SOURCES.and_then(|_| Records::of_this_machine("rust-readings"))?;
+    Some(Arc::new(Readings::new(records, gates::READER)))
 }
 
 fn main() -> ExitCode {
@@ -123,23 +132,33 @@ fn cli(args: Vec<String>) -> u8 {
             &root,
             gates::ALL,
             &rest,
-            counts::Kept::of_this_machine(code()),
+            code().and_then(|code| counts::Kept::of_this_machine(code, readings()?)),
         ));
     }
-    let cx = Context::new(root).keeping();
+    let readings = readings();
+    let cx = Context::new(root).keeping(readings.clone());
+    let code = answer(&cx, &command, &rest);
+    if let Some(readings) = readings {
+        readings.keep();
+    }
+    code
+}
+
+/// The exit code of the command, or the gate, `command` over the tree of `cx`.
+fn answer(cx: &Context, command: &str, rest: &[String]) -> u8 {
     if command == "run" {
-        return run(&cx, &rest);
+        return run(cx, rest);
     }
     if command == "parity" {
-        return parity::command(&cx, gates::ALL, &rest);
+        return parity::command(cx, gates::ALL, rest);
     }
     if command == "trace" {
-        return trace(&cx, &rest);
+        return trace(cx, rest);
     }
-    match gate(&command) {
+    match gate(command) {
         Some(gate) => {
-            let mut reports = KeptReports::of_this_machine(&cx, code());
-            let code = emit(reports.main(gate, &rest));
+            let mut reports = KeptReports::of_this_machine(cx, code());
+            let code = emit(reports.main(gate, rest));
             reports.keep();
             code
         }

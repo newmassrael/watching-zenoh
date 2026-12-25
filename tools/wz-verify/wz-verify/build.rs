@@ -13,7 +13,7 @@
               gate's run"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -46,8 +46,9 @@ fn take(root: &Path, at: &Path, sources: &mut BTreeMap<String, String>) {
     sources.insert(name, text);
 }
 
-/// The digest of the sources that decide what each gate says, by its name.
-fn digests(manifest: &Path) -> BTreeMap<String, String> {
+/// The digest of the sources that decide what each gate says, by its name, and of those that decide
+/// what the grammar reads of a file.
+fn digests(manifest: &Path) -> (BTreeMap<String, String>, String) {
     let root = manifest.parent().expect("the workspace's directory");
     let mut sources = BTreeMap::new();
     for entry in std::fs::read_dir(root).unwrap_or_else(|e| panic!("{}: {e}", root.display())) {
@@ -68,17 +69,17 @@ fn digests(manifest: &Path) -> BTreeMap<String, String> {
             sources.insert(name.to_string(), text);
         }
     }
-    code::of_gates(&sources)
-        .into_iter()
-        .map(|(gate, paths)| {
-            let mut digest = sha1_smol::Sha1::new();
-            for path in paths {
-                let text = &sources[&path];
-                digest.update(format!("{path} {}\0{text}", text.len()).as_bytes());
-            }
-            (gate, digest.digest().to_string())
-        })
-        .collect()
+    let digest = |paths: BTreeSet<String>| {
+        let mut digest = sha1_smol::Sha1::new();
+        for path in paths {
+            let text = &sources[&path];
+            digest.update(format!("{path} {}\0{text}", text.len()).as_bytes());
+        }
+        digest.digest().to_string()
+    };
+    let gates = code::of_gates(&sources).into_iter();
+    let gates = gates.map(|(gate, paths)| (gate, digest(paths))).collect();
+    (gates, digest(code::of_reader(&sources)))
 }
 
 fn main() {
@@ -131,7 +132,11 @@ fn main() {
         writeln!(out, "    {name:?},").expect("a String takes writes");
     }
     out.push_str("];\n\n");
-    let digests = digests(&manifest);
+    let (digests, reader) = digests(&manifest);
+    out.push_str(
+        "/// The digest of the sources that decide what the grammar reads of a file (`code.rs`).\n",
+    );
+    writeln!(out, "pub const READER: &str = {reader:?};\n").expect("a String takes writes");
     out.push_str(
         "/// The digest of the sources that decide what the gate `name` says (`code.rs`).\n",
     );

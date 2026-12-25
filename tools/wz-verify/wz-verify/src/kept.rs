@@ -163,12 +163,40 @@ fn named_with(cx: &Context, mut said: String, reads: Reads) -> Option<String> {
 
 /// What `corpus` holds at the paths `reads` declares, by git's names; None where it cannot be read.
 pub fn content(corpus: &Corpus, reads: &Reads) -> Option<String> {
+    let entries = corpus.entries().keys();
+    let read: Vec<Read> = entries.map(|path| Read::Path(path.clone())).collect();
+    named_of(read.iter().filter(|read| reads.covers(read)), corpus)
+}
+
+/// Every path of a tree with its line of [`content`], for one asked what many declarations cover:
+/// None for a path that cannot be read.
+pub struct Listing(Vec<(Read, Option<String>)>);
+
+impl Listing {
+    pub fn of(corpus: &Corpus) -> Listing {
+        let paths = corpus.entries().keys();
+        let lines = paths.map(|path| {
+            let read = Read::Path(path.clone());
+            let line = named_of(std::iter::once(&read), corpus);
+            (read, line)
+        });
+        Listing(lines.collect())
+    }
+
+    /// The [`content`] of what `reads` declares.
+    pub fn content(&self, reads: &Reads) -> Option<String> {
+        let covered = self.0.iter().filter(|(read, _)| reads.covers(read));
+        covered.map(|(_, line)| line.as_deref()).collect()
+    }
+}
+
+/// The lines of the paths `read` names.
+fn named_of<'r>(read: impl Iterator<Item = &'r Read>, corpus: &Corpus) -> Option<String> {
     let mut said = String::new();
-    for (path, entry) in corpus.entries() {
-        if reads.covers(&Read::Path(path.clone())) {
-            let id = corpus.oid(path).ok()??;
-            said.push_str(&format!("{} {id} {path}\n", entry.mode()));
-        }
+    for read in read {
+        let Read::Path(path) = read else { continue };
+        let mode = corpus.entries().get(path)?.mode();
+        said.push_str(&format!("{mode} {} {path}\n", corpus.oid(path).ok()??));
     }
     Some(said)
 }

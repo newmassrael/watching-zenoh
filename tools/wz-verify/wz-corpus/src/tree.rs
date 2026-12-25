@@ -20,6 +20,7 @@ use crate::lines::LineIndex;
 use crate::modules;
 use crate::py;
 use crate::pyre::{self, Re};
+use crate::readings::Readings;
 use crate::shapes::Shapes;
 use crate::strip::{strip, Literals};
 use crate::syntax::{as_written, Syntax};
@@ -168,6 +169,8 @@ pub struct SourceFile {
     json: OnceLock<Result<serde_json::Value>>,
     sha256: OnceLock<String>,
     tracer: Tracer,
+    /// Where what the grammar reads of the file is kept ([`Corpus::reading`]).
+    readings: Option<Arc<Readings>>,
     /// The traced run that last read the file ([`Tracer::run`]), so a run records it once.
     traced: AtomicU64,
 }
@@ -179,6 +182,7 @@ impl SourceFile {
             store,
             blob,
             tracer: tracer.clone(),
+            readings: None,
             traced: AtomicU64::new(0),
             content: OnceLock::new(),
             stripped: OnceLock::new(),
@@ -260,10 +264,11 @@ impl SourceFile {
 
     /// What the file declares ([`Syntax`]); an error when the grammar reads no Rust in it.
     pub fn syntax(&self) -> Result<&Syntax> {
-        let text = self.text()?;
+        self.note();
+        self.read_kept();
         self.syntax
             .get_or_init(|| {
-                Syntax::parse(text).map_err(|e| {
+                Syntax::parse(self.text()?).map_err(|e| {
                     Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
                 })
             })
@@ -288,10 +293,11 @@ impl SourceFile {
     /// What the file's types and statics hold, and its aliases ([`Shapes`]); an error when the
     /// grammar reads no Rust in it.
     pub fn shapes(&self) -> Result<&Shapes> {
-        let text = self.text()?;
+        self.note();
+        self.read_kept();
         self.shapes
             .get_or_init(|| {
-                Shapes::parse(text).map_err(|e| {
+                Shapes::parse(self.text()?).map_err(|e| {
                     Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
                 })
             })
@@ -303,7 +309,17 @@ impl SourceFile {
     /// both: [`SourceFile::syntax`] and [`SourceFile::shapes`] then answer what they would have. An
     /// error is theirs.
     pub fn read_items(&self) -> Result<()> {
-        let text = self.text()?;
+        if self.readings.is_none() {
+            self.parse_once(self.text()?);
+        }
+        self.syntax()?;
+        self.shapes()?;
+        Ok(())
+    }
+
+    /// Hold both readings of one parse of `text`, where neither is held and the text is read as it
+    /// is written.
+    fn parse_once(&self, text: &str) {
         if self.syntax.get().is_none() && self.shapes.get().is_none() && as_written(text) {
             if let Ok(file) = syn::parse_file(text) {
                 let _ = self.syntax.set(Ok(Syntax::of_file(&file)));
@@ -312,9 +328,31 @@ impl SourceFile {
             // As each reader lets go of the thread's map from spans to the text.
             proc_macro2::extra::invalidate_current_thread_spans();
         }
-        self.syntax()?;
-        self.shapes()?;
-        Ok(())
+    }
+
+    /// Hold both readings of the file as they are kept, or make them of one parse to be kept. With
+    /// nowhere to keep them, and for a file of whose text one parse does not say both, neither.
+    fn read_kept(&self) {
+        let Some(readings) = &self.readings else {
+            return;
+        };
+        if self.syntax.get().is_some() || self.shapes.get().is_some() {
+            return;
+        }
+        let Ok(blob) = self.blob_id() else {
+            return;
+        };
+        if let Some((syntax, shapes)) = readings.told(blob) {
+            let _ = self.syntax.set(Ok(syntax));
+            let _ = self.shapes.set(Ok(shapes));
+            return;
+        }
+        if let Ok(text) = self.text() {
+            self.parse_once(text);
+        }
+        if let (Some(Ok(syntax)), Some(Ok(shapes))) = (self.syntax.get(), self.shapes.get()) {
+            readings.made(blob, syntax, shapes);
+        }
     }
 
     /// The file read as TOML the way `tomllib.load` reads it: the bytes must be UTF-8, and every
@@ -830,6 +868,15 @@ impl Corpus {
     /// ([`crate::cargo_answers`]); with None every run asks cargo.
     pub fn keeping(mut self, answers: Option<CargoAnswers>) -> Corpus {
         self.cargo_answers = answers;
+        self
+    }
+
+    /// The corpus with what the grammar reads of its files told by `readings`, and given to it
+    /// ([`crate::readings`]); with None every file is parsed.
+    pub fn reading(mut self, readings: Option<Arc<Readings>>) -> Corpus {
+        for file in &mut self.files {
+            file.readings.clone_from(&readings);
+        }
         self
     }
 
