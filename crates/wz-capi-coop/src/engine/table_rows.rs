@@ -244,6 +244,11 @@ mod tests {
             assert_eq!(at, end, "right after the table before it");
             end = at + bytes.next_multiple_of(wz_session_core::bounded::ARENA_ALIGN);
         };
+        #[cfg(wz_owes_answers)]
+        {
+            follows(span(rows.owed.rows));
+            follows(span(rows.owed.bytes));
+        }
         #[cfg(feature = "ticker")]
         follows(span(rows.jobs));
         #[cfg(feature = "replay-cache")]
