@@ -1308,14 +1308,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .map(|change| (entity, change)),
                 _ => None,
             };
-            let (told, change, key) = match &beside {
-                Some((entity, said)) => (*entity, said, Some(&change)),
-                None => (row, &change, None),
+            let key = match (&change, &beside) {
+                (Delta::Keyexpr(id, text), Some(_)) => Some(KeyMessage::Declared(*id, text)),
+                _ => None,
+            };
+            let (told, change) = match &beside {
+                Some((entity, said)) => (*entity, said),
+                None => (row, &change),
             };
             let wrote = match (change, peer_asks.asked(told, change)) {
                 (Delta::Unnamed, _) | (_, false) if key.is_some() => Wrote::Apart,
                 (Delta::Unnamed, _) | (_, false) => Wrote::Took,
-                _ => offer.change(read, change, key),
+                _ => offer.change(read, change, key.as_ref()),
             };
             let paired = key.is_some();
             match wrote {
@@ -3314,7 +3318,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         &mut self,
         read: &super::CoopTables<Abi>,
         change: &Delta<'_>,
-        key: Option<&Delta<'_>>,
+        key: Option<&KeyMessage<'_>>,
     ) -> Wrote {
         // A peer told of its own Interests' keys is told each by the change's own walk.
         #[cfg(feature = "interest-answer")]
@@ -3325,8 +3329,14 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         let beside = key.map(|key| Beside { key, apart: &apart });
         let (reach, wire, push_id) = (self.reach, self.wire, self.push_id);
         let sends_ended = &mut self.sends_ended;
-        let mut tell =
-            |delta: &Delta<'_>| reach.send(wire, Said::Change(delta, push_id), beside, sends_ended);
+        let mut tell = |delta: &Delta<'_>| {
+            reach.send(
+                wire,
+                Said::Change(Some(delta), push_id),
+                beside,
+                sends_ended,
+            )
+        };
         #[cfg(feature = "interest-answer")]
         let took = tell_face_by(
             &mut tell,

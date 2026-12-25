@@ -286,9 +286,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
             if key.is_none() || wrote != Wrote::Apart {
                 break wrote;
             }
-            if let Some(KeyMessage::Declared(id, text)) = key.take() {
-                change = Some(Change::Keyexpr(id, text));
-            }
+            key = None;
             pair = None;
         };
         match wrote {
