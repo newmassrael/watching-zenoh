@@ -708,6 +708,10 @@ const CHAIN: usize = 1 << (usize::BITS - 1);
 /// any holder reads them ([`ByteBuf::standing`]), where a lent one's stand until it is let go of.
 const STANDING: usize = 1 << (usize::BITS - 2);
 
+/// The most bytes a payload counts beside its marks, more than any object has. A longer length is
+/// refused where one is given: kept, its high bits would read as the marks.
+const LEN_MAX: usize = !(CHAIN | STANDING);
+
 /// The bytes of a table's count word, after which its pieces lie.
 const WORD: usize = core::mem::size_of::<usize>();
 
@@ -1871,6 +1875,24 @@ unsafe fn refuse_owned(dst: *mut z_owned_bytes_t) -> ZResult {
     Z_ERR_NULL
 }
 
+/// Refuse the bytes a door is given for an owned payload, slice or string, `dst` left null as
+/// [`refuse_owned`] leaves it: `Z_ERR_NULL` where there are none at `data`, and `Z_EINVAL` for a
+/// length past [`LEN_MAX`].
+///
+/// # Safety
+/// As [`refuse_owned`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn refuse_source(dst: *mut z_owned_bytes_t, data: *const u8) -> ZResult {
+    // SAFETY: the caller's.
+    let refused = unsafe { refuse_owned(dst) };
+    if data.is_null() {
+        refused
+    } else {
+        crate::result::Z_EINVAL
+    }
+}
+
 /// Fill `dst` with a payload holding each of `parts` one after another
 /// ([`ByteBuf::copy_of_parts`]). `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when there
 /// was no room for its bytes.
@@ -2190,57 +2212,53 @@ unsafe fn slice_from(
             NullSource::Counted => data.is_null() && len != 0,
             NullSource::Refused => data.is_null(),
         };
-        if refused {
-            // An owned value is left null, and a view as the caller had it.
-            return match mode.makes {
-                Makes::Bytes | Makes::Slice | Makes::String => refuse_owned(out.cast()),
-                Makes::SliceView | Makes::StringView => Z_ERR_NULL,
+        let makes = mode.makes;
+        if matches!(makes, Makes::SliceView | Makes::StringView) {
+            // A view refused is left as the caller had it.
+            if refused {
+                return Z_ERR_NULL;
+            }
+            // A slice's view and a string's are one layout of a start and a length.
+            *out.cast::<z_view_slice_t>() = z_view_slice_t {
+                _start: data,
+                _len: len,
+                _pad: [0usize; 2],
             };
+            return Z_OK;
+        }
+        if refused || len > LEN_MAX {
+            // SAFETY: the caller's: `out` is not null, so writable as the value made.
+            return unsafe { refuse_source(out.cast(), data) };
         }
         // A null source left here counts no bytes, so it is read as an empty one.
         let start = NonNull::new(data.cast_mut()).unwrap_or(NonNull::dangling());
-        // SAFETY: `len` readable bytes, the caller's, or none at a pointer that is not null.
-        let bytes = unsafe { core::slice::from_raw_parts(start.as_ptr(), len) };
         // A payload, a slice and a string are each stored by one body (`store_bytes`); a copy
         // and an alias are already of the form a slice or a string keeps, one piece from the start
         // of a block of its own.
-        let made = match (mode.makes, mode.copies) {
-            (makes @ (Makes::Bytes | Makes::Slice | Makes::String), true) => {
-                // SAFETY: the lent payload is let go before this returns, and `bytes` outlive it.
-                unsafe { ByteBuf::lent(bytes) }.copy_range(
-                    0,
-                    bytes.len(),
-                    matches!(makes, Makes::String),
-                )
-            }
-            (makes @ (Makes::Bytes | Makes::Slice | Makes::String), false) => {
-                // Bytes that no deleter releases take no block, and dropping the value does nothing.
-                if deleter.is_none() {
-                    // SAFETY: the caller's: `out` is the place of a payload, or of a slice or a
-                    // string, which lies as one, and the bytes live as long as any holder reads
-                    // them.
-                    unsafe {
-                        let made = bytes_from_static_buf(out.cast(), start.as_ptr(), len);
-                        // A slice's and a string's views read the extent as a length, so theirs is
-                        // marked as standing only once a payload takes it over
-                        // ([`ByteBuf::taken_over`]).
-                        if !matches!(makes, Makes::Bytes) {
-                            (*out.cast::<ByteBuf>()).extent = len;
-                        }
-                        return made;
-                    }
+        let made = if mode.copies {
+            // SAFETY: `len` readable bytes, the caller's, or none at a pointer that is not null.
+            let bytes = unsafe { core::slice::from_raw_parts(start.as_ptr(), len) };
+            // SAFETY: the lent payload is let go before this returns, and `bytes` outlive it.
+            unsafe { ByteBuf::lent(bytes) }.copy_range(
+                0,
+                bytes.len(),
+                matches!(makes, Makes::String),
+            )
+        } else if deleter.is_none() {
+            // Bytes that no deleter releases take no block, and dropping the value does nothing.
+            // SAFETY: the caller's: `out` is the place of a payload, or of a slice or a string,
+            // which lies as one, and the bytes live as long as any holder reads them.
+            unsafe {
+                let made = bytes_from_static_buf(out.cast(), start.as_ptr(), len);
+                // A slice's and a string's views read the extent as a length, so theirs is marked
+                // as standing only once a payload takes it over ([`ByteBuf::taken_over`]).
+                if !matches!(makes, Makes::Bytes) {
+                    (*out.cast::<ByteBuf>()).extent = len;
                 }
-                ByteBuf::aliased(start.as_ptr(), len, release)
+                return made;
             }
-            (Makes::SliceView | Makes::StringView, _) => {
-                // A slice's view and a string's are one layout of a start and a length.
-                *out.cast::<z_view_slice_t>() = z_view_slice_t {
-                    _start: data,
-                    _len: len,
-                    _pad: [0usize; 2],
-                };
-                return Z_OK;
-            }
+        } else {
+            ByteBuf::aliased(start.as_ptr(), len, release)
         };
         store_bytes(out.cast(), made)
     })
@@ -2349,12 +2367,14 @@ pub(crate) unsafe fn bytes_from_static_buf(
     if bytes.is_null() {
         return Z_ERR_NULL;
     }
-    let start = match NonNull::new(data.cast_mut()) {
-        Some(start) => start,
-        None if len == 0 => NonNull::dangling(),
-        // SAFETY: the caller's: `bytes` is not null, so writable as an owned payload.
-        None => return unsafe { refuse_owned(bytes) },
+    let (start, most) = match NonNull::new(data.cast_mut()) {
+        Some(start) => (start, LEN_MAX),
+        None => (NonNull::dangling(), 0),
     };
+    if len > most {
+        // SAFETY: the caller's: `bytes` is not null, so writable as an owned payload.
+        return unsafe { refuse_source(bytes, data) };
+    }
     // SAFETY: the caller's, both of the place and of the bytes. The tag word is cleared, as an owned
     // payload's is, and the payload lies in the words before it.
     unsafe {
@@ -5262,6 +5282,57 @@ mod slice_from_tests {
             assert!(held.block.is_none(), "a payload of them stands");
             z_slice_drop(z_slice_move(&mut slice));
             z_string_drop(z_string_move(&mut string));
+            z_bytes_drop(z_bytes_move(&mut bytes));
+        }
+    }
+
+    /// A length no object has is refused by every door that would count it, the value left null and
+    /// the buffer handed with a deleter let go of once; the longest a payload counts is kept whole.
+    /// Turned red by a length kept with its high bits read as the payload's marks.
+    #[test]
+    fn a_length_past_what_a_payload_counts_is_refused() {
+        use crate::platform::z_bytes_from_buf;
+
+        unsafe extern "C" fn let_go(_data: *mut c_void, context: *mut c_void) {
+            // SAFETY: the test hands its own counter.
+            unsafe { *context.cast::<usize>() += 1 };
+        }
+        let source = *b"abc";
+        let at = source.as_ptr().cast_mut();
+        let none = core::ptr::null_mut();
+        for len in [LEN_MAX + 1, usize::MAX - 1, usize::MAX] {
+            let mut gone = 0_usize;
+            let context = core::ptr::from_mut(&mut gone).cast::<c_void>();
+            let mut bytes = z_owned_bytes_t::null_value();
+            let mut slice = z_owned_slice_t::null_value();
+            let refused = crate::result::Z_EINVAL;
+            // SAFETY: each place is this frame's; no door reads a buffer it refuses the length of.
+            unsafe {
+                assert_eq!(
+                    z_bytes_from_buf(&mut bytes, at, len, Some(let_go), context),
+                    refused
+                );
+                assert_eq!(
+                    z_slice_from_buf(&mut slice, at, len, Some(let_go), context),
+                    refused
+                );
+                assert_eq!(*context.cast::<usize>(), 2, "each buffer let go of once");
+                assert_eq!(z_bytes_from_buf(&mut bytes, at, len, None, none), refused);
+                assert_eq!(z_slice_from_buf(&mut slice, at, len, None, none), refused);
+                assert_eq!(z_slice_copy_from_buf(&mut slice, at, len), refused);
+                assert_eq!(
+                    crate::platform::z_bytes_from_static_buf(&mut bytes, at, len),
+                    refused
+                );
+                assert!(!z_internal_bytes_check(&bytes), "no payload is made");
+                assert!(!z_internal_slice_check(&slice), "nor a slice");
+            }
+        }
+        let mut bytes = z_owned_bytes_t::null_value();
+        // SAFETY: as above; nothing reads the bytes, whose length alone is asked.
+        unsafe {
+            assert_eq!(z_bytes_from_buf(&mut bytes, at, LEN_MAX, None, none), Z_OK);
+            assert_eq!(z_bytes_len(z_bytes_loan(&bytes)), LEN_MAX);
             z_bytes_drop(z_bytes_move(&mut bytes));
         }
     }
