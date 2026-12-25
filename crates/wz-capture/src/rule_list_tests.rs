@@ -13,14 +13,18 @@
 //! matched), and not timed: they stay the same when a thousand rules the key
 //! does not reach stand beside the one it does.
 
+#[cfg(feature = "filter-wildcards")]
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_session_core::keyexpr_match::keyexpr_matches;
 
+#[cfg(feature = "filter-wildcards")]
 use crate::payload::formats::FormatMap;
-use crate::rule_list::{work, RuleList};
+#[cfg(feature = "filter-wildcards")]
+use crate::rule_list::work;
+use crate::rule_list::RuleList;
 
 /// The scan: the first rule whose pattern covers `keyexpr` and whose value
 /// `accept` takes.
@@ -150,6 +154,7 @@ fn the_first_declared_rule_wins_whatever_the_tree_meets_first() {
 /// The rules a test list holds before the one the key falls to: literal keys,
 /// a wildcard over one chunk and a wildcard over many, each a family the key
 /// meets no member of.
+#[cfg(feature = "filter-wildcards")]
 fn families(others: usize) -> [Vec<String>; 3] {
     let family = |shape: &dyn Fn(usize) -> String| {
         let mut rules: Vec<String> = (1..=others).map(shape).collect();
@@ -164,6 +169,7 @@ fn families(others: usize) -> [Vec<String>; 3] {
 }
 
 /// The steps finding the rule of `demo/e2e/x` takes in each family.
+#[cfg(feature = "filter-wildcards")]
 fn steps_in_each_family(others: usize) -> Vec<u64> {
     families(others)
         .iter()
@@ -177,6 +183,7 @@ fn steps_in_each_family(others: usize) -> Vec<u64> {
         .collect()
 }
 
+#[cfg(feature = "filter-wildcards")]
 #[test]
 fn the_steps_to_a_keys_rule_do_not_grow_with_the_rules() {
     let one = steps_in_each_family(1);
@@ -188,6 +195,7 @@ fn the_steps_to_a_keys_rule_do_not_grow_with_the_rules() {
 
 /// The declarations ask their list, so the rule of a key costs a format map the
 /// steps it costs the list, however many rules there are.
+#[cfg(feature = "filter-wildcards")]
 #[test]
 fn a_format_maps_rule_of_a_key_takes_the_same_steps_beside_many_rules() {
     let steps = |others: usize| {

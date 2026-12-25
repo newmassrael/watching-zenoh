@@ -896,6 +896,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/takes.rs` | excluded: test | The call each release of a hold of the host's lock makes, which a test that counts the holds an operation costs names; compiled only with the `count-takes` feature, which a test build turns on and no library a program links carries (`lib.rs`). |
 | `crates/wz-host-sync/src/turn.rs` | S9 | |
 | `crates/wz-host-sync/src/unix.rs` | S9 | |
+| `crates/wz-host-sync/src/unix/pairs.rs` | S9 | |
+| `crates/wz-host-sync/src/unix/timespec.rs` | S9 | |
 | `crates/wz-host-sync/src/windows.rs` | S9 | |
 | `crates/wz-host-sync/src/wipe.rs` | S9 | |
 | `crates/wz-host-sync/src/word.rs` | excluded: test | The words of the crate's own locks: `core`'s atomics re-exported in every build but the `model` feature's, whose wrappers tell the model checker (`model.rs`) of each access, a test build's alone; no logic of its own in a library a program links. |

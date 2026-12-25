@@ -177,7 +177,8 @@ port's commit against the whole script. It follows five rules, in this order.
    `--selftest --check` too, is held to `READS`, which covers the selftest as well. The plan reads
    it the same way (`lane_digest._selftest_alone`), so a word it cannot read beside the mode (a
    redirection's descriptor, an expansion) keys the run by `READS`. The run over this repository
-   (`over_this_repository::<module>`) prints the declaration that covers the selftest alone.
+   (`reads_only_what_it_declares::<module>`) prints the declaration that covers the selftest alone.
+   Its `ok` is no verdict on the tree: a gate that refuses the tree passes it, and says so on stderr.
 
 ## Patterns the backtracking VM still runs
 

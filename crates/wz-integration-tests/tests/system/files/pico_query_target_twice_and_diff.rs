@@ -102,6 +102,7 @@ fn target_told(said: &[u8]) -> Option<u64> {
 /// answer it as zenoh-pico's header promises, and tells it nothing on zenoh-pico, whose body writes
 /// the default target into every Request. A get of the default says nothing on both. Turned red by
 /// either library writing another target.
+// wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::{AnswerFile, AnswerKind, PicsProforma, WZ_CONFIG};
+use crate::{AnswerFile, AnswerKind, CitedAnswers, PicsProforma, WZ_CONFIG};
 
 /// The committed pin of the protocol facts, `crates/wz-conformance-suite/facts_pin.toml`.
 pub const FACTS_PIN: &str = include_str!("../facts_pin.toml");
@@ -429,6 +429,37 @@ pub fn answer(
     Ok(out)
 }
 
+/// The PICS of the implementation `answers` is of, by item id: a value it reads from its
+/// configuration is the PIXIT item's to state ([`resolve()`]).
+///
+/// Refused: a row the proforma has no item for, an answer the item does not take, and a row that
+/// answers in none of the ways.
+pub fn answer_cited(
+    proforma: &PicsProforma,
+    answers: &CitedAnswers,
+) -> Result<BTreeMap<String, PicsAnswer>, String> {
+    let mut out = BTreeMap::new();
+    for row in &answers.answers {
+        let item = proforma
+            .items
+            .iter()
+            .find(|i| i.id == row.item)
+            .ok_or_else(|| format!("{} is no PICS item", row.item))?;
+        let value = match (&row.answer, &row.pixit) {
+            (Some(word), None) if item.takes(word) => worded(item.answer, word),
+            (Some(word), None) => {
+                return Err(format!("{}: {word} is no answer the item takes", row.item))
+            }
+            (None, Some(pixit)) => Some(PicsAnswer::Configured(pixit.clone())),
+            _ => None,
+        };
+        let value =
+            value.ok_or_else(|| format!("{}: the row answers in none of the ways", row.item))?;
+        out.insert(row.item.clone(), value);
+    }
+    Ok(out)
+}
+
 /// `pics` with each configured answer replaced by the value one test environment's PIXIT states
 /// for it (`pixit`, by PIXIT item id).
 ///
@@ -673,6 +704,41 @@ mod tests {
             c["T-BATCH-UNICAST"],
             PicsAnswer::Configured("X-IUT-BATCH-UNICAST".into())
         );
+    }
+
+    #[test]
+    fn a_cited_answer_file_answers_every_item() {
+        let (pics, _, _) = committed();
+        let cited = CitedAnswers::committed().unwrap();
+        let of = |name| &cited.iter().find(|(file, _)| *file == name).unwrap().1;
+        let zenoh = answer_cited(&pics, of("answers/zenoh.toml")).unwrap();
+        assert_eq!(zenoh.len(), pics.items.len());
+        assert_eq!(zenoh["T-ROLE-ROUTER"], PicsAnswer::Support(true));
+        assert_eq!(zenoh["T-FSN-RES"], PicsAnswer::Value("32".into()));
+        assert_eq!(
+            zenoh["T-LEASE"],
+            PicsAnswer::Configured("X-IUT-LEASE".into())
+        );
+        let pico = answer_cited(&pics, of("answers/zenoh-pico.toml")).unwrap();
+        assert_eq!(pico["T-ROLE-ROUTER"], PicsAnswer::Support(false));
+    }
+
+    #[test]
+    fn a_cited_row_that_answers_nothing_the_item_takes_is_refused() {
+        let (pics, _, _) = committed();
+        let refused = |edit: &dyn Fn(&mut crate::CitedAnswer)| {
+            let (_, mut answers) = CitedAnswers::committed().unwrap().remove(0);
+            edit(&mut answers.answers[0]);
+            answer_cited(&pics, &answers).unwrap_err()
+        };
+        let unknown = refused(&|row| row.item = "T-NONE".into());
+        assert_eq!(unknown, "T-NONE is no PICS item");
+        let maybe = refused(&|row| row.answer = Some("maybe".into()));
+        assert!(maybe.contains("maybe is no answer the item takes"));
+        let silent = refused(&|row| row.answer = None);
+        assert!(silent.contains("answers in none of the ways"), "{silent}");
+        let both = refused(&|row| row.pixit = Some("X-IUT-LEASE".into()));
+        assert!(both.contains("answers in none of the ways"), "{both}");
     }
 
     #[test]

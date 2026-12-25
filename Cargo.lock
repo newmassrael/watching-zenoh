@@ -5161,6 +5161,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+ "wz-host-test-support",
  "wz-test-panics",
 ]
 
@@ -5201,6 +5202,7 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-command-seal",
+ "wz-conformance-suite",
  "wz-conformance-ut",
  "wz-conformance-ut-c",
  "wz-host-net",
