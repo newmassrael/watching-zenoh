@@ -515,6 +515,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Whether the session gossips, and so holds a face's sends back behind the lists it owes.
+    #[cfg(all(wz_send_waits, not(wz_one_link), not(wz_told_at_once)))]
+    pub(super) fn gossips(&self) -> bool {
+        self.live()
+            .is_some_and(|live| live.0.engine.gossip.is_some())
+    }
+
     /// Carry out what the session's gossip answered, with no face's slot held
     /// (`Self::session_turn`): each node it names that no face holds and no dial is under way to
     /// dialled at the first of its locators the session begins a dial to, and, where nothing is kept
