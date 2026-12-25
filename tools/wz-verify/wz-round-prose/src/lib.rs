@@ -105,7 +105,7 @@ mod tests {
     fn a_round_that_cites_a_line_the_tree_lacks_is_refused() {
         let dir = wz_corpus::scratch::TempDir::new("wz-round-prose-").expect("a directory");
         let at = |name: &str, text: &str| {
-            let path = dir.path().join(name);
+            let path = dir.path.join(name);
             std::fs::write(&path, text).expect("a file of the test");
             path.to_str().expect("a UTF-8 path").to_string()
         };
