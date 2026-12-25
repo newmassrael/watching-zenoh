@@ -109,12 +109,17 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   lanes of `postsubmit_forms.LANES` (E19, zenoh on the cooperative engine;
   C0s; C0wv, the tests of
   `tools/wz-verify` and each gate held to its reads; E, zenoh-pico's programs and the
-  conformance suite's upper tester against wz's pico library), each by what it reads, in the set
+  conformance suite's upper tester against wz's pico library; C1ut, the suite's upper testers
+  above every library; Z8c, upstream's own tests over the cooperative engine, whose report comes
+  back beside the answer; C1zen and C1cap, the shards Layer C1 leaves out), each by what it
+  reads, in the set
   `[checks.postsubmit-lanes]`, one turn at a time. `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
   line names each red gate. `[checks.postsubmit-legs]`
   judges the test legs of C1bnl, and between 01:00 and 07:00 in Korea as many of
-  those that owe an answer as the night has hours for. bx keeps the answers with
+  those that owe an answer as the night has hours for. `[checks.postsubmit-rest]` goes
+  round the other lanes that the hosted night does not run, the longest unjudged first
+  (`docs/verdicts-in-the-fleet.md` § 8). bx keeps the answers with
   the queue's record, and `scripts/land.sh` prints what is red there after
   each submission, as `--status` does: each red unit of either set with the
   landings since it last passed and the item and branch of each, of a form
@@ -466,14 +471,15 @@ gh api "repos/{owner}/{repo}/actions/artifacts/$id/zip" > owed.zip && unzip -p o
 for all of them: zenohd per version (`scripts/lib/oracle_store.py`) and
 `sce-codegen` per SCE source state, `build-sce.sh` digest and toolchain
 (`<store>/sce-codegen/<rev>-<dirty>-<recipe>-<toolchain>/`, "The store" in
-`scripts/lib/sce-codegen-oracle.sh`). A new worktree, or a build machine's copy
+`scripts/lib/sce-codegen-store.sh`). A new worktree, or a build machine's copy
 of the tree, at a pin another checkout built runs that binary instead of
 building it again; both doors still grade its stamp against the tree. A
 `vendor/sce` with local changes is built in its checkout only. Remove an
 entry to have it built again. `bx.toml`'s `[view] shared` names the
 `sce-codegen` part so the slots of a build machine share it. The landing's
-regeneration takes neither generator from a store: bx makes each once for the
-fleet (`[actions.sce-codegen]`, `[actions.codec-gen]`) and lays it in the copy.
+regeneration takes no program from a store and compiles none: bx makes each once
+for the fleet (`[actions.sce-codegen]`, `[actions.codec-gen]`, `[actions.xtask]`)
+and lays it in the copy.
 
 ### Attributing a kit image's size change
 

@@ -46,8 +46,8 @@ use crate::reliability::Reliability;
 use crate::sample::QosLevel;
 use crate::sink::{FanOut, SampleDelivery, SampleRef};
 use crate::wireexpr_resolve::{
-    resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, KeyAt, KeyexprOut,
-    KeyexprPastBound, KeyexprRow, ViewedParts,
+    planned_row_of, resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, KeyAt,
+    KeyexprOut, KeyexprPastBound, KeyexprRow, ViewedParts,
 };
 
 /// Why a Push read in place is delivered through its owned projection instead.
@@ -88,7 +88,7 @@ pub type LentPush<'s> = Result<Option<SampleRef<'s>>, OwedToProjection>;
 /// the fallback for a Put whose payload is sliced.
 ///
 /// [`PublicationBody::lent`]: crate::network_message::PublicationBody::lent
-fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
+fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'f>>, Fallback> {
     match push.body().lent() {
         Ok(body) => Ok(body),
         #[cfg(feature = "pubsub-put")]
@@ -102,7 +102,7 @@ fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f
 /// [`lent_body`], and the fallback for a Push that carries a timestamp stack, which the
 /// delivering node adds to: what every lend of a Push reads before its key. The Push's own chain
 /// is not walked: what is read of it the view kept as its read decoded it.
-fn lent_body_of<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
+fn lent_body_of<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'f>>, Fallback> {
     let body = lent_body(push)?;
     #[cfg(feature = "pubsub-ts-stack")]
     if body.is_some() && push.ts_stack() {
@@ -126,7 +126,7 @@ fn placed<'s, 'a: 's, E>(
 /// back, `own` being its zid. It never refuses: its answer has the caller's own type, so the sample is written once, where it is read,
 /// and moved by no caller.
 fn sample_of<'s, E>(
-    body: LentBody<'s, '_>,
+    body: LentBody<'s>,
     keyexpr: &'s str,
     held: Option<&'s crate::key_arena::KeyRef>,
     origin: PushOrigin,
@@ -150,7 +150,7 @@ fn sample_of<'s, E>(
         None
     };
     #[cfg(feature = "pubsub-source-info")]
-    let source_info = crate::sample::source_info_of_entry(body.source_info);
+    let source_info = body.source_info.and_then(crate::sample::SourceRef::read);
     #[cfg(not(feature = "pubsub-source-info"))]
     let source_info: Option<crate::sample::SourceRef<'s>> = {
         let _ = body.source_info;
@@ -174,18 +174,8 @@ fn sample_of<'s, E>(
         payload_cell: None,
         qos,
         attachment: body.attachment,
-        encoding: body.encoding.map(|encoding| {
-            (
-                encoding.packed_id,
-                encoding
-                    .schema
-                    .as_option()
-                    .map(|schema| schema.into_inner().as_slice()),
-            )
-        }),
-        timestamp: body
-            .timestamp
-            .map(|ts| (ts.time, ts.zid.into_inner().as_slice())),
+        encoding: body.encoding(),
+        timestamp: body.timestamp().map(|ts| (ts.time, ts.zid)),
         source_info,
         // A message is read in place only off a link, so it was routed to this node.
         #[cfg(feature = "pubsub-ts-stack")]
@@ -207,29 +197,34 @@ fn sample_of<'s, E>(
         plain: false,
         #[cfg(feature = "pubsub-ts-stack")]
         ts_stack: None,
-        ..SampleRef::new(keyexpr, body.payload, body.kind, reliability)
+        ..SampleRef::new(keyexpr, body.payload(), body.kind(), reliability)
     }))
 }
 
 /// What its set lends of the peer's aliases and interests, to write: each operation lent the
 /// set's key handle.
 impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
-    /// The key `parts` name on the peer's link, as [`Self::lend_in_place_apart`] reads a Push's, into
-    /// `key` wherever it does not lie in the frame, with its delivery plan in `plan`: for a reader that
-    /// knows the rest of the Push by its bytes ([`super::RepeatedPush::renamed_by`]). `None` for a key
-    /// no delivery is made of, or one past the row it is composed in, which the read of the whole Push
-    /// drops or counts.
-    pub fn key_in_place<'r, L: LocalSubscribers>(
+    /// The key `parts` name on the peer's link, as [`Self::lend_in_place_apart`] reads a Push's, told to
+    /// `told` where it lies, with its delivery plan in `plan`: for a reader that knows the rest of the
+    /// Push by its bytes ([`super::RepeatedPush::renamed_by`]) and keeps the key itself. What `told`
+    /// answers; `None`, told nothing, for a key no delivery is made of, or one past the row it is composed
+    /// in, which the read of the whole Push drops or counts.
+    pub fn key_in_place<L: LocalSubscribers, R>(
         &self,
         subs: &L,
-        parts: &ViewedParts<'r>,
-        key: &'r mut KeyexprRow,
+        parts: &ViewedParts<'_>,
         plan: &mut Option<crate::session_tables::Planned>,
-    ) -> Option<&'r str> {
+        told: impl FnOnce(&str) -> R,
+    ) -> Option<R> {
         let (table, keys) = self.shared().parts();
-        SubscriberPeer::key_apart(&table.naming, keys, subs, parts, 0, key, plan)
-            .ok()
-            .flatten()
+        let spaces = table.naming.spaces(keys).from_sender(0);
+        if let Some((key, kept)) = planned_row_of(parts, &spaces) {
+            *plan = kept.and_then(|kept| subs.read_plan(key, kept));
+            return Some(told(key));
+        }
+        let mut row = KeyexprRow::new_static();
+        let key = SubscriberPeer::key_apart(&table.naming, keys, subs, parts, 0, &mut row, plan);
+        key.ok().flatten().map(told)
     }
 
     /// Lend a Push the in-place receive path read: the sample its subscribers are handed, over the
@@ -503,7 +498,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         sender: u64,
         key: &'r mut KeyexprRow,
         plan: &mut Option<crate::session_tables::Planned>,
-    ) -> Result<Option<(LentBody<'r, 'f>, &'r str)>, Fallback> {
+    ) -> Result<Option<(LentBody<'f>, &'r str)>, Fallback> {
         let Some(body) = lent_body_of(push)? else {
             return Ok(None);
         };

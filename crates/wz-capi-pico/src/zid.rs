@@ -305,10 +305,13 @@ unsafe fn enumerate_peers(
 #[no_mangle]
 pub unsafe extern "C" fn z_id_to_string(id: *const z_id_t, out: *mut z_owned_string_t) -> ZResult {
     crate::ffi::guarded(|| {
-        if id.is_null() || out.is_null() {
+        if out.is_null() {
             return Z_ERR_NULL;
         }
-        store_owned_string(out, &zid_hex(&(*id).id))
+        let Some(id) = id.as_ref() else {
+            return crate::bytes::refuse_owned(out.cast());
+        };
+        store_owned_string(out, &zid_hex(&id.id))
     })
 }
 

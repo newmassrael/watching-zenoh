@@ -1498,6 +1498,8 @@ impl ReplyReceive {
 // path lends ([`IterationEvent::InPlace`]).
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
 mod in_place;
+#[cfg(wz_asked_replies)]
+pub(crate) use in_place::ReplyAsk;
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
 pub use in_place::{lend_response, LentReply, LentResponse, ReplyRoom};
 

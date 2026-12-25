@@ -78,6 +78,16 @@ pub const DEFERRED: &[(&str, &str)] = &[
         ),
     ),
     (
+        "lock_resolve.py",
+        concat!(
+            "It is a library and grades nothing: how a Cargo.lock is read and resolved ",
+            "from the crates it pins. The two programs that resolve by it, ",
+            "`scripts/lib/derived_merge.py` and `scripts/lib/cargo_locks.py`, run it in their ",
+            "`--selftest` and `--check`, each a leg of Layer C0. It names `Cargo.lock`, which ",
+            "a round may move, so it is fed by what a round changes.",
+        ),
+    ),
+    (
         "rocksdb_engine.py",
         concat!(
             "R2806 -- it provisions and verifies the native RocksDB engine the ",

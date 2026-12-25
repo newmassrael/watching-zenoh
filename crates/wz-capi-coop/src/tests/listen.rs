@@ -6560,16 +6560,28 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
                 refused, 0,
                 "CONTROL: seed {seed:#x}: {side}: an answer was refused"
             );
-            // What the open and the declarations left owed is settled by the first trips: the
-            // first that turns no face whole begins the steady run.
+            // What the open and the declarations left owed is settled by the first trips; the first
+            // Push is read whole under the session's lock, and the second tells its key under it, once
+            // (`Session::name_repeat`). The first steady trip begins the steady run.
             let Some(settled) = trips[..SETTLING]
                 .iter()
-                .position(|(work, _)| work.turns == 0)
+                .position(|(work, _)| *work == ONE_TRIP)
             else {
+                let unsteady: Vec<Work> = trips.iter().map(|(work, _)| *work).collect();
                 panic!(
-                    "seed {seed:#x}: {side}: each of {SETTLING} round trips turned a face whole"
+                    "seed {seed:#x}: {side}: none of {SETTLING} round trips was steady: \
+                     {unsteady:?}"
                 );
             };
+            let unsteady = trips[..settled]
+                .iter()
+                .filter(|(work, _)| work.turns == 0)
+                .count();
+            assert!(
+                unsteady <= 2,
+                "seed {seed:#x}: {side}: {unsteady} trips that turned no face whole cost more than a \
+                 steady one"
+            );
             for (n, (work, rest)) in trips[settled + 1..settled + 1 + TRIPS].iter().enumerate() {
                 assert_eq!(*work, ONE_TRIP, "seed {seed:#x}: {side}: trip {n}");
                 assert_eq!(

@@ -1833,9 +1833,11 @@ pub(super) fn departure_causes(
 /// answers it, where no borrow of the simulation reaches: inside what a test set at a point of the
 /// close.
 #[cfg(all(
-    feature = "transport-multilink",
-    feature = "listen",
-    feature = "connectivity"
+    feature = "push",
+    feature = "connectivity",
+    wz_joins_apart,
+    wz_face_places,
+    debug_assertions
 ))]
 pub(super) fn tapped_beside() -> StreamTap {
     WORLD
@@ -3394,7 +3396,7 @@ fn owners_made_by(pool: PoolKey) -> Vec<Box<dyn DrivenOwner>> {
 
 /// Whether a link of this thread's world is lending a datagram now: what a callback asks to know
 /// that it runs under its link's receive.
-#[cfg(all(feature = "push", feature = "queryable"))]
+#[cfg(all(feature = "queryable", any(feature = "push", feature = "query")))]
 pub(super) fn link_lends() -> bool {
     WORLD.with(|world| world.lending.get())
 }
