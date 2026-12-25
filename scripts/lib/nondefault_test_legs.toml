@@ -4600,7 +4600,8 @@
 "wz-capi-pico:--test-target=it:a33780ce unstable-api" = ""
 
 # The target `system`, whose tests' subject is the host itself, whole: its files, its harness and
-# the port it takes, in the build of the leg `link_settings::` below, whose door its file reads.
+# the port it takes, in the build of the leg `link_settings::` below, whose door one file reads. The
+# other, the pages an open writes, is read in the leg `session_memory` too, whose build has no pool.
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4" = "wz-capi-pico|hook|--test-target=wz_capi_pico_system|"
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 app-transport" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 config-drive" = ""
@@ -6116,7 +6117,7 @@
 # (`link-times`): the door's unit
 # tests, the integration file that reads it on the wire (`files::link_settings::` of `it`) in the
 # simulated world, whose doors it needs, and the one of a session over both stacks on the host's
-# sockets (`files::link_settings::` of `system`), both targets built with `object-pool`. The one
+# sockets (`files::link_settings::` of `system`), both built with `object-pool`. The one
 # filter names all three.
 "wz-capi-pico:link_settings:::b81a045f" = "wz-capi-pico|hook|link_settings::|"
 "wz-capi-pico:link_settings:::b81a045f app-transport" = ""
