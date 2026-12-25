@@ -1,6 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-
-"C1af shm_auth_segment :: wz-shm-host|src/lib.rs|shm_auth_segment::tests::a_chunk_is_kept_until_the_peer_acknowledges_it_and_not_after" = ""

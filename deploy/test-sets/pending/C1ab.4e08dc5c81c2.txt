@@ -1,7 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-
-"C1ab locator :: wz-session-core|src/lib.rs|locator::tests::no_print_of_a_locator_holds_its_key" = ""
-"C1ab locator :: wz-session-core|src/lib.rs|locator_grammar::tests::a_build_reads_rows_where_it_reads_a_key_of_one" = ""
