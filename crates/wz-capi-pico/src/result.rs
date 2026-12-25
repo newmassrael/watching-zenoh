@@ -198,7 +198,7 @@ pub const Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN: ZResult = code(ResultKind::Locato
 /// `listen-set` more than the build's `MAX_LISTENS`, or whose every
 /// connect locator is one pico's reading of a locator refuses
 /// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`); and a `z_scout`
-/// whose group locator is no `udp/` address. Matches
+/// whose group locator is no `udp/` address, or names an interface no socket opens on. Matches
 /// pico `_Z_ERR_CONFIG_LOCATOR_INVALID`
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
 /// `_Z_ERR_CONFIG_LOCATOR_INVALID = -91,`).
@@ -228,8 +228,9 @@ pub const Z_ERR_CONFIG_INVALID_MODE: ZResult = code(ResultKind::ModeInvalid);
 pub const Z_ERR_TRANSPORT_NOT_AVAILABLE: ZResult = code(ResultKind::NoTransport);
 
 /// Open-debt item 911 (found on the way) — a `z_open` whose listen or connect link could not be
-/// opened. Matches pico `_Z_ERR_TRANSPORT_OPEN_FAILED` (`utils/result.h`), which its link
-/// answers when the link it took does not open (`vendor/zenoh-pico/src/link/link.c` @
+/// opened, and a `z_scout` of a host with no interface to ask by. Matches pico
+/// `_Z_ERR_TRANSPORT_OPEN_FAILED` (`utils/result.h`), which its link answers when the link it took
+/// does not open (`vendor/zenoh-pico/src/link/link.c` @
 /// `ret = _Z_ERR_TRANSPORT_OPEN_FAILED;`; MEASURED on the real library: a listen on a port held
 /// elsewhere, a client connect to a port nobody listens on).
 pub const Z_ERR_TRANSPORT_OPEN_FAILED: ZResult = code(ResultKind::OpenFailed);

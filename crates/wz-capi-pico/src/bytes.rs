@@ -4369,8 +4369,9 @@ pub(crate) mod block_tests {
     }
 
     /// The contiguous view answers a payload of one piece where it lies and an empty one with an
-    /// empty view, and refuses a chain, as zenoh-pico refuses a payload of more than one slice.
-    /// Turned red by a view of a chain's first piece.
+    /// empty view, and refuses a chain, as zenoh-pico refuses a payload of more than one slice, with
+    /// the view emptied. Turned red by a view of a chain's first piece, or one the refusal left as
+    /// it was.
     #[cfg(feature = "unstable-api")]
     #[test]
     fn the_contiguous_view_refuses_a_chain() {
@@ -4378,22 +4379,24 @@ pub(crate) mod block_tests {
         chain
             .append(ByteBuf::copy_of(b"cd").expect("room"))
             .expect("room");
-        let mut view = z_view_slice_t {
-            _start: core::ptr::null(),
-            _len: 7,
-            _pad: [0; 2],
-        };
+        let mark = b"x";
         // SAFETY: values this test owns, each dropped once; the view does not outlive its payload.
         unsafe {
             for (buf, answer, len) in [
-                (chain.finish(), crate::result::Z_EINVAL, 7),
+                (chain.finish(), crate::result::Z_EINVAL, 0),
                 (ByteBuf::copy_of(b"one").expect("room"), Z_OK, 3),
                 (ByteBuf::new(), Z_OK, 0),
             ] {
                 let mut owned = z_owned_bytes_t::null_value();
                 assert_eq!(store_bytes(&mut owned, Ok(buf)), Z_OK);
+                let mut view = z_view_slice_t {
+                    _start: mark.as_ptr(),
+                    _len: 7,
+                    _pad: [0; 2],
+                };
                 let rc = z_bytes_get_contiguous_view(z_bytes_loan(&owned), &mut view);
                 assert_eq!((rc, view._len), (answer, len));
+                assert_eq!(view._start.is_null(), len == 0);
                 z_bytes_drop(z_bytes_move(&mut owned));
             }
         }

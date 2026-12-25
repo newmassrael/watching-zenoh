@@ -23,5 +23,6 @@
     <data id="congestion" sce:type="optional&lt;enum:TmpReqPublisherDeclareCongestion&gt;" sce:direction="in"/>
     <data id="express" sce:type="optional&lt;bool&gt;" sce:direction="in"/>
     <data id="reliability" sce:type="optional&lt;enum:TmpReqPublisherDeclareReliability&gt;" sce:direction="in"/>
+    <data id="advanced" sce:type="optional&lt;bool&gt;" sce:direction="in"/>
   </datamodel>
 </scxml>

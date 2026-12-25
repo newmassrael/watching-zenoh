@@ -432,6 +432,27 @@ impl TokenNews {
         self.link
     }
 
+    /// Hold the token `body` declares, which the rows of its peer refused, over the face of `link`:
+    /// whether it names a key. It is no news, as its retraction names no row and its going cannot be
+    /// told, so a caller tells it to nothing that counts the tokens present.
+    #[cfg(feature = "codec-declare")]
+    pub fn hold_refused<PS: Storage, OS: Storage>(
+        &mut self,
+        body: &DeclareVariant<'_>,
+        peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
+        historical: bool,
+        link: FaceLink,
+        composed: KeyexprOut<'_>,
+    ) -> bool {
+        let DeclareVariant::CodecZenohDeclToken(decl) = body else {
+            return false;
+        };
+        match resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, composed) {
+            Ok(Some(key)) => self.write(Holding::Gained, key, decl.id, historical, link),
+            _ => false,
+        }
+    }
+
     /// Hold the news of the token `token_id` on `keyexpr`, which came over the face of `link`:
     /// whether the key fits, which a key the peer's table held or a resolver composed in a buffer
     /// of the same bound always does.
