@@ -2212,13 +2212,12 @@ pub(crate) struct LiveSettings {
     pub(crate) retry: crate::publication::zext_retry_t,
 }
 
-/// All a write of a publisher's carries, which holds what its body is read from until it is let go
-/// ([`WriteFilter::filled`]).
+/// What a write of a publisher's goes with beside its body, which holds what that body is read from
+/// until it is let go ([`WriteFilter::filled`]).
 #[must_use]
-struct Filled<'a, 'h> {
+struct Filled<'h> {
     /// The publisher's levels, read with what the body took of it.
     levels: QosLevels,
-    body: WriteBody<'a>,
     /// The retry of each of its writes, none for a publisher that retries none.
     #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
@@ -2228,7 +2227,7 @@ struct Filled<'a, 'h> {
     _engine: core::marker::PhantomData<&'h crate::session::EngineHold>,
 }
 
-impl<'a> Filled<'a, '_> {
+impl Filled<'_> {
     /// Whether the publisher retries its writes, which only options state.
     fn retries(&self) -> bool {
         #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
@@ -2241,11 +2240,13 @@ impl<'a> Filled<'a, '_> {
         }
     }
 
-    /// Lay the write over `opts`, where they lie: its body's members each where `opts` hold none,
-    /// its levels over theirs, and the publisher's retry where they state none. `opts` are read no
-    /// more once this is let go.
-    fn lay(&self, opts: &mut PublishOptions<'a>) {
-        self.body.clone().lay_under(opts);
+    /// Lay the write over `opts`, where they lie: the members of its body, taken out of `place`,
+    /// each where `opts` hold none, its levels over theirs, and the publisher's retry where they
+    /// state none. `opts` are read no more once this is let go.
+    fn lay<'a>(&self, place: &mut Option<WriteBody<'a>>, opts: &mut PublishOptions<'a>) {
+        if let Some(body) = place.take() {
+            body.lay_under(opts);
+        }
         self.levels.apply(opts);
         #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
         {
@@ -2458,11 +2459,12 @@ impl WriteFilter {
         &'a self,
         engine: &'h crate::session::EngineHold,
         opts: &mut PublishOptions<'a>,
-    ) -> Result<Filled<'a, 'h>, ZResult> {
+    ) -> Result<Filled<'h>, ZResult> {
         let mut own = WriteBody::of_kind(opts.kind);
         own.timestamp = opts.timestamp.take();
-        let filled = self.filled(engine, Some(&own))?;
-        filled.lay(opts);
+        let mut own = Some(own);
+        let filled = self.filled(engine, &mut own)?;
+        filled.lay(&mut own, opts);
         Ok(filled)
     }
 
@@ -2496,35 +2498,33 @@ impl WriteFilter {
         Ok(())
     }
 
-    /// `body` with what the publisher sends each write with laid under it ([`Self::fill`]), and what
-    /// else each rides by, its word and its record read once, so the write is sent wholly with the
-    /// settings before a change or wholly with those after it. `None` is a put of its payload alone.
+    /// Lay what the publisher sends each write with under the body in `place`, where it lies
+    /// ([`Self::fill`]), a put of its payload alone where none does yet, and answer what else each
+    /// rides by, its word and its record read once, so the write is sent wholly with the settings
+    /// before a change or wholly with those after it. The body is read no more once the answer is
+    /// let go.
     // Out of line: a write of a publisher that sends nothing of its own holds none of it.
     #[inline(never)]
     fn filled<'a: 'h, 'h>(
         &'a self,
         engine: &'h crate::session::EngineHold,
-        body: Option<&WriteBody<'a>>,
-    ) -> Result<Filled<'a, 'h>, ZResult> {
+        place: &mut Option<WriteBody<'a>>,
+    ) -> Result<Filled<'h>, ZResult> {
         #[cfg(feature = "publisher-settings")]
         let (sends, metadata) = self.sending(engine);
         #[cfg(feature = "publisher-settings")]
         let bits = sends.bits;
         #[cfg(not(feature = "publisher-settings"))]
         let bits = self.bits(engine);
-        let mut body = body
-            .cloned()
-            .unwrap_or(const { WriteBody::of_kind(SampleKind::Put) });
         self.fill(
             engine,
             bits,
             #[cfg(feature = "publisher-settings")]
             &metadata,
-            &mut body,
+            place.get_or_insert(const { WriteBody::of_kind(SampleKind::Put) }),
         )?;
         Ok(Filled {
             levels: bits.levels(),
-            body,
             #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
             retry: crate::publish_retry::retry_of(sends.retry),
             #[cfg(feature = "publisher-settings")]
@@ -2591,9 +2591,10 @@ impl WriteFilter {
     /// `!_z_write_filter_active(&pub->_filter)`). A session that holds a multicast group sends
     /// whatever the filter says, as upstream's multicast transport does.
     ///
-    /// The one body of every write through a publisher's doors: `body` is what it brings after its
-    /// key (`None` for a put of its payload alone) and `stated` what it states beside. What the
-    /// publisher sends each write with is laid under them once, then the write is sent from the plan
+    /// The one body of every write through a publisher's doors: `place` holds what it brings after
+    /// its key (`None` for a put of its payload alone) and `stated` what it states beside. What the
+    /// publisher sends each write with is laid under them there, once, and read no more once this
+    /// answers; then the write is sent from the plan
     /// a take of the filter kept (`SessionApi::publish_kept_own`), else by a take
     /// (`SessionApi::publish_filtered`), which asks the filter in the step that sends. `asked` says
     /// the door asked the plan for this write already. A write that states what a plan is not sent
@@ -2604,7 +2605,7 @@ impl WriteFilter {
         &'a self,
         engine: &crate::session::EngineHold,
         payload: &ByteBuf,
-        body: Option<&WriteBody<'a>>,
+        place: &mut Option<WriteBody<'a>>,
         retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
         stated: Option<&'a WriteStatements>,
         asked: bool,
@@ -2619,42 +2620,38 @@ impl WriteFilter {
         };
         let bare = retry.is_none() && !stated.is_some_and(|stated| !stated.goes_by_plan());
         let asks = stated.and_then(WriteStatements::asks);
-        let whole;
         let mut filled = None;
         let mut own = None;
         if let Some(facts) = self.facts(engine).filter(|_| bare) {
             let bits = PublisherBits(facts.word().load(Ordering::Relaxed));
-            let (levels, body) = if bits.fills(body.map_or(SampleKind::Put, |body| body.kind)) {
+            let kind = place.as_ref().map_or(SampleKind::Put, |body| body.kind);
+            let (mut levels, mut retries) = (None, false);
+            if bits.fills(kind) {
                 // A write its filter holds back, for which no plan stands, is made no body.
                 let planned = engine.may_be_kept(self.id());
                 if !planned && engine.holds_back(self.id()) {
                     return written(FilteredPut::Suppressed, stated);
                 }
                 #[cfg(feature = "publisher-metadata")]
-                if planned && body.is_none() && bits.records() {
+                if planned && place.is_none() && bits.records() {
                     let sent = self.send_laid(engine, payload, facts, stated, asks.as_ref());
                     if let Some(sent) = sent {
                         return written(FilteredPut::Sent(sent), stated);
                     }
                 }
-                whole = match self.filled(engine, body) {
-                    Ok(whole) => whole,
+                let whole = match self.filled(engine, place) {
+                    Ok(whole) => filled.insert(whole),
                     Err(code) => return refused(code),
                 };
-                filled = Some(&whole);
-                (
-                    Some(whole.levels),
-                    (!whole.retries()).then_some(Some(&whole.body)),
-                )
-            } else {
-                (None, Some(body))
-            };
-            if let (Some(levels), Some(body)) = (bits.own_levels(levels, stated), body) {
+                (levels, retries) = (Some(whole.levels), whole.retries());
+            }
+            let levels = bits.own_levels(levels, stated);
+            if let Some(levels) = levels.filter(|_| !retries) {
                 own = Some((
                     facts,
                     WriteOwn {
                         levels,
-                        body,
+                        body: place.as_ref(),
                         asks: asks.as_ref(),
                     },
                 ));
@@ -2679,7 +2676,7 @@ impl WriteFilter {
                 put => return written(put, stated),
             }
         }
-        self.publish_by_options(engine, &bytes, (body, filled), retry, stated)
+        self.publish_by_options(engine, &bytes, (place, filled), retry, stated)
     }
 
     /// `own` and `payload`, where it lies in however many pieces, sent from the plan a take of the
@@ -2739,29 +2736,22 @@ impl WriteFilter {
     }
 
     /// [`Self::publish_stated`]'s send of a write a bare one cannot say, with options: what every put
-    /// starts from, the write's `body` over it with what the publisher sends each with (`filled`,
-    /// where that was laid already), `retry`, and what the write states over all of it.
+    /// starts from, the write's body in `place` over it with what the publisher sends each with
+    /// (`filled`, where that was laid already), `retry`, and what the write states over all of it.
     // Out of line: a write a bare one can say has no room for options in its frame.
     #[inline(never)]
     fn publish_by_options<'a: 'h, 'h>(
         &'a self,
         engine: &'h crate::session::EngineHold,
         payload: &[u8],
-        (body, filled): (Option<&WriteBody<'a>>, Option<&Filled<'a, 'h>>),
+        (place, filled): (&mut Option<WriteBody<'a>>, Option<Filled<'h>>),
         retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
         stated: Option<&'a WriteStatements>,
     ) -> ZResult {
         // Held until the write is sent.
-        let made;
-        let filled = match filled {
-            Some(filled) => filled,
-            None => {
-                made = match self.filled(engine, body) {
-                    Ok(filled) => filled,
-                    Err(code) => return code,
-                };
-                &made
-            }
+        let filled = match filled.map_or_else(|| self.filled(engine, place), Ok) {
+            Ok(filled) => filled,
+            Err(code) => return code,
         };
         let mut opts = put_options();
         #[cfg(feature = "publish-retry")]
@@ -2770,7 +2760,7 @@ impl WriteFilter {
         }
         #[cfg(not(feature = "publish-retry"))]
         let _ = retry;
-        filled.lay(&mut opts);
+        filled.lay(place, &mut opts);
         if let Some(stated) = stated {
             stated.apply(&mut opts);
         }
@@ -3202,7 +3192,7 @@ impl PublisherOn<'_> {
         &self,
     ) -> Option<wz_session_core::admission_retry::AdmissionRetry> {
         self.publisher
-            .filled(&self.engine, None)
+            .filled(&self.engine, &mut None)
             .expect("a publisher that timestamps nothing asks no time")
             .retry
     }
@@ -5698,21 +5688,16 @@ pub(crate) unsafe fn publisher_write(
                 return code;
             }
         }
-        // What the write brings after its key, made where it is read; none for a put of its payload
-        // alone.
-        let brought;
+        // What the write brings after its key, in the one place it is read from; none for a put of
+        // its payload alone.
         let beside = stated.and_then(WriteStatements::attachment);
-        let body = if write.kind == SampleKind::Del || parts.carry() || beside.is_some() {
-            brought = parts.body(write.kind, beside);
-            Some(&brought)
-        } else {
-            None
-        };
-        let publish = |payload: &ByteBuf| {
+        let brings = write.kind == SampleKind::Del || parts.carry() || beside.is_some();
+        let mut brought = brings.then(|| parts.body(write.kind, beside));
+        let mut publish = |payload: &ByteBuf| {
             handle.publisher.publish_stated(
                 &handle.engine,
                 payload,
-                body,
+                &mut brought,
                 retry,
                 stated,
                 write.asked,
@@ -8236,10 +8221,10 @@ mod tests {
             "the row keeps the schema as given"
         );
         // What a write of the publisher's goes with, given what the call brings (`WriteFilter::filled`).
-        let put = publisher.filled(&engine, None).expect("the session stands");
-        let sent = put
-            .body
-            .encoding
+        let mut brought = None;
+        let put = (publisher.filled(&engine, &mut brought)).expect("the session stands");
+        let sent = (brought.as_ref())
+            .and_then(|body| body.encoding)
             .expect("a put that brings no encoding goes with the declared one");
         assert_eq!(sent.schema, Some(raw));
         let mut want = b"text/plain;".to_vec();
@@ -8249,11 +8234,12 @@ mod tests {
             want,
             "rendered as pico renders it"
         );
+        let mut delete = Some(WriteBody::of_kind(SampleKind::Del));
         let deleted = publisher
-            .filled(&engine, Some(&WriteBody::of_kind(SampleKind::Del)))
+            .filled(&engine, &mut delete)
             .expect("the session stands");
         assert!(
-            deleted.body.encoding.is_none(),
+            delete.is_some_and(|body| body.encoding.is_none()),
             "a delete carries no encoding, as pico's hands its write none"
         );
         drop(deleted);
