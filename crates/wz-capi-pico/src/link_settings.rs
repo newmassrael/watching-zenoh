@@ -677,8 +677,7 @@ pub unsafe extern "C" fn zext_config_set_path(
 #[cfg(feature = "app-transport")]
 pub(crate) fn rides_program(cfg: &ConfigState, locator: &str) -> bool {
     cfg.link_settings
-        .of(Some(locator))
-        .carrier()
+        .carrier_of(locator)
         .rides_program(cfg.transport.is_some())
 }
 
