@@ -1484,6 +1484,10 @@ impl Drop for Pools {
 /// process holds no more of it than a pointer ([`RESERVED`]). The block is the one the first
 /// object reserves ([`Reserved::region`]) or one a program hands over (`object-pool-region`),
 /// and the context gives it back as its origin says ([`Self::let_go`]).
+///
+/// The places of the log's records lie at the region's end and not here ([`region_end`]): so the
+/// head lies beside the first slots, on one page of a host's, and no page lies between them for
+/// records no one wrote.
 struct Context {
     /// Where the block came from, and so what letting it go does with it.
     origin: Origin,
@@ -1765,6 +1769,11 @@ impl Reserved {
         let None = self.context else {
             return;
         };
+        // The caller's bytes are this sum's, so there is one.
+        #[cfg(feature = "log-sink")]
+        let Ok((places, _)) = region_end(plan, tail) else {
+            return;
+        };
         let context = block.cast::<Context>();
         let zeroed = origin.zeroed();
         let at = context.as_ptr();
@@ -1781,8 +1790,11 @@ impl Reserved {
         }
         #[cfg(feature = "log-sink")]
         {
-            // SAFETY: the caller's: the log's bytes lie in the head, zero where `origin` says so.
-            unsafe { crate::log_sink::Log::lay(Context::log(context), zeroed) };
+            // SAFETY: the caller's: the log lies in the head and its places at the region's end,
+            // aligned as they are placed, zero where `origin` says so.
+            unsafe {
+                crate::log_sink::Log::lay(Context::log(context), block.add(places).cast(), zeroed)
+            };
         }
         // SAFETY: the caller's: the pools' bytes follow the head inside the block.
         let base = unsafe { block.add(HEAD) };
@@ -2148,8 +2160,34 @@ impl Tail {
 /// The bytes of the region of `plan`, the context's head before its pools and `tail` after them:
 /// what the region's memory holds.
 pub(crate) fn region_bytes(plan: &Plan, tail: Tail) -> Result<usize, Unplanned> {
+    region_end(plan, tail).map(|(_, end)| end)
+}
+
+/// Where the places of the log's records start in the region of `plan` and `tail`, past everything
+/// a reservation writes, and where the region ends; the two are one where the build has no log
+/// (`log-sink`).
+fn region_end(plan: &Plan, tail: Tail) -> Result<(usize, usize), Unplanned> {
     let (_, end) = tail.placed(plan.bytes()?)?;
-    HEAD.checked_add(end).ok_or(Unplanned::TooLarge)
+    end_past(end).ok_or(Unplanned::TooLarge)
+}
+
+/// Where the places of the log's records start and where the region ends ([`region_end`]), for
+/// pools and a tail of `bytes` bytes past the head; `None` past what an address space holds.
+const fn end_past(bytes: usize) -> Option<(usize, usize)> {
+    #[cfg(feature = "log-sink")]
+    let places = Layout::new::<crate::log_sink::Places>();
+    #[cfg(not(feature = "log-sink"))]
+    let places = Layout::new::<()>();
+    let Some(written) = HEAD.checked_add(bytes) else {
+        return None;
+    };
+    let Some(at) = written.checked_next_multiple_of(places.align()) else {
+        return None;
+    };
+    match at.checked_add(places.size()) {
+        Some(end) => Some((at, end)),
+        None => None,
+    }
 }
 
 /// The layout of pools of `bytes` bytes, aligned to a slot; `None` when no layout admits the
@@ -2262,8 +2300,8 @@ pub(crate) const REGION_MEMORY: &dyn ArenaMemory = &wz_capi_coop::arena::Allocat
 static REGION_BLOCK: wz_capi_coop::arena::StaticBlocks<1, BUILT_REGION_BYTES> =
     wz_capi_coop::arena::StaticBlocks::new();
 
-/// The bytes of the build's region where nothing follows its pools: the context's head and
-/// [`BUILT_PLAN`]'s pools, worked out when the library is compiled; a build whose counts make no
+/// The bytes of the build's region where no instrument follows its pools: the context's head,
+/// [`BUILT_PLAN`]'s pools and the places of the log's records ([`end_past`]), worked out when the library is compiled; a build whose counts make no
 /// pools is refused there.
 #[cfg(all(
     not(any(feature = "event-ring", feature = "clock-source")),
@@ -2271,8 +2309,8 @@ static REGION_BLOCK: wz_capi_coop::arena::StaticBlocks<1, BUILT_REGION_BYTES> =
 ))]
 const BUILT_REGION_BYTES: usize = match &BUILT_PLAN {
     Ok(plan) => match plan.bytes() {
-        Ok(bytes) => match HEAD.checked_add(bytes) {
-            Some(region) => region,
+        Ok(bytes) => match end_past(bytes) {
+            Some((_, region)) => region,
             None => 0,
         },
         Err(_) => 0,
@@ -4174,11 +4212,14 @@ mod tests {
             "the control, the slots and their marks, and the payload arena's blocks after them"
         );
         let (_, end) = tail.placed(laid).expect("a tail");
-        assert_eq!(
-            region_bytes(plan, tail),
-            Ok(HEAD + end),
+        let (places, region) = region_end(plan, tail).expect("a region");
+        assert!(
+            (HEAD + end..HEAD + end + SLOT_ALIGN).contains(&places),
             "head, pools and tail"
         );
+        #[cfg(feature = "log-sink")]
+        assert_eq!(region - places, size_of::<crate::log_sink::Places>());
+        assert_eq!(region_bytes(plan, tail), Ok(region), "and the log's places");
         assert_eq!(
             reserved.context.map(|context| context.as_ptr() as usize),
             Some(block),
@@ -4190,6 +4231,52 @@ mod tests {
             block,
             "the block given back"
         );
+    }
+
+    /// A reservation writes no record's place, and the first config's slot starts on the page the
+    /// context does: over a block of zeros every byte from the places on is zero once the region is
+    /// laid. Turned red by places laid in the head, before the pools, or by a word written in them.
+    #[cfg(feature = "log-sink")]
+    #[test]
+    fn a_reservation_writes_no_place_of_the_logs_records() {
+        /// A block whose bytes read zero, as a host's fresh pages do.
+        struct Zeroed;
+
+        impl ArenaMemory for Zeroed {
+            fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+                let block = wz_capi_coop::arena::AllocatorMemory.reserve(layout)?;
+                // SAFETY: the block just reserved, of the layout's bytes.
+                unsafe { block.as_ptr().write_bytes(0, layout.size()) };
+                Some(block)
+            }
+
+            unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+                // SAFETY: the caller's: `reserve` gave `base` for `layout`, given back once.
+                unsafe { wz_capi_coop::arena::AllocatorMemory.release(base, layout) }
+            }
+
+            fn reserves_zeroed(&self) -> bool {
+                true
+            }
+        }
+
+        let plan = first_plan().expect("the test binary's counts make pools");
+        let (places, end) = region_end(plan, Tail::taken()).expect("a region");
+        let mut reserved = Reserved::apart_from(|bytes| arena_memory(&Zeroed, bytes));
+        assert!(
+            reserved.region().is_some(),
+            "the test's heap has the memory"
+        );
+        let block = reserved.context.expect("laid").as_ptr().cast::<u8>();
+        // SAFETY: the region's own bytes, all written by `Zeroed` or since.
+        let kept = unsafe { core::slice::from_raw_parts(block.add(places), end - places) };
+        assert!(kept.iter().all(|byte| *byte == 0), "a place was written");
+        let pools = reserved.pools_mut().expect("laid");
+        let size = pools.table.size(Kind::Config as usize);
+        let slot = pools.take(Kind::Config, size).expect("a slot");
+        let at = slot.as_ptr() as usize - block as usize;
+        assert!(at < 4096, "the first config lies {at} B past the context");
+        assert!(pools.give_back(slot));
     }
 
     /// A block the program hands over heads the context as a block the library reserves does: the

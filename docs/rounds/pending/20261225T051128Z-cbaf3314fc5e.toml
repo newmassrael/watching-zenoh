@@ -1,0 +1,32 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a process makes once for its two sessions lies on one page where it took four, and a walk of the face rows ends at the last row made. These are the first two steps of AO-one-place, whose end is a session's open in a run of four pages: 12 pages for two sessions with several threads and 11 with one, where 36 and 32 were read before.
+
+The places of the log's records lie at the end of the pools' region and not in the context's head, so the head and the first slots share a page. A clock's place says nothing of being empty: the count of the clocks held says it, so a region is lent with no place of its end written. The table of engines keeps its first two rows in static data where a build's rows are the host's pages, 40 B of RAM, so two sessions map no row of it.
+
+Every walk of the face rows read the mark of each row the table admits, a page each. The table now counts the rows made and no reader looks past them. A row's read half is written and let go of where it lies, which leaves out the frames that moved it by value.
+'''
+changes = '''
+- crates/wz-capi-pico/src/log_sink.rs, process_pool.rs: a log is laid over places handed to it; the region ends with them
+- crates/wz-node-time/src/clock_registry.rs, instruments.rs: a slot holds an entry or bytes no one wrote, told by the count; lend_unwritten and the empty marks are deleted
+- crates/wz-capi-coop/src/engine/reach.rs, form.rs: a host's first two engine rows in static data; LockForm::init_at is deleted
+- crates/wz-runtime-coop/src/once_rows.rs, pump_rows.rs: the rows made are counted, and get, rows and the walks end there
+- crates/wz-capi-coop/src/engine/direct.rs, crates/wz-session-core/src/peer_row.rs, face_read/walk.rs: the read half written and let go of in place; LinkRx::new and take_link are deleted
+- crates/wz-host-test-support/src/stack.rs: the bytes a frame leaves in a value, for the print of the words an open writes
+- docs/size/steps/listener-face-at-open.md section 8.19; deploy/size-steps: rows AO-one-place, AO-rows-made and AO-process-page
+'''
+verification = '''
+- At cbaf3314fc5: the pools' and the log's tests of wz-capi-pico, 72 passed in each of two forms (log-sink, object-pool; and those with event-ring, clock-source)
+- At b88f99c69ef, main b9d306473db merged: 396 named tests of wz-capi-coop passed, 10 ignored, in the form listen, group, replay-cache, host-pages, ticker, read-team, runtime-plan
+- Before the merges: wz-node-time's clock tests 94 passed with every feature; wz-runtime-coop's row tests 8 passed in the form with its faces
+- clippy with warnings denied, exit 0: wz-capi-coop default and all features, and two listed forms of it before the last merge; wz-capi-pico default, log-sink, log-sink with object-pool, and the four features; wz-node-time, wz-session-core and wz-runtime-coop in default and all features
+- Images at b88f99c69ef against main b9d306473db: nostd -48, pdef +192, api +32 flash; RAM nostd +0, pdef and api +40, the two engine rows of a host; ship not measured
+- Pages the opens write, release, by the print of section 8.18: the listener's 23 and none read alone, where 997 were; the dialler's 10
+- The static gates and the landing door's gates exit 0
+'''
+carry = '''
+- The pages of the process are not read again by the cell: three of the six outside the sessions are the estimate.
+- The open's instructions are not counted for this step.
+- pdef's 192 and api's 32 bytes, and the 40 bytes of RAM, are judged where AO-one-place ends.
+- Left of AO-one-place: a plan's words in the room's head, the engine's and the state's tables past their heads, the limits' copies, and the first face's row and queue with the open's lane.
+'''
