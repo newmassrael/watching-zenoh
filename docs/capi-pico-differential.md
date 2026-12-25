@@ -626,7 +626,9 @@ code; and a miss listener of a subscriber whose session closed is refused with z
 constructor refused for want of a place leaves it with the program. What stays apart is zenoh-pico's:
 its two lists of nodes go by the session's own role, not the node's; the lists go on after
 `z_close`; it calls a closure that holds no function; a miss listener of no subscriber leaves the
-closure moved to it; and its check of a payload or a string of no bytes it made says there is none.
+closure moved to it; and its check of a payload or a string of no bytes it made says there is none,
+after it answered that the making succeeded. zenoh-c's check answers the same, against its own text of
+a check and of a creation, so there wz keeps to the text and is apart from both libraries.
 
 ## 10. What each part would have caught, and what it still would not
 

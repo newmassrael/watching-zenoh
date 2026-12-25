@@ -12,18 +12,29 @@
 //! both records and judges nothing, which is what its rows are written from.
 //!
 //! A cell whose row says pico-defect has zenoh-pico's place and the promise it breaks in the row
-//! (docs/capi-pico-differential.md, 4.5). Three whose arbiter takes more words than a row, each
+//! (docs/capi-pico-differential.md, 4.5). Those whose arbiter takes more words than a row, each
 //! with both answers:
 //!
 //! - `z_slice_copy_from_buf 3 zero`: zenoh-pico answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` (-78) and
 //!   leaves the gravestone, as its copy of no byte is the null slice its check then reads as an
 //!   allocation that failed; wz answers 0 and an empty slice. The header documents only "0 if
 //!   creation is successful"; zenoh-c at its pin documents the call as failing for a NULL start
-//!   with a length above zero only, and 0 otherwise, so an empty copy succeeds.
+//!   with a length above zero only, and 0 otherwise, so an empty copy succeeds, and answers that 0.
+//!   Its check then answers false, which its text says of any empty slice; wz's answers true, as
+//!   zenoh-pico's own does of the empty slice `z_slice_from_buf` makes.
 //! - `z_string_copy_from_str 2 empty`: zenoh-pico answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` (-78) and
 //!   leaves the gravestone, as its copy of no byte is the null slice its check reads as a failed
 //!   allocation; wz answers 0 and an empty string. The header documents only "0 if creation is
-//!   successful"; zenoh-c at its pin answers -1 for a NULL text alone, and 0 otherwise.
+//!   successful"; zenoh-c at its pin answers -1 for a NULL text alone, and 0 otherwise. Its check of
+//!   the string it then made answers false, as zenoh-pico's does: that wz's answers true is where wz
+//!   differs from both.
+//! - cell `z_bytes_from_buf 3 zero`, cell `z_bytes_from_str 2 empty` and cell
+//!   `z_string_from_str 2 empty`: zenoh-pico answers 0, which its header says of a creation or a
+//!   conversion that is successful, and its check of what it made answers false: it contradicts
+//!   itself, and that is the first ground. The second is zenoh-c's text at its pin: 0 is success, the check is true of a valid
+//!   value and false of a gravestone, and a string is made a gravestone of a NULL text alone. What
+//!   zenoh-c answers is no ground, for it is what zenoh-pico answers: its check too is false of a
+//!   value of no bytes. wz answers 0 and true, by the text and apart from both libraries.
 //! - `zp_config_insert 3 invalid-utf8`: zenoh-pico answers 0 and keeps bytes that are no text; wz
 //!   answers `Z_EINVAL` (-75) and keeps the value it held. The header says no more of the value than
 //!   "Property value to be inserted"; zenoh-c at its pin refuses the insert of one with the same
