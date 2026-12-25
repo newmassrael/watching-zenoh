@@ -49,6 +49,7 @@ import posixpath
 import re
 import subprocess
 import sys
+from typing import Callable, Iterable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import derived_merge  # noqa: E402 -- after the path insert
@@ -223,9 +224,16 @@ def _download(root: pathlib.Path, lock: str, dirs: set[str], tree: pathlib.Path,
     return derived_merge._cargo_said(run.stderr, ((str(tree), "<tree>"),), host._home())
 
 
-def judged(root: pathlib.Path, env: dict | None = None) -> tuple[int, dict[str, str], dict[str, str]]:
+def side_by_side(one: Callable[[str], object], found: Iterable[str]) -> list:
+    """`one` of each of `found`, a cargo for each core at once."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        return list(pool.map(one, found))
+
+
+def judged(root: pathlib.Path, env: dict | None = None,
+           over: Callable = map) -> tuple[int, dict[str, str], dict[str, str]]:
     """How many locks were resolved, the text of each that is another than the tree's, and why each that
-    did not resolve did not."""
+    did not resolve did not; `over` is how they are gone over (`side_by_side`, or in order)."""
     found = locks(root)
     moved: dict[str, str] = {}
     refused: dict[str, str] = {}
@@ -236,12 +244,11 @@ def judged(root: pathlib.Path, env: dict | None = None) -> tuple[int, dict[str, 
         except (derived_merge.Refused, derived_merge.Malformed) as err:
             return None, str(err)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(found), os.cpu_count() or 1))) as pool:
-        for lock, (text, why) in zip(found, pool.map(one, found)):
-            if text is None:
-                refused[lock] = why
-            elif text.encode("utf-8") != (root / lock).read_bytes():
-                moved[lock] = text
+    for lock, (text, why) in zip(found, over(one, found)):
+        if text is None:
+            refused[lock] = why
+        elif text.encode("utf-8") != (root / lock).read_bytes():
+            moved[lock] = text
     return len(found), moved, refused
 
 
@@ -249,8 +256,8 @@ def _packages(text: str) -> set[str]:
     return {f"{name} v{version}" for name, version, _ in derived_merge.parse_lock(text).packages}
 
 
-def run(write: bool, root: pathlib.Path = ROOT, env: dict | None = None) -> int:
-    asked, moved, refused = judged(root, env)
+def run(write: bool, root: pathlib.Path = ROOT, env: dict | None = None, over: Callable = map) -> int:
+    asked, moved, refused = judged(root, env, over)
     if refused:
         # Nothing is written: a derive that fails returns the item, and half of its locks help no one.
         print("cargo-locks: FAIL -- the manifests ask for what these locks do not pin, and a version is a "
@@ -293,7 +300,7 @@ def check(root: pathlib.Path = ROOT) -> int:
             print("cargo-locks: FAIL -- the landing's action would judge other manifests than the tree's:\n  - "
                   + "\n  - ".join(sorted(set(lost))), file=sys.stderr)
             return 1
-        return run(False, copy)
+        return run(False, copy, over=side_by_side)
 
 
 def selftest() -> int:
@@ -382,7 +389,7 @@ def main(argv: list[str]) -> int:
     given = parser.parse_args(argv)
     if given.selftest:
         return selftest()
-    return run(True) if given.write else check()
+    return run(True, over=side_by_side) if given.write else check()
 
 
 if __name__ == "__main__":
