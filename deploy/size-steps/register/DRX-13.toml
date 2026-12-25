@@ -3,6 +3,7 @@ design = "docs/size/steps/decl-receive.md"
 section = "14"
 status = "branch"
 branch = "drx-13-1225"
+change = "I4281634de3652c2a6a6835c98846bc5f8848df63"
 families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"

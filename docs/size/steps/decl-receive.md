@@ -1256,7 +1256,7 @@ This step hands the rows to the writer, and marks only what a link did not take.
 ### 14.1 Where it goes
 
 One token declared, the declaring session, two messages, one thread (M, main `f3acc11be02`; the walk less the 662 of
-13.4). "After" is an estimate until it is measured.
+13.4). "After" is an estimate until it is measured. The cells' "now" is `f590f49cf7d` (M), DRX-12's tip.
 
 | work | functions | now (M) | after (E) |
 |---|---|---:|---:|
@@ -1264,15 +1264,15 @@ One token declared, the declaring session, two messages, one thread (M, main `f3
 | finding the faces | `owing_changes`, `tell_owed_faces`, `first_bit_from` | 288 | 130 |
 | finding the rows | `next_untold`, `SpanCols::next` | 348 | 0 |
 | writing | `tell_owing`, `write_face` | 355 | 105 |
-| noting them told | `settle_owed`, `ToldRows::entry`, `hold_told_slot` | 345 | 175 |
-| sum | | 1,543 | 435 |
+| noting them told | `settle_owed`, `ToldRows::entry`, `hold_told_slot` | 345 | 345 |
+| sum | | 1,543 | 605 |
 
-| cell | reference | now | after (E) | if the rest costs 650 (E) |
+| cell | reference | now | after (E) | if the rest costs 700 (E) |
 |---|---:|---:|---:|---:|
-| a token declared, the session that declares, many threads | 8,439 | 8,480 | 7,332 | 7,547 |
-| the same with a watcher standing | 8,439 | 8,591 | 7,443 | 7,658 |
-| a token declared, the session that declares, one thread | 7,127 | 7,947 | 6,839 | 7,054 |
-| the same with a watcher standing | 7,127 | 8,058 | 6,950 | 7,165, 38 over |
+| a token declared, the session that declares, many threads | 8,439 | 8,453 | 7,515 | 7,610 |
+| the same with a watcher standing | 8,439 | 8,565 | 7,627 | 7,722 |
+| a token declared, the session that declares, one thread | 7,127 | 7,931 | 6,993 | 7,088 |
+| the same with a watcher standing | 7,127 | 8,043 | 7,105 | 7,200, 73 over |
 
 The many-thread form also drops `owing_faces` and part of `write_told_decided`, 140 more (M less E). The reading of the
 two rows, `say_declared` 192, stays.
@@ -1286,7 +1286,7 @@ two rows, `say_declared` 192, stays.
 | `ToldRows::owed_between` | the field and the step between a declaration's two rows (13) | the span |
 | `write_owed` | the key and the entity of a debt handed as one, its second walk | the walk of the debts, a retraction and its key's as one |
 | `Replays::announce` | the mark, and a client's own write of it | the hand of the row to the operation's rows |
-| `Legs::whole` | the field, which the operation's rows hold | |
+| `Legs::whole`, `Plan::whole` | the fields, which the operation's rows hold | |
 | `tell_owing` | its own offer of a change to a link | a replay's turn, and the answer to a refusal |
 | `tell_owed_faces`, `write_told_decided` | their run where no face is left owing | the debts of the faces that have some |
 
@@ -1310,6 +1310,11 @@ marked, as before this step, under the same take.
 **A link that ends in between.** A row is told to a face only after its link took it, and what was not taken is marked,
 both before the session's lock is let go of. A link's end empties the face's told set under that lock, so no row stays
 told over a link that is gone, and none is left neither told nor marked.
+
+**The peak.** The operation's rows are 40 bytes in the frame of the call that declares (D: four rows of eight and the one
+that fails whole; 48 where an open takes a plan), and a plan's whole marks go. The writer's own frame stands where
+`tell_owing`'s stood, one frame above the link's write, and calls it no deeper. Below 64 bytes more (E); the peak measured
+decides.
 
 **A refusal that takes the declaration back** (a client's) is found under the take in both forms, and is answered to the
 operation as the plan's write answered it.
