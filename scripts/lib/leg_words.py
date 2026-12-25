@@ -26,6 +26,8 @@ LEGS_FAILED = "runci legs failed"
 LEGS_CLOSED = "runci legs closed"
 BEGAN, PASSED, FAILED, DECLINED, SKIPPED = LEG_WORDS = ("began", "passed", "failed", "declined", "skipped")
 LEG_SAID = re.compile(rf"runci legs ({'|'.join(LEG_WORDS)}): (\S+) (\S+)\s*$")
+#: What a ledger at a width says over what a leg wrote, which it shows once the legs before it have ended.
+LEG_WROTE = re.compile(r"  (\S+) leg (\S+) wrote:$")
 _LEGS_COUNTED = re.compile(re.escape(LEGS_CLOSED) + r": (\S+) (\d+)\s*$")
 
 
@@ -124,6 +126,8 @@ class RedReader:
         elif (m := LEG_SAID.search(line)) is not None:
             if m.group(1) != FAILED:
                 self._clear()
+        elif (m := LEG_WROTE.search(line)) is not None and m.group(1) == self.lane:
+            self._clear()
         elif _NO_REASON.search(line) is None:
             more, self._more = self._more, False
             erred = self._errors.feed(line)

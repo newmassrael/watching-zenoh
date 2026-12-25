@@ -589,23 +589,15 @@ why = "No case sends or judges one."
 
 [[unasked]]
 requirement = "B-INT-1"
-text = "0b00 final, 0b01 current, 0b10 future"
-because = "unwritten"
-why = '''
-The Interests the cases send are current and future, and none reads one of the implementation.
-'''
-
-[[unasked]]
-requirement = "B-INT-1"
 text = "bit 0 K (key expressions)"
 because = "unwritten"
 why = "The one case whose Interest sets it judges no answer by it."
 
 [[unasked]]
 requirement = "B-INT-1"
-text = "bit 2 Q (queryables), bit 3 T (tokens)"
+text = "bit 2 Q (queryables)"
 because = "unwritten"
-why = "The one case whose Interest asks for queryables judges no answer by it, and none asks for tokens."
+why = "The one case whose Interest asks for queryables judges no answer by it."
 
 [[unasked]]
 requirement = "B-INT-1"
@@ -626,19 +618,6 @@ requirement = "B-INT-1"
 text = "Then the extensions when Z is set ... node id 0x3)."
 because = "unwritten"
 why = "No case sends or judges one of them."
-
-[[unasked]]
-requirement = "B-INT-2"
-text = "of mode current"
-because = "unwritten"
-why = "The Interests the cases send are current and future."
-
-[[unasked]]
-requirement = "B-INT-3"
-because = "unwritten"
-why = '''
-No case has an entity declared or undeclared after an Interest that asks for what follows.
-'''
 
 [[unasked]]
 requirement = "B-INT-4"
