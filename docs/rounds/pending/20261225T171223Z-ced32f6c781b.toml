@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Five more test cases judge how an implementation counts what it sends and takes. TP-SN-3 follows the
+implementation's own sequence numbers from the one its OpenSyn states past the end of 8 bits, TP-SN-4
+sends the number that is just less than half of the numbers on and the one that is half, TP-SN-5
+numbers the best-effort channel apart from the reliable one, TP-SN-6 begins the numbers again at the
+resolution the implementation states, and TP-BATCH-3 puts three Frames and a KeepAlive in one batch.
+Channels of priorities stay unasked: no PICS item says whether an implementation offers them yet.
+'''
+changes = '''
+- Five test cases, their purposes, components and configurations, and two templates.
+- The made implementation numbers its Frames modulo what the session agreed on and reads every transport message of a batch; eleven new faults, each turning a case red.
+- Verdicts expected of six libraries, and a record of each case for zenoh-pico and for wz's zenoh-c library.
+- unasked.toml loses the sentences and parts these cases ask.
+'''
+verification = '''
+- cargo test -p wz-conformance-suite tests: 154 passed.
+- cargo test -p wz-conformance-run tests: 72 passed, and of the records of every case: 4 passed.
+- The live run of every case on six libraries (conformance_cases_netns): 2 passed.
+- clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0.
+'''
+carry = '''
+- zenoh-pico fails TP-BATCH-3: it reads what follows a Frame's header as network messages to the end of the batch, and closes the session at a second Frame.
+- The numbers of 16 bits are asked by no case, as no library here states them.
+- Channels of priorities wait for a PICS item of the test management protocol's next version.
+'''
