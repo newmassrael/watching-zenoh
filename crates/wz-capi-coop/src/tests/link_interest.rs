@@ -1382,45 +1382,50 @@ mod searches {
         );
     }
 
-    /// Another thread declares a subscriber beside `reads`, reads of the listener on the search's
-    /// own thread, and joins it: the peer hears the declaration, whatever of the link the read held
-    /// as the declaration came to write it.
+    /// Another thread declares a subscriber on each of `keys`, one after the other, beside `reads`,
+    /// reads of the listener on the search's own thread, and joins it: the peer hears each
+    /// declaration, whatever of the link the read held as it came to write it.
     fn a_declaration_beside(
         sim: &Sim,
         listener: &EngineHold<IpEngine>,
         peer: &StandIn,
+        keys: &[&str],
         reads: impl FnOnce(&IpEngine),
     ) {
         let engine: &IpEngine = listener;
         let before = peer.seen(|s| s.subscribers.len());
         scope(|threads| {
             let declaring = threads.spawn(|| {
-                engine
-                    .declare_entity_on_wire(
-                        "demo/beside",
-                        WireKey::literal(),
-                        None,
-                        wz_capi_port::ListenerAsk::subscriber(
-                            Locality::Remote,
-                            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                        ),
-                    )
-                    .expect("the session declares the subscriber");
+                for key in keys {
+                    engine
+                        .declare_entity_on_wire(
+                            key,
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::subscriber(
+                                Locality::Remote,
+                                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                            ),
+                        )
+                        .expect("the session declares the subscriber");
+                }
             });
             reads(engine);
             declaring.join();
         });
         assert_eq!(listener.faces_up(), 1, "CONTROL: the peer's link stands");
         let _turned = sim.beside(listener);
-        sim.turns_until("the peer to hear the declaration", || {
-            peer.seen(|s| s.subscribers.len()) > before
+        sim.turns_until("the peer to hear each declaration", || {
+            peer.seen(|s| s.subscribers.len()) >= before + keys.len()
         });
     }
 
-    /// The program declares a subscriber while the read answers the peer's Interest: the peer hears
-    /// both. Turned red, where the faces share the session's send lock, by an answer that takes the
-    /// face's place without that lock (`DirectSink::answer_under_place`): the declaration, which
-    /// holds the lock, finds the place held, and is written to the peer by nobody.
+    /// The program declares two subscribers while the read answers the peer's Interest: the peer
+    /// hears all three. Turned red, where the faces share the session's send lock, by a read that
+    /// takes the face's place without that lock: a declaration, which holds the lock, finds the
+    /// place held, and is written to the peer by nobody. The first declaration may leave the answer
+    /// owed, so the second comes as the read asks what it waits for (`Session::waits_holder`,
+    /// turned red by a try of the place there); the answer itself is `DirectSink::answer_under_place`'s.
     #[test]
     fn a_declaration_made_while_the_read_answers_an_interest_reaches_the_peer() {
         every_schedule(|sim| {
@@ -1433,11 +1438,17 @@ mod searches {
                 FILTER_INTEREST,
                 InterestKinds::SUBSCRIBERS,
             );
-            a_declaration_beside(sim, &listener, &peer, |engine| {
-                reads_until(sim, engine, "the answer heard by the peer", || {
-                    peer.seen(|s| s.interest_finals.contains(&FILTER_INTEREST))
-                });
-            });
+            a_declaration_beside(
+                sim,
+                &listener,
+                &peer,
+                &["demo/first", "demo/second"],
+                |engine| {
+                    reads_until(sim, engine, "the answer heard by the peer", || {
+                        peer.seen(|s| s.interest_finals.contains(&FILTER_INTEREST))
+                    });
+                },
+            );
         });
     }
 
@@ -1460,7 +1471,7 @@ mod searches {
             }
             sim.advance_ms(TICK_MS);
             let due_us = sim.clock().now_us();
-            a_declaration_beside(sim, &listener, &peer, |engine| {
+            a_declaration_beside(sim, &listener, &peer, &["demo/beside"], |engine| {
                 let sent = || engine.takes.keep_alives.load(Ordering::SeqCst);
                 let before = sent();
                 reads_until(sim, engine, "the KeepAlive sent by the read", || {

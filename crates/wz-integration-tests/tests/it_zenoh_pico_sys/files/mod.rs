@@ -19,7 +19,6 @@ mod layer3_interest;
 mod layer3_join;
 mod layer3_join_qos;
 mod layer3_keep_alive;
-mod layer3_keyexpr_canon;
 mod layer3_keyexpr_includes;
 mod layer3_keyexpr_intersect;
 mod layer3_msg_del;
