@@ -419,6 +419,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/bash-floor.sh" 4 4 || exit 2
 SKIP_CODEGEN=0
 ONLY_LAYER=""
 RESUME=""
+_RUNCI_ARGV=("$@")
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --skip-codegen) SKIP_CODEGEN=1; shift ;;
@@ -456,6 +457,13 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+# ─── the night's audit ─────────────────────────────────────────────
+# A lane the night's plan drew runs under a tracer in this run's place, and what it read is held to
+# its key (scripts/lib/traced_lane.py). A lane that is not drawn asks nothing.
+if [[ -n "$ONLY_LAYER" && "${WZ_TRACED_UNITS:-}" == *"\"${GITHUB_JOB:-}/$ONLY_LAYER"[\"/]* ]]; then
+    exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/lib/traced_lane.py" --lane "$ONLY_LAYER" -- "$BASH" "$0" "${_RUNCI_ARGV[@]}"
+fi
 
 # ─── cwd discovery ─────────────────────────────────────────────────
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
@@ -4381,6 +4389,9 @@ layer_c0_test_discipline() {
     # The traced audit (RFC 0001 4.4): its reading of a trace and its judgment on fixtures. A traced
     # run is the audited lane's own (`lane_input_closure.py --lane <id> --run`), not this lane's.
     _runci_leg lane_input_closure.selftest --after lane_digest.selftest -- python3 scripts/lib/lane_input_closure.py --selftest
+    # The run the audit reads: a drawn lane under the tracer, its verdict, and each unit it cannot measure
+    # named (docs/design/hosted-verdict-flow.md 2.7).
+    _runci_leg traced_lane.selftest --after lane_input_closure.selftest -- python3 -I scripts/lib/traced_lane.py --selftest
     # Layer Cmut's table (docs/mutation-testing.md): the gate's own fixtures, then its scopes and
     # rows. The mutants themselves run nightly; this is what a push can afford of them.
     _runci_leg mutation_ratchet_gate.selftest -- bash scripts/wz-verify.sh mutation_ratchet_gate --selftest

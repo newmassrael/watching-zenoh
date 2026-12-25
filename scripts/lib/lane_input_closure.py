@@ -18,7 +18,8 @@ what a check unit's run read). The audit takes a run's reads from either:
 
     --reads FILE     one path a line, absolute or relative to the root (a bx record's list)
     --strace DIR     the per-process files of
-                     `strace -ff -y -qq -e trace=open,openat,openat2 -e signal=none -o DIR/t ...`
+                     `strace -ff -y -qq -e trace=open,openat,openat2 -e signal=none -o DIR/t ...`;
+                     the night's audit hands it the trace of a unit it drew (`traced_lane.py`)
     --run            runs the lane's unit (`python3 scripts/lib/runci_plan.py --layer <lane>`)
                      under that strace, in this checkout, which must be HEAD and unmodified
 
@@ -47,6 +48,11 @@ names it, and it opens it once); a read list cannot, and the audit says so.
                                                      other than to run it
     undeclared(rec, reads, root, tree, runci_data=False) -> list[str]
                                                      the tracked paths `rec` does not hold
+    judged(lane, env, ids) -> list[str]              the units whose keys a run of the lane under
+                                                     `env` is judged by, as the plan reads them
+                                                     (`lane_verdicts.units_of`): the part its env
+                                                     names, else the lane, else every part, whose
+                                                     keys together hold what the run may read
 
     python3 scripts/lib/lane_input_closure.py --lane ID (--reads FILE | --strace DIR | --run)
     python3 scripts/lib/lane_input_closure.py --selftest
@@ -63,10 +69,12 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_digest  # noqa: E402
 import lane_graph  # noqa: E402
+import runci_plan  # noqa: E402
 from git_tree import Fixture, GitTree, git  # noqa: E402
 
 #: One traced open with its result decorated by `-y`: `openat(AT_FDCWD, "x", O_RDONLY) = 3</abs/x>`.
@@ -155,6 +163,19 @@ def undeclared(rec: dict, reads: list[str], root: Path, tree, runci_data: bool =
     return sorted(set(out))
 
 
+def judged(lane: str, env: dict[str, str], ids: Callable[[], list[str]]) -> list[str]:
+    """The units of a run of `lane` under `env` (see the module docstring). `ids` gives every unit
+    of the lane, and is asked only of a parted lane."""
+    if ":" in lane or lane not in runci_plan.PARTED_LANES:
+        return [lane]
+    import types
+
+    import lane_verdicts
+
+    return lane_verdicts.units_of(types.SimpleNamespace(lane=lane, env=env), dict.fromkeys(ids(), {}),
+                                  runci_plan.PARTED_LANES)
+
+
 def _report(lane: str, found: list[str], rec: dict) -> int:
     if rec["opaque"]:
         print(f"lane_input_closure: lane {lane} is opaque ({'; '.join(rec['opaque'])}); its inputs are the "
@@ -200,7 +221,12 @@ def main() -> int:
                   "an edit no commit holds proves nothing about a key", file=sys.stderr)
             return 2
     try:
-        rec = lane_digest.record(args.root, args.rev, args.lane)
+        ran = judged(args.lane, dict(os.environ),
+                     lambda: [u["id"] for u in lane_digest.lanes(args.root, args.rev, only={args.lane})])
+        if not ran:
+            print(f"lane_input_closure: lane {args.lane} is no unit of the declaration", file=sys.stderr)
+            return 2
+        recs = [lane_digest.record(args.root, args.rev, unit) for unit in ran]
     except (lane_digest.DigestError, lane_graph.GraphError) as err:
         print(f"lane_input_closure: {err}", file=sys.stderr)
         return 2
@@ -209,7 +235,7 @@ def main() -> int:
     runci_data = False
     if args.reads:
         reads = [line.strip() for line in args.reads.read_text(encoding="utf-8").splitlines() if line.strip()]
-        if rec["spec"]["runci"]["unit"] == "definitions" and any(
+        if any(rec["spec"]["runci"]["unit"] == "definitions" for rec in recs) and any(
                 r in runci_paths or r == lane_digest.RUNCI for r in reads):
             print(f"lane_input_closure: a read list does not say which process opened {lane_digest.RUNCI}; "
                   f"whether lane {args.lane} reads it as data is audited from a trace (--strace, --run)")
@@ -226,7 +252,10 @@ def main() -> int:
                     lines = fh.readlines()
                 reads.extend(reads_from_strace(lines))
                 runci_data = runci_data or runci_read_as_data(lines, runci_paths)
-    return _report(args.lane, undeclared(rec, reads, args.root, tree, runci_data), rec)
+    # What no key of the run's units holds. An opaque unit's key is the whole tree.
+    opaque = next((rec for rec in recs if rec["opaque"]), None)
+    found = set.intersection(*(set(undeclared(rec, reads, args.root, tree, runci_data)) for rec in recs))
+    return _report(args.lane, sorted(found), opaque or recs[0])
 
 
 def selftest() -> int:
@@ -284,6 +313,17 @@ def selftest() -> int:
                len(found) == 1 and found[0].startswith(lane_digest.RUNCI), found)
         audit = lane_digest.record(fx.root, rev, "A", env_reader=lambda c: dict(machine))
         expect("and declared where the key holds the file", undeclared(audit, [], fx.root, tree, runci_data=True) == [])
+
+    parted, (part_key, _) = next(iter(sorted(runci_plan.PARTED_LANES.items())))
+    ids = [f"{parted}:a", f"{parted}:b"]
+
+    def unasked() -> list[str]:
+        raise AssertionError("the units of a lane with no parts were asked for")
+
+    # Red if a run of one part is judged by its siblings' keys, or a whole run by one part's.
+    expect("a run is judged by the part its env names, else by every part, and a lane with none by its own",
+           (judged(parted, {part_key: "b"}, lambda: ids), judged(parted, {}, lambda: ids), judged("C", {}, unasked))
+           == ([ids[1]], ids, ["C"]))
 
     paths = {"/r/scripts/run-ci.sh"}
     shell = 'execve("/usr/bin/bash", ["bash", "scripts/run-ci.sh", "--layer", "C"], 0x7ffd /* 30 vars */) = 0\n'
