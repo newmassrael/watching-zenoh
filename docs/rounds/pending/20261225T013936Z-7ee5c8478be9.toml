@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The machine's store of zenohd routers kept cargo's build directory of each router after the router was published: 6.7 GB on the workstation beside 0.9 GB of products, and nothing removed it. There is no reason for one to stay. The recipe copies every file it names out of the directory, and no product points back into it. Its one later use would be the build of another recipe of the same router, which a store makes once in weeks.
+
+A build that failed is another matter: the next one goes on from its directory, so that one stays until a product comes of it.
+'''
+changes = '''
+- Publishing a router removes its build directory, under the lock the build holds.
+- Materializing a router the store holds removes a build directory an earlier build left, when no build runs. Every lane that dials a router materializes it, so each machine is cleaned by its next such lane.
+- The directory is renamed before it is removed, so one half removed is never taken for a build to go on from.
+- Products of other recipes still go after 14 days without use.
+'''
+verification = '''
+- oracle_store.py --selftest passes with six new cases: published, refused, another router's, no product, a build running, half removed. Five changes of the new lines, each made alone, are red.
+- The workstation's products name no path of the build directory, and hold no run path into it.
+- Of 18 static gates 17 pass; the feature surface census is red on main itself, and its repair is in the queue.
+- Not run: a build of a router, and the removal of the 6.7 GB, which the first lane after the landing does.
+'''
+carry = '''
+- A host without flock, which is Windows, removes a build directory when it publishes and not when it materializes.
+- The fixture store beside it has the same leftover: the build of the unstable zenoh-c library, 3.0 GB of its 3.1 GB, and no rule there lets go of an entry whose key no tree asks for any more.
+'''
