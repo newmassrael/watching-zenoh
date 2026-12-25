@@ -3,8 +3,7 @@
 
 //! The place a session's handle lies in: one of the ABI's places in the session
 //! (`crate::session_places`), lent of its arena, which the open reserves with the rest of the
-//! session, or taken with the session where its tables take their memory on use, so the handle
-//! takes no memory of its own and an open with no room for it opens nothing.
+//! session, so the handle takes no memory of its own and an open with no room for it opens nothing.
 //!
 //! Beside the handle lies a word that says whether the place still holds it. `z_session_drop`
 //! clears the word and then lets the handle go, so a copy of the owned session kept past the drop

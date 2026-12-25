@@ -55,16 +55,10 @@ use wz_session_core::bounded::{At, Laid};
 use crate::RowPolicy;
 use wz_capi_port::EngineCallbacks;
 use wz_session_core::driver_loop::IterationEvent;
-#[cfg(not(all(wz_on_use, any(feature = "listen", feature = "group"))))]
 use wz_session_core::face_table::Strided;
-#[cfg(any(wz_face_spans, not(wz_on_use)))]
 use wz_session_core::key_arena::KeySpace;
 use wz_session_core::limits::SessionLimits;
-#[cfg(any(
-    wz_face_spans,
-    all(wz_on_use, any(feature = "listen", feature = "group")),
-    all(test, wz_on_use, feature = "std")
-))]
+#[cfg(wz_face_spans)]
 use wz_session_core::peer_row::PeerRow;
 use wz_session_core::peer_row::{PeerLocked, PeerParts};
 #[cfg(all(test, wz_face_spans))]
@@ -122,10 +116,8 @@ pub(super) type FaceId = u64;
 pub(super) const DIAL_FACE: FaceId = 1 << 62;
 
 /// The places of the face table a get may hold a leg on at once: every place the face table has.
-#[cfg(all(feature = "query", not(wz_on_use)))]
+#[cfg(feature = "query")]
 const LEG_PLACES: usize = FACE_SETS;
-#[cfg(all(feature = "query", wz_on_use))]
-const LEG_PLACES: usize = crate::arena::MAX_FACE_SETS;
 
 /// The places of a get's column: each place of the face table and, where the session answers its
 /// own gets, the session itself ([`LOCAL_PLACE`]), in the router role, the router, and, in a build
@@ -319,7 +311,7 @@ impl Sets {
 
     /// The sets of a session's region, whose faces' places the region keeps: each set's keys in
     /// `keys`, the region's key arena's space.
-    #[cfg(not(any(wz_face_spans, wz_on_use)))]
+    #[cfg(not(wz_face_spans))]
     pub(in crate::engine) fn region(keys: KeySpace) -> Self {
         Self::of(sets::SetSource::region(keys))
     }
@@ -341,7 +333,7 @@ impl Sets {
     /// How many places the session's faces take: the places of every table of the session's faces,
     /// as the table made by these sets has them (`FaceTable::places`). Read by the tests that build
     /// a face table of their own (`test_faces`).
-    #[cfg(all(test, any(wz_face_spans, all(wz_on_use, feature = "std"))))]
+    #[cfg(all(test, wz_face_spans))]
     pub(super) fn face_places(&self) -> usize {
         self.source.places()
     }
@@ -810,9 +802,8 @@ impl Drop for RowHold {
 /// its tables' whole release (`PeerTables::forget_peer`) with what they hold of the session's shared
 /// memory ([`let_go_shm`]), their rows lying in the session's pools for the next face's, so no
 /// drop glue of the peer's tables is compiled.
-/// Otherwise the row is dropped: where the tables take their memory on use its drop gives each
-/// table's allocation back, and a build of the dial role's face alone gives no row back while it
-/// runs.
+/// Otherwise the row is dropped, and a build of the dial role's face alone gives no row back while
+/// it runs.
 ///
 /// # Safety
 ///
@@ -1041,91 +1032,9 @@ impl FaceGroups for LinklessParts {
 /// row (`PeerRow::locked_at`), so a face's place and its row are one. The rows lie in the blocks
 /// of the face table's span, or inline in the engine's place where the build holds its dial role's
 /// face alone (`direct::FaceSlots`).
-#[cfg(not(all(wz_on_use, any(feature = "listen", feature = "group"))))]
 pub(super) type FacePlaceStore<Rec> = Strided<PeerLocked<Rec>>;
-/// See the other forms: where the session's tables take their memory on use, each row is made in
-/// an allocation of its own at its place's first face (`direct::FaceSlots`), before the face
-/// takes the place.
-#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
-pub(super) type FacePlaceStore<Rec> = OnUsePlaces<Rec>;
 
-/// The places of the face table where each face's row is made on use: a view of the rows, each
-/// place the locked part of a row once the row is made, and none before.
-#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
-pub(in crate::engine) struct OnUsePlaces<Rec: PeerParts> {
-    rows: wz_runtime_coop::once_rows::OnceView<PeerRow<Rec>>,
-    /// The rows a test's table keeps itself, which the view is of.
-    #[cfg(all(test, feature = "std"))]
-    _kept: Option<OnUseRows<Rec>>,
-}
-
-/// The rows of a session's faces where they are made on use.
-#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
-pub(in crate::engine) type OnUseRows<Rec> =
-    wz_runtime_coop::once_rows::OnceRows<PeerRow<Rec>, { crate::arena::MAX_FACE_SETS }>;
-
-#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
-impl<Rec: PeerParts> OnUsePlaces<Rec> {
-    /// The places of no row: what the open writes the table over before the rows are counted.
-    pub(in crate::engine) const fn none() -> Self {
-        Self {
-            rows: wz_runtime_coop::once_rows::OnceView::none(),
-            #[cfg(all(test, feature = "std"))]
-            _kept: None,
-        }
-    }
-
-    /// The places of the rows `rows` holds.
-    ///
-    /// # Safety
-    /// The rows stand, unmoved in their column, while the store does, and nothing but the store's
-    /// table reaches a row's locked part.
-    pub(in crate::engine) unsafe fn over(rows: &OnUseRows<Rec>) -> Self {
-        Self {
-            rows: rows.view(),
-            #[cfg(all(test, feature = "std"))]
-            _kept: None,
-        }
-    }
-
-    /// The places of `rows`, which the store keeps: a test's table.
-    #[cfg(all(test, feature = "std"))]
-    pub(in crate::engine) fn keeping(rows: OnUseRows<Rec>) -> Self {
-        Self {
-            rows: rows.view(),
-            _kept: Some(rows),
-        }
-    }
-}
-
-// SAFETY: each place is the locked part of its own row, each row a value in an allocation of its
-// own that stays where it lies while the rows stand (`Self::over`), so no two places overlap.
-#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
-unsafe impl<Rec: PeerParts> wz_session_core::face_table::PlaceStore<FacePlace<Rec>>
-    for OnUsePlaces<Rec>
-{
-    fn places(&self) -> usize {
-        self.rows.len()
-    }
-
-    fn place(&mut self, at: usize) -> Option<core::ptr::NonNull<FacePlace<Rec>>> {
-        self.made(at)
-    }
-
-    fn made(&self, at: usize) -> Option<core::ptr::NonNull<FacePlace<Rec>>> {
-        // SAFETY: the rows stand while the store does (`Self::over`); a made row lies in an
-        // allocation of its own, aligned for it.
-        let row = unsafe { self.rows.made(at) }?;
-        // SAFETY: as above.
-        Some(unsafe { core::ptr::NonNull::new_unchecked(PeerRow::locked_at(row.as_ptr())) })
-    }
-}
-
-/// The places the face table has at most.
-#[cfg(wz_on_use)]
-pub(super) const FACE_PLACES: usize = crate::arena::MAX_FACE_SETS;
 /// See the forms that make their rows at run time: the region's one face.
-#[cfg(not(wz_on_use))]
 pub(super) const FACE_PLACES: usize = FACE_SETS;
 
 /// The session's table of its faces (`SessionParts::Faces`): each face's row by its place, the
@@ -1315,10 +1224,7 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
     }
 }
 
-#[cfg(any(
-    wz_walks_face_sets,
-    all(test, any(wz_face_spans, all(wz_on_use, feature = "std")))
-))]
+#[cfg(any(wz_walks_face_sets, all(test, wz_face_spans)))]
 wz_session_core::thin_fn_mut! {
     /// What [`FaceSets::each`] hands each face's id and set.
     pub(super) struct OnFace: FnMut(id: FaceId, set: &FaceRow);
@@ -1439,19 +1345,14 @@ type OtherFaces<'a> = Others<'a>;
 type OtherFaces<'a> = NoOtherPeers;
 
 // What builds each face's set where its record lies, in each form of the session's tables.
-mod sets;
-// The registry's application half counted where the image holds it and what builds the faces'
-// sets, their tables counted at the open, where they take their memory at their first row.
-#[cfg(wz_on_use)]
-mod counted;
-#[cfg(not(wz_on_use))]
 pub(crate) mod placed;
+mod sets;
 
 /// The faces a session whose shape the build fixes holds: the dial role's alone where it takes no
 /// face beside it, and every face the build admits where faces come and go (`wz_face_spans`).
 /// What its region keeps a place and a set's header of each face's for, and a place of its room
 /// (`RegistryRegion`, `StatePlaces`).
-#[cfg(not(any(wz_on_use, wz_face_spans)))]
+#[cfg(not(wz_face_spans))]
 pub(in crate::engine) const FACE_SETS: usize = 1;
 /// See the form of a session of its dial role's face alone.
 #[cfg(wz_face_spans)]
@@ -2448,10 +2349,7 @@ impl Departed {
     /// with its place while it still owes its departure or its lost link's tokens. The dial role's
     /// face never goes. A group's face does not go either: a join its first step would end is
     /// refused before its face is made.
-    #[cfg(any(
-        feature = "listen",
-        all(test, feature = "group", any(wz_face_spans, wz_on_use))
-    ))]
+    #[cfg(any(feature = "listen", all(test, feature = "group", wz_face_spans)))]
     pub(super) fn remove_face<
         #[cfg(all(feature = "query", feature = "get-legs-by-face"))] Abi: EngineCallbacks,
     >(
@@ -3490,7 +3388,7 @@ unsafe fn let_go<Abi: EngineCallbacks>(app: &mut ManuallyDrop<App<Abi>>) {
 
 /// A face table of the registry's tests, as the engine's is to the registry: each face's set built
 /// where its place lies by the registry under test, and released with the face.
-#[cfg(all(test, any(wz_face_spans, all(wz_on_use, feature = "std"))))]
+#[cfg(all(test, wz_face_spans))]
 pub(super) mod test_faces {
     use super::*;
     #[cfg(any(
@@ -3638,23 +3536,6 @@ pub(super) mod test_faces {
         }
     }
 
-    /// The table of the faces of `sets`'s places, made by `sets`, taken on use: what the test of
-    /// an on-use face that went keeping its place builds its state over (`counted`).
-    #[cfg(all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen"))]
-    pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable<LinklessParts> {
-        let rows = no_link_rows(sets.face_places());
-        let mut table = MaybeUninit::<FaceTable<LinklessParts>>::uninit();
-        // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
-        // whole, it is read out once.
-        unsafe {
-            sets.write_face_table(
-                core::ptr::NonNull::from(&mut table).cast::<FaceTable<LinklessParts>>(),
-                rows,
-            );
-            table.assume_init()
-        }
-    }
-
     /// The places of a test's table of `places` faces where the build's one row lies inline in the
     /// engine: a row of its own for each, leaked.
     #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -3672,22 +3553,9 @@ pub(super) mod test_faces {
         }
     }
 
-    /// The places of a test's on-use table of `places` faces, each row made and kept by the store.
-    #[cfg(all(wz_on_use, feature = "std", any(feature = "listen", feature = "group")))]
-    pub(in crate::engine) fn no_link_rows(places: usize) -> FacePlaceStore<LinklessParts> {
-        let rows = OnUseRows::<LinklessParts>::counted(places).expect("the test allocator answers");
-        for at in 0..places {
-            // SAFETY: every part of a row of `LinklessParts` but its locked part is of no bytes, and the
-            // locked part lies zero until a face takes its place.
-            let made = unsafe { rows.made(at, |place| place.as_ptr().write_bytes(0, 1)) };
-            assert!(made.is_some(), "the test allocator answers");
-        }
-        OnUsePlaces::keeping(rows)
-    }
-
     /// Face `id` at the free place `at` of `state`'s table of faces, its row made by `state`'s sets,
-    /// held to `limits`, as the engine makes a face's: the key it is found by. Read by the lent registry's tests and
-    /// by the on-use registry's test of owed tokens.
+    /// held to `limits`, as the engine makes a face's: the key it is found by. Read by the lent
+    /// registry's tests.
     #[cfg(any(
         wz_face_spans,
         all(feature = "std", feature = "liveliness", feature = "listen")

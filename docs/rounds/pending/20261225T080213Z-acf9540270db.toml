@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session's tables had two ways to their memory, at the open and as they were used, and the second was a policy of the build that no shipped image took. It is deleted with its feature, its configuration axis, its storage policies, its link buffers and rows on the heap, its cases, its lanes, its readings and its tests, so a session's tables take their memory at its open and in no other way. What a session lends a program's links counts its rows in one record, which the plan and the lend both hold. It is step 2 of 2 of the replacement that has a session take its memory at its open.
+'''
+changes = '''
+- crates/wz-session-core, wz-runtime-coop, wz-capi-coop and wz-capi-pico: the feature tables-on-use, its cfg and every body behind them are gone, bounded::OnUse stays for the tokio engine's query finals and the build that grows with its peers
+- crates/wz-session-core/src/app_link_table.rs: QueueRows counts the rows a session lends its program links, held by ProgramLinks and LentQueues
+- deploy/Kconfig.axes and what is generated of it: the axis table-memory is gone, and a profile that states it is refused as unknown
+- deploy/size_ledger.json, deploy/test-sets/removed.toml, scripts/lib and tools/wz-verify: the form's case, legs, weights and tests are gone, each removed test named with why
+- docs/size/steps/tables-at-open.md section 4 and deploy/size-steps/register/ALLOC-2.toml state what is kept and why, and heap-native.md is a record
+'''
+verification = '''
+- The preflight of the tip acf9540270d onto main d7609b62e75 exits 0; main has moved since, and the merge onto 24aba89a32a has no conflict and was not compiled in this lane
+- Named tests at the merges before the tip, 0 failed: wz-session-core 238, 163 and 1085, wz-runtime-coop 681, wz-capi-coop 119 and 84, wz-capi-pico 85 and more, wz-verify 26
+- One named test of wz-capi-coop, the cut of a group's chain with no room, fails in the forms without listen, and fails the same on main bcbaf7bc17c
+- clippy with all targets, exit 0: the default form of five crates, every feature of three, and three forms nondefault_legs.py lists for the change
+- Sizes of acf9540270d against main d7609b62e75: nostd 0, pdef +64, api +16, ship +80, and no byte of RAM
+- Not run: a whole test suite, wz-capi-c and wz-capi-core after the last merges, and the forms of the list not named here
+'''
+carry = '''
+- The register row of the step estimated 0 for each image and three grew; in the one read by symbol, pdef, the growth lies in next_group_member, whose source the step does not change. The row takes the measured numbers in the next tip.
+- bounded::OnUse, GrowingTable's ChainGrowth, HeapChains and OwnSessionChains stay until it is decided whether a bundle with no size limit may take memory after the open.
+'''

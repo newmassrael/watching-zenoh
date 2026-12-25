@@ -179,7 +179,6 @@
 "class static-key-ids" = "none"
 "class std" = "none"
 "class stream-socket-buffers" = "wire"
-"class tables-on-use" = "memory"
 "class task-attributes" = "none"
 "class task-deadlines" = "none"
 "class thread-names" = "none"

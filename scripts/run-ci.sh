@@ -14634,7 +14634,7 @@ _c1nh_program_features() {
 }
 
 # The feature list and the limits the C program's library without `std` is built with for the
-# profile `$1`, a line each, the features first: held to the at-open form, to the cooperative
+# profile `$1`, a line each, the features first: held to the cooperative
 # engine and to the threading arm `$2` (`single-threaded` or `multi-threaded`, the gate's
 # `--arm`). A profile that resolves otherwise prints nothing and fails, by name.
 _c1nh_arm_build() {
@@ -14645,10 +14645,6 @@ _c1nh_arm_build() {
         return 1
     fi
     mapfile -t lines <<<"$resolved"
-    if ! bash scripts/wz-verify.sh no_heap_ratchet_gate --release-form="${lines[0]}" >&2; then
-        echo "  C1nh FAIL: profile $profile resolved to the on-use form" >&2
-        return 1
-    fi
     if ! features="$(_c1nh_program_features "${lines[0]}")"; then
         echo "  C1nh FAIL: profile $profile does not resolve to the cooperative engine: ${lines[0]}" >&2
         return 1
@@ -14685,13 +14681,6 @@ layer_c1nh_no_heap_after_open() {
     local -a build_lines=()
     mapfile -t build_lines <<<"$resolved"
     limit_env=("${build_lines[@]:1}")
-    # The table holds the package form, whose tables take their memory at the open: a profile
-    # that resolved to the on-use form (it lost its `at-open` line over the zenoh-pico defconfig)
-    # fails here by name, before its build is read against the wrong form's table.
-    if ! bash scripts/wz-verify.sh no_heap_ratchet_gate --release-form="${build_lines[0]}"; then
-        echo "  C1nh FAIL: profile $profile resolved to the on-use form" >&2
-        return 1
-    fi
     # The cooperative runtime's link test is built beside that library and links the session core
     # for itself, without the capabilities only the library carries: it takes the library's limits
     # and the policies its own build carries, never the library's whole environment, whose
@@ -14709,10 +14698,6 @@ layer_c1nh_no_heap_after_open() {
     fi
     local -a st_lines=()
     mapfile -t st_lines <<<"$st_resolved"
-    if ! bash scripts/wz-verify.sh no_heap_ratchet_gate --release-form="${st_lines[0]}"; then
-        echo "  C1nh FAIL: profile $st_profile resolved to the on-use form" >&2
-        return 1
-    fi
     # Each arm's leg reads the families of its own arm, so a feature list of the other arm would
     # read the wrong ones: the threading switch is held to each profile here, by name.
     local st_features mt_features
