@@ -3200,14 +3200,22 @@ fn a_table_keeps_its_rows_apart_where_its_column_does() {
 /// A head a holder keeps past the table's borrows, of a table whose rows lie apart from it: a row
 /// put beside it, a walk that changes every row and the removal of the row beside leave it reaching
 /// its slot, where its word is read and written and its row read back by it.
-#[cfg(feature = "alloc")]
-fn a_head_kept_past_the_tables_borrows_reaches_its_slot<P: Storage>() {
+///
+/// # Control
+///
+/// A put, a walk or a removal that reaches the kept head's slot through an exclusive borrow of
+/// the slot's whole cell, or of every cell of the column, ends what the kept address reaches: the
+/// interpreter reds its next read.
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+#[test]
+fn a_growable_tables_head_kept_past_its_borrows_reaches_its_slot() {
+    use crate::bounded::Heap;
     use core::sync::atomic::Ordering::Relaxed;
     assert!(
-        SlotMap::<Test, u64, 4, P, TestHead>::ROWS_STAY_APART,
+        SlotMap::<Test, u64, 4, Heap, TestHead>::ROWS_STAY_APART,
         "CONTROL: a table whose rows lie apart from it"
     );
-    let mut map = SlotMap::<Test, u64, 4, P, TestHead>::new();
+    let mut map = SlotMap::<Test, u64, 4, Heap, TestHead>::new();
     let vacant = map.vacant_in(Default::default()).expect("a free slot");
     let held = vacant.head();
     let (kept, _) = vacant.insert(10);
@@ -3240,17 +3248,4 @@ fn a_head_kept_past_the_tables_borrows_reaches_its_slot<P: Storage>() {
     assert_eq!(map.head_in(Default::default(), kept), Some(held));
     // SAFETY: the head of the live row the table hands, read while the table is not changed.
     assert_eq!(unsafe { held.as_ref() }.word.load(Relaxed), 9);
-}
-
-/// [`a_head_kept_past_the_tables_borrows_reaches_its_slot`] on the growable policy's pages.
-///
-/// # Control
-///
-/// A put, a walk or a removal that reaches the kept head's slot through an exclusive borrow of
-/// the slot's whole cell, or of every cell of the column, ends what the kept address reaches: the
-/// interpreter reds its next read.
-#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
-#[test]
-fn a_growable_tables_head_kept_past_its_borrows_reaches_its_slot() {
-    a_head_kept_past_the_tables_borrows_reaches_its_slot::<crate::bounded::Heap>();
 }

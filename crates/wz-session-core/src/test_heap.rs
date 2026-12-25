@@ -20,14 +20,14 @@ std::thread_local! {
     static REFUSING: Cell<bool> = const { Cell::new(false) };
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 std::thread_local! {
     /// The bytes this thread was given and gave back while a test weighs them (`weighed`).
     static WEIGHED: Cell<Option<Weight>> = const { Cell::new(None) };
 }
 
 /// The bytes a thread was given and gave back while [`weighed`] ran.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Weight {
     /// The bytes of every allocation given.
@@ -48,7 +48,7 @@ pub(crate) fn refused<R>(run: impl FnOnce() -> R) -> R {
 }
 
 /// `run`'s answer and the bytes the calling thread was given and gave back while it ran.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 pub(crate) fn weighed<R>(run: impl FnOnce() -> R) -> (R, Weight) {
     WEIGHED.with(|weight| weight.set(Some(Weight::default())));
     let answer = run();
@@ -64,7 +64,7 @@ fn refusing() -> bool {
 /// Count `bytes` taken, or with `back` given back, on a thread whose test weighs them; a `block`
 /// taken counts as one allocation given, a block grown in place does not.
 fn weigh(bytes: usize, back: bool, block: bool) {
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
     let _ = WEIGHED.try_with(|weight| {
         if let Some(mut now) = weight.get() {
             if back {
@@ -76,7 +76,7 @@ fn weigh(bytes: usize, back: bool, block: bool) {
             weight.set(Some(now));
         }
     });
-    #[cfg(not(feature = "alloc"))]
+    #[cfg(not(all(feature = "alloc", not(feature = "heap-tables-refused"))))]
     let _ = (bytes, back, block);
 }
 

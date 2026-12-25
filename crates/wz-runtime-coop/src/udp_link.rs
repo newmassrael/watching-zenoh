@@ -2248,9 +2248,7 @@ mod tests {
     fn a_port_gives_no_row_for_a_datagram_that_opens_no_session() {
         // A KeepAlive, an `InitAck`, which answers a dial and opens nothing, and no byte at all.
         const OPEN_NOTHING: [&[u8]; 3] = [&[0x04], &[0x21, 0x09], &[]];
-        let port = shared(
-            HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
-        );
+        let port = shared(lent_port(1, 4));
         for (before, bytes) in (0..).zip(OPEN_NOTHING) {
             assert_eq!(port.strays(), before);
             queued_from(&port.socket, bytes, Sender::Stranger);
