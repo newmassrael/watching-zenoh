@@ -1781,17 +1781,17 @@ fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResu
 /// `stated` where the caller holds them ([`resolve_open`]), and the locators read into `endpoints`,
 /// which nothing was read into yet. `z_open` and the door that describes
 /// the open (`zext_config_get_device_requires`) read a config by this one body, so the door refuses
-/// what `z_open` refuses, with its code, in its order. Its answer is written at `place`, where the
-/// open keeps it. Never inlined: its frame, the reading's iterators and the TLS material's on their
+/// what `z_open` refuses, with its code, in its order. Its answer is written whole at `place`, where
+/// the open keeps it, unless it refuses. Never inlined: its frame, the reading's iterators and the TLS material's on their
 /// way among it, has returned before the open's assembly runs under `place_session`'s.
 #[inline(never)]
-fn read_open_in<'p, 'r, 'cfg>(
+fn read_open_in<'r, 'cfg>(
     cfg: &'cfg ConfigState,
     open: &'r Result<OpenConfig<'cfg>, ZResult>,
     endpoints: &'r mut ReadEndpoints<'cfg>,
     mut stated: crate::config_limits::StatedAt<'_>,
-    place: ValuePlace<'p, OpenReading<'r, 'cfg>>,
-) -> Result<ValueWritten<'p, OpenReading<'r, 'cfg>>, OpenRefused> {
+    place: &mut core::mem::MaybeUninit<OpenReading<'r, 'cfg>>,
+) -> Result<(), OpenRefused> {
     let lent = match open {
         Ok(open) => open,
         Err(code) => return Err(OpenRefused::Mode(*code)),
@@ -1961,7 +1961,7 @@ fn read_open_in<'p, 'r, 'cfg>(
         open_persistence(cfg, open.dial_whatami, &policy).map_err(OpenRefused::Persistence)?;
     let passed_over =
         judged_endpoints(open, &persistence, group, endpoints).map_err(OpenRefused::Endpoint)?;
-    Ok(place.write(OpenReading {
+    place.write(OpenReading {
         open: lent,
         endpoints,
         group,
@@ -1984,7 +1984,8 @@ fn read_open_in<'p, 'r, 'cfg>(
         groups,
         #[cfg(feature = "gossip")]
         gossip,
-    }))
+    });
+    Ok(())
 }
 
 /// [`read_open_in`] for a caller that opens nothing of its answer.
@@ -1996,8 +1997,9 @@ pub(crate) fn read_open<'r, 'cfg>(
     stated: crate::config_limits::StatedAt<'_>,
 ) -> Result<OpenReading<'r, 'cfg>, OpenRefused> {
     let mut reading = core::mem::MaybeUninit::uninit();
-    read_open_in(cfg, open, endpoints, stated, ValuePlace::new(&mut reading))
-        .map(ValueWritten::take)
+    read_open_in(cfg, open, endpoints, stated, &mut reading)?;
+    // SAFETY: written whole by the reading, which refused nothing.
+    Ok(unsafe { reading.assume_init() })
 }
 
 /// Every locator a config states to listen on, in the order the session binds them: the listen
@@ -6916,7 +6918,8 @@ unsafe fn place_in(
     let held = crate::process_pool::Held::BUILD;
     let mut endpoints =
         ValuePlace::new(place_within(&mut room.endpoints)).write(ReadEndpoints::unread());
-    let reading = match read_open_in(
+    let reading_at = place_within(&mut room.reading);
+    if let Err(refused) = read_open_in(
         cfg,
         open,
         &mut endpoints,
@@ -6925,11 +6928,12 @@ unsafe fn place_in(
             #[cfg(feature = "config-limits")]
             held: &mut held,
         },
-        ValuePlace::new(place_within(&mut room.reading)),
+        reading_at,
     ) {
-        Ok(reading) => reading,
-        Err(refused) => return Err(refused.code()),
-    };
+        return Err(refused.code());
+    }
+    // SAFETY: written whole by the reading, which refused nothing.
+    let reading = unsafe { ValuePlace::new(reading_at).write_with(|_| {}) };
     #[cfg(not(any(
         feature = "multi-thread",
         feature = "config-drive",

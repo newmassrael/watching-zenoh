@@ -3982,18 +3982,43 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
-    /// How far into the arena the bytes of the first link's receive buffer lie, past the head that
-    /// counts its holders, and how many there are: nothing is read into them before the session
-    /// opens a link. `None` for a plan that lays out no link's buffers.
+    /// How far into the arena the bytes of the session's first buffer lie, where it is of `bytes` at
+    /// least: the one its first link reads its handshake into, past the head that counts its
+    /// holders, or, where it holds no link, the ring its first group writes its Join in, past the
+    /// table's links. Nothing touches them before the session opens a link or joins a group.
     #[cfg(all(wz_open_ahead, wz_links_lent))]
-    pub(crate) const fn first_receive_buffer(&self) -> Option<(usize, usize)> {
-        if self.transport.rx_buffers == 0 {
+    pub(crate) const fn first_buffer(&self, bytes: usize) -> Option<usize> {
+        let transport = &self.transport;
+        let (at, past, room) = if transport.rx_buffers > 0 {
+            (transport.rx_at, CELL_HEAD, transport.rx_bytes())
+        } else {
+            #[cfg(feature = "group")]
+            {
+                let (groups, _) = transport.group_rx;
+                if groups == 0 {
+                    return None;
+                }
+                (
+                    transport.group_tx_at,
+                    LentByteCells::links_bytes(groups),
+                    transport.group_ring_bytes(),
+                )
+            }
+            #[cfg(not(feature = "group"))]
+            return None;
+        };
+        debug_assert!(
+            at.is_body(),
+            "no buffer lies among the rows the open writes"
+        );
+        if room < bytes {
             return None;
         }
-        let at = (self.head as usize)
-            .saturating_add(self.transport.rx_at.offset())
-            .saturating_add(CELL_HEAD);
-        Some((at, self.transport.rx_bytes()))
+        Some(
+            (self.head as usize)
+                .saturating_add(at.offset())
+                .saturating_add(past),
+        )
     }
 
     /// How far into the arena the first receive buffer and the first transmit slot lie.
@@ -7358,6 +7383,47 @@ mod tests {
             assert_eq!((many.transport.rx_at, many.transport.tx_at), before);
             long.place_link_buffers(arena_at);
             assert_eq!(long.transport.rx_at, rx);
+        }
+    }
+
+    /// The first buffer of a session with a link is that link's receive buffer, past the head that
+    /// counts its holders; of one that joins a group alone, the group's transmit ring, past the
+    /// table's links; and none where it is shorter than what is asked. Turned red by a buffer of a
+    /// table the session has no row of, or one that starts on the table's own words.
+    #[cfg(all(wz_open_ahead, wz_links_lent))]
+    #[test]
+    fn a_sessions_first_buffer_is_its_links_or_its_groups() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let limits = SessionLimits::defaults();
+        let of = |shape| ArenaPlan::planned(shape, &limits).expect("the build's limits");
+        let past = |plan: &ArenaPlan, part, words| {
+            let at = offset_of(plan, part).expect("laid out");
+            Some(plan.head_bytes() + at.offset() + words)
+        };
+        let dials = of(PlanShape::dial_only(1, 2048, &policy));
+        assert_eq!(
+            dials.first_buffer(2048),
+            past(&dials, ArenaPart::LinkReceiveBuffers, CELL_HEAD)
+        );
+        let bytes = dials.transport.rx_bytes();
+        assert_eq!(dials.first_buffer(bytes + 1), None);
+        #[cfg(feature = "group")]
+        {
+            let joins = of(PlanShape::joining(
+                2048,
+                2048,
+                wz_capi_port::group::GroupDeclarations::Entities,
+                &policy,
+            ));
+            assert_eq!(joins.transport.links, 0, "CONTROL: no link");
+            assert_eq!(
+                joins.first_buffer(2048),
+                past(
+                    &joins,
+                    ArenaPart::LinkGroupTransmitSlots,
+                    LentByteCells::links_bytes(1)
+                )
+            );
         }
     }
 

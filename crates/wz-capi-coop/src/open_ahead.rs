@@ -18,10 +18,11 @@
 //! memory once.
 //!
 //! What the open holds beside the two while it assembles the session, a value of its caller's (the
-//! room, `R`), lies in the block too, where the session's first link will read its handshake into:
-//! nothing reads or writes those bytes before the session opens a link, which its assembly does
-//! not, and they are zero again before it does. So an open's frame holds none of it, and the block
-//! is no longer for it.
+//! room, `R`), lies in the block too, where the session's first link will read its handshake into,
+//! or its group write its Join: nothing reads or writes those bytes before the session opens a link
+//! or joins a group, which its assembly does not, and they are zero again before it does. So an
+//! open's frame holds none of it, and the block is no longer for it. A build whose links take their
+//! buffers elsewhere keeps it in a frame.
 
 use core::mem::MaybeUninit;
 
@@ -58,15 +59,15 @@ pub struct OpenAhead<R> {
     pub(crate) limits: core::ptr::NonNull<SessionLimits>,
     #[cfg(wz_open_ahead)]
     pub(crate) config: core::ptr::NonNull<CoopConfig>,
-    /// The room, in the first link's receive buffer, valid and lent as the two above are; none in a
-    /// block whose links take their buffers elsewhere, or whose first holds no `R`.
-    #[cfg(wz_open_ahead)]
-    pub(crate) room: Option<core::ptr::NonNull<R>>,
+    /// The room, in the session's first buffer (`ArenaPlan::first_buffer`), valid and lent as the
+    /// two above are.
+    #[cfg(all(wz_open_ahead, wz_links_lent))]
+    pub(crate) room: core::ptr::NonNull<R>,
+    #[cfg(not(all(wz_open_ahead, wz_links_lent)))]
+    pub(crate) room: core::marker::PhantomData<R>,
     /// A build that takes no block ahead has no value of this.
     #[cfg(not(wz_open_ahead))]
     _none: core::convert::Infallible,
-    #[cfg(not(wz_open_ahead))]
-    _room: core::marker::PhantomData<R>,
 }
 
 #[cfg(wz_open_ahead)]
@@ -79,21 +80,23 @@ impl<R> OpenAhead<R> {
         let (limits, config) =
             unsafe { (self.limits.cast().as_mut(), self.config.cast().as_mut()) };
         let ahead = Some(AheadRef(&self.block));
-        let Some(room) = self.room else {
-            return read_beside(limits, config, ahead, place);
-        };
-        let placed = place(ReadPlaces {
-            limits,
-            config,
-            // SAFETY: as the two above, apart from both.
-            room: unsafe { room.cast().as_mut() },
-            ahead,
-        });
-        // The buffer's bytes are read as the zeros the block's memory gave them: nothing of what
-        // the open held stays in them.
-        // SAFETY: as above; what `place` wrote there it has let go of.
-        unsafe { room.as_ptr().write_bytes(0, 1) };
-        placed
+        #[cfg(not(wz_links_lent))]
+        return read_beside(limits, config, ahead, place);
+        #[cfg(wz_links_lent)]
+        {
+            let placed = place(ReadPlaces {
+                limits,
+                config,
+                // SAFETY: as the two above, apart from both.
+                room: unsafe { self.room.cast().as_mut() },
+                ahead,
+            });
+            // The buffer's bytes are read as the zeros the block's memory gave them: nothing of
+            // what the open held stays in them.
+            // SAFETY: as above; what `place` wrote there it has let go of.
+            unsafe { self.room.as_ptr().write_bytes(0, 1) };
+            placed
+        }
     }
 
     /// Whether a session was refused the block for asking another: the size its caller guessed was
@@ -176,10 +179,10 @@ fn read_apart<R, T>(place: &mut impl FnMut(ReadPlaces<'_, R>) -> T) -> T {
 }
 
 /// What `place` answers with its room in this frame, beside places of no such room: a config read
-/// apart, or in a block that has none. Out of line where a block is taken, whose reading's caller
+/// apart, or in a block that has none. Out of line where the block has none, whose reading's caller
 /// would hold the room otherwise.
-#[cfg_attr(wz_open_ahead, inline(never))]
-#[cfg_attr(not(wz_open_ahead), inline(always))]
+#[cfg_attr(all(wz_open_ahead, not(wz_links_lent)), inline(never))]
+#[cfg_attr(not(all(wz_open_ahead, not(wz_links_lent))), inline(always))]
 fn read_beside<R, T>(
     limits: &mut MaybeUninit<SessionLimits>,
     config: &mut MaybeUninit<CoopConfig>,

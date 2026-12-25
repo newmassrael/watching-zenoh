@@ -38,7 +38,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// reads a config (`crate::open_ahead`), with `rows` past its arena; `None` where the memory takes
     /// none ahead or has none to give, or the storage names no region, and the open then reads its
     /// config apart and answers for its memory where it always does. The block lends the open the room
-    /// of an `R` too, where its first link's buffer holds one.
+    /// of an `R` too, in the session's first buffer: a session none of whose holds one is given no
+    /// block ahead.
     pub fn take_ahead<S: RegionSet + ?Sized, R>(
         storage: &OpenStorage<S>,
         rows: AheadRows,
@@ -62,6 +63,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 storage.memory,
             )?;
             let engine = block.engine_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>();
+            #[cfg(not(wz_links_lent))]
+            let room = core::marker::PhantomData;
             #[cfg(wz_links_lent)]
             let room = {
                 const {
@@ -70,17 +73,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         "a buffer lies on its head's alignment"
                     )
                 };
-                plan.first_receive_buffer()
-                    .filter(|(_, bytes)| *bytes >= core::mem::size_of::<R>())
-                    // SAFETY: the plan the block was taken by lays the buffer out that far into its
-                    // arena.
-                    .map(|(at, _)| {
-                        unsafe { block.byte_at(Self::arena_at().saturating_add(at)) }.cast()
-                    })
+                let at = plan.first_buffer(core::mem::size_of::<R>())?;
+                // SAFETY: the plan the block was taken by lays the buffer out that far into its
+                // arena.
+                unsafe { block.byte_at(Self::arena_at().saturating_add(at)) }.cast()
             };
-            // A link's buffers are its own, taken as it opens.
-            #[cfg(not(wz_links_lent))]
-            let room = None;
             // SAFETY: the engine's place lies in the block, aligned for an engine, so the places of
             // its fields lie in it and are not null; no reference to what is not written is made.
             unsafe {
