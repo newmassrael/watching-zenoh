@@ -354,14 +354,12 @@ struct Keys<'a> {
     feature = "tls-mbedtls"
 ))]
 impl<'a> Keys<'a> {
-    /// The twelve keys' numbers, which follow one another.
-    const NUMBERS: core::ops::RangeInclusive<u8> =
-        Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY..=Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY;
-
-    /// `cfg` where it states a key of the twelve, asked once: most sessions state none, and each
-    /// of their keys was looked for on its own.
+    /// `cfg` where it may state a key of the twelve, whose numbers follow one another, asked once:
+    /// most sessions state none.
     fn stating(cfg: &'a crate::config::ConfigState) -> Option<&'a crate::config::ConfigState> {
-        cfg.entries.holds_any(Self::NUMBERS).then_some(cfg)
+        const FIRST: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
+        const LAST: u8 = Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY;
+        cfg.entries.may_hold_any::<FIRST, LAST>().then_some(cfg)
     }
 
     /// The session's keys alone.
