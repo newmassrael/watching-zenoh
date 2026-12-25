@@ -681,7 +681,7 @@ mod tests {
     fn component(data: &str, states: &str) -> Result<Component, String> {
         let body = format!(
             r#"<sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="Port"/>
-               <sce:import kind="enum" src="../../tmp/tmp_upper_message_kind.scxml" as="Kind"/>
+               <sce:import kind="enum" src="../../tmp/tmp_upper_pdu_kind.scxml" as="Kind"/>
                <sce:import kind="test-template" src="../templates/confirm_of.scxml" as="ConfirmOf"/>
                <sce:import kind="test-template" src="../templates/send_reset.scxml" as="Reset"/>
                <sce:import kind="test-template" src="../templates/send_close.scxml" as="Close"/>

@@ -399,7 +399,7 @@ mod tests {
         assert_eq!(upper.case("none"), None);
         assert_eq!(
             (&*upper.tag, &*upper.tags.name),
-            ("kind", "tmp_upper_message_kind")
+            ("kind", "tmp_upper_pdu_kind")
         );
         assert!(Type::Union(upper.clone()).tags().is_empty());
         let handle = confirm.field("handle").unwrap();
