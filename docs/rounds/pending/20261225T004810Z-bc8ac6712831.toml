@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A watcher that asks for its history no longer meets each known token's key twice, a declaration that owes no face anything writes no plan, and the walk of a history, a list told as one and a peer that asked each stand in a frame of their own. This is a step of the replacement DRX for the cells of a watcher begun and for the stack of a declaration; it wins neither alone, and the note names what is left.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs, engine/registry.rs: whether a history is walked asks only that a face the watch's links admit holds a token; the walk meets each key once
+- crates/wz-capi-coop/src/engine/direct.rs, engine/plan.rs: one question says that no face owes anything, and an operation that finds so neither asks the tables again nor writes a plan
+- crates/wz-capi-coop/src/engine/pinned.rs, engine/replay.rs: the walk of a history, a list told as one and the answer of a peer that asked are bodies of their own
+- crates/wz-capi-coop/src/tests/liveliness.rs: a history with no token on its key is walked once and asks, and a declaration writes no leg of its plan
+- docs/size/steps/decl-receive.md section 12 and deploy/size-steps: DRX-11's table, what made three cells dearer at DRX-9, and the two chains a received declaration stands on
+'''
+verification = '''
+- cargo test by name on 3802488be22, none failed: wz-capi-coop default ran 155, the many-thread lent-send form with gossip 391, the form that tells each change at once 192; the two new tests ran in the second
+- cargo clippy --all-targets with warnings denied, exit 0: wz-capi-coop default, every feature, the form that tells at once, and the C library's form
+- Size on 3802488be22 over main c1f7a59a090: static rows -224, client -144, interface -80, shipped library -232; static RAM 0 in each
+- Static gates exit 0 on bc8ac671283, which adds documents alone
+'''
+carry = '''
+- No instruction count of this step is measured. The asking session is expected at about 15,120 instructions with many threads against the reference's 11,332, and 13,800 with one against 9,470.
+- The declaration's frame is 16 bytes smaller in two images where 160 were expected; the library's own build is not read.
+- Where tokens are known and none meets the key, the watch takes the session's lock once more.
+- The three cells DRX-9 made dearer stay so; their cause is read and the next step answers it.
+- The second scene's stack goal of 2,840 and 2,984 bytes cannot be met by the declaration's frames alone: the receive path before them holds 2,496.
+'''

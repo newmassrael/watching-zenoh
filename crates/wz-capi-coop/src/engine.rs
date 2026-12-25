@@ -3944,6 +3944,9 @@ pub(crate) struct Takes {
     /// and waits for one while every slot is taken.
     #[cfg(wz_plans)]
     pub(crate) plans_begun: core::sync::atomic::AtomicUsize,
+    /// The plans whose legs were written (`Session::write_plan`): those that hold one.
+    #[cfg(wz_plans)]
+    pub(crate) plans_written: core::sync::atomic::AtomicUsize,
     /// The place, counted from one, of the face whose link a test has refuse the operation's own
     /// message at its write after the take, the face keeping its link (`Session::write_leg_on`,
     /// `Self::own_after_take`); zero for none.
@@ -13247,10 +13250,11 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     ) where
         C: Clone;
 
-    /// Whether the session knows a token the liveliness subscriber `handle` hears of a face its
-    /// links admit: what its history hands it, one at least, before the peers are asked.
+    /// Whether the history of the liveliness subscriber `handle` is walked before the peers are
+    /// asked: a face its links admit holds a token. On which key is the walk's to read, so no key
+    /// is met twice, and a walk that finds none asks where it ends.
     #[cfg(feature = "liveliness")]
-    fn owes_history(&self, handle: LivelinessSubscriberHandle) -> bool;
+    fn walks_history(&self, handle: LivelinessSubscriberHandle) -> bool;
 
     /// Hold the liveliness subscriber `row` as told to every face that is up, where the tables keep
     /// what each face was told: one that asks the peers once its history is handed, which no writer
@@ -13616,14 +13620,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     }
 
     #[cfg(feature = "liveliness")]
-    fn owes_history(&self, handle: LivelinessSubscriberHandle) -> bool {
+    fn walks_history(&self, handle: LivelinessSubscriberHandle) -> bool {
         let subscribers = tables(&self.app).liveliness_subscribers();
-        subscribers.get(handle).is_some_and(|row| {
-            let reads = registry::KnownTokens::of_faces(row.key().as_str(), row.links());
-            let mut before_the_first = registry::HistoryCursor::default();
-            registry::next_known_token(&self.app, &self.faces, reads, &mut before_the_first)
-                .is_some()
-        })
+        subscribers
+            .get(handle)
+            .is_some_and(|row| registry::FaceSets::any_tokens(&self.faces, row.links()))
     }
 
     #[cfg(feature = "liveliness")]
@@ -18799,8 +18800,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and standing behind what the operation sends of its own (`Legs::stand_behind`). Whether a
     /// link refused the declaration the operation fails whole. Where no face may be owed anything,
     /// nothing is to write, to note or to stand behind, and no face is walked: every send asks
-    /// this twice. No face's word says it owes then, as each write of the tables' marks is noted
-    /// on the faces before the session's lock is let go of (`Session::note_owing`).
+    /// this twice.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     #[inline(never)]
     fn tell_faces_owed(
@@ -18810,15 +18810,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         // The operation's own message is held back from a face noted as left owing alone, and the
         // faces it stands behind were noted as they were named, so none of either is left here.
-        if tables(&core.app).owes_no_face() {
+        if self.owes_no_face(core) {
             #[cfg(test)]
             assert!(
-                core.owing_faces().is_empty()
-                    && legs.take_held_own().is_empty()
-                    && (0..self.direct.len())
-                        .filter_map(|at| self.direct.get(at))
-                        .all(|face| !direct::DirectRow::owes_told(face)),
-                "a face is owed what its mark does not name, or its word says it owes"
+                legs.take_held_own().is_empty(),
+                "a message of the operation's own waits behind a face owed nothing"
             );
             return false;
         }
@@ -20417,11 +20413,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "liveliness")]
             if let Some(handle) = row.handle().filter(|_| interest && history) {
                 #[cfg(not(feature = "liveliness-to-self"))]
-                let knows = || core.owes_history(handle);
+                let knows = || core.walks_history(handle);
                 #[cfg(feature = "liveliness-to-self")]
                 let knows = || match &known {
                     Some(known) => known.len() > 0,
-                    None => core.owes_history(handle),
+                    None => core.walks_history(handle),
                 };
                 // A build that tells each change as it is made sends the key and the ask apart either
                 // way, and looks for no token.
@@ -20516,7 +20512,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if interest {
                 self.counts_liveliness_subscriber(row, key, history);
             }
-            // A history with no token to hand asks at once, as no history does.
+            // A history of a session that knows no token asks at once, as no history does.
             #[cfg(feature = "liveliness")]
             if let Some(handle) = row.handle().filter(|_| interest) {
                 if !owes_history {
