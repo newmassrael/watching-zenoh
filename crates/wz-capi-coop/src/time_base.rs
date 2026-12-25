@@ -23,8 +23,10 @@ use crate::{ClockMovesWord, ClockSource};
 pub enum TimeBaseClock<H> {
     /// The host's clock, which moves by itself.
     Host(H),
-    /// The program's time base, which moves when the program's time does.
-    Program(TimeBaseRef),
+    /// The program's time base, which moves when the program's time does, with the host's clock
+    /// it stands in for: a time base counts from an epoch of the program's choosing, so the wall
+    /// clock is still the host clock's to tell.
+    Program(TimeBaseRef, H),
 }
 
 impl<H: ClockSource> ClockSource for TimeBaseClock<H> {
@@ -33,7 +35,19 @@ impl<H: ClockSource> ClockSource for TimeBaseClock<H> {
     fn now_us(&self) -> u64 {
         match self {
             Self::Host(clock) => clock.now_us(),
-            Self::Program(time_base) => time_base.now_ns() / 1_000,
+            Self::Program(time_base, _) => time_base.now_ns() / 1_000,
+        }
+    }
+
+    #[inline(always)]
+    fn tells_the_wall() -> bool {
+        H::tells_the_wall()
+    }
+
+    #[inline(always)]
+    fn wall_ns(&self) -> Option<u64> {
+        match self {
+            Self::Host(clock) | Self::Program(_, clock) => clock.wall_ns(),
         }
     }
 }
@@ -51,7 +65,7 @@ impl<H> TimeBaseClock<H> {
     pub unsafe fn of(time_base: Option<&TimeBaseHold>, host: H) -> Self {
         match time_base {
             // SAFETY: the caller's.
-            Some(time_base) => Self::Program(unsafe { time_base.time() }),
+            Some(time_base) => Self::Program(unsafe { time_base.time() }, host),
             None => Self::Host(host),
         }
     }
@@ -75,7 +89,7 @@ impl<H> TimeBaseClock<H> {
     /// their wake, so the links take no memory and no watch of their own.
     pub fn link_clock(&self) -> Option<crate::app_link::LinkClock> {
         match self {
-            Self::Program(time_base) => Some(*time_base),
+            Self::Program(time_base, _) => Some(*time_base),
             Self::Host(_) => None,
         }
     }

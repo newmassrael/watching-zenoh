@@ -4744,8 +4744,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// ([`crate::pubsub::LocalSubscribers::epoch`]): what a side's answer kept for a key was read
     /// at.
     subscriber_epoch: u64,
-    /// Moves after every row of the one table of entities or of the write filters declared or
-    /// undeclared ([`Self::declared_epoch`]).
+    /// Moves after every subscriber, queryable or write filter declared or undeclared
+    /// ([`Self::declared_epoch`]).
     declared_epoch: u64,
     /// Moves after every write filter declared or undeclared ([`Self::filter_moves`]).
     filter_moves: crate::declare::remote::FilterMoves,
@@ -6239,7 +6239,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 self.published.written(handle.place(), row);
             }
         }
-        self.declared_epoch = self.declared_epoch.wrapping_add(1);
+        self.declared_epoch = self
+            .declared_epoch
+            .wrapping_add(u64::from(kind.judges_writes()));
         Ok(Declared { handle, id, loan })
     }
 
@@ -6754,8 +6756,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(retracted) = retracted.filter(|_| !keeps) {
             self.give_back_retracted(retracted);
         }
-        self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
-        self.declared_epoch = self.declared_epoch.wrapping_add(1);
+        self.subscriber_epoch = self
+            .subscriber_epoch
+            .wrapping_add(u64::from(kind == ListenerKind::Samples));
+        self.declared_epoch = self
+            .declared_epoch
+            .wrapping_add(u64::from(kind.judges_writes()));
         move_plans::<P>(&mut self.plan_epoch);
         // A listener is counted on its filter's row.
         if let Some(row) = listens.and_then(|(filter, _)| self.kept_write_filter_mut(filter)) {
@@ -7254,10 +7260,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .map(|(handle, _)| handle)
     }
 
-    /// A count that moves after every row of the one table of entities or of the write filters is
-    /// declared or undeclared: an answer read off the session's own entities, or off which filters
-    /// it holds, holds for as long as this reads what it read when the answer was taken, as one
-    /// read off the peers holds for [`PeerDeclarations::written`].
+    /// A count that moves after every row a write filter's verdict is read off is declared or
+    /// undeclared: the session's subscribers and queryables ([`ListenerKind::judges_writes`]) and
+    /// its write filters. A verdict holds for as long as this reads what it read when the verdict
+    /// was taken, as one read off the peers holds for [`PeerDeclarations::written`].
     pub fn declared_epoch(&self) -> u64 {
         self.declared_epoch
     }

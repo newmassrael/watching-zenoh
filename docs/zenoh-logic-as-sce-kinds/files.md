@@ -553,6 +553,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tls/mbedtls.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls/rustls.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls/shared.rs` | S7 | |
+| `crates/wz-capi-coop/src/wall.rs` | S7 | |
 | `crates/wz-capi-core/src/codec.rs` | S7 | |
 | `crates/wz-capi-core/src/column.rs` | S7 | |
 | `crates/wz-capi-core/src/deliveries.rs` | S7 | |

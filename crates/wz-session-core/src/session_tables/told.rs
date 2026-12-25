@@ -296,6 +296,10 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// place and generation.
     fn first_gone(&self, at: usize) -> Option<(ToldTable, usize, u16)>;
 
+    /// The key expression whose row went right after the row at `place` of `table`, where the face
+    /// at `at` is owed its retraction: its place and generation.
+    fn key_gone_after(&self, table: ToldTable, place: usize, at: usize) -> Option<(usize, u16)>;
+
     /// Take out the retraction owed of the row at `place` of `table`, of `generation`, for the
     /// caller to drop where the tables are held.
     fn take_gone(&mut self, table: ToldTable, place: usize, generation: u16) -> Option<Debt<K>>;
@@ -426,6 +430,10 @@ unsafe impl<K> ToldState<K> for Untold<K> {
     fn name_gone(&mut self, _: ToldTable, _: usize, _: u16, _: Option<Retracting<K>>) {}
 
     fn first_gone(&self, _: usize) -> Option<(ToldTable, usize, u16)> {
+        None
+    }
+
+    fn key_gone_after(&self, _: ToldTable, _: usize, _: usize) -> Option<(usize, u16)> {
         None
     }
 
@@ -946,8 +954,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
                 slot.write(debt);
             }
         }
-        // The count is never `0`, which marks a row that stands.
-        let went = self.went.wrapping_add(1).max(1);
+        let went = after(self.went);
         if let Some(told) = self.column_mut(table).get_mut(place) {
             told.went = went;
             told.quota = quota;
@@ -1027,6 +1034,19 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         first.map(|(_, table, place, generation)| (table, place, generation))
     }
 
+    fn key_gone_after(&self, table: ToldTable, place: usize, at: usize) -> Option<(usize, u16)> {
+        let went = self.column(table).get(place)?.went;
+        // The row stands: it was withdrawn, and took no key expression with it.
+        if went == 0 {
+            return None;
+        }
+        let next = after(went);
+        self.gone.places_of(ToldTable::Keyexprs).find_map(|key| {
+            let told = self.keyexprs.get(key)?;
+            (told.went == next && told.faces.has(at)).then_some((key, told.generation))
+        })
+    }
+
     fn take_gone(&mut self, table: ToldTable, place: usize, generation: u16) -> Option<Debt<K>> {
         let gone = self.gone(table, place, generation)?;
         let (declared, id) = (gone.table, gone.id);
@@ -1089,9 +1109,20 @@ pub enum Owed {
     Declared(DeclaredRow),
 }
 
+/// Whether a writer of what a face is owed hands its sink a key expression's declaration and the
+/// message of the entity made on it as one, and an entity's retraction and its key's
+/// (`session_actions::KeyBeside`): a build whose links send the two in one frame.
+pub const KEY_BESIDE: bool = cfg!(wz_key_beside);
+
 /// The faces a row of the tables of `F` and `P` is told to.
 pub type FacesOf<F, P> =
     <<F as RowCallbacks>::Told<<P as Storage>::Key> as ToldState<<P as Storage>::Key>>::Faces;
+
+/// The count the row that goes after the one given `went` is given: never `0`, which marks a row
+/// that stands.
+fn after(went: u32) -> u32 {
+    went.wrapping_add(1).max(1)
+}
 
 /// The place and the generation of the row `row` names.
 fn slot_of(row: NonZeroU32) -> Option<(usize, u16)> {
@@ -1294,6 +1325,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return self.first_withdrawn(at, said);
         }
         None
+    }
+
+    /// The retraction of the key expression that went right after `row`, the row whose retraction
+    /// the face at `at` is owed first, where the face is owed it too: next in the order of
+    /// [`Self::next_owed`], so both may leave in one frame. What it says is written into `said`.
+    pub fn key_retraction_after<'t, X: OwedAs<'t>>(
+        &'t self,
+        at: usize,
+        row: DeclaredRow,
+        said: &mut Option<X>,
+    ) -> Option<DeclaredRow> {
+        let (table, place, _) = told_slot(row)?;
+        let (key, generation) = self.told.key_gone_after(table, place, at)?;
+        let gone = self.told.gone(ToldTable::Keyexprs, key, generation)?;
+        let row = DeclaredRow {
+            table: gone.table,
+            row: RawHandle::at(key, generation)?.to_bits(),
+        };
+        *said = Self::gone_as(gone);
+        Some(row)
     }
 
     /// The first row at or after `from` the face at `at` is owed the declaration of

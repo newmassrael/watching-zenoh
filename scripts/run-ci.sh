@@ -10247,7 +10247,7 @@ layer_c1ay_cargo_test_router_hat() {
     # late subscriber is given the cached history (`advanced`).
     _runci_leg sessions-driver-roles -- _runci_guarded_test "C1AY sessions_driver roles" \
         cargo test -p wz-ap-demo --features engine-coop,advanced,group,scouting-active \
-        --bin wz-ap-demo "${WZ_TEST_TARGET[@]}" --quiet -- sessions_driver coop_demo::
+        --bin wz-ap-demo "${WZ_TEST_TARGET[@]}" --no-fail-fast --quiet -- sessions_driver coop_demo::
     # R2087 (open-debt item 506) — the same argv -> exit status seam, for the qos
     # x lowlatency exclusivity that wiring `--qos` into `initiator_offer` made
     # this binary responsible for. Run at the feature set where BOTH modes are
@@ -14640,12 +14640,14 @@ layer_c1p32_pico_i686() {
 # allocations a Rust test cannot see, in each of zenoh-pico's threading arms the package carries a
 # library of (`nostd-mt-` the multi-threaded one, whose read task runs on a thread of the library).
 #
-# The build measured is the all-doors library's: the cargo arguments and the limits of the profile the
-# Windows package is built from (configs/profiles/host-peer-ext-admin.conf), resolved as the
-# packager resolves them (`wz_config.py --resolve-features`, `--resolve-env`), so the lane holds
-# what is packaged and no list here can drift from it. A family whose capability the build lacks
-# prints `not-built`, which the gate reads as NOT-MEASURED and the lane fails on: a family the
-# package has is always measured, and one it has not is a failure to look at, never a quiet pass.
+# The Rust test is built from the profile that turns every extension on
+# (configs/profiles/host-peer-all.conf), resolved as the packager resolves a profile
+# (`wz_config.py --resolve-build`), so a path that takes the heap under any capability is read and
+# no list here can drift from the profile. A family whose capability the build lacks prints
+# `not-built`, which the gate reads as NOT-MEASURED and the lane fails on, never a quiet pass. The
+# capabilities the gate holds a row for each of are those the same profile turns on, so one it
+# gains with no row reads NOT-MEASURED. The C program is built from that profile and from the
+# all-doors library's (configs/profiles/host-peer-ext-admin.conf), in both arms.
 # One test, `#[ignore]`d so that no default sweep counts a process it shares. A leg ledger: the
 # gate's own fixtures do not wait on the build, and the reading is judged only after both passed.
 # The feature list the C program's library without `std` is built with by scripts/pico-c-program.sh,
@@ -14702,7 +14704,9 @@ layer_c1nh_no_heap_after_open() {
     # The package's single-threaded library, whose features and limits the C program's leg of
     # that arm is built with, as the multi-threaded leg is with the profile above's.
     local st_profile="configs/profiles/host-peer-ext-admin-st.conf" st_resolved
-    local -a args=() limit_env=()
+    # The profile that turns every extension on, which the Rust test is built from.
+    local all_profile="configs/profiles/host-peer-all.conf"
+    local -a limit_env=()
     # The profile is read by the one pinned Kconfig interpreter, provisioned as Layer C1p32 does.
     bash scripts/provision-kconfiglib.sh || return 1
     if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico "$profile")"; then
@@ -14713,7 +14717,6 @@ layer_c1nh_no_heap_after_open() {
     # the limits and policies after.
     local -a build_lines=()
     mapfile -t build_lines <<<"$resolved"
-    read -r -a args <<<"${build_lines[0]}"
     limit_env=("${build_lines[@]:1}")
     # The table holds the package form, whose tables take their memory at the open: a profile
     # that resolved to the on-use form (it lost its `at-open` line over the zenoh-pico defconfig)
@@ -14727,8 +14730,8 @@ layer_c1nh_no_heap_after_open() {
     # and the policies its own build carries, never the library's whole environment, whose
     # statements of those capabilities its build would refuse.
     local coop_resolved
-    if ! coop_resolved="$(python3 scripts/lib/wz_config.py --resolve-linked-env pico wz-runtime-coop app-link "$profile")"; then
-        echo "  C1nh FAIL: profile $profile gave no environment for wz-runtime-coop's link test" >&2
+    if ! coop_resolved="$(python3 scripts/lib/wz_config.py --resolve-linked-env pico wz-runtime-coop app-link "$all_profile")"; then
+        echo "  C1nh FAIL: profile $all_profile gave no environment for wz-runtime-coop's link test" >&2
         return 1
     fi
     local -a coop_env=()
@@ -14783,9 +14786,12 @@ layer_c1nh_no_heap_after_open() {
     all_st_resolved="$(_c1nh_arm_build configs/profiles/host-peer-all-st.conf single-threaded)" ||
         return 1
     mapfile -t all_st <<<"$all_st_resolved"
-    all_mt_resolved="$(_c1nh_arm_build configs/profiles/host-peer-all.conf multi-threaded)" ||
-        return 1
+    all_mt_resolved="$(_c1nh_arm_build "$all_profile" multi-threaded)" || return 1
     mapfile -t all_mt <<<"$all_mt_resolved"
+    # The Rust test takes the features and the limits of the C program's library of that profile,
+    # on the engine that list leaves to the script that builds it.
+    local -a args=(--no-default-features --features "os-host,${all_mt[0]}")
+    local -a test_env=("${all_mt[@]:1}")
     local all_features
     for all_features in "${all_st[0]}" "${all_mt[0]}"; do
         case ",$all_features," in
@@ -14813,16 +14819,16 @@ layer_c1nh_no_heap_after_open() {
     _runci_legs_open C1nh || return 1
     _runci_leg no_heap_ratchet_gate.selftest -- bash scripts/wz-verify.sh no_heap_ratchet_gate --selftest
     _runci_leg measure -- _runci_guarded_test "C1nh no heap after open" \
-        env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" \
+        env "${test_env[@]}" cargo test -p wz-capi-pico "${args[@]}" \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
-    # The package's batches are wider than zenoh-pico's own, so this is the build whose program
+    # The profile's batches are wider than zenoh-pico's own, so this is the build whose program
     # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
     # from the two batches, holds a whole batch of either kind, and a put of whole-batch frames
     # crosses links a session states down to that least bound.
     wz_test_args wz-capi-pico no_heap_after_open \
         frames_of_a_whole_batch_cross_links_held_to_the_least_bound
     _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh frames at the least bound" \
-        env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
+        env "${test_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
         -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" \
         env "${coop_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
@@ -14844,7 +14850,7 @@ layer_c1nh_no_heap_after_open() {
         WZ_PICO_FORM=nostd WZ_PICO_PROGRAM_ROLES="listen dial" \
         bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c \
         "what the pico C ABI without std allocates after open, multi-threaded" "$mt_features"
-    _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest,measure,measure_nostd,measure_nostd_mt -- python3 scripts/lib/no_heap_ratchet_gate.py --check "$reading" "$nostd_reading" "$nostd_mt_reading" --profile "$profile"
+    _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest,measure,measure_nostd,measure_nostd_mt -- python3 scripts/lib/no_heap_ratchet_gate.py --check "$reading" "$nostd_reading" "$nostd_mt_reading" --profile "$all_profile"
     local all_st_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd-all-st.txt"
     local all_mt_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd-all.txt"
     rm -f "$all_st_reading" "$all_mt_reading"
