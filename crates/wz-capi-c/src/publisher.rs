@@ -681,7 +681,7 @@ pub(crate) unsafe fn resolve_publisher_options(
 /// invalidate the caller's values — while the base it overrides is only
 /// reachable once the publisher handle is known live.
 #[derive(Default)]
-struct PutOverrides {
+pub(crate) struct PutOverrides {
     encoding: Option<wz_session_core::sample::EncodingHint>,
     attachment: Option<Vec<u8>>,
     /// R311y563 — the per-put source identity. Owned like the attachment, and
@@ -707,7 +707,7 @@ impl PutOverrides {
     /// # Safety
     /// `options` must be null or a valid publisher-put-options struct whose
     /// `encoding` / `attachment` fields are null or valid moved values.
-    unsafe fn take(options: *mut z_publisher_put_options_t) -> Self {
+    pub(crate) unsafe fn take(options: *mut z_publisher_put_options_t) -> Self {
         if options.is_null() {
             return Self::default();
         }
@@ -737,6 +737,20 @@ impl PutOverrides {
             // SAFETY: as above — BORROWED, null or a live `z_timestamp_t`.
             timestamp: unsafe { crate::timestamp::timestamp_hint(opts.timestamp) },
         }
+    }
+
+    /// What a put of an advanced publisher states: the encoding, the attachment and the timestamp.
+    /// The source info is left out, being the publisher's number, which its subscribers order and
+    /// recover by.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn advanced(&self) -> wz_ext_pubsub::advanced_publisher::AdvancedPutOptions<'_> {
+        wz_ext_pubsub::advanced_publisher::AdvancedPutOptions::lent(
+            self.encoding
+                .as_ref()
+                .map(wz_session_core::sample::EncodingHint::view),
+            self.attachment.as_deref(),
+            self.timestamp.clone(),
+        )
     }
 
     /// Apply over a publisher's declare-time bundle.

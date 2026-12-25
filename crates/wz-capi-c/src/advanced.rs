@@ -88,7 +88,9 @@ use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
-use crate::publisher::{z_publisher_options_t, z_publisher_put_options_t, PUBLISHER_SET};
+use crate::publisher::{
+    z_publisher_options_t, z_publisher_put_options_t, PutOverrides, PUBLISHER_SET,
+};
 use crate::result::{
     ZResult, WZ_CAPI_C_E_UNSUPPORTED, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK,
 };
@@ -365,7 +367,7 @@ pub struct ze_advanced_publisher_put_options_t {
 /// which is `{ const z_timestamp_t* timestamp; }`.
 #[repr(C)]
 pub struct ze_advanced_publisher_delete_options_t {
-    /// Timestamp for the delete. Accepted for ABI compatibility; not read.
+    /// The timestamp of the delete, null for the publisher's own.
     pub timestamp: *const c_void,
 }
 
@@ -556,29 +558,6 @@ impl AdvPubState {
     /// The publisher's entity id.
     fn eid(&self) -> u32 {
         self.publisher.eid()
-    }
-
-    /// Publish `bytes`; what the publisher answered.
-    fn put(&self, bytes: &[u8]) -> Result<usize, PublishError> {
-        self.publisher.put(bytes)
-    }
-
-    /// Publish a chunk of shared memory; what the publisher answered.
-    #[cfg(all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
-    fn put_chunk(
-        &self,
-        chunk: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
-    ) -> Result<usize, PublishError> {
-        let options = wz_ext_pubsub::advanced_publisher::AdvancedPutOptions::default();
-        self.publisher.put_shm_with(chunk, options)
-    }
-
-    /// Publish a delete; whether the plane took it.
-    fn delete(&self) -> bool {
-        self.publisher.delete().is_ok()
     }
 }
 
@@ -935,9 +914,14 @@ unsafe fn declare_advanced_publisher(
 /// Publish through an advanced publisher (zenoh-c
 /// `ze_advanced_publisher_put`, `zenoh_commons.h:5799-5801`).
 ///
-/// The payload — and the attachment inside `options` — are CONSUMED on every
-/// path, as upstream specifies, so an error return still invalidates the
-/// caller's values rather than leaving them a double-free.
+/// The payload — and the encoding and the attachment inside `options` — are
+/// CONSUMED on every path, as upstream specifies, so an error return still
+/// invalidates the caller's values rather than leaving them a double-free.
+/// The sample is sent and kept with them and with the timestamp `options` state,
+/// the publisher's own stamp where they state none, as zenoh-ext's builder takes it
+/// (`zenoh-ext/src/advanced_publisher.rs` @
+/// `builder: self.builder.timestamp(timestamp),`). The source info is the
+/// publisher's number and no caller's.
 ///
 /// # Safety
 /// `this_` must be null or a valid loaned advanced publisher; `payload` must be
@@ -954,16 +938,14 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
         // sends it, and goes out as the descriptor to a peer that negotiated shared memory.
         // SAFETY: the caller's contract.
         let buf = unsafe { take_outbound(payload) };
-        if !options.is_null() {
-            // SAFETY: the caller's contract.
-            drop(unsafe { take_payload((*options).put_options.attachment) });
-        }
+        // SAFETY: the caller's contract, the put options being the struct's one field.
+        let stated = unsafe { PutOverrides::take(options.cast()) };
         // SAFETY: the caller's contract.
         let (Some(state), Some(buf)) = (unsafe { adv_pub_state(this_) }, buf) else {
             return Z_ENULL;
         };
         let sent = match buf {
-            Outbound::Bytes(bytes) => state.put(&bytes),
+            Outbound::Bytes(bytes) => state.publisher.put_with(&bytes, stated.advanced()),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
@@ -973,7 +955,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
                 // the descriptor, and the cache holds the chunk so a recovery reply replays it
                 // as shared memory.
                 let chunk: Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk> = chunk;
-                state.put_chunk(&chunk)
+                state.publisher.put_shm_with(&chunk, stated.advanced())
             }
         };
         advanced_put_code(sent)
@@ -1066,37 +1048,30 @@ pub unsafe extern "C" fn ze_advanced_publisher_keyexpr(
 /// declared QoS and the same sequencing — the sample-miss detection a subscriber
 /// runs counts both, which is why a Del must not bypass the counter.
 ///
-/// ## The options' `timestamp` is ACCEPTED and NOT USED, and that is FAITHFUL
-///
-/// `ze_advanced_publisher_delete_options_t` embeds a
-/// `z_publisher_delete_options_t`, whose only field is a timestamp — and the
-/// base-plane [`crate::publisher::z_publisher_delete`] honours it. Here it is
-/// deliberately ignored, because upstream ignores it too: an advanced publisher
-/// OVERWRITES `put_options.timestamp` and `put_options.source_info` with its own
-/// sequencing values (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`),
-/// which is the same reason
-/// [`PublisherBlock::delete`](wz_ext_pubsub::advanced_publisher::PublisherBlock::delete)
-/// takes no timestamp parameter. Honouring the caller's value here would let a C
-/// program stamp a Del out of order with the Puts its own subscribers use to
-/// detect misses.
+/// The Del carries the timestamp `options` state, as a Put does, and the
+/// publisher's own stamp where they state none.
 ///
 /// # Safety
-/// `this_` must be null or a valid loaned advanced publisher; `_options` must be
-/// null or a valid delete-options struct.
+/// `this_` must be null or a valid loaned advanced publisher; `options` must be
+/// null or a valid delete-options struct, whose timestamp is null or a live one.
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_publisher_delete(
     this_: *const ze_loaned_advanced_publisher_t,
-    _options: *mut ze_advanced_publisher_delete_options_t,
+    options: *mut ze_advanced_publisher_delete_options_t,
 ) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's contract, delegated.
         let Some(state) = (unsafe { adv_pub_state(this_) }) else {
             return Z_ENULL;
         };
-        if state.delete() {
-            Z_OK
-        } else {
-            Z_EINVAL
+        let timestamp = match options.is_null() {
+            true => None,
+            // SAFETY: the caller's contract, borrowed as a put's is.
+            false => unsafe { crate::timestamp::timestamp_hint((*options).timestamp) },
+        };
+        match state.publisher.delete_at(timestamp) {
+            Ok(_) => Z_OK,
+            Err(_) => Z_EINVAL,
         }
     })
 }
