@@ -10,3 +10,4 @@ owner = "decl-rx-1223"
 after = ["DRX-14-ids"]
 estimate = [40, 160]
 deletes = ["the walk of a run's rows for an id between the first and the newest"]
+# Its bytes stand in the row of DRX-14-ids, which was measured with it.

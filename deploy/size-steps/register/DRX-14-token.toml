@@ -10,3 +10,4 @@ owner = "decl-rx-1223"
 after = ["DRX-14-run"]
 estimate = [-200, 100]
 deletes = ["the dispatch of a token's record through the tables of subscribers and queryables", "the dispatch of a token's record to a registry no listener is in"]
+# Measured past DRX-14-run: nostd +0, pdef +32, api +32, ship +64, RAM +0.
