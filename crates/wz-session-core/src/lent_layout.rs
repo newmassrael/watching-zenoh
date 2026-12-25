@@ -252,7 +252,7 @@ impl<'w> Layout<'w> {
     /// The body of a source-info extension, after its length: the one writer of it.
     #[cfg(feature = "storage-profile")]
     pub fn source(&mut self, source: crate::source_info::SourceRef<'_>) {
-        self.identity(source.zid(), &[source.eid(), source.sn()]);
+        self.identity(source.zid(), source.numbers());
     }
 
     /// One extension entry ([`Entry::put`]): the one body a handshake's chain is written by.

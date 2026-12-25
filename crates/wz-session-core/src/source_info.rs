@@ -26,8 +26,8 @@ use crate::vle::read_vle_u64;
 pub struct SourceInfo {
     /// The zid, and zeros past its end.
     zid: [u8; ZID_MAX],
-    eid: u32,
-    sn: u32,
+    /// As [`SourceRef`]'s.
+    numbers: [u32; 2],
     /// The bytes of the zid.
     len: NonZeroU8,
 }
@@ -42,13 +42,13 @@ impl SourceInfo {
             "SourceInfo::new requires zid length 1..=16 \
              (zenoh-pico _Z_ID_LENGTH wire constraint)"
         );
-        SourceRef { zid, eid, sn }.to_info()
+        SourceRef::of_parts(zid, eid, sn).to_info()
     }
 
     /// The source info of a zid held in the sixteen bytes a zenoh id has, as pico's `_z_id_t`
     /// holds one, zero tail included: every byte is kept, so there is no length to refuse.
     pub fn of_padded(zid: &[u8; ZID_MAX], eid: u32, sn: u32) -> Self {
-        SourceRef { zid, eid, sn }.to_info()
+        SourceRef::of_parts(zid, eid, sn).to_info()
     }
 
     /// This source info read where it lies.
@@ -56,8 +56,7 @@ impl SourceInfo {
     pub fn view(&self) -> SourceRef<'_> {
         SourceRef {
             zid: self.zid(),
-            eid: self.eid,
-            sn: self.sn,
+            numbers: self.numbers,
         }
     }
 
@@ -72,12 +71,12 @@ impl SourceInfo {
 
     /// The entity id.
     pub const fn eid(&self) -> u32 {
-        self.eid
+        self.numbers[0]
     }
 
     /// The sequence number.
     pub const fn sn(&self) -> u32 {
-        self.sn
+        self.numbers[1]
     }
 
     /// The identity the sequence number is attached to, as [`SourceRef::source_id`].
@@ -98,8 +97,9 @@ impl core::fmt::Debug for SourceInfo {
 pub struct SourceRef<'a> {
     /// 1 to 16 bytes.
     zid: &'a [u8],
-    eid: u32,
-    sn: u32,
+    /// The entity id and the sequence number, in the order the body says them: its writer lays
+    /// them off here.
+    numbers: [u32; 2],
 }
 
 impl<'a> SourceRef<'a> {
@@ -117,18 +117,20 @@ impl<'a> SourceRef<'a> {
             *number = u32::try_from(read).ok()?;
             rest = rest.get(width..)?;
         }
-        let [eid, sn] = numbers;
-        Some((Self { zid, eid, sn }, rest))
+        Some((Self { zid, numbers }, rest))
     }
 
     /// The source a record's view says, as its read judged it: none of more than an entity id's or
     /// a number's 32 bits, which zenoh refuses too.
     #[inline]
     pub(crate) fn judged(said: &wz_codecs::source_info::SourceInfoView<'a>) -> Option<Self> {
+        // One question for both numbers.
+        if (said.source.eid | said.sn) > u64::from(u32::MAX) {
+            return None;
+        }
         Some(Self {
             zid: said.source.zid.into_inner().as_slice(),
-            eid: u32::try_from(said.source.eid).ok()?,
-            sn: u32::try_from(said.sn).ok()?,
+            numbers: [said.source.eid as u32, said.sn as u32],
         })
     }
 
@@ -136,7 +138,10 @@ impl<'a> SourceRef<'a> {
     /// `zid`: what a holder of the three makes of them again.
     #[inline]
     pub const fn of_parts(zid: &'a [u8], eid: u32, sn: u32) -> Self {
-        Self { zid, eid, sn }
+        Self {
+            zid,
+            numbers: [eid, sn],
+        }
     }
 
     /// The zid's bytes: 1 to 16 of them.
@@ -148,19 +153,24 @@ impl<'a> SourceRef<'a> {
     /// The entity id.
     #[inline]
     pub const fn eid(self) -> u32 {
-        self.eid
+        self.numbers[0]
     }
 
     /// The sequence number.
     #[inline]
     pub const fn sn(self) -> u32 {
-        self.sn
+        self.numbers[1]
+    }
+
+    /// The entity id and the sequence number, as the body says them.
+    pub(crate) const fn numbers(&self) -> &[u32; 2] {
+        &self.numbers
     }
 
     /// The identity the number is attached to: the node's zid and the entity's id, upstream's
     /// `zenoh/src/api/sample.rs` @ `pub fn source_id(&self) -> &EntityGlobalId {`.
     pub fn source_id(self) -> EntityGlobalId {
-        EntityGlobalId::of_source(self.zid, self.eid)
+        EntityGlobalId::of_source(self.zid, self.eid())
     }
 
     /// A source info of its own with this source: what a holder that keeps a message past the call
@@ -172,8 +182,7 @@ impl<'a> SourceRef<'a> {
         }
         SourceInfo {
             zid,
-            eid: self.eid,
-            sn: self.sn,
+            numbers: self.numbers,
             len: NonZeroU8::new(self.zid.len() as u8).unwrap_or(NonZeroU8::MIN),
         }
     }
@@ -183,8 +192,8 @@ impl core::fmt::Debug for SourceRef<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("SourceInfo")
             .field("zid", &self.zid)
-            .field("eid", &self.eid)
-            .field("sn", &self.sn)
+            .field("eid", &self.eid())
+            .field("sn", &self.sn())
             .finish()
     }
 }
