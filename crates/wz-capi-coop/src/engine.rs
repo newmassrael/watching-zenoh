@@ -3132,7 +3132,7 @@ pub struct Session<
     /// reads last read them, where reads run beside each other (`leader_seat`).
     #[cfg(wz_leaders)]
     returned: leader_seat::ReturnedRows,
-    /// Whether a turn of the session made beside the seat (`Session::serve_stepped`) found what
+    /// Whether a turn of the session made beside the seat (`Session::session_turn`) found what
     /// the entries of the reader's wait name moved, or a step of a face took a new source off a
     /// port's socket, since the read that leads last asked: its next wait puts them anew
     /// (`direct::SessionWaits::KEPT`).
@@ -26075,6 +26075,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// goes between two of its turns while its driver waits on the link's handle
     /// (`wz_capi_port::DrivenSession::turn`).
     pub fn read(&self, single: bool) -> Result<(), SessionClosed> {
+        self.reads_undriven(|| self.reads_one(single))
+    }
+
+    /// `read` made beside no driven read ([`Self::read`]).
+    #[inline(always)]
+    fn reads_undriven(
+        &self,
+        read: impl FnOnce() -> Result<direct::Took, StepRefused>,
+    ) -> Result<(), SessionClosed> {
         #[cfg(feature = "driven-reader")]
         if self.driven_read_armed() {
             return if Session::is_closed(self) {
@@ -26083,7 +26092,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(())
             };
         }
-        direct::took_nothing(self.reads_one(single)).map(|_| ())
+        direct::took_nothing(read()).map(|_| ())
     }
 
     /// A read of the program's, `single` where it asks for one unit of input
@@ -26157,7 +26166,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionDrive::spin_once`].
     pub fn spin_once(&self) -> bool {
-        self.read(false).is_ok()
+        // It asks for no single unit of input, so no read under way is told what one asks.
+        self.reads_undriven(|| {
+            self.read_for_program(NO_STEP_BOUND_US, &mut direct::StepRead::default())
+        })
+        .is_ok()
     }
 
     /// The session's [`SessionDrive::step_once`].
