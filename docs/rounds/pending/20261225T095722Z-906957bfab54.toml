@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The six test cases that ran over made implementations now run over the libraries: over a link, on zenoh, zenoh-c, zenoh-pico and wz's library of each API, with every verdict written in a table. A run on each of two libraries is kept as a record and replayed with no implementation. Three cases join them, over an established session with a subscriber: a Frame of a repeated sequence number, a message in three Fragments, and the chunk ** of a key expression. That nothing more was given is shown by one more sample that must come next, not by a wait. The lower tester names the handle a confirm carries, so the protocol now says which number the next entity has.
+'''
+changes = '''
+- wz-integration-tests: conformance_cases_netns.rs runs every selected case on six libraries, each test in a network of its own; Layer C1cc runs it as the leg conformance-cases
+- conformance/suite/ats: the cases TP-SN-1, TP-FRAG-1 and TP-KE-1, their components, configurations and ten templates; records/ holds 18 runs, nine each of zenoh-pico and of wz's library of zenoh-c's API
+- conformance/suite: tmp.toml numbers the entities from 1 in the order they are made; pixit.toml asks for the batch size the test link makes
+- wz-conformance-run: the attribute value-redirect is deleted from the interpreter, since SCE's profile has none and a branch reads _event.data; a text may start a variable of bytes
+'''
+verification = '''
+- wz-integration-tests conformance_cases_netns: 2 passed, 54 runs over six libraries; every verdict is pass but TP-INIT-3 on zenoh-pico and on wz's library of its API, which is fail
+- wz-conformance-run: interpreted 40, catalog 12, records 4 passed; wz-conformance-suite: documents 6, ats 23, upper 18, tmp 9 passed; wz-conformance-ut: handle 13 passed
+- each new case is judged over made implementations: pass where they conform; fail where a repeated Frame is taken, a last Fragment is left out or the message dropped, ** matches no empty run or matches any end, or no sample is given
+- clippy with -D warnings of wz-conformance-run, wz-conformance-suite, wz-conformance-ut and wz-integration-tests is clean
+- not run: a build on Windows, Layer C1cc as a lane, a syntax check of run-ci.sh
+'''
+carry = '''
+- TP-INIT-3 fails on zenoh-pico and on wz's library of its API: neither sends a Close of the reason invalid for a wider InitAck; wz's follows the policy establishment-failure and its row moves when that value does
+- TP-BATCH-1 waits for the interpreter to carry the adapter's control port
+- 16 purposes have no test case yet
+- The interpreter is deleted when SCE's generation of the documents is at our pin
+'''
