@@ -4093,6 +4093,11 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
                 "the defective side (deploy/capi-pico-differential)"]
     if ORIGINAL_DEFAULT_KEY not in pol:
         return []
+    first = "off" if pol.get("kind") == "bool" else (pol.get("choices") or [None])[0]
+    if DEFECT_KEY in pol and "capability" in pol and first != pol.get("default"):
+        return [f"{where}: a build without capability {pol['capability']!r} has its first value {first!r} alone, "
+                f"which is not the `default` that keeps the promise the cell of its `{DEFECT_KEY}` judges "
+                "broken: every build carries the code of a judged defect's cure, or the first value is the cure"]
     own = pol[ORIGINAL_DEFAULT_KEY]
     if not isinstance(own, dict) or not own:
         return [f"{where}: `{ORIGINAL_DEFAULT_KEY}` is a table of an original to its own value"]
@@ -13870,24 +13875,31 @@ Close early.
         return original_default_problems(pid, pol, {})
 
     judged = "z_close 0 scene-told"
+    flawed_pol = {"id": "k", "kind": "bool", "default": "on", "binding": "open", "kconfig": "WZ_POLICY_K",
+                  ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}, DEFECT_KEY: judged}
     expect("a default is zenoh-pico's own value where no cell judges that a defect, and is not where one does",
            defect_of("eager-flush", "off", "off") == []
            and any("the default is zenoh-pico's own value" in p for p in defect_of("eager-flush", "on", "off"))
            and defect_of("eager-flush", "on", "off", judged) == []
            and any("the default is what upstream runs" in p for p in defect_of("eager-flush", "off", "off", judged)))
+    with_carrier = {**flawed_pol, "capability": "a"}
+    expect("a policy with a defect is carried by no capability whose absence leaves the defect alone",
+           any("has its first value 'off' alone" in p for p in original_default_problems("k", with_carrier, {"a": ["pico"]}))
+           and original_default_problems("k", {**with_carrier, "kind": "choice", "choices": ["told", "silent"],
+                                                "default": "told", ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "silent"}},
+                                         {"a": ["pico"]}) == [])
     expect("a defect is named by the key of a cell",
            all(any("not the key of a cell" in p for p in defect_of("eager-flush", "on", "off", cell))
                for cell in ("z_close", "", 3)))
-    flawed = {"id": "k", "kind": "bool", "default": "on", "binding": "open", "kconfig": "WZ_POLICY_K",
-              ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}, DEFECT_KEY: judged}
     expect("a stand-in for zenoh-pico runs the default where its own value is a defect, and the Kconfig with it",
-           original_own_value(flawed, "zenoh-pico") == "off"
-           and original_policy_default(flawed, "zenoh-pico") == "on" == own_build_policy_value(flawed, "zenoh-pico", set())
-           and own_defaults(flawed) == {} == own_defaults({**flawed, ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off", "zenoh": "on"}})
-           and kconfig_policy_default(flawed, set()) == "on")
+           original_own_value(flawed_pol, "zenoh-pico") == "off"
+           and original_policy_default(flawed_pol, "zenoh-pico") == "on"
+           and own_build_policy_value(flawed_pol, "zenoh-pico", set()) == "on"
+           and own_defaults(flawed_pol) == {}
+           and kconfig_policy_default(flawed_pol, set()) == "on")
     expect("a note says zenoh-pico runs its own value of a policy, a defect too",
-           note_original_value_problems("k", {**flawed, "upstream": "zenoh-pico says nothing: `off`."}) == []
-           and note_original_value_problems("k", {**flawed, "upstream": "zenoh-pico says so: `on`."}) != [])
+           note_original_value_problems("k", {**flawed_pol, "upstream": "zenoh-pico says nothing: `off`."}) == []
+           and note_original_value_problems("k", {**flawed_pol, "upstream": "zenoh-pico says so: `on`."}) != [])
     expect("an original's own value that is no value of the policy is refused",
            own_refused("wire-mode", {"zenoh-pico": "loud"},
                        "zenoh-pico's value 'loud' is not one of its values"))
