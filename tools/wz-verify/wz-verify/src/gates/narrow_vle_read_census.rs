@@ -445,8 +445,7 @@ fn run(cx: &Context) -> Report {
         Err(e) => return Report::refused(format!("  narrow-vle FAIL: {e}")),
     };
     let paths: Vec<&String> = corpus
-        .entries()
-        .iter()
+        .entries_in(&TREES.map(|tree| format!("{tree}/**/*.rs")))
         .filter(|(path, entry)| entry.is_blob() && censused(path))
         .map(|(path, _)| path)
         .collect();

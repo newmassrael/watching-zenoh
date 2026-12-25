@@ -289,6 +289,20 @@ use wz_session_core::driver_loop::{AskPlace, AskRoom};
 use wz_session_core::response_sink::FaceSink;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 
+/// Where a reader of a session's policies and limits reads them, for a test.
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "local-queryable"
+))]
+pub(crate) type SettingsAt = (
+    *const wz_session_core::policy::SessionPolicy,
+    *const wz_session_core::limits::SessionLimits,
+);
+
 /// The record of a face's link, its session and the transport it is stepped with, which the read
 /// steps itself with no loop and no runtime, reading the link as the type the stack's links are
 /// (`LinkOf`): where their set is closed, with no table.
@@ -1234,7 +1248,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let link = self.row.words.gate.link();
         let kept = &engine.requests_kept;
-        if kept.keeps_none() || (!self.owes_room() && !self.row.words.owes.word().keeps_requests())
+        // One too long to keep was read where the link owed nothing (`Self::leaves_long_request`):
+        // an answer owed since is one owed during its dispatch.
+        if kept.keeps_none()
+            || super::parked::too_long(wire.len())
+            || (!self.owes_room() && !self.row.words.owes.word().keeps_requests())
         {
             return Some(held);
         }
@@ -2722,6 +2740,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owes_unkept()
     }
 
+    /// The last fragment of a Request too long for the store stays in the stream while the link owes
+    /// answers or Requests read before it are kept, so it is handed in its turn and whole: refused,
+    /// its Final alone would tell its requester that nothing answers. The read stops at it
+    /// (`Session::reads_stop_for_room`), as zenoh's waits in the send of the answer before it
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `callback.handle_message(msg)`).
+    #[cfg(wz_owes_answers)]
+    fn leaves_long_request(&mut self, wire: usize) -> bool {
+        if !super::parked::too_long(wire) {
+            return false;
+        }
+        let owes = &self.row.words.owes;
+        let leaves = self.owes_room() || owes.word().keeps_requests();
+        owes.tell_long(leaves);
+        leaves
+    }
+
     // Handed to the session's queryables as its read would have handed it, and to nothing else of
     // a record's arm: its key's note, its judging and its keeping were done as it was first read.
     #[cfg(wz_owes_answers)]
@@ -2784,7 +2818,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Nor is a Request there asked whether the read stops for room: a link whose read stops
         // takes no next unit (`Session::reads_stop_for_room`).
         #[cfg(wz_owes_answers)]
-        if self.owes_unkept() || self.stops_for_room() {
+        if self.owes_unkept() || self.stops_for_room() || self.row.words.owes.word().leaves_long() {
             return false;
         }
         !self.engine.closed.load(Ordering::Acquire)
@@ -16252,8 +16286,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the read of a link whose face owes `debts` stops before its next record, the
     /// record left in the stream (docs/design/reader-stops-for-room.md, section "The read stops
     /// past a batch"): the link owes answers it had no room for, and the Requests the reader keeps
-    /// while links owe take more than a batch (`parked::KeptRequests::takes_another`) or the
-    /// Final of a Request refused there waits in the face's mark (`owed::Debts::holds_final`). So
+    /// while links owe take more than a batch (`parked::KeptRequests::takes_another`), the
+    /// Final of a Request refused there waits in the face's mark (`owed::Debts::holds_final`), or the
+    /// Request it came to is too long to keep (`owed::Debts::leaves_long`). So
     /// no Request is refused for want of room among those kept, and a link's read keeps one
     /// refused Final at a time (`owed::REFUSED_FINALS`). The read goes on once the link owes nothing, or the kept
     /// Requests are let go of; two sessions that stop each other's read so are left to the expiry
@@ -16266,7 +16301,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         cold_path();
-        debts.holds_final() || self.keeps_no_other_request()
+        debts.holds_final() || debts.leaves_long() || self.keeps_no_other_request()
     }
 
     /// Whether no other Request could be kept beside those kept while their links owe
@@ -19743,6 +19778,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn links_held(&self) -> usize {
         super::links_held(&self.lock_called().0)
+    }
+
+    /// Where the engine reads the policies and the limits the session runs under, and where the
+    /// link of each of its faces reads them.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
+    pub(crate) fn settings_read(&self) -> (SettingsAt, std::vec::Vec<SettingsAt>) {
+        let own = {
+            let held = self.lock_called();
+            (
+                &raw const *held.0.engine.policy,
+                &raw const *held.0.engine.limits,
+            )
+        };
+        let of_links = self
+            .turned()
+            .filter_map(|face| {
+                face.site
+                    .lend(|parts| {
+                        parts.tx.wire().map(|wire| {
+                            let params = &wire.actions.params;
+                            (&raw const *params.policy, &raw const *params.limits)
+                        })
+                    })
+                    .flatten()
+            })
+            .collect();
+        (own, of_links)
     }
 
     /// The rows of the session's face table, and the faces of them a read turns: the dial

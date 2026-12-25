@@ -119,6 +119,7 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 # The one place a test of the host waits for what the host does (`stall::until`). It names no engine,
 # so the test build's features are the crate's own.
 wz-host-test-support = { path = "../wz-host-test-support" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The configurations this crate has, which Layers C1bf and C1bz build in place of
 # `--all-features` (`scripts/lib/doc_feature_sets.py`). `session-slot` names

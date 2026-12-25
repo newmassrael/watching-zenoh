@@ -310,6 +310,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import armed_oracle_census as census  # noqa: E402
@@ -1332,10 +1333,13 @@ def narrowing_env(lane: str, tests: list[str] | None) -> dict[str, str]:
 
 
 def run_lane(lane: str, hosted: dict[str, Hosted], part: str | None = None,
-             tests: list[str] | None = None) -> int:
+             tests: list[str] | None = None, legs: list[str] | None = None,
+             call: Callable[[str, list[str], dict[str, str]], int] | None = None) -> int:
     """Do for `lane` what its hosted job does (the docstring's two steps), for one part of it
     when `part` is given, and of its guarded legs only the tests `tests` names when it is
-    given (`<package>|<target>|<module path prefix>` each, as `lane_digest.py --tests` prints)."""
+    given (`<package>|<target>|<module path prefix>` each, as `lane_digest.py --tests` prints).
+    `legs` are the legs of a part of a ledger lane that the caller cut itself, and `call` runs the
+    lane in place of `call_saying`."""
     if lane not in hosted:
         print(f"runci_plan: no step of {' or '.join(map(str, HOSTED_WORKFLOWS))} runs lane {lane}",
               file=sys.stderr)
@@ -1365,11 +1369,21 @@ def run_lane(lane: str, hosted: dict[str, Hosted], part: str | None = None,
             lane_env[key] = part
         if part is not None and lane in LEG_PARTED:
             try:
-                lane_env[key + PART_LEGS_SUFFIX] = part_legs(
+                lane_env[key + PART_LEGS_SUFFIX] = " ".join(legs) if legs else part_legs(
                     lane_bodies(RUNCI.read_text(encoding="utf-8")).get(lane, ""), part)
             except ValueError as err:
                 print(f"runci_plan: lane {lane}: {err}", file=sys.stderr)
                 return 2
+    rc = provision(lane, h, base)
+    if rc != 0:
+        return rc
+    print(f"runci_plan: {lane}: env {' '.join(f'{k}={v}' for k, v in sorted(lane_env.items()))}", flush=True)
+    return (call or call_saying)(lane, ["bash", str(RUNCI), "--layer", lane], {**base, **lane_env})
+
+
+def provision(lane: str, h: Hosted, base: dict[str, str]) -> int:
+    """Run what the hosted job of `lane` provisions before it, in the environment `base`: 0, or how the first that failed
+    ended."""
     for env, argv in h.prep:
         shown = " ".join([*(f"{k}={v}" for k, v in env.items() if k not in base or base[k] != v), "bash", *argv])
         print(f"runci_plan: {lane}: provisioning as the hosted job does: {shown}", flush=True)
@@ -1377,25 +1391,30 @@ def run_lane(lane: str, hosted: dict[str, Hosted], part: str | None = None,
         if rc != 0:
             print(f"runci_plan: {lane}: provisioning failed (rc={rc}): bash {' '.join(argv)}", file=sys.stderr)
             return rc
-    print(f"runci_plan: {lane}: env {' '.join(f'{k}={v}' for k, v in sorted(lane_env.items()))}", flush=True)
-    return call_saying(lane, ["bash", str(RUNCI), "--layer", lane], {**base, **lane_env})
+    return 0
 
 
-def call_saying(lane: str, argv: list[str], env: dict[str, str]) -> int:
-    """Run `argv`, what it prints passed on as it comes, and after a red say why in the last line
-    (`leg_words.RedReader`): bx keeps the last line of a unit judged after a landing, and that of
-    `run-ci.sh` names a file of the machine it ran on."""
-    red = leg_words.RedReader(lane)
+def call_feeding(argv: list[str], env: dict[str, str], feed: Callable[[str], None]) -> int:
+    """Run `argv`, what it prints passed on as it comes and given to `feed` line by line; how it ended."""
     sys.stdout.flush()
     with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE) as child:
         assert child.stdout is not None
         for line in child.stdout:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
-            red.feed(line.decode("utf-8", "replace"))
-    if child.returncode != 0:
-        print(f"runci_plan: {lane} is red: {red.said() or f'exit {child.returncode}, and it printed nothing'}", flush=True)
+            feed(line.decode("utf-8", "replace"))
     return child.returncode
+
+
+def call_saying(lane: str, argv: list[str], env: dict[str, str]) -> int:
+    """Run `argv`, and after a red say why in the last line
+    (`leg_words.RedReader`): bx keeps the last line of a unit judged after a landing, and that of
+    `run-ci.sh` names a file of the machine it ran on."""
+    red = leg_words.RedReader(lane)
+    code = call_feeding(argv, env, red.feed)
+    if code != 0:
+        print(f"runci_plan: {lane} is red: {red.said() or f'exit {code}, and it printed nothing'}", flush=True)
+    return code
 
 
 def selftest() -> int:

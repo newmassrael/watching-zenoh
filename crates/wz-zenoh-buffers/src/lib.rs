@@ -34,6 +34,10 @@
 // prelude (`vec!`, `format!`, `ToString`), and the combination without `std` is still held to
 // `no_std` for the code it ships by the lib-only build of `--no-default-features`.
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
+
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 mod bbuf;

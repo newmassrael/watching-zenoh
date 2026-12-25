@@ -10,6 +10,9 @@
 //! crate's graph holds no tokio. `wz-runtime-tokio-test-support` re-exports all of it for the
 //! tests that also take its session fixtures.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::sync::Mutex;
 
 // The one wait of a test on the host for an event of the code under test.

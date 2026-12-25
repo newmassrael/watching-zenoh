@@ -17915,6 +17915,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.leaves_request()
     }
 
+    fn leaves_long_request(&mut self, wire: usize) -> bool {
+        self.host.leaves_long_request(wire)
+    }
+
     fn reads_on(&self) -> bool {
         self.host.reads_on()
     }
@@ -28621,7 +28625,7 @@ mod tests {
                 "{who}: the source info is sent once: {chain:?}"
             );
             assert_eq!(
-                wz_session_core::sample::extract_source_info(chain).map(|s| s.sn),
+                wz_session_core::sample::extract_source_info(chain).map(|s| s.sn()),
                 Some(2),
                 "{who}: the entry sent is the last one received"
             );

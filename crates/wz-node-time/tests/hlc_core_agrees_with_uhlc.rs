@@ -12,6 +12,8 @@
 
 #![cfg(feature = "time-hlc")]
 
+use wz_test_panics as _;
+
 use std::cell::Cell;
 use std::time::Duration;
 

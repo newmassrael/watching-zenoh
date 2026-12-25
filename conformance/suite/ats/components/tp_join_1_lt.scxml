@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The lower tester of TP-JOIN-1, in CF-MC-GROUP: it is a member of the group before the upper tester
+  opens the peer session that joins it. The first Join that comes must state the resolutions T-FSN-RES
+  and T-RID-RES and the batch size T-BATCH-MCAST, which a Join with no sizes states as 32 bits, 32 bits
+  and 8192; the lease T-LEASE, in milliseconds or, where it is whole seconds, in seconds; and next
+  sequence numbers, those of its priorities too, that fit T-FSN-RES.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-component" name="tp_join_1_lt"
+       datamodel="sce-static" initial="greeting">
+  <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
+  <sce:import kind="test-port-type" src="../ports/group_port.scxml" as="GroupPort"/>
+  <sce:import kind="codec" src="../../codecs/wire/batch.scxml" as="Batch"/>
+  <sce:import kind="test-template" src="../templates/send_hello.scxml" as="SendHello"/>
+  <sce:import kind="test-template" src="../templates/hello_accepted.scxml" as="HelloAccepted"/>
+  <sce:import kind="test-template" src="../templates/confirm_of.scxml" as="ConfirmOf"/>
+  <sce:import kind="test-template" src="../templates/confirm_made_of.scxml" as="ConfirmMadeOf"/>
+  <sce:import kind="test-template" src="../templates/send_reset.scxml" as="SendReset"/>
+  <sce:import kind="test-template" src="../templates/send_open_peer.scxml" as="SendOpenPeer"/>
+  <sce:import kind="test-template" src="../templates/group_batch_any.scxml" as="GroupBatchAny"/>
+  <sce:test-port id="ut" type="TmpPort"/>
+  <sce:test-port id="link" type="GroupPort"/>
+  <sce:test-timer id="t_answer" duration="10s"/>
+  <sce:test-timer id="t_settle" duration="20s"/>
+  <datamodel>
+    <data id="X_GROUP_LOCATOR" sce:type="string[255]" sce:module-parameter="true"/>
+    <data id="T_FSN_RES" sce:type="uint8" sce:module-parameter="true"/>
+    <data id="T_RID_RES" sce:type="uint8" sce:module-parameter="true"/>
+    <data id="T_BATCH_MCAST" sce:type="uint16" sce:module-parameter="true"/>
+    <data id="T_LEASE" sce:type="uint64" sce:module-parameter="true"/>
+    <data id="seq" sce:type="uint64" expr="0"/>
+    <data id="session" sce:type="uint64" expr="1"/>
+    <data id="resolution" sce:type="uint8" expr="0"/>
+    <data id="lease_s" sce:type="uint64" expr="0"/>
+    <data id="sn_last" sce:type="uint64" expr="127"/>
+    <data id="opened" sce:type="bool" expr="false"/>
+    <data id="joined" sce:type="bool" expr="false"/>
+    <data id="sized" sce:type="bool" expr="false"/>
+    <data id="leased" sce:type="bool" expr="false"/>
+    <data id="numbered" sce:type="bool" expr="false"/>
+  </datamodel>
+  <state id="greeting">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendHello"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="HelloAccepted" target="opening">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" target="done">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester refused the hello'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="done">
+      <sce:setverdict value="inconclusive" reason="'the upper tester did not answer the hello'"/>
+    </transition>
+  </state>
+  <state id="opening">
+    <onentry>
+      <assign location="seq" expr="1"/>
+      <assign location="resolution" expr="T_FSN_RES / 16 - T_FSN_RES / 64 + (T_RID_RES / 16 - T_RID_RES / 64) * 4"/>
+      <assign location="lease_s" expr="T_LEASE / 1000"/>
+      <if cond="T_FSN_RES === 16">
+        <assign location="sn_last" expr="16383"/>
+      </if>
+      <if cond="T_FSN_RES === 32">
+        <assign location="sn_last" expr="268435455"/>
+      </if>
+      <if cond="T_FSN_RES === 64">
+        <assign location="sn_last" expr="9223372036854775807"/>
+      </if>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendOpenPeer"
+            sce:template-args="seq X_GROUP_LOCATOR"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition cond="joined &amp;&amp; !sized" target="judged">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail" reason="'the Join does not state the resolutions and the batch size of the PICS'"/>
+    </transition>
+    <transition cond="joined &amp;&amp; !leased" target="judged">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail" reason="'the Join does not state the lease T-LEASE'"/>
+    </transition>
+    <transition cond="joined &amp;&amp; !numbered" target="judged">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail" reason="'a next sequence number of the Join does not fit T-FSN-RES'"/>
+    </transition>
+    <transition cond="joined" target="judged">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="pass"/>
+    </transition>
+    <transition sce:receive="link" sce:test-template="GroupBatchAny">
+      <foreach array="_event.data.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.join">
+          <if cond="!joined">
+            <assign location="joined" expr="true"/>
+            <assign location="sized" expr="resolution === 10 &amp;&amp; T_BATCH_MCAST === 8192"/>
+            <if cond="transport.arm.sizes !== null">
+              <assign location="sized" expr="transport.arm.sizes.value.resolution === resolution &amp;&amp; transport.arm.sizes.value.batch_size === T_BATCH_MCAST"/>
+            </if>
+            <assign location="leased" expr="transport.arm.lease === T_LEASE"/>
+            <if cond="transport.arm.header_t">
+              <assign location="leased" expr="transport.arm.lease === lease_s &amp;&amp; lease_s * 1000 === T_LEASE"/>
+            </if>
+            <assign location="numbered" expr="transport.arm.next_sn_reliable &lt;= sn_last &amp;&amp; transport.arm.next_sn_best_effort &lt;= sn_last"/>
+            <if cond="transport.arm.extensions !== null">
+              <foreach array="transport.arm.extensions.value" item="extension">
+                <if cond="extension.arm.arm === join_ext_entry_arm_tag.ext_join_qos">
+                  <if cond="extension.arm.pairs.p0.reliable &gt; sn_last || extension.arm.pairs.p0.best_effort &gt; sn_last">
+                    <assign location="numbered" expr="false"/>
+                  </if>
+                  <if cond="extension.arm.pairs.p1.reliable &gt; sn_last || extension.arm.pairs.p1.best_effort &gt; sn_last">
+                    <assign location="numbered" expr="false"/>
+                  </if>
+                  <if cond="extension.arm.pairs.p2.reliable &gt; sn_last || extension.arm.pairs.p2.best_effort &gt; sn_last">
+                    <assign location="numbered" expr="false"/>
+                  </if>
+                  <if cond="extension.arm.pairs.p3.reliable &gt; sn_last || extension.arm.pairs.p3.best_effort &gt; sn_last">
+                    <assign location="numbered" expr="false"/>
+                  </if>
+                  <if cond="extension.arm.pairs.p4.reliable &gt; sn_last || extension.arm.pairs.p4.best_effort &gt; sn_last">
+                    <assign location="numbered" expr="false"/>
+                  </if>
+                  <if cond="extension.arm.pairs.p5.reliable &gt; sn_last || extension.arm.pairs.p5.best_effort &gt; sn_last">
+                    <assign location="numbered" expr="false"/>
+                  </if>
+                  <if cond="extension.arm.pairs.p6.reliable &gt; sn_last || extension.arm.pairs.p6.best_effort &gt; sn_last">
+                    <assign location="numbered" expr="false"/>
+                  </if>
+                  <if cond="extension.arm.pairs.p7.reliable &gt; sn_last || extension.arm.pairs.p7.best_effort &gt; sn_last">
+                    <assign location="numbered" expr="false"/>
+                  </if>
+                </if>
+              </foreach>
+            </if>
+          </if>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq session">
+      <assign location="opened" expr="true"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the open made no session'"/>
+    </transition>
+    <transition sce:timeout="t_answer" cond="opened" target="resetting">
+      <sce:setverdict value="fail" reason="'no Join on the group'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive" reason="'the open did not end'"/>
+    </transition>
+  </state>
+  <state id="judged">
+    <transition cond="opened" target="resetting"/>
+    <transition cond="!opened" target="settling"/>
+  </state>
+  <state id="settling">
+    <onentry>
+      <sce:start-timer timer="t_settle"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
+                target="resetting">
+      <sce:stop-timer timer="t_settle"/>
+    </transition>
+    <transition sce:timeout="t_settle" target="done"/>
+  </state>
+  <state id="resetting">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendReset"
+            sce:template-args="seq"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
+                target="done">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut"/>
+    <transition sce:timeout="t_answer" target="done"/>
+  </state>
+  <final id="done"/>
+</scxml>

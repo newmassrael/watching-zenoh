@@ -37,6 +37,8 @@
 //! (The difference of the two counts over `WZ_CONGESTED_N`, both cases at once, is the
 //! instruction cost of holding and then sending one Put to each case's subscribers.)
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
