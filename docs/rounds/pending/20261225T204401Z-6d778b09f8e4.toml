@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A tap at its row ceiling went on growing: each kept fold held every binding a key id ever had, about 51 bytes for each redeclaration in each fold. A fold now keeps the names the rows held can read and the latest binding of each id, and what it dropped reads as unresolved, never as the name before it. The rule is Resumable's, one place for every door. A door asked by a new selector is handed the ids the newest walk knew, so a row whose declaration a ceiling took keeps its key in the selection and the census as in the values door.
+'''
+changes = '''
+- crates/wz-capture/src/agg.rs: BindingHistory and KeyexprSpaces forget the bindings no held row reads, once those superseded have doubled and passed 256. ordered_fold.rs: every fold lends its key ids, Resumable hands them on and cuts them after a walk; fold_and_moves_since is deleted. field_values.rs, selection_json.rs, e2e_plane.rs, payload.rs, exchange.rs, interest.rs, bounded_slots.rs follow it. Four methods are held to the features that read them. crates/wz-capi-dissect/tests/handle_memory_gate.rs: eight flows, a test each, at 6,000, 12,000 and 24,000 packets. discard_site_lint: one new row, three rows that named functions deleted earlier.
+'''
+verification = '''
+- Red first: the growth test failed on the code before. With keys declared again and a ceiling of 1,000 rows, the bytes added from 6,000 to 24,000 packets were 308,044 for values, 616,088 for fields, 924,132 for selection and 1,244,052 for census. In the test's present form, which reads the most held since the half, the last doubling adds 0, 850, 1,024 and -152. With all the traffic together it adds up to 34,487 for one door; the test allows 44,768. The test was reshaped after the fix and its present form was not run on the old code. wz-capture 886 named tests, value_limit_allocations, and wz-capi-dissect 217 lib tests, value_copies and the memory gate's 13 passed; the first two groups ran before the last merge of main. Clippy is clean for wz-capture (default, all features), wz-capi-dissect and wz-replay. Not run: the C consumer, the time of a call, the image sizes.
+'''
+carry = '''
+- A message a ceiling took before any walk read it may have declared an id again; the older name then stays in effect, for the messages after it. Within one packet, a reference before its rebinding reads the later binding. Each fold holds its own history, so a census holds four; sharing one is the next step, and it is where declarations can be read as a ceiling takes their rows.
+'''
