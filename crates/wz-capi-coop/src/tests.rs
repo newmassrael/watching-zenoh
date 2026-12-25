@@ -205,16 +205,22 @@ pub(crate) fn tls_material_ending(
 }
 
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
-/// held as its form holds them. Used by the group's tests and the listener's over the program's
-/// transport, so built only with one of them.
+/// held as its form holds them. Used by the group's tests, the listener's and the publishing client's
+/// over the program's transport, so built only with one of them.
 /// They draw from a source of `E`: the host's, or the seed's of a simulation.
-#[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "group", feature = "listen", feature = "push")
+))]
 pub(crate) type AppLinks<E = host::Entropy> =
     crate::app_link::AppLinks<crate::LinkCount, crate::app_link::AppSockets, E>;
 
 /// The links over `transport`, counted as the engine's sessions count a link's parts and held as
 /// its form holds them, drawing from a source of `E`.
-#[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "group", feature = "listen", feature = "push")
+))]
 pub(crate) fn app_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
     transport: wz_session_core::app_transport::SessionTransport,
 ) -> AppLinks<E> {
@@ -7749,6 +7755,9 @@ mod admission_heap;
     feature = "liveliness"
 ))]
 mod advanced;
+// The doors of a client over the program's transport, called from inside its own send.
+#[cfg(all(feature = "app-transport", feature = "push"))]
+mod app_dial;
 #[cfg(all(feature = "app-transport", feature = "listen"))]
 mod app_listen;
 // What a step's report says of the input the program handed in and no step read yet.
