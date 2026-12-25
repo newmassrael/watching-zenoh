@@ -409,11 +409,13 @@ pub unsafe extern "C" fn zext_declare_advanced_publisher(
         let read = match read {
             Ok(read) => read,
             Err(code) => {
-                if !publisher.is_null() {
-                    // SAFETY: the caller's: a non-null handle is writable.
-                    unsafe {
-                        *publisher = crate::advanced::ze_owned_advanced_publisher_t::null_value()
-                    };
+                // SAFETY: the caller's: a non-null handle is writable, and the options are null or
+                // valid, whose moved encoding the refusal consumes.
+                unsafe {
+                    if !publisher.is_null() {
+                        *publisher = crate::advanced::ze_owned_advanced_publisher_t::null_value();
+                    }
+                    drop(crate::advanced::moved_publisher_encoding(options));
                 }
                 return code;
             }
