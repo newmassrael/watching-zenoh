@@ -3137,7 +3137,7 @@ pub struct Session<
     /// How long a read that may not wait for a send stands in the send lock's line
     /// (`PICO_SOCKET_TIMEOUT_MS`), the session's value: beside its lock, as the read asks for it
     /// with the session let go of.
-    #[cfg(all(wz_send_lock, wz_in_place))]
+    #[cfg(wz_send_lock)]
     send_lock_wait: wz_session_core::limits::PicoSocketTimeoutMsHeld,
     /// The droppable publishes that found the session held and were dropped on the faces its
     /// holder waits on, owed to the session's other faces ([`HandedTable`]), in the order they
@@ -3469,7 +3469,7 @@ pub struct Session<
     owes_parts: AtomicBool,
     /// Left by a read that found the session's send lock held, for the lock's holder to wake the
     /// session's reader as it lets go (`SendTell`).
-    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    #[cfg(all(wz_send_lock, not(wz_in_place)))]
     send_told: crate::atomic::Tell,
     /// Left by a read that sorted input of a `udp/` link off the socket the link shares with its
     /// port, for a row the pass's walk had passed, which the pass turns before it ends
@@ -16710,7 +16710,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let joins_groups = core.engine.config.groups > 0;
         #[cfg(wz_window_waits)]
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
-        #[cfg(all(wz_send_lock, wz_in_place))]
+        #[cfg(wz_send_lock)]
         let send_lock_wait = core.engine.limits.pico_socket_timeout_ms_held();
         #[cfg(wz_window_waits)]
         let fails_unwritten = core
@@ -16798,7 +16798,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).declares_run).write(AtomicBool::new(false));
             #[cfg(wz_send_lock)]
             addr_of_mut!((*at).send_lock).write(wz_host_sync::in_place::Mutex::new(()));
-            #[cfg(all(wz_send_lock, wz_in_place))]
+            #[cfg(wz_send_lock)]
             addr_of_mut!((*at).send_lock_wait).write(send_lock_wait);
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
@@ -16882,7 +16882,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
             #[cfg(wz_joins_apart)]
             addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
-            #[cfg(all(wz_send_lock, wz_owes_answers))]
+            #[cfg(all(wz_send_lock, not(wz_in_place)))]
             addr_of_mut!((*at).send_told).write(crate::atomic::Tell::new());
             #[cfg(all(feature = "threads", feature = "udp-listen"))]
             addr_of_mut!((*at).sort_told).write(crate::atomic::Tell::new());
@@ -17010,7 +17010,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     declares_run: _,
                 #[cfg(wz_send_lock)]
                     send_lock: _,
-                #[cfg(all(wz_send_lock, wz_in_place))]
+                #[cfg(wz_send_lock)]
                     send_lock_wait: _,
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                     handed: _,
@@ -17084,7 +17084,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 dial_opened: _,
                 #[cfg(wz_joins_apart)]
                     owes_parts: _,
-                #[cfg(all(wz_send_lock, wz_owes_answers))]
+                #[cfg(all(wz_send_lock, not(wz_in_place)))]
                     send_told: _,
                 #[cfg(all(feature = "threads", feature = "udp-listen"))]
                     sort_told: _,

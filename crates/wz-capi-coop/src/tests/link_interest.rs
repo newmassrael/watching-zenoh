@@ -1205,11 +1205,11 @@ mod searches {
     fn a_read_that_owes_a_declaration_sleeps_behind_the_send_that_holds_its_face() {
         a_declaration_owed_behind(|engine, held, let_go| {
             engine
-                .holding_the_send_place_of(1, || {
+                .holding_the_send_place_of(0, || {
                     held.unpark();
                     let_go.park();
                 })
-                .expect("the peer's face holds its link past the dial role's place");
+                .expect("the peer's face holds its link at the first place");
         });
     }
 
@@ -1265,7 +1265,7 @@ mod searches {
                         .expect("the session declares the subscriber");
                     gone.unpark();
                 });
-                while !engine.told_owes(1) {
+                while !engine.told_owes(0) {
                     wz_host_sync::yield_now();
                 }
                 // The read's first wait at rest once it was told of the holder lets both sends end:
@@ -1274,7 +1274,7 @@ mod searches {
                 let (came, resting) = (gone.clone(), rested.clone());
                 let (clock, rests_at) = (sim.clock(), rested_us.clone());
                 sim.beside_idle_wait(
-                    move || owing.face_waits_for_place(1),
+                    move || owing.face_waits_for_place(0),
                     move || {
                         rests_at.store(clock.now_us(), Ordering::SeqCst);
                         resting.fetch_add(1, Ordering::SeqCst);
@@ -1283,7 +1283,7 @@ mod searches {
                 );
                 let_go.unpark();
                 reads_until(sim, engine, "a read that owes sleeps", || {
-                    !engine.told_owes(1)
+                    !engine.told_owes(0)
                 });
                 if rested.load(Ordering::SeqCst) > 0 {
                     assert_eq!(
@@ -1336,11 +1336,11 @@ mod searches {
             scope(|threads| {
                 let holding = threads.spawn(|| {
                     engine
-                        .holding_the_send_place_of(1, || {
+                        .holding_the_send_place_of(0, || {
                             held.unpark();
                             let_go.park();
                         })
-                        .expect("the client's face holds its link past the dial role's place");
+                        .expect("the client's face holds its link at the first place");
                     gone.unpark();
                 });
                 held.park();
@@ -1352,7 +1352,7 @@ mod searches {
                 sim.beside_idle_wait(
                     move || {
                         owing.takes.owed_place_waits.load(Ordering::SeqCst) > tried
-                            && owing.face_waits_for_place(1)
+                            && owing.face_waits_for_place(0)
                     },
                     move || {
                         resting.fetch_add(1, Ordering::SeqCst);
