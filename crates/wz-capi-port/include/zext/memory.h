@@ -1003,8 +1003,8 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * their alignment or too few, or link_history with options that ask no
  * history; ZEXT_ERR_UNSUPPORTED for a longer ext with a member this build
  * lacks, a reserved byte of the gate set, or link_history in a build without
- * link-history-gate. The callback is consumed on every path once subscriber
- * and callback are not NULL.
+ * link-history-gate. The callback is consumed on every path, a NULL
+ * subscriber's too.
  * Requires: the advanced-lent-storage capability and
  * Z_FEATURE_ADVANCED_SUBSCRIPTION. */
 ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
