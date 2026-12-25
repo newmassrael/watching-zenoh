@@ -8517,7 +8517,7 @@ mod locator_kind_tests {
     #[test]
     fn a_port_is_told_with_what_its_endpoint_states() {
         use super::PortLocator;
-        use std::string::ToString;
+        use alloc::string::ToString;
         let at = SocketAddr::from(([192, 0, 2, 1], 7447));
         let told = |at: Locator, endpoint: &str| PortLocator::of(at, endpoint).to_string();
         let plain = Locator::tcp(at);
