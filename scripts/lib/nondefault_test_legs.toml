@@ -3633,6 +3633,18 @@
 "wz-capi-coop:tests::push_runs:::7e77dbe4 push-runs" = ""
 "wz-capi-coop:tests::push_runs:::7e77dbe4 std" = ""
 
+# The same build given the plans of declared keys (`rx-key-plans`) and a list of key ids at the open
+# (`shared-key-ids`): the ids of the list a link's read keeps, each with the row it reached.
+"wz-capi-coop:tests::push_runs:::a94e60d1" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::a94e60d1 -default" = ""
+"wz-capi-coop:tests::push_runs:::a94e60d1 app-transport-lend" = ""
+"wz-capi-coop:tests::push_runs:::a94e60d1 listen" = ""
+"wz-capi-coop:tests::push_runs:::a94e60d1 push" = ""
+"wz-capi-coop:tests::push_runs:::a94e60d1 push-runs" = ""
+"wz-capi-coop:tests::push_runs:::a94e60d1 rx-key-plans" = ""
+"wz-capi-coop:tests::push_runs:::a94e60d1 shared-key-ids" = ""
+"wz-capi-coop:tests::push_runs:::a94e60d1 std" = ""
+
 # The Pushes of one publisher handed as runs (`push-runs`) where the faces share the session's send
 # lock, the form the pico library with the capability and without `face-send-places` takes.
 "wz-capi-coop:tests::push_runs:::b063026c" = "wz-capi-coop|hook|tests::push_runs::|"

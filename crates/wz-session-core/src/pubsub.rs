@@ -792,17 +792,17 @@ mod kept_names;
 ))]
 pub use kept_names::KeptNames;
 #[cfg(all(
-    feature = "static-key-ids",
+    any(feature = "shared-key-ids", feature = "static-key-ids"),
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-mod table_names;
+mod listed_names;
 #[cfg(all(
-    feature = "static-key-ids",
+    any(feature = "shared-key-ids", feature = "static-key-ids"),
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-pub use table_names::TableNames;
+pub use listed_names::{KeyLists, ListedNames};
 
 /// R3040 (transport-shm) -- the priority band a received Push was sent at: the
 /// shared [`priority_band`](crate::put_payload::priority_band) over the push's own

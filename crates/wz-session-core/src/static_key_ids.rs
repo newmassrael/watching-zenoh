@@ -42,9 +42,15 @@ use crate::wire_id::ExprId;
 pub struct KeySlot(u16);
 
 impl KeySlot {
-    /// A place past the end of every table, which holds no entry: no table is of more entries than
-    /// there are ids, and none of them is `0`.
-    pub const PAST: Self = Self(u16::MAX);
+    /// The place `at`, which a reader kept: past the end of a table it names no entry.
+    #[cfg(all(
+        feature = "storage-profile",
+        any(feature = "pubsub-put", feature = "pubsub-delete")
+    ))]
+    #[inline(always)]
+    pub(crate) const fn at(at: u16) -> Self {
+        Self(at)
+    }
 
     /// The place, below the table's length.
     pub const fn index(self) -> usize {

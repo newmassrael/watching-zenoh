@@ -1652,7 +1652,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/pubsub/alias_absorb.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/in_place.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/kept_names.rs` | S7 | |
-| `crates/wz-session-core/src/pubsub/table_names.rs` | S7 | |
+| `crates/wz-session-core/src/pubsub/listed_names.rs` | S7 | |
 | `crates/wz-session-core/src/pubsub/repeated_push.rs` | S2 | |
 | `crates/wz-session-core/src/push_build.rs` | S2 | |
 | `crates/wz-session-core/src/push_routing_context.rs` | S2 | |
