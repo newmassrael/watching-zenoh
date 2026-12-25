@@ -16,6 +16,8 @@
 
 #![cfg(target_os = "linux")]
 
+use wz_test_panics as _;
+
 use std::ffi::CString;
 
 use wz_capi_pico::object_pool::{

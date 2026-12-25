@@ -12,6 +12,9 @@
 /// The cooperative engine's metadata saying whether it keeps the process's table of engines.
 const ENGINE_ROWS: &str = "DEP_WZ_CAPI_COOP_ENGINE_ROWS";
 
+/// The cooperative engine's metadata saying whether its sessions run a read task of their own.
+const ENGINE_THREADS: &str = "DEP_WZ_CAPI_COOP_THREADS";
+
 /// The session core's metadata saying whether the scheme of the link of QUIC datagrams is a tag
 /// of its grammar (`link-quic-datagram`).
 const QUIC_DATAGRAM: &str = "DEP_WZ_SESSION_CORE_QUIC_DATAGRAM";
@@ -145,6 +148,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed={ENGINE_ROWS}");
     if std::env::var(ENGINE_ROWS).is_ok_and(|kept| kept == "1") {
         println!("cargo:rustc-cfg=wz_engine_rows");
+    }
+    // Whether that engine runs its sessions' reads on a task of theirs, which any crate of the
+    // graph turns on: the single-threaded arm has no such engine to step (`src/lib.rs`).
+    println!("cargo:rustc-check-cfg=cfg(wz_engine_threads)");
+    println!("cargo:rerun-if-env-changed={ENGINE_THREADS}");
+    if std::env::var(ENGINE_THREADS).is_ok_and(|threads| threads == "1") {
+        println!("cargo:rustc-cfg=wz_engine_threads");
     }
     // Whether the session core names the scheme of the link of QUIC datagrams, which a crate of
     // the build that carries that link turns on: Cargo unifies the core's features across the

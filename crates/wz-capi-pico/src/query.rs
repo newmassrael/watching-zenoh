@@ -622,7 +622,7 @@ impl QueryMarshal {
     /// Sibling shapes in this crate, for orientation: `SampleMarshal`
     /// (`pubsub.rs`) is built in the callback frame and never moved; a
     /// queryable's loan is written once in its row, which does not move
-    /// (`crate::keyexpr::write_row_owner`). Both reach the same invariant:
+    /// (`crate::keyexpr::row_owner`). Both reach the same invariant:
     /// bind at the final address.
     fn bind(&mut self) {
         let key = self.key_text();
@@ -1087,13 +1087,10 @@ pub unsafe extern "C" fn z_query_reply_options_default(options: *mut z_query_rep
 /// `api/types.h:352-361`) — the reply options without the encoding (a Del
 /// carries no payload to encode).
 ///
-/// The `attachment` is accepted and dropped, and that is UPSTREAM PARITY rather
-/// than a wz gap: `_z_push_body_encode` computes `has_attachment` as
-/// `pshb->_is_put && _z_bytes_check(..)` (`src/protocol/codec/message.c:263`),
-/// so pico's own `z_query_reply_del` — which passes `opts.attachment` into
-/// `_z_send_reply` with `Z_SAMPLE_KIND_DELETE` (`src/api/api.c:2208-2212`) —
-/// encodes a Del body that carries no attachment ext either. Both libraries
-/// take the value, free it, and put nothing on the wire.
+/// The `attachment` goes out with the Del, whose body has a field for it
+/// (`commons/zenoh-protocol/src/zenoh/del.rs` @ `pub ext_attachment: Option<ext::AttachmentType>,`).
+/// zenoh-pico takes the value and writes nothing, the cell `z_query_reply_del 0 scene-attachment`
+/// (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `bool has_attachment = pshb->_is_put`).
 #[repr(C)]
 pub struct z_query_reply_del_options_t {
     pub congestion_control: z_congestion_control_t,
@@ -1111,8 +1108,7 @@ pub struct z_query_reply_del_options_t {
     pub source_info: *mut crate::pubsub::z_source_info_t,
 }
 
-/// What `z_query_reply_del_options_t` sends beside a Del reply ([`SendFacts`]): its attachment is
-/// read so that it is spent, and the Del body carries none.
+/// What `z_query_reply_del_options_t` sends beside a Del reply ([`SendFacts`]).
 static REPLY_DEL_SEND: SendFacts = SendFacts {
     encoding: None,
     attachment: Some(field_at!(z_query_reply_del_options_t, attachment: *mut z_moved_bytes_t)),
@@ -1306,7 +1302,6 @@ unsafe fn queryable_asks(
 pub(crate) const QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Queryable,
     retraction: crate::door::Retraction::ByRole,
-    lends_key: true,
     door: crate::refusal::Door::Entity,
     encoding_at: None,
 };
@@ -1381,6 +1376,8 @@ impl PlainQueryable {
                 sink,
             ))),
             links,
+            core::ptr::null(),
+            false,
         )?;
         Ok(Self { row })
     }
@@ -1492,7 +1489,6 @@ pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
 pub(crate) const HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Queryable,
     retraction: crate::door::Retraction::ByRole,
-    lends_key: true,
     door: crate::refusal::Door::Entity,
     encoding_at: None,
 };
@@ -1668,9 +1664,8 @@ pub unsafe extern "C" fn z_query_reply_err(
 /// closed session, the key a sample names judged against the query's, and the
 /// reply written once as the answer the engine reads ([`door_answer`]) and handed to the
 /// query's responder. An Err names no key (`keyexpr` is not read) and goes out under the
-/// query's own. A Del carries no attachment, as a Del body encodes none
-/// (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `has_attachment`): the caller's is let go
-/// with the options' parts, as pico's is. Out of line so that no door holds a copy of it.
+/// query's own. The options of a Put and of a Del may move an attachment in, which goes out with
+/// either; an Err's hold none. Out of line so that no door holds a copy of it.
 ///
 /// # Safety
 /// `query` is null or a query this crate handed to a callback, or a copy of one, used by its
@@ -1696,13 +1691,9 @@ unsafe fn send_reply(
             Ok(None) => &[][..],
             Err(no_room) => return no_room.code(),
         };
-        let attachment = if kind == ReplyKind::Put {
-            match parts.sent_attachment() {
-                Ok(attachment) => attachment,
-                Err(no_room) => return no_room.code(),
-            }
-        } else {
-            None
+        let attachment = match parts.sent_attachment() {
+            Ok(attachment) => attachment,
+            Err(no_room) => return no_room.code(),
         };
         let Some(marshal) = query_marshal(query) else {
             return crate::abi::vacant_code(query, Z_EINVAL);

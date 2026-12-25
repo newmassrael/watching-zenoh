@@ -389,6 +389,7 @@ sha3 = { version = "0.10", default-features = false }
 # in the test, which is a second copy of a wire shape this workspace already
 # keeps in one place.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

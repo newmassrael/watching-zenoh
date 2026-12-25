@@ -17,7 +17,7 @@ part = "transport"
 
 [[purpose]]
 id = "TP-INIT-1"
-requirements = ["B-INIT-5", "B-INIT-1", "B-INIT-3", "B-ENC-4", "B-ENC-5"]
+requirements = ["B-INIT-5", "B-INIT-1", "B-INIT-3", "B-ENC-4", "B-ENC-5", "B-ENC-6", "B-ENC-7"]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "The implementation is idle and the LT listens on the locator the implementation is given."
@@ -44,7 +44,7 @@ then = "The implementation sends a Close of reason invalid (0x02) and no OpenSyn
 
 [[purpose]]
 id = "TP-OPEN-1"
-requirements = ["B-OPEN-4", "B-OPEN-1"]
+requirements = ["B-OPEN-4", "B-OPEN-1", "B-ENC-1"]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "The implementation is idle."
@@ -116,7 +116,7 @@ then = "The LT reads a KeepAlive: a header byte of id 0x04 whose bits 6 and 5 ar
 
 [[purpose]]
 id = "TP-KA-3"
-requirements = ["B-KA-1", "B-EXT-3"]
+requirements = ["B-KA-1", "B-EXT-3", "B-ENC-6"]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b."
@@ -179,7 +179,7 @@ then = "The UT indicates both samples, the first Frame's first."
 
 [[purpose]]
 id = "TP-FRAG-1"
-requirements = ["B-FRAG-4", "B-FRAG-1"]
+requirements = ["B-FRAG-4", "B-FRAG-1", "B-ENC-1", "B-ENC-3", "B-PUT-1"]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b."
@@ -197,7 +197,7 @@ then = "The first sample the UT indicates is the Frame's."
 
 [[purpose]]
 id = "TP-FRAG-3"
-requirements = ["B-FRAG-3", "B-FRAG-2"]
+requirements = ["B-FRAG-3", "B-FRAG-2", "B-INIT-4", "B-EXT-2"]
 configuration = "CF-UC-IUT-DIALS"
 selection = "T-PATCH"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
@@ -215,8 +215,18 @@ when = "The LT sends two Pushes on a/b in three Fragments each, one on the relia
 then = "The UT indicates the sample of each Push, whole."
 
 [[purpose]]
+id = "TP-FRAG-5"
+requirements = ["B-FRAG-5", "B-FRAG-4", "B-FRAG-3"]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both state the patch 1, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first two Fragments of a Push on a/b, the first with the first marker, and leaves out the last, whose sequence number it passes over; then another Push in Fragments, the first with the first marker."
+then = "The UT indicates the sample of the second Push, whole, and none of the first."
+
+[[purpose]]
 id = "TP-JOIN-1"
-requirements = ["B-JOIN-1", "B-JOIN-2", "B-JOIN-4"]
+requirements = ["B-JOIN-1", "B-JOIN-2", "B-JOIN-4", "B-JOIN-3", "B-BATCH-2"]
 configuration = "CF-MC-GROUP"
 primitives = ["SESSION-OPEN"]
 with = "The implementation is idle, and the LT is a member of the group."
@@ -225,7 +235,7 @@ then = "The implementation sends a Join on the group whose resolutions and batch
 
 [[purpose]]
 id = "TP-JOIN-2"
-requirements = ["B-JOIN-5"]
+requirements = ["B-JOIN-5", "B-BATCH-2"]
 configuration = "CF-MC-GROUP"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."

@@ -30,6 +30,9 @@
 // (`max_links`); the documentation is kept as it is.
 #![allow(rustdoc::bare_urls)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod defaults;
 pub mod gateway;
 mod include;

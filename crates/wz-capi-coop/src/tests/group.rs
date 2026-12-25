@@ -1581,7 +1581,7 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 /// leaves it kept: its key, its way and the groups it goes to are the session's alone. Each
 /// member is stepped by its read task. Turned red by a write that moves none of the inputs the
 /// let-go compares (`VerdictInputs`), by a let-go that leaves the put kept after one
-/// (`Declarations::publish_verdicts_at`), or by a member's join or leave that forgets it; and by a
+/// (`Declarations::write_verdicts_at`), or by a member's join or leave that forgets it; and by a
 /// droppable put dropped at a hold of the group's place the session made itself
 /// (`Session::behind_held_place`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
@@ -2020,18 +2020,16 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 
 /// A member whose session tells its peers nothing of a close leaves its group with no Close on
 /// it, as zenoh-pico's close of a group writes nothing, and one whose session tells them leaves it
-/// with one Close (CONTROL). Both speak zenoh-pico's dialect, whose queue tells nothing unless its
-/// ABI says so (`close-tells-peers`), so only the queue's tell differs between them. Turned red by a
+/// with one Close (CONTROL): only the queue's tell (`close-tells-peers`) differs between them. Turned
+/// red by a
 /// group's stop that writes its Close whatever the session's queue says (`GroupStep::begin`).
 #[cfg(not(feature = "tx-lend-only"))]
 #[test]
 fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
     use wz_session_core::wire_const::T_MID_CLOSE;
-    use wz_session_core::wire_dialect::WireDialect;
     for tells in [true, false] {
         let network = Arc::new(Network::default());
-        let mut config = member_config(1, GROUP).spoken_in(WireDialect::Pico);
-        config.tx_queue.tells_its_end = tells;
+        let config = member_config(1, GROUP).telling(tells);
         let member = open_member(&network, 1, config).expect("the member joins");
         SessionDrive::close(&*member);
         let closes = network

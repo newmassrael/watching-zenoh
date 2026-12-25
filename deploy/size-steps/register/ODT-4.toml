@@ -1,0 +1,11 @@
+title = "the door's four layers of a declaration as one body"
+design = "docs/size/steps/one-declaration-take.md"
+section = "3"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-declaration-1225"
+# Step 4 of 4 of the replacement ODT.
+estimate = [-600, 0]
+deletes = ["door::declare_stated", "door::declare_entity", "door::declare_read", "door::declare_by"]
+after = ["ODT-3"]

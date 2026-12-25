@@ -13,6 +13,8 @@
 //!
 //! Only the allocations of the calling thread are counted.
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 

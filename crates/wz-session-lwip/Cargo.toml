@@ -419,6 +419,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # Decision D4 — the InitAck a far end answers a dial with (`session_dial_for_a_node`),
 # from the one source of synthetic session frames.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The inbound frame path counted with a counting allocator: a real lwIP session
 # pair, a frame of N Puts to a subscriber. It needs both handshake halves and
