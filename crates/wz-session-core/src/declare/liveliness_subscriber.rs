@@ -272,10 +272,6 @@ pub enum Holding {
     /// A retraction of a token no table held, told under the key it carries: its `Delete`, which
     /// changes no holder.
     Unheld,
-    /// A token the peer's table refused a row, so its retraction may name nothing: a miss, told to
-    /// no liveliness subscriber and changing no holder. A caller that takes the news
-    /// ([`TokenNews::holding`]) may tell it to what counts no tokens present.
-    Missed,
 }
 
 /// Where a peer token's news comes from, as a row judges whether it is told: whether it answers a
@@ -302,7 +298,7 @@ impl Holding {
     /// The sample a row is told of the news.
     pub fn kind(self) -> LivelinessSampleKind {
         match self {
-            Self::Gained | Self::Missed => LivelinessSampleKind::Put,
+            Self::Gained => LivelinessSampleKind::Put,
             Self::Lost | Self::Unheld => LivelinessSampleKind::Delete,
         }
     }
@@ -434,6 +430,27 @@ impl TokenNews {
         self.link
     }
 
+    /// Hold the token `body` declares, which the rows of its peer refused, over the face of `link`:
+    /// whether it names a key. It is no news, as its retraction names no row and its going cannot be
+    /// told, so a caller tells it to nothing that counts the tokens present.
+    #[cfg(feature = "codec-declare")]
+    pub fn hold_refused<PS: Storage, OS: Storage>(
+        &mut self,
+        body: &DeclareVariant<'_>,
+        peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
+        historical: bool,
+        link: FaceLink,
+        composed: KeyexprOut<'_>,
+    ) -> bool {
+        let DeclareVariant::CodecZenohDeclToken(decl) = body else {
+            return false;
+        };
+        match resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, composed) {
+            Ok(Some(key)) => self.write(Holding::Gained, key, decl.id, historical, link),
+            _ => false,
+        }
+    }
+
     /// Hold the news of the token `token_id` on `keyexpr`, which came over the face of `link`:
     /// whether the key fits, which a key the peer's table held or a resolver composed in a buffer
     /// of the same bound always does.
@@ -503,9 +520,6 @@ fn tell_holding<L: LocalLivelinessSubscribers, X>(
 where
     L::Sink: LivelinessDelivered<X, L::RowId>,
 {
-    if holding == Holding::Missed {
-        return 0;
-    }
     let kind = holding.kind();
     let token_id = subs.token_id_told(token_id);
     subs.fire_news(keyexpr, holding, from, |id, row| {
@@ -2326,7 +2340,7 @@ impl<P: Storage> RemoteTokens<P> {
         let said = crate::declare::remote::RowSaid::token(given);
         let Some(bound) = self.0.bind(keys, TOKEN, id, resolved, said) else {
             self.0.miss(TOKEN);
-            return told(Holding::Missed, resolved, None, id);
+            return false;
         };
         // The first declaration of an id wins and a repeat is silent: firing again would tell an
         // application that counts presence that the same token appeared twice, and the bind kept

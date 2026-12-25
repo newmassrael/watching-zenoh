@@ -2450,6 +2450,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     false,
                 );
             }
+            #[cfg(feature = "advanced")]
+            TokenLent::Missed => self.engine.hand_missed_token(held, &room.news),
             TokenLent::Nothing => {}
         }
     }

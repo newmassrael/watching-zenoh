@@ -622,6 +622,10 @@ pub(super) enum TokenLent {
     /// A peer token bound or unbound in the face's peer table, what the liveliness subscribers
     /// are told of it written into the news the caller lent.
     News,
+    /// A peer token the face's rows refused, held in the news the caller lent for the columns of
+    /// the liveliness subscribers alone.
+    #[cfg(feature = "advanced")]
+    Missed,
 }
 
 /// Where the Declare's own entry lends a peer's token (`ControlParts::dispatch_declare_record`),
@@ -1910,13 +1914,14 @@ fn lend_token<Abi: EngineCallbacks>(
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
 ) -> TokenLent {
-    use wz_session_core::declare::liveliness_subscriber::Holding;
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let declare = record.view();
     // A key the frame does not hold whole is composed in the session's room, no key of this chain.
     let mut frame = Default::default();
     let composed = app.room.buffer(&mut frame);
     let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
+    #[cfg(feature = "advanced")]
+    let link = super::link_sets::face_link(set);
     // The aliases are read and the tokens written in one lend of the peer's tables.
     let wz_session_core::peer_tables::PeerTablesMut {
         subscribers,
@@ -1960,14 +1965,30 @@ fn lend_token<Abi: EngineCallbacks>(
     let historical = wz_session_core::extbound::answers_current_interest(
         declare.interest_id.as_option().copied(),
     );
-    let told = tokens.take_token_view(&declare.body, spaces, historical, composed, &mut room.news);
-    // One the rows refused is news to a column alone.
-    let told = told && (cfg!(feature = "advanced") || room.news.holding() != Holding::Missed);
+    #[cfg(feature = "advanced")]
+    let (mut composed, refusals) = (composed, tokens.shared().refusals());
+    let told = tokens.take_token_view(
+        &declare.body,
+        spaces,
+        historical,
+        #[cfg(feature = "advanced")]
+        composed.lent(),
+        #[cfg(not(feature = "advanced"))]
+        composed,
+        &mut room.news,
+    );
     if told {
-        TokenLent::News
-    } else {
-        TokenLent::Nothing
+        return TokenLent::News;
     }
+    #[cfg(feature = "advanced")]
+    if tokens.shared().refusals() != refusals
+        && room
+            .news
+            .hold_refused(&declare.body, spaces, historical, link, composed)
+    {
+        return TokenLent::Missed;
+    }
+    TokenLent::Nothing
 }
 
 /// The node each face's peer is, as the face's link said when it came up: what the faces of a

@@ -29,7 +29,7 @@ use super::registry::KnownTokens;
 #[cfg(feature = "liveliness")]
 use wz_session_core::bounded::PinRoom;
 #[cfg(feature = "liveliness")]
-use wz_session_core::declare::liveliness_subscriber::{Holding, TokenNews};
+use wz_session_core::declare::liveliness_subscriber::TokenNews;
 #[cfg(feature = "queryable")]
 use wz_session_core::query::pinned::PinnedQuery;
 #[cfg(feature = "liveliness")]
@@ -192,17 +192,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "liveliness-to-self")]
         let fan = fan.beside(holders);
         let mut fan = fan;
-        let walk = match news.holding() {
-            #[cfg(feature = "advanced")]
-            Holding::Missed => Walk::TokenMissed(sample, &mut fan),
-            // One missed is no news in a build with no column (`registry::lend_token`).
-            #[cfg(not(feature = "advanced"))]
-            Holding::Missed => return,
-            Holding::Gained | Holding::Lost | Holding::Unheld => {
-                Walk::Token(sample, Some(&mut fan))
-            }
-        };
-        self.pin_and_call(held, walk, past_close);
+        self.pin_and_call(held, Walk::Token(sample, Some(&mut fan)), past_close);
+    }
+
+    /// Hand the token `news` holds, which the face's rows refused, to the column of each liveliness
+    /// subscriber it reaches, by the walk a token held takes ([`Self::hand_peer_token`]). A row that
+    /// hears its key alive through another face is told of it as well: a column takes the word for a
+    /// history to ask, which one get answers however many are told.
+    #[cfg(all(feature = "liveliness", feature = "advanced"))]
+    #[inline(never)]
+    pub(super) fn hand_missed_token(&self, held: LiveCore<'_, L, C, Abi>, news: &TokenNews) {
+        let sample = news.sample();
+        let mut fan =
+            PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
+        self.pin_and_call(held, Walk::TokenMissed(sample, &mut fan), false);
     }
 
     /// Hand the session's own token `sample` tells of, declared or retracted on this thread, to each

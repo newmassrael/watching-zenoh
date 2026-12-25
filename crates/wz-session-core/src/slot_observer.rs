@@ -497,7 +497,7 @@ impl TokenHolders {
                 }
                 true
             }
-            Holding::Unheld | Holding::Missed => true,
+            Holding::Unheld => true,
         }
     }
 
@@ -534,7 +534,6 @@ impl TokenHolders {
         match holding {
             Holding::Gained => self.held_through(keyexpr, links) == 1,
             Holding::Lost | Holding::Unheld => self.held_through(keyexpr, links) == 0,
-            Holding::Missed => false,
         }
     }
 }
