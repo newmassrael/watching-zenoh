@@ -1350,6 +1350,11 @@ pub mod send_wire_error;
 #[cfg(feature = "storage-profile")]
 pub mod sample;
 
+// Who sent a message, as the bytes the wire writes it by: what a sample, a query and a reply name
+// their source by (`sample::SourceInfo` re-exports it).
+#[cfg(feature = "storage-profile")]
+pub mod source_info;
+
 // An [`sample::EncodingHint`] from an encoding label and back, under each upstream library's
 // rule for the wire id. Moved down from `wz-capi-core` so a C ABI over the cooperative engine
 // reaches it (see the module's own header).

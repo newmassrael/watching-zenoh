@@ -27,7 +27,7 @@ use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::{QueryRef, ReplyError};
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
-use wz_session_core::sample::SourceInfo;
+use wz_session_core::sample::EncodingHint;
 
 use super::get::{ask, ask_stepping, settle, Leg};
 use super::sim::{each_seed, IpEngine, Sim, SESSION_HOST};
@@ -83,7 +83,7 @@ fn reply_own(
     engine.reply_query(
         row,
         key,
-        &AnswerParts::keyed(key, payload).into(),
+        &(&AnswerParts::keyed(key, payload)).into(),
         wz_session_core::query_sink::ReplyFrom::default(),
     )
 }
@@ -579,7 +579,7 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
             .reply_query(
                 held,
                 "demo/lq/a",
-                &AnswerParts::keyed("demo/lq/a", b"later").into(),
+                &(&AnswerParts::keyed("demo/lq/a", b"later")).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             )
             .expect("a reply on the query's own key");
@@ -1038,9 +1038,10 @@ fn a_queryable_undeclared_inside_the_walk_of_an_own_get_is_not_called() {
     });
 }
 
-/// A get for the session alone whose body the codec refuses (a source info that names no zid) asks
-/// none of the session's queryables, and its Final comes inside the call, as for a get no queryable
-/// matched. CONTROL: the same get with a source info that names a zid is answered.
+/// A get for the session alone whose body the codec refuses (an encoding whose schema is past the 255
+/// bytes the codec carries) asks none of the session's queryables, and its Final comes inside the
+/// call, as for a get no queryable matched. CONTROL: the same get with a schema the codec carries is
+/// answered.
 #[test]
 fn a_get_whose_body_the_codec_refuses_asks_no_own_queryable_and_ends() {
     each_seed(|seed| {
@@ -1050,7 +1051,13 @@ fn a_get_whose_body_the_codec_refuses_asks_no_own_queryable_and_ends() {
         settle(&sim, &router, &engine, Command::Silence);
         answering(&engine, "demo/lq/**", Locality::Any, b"any");
 
-        let refused = get_for(Locality::SessionLocal).with_source_info(SourceInfo::default());
+        let of_schema = |len: usize| {
+            get_for(Locality::SessionLocal).with_encoding(EncodingHint {
+                packed_id: 1,
+                schema: Some(vec![b's'; len]),
+            })
+        };
+        let refused = of_schema(256);
         let (issued, leg) = ask(&engine, "demo/lq/a", &refused, None);
         assert_eq!(issued, Ok(1));
         let leg = leg.lock().unwrap();
@@ -1058,8 +1065,7 @@ fn a_get_whose_body_the_codec_refuses_asks_no_own_queryable_and_ends() {
         assert!(leg.replies.is_empty(), "no queryable was asked");
         drop(leg);
 
-        let named =
-            get_for(Locality::SessionLocal).with_source_info(SourceInfo::new(&[0x5a], 1, 2));
+        let named = of_schema(255);
         let (issued, leg) = ask(&engine, "demo/lq/a", &named, None);
         assert_eq!(issued, Ok(1));
         assert_eq!(
@@ -1505,7 +1511,7 @@ fn a_reply_admitted_inside_a_full_rooms_call_reaches_its_get() {
                                     *slot.lock().unwrap() = Some(engine.reply_query(
                                         held,
                                         "demo/lq/a",
-                                        &AnswerParts::keyed("demo/lq/a", b"inside").into(),
+                                        &(&AnswerParts::keyed("demo/lq/a", b"inside")).into(),
                                         wz_session_core::query_sink::ReplyFrom::default(),
                                     ));
                                 }
@@ -1786,7 +1792,7 @@ mod searches {
                     session.reply_query(
                         held,
                         "demo/lq/a",
-                        &AnswerParts::keyed("demo/lq/a", b"racing").into(),
+                        &(&AnswerParts::keyed("demo/lq/a", b"racing")).into(),
                         wz_session_core::query_sink::ReplyFrom::default(),
                     )
                 });

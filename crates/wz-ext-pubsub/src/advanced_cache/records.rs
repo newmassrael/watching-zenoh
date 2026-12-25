@@ -38,7 +38,7 @@ use wz_session_core::cache_arena::{table_over, ALIGN};
 use wz_session_core::extshm::ShmSendHandle;
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::reliability::Reliability;
-use wz_session_core::sample::{QosLevel, SampleKind, SourceRef, TimestampHint};
+use wz_session_core::sample::{QosLevel, SampleKind, SourceInfo, SourceRef, TimestampHint};
 use wz_session_core::sink::SampleRef;
 
 use super::{Overflow, SampleBody};
@@ -97,16 +97,15 @@ const SHARED_TAIL: usize = SHARED_AT + size_of::<ShmSendHandle>();
 #[cfg(not(feature = "transport-shm"))]
 const SHARED_TAIL: usize = TAIL;
 
-/// What a record lays of a source before its zid's bytes: how many those are, its entity id and
-/// its number.
-type SourceWords = [u32; 3];
+/// What a record lays of a source before its bytes: how many those are, 35 at most.
+type SourceLen = u8;
 
 /// The bytes of an identity.
 const ZID_BYTES: usize = 16;
 
 /// The bytes of the stamps a publisher puts on a sample once it is admitted, at most: who sent it
 /// and when, the time's id the sender's own.
-const OWN_STAMPS: usize = size_of::<SourceWords>() + ZID_BYTES + size_of::<u64>();
+const OWN_STAMPS: usize = size_of::<SourceLen>() + SourceInfo::MAX_BYTES + size_of::<u64>();
 
 /// The bytes of a record before its sample's bytes, every field there.
 const FULL_HEAD: usize = SHARED_TAIL + OWN_STAMPS + ZID_BYTES + 4 * size_of::<u32>();
@@ -127,7 +126,7 @@ fn schema_of<'a>(sample: &SampleRef<'a>) -> Option<&'a [u8]> {
 /// source's, which lies there already.
 fn stamp_id<'a>(sample: &SampleRef<'a>) -> Option<&'a [u8]> {
     let (_, zid) = sample.timestamp?;
-    if sample.source_info.is_some_and(|by| by.zid == zid) {
+    if sample.source_info.is_some_and(|by| by.zid() == zid) {
         return None;
     }
     Some(zid.get(..ZID_BYTES).unwrap_or(zid))
@@ -185,7 +184,7 @@ impl Record {
     /// a part's word counts.
     // The sum of what [`Self::write`] lays, which never writes past it: a count in line at the few
     // callers, where a second walk of the sample would cost a put as much as its write.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn bytes(sample: &SampleRef<'_>, shared: u32) -> Option<usize> {
         let (schema, attachment) = (schema_of(sample), attachment_of(sample));
         let words = [
@@ -197,7 +196,7 @@ impl Record {
         let words: usize = words.into_iter().map(usize::from).sum();
         let mut bytes = tail(shared) + words * size_of::<u32>();
         if let Some(source) = sample.source_info {
-            bytes += size_of::<SourceWords>() + source.zid.len();
+            bytes += size_of::<SourceLen>() + source.bytes().len();
         }
         if sample.timestamp.is_some() {
             bytes += size_of::<u64>() + stamp_id(sample).map_or(0, <[u8]>::len);
@@ -266,9 +265,8 @@ impl Record {
         }
         if let Some(source) = sample.source_info {
             shape |= SOURCE;
-            let words: SourceWords = [source.zid.len() as u32, source.eid, source.sn];
-            room.lay(words)?;
-            room.lay_bytes(source.zid)?;
+            room.lay(source.bytes().len() as SourceLen)?;
+            room.lay_bytes(source.bytes())?;
         }
         if let Some((time, _)) = sample.timestamp {
             shape |= STAMPED;
@@ -326,15 +324,14 @@ impl Record {
                 here
             };
             let source_info: Option<SourceRef<'t>> = has(SOURCE).then(|| {
-                let words = field(size_of::<SourceWords>()).cast::<SourceWords>();
-                let [len, eid, sn] = words.read_unaligned();
-                let zid = core::slice::from_raw_parts(field(len as usize), len as usize);
-                SourceRef { zid, eid, sn }
+                let len = field(size_of::<SourceLen>()).cast::<SourceLen>().read();
+                let len = usize::from(len);
+                SourceRef::kept(core::slice::from_raw_parts(field(len), len))
             });
             let timestamp = has(STAMPED).then(|| {
                 let time = field(size_of::<u64>()).cast::<u64>().read_unaligned();
                 let zid: &'t [u8] = match source_info.filter(|_| has(OWN_STAMP)) {
-                    Some(source) => source.zid,
+                    Some(source) => source.zid(),
                     None => {
                         let len = (shape >> STAMP_LEN_AT) as usize;
                         core::slice::from_raw_parts(field(len), len)
@@ -384,7 +381,9 @@ impl Record {
     ///
     /// # Safety
     /// As [`Self::view`]'s.
+    // Out of line: every order a chain of records is kept in is read through this one body.
     #[cfg(feature = "advanced-recovery")]
+    #[inline(never)]
     pub(crate) unsafe fn keys(at: NonNull<Self>) -> (u32, u64) {
         let record = at.as_ptr().cast_const();
         // SAFETY: the caller's: the source starts the fields, and the time follows it.
@@ -393,9 +392,10 @@ impl Record {
             let mut from = record.cast::<u8>().add(tail(shape));
             let mut sn = 0;
             if shape & SOURCE != 0 {
-                let [len, _, number] = from.cast::<SourceWords>().read_unaligned();
-                sn = number;
-                from = from.add(size_of::<SourceWords>() + len as usize);
+                let len = usize::from(from.cast::<SourceLen>().read());
+                from = from.add(size_of::<SourceLen>());
+                sn = SourceRef::kept(core::slice::from_raw_parts(from, len)).sn();
+                from = from.add(len);
             }
             let time = if shape & STAMPED != 0 {
                 from.cast::<u64>().read_unaligned()

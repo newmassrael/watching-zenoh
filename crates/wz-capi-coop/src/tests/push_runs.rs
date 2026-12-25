@@ -714,7 +714,7 @@ fn heard_as_repeats(frame: &'static [Said], more: impl Fn(&IpEngine) -> Vec<Said
                                 .map(|(packed, schema)| (packed, schema.map(<[u8]>::to_vec))),
                             sample
                                 .source_info
-                                .map(|source| (source.zid.to_vec(), source.eid, source.sn)),
+                                .map(|source| (source.zid().to_vec(), source.eid(), source.sn())),
                             sample.attachment.map(<[u8]>::to_vec),
                         ));
                     }),

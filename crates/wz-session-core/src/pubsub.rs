@@ -2129,8 +2129,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // for this dispatch.
         //
         // Cautious defaults: dedup is skipped when own_zid is unset,
-        // when source_info is absent, when source_info's prefix is
-        // empty (sentinel / malformed record), or when is_remote is
+        // when source_info is absent, or when is_remote is
         // false (loopback is the authoritative source — no dedup
         // needed and applying it here would silently suppress
         // legitimate fires). The two are compared as zids: a longer
@@ -2138,8 +2137,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // trailing zero bytes are no part of either.
         if is_remote {
             if let (Some(own), Some(info)) = (self.own_zid(), sample.source_info.as_ref()) {
-                let prefix = info.zid_prefix();
-                if !prefix.is_empty() && crate::peer_target::names_node(own, prefix) {
+                if crate::peer_target::names_node(own, info.zid()) {
                     return None;
                 }
             }
@@ -4556,7 +4554,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// R231 — expose the currently-installed own zid for diagnostic
     /// and test purposes. Returns the same slice that
     /// `SubscriberTable::dispatch` compares against
-    /// `source_info.zid_prefix()`.
+    /// `source_info.zid()`.
     #[cfg(feature = "storage-profile")]
     pub fn own_zid(&self) -> Option<&[u8]> {
         self.naming.own_zid.held()
@@ -10443,10 +10441,8 @@ mod tests {
     fn set_own_zid_rejects_invalid_lengths() {
         // 0 bytes or 17 bytes are outside the zenoh-pico _Z_ID_LENGTH
         // wire-form range. The setter must reject without mutating
-        // state — a silent accept of length 0 would store an empty
-        // own_zid that matches every empty source_info.zid_prefix()
-        // (i.e. every absent or sentinel source_info) and break the
-        // cautious-default contract.
+        // state — a silent accept of length 0 would store an own_zid
+        // that names no node.
         let mut registry = SubscriberRegistry::new();
         assert!(!registry.set_own_zid(vec![]));
         assert!(registry.own_zid().is_none());

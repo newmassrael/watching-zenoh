@@ -3822,8 +3822,9 @@ mod tests {
         // PushMetadata, build_push_literal_with_meta, and
         // encode_frame_with_push.
         let (actions, driver) = crate::test_fixtures::recording_actions();
+        let source = SourceInfo::new(&[0xCA, 0xFE], 5, 7);
         let meta = PushMetadata {
-            source_info: Some(SourceInfo::new(&[0xCA, 0xFE], 5, 7)),
+            source_info: Some(&source),
             qos: Some(QosLevel::from_raw(0x10)),
             ..Default::default()
         };

@@ -4285,11 +4285,11 @@ mod asked {
                 .reply_query(
                     held,
                     "demo/group/kept",
-                    &wz_session_core::query_sink::AnswerParts::keyed(
+                    &(&wz_session_core::query_sink::AnswerParts::keyed(
                         "demo/group/kept",
                         b"kept-answer",
-                    )
-                    .into(),
+                    ))
+                        .into(),
                     wz_session_core::query_sink::ReplyFrom::default(),
                 )
                 .expect("the kept query has a route and its own key");

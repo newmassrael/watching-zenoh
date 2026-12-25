@@ -278,7 +278,7 @@ fn sample_of<'s, E>(
     // The self-echo rule of `dispatch_push`, on the same fields: a
     // wire-arrived sample whose source names this session is not fired.
     if let (Some(own), Some(info)) = (own, source_info) {
-        if !info.zid.is_empty() && crate::peer_target::names_node(own, info.zid) {
+        if crate::peer_target::names_node(own, info.zid()) {
             return Ok(None);
         }
     }
@@ -812,21 +812,24 @@ mod tests {
     }
 
     /// The timestamp and the encoding `meta` lends.
-    fn hints() -> (TimestampHint, EncodingHint) {
+    fn hints() -> (TimestampHint, EncodingHint, SourceInfo) {
         (
             TimestampHint::new(0x0102_0304_0506_0708, &[0xa1, 0xa2, 0xa3]).unwrap(),
             EncodingHint {
                 packed_id: 0x0b,
                 schema: Some(b"schema/x".to_vec()),
             },
+            SourceInfo::new(&[0x51, 0x52, 0x53, 0x54], 9, 41),
         )
     }
 
-    fn meta((stamp, encoded): &(TimestampHint, EncodingHint)) -> crate::metadata::PushMetadata<'_> {
+    fn meta(
+        (stamp, encoded, source): &(TimestampHint, EncodingHint, SourceInfo),
+    ) -> crate::metadata::PushMetadata<'_> {
         crate::metadata::PushMetadata {
             timestamp: Some(stamp),
             encoding: Some(encoded.view()),
-            source_info: Some(SourceInfo::new(&[0x51, 0x52, 0x53, 0x54], 9, 41)),
+            source_info: Some(source),
             attachment: Some(&[1, 2, 3, 4, 5]),
             qos: Some(QosLevel::from_raw(0x05)),
             #[cfg(feature = "pubsub-ts-stack")]

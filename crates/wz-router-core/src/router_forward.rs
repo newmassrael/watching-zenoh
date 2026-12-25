@@ -28651,7 +28651,7 @@ mod tests {
                 "{who}: the source info is sent once: {chain:?}"
             );
             assert_eq!(
-                wz_session_core::sample::extract_source_info(chain).map(|s| s.sn),
+                wz_session_core::sample::extract_source_info(chain).map(|s| s.sn()),
                 Some(2),
                 "{who}: the entry sent is the last one received"
             );

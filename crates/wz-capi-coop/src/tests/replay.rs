@@ -1515,7 +1515,7 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
     let answered = engine.reply_query(
         held,
         "demo/stale/a",
-        &wz_session_core::query_sink::AnswerParts::keyed("demo/stale/a", b"late").into(),
+        &(&wz_session_core::query_sink::AnswerParts::keyed("demo/stale/a", b"late")).into(),
         wz_session_core::query_sink::ReplyFrom::default(),
     );
     assert_eq!(answered, Ok(()), "a kept query is answered, on no link");

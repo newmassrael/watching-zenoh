@@ -2151,7 +2151,7 @@ mod routed_queries {
             let answered = hub.reply_query(
                 row,
                 "demo/asked/kept",
-                &AnswerParts::keyed("demo/asked/kept", b"kept").into(),
+                &(&AnswerParts::keyed("demo/asked/kept", b"kept")).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             );
             assert_eq!(answered, Ok(()), "a kept query is answered");
@@ -2800,7 +2800,7 @@ mod routed_queries {
             let answered = c.reply_query(
                 row,
                 "demo/asked/kept",
-                &AnswerParts::keyed("demo/asked/kept", b"kept").into(),
+                &(&AnswerParts::keyed("demo/asked/kept", b"kept")).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             );
             assert_eq!(answered, Ok(()), "a kept query is answered");
@@ -2829,7 +2829,7 @@ mod routed_queries {
                 c.reply_query(
                     row,
                     "demo/asked/kept",
-                    &AnswerParts::keyed("demo/asked/kept", b"kept").into(),
+                    &(&AnswerParts::keyed("demo/asked/kept", b"kept")).into(),
                     wz_session_core::query_sink::ReplyFrom::default(),
                 ),
                 Err(ReplyError::NoQuery),

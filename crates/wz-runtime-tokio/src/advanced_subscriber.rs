@@ -2725,7 +2725,7 @@ mod tests {
         let delivered = Arc::new(Mutex::new(Vec::<(u32, u8)>::new()));
         let d = Arc::clone(&delivered);
         let _sub = AdvancedSubscriber::declare(&session, "demo/data", move |sample: Sample| {
-            let eid = sample.source_info.as_ref().map(|s| s.eid).unwrap_or(0);
+            let eid = sample.source_info.as_ref().map(|s| s.eid()).unwrap_or(0);
             d.lock().unwrap().push((eid, sample.payload[0]));
         })
         .expect("advanced subscriber declares");

@@ -222,31 +222,20 @@ impl<'w> Layout<'w> {
         }));
     }
 
-    /// The body of an identity extension, after its length: the nibble of the zid's length, the
-    /// zid, the entity's id and, for a source info, the sequence number
-    /// (`[(zid_len - 1) << 4 | zid | VLE(eid) | VLE(sn)?]`). The length is counted from the parts
-    /// first, as zenoh-pico's `_z_source_info_encode_ext` counts it, so the body is laid out where
-    /// it goes. The caller has checked that `zid` is 1 to 16 bytes.
-    ///
-    /// Out of line: a reply lays out two (its responder and its source info), a publication and a
-    /// get one each.
-    #[inline(never)]
-    pub fn identity(&mut self, zid: &[u8], eid: u32, sn: Option<u32>) {
-        use wz_codecs::vle::zint_len;
+    /// The body of an identity extension, a reply's responder, after its length: the nibble of the
+    /// zid's length, the zid and the entity's id (`[(zid_len - 1) << 4 | zid | VLE(eid)]`). The
+    /// length is counted from the parts first, so the body is laid out where it goes. The caller
+    /// has checked that `zid` is 1 to 16 bytes.
+    pub fn identity(&mut self, zid: &[u8], eid: u32) {
         let eid = u64::from(eid);
-        let sn = sn.map(u64::from);
         self.vle(
             len_of(zid.len())
                 .saturating_add(1)
-                .saturating_add(len_of(zint_len(eid)))
-                .saturating_add(sn.map_or(0, |sn| len_of(zint_len(sn)))),
+                .saturating_add(len_of(wz_codecs::vle::zint_len(eid))),
         );
         self.byte((zid.len() as u8).wrapping_sub(1).wrapping_shl(4));
         self.bytes(zid);
         self.vle(eid);
-        if let Some(sn) = sn {
-            self.vle(sn);
-        }
     }
 
     /// One extension entry ([`Entry::put`]): the one body a handshake's chain is written by.
@@ -727,26 +716,23 @@ mod tests {
         assert_eq!(compared, 7);
     }
 
-    /// An identity body is its length, the length nibble, the zid and the VLEs of the entity and the
-    /// sequence number, the last only when it is given, the length exactly the bytes after it.
-    /// Turned red by a nibble that is not the zid's length less one, a body that writes the
-    /// sequence number of a responder, or a length counted short of a number's VLE.
+    /// An identity body is its length, the length nibble, the zid and the VLE of the entity, the
+    /// length exactly the bytes after it. Turned red by a nibble that is not the zid's length less
+    /// one, or a length counted short of the number's VLE.
     #[test]
     fn an_identity_body_is_its_length_its_nibble_its_zid_and_its_numbers() {
-        let (source, len) = each_way(|out| out.identity(&[0xa1, 0xa2, 0xa3], 0x5150, Some(9001)));
+        let (responder, len) = each_way(|out| out.identity(&[0xa1, 0xa2, 0xa3], 0x5150));
         assert_eq!(
-            source[..len],
-            [9, 0x20, 0xa1, 0xa2, 0xa3, 0xd0, 0xa2, 0x01, 0xa9, 0x46]
+            responder[..len],
+            [7, 0x20, 0xa1, 0xa2, 0xa3, 0xd0, 0xa2, 0x01]
         );
-        let (responder, len) = each_way(|out| out.identity(&[7u8; 16], u32::MAX, None));
+        let (responder, len) = each_way(|out| out.identity(&[7u8; 16], u32::MAX));
         assert_eq!(len, 1 + 1 + 16 + 5);
         assert_eq!(responder[..2], [22, 0xf0]);
         assert_eq!(responder[18..len], [0xff, 0xff, 0xff, 0xff, 0x0f]);
         for eid in [0, 0x7f, 0x80, 0x3fff, 0x4000, u32::MAX] {
-            for sn in [None, Some(0), Some(0x80), Some(u32::MAX)] {
-                let (body, len) = each_way(|out| out.identity(&[7], eid, sn));
-                assert_eq!(usize::from(body[0]), len - 1, "{eid:#x} {sn:x?}");
-            }
+            let (body, len) = each_way(|out| out.identity(&[7], eid));
+            assert_eq!(usize::from(body[0]), len - 1, "{eid:#x}");
         }
     }
 

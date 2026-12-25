@@ -727,7 +727,7 @@ impl SampleMarshal {
         // SAFETY: the view written is its own.
         unsafe {
             let views = self.view(View::SourceInfo, |views| {
-                core::ptr::addr_of_mut!((*views).source_info).write(source_info_of(info));
+                source_info_at(core::ptr::addr_of_mut!((*views).source_info), info);
             });
             core::ptr::addr_of!((*views).source_info)
         }
@@ -770,7 +770,7 @@ impl SampleParts {
     /// `payload` as its payload, the one its cell lends, and its
     /// timestamp as it shows it, with the bytes it reads copied once into one block, one after
     /// another: its key, its payload, its attachment, its encoding's schema, its timestamp's id and
-    /// its source's. A payload that lies in a counted receive buffer is not copied: the parts hold a share
+    /// its source. A payload that lies in a counted receive buffer is not copied: the parts hold a share
     /// of the buffer and read it where it lies, as zenoh-pico's sample copy counts its payload's
     /// slice. The largest block holds the longest key and the largest message together
     /// (`crate::process_pool`). The block is the slot `into` claimed where there is a claim
@@ -806,7 +806,7 @@ impl SampleParts {
                 .and_then(|(_, schema)| schema)
                 .unwrap_or_default(),
             timestamp.map_or(&[][..], |(_, zid)| zid),
-            source_info.map_or(&[][..], |source| source.zid),
+            source_info.map_or(&[][..], wz_session_core::sample::SourceRef::bytes),
         ]
         .map(|bytes| unsafe { ByteBuf::lent(bytes) });
         let lent = [
@@ -846,9 +846,9 @@ impl SampleParts {
                     (packed_id, held.map(|_| at(schema_at, schema.len())))
                 }),
                 timestamp: timestamp.map(|(time, zid)| (time, at(zid_at, zid.len()))),
-                source_info: source_info.map(|source| wz_session_core::sample::SourceRef {
-                    zid: at(source_at, source.zid.len()),
-                    ..source
+                source_info: source_info.map(|source| {
+                    // Its bytes, as `laid` copied them.
+                    wz_session_core::sample::SourceRef::kept(at(source_at, source.bytes().len()))
                 }),
                 #[cfg(feature = "link-peer")]
                 link_peer: sample.link_peer,
@@ -3521,10 +3521,28 @@ impl SendParts {
         unsafe { timestamp_hint_of(self.pointer(self.facts.timestamp).cast_const().cast()) }
     }
 
-    /// The source info the options state, read where it lies; none without the field.
-    pub(crate) fn source_info(&self) -> Option<wz_session_core::sample::SourceRef<'_>> {
+    /// The source info the options state; none without the field.
+    pub(crate) fn source_info(&self) -> Option<wz_session_core::sample::SourceInfo> {
+        // No options have the field without it, so a build without it holds no body that reads one.
+        if !cfg!(feature = "unstable-api") {
+            return None;
+        }
         // SAFETY: `Self::of`'s caller's: the field is null or a valid source info.
-        unsafe { source_info_hint_of(self.pointer(self.facts.source_info).cast_const().cast()) }
+        unsafe { source_info_hint_of(self.source_field()) }
+    }
+
+    /// Where the options hold the source info they state: null without the field.
+    fn source_field(&self) -> *const z_source_info_t {
+        self.pointer(self.facts.source_info).cast_const().cast()
+    }
+
+    /// Whether the options state a source info ([`Self::source_info`]).
+    fn states_a_source(&self) -> bool {
+        cfg!(feature = "unstable-api")
+            // SAFETY: as [`Self::source_info`]'s.
+            && unsafe { self.source_field().as_ref() }
+                .and_then(z_source_info_t::checked)
+                .is_some()
     }
 
     /// The express flag: `false` where the struct has none, or for NULL options.
@@ -3602,7 +3620,7 @@ impl SendParts {
             && (!matches!(&*self.attachment, Ok(None))
                 || self.encoding.is_some()
                 || self.timestamp().is_some()
-                || self.source_info().is_some())
+                || self.states_a_source())
     }
 
     /// What a write of `kind` brings after its key: the moved attachment and encoding, read where
@@ -3614,9 +3632,7 @@ impl SendParts {
             kind,
             timestamp: self.timestamp(),
             encoding: self.encoding(),
-            source_info: self
-                .source_info()
-                .map(wz_session_core::sample::SourceRef::to_info),
+            source_info: self.source_info(),
             attachment: self.sent_attachment().ok().flatten(),
         }
     }
@@ -4001,7 +4017,7 @@ mod put_options_tests {
         #[cfg(not(feature = "locality-options-sub"))]
         let destination = crate::locality::default_locality!("local-subscriber");
         #[cfg(feature = "unstable-api")]
-        let eid = |parts: &SendParts| parts.source_info().as_ref().map(|info| info.eid);
+        let eid = |parts: &SendParts| parts.source_info().as_ref().map(|info| info.eid());
         // SAFETY: each options struct is a live local; the values moved into it live in this frame.
         unsafe {
             let none = SendParts::of(core::ptr::null(), &PUT_SEND);
@@ -5089,8 +5105,10 @@ mod put_options_tests {
             assert!(parts.carry(), "a source info is carried");
             let carried = parts.options(SampleKind::Put, parts.levels().expect("named levels"));
             let source = carried.source_info.as_ref().expect("the source info");
-            assert_eq!((source.eid, source.sn), (0x5150, 9001));
-            assert_eq!(source.zid, [0xa1; 16]);
+            assert_eq!(
+                (source.zid(), source.eid(), source.sn()),
+                (&[0xa1; 16][..], 0x5150, 9001)
+            );
             let mut unset = z_source_info_t::empty();
             options.source_info = &mut unset;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
@@ -5395,44 +5413,27 @@ pub(crate) unsafe fn timestamp_hint_of(
     wz_session_core::sample::TimestampHint::new(ts.time, &ts.id.id)
 }
 
-/// R311y561 — read a caller-supplied `z_source_info_t*` option field, where it lies, as a wz
-/// [`SourceRef`](wz_session_core::sample::SourceRef). The INVERSE of
-/// [`source_info_of`], which projects the receive direction.
+/// Read a caller-supplied `z_source_info_t*` option field as a source info of wz's own. The inverse
+/// of [`source_info_at`], which projects the receive direction.
 ///
-/// This is the field R311y559 left UNREAD on every pico put/delete path, and it
-/// left it unread for a reason that y559 itself then dissolved: at the time
-/// this crate exported no constructor for a `z_source_info_t`, so no C program
-/// could build one to pass and wiring it would have been untestable surface.
-/// `z_source_info_new` landed in the same round, so the justification expired
-/// with it — a residual is a claim with a date on it.
-///
-/// A NULL pointer and pico's own null value (`_z_source_info_null` = all-zero,
-/// which `_z_source_info_check` rejects on the zero zid) both read as `None`,
-/// matching how pico's own getters treat an unchecked info. Anything else is
-/// carried: the zid is the fixed 16-byte array with its zero tail intact,
-/// because the wz codec re-derives the wire's effective length from the value.
+/// A NULL pointer and a value [`z_source_info_t::checked`] rejects both read as `None`, matching
+/// how pico's own getters treat an unchecked info. Anything else is carried: the zid is the fixed
+/// 16-byte array with its zero tail intact.
 ///
 /// # Safety
-/// `ptr` must be null or point at a valid `z_source_info_t`, not written for as long as what is
-/// answered is read.
-pub(crate) unsafe fn source_info_hint_of<'a>(
+/// `ptr` must be null or point at a valid `z_source_info_t`.
+// Out of line: a put, a reply and a get each read their options' by this one body.
+#[inline(never)]
+pub(crate) unsafe fn source_info_hint_of(
     ptr: *const z_source_info_t,
-) -> Option<wz_session_core::sample::SourceRef<'a>> {
-    if ptr.is_null() {
-        return None;
-    }
-    let info: &'a z_source_info_t = &*ptr;
-    // pico's `_z_source_info_check` is `_z_entity_global_id_check`, which is an
-    // all-zero-zid test: an unset info must not reach the wire as a source
-    // identity of zid 0.
-    if crate::zid::id_is_zero(info._source_id.zid.id) {
-        return None;
-    }
-    Some(wz_session_core::sample::SourceRef {
-        zid: &info._source_id.zid.id,
-        eid: info._source_id.eid,
-        sn: info._source_sn,
-    })
+) -> Option<wz_session_core::sample::SourceInfo> {
+    // SAFETY: the caller's.
+    let info = unsafe { ptr.as_ref() }.and_then(z_source_info_t::checked)?;
+    Some(wz_session_core::sample::SourceInfo::of_padded(
+        &info._source_id.zid.id,
+        info._source_id.eid,
+        info._source_sn,
+    ))
 }
 
 /// What a write door hands its family's body ([`write_family`]): the kind
@@ -6542,23 +6543,36 @@ impl z_source_info_t {
             _source_sn: 0,
         }
     }
+
+    /// This source, unless it names no node: pico's `_z_source_info_check`, which is
+    /// `_z_entity_global_id_check`, a test for the zid of zeros alone. A source nobody set must
+    /// neither reach the wire as one of zid 0 nor be shown as one.
+    pub(crate) fn checked(&self) -> Option<&Self> {
+        (!crate::zid::id_is_zero(self._source_id.zid.id)).then_some(self)
+    }
 }
 
-/// The pico ABI shape for a wz [`SourceInfo`](wz_session_core::sample::SourceInfo).
+/// Write at `at` the pico ABI shape of a source: its zid zero-padded to the sixteen bytes a
+/// `z_id_t` always has, so a reader comparing two compares all sixteen.
 ///
-/// `zid_len` is DROPPED, and deliberately: wz carries the wire's effective zid
-/// length because the codec's header nibble encodes it, while pico's `z_id_t`
-/// is a fixed 16-byte array whose unused tail is zero. The wz value is already
-/// right-zero-padded to 16, so the projection is a copy — but a reader
-/// comparing two zids must compare all 16 bytes, which is what
-/// `z_id_to_string` and every pico program do.
-pub(crate) fn source_info_of(info: wz_session_core::sample::SourceRef<'_>) -> z_source_info_t {
-    z_source_info_t {
-        _source_id: crate::entity::z_entity_global_id_t {
-            zid: crate::zid::z_id_t::from_wire(info.zid),
-            eid: info.eid,
-        },
-        _source_sn: info.sn,
+/// # Safety
+/// `at` is valid for writes of a `z_source_info_t` and aligned for one.
+// Out of line: a sample's view and a query's marshal are written by this one body.
+#[inline(never)]
+pub(crate) unsafe fn source_info_at(
+    at: *mut z_source_info_t,
+    info: wz_session_core::sample::SourceRef<'_>,
+) {
+    let (eid, sn) = info.eid_and_sn();
+    // SAFETY: the caller's.
+    unsafe {
+        at.write(z_source_info_t {
+            _source_id: crate::entity::z_entity_global_id_t {
+                zid: crate::zid::z_id_t::from_wire(info.zid()),
+                eid,
+            },
+            _source_sn: sn,
+        });
     }
 }
 
@@ -8626,7 +8640,7 @@ mod tests {
     #[test]
     fn each_view_is_written_when_asked_for_and_answers_the_same_pointer() {
         let zid = [0x44u8; 16];
-        let info = wz_session_core::sample::SourceInfo::default();
+        let info = wz_session_core::sample::SourceInfo::new(&[0x21; 4], 7, 9);
         let mut sample = SampleRef::new("demo/views", b"p", SampleKind::Put, Reliability::Reliable);
         sample.attachment = Some(&b"att"[..]);
         sample.encoding = Some((7, Some(&b"utf8"[..])));
@@ -9092,7 +9106,7 @@ mod tests {
             let shown = cfg!(feature = "unstable-api");
             assert_eq!(read, shown.then_some(info.view()));
             assert!(
-                read.is_none_or(|read| !core::ptr::eq(read.zid, info.zid_prefix())),
+                read.is_none_or(|read| !core::ptr::eq(read.zid(), info.zid())),
                 "not the original's"
             );
             let view = (*kept).marshal.source_info_view();

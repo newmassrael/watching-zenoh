@@ -1857,7 +1857,7 @@ impl<'a> QueryResponder<'a> {
     /// backing) with [`ReplyError::PayloadTooLarge`], counted, and a reply written where none may
     /// leave with what its writer refuses it by. Nothing is written for a refused answer.
     pub fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
-        self.stage(&parts.into())
+        self.stage(&(&parts).into())
     }
 
     /// Stage the Err answer `parts` describe ([`ReplyOut::send_err`]) under the query's own key.
@@ -1869,7 +1869,7 @@ impl<'a> QueryResponder<'a> {
     /// one would be a public way past the gate the trait's `send_err` keeps.
     #[cfg(feature = "query-reply-err")]
     pub fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
-        self.stage(&parts.into())
+        self.stage(&(&parts).into())
     }
 
     /// R121j-3c — attach a responder identity that every subsequent
@@ -4986,9 +4986,10 @@ mod tests {
             .unwrap()
             .clone()
             .expect("wire source-info must reach QueryRef when query-source-info is on");
-        assert_eq!(si.zid_prefix(), &[0xAA, 0xBB, 0xCC, 0xDD]);
-        assert_eq!(si.eid, 7);
-        assert_eq!(si.sn, 42);
+        assert_eq!(
+            si,
+            crate::sample::SourceInfo::new(&[0xAA, 0xBB, 0xCC, 0xDD], 7, 42)
+        );
     }
 
     /// A publication's Request, a Put or a Del body, reaches no queryable however its key matches,
@@ -7107,7 +7108,7 @@ mod tests {
                 attachment: view.attachment.map(<[u8]>::to_vec),
                 source: view
                     .source_info
-                    .map(|info| (info.zid.to_vec(), info.eid, info.sn)),
+                    .map(|info| (info.zid().to_vec(), info.eid(), info.sn())),
                 qos: view.qos,
                 is_local: view.is_local,
                 requester: view.requester,
@@ -7203,8 +7204,10 @@ mod tests {
             schema: Some(alloc::vec![b's'; 256]),
         };
         let refused = [
-            QueryOptions::get().with_source_info(SourceInfo::default()),
-            QueryOptions::get().with_encoding(long_schema),
+            QueryOptions::get().with_encoding(long_schema.clone()),
+            QueryOptions::get()
+                .with_encoding(long_schema)
+                .with_payload(b"v".to_vec()),
         ];
         for (at, opts) in refused.iter().enumerate() {
             assert!(opts.loopback_query().is_err(), "case {at}");

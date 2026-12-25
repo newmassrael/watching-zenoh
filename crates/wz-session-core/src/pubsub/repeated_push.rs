@@ -31,7 +31,7 @@ use crate::driver_loop::InPlaceRecord;
 use crate::ext_header::{body_eid, EXT_FLAG_Z};
 use crate::qos::Priority;
 use crate::reliability::Reliability;
-use crate::sample::{read_source_info, QosLevel, SourceRef};
+use crate::sample::{QosLevel, SourceRef};
 use crate::sample_kind::SampleKind;
 use crate::sink::SampleRef;
 use crate::wireexpr_resolve::ViewedParts;
@@ -452,8 +452,9 @@ fn read_body<'s, 'f: 's>(
 /// any other written so, a zid's zeros at its end being left out.
 #[inline(always)]
 fn source_at(said: &[u8]) -> Option<SourceRef<'_>> {
-    let (source, behind) = read_source_info(said)?;
-    (behind.is_empty() && source.zid.last().is_some_and(|last| *last != 0)).then_some(source)
+    let source = SourceRef::read(said)?;
+    (source.bytes().len() == said.len() && source.zid().last().is_some_and(|last| *last != 0))
+        .then_some(source)
 }
 
 /// Write the time and the encoding the body's header `header` says follow it to `sample`, the time read
