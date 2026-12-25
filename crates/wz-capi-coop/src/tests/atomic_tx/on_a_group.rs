@@ -531,7 +531,7 @@ mod searches {
         (session, transport)
     }
 
-    /// An all-or-none put of two datagrams beside a put that takes the room its group's socket had:
+    /// An all-or-none put of several datagrams beside a put that takes the room its group's socket had:
     /// the group is sent every datagram of it, one after another, or none, never a part, whichever
     /// put asked first and whether the room it was promised was taken since. CONTROL: some schedule
     /// sent it whole and some sent none of it. Turned red by a send that gives the rest of a begun
@@ -561,14 +561,14 @@ mod searches {
                     member.publish_on_wire_all(
                         "lab/long",
                         &WireKey::literal(),
-                        &[b'x'; 3_000],
+                        &[b'x'; 2_100],
                         &all_or_none(),
                     )
                 };
                 assert_eq!(put_long(), Ok(0));
                 let alone = fragments();
                 let whole = alone.iter().filter(|fragment| **fragment).count();
-                assert_eq!(whole, 2, "CONTROL: two datagrams");
+                assert!(whole > 1, "CONTROL: a put of several datagrams");
                 room.now.lock().narrow = true;
 
                 scope(|threads| {
@@ -600,14 +600,11 @@ mod searches {
                 }
                 let after = fragments().split_off(alone.len());
                 let places: Vec<usize> = (0..after.len()).filter(|at| after[*at]).collect();
-                match places[..] {
-                    [] => told[0].store(true, Ordering::SeqCst),
-                    [first, second] => {
-                        assert_eq!(second, first + 1, "nothing between the two");
-                        told[1].store(true, Ordering::SeqCst);
-                    }
-                    ref part => panic!("{} of 2 datagrams of the put left", part.len()),
+                if let Some(first) = places.first() {
+                    let unbroken: Vec<usize> = (*first..first + whole).collect();
+                    assert_eq!(places, unbroken, "every datagram, one after another");
                 }
+                told[usize::from(!places.is_empty())].store(true, Ordering::SeqCst);
                 SessionDrive::close(&*member);
             });
             assert!(

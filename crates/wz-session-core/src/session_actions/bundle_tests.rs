@@ -4069,8 +4069,8 @@ mod egress_gate {
 
     /// A put sent under a group's promised room is kept by its sender while the link has no room for
     /// the rest of its chain, and cut by the send its sender makes as it comes back no more: both
-    /// answer that it found no room, nothing of it leaves twice, and the group stays open for the
-    /// next sender. CONTROL: a sender behind the kept chain is promised nothing. Turned red by a cut
+    /// answer that it found no room, nothing of it leaves twice, the cut tells the members to let go of
+    /// what they hold of it, and the group stays open for the next sender. CONTROL: a sender behind the kept chain is promised nothing. Turned red by a cut
     /// that keeps the chain, or by a group's put answered as a peer's, whose blocking expiry closes
     /// the link (`DispatchStage::past_group`).
     #[cfg(all(wz_chain_to_end, wz_group_promises))]
@@ -4121,7 +4121,13 @@ mod egress_gate {
             Some(Ok(Probed::NoRoom)),
             "cut"
         );
-        assert_eq!(written(&link), 1, "nothing more of it leaves");
+        let left = link.frames.lock().expect("no write panicked").clone();
+        assert_eq!(
+            left.len(),
+            2,
+            "the first frame, and the stop of a cut chain"
+        );
+        assert!(left[1].len() < 16, "the stop carries nothing of the put");
         assert!(promised_behind(), "nothing of the chain is kept");
         assert_eq!(
             link.closed.load(Ordering::SeqCst),
