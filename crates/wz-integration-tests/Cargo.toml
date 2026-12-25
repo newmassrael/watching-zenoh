@@ -108,7 +108,7 @@ wz-packet-fixtures = { path = "../wz-packet-fixtures" }
 # `cargo test` and `cargo doc` reported `could not find dissect in
 # wz_session_core`. A feature the LIB target needs must be declared on the
 # LIB's own dependency edge.
-wz-session-core = { path = "../wz-session-core", features = ["dissect"] }
+wz-session-core = { path = "../wz-session-core", features = ["dissect", "reassembly"] }
 
 [dev-dependencies]
 # R311y498 — the §5.27 api-compat-c layout gate dlopens wz's OWN cdylib to read

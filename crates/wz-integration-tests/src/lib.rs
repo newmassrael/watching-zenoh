@@ -15,6 +15,7 @@
 
 pub mod bounded;
 pub mod owned_probe;
+pub mod sent_in_fragments;
 #[cfg(target_os = "linux")]
 pub mod serial_wire;
 pub mod stated_on_the_wire;
