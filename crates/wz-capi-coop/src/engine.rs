@@ -812,7 +812,8 @@ impl OpenPersistence {
     /// The next try of a port the network refused at `now_us`, its waits grown by `rule` within
     /// [`Self::listen`]: the wait before it, the pace moved on from where the port's last refusal
     /// left it (`kept`), or counted from now for its first; `None` once the retry is over, at once
-    /// where the open tries nothing again. `now_us` is the session's clock for a port refused after
+    /// where the open tries nothing again or `rule` tries once (`PaceRule::tries_once`), whatever the
+    /// other ports wait. `now_us` is the session's clock for a port refused after
     /// the open returned, and what the retry waited so far for one the open retries in its call. A
     /// group's joins are paced by its life, given the same retry and pace (`group_link_times`).
     // Out of line: the open's retry of a port, and a port refused after the open, read the one
@@ -825,6 +826,9 @@ impl OpenPersistence {
         kept: &mut Option<RetryPace>,
         now_us: u64,
     ) -> Option<u64> {
+        if rule.tries_once() {
+            return None;
+        }
         kept.get_or_insert_with(|| RetryPace::from(self.listen, rule, now_us))
             .next_wait_us(now_us)
     }
@@ -11992,10 +11996,10 @@ impl<
         faces: &mut FaceTable<Rec>,
         at: usize,
         times: wz_session_core::link_settings::LifeTimes,
-    ) {
-        if let Some(place) = faces.get_mut(at) {
-            place.life.bound_dial(times);
-        }
+    ) -> bool {
+        faces
+            .get_mut(at)
+            .is_some_and(|place| place.life.bound_dial(times))
     }
 
     fn up_mut(faces: &mut FaceTable<Rec>, at: usize) -> Option<&mut CoreFaceUp> {
@@ -17631,6 +17635,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 dialled && FaceRec::facts(place).is_some()
             })
         })
+    }
+
+    /// Whether the session's endpoint in `row` was tried: its first dial made a link that is up, or
+    /// came to none (`AddedFaces::tried`). Of a session that is closed, each was.
+    #[cfg(all(feature = "listen", feature = "open-plan"))]
+    pub fn endpoint_tried(&self, row: usize) -> bool {
+        self.live().is_none_or(|core| core.0.tried(row))
     }
 
     /// Whether a face the session dials to a node its gossip named is still dialling or in its

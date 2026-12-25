@@ -1,0 +1,47 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tokio engine's fifteen tests of a configured dial and listen leave. Tests of the cooperative engine, of its open plan, of the pico library's endpoint reading and of the session core prove what they proved, and each of those was seen to fail with a defect put in.
+
+The tokio engine's six tests of a scouting over a real multicast group leave. What only the host can answer is asked of the host's own socket by a new test, and the rest is held by the cooperative engine's tests, one of them new.
+
+An endpoint whose first wait is stated as 0 is dialled, or listened on, once, beside others of its list that wait, as zenoh decides it for each endpoint. The engine reads what the endpoint states where it is about to dial it, so no rule for the whole list is left. A peer's open no longer waits for the first dial of the endpoints it connects behind it when one of the list is tried once: it waits for that try alone.
+'''
+changes = '''
+- static_scout_open goes, with the leg that ran it; its fifteen names are recorded as gone, each with the test that proves its fact.
+- The one that refused a listener beside endpoints to dial held a rule of the one-link open; the session that listens and dials at once is held by the pico library's listen_and_connect.
+- The notes that named the module follow, and the head of layer C1k says the one leg of tests it still has.
+- Three budgets of line-form citations fall by the six the deleted tests held.
+- A scouting window's group socket is read on the host: its own Scout comes back, a stranger's answer is heard, and another group on the same port is not.
+- A node named by a tls/ locator, as a scouting names one, is dialled over the TLS its session was opened with.
+- scouting_multicast_loopback goes, with its leg of the opt-in multicast layer; the new test needs no opt-in and runs in the host crate's own leg.
+- The hosted multicast probe runs the host's scouting file, which is now built on Windows as well.
+- The engine passes over an endpoint of no first wait once it had its dial, until its link was up; after a loss it is dialled again as before.
+- It adds nothing to the wait of its round, so an endpoint that waits keeps its own instants, and a list in which none waits ends with its one round.
+- A peer keeps one byte per session, how many endpoints the first walk dialled; nothing is kept for an endpoint.
+- The two C ABIs' and the Rust API's peer opens put the endpoints tried once first, each with its own TLS material, and wait for each to be reached, refused or given up. An endpoint the session has no place for is not waited for.
+- An endpoint's own first wait over a document's 0 grows by the document's factor and maximum; it was constant.
+'''
+verification = '''
+- The tests that take their place pass as they stand.
+- Each fails with a defect in: a retry never made, one that outlives its bound, a walk that stops at the first endpoint, a budget read as endless, endpoints that may fail waited for, a blank listen taken, a listener left a client, a text of no scheme taken, an empty list named in other words.
+- With the main of the merge in, clippy is clean for wz-runtime-tokio in its plain build, with router-connect-reconcile, session-close-ingress and transport-link-tls, and with both scouting modes, and for wz-capi-coop with listen and open-plan.
+- The static gates pass.
+- The two new tests and the two that were there pass as they stand; the TLS one passes with a certificate and in the build of the pre-shared key.
+- Each fails with a defect in: a socket bound to every address that keeps every datagram, a tls/ locator dialled in the clear, an empty answer that ends the window, a found node not dialled.
+- Clippy is clean for wz-runtime-posix with host-multicast and scout-group-socket, for wz-capi-coop with link-expiry, listen and quic-datagram, for wz-runtime-tokio in its plain build and with scouting-active and transport-link-tls, and for wz-host-test-support.
+- The static gates pass.
+- In the simulated world a refused endpoint of no first wait is dialled once in a second beside one that waits, stated first or last and with the other silent or answered, by a peer, by a client and by a client that holds its endpoint; before, a peer dialled it 18 to 199 times. Two that wait keep their counts.
+- The endpoint that waits is dialled at 0, 100, 300 and 700 ms of the world's clock beside one that states none.
+- Seventeen defects put one at a time or in groups into the link's life, the engine, the plan and the open's hold turn the new tests red, each of the thirteen at least once.
+- 74 tests of the link's life, 21 of the dial set and 41 of the plan pass on the merged tip; the plan's and the dial set's passed in the whole-feature form too, before main was merged. Four of the Rust API's link tests pass.
+- Clippy is clean for wz-session-core, wz-runtime-coop, wz-capi-coop, wz-capi-c and zenoh, run before the last merge of main; the static gates pass but the feature surface census, red on main for a switch this change does not touch.
+- The nostd, api and pdef images are unchanged, code and memory, measured before the last merge of main.
+'''
+carry = '''
+- The multicast scouting tests of the tokio engine stay: hosted macOS and Windows runs and the opt-in multicast layer run them by name, so a test of the cooperative engine takes that place first.
+- An endpoint that states no first wait beside one that waits is still tried again with it.
+- The host's scouting file was not run on Windows or macOS: the hosted multicast probe, which is observed and does not gate, gives the first verdict there.
+- An endpoint that states no first wait beside one that waits is still tried again with it.
+- The growth of a build that reads a document was not measured.
+- An open held for an endpoint nobody answers waits up to twice the open timeout for each one tried once: a dial and a handshake.
+'''
