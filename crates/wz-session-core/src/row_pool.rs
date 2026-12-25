@@ -45,10 +45,12 @@
 //! operation ([`PooledRows::lend`]), the arena and index of a textbook arena. A head of all zero
 //! bytes is a table of no rows, which takes rows of whatever pool it is lent: no table is attached
 //! to its pool, and its owner lends it the session's (`lent_space`, through the session's key
-//! arena). The last row links to the first, so a row is added, and the newest found, with no walk;
-//! any other lookup walks the table's own rows. A keyed table whose ids were bound in ascending
-//! order, as a peer counts them up, knows an id past its newest unheld without a walk. Clearing the
-//! table gives back exactly its rows.
+//! arena). The last row links to the first, so a row is added, and the newest found, with no walk.
+//! A peer counts its ids up and a pool hands its slots out in order, from the first again once it
+//! holds no row, so a keyed table's rows start with a run whose ids and slots both count up by one,
+//! and an id of the run is found by counting; any other lookup walks the rows past the run. A keyed
+//! table whose ids were bound in ascending order knows an id past its newest unheld without a walk.
+//! Clearing the table gives back exactly its rows.
 //!
 //! # Refusal
 //!
@@ -190,6 +192,17 @@ fn next_of(pool: Pool, at: u16) -> u16 {
     pool.next(at).unwrap_or(at)
 }
 
+/// The id the row at `at` starts with.
+///
+/// # Safety
+/// `shape` is a keyed kind's, every row of which starts with its id, a `u64`, and the row at `at`
+/// holds an item in `pool`.
+#[inline(always)]
+unsafe fn id_of(pool: Pool, shape: &RowShape, at: u16) -> u64 {
+    // SAFETY: the caller's contract; a row starts on its alignment, at least its id's.
+    unsafe { pool.row(at, shape.slot_bytes).cast::<u64>().read() }
+}
+
 /// Where the tables of one kind keep their rows, untyped: a pool, or none.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RawSpace(Option<Pool>);
@@ -222,6 +235,10 @@ struct Place {
 /// with [`UNORDERED`] in it unless the ids of a keyed table's rows ascend in that order; every row the table holds holds an
 /// item of the kind of the shape every caller passes it, in the pool every caller passes it: its
 /// owner's, the one it took its rows of. A head of all zero bytes is a table of no rows.
+///
+/// The slot of a keyed table's first row notes its run ([`ChainSlots::run`]): how many rows after it,
+/// in their order, each lie one slot and count one id past the row before. The slot of any other
+/// row notes none.
 struct RawRows {
     /// The last row's index plus one, or [`NO_ROW`].
     last: u16,
@@ -266,17 +283,22 @@ impl RawRows {
         bound: usize,
     ) -> Option<NonNull<u8>> {
         // The id a keyed row will start with is not read here.
-        self.add_row(space.0?, shape, bound, !shape.keyed)
+        // SAFETY: no id is given.
+        unsafe { self.add_row(space.0?, shape, bound, None, !shape.keyed) }
     }
 
     /// A row taken from `pool` and linked after the table's last, or `None` as [`Self::reserve`]
-    /// answers it. `ordered`: whether the ids of the table's rows ascend with it, where they do
-    /// without it.
-    fn add_row(
+    /// answers it. `id`: what the row will start with, where the caller knows it. `ordered`: whether
+    /// the ids of the table's rows ascend with it, where they do without it.
+    ///
+    /// # Safety
+    /// `pool` is the table's owner's, and an `id` is given of a keyed `shape` alone.
+    unsafe fn add_row(
         &mut self,
         pool: Pool,
         shape: &RowShape,
         bound: usize,
+        id: Option<u64>,
         ordered: bool,
     ) -> Option<NonNull<u8>> {
         if self.len() >= bound.min(MAX_TABLE_ROWS) {
@@ -286,8 +308,23 @@ impl RawRows {
         match self.last_row() {
             None => pool.set_next(at, Some(at)),
             Some(last) => {
-                pool.set_next(at, Some(next_of(pool, last)));
+                let first = next_of(pool, last);
+                pool.set_next(at, Some(first));
                 pool.set_next(last, Some(at));
+                // Below `MAX_TABLE_ROWS`.
+                let held = self.len() as u16;
+                let follows = |id: u64| {
+                    // SAFETY: the caller's contract: the rows are keyed, and the first holds an
+                    // item.
+                    let from = unsafe { id_of(pool, shape, first) };
+                    id == from.wrapping_add(u64::from(held))
+                };
+                if pool.run(first).wrapping_add(1) == held
+                    && at == first.wrapping_add(held)
+                    && id.is_some_and(follows)
+                {
+                    pool.set_run(first, held);
+                }
             }
         }
         // Below `MAX_CHAIN_SLOTS`, and the count below `MAX_TABLE_ROWS`.
@@ -324,8 +361,47 @@ impl RawRows {
             Ok(row) => return Some((row, true)),
             Err(past) => past,
         };
-        self.add_row(pool, shape, bound, past)
-            .map(|row| (row, false))
+        // SAFETY: the caller's; the shape is a keyed kind's.
+        unsafe { self.add_row(pool, shape, bound, Some(id), past) }.map(|row| (row, false))
+    }
+
+    /// The place of `id` in the run the table's rows start with, whose last row is `last`; the
+    /// run's last row where `id` is outside it. No byte of the row found is read: its slot is as far
+    /// past the first row's as its id is past that row's, and what the run counts are rows of this
+    /// table.
+    ///
+    /// # Safety
+    /// As [`Self::find_id`]'s, and `last` is the table's last row, in `pool`.
+    #[inline(always)]
+    unsafe fn in_run(pool: Pool, shape: &RowShape, last: u16, id: u64) -> Result<Place, u16> {
+        let first = next_of(pool, last);
+        // SAFETY: the caller's contract.
+        let past = id.wrapping_sub(unsafe { id_of(pool, shape, first) });
+        let run = pool.run(first);
+        if past > u64::from(run) {
+            return Err(first.wrapping_add(run));
+        }
+        // At most the run, a `u16`.
+        let at = first.wrapping_add(past as u16);
+        Ok(Place {
+            at,
+            prev: if past == 0 { last } else { at.wrapping_sub(1) },
+        })
+    }
+
+    /// Keep the run true of the table without its row at `at`, not its only one, which is to leave
+    /// it: the run ends before that row, and one that starts with it starts with the next.
+    fn cut_run(&self, pool: Pool, at: u16) {
+        let Some(first) = self.last_row().map(|last| next_of(pool, last)) else {
+            return;
+        };
+        let run = pool.run(first);
+        let past = at.wrapping_sub(first);
+        if past == 0 {
+            pool.set_run(next_of(pool, at), run.saturating_sub(1));
+        } else if past <= run {
+            pool.set_run(first, past.wrapping_sub(1));
+        }
     }
 
     /// Where a walk over the rows in `space` starts.
@@ -383,8 +459,8 @@ impl RawRows {
     /// whose ids do not ascend.
     ///
     /// Every received sample whose key a peer named by an id looks its id up here, and every
-    /// declaration binds one: the newest row is read first, and an id past it is not held where the
-    /// ids ascend. The rest is one walk.
+    /// declaration binds one: an id of the run is found by counting ([`Self::in_run`]), the newest
+    /// row is read next, and an id past it is not held where the ids ascend. The rest is one walk.
     ///
     /// # Safety
     /// `shape` is a keyed kind's: every row starts with its id, a `u64`.
@@ -398,25 +474,28 @@ impl RawRows {
         let (Some(last), Some(pool)) = (self.last_row(), space.0) else {
             return Err(true);
         };
-        let row = pool.row(last, shape.slot_bytes);
-        // SAFETY: the caller's contract; a row the table holds holds an item and starts on its
-        // alignment, at least an id's.
-        let newest = unsafe { row.cast::<u64>().read() };
+        debug_assert!(shape.keyed, "an id is read off a keyed row alone");
+        // SAFETY: the caller's.
+        let end = match unsafe { Self::in_run(pool, shape, last, id) } {
+            Ok(place) => return Ok(pool.row(place.at, shape.slot_bytes)),
+            Err(end) => end,
+        };
+        // SAFETY: the caller's.
+        let newest = unsafe { id_of(pool, shape, last) };
         if newest == id {
-            return Ok(row);
+            return Ok(pool.row(last, shape.slot_bytes));
         }
         if self.len & UNORDERED == 0 && newest < id {
             return Err(true);
         }
         // SAFETY: the caller's.
-        unsafe { self.place_of_id(space, shape, id) }
+        unsafe { self.walk_past(pool, shape, end, id) }
             .map(|(_, row)| row)
             .ok_or(false)
     }
 
     /// The row of `id` and where it lies: the place and the row [`Self::find`] would hand back for
-    /// a row that holds `id`. One loop over the table's rows with the compare in it: no step out of
-    /// line and no call through a predicate for each row.
+    /// a row that holds `id`.
     ///
     /// # Safety
     /// As [`Self::find_id`]'s.
@@ -429,15 +508,35 @@ impl RawRows {
     ) -> Option<(Place, NonNull<u8>)> {
         debug_assert!(shape.keyed, "an id is read off a keyed row alone");
         let pool = space.0?;
-        let mut place = self.start(space)?;
+        // SAFETY: the caller's.
+        match unsafe { Self::in_run(pool, shape, self.last_row()?, id) } {
+            Ok(place) => Some((place, pool.row(place.at, shape.slot_bytes))),
+            // SAFETY: the caller's.
+            Err(end) => unsafe { self.walk_past(pool, shape, end, id) },
+        }
+    }
+
+    /// [`Self::place_of_id`] among the rows after the one at `end`. One loop with the compare in it:
+    /// no step out of line and no call through a predicate for each row.
+    ///
+    /// # Safety
+    /// As [`Self::find_id`]'s, and `end` is a row of the table, in `pool`.
+    #[inline(never)]
+    unsafe fn walk_past(
+        &self,
+        pool: Pool,
+        shape: &RowShape,
+        end: u16,
+        id: u64,
+    ) -> Option<(Place, NonNull<u8>)> {
+        // The place after it is asked alone, which reads no row before it.
+        let mut place = Place { at: end, prev: end };
         loop {
-            let row = pool.row(place.at, shape.slot_bytes);
-            // SAFETY: the caller's contract; a row the table holds holds an item and starts on its
-            // alignment, at least an id's.
-            if unsafe { row.cast::<u64>().read() } == id {
-                return Some((place, row));
-            }
             place = self.after(pool, place)?;
+            // SAFETY: the caller's contract.
+            if unsafe { id_of(pool, shape, place.at) } == id {
+                return Some((place, pool.row(place.at, shape.slot_bytes)));
+            }
         }
     }
 
@@ -543,6 +642,9 @@ impl RawRows {
             // The one row the table held: the head is a new one's, whose ids ascend.
             *self = Self::new();
         } else {
+            if shape.keyed {
+                self.cut_run(pool, place.at);
+            }
             pool.set_next(place.prev, Some(next_of(pool, place.at)));
             if after.is_none() {
                 // Below `MAX_CHAIN_SLOTS`.
@@ -2620,6 +2722,104 @@ mod tests {
         assert_eq!(past(&table, 10), Some(false), "a push reads no id");
     }
 
+    /// How many rows after its first a table finds by counting: the run its first row notes, which
+    /// no other row of it does.
+    fn run_of<const N: usize>(table: &LentRows<'_, Keyed<u32>, N>) -> u16 {
+        let shape = <Keyed<u32> as RowKind>::SHAPE;
+        let pool = table.space.0.expect("lent a pool");
+        let mut at = table.raw.start(table.space);
+        let mut runs = Vec::new();
+        while let Some((place, _)) = table.raw.step(table.space, shape, &mut at) {
+            runs.push(pool.run(place.at));
+        }
+        assert!(runs.iter().skip(1).all(|run| *run == 0), "{runs:?}");
+        runs.first().copied().unwrap_or_default()
+    }
+
+    /// The ids a peer counts up are found by counting, all of them, and a row taken out ends the
+    /// run before it or starts it one row later, the rows past it still found; an id behind a gap
+    /// joins no run, and a table emptied and filled again counts anew. Turned red by a run a bind does
+    /// not lengthen, or one a row taken out does not end (id 5 is then looked for where 4 lay).
+    #[test]
+    fn a_peers_ids_in_order_are_found_by_counting() {
+        let pool = pool_of::<Keyed<u32>>(8);
+        let space = pool.space();
+        let mut head = PooledRows::<Keyed<u32>, 8>::new();
+        let mut table = lent(&mut head, &space);
+        let value = |id: u64| id as u32 * 10;
+        for round in 0..3u64 {
+            let first = round * 100 + 1;
+            for past in 0..8 {
+                table.bind_within(first + past, value(past), 8).unwrap();
+                assert_eq!(u64::from(run_of(&table)), past, "round {round}");
+            }
+            let holds = |table: &LentRows<'_, Keyed<u32>, 8>, held: &[u64]| {
+                for past in 0..9 {
+                    let found = table.get_id(first + past).copied();
+                    let expected = held.contains(&past).then(|| value(past));
+                    assert_eq!(found, expected, "round {round}, {past} of {held:?}");
+                }
+                assert_eq!(table.get_id(first - 1), None);
+            };
+            holds(&table, &[0, 1, 2, 3, 4, 5, 6, 7]);
+            assert_eq!(table.remove_id(first + 3), Some(30));
+            assert_eq!(run_of(&table), 2, "it ends before the row taken out");
+            holds(&table, &[0, 1, 2, 4, 5, 6, 7]);
+            assert_eq!(table.remove_id(first), Some(0));
+            assert_eq!(run_of(&table), 1, "it starts with the next row");
+            holds(&table, &[1, 2, 4, 5, 6, 7]);
+            assert_eq!(table.remove_id(first + 7), Some(70));
+            assert_eq!(run_of(&table), 1, "a row past it was not of it");
+            table.bind_within(first + 8, 80, 8).unwrap();
+            assert_eq!(run_of(&table), 1, "a row past others joins none");
+            assert_eq!(table.get_id(first + 8), Some(&80));
+            table.clear();
+            assert_eq!((table.len(), pool.counts().used), (0, 0));
+        }
+        table.bind_within(7, 70, 8).unwrap();
+        table.bind_within(9, 90, 8).unwrap();
+        assert_eq!(run_of(&table), 0, "8 was skipped");
+        assert_eq!((table.get_id(8), table.get_id(9)), (None, Some(&90)));
+    }
+
+    /// Two tables of one pool that bind the same ids turn about each find their own rows: the slots
+    /// of a table's rows then do not count up with their ids. So does one whose rows follow another
+    /// table's, and one that takes the slots a table let go. Turned red by a run that asks the ids
+    /// alone.
+    #[test]
+    fn two_tables_of_one_pool_find_their_own_rows() {
+        let space = pool_of::<Keyed<u32>>(12).space();
+        let mut heads = [
+            PooledRows::<Keyed<u32>, 12>::new(),
+            PooledRows::<Keyed<u32>, 12>::new(),
+        ];
+        let [first, second] = &mut heads;
+        let (mut first, mut second) = (lent(first, &space), lent(second, &space));
+        for id in 1..=3u64 {
+            first.bind_within(id, id as u32, 12).unwrap();
+            second.bind_within(id, 100 + id as u32, 12).unwrap();
+        }
+        assert_eq!((run_of(&first), run_of(&second)), (0, 0), "turn about");
+        for id in 4..=6u64 {
+            second.bind_within(id, 100 + id as u32, 12).unwrap();
+        }
+        for id in 1..=7u64 {
+            let own = |last: u64, base: u32| (id <= last).then(|| base + id as u32);
+            assert_eq!(first.get_id(id).copied(), own(3, 0), "id {id}");
+            assert_eq!(second.get_id(id).copied(), own(6, 100), "id {id}");
+        }
+        first.clear();
+        for id in 1..=6u64 {
+            first.bind_within(id, 200 + id as u32, 12).unwrap();
+        }
+        for id in 1..=6u64 {
+            assert_eq!(first.get_id(id).copied(), Some(200 + id as u32));
+            assert_eq!(second.remove_id(id), Some(100 + id as u32));
+            assert_eq!(first.get_id(id).copied(), Some(200 + id as u32));
+        }
+        assert!(second.is_empty());
+    }
+
     /// Whatever ids are bound, looked up and let go of in whatever order, a table holds what a list
     /// of pairs does, in the order they came: over ids that ascend, that repeat and that do not
     /// ascend, by rows taken out first, last and between, and by a retain that lets go of some.
@@ -2639,7 +2839,7 @@ mod tests {
             (state >> 16) % below
         };
         let mut newest = 0u64;
-        let mut unordered = 0u32;
+        let (mut unordered, mut longest) = (0u32, 0u16);
         for step in 0..4_000u32 {
             let ascending = draw(4) != 0;
             let id = if ascending {
@@ -2683,6 +2883,7 @@ mod tests {
                 let held = model.iter().find(|(at, _)| *at == id).map(|(_, v)| v);
                 assert_eq!(table.get_id(id), held, "step {step}, id {id}");
             }
+            longest = longest.max(run_of(&table));
             unordered += u32::from(!model.is_sorted_by_key(|(id, _)| *id));
             if model.is_empty() {
                 newest = 0;
@@ -2692,6 +2893,7 @@ mod tests {
             unordered > 100,
             "the steps reach tables out of order: {unordered}"
         );
+        assert!(longest > 1, "the steps reach tables of a run: {longest}");
     }
 
     /// An arena one byte short of a pool's span refuses it, taking nothing.

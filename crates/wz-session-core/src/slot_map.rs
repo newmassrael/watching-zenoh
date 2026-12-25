@@ -363,6 +363,8 @@ impl State {
 struct Meta {
     /// Counted in 32 bits from its table's floor; a handle names the low half ([`Self::named`]),
     /// so the slot serves no more of them than that half tells apart ([`Core::next_generation`]).
+    /// The table of a [`ChainSlots`] counts none: there it is the floor, zero, of a free slot, and
+    /// of a held one the word [`ChainRow`] reads and writes, which nothing else does.
     generation: u32,
     /// One word for two uses that never meet: the link of the next free slot ([`link`]) or
     /// [`NIL`] while the slot is free, or the next row of its chain while a chain holds it
@@ -409,6 +411,35 @@ impl Meta {
     fn holds(&self, handle: RawHandle, retired_too: bool) -> bool {
         self.named() == handle.generation()
             && (self.state == State::Live || (retired_too && self.state == State::Retired))
+    }
+}
+
+/// The metadata of a slot a chain holds, as a chain's row reads it: the next row and the run, in the
+/// words that hold a slot map's pins and generation. Made for a held slot of a [`ChainSlots`] alone
+/// ([`ChainHead::held`]), whose slots no handle names and no pin holds, so no word is read as both.
+struct ChainRow<'m>(&'m mut Meta);
+
+impl ChainRow<'_> {
+    /// The place of the next row of the chain, if any.
+    fn next(&self) -> Option<u16> {
+        // Below `MAX_CHAIN_SLOTS`, a `u16`.
+        linked(self.0.link).map(|next| next as u16)
+    }
+
+    /// Make `next` the next row of the chain, or end the chain here.
+    fn set_next(&mut self, next: Option<u16>) {
+        self.0.link = next.map_or(NIL, |next| link(usize::from(next)));
+    }
+
+    /// The run the chain's owner noted here, none as the slot is taken.
+    fn run(&self) -> u16 {
+        // Written by `set_run` alone, a `u16`, and zero in a slot taken.
+        self.0.generation as u16
+    }
+
+    /// Note `run` here.
+    fn set_run(&mut self, run: u16) {
+        self.0.generation = u32::from(run);
     }
 }
 
@@ -894,6 +925,9 @@ struct ChainHead {
     column: NonNull<u8>,
     peak: u16,
     refused: u16,
+    /// The most slots made at once, before the table last made its first slot again
+    /// ([`Self::start_again`]).
+    touched: u16,
 }
 
 impl ChainHead {
@@ -908,6 +942,25 @@ impl ChainHead {
         // ([`ChainSlots`]'s invariant).
         let meta = unsafe { MarksMut::over(self.marks_at()) };
         (&mut self.core, meta)
+    }
+
+    /// Where no slot is held, make the slots again from the first as they are taken: the slots then
+    /// taken follow one another, whatever order they were let go of in, and an owner that takes them
+    /// in turn finds its rows by counting ([`crate::row_pool`]).
+    fn start_again(&mut self) {
+        if self.core.held == 0 {
+            self.touched = self.touched.max(self.cols.slots);
+            self.cols.slots = 0;
+            self.core.free = NIL;
+            self.core.last = NIL;
+        }
+    }
+
+    /// What `work` makes of the held slot at `at`, as its chain's row; `None` past the slots made.
+    fn held<R>(&mut self, at: u16, work: impl FnOnce(ChainRow<'_>) -> R) -> Option<R> {
+        let (_, mut meta) = self.slots();
+        meta.get_mut(usize::from(at))
+            .map(|slot| work(ChainRow(slot)))
     }
 }
 
@@ -1034,6 +1087,7 @@ impl ChainSlots {
                 column: first,
                 peak: 0,
                 refused: 0,
+                touched: 0,
             });
         }
         Self { base: head }
@@ -1084,30 +1138,34 @@ impl ChainSlots {
     #[inline(never)]
     pub unsafe fn release(self, at: u16) {
         self.with(|head| {
+            // A free slot is at its table's floor.
+            let _ = head.held(at, |mut row| row.set_run(0));
             let (core, meta) = head.slots();
             core.give_back(meta, usize::from(at));
+            head.start_again();
         });
     }
 
     /// The row after the held one at `at` in its chain, if any.
     pub fn next(self, at: u16) -> Option<u16> {
-        self.with(|head| {
-            let (_, meta) = head.slots();
-            meta.read()
-                .get(usize::from(at))
-                .and_then(|slot| linked(slot.link))
-                // Below `MAX_CHAIN_SLOTS`, a `u16`.
-                .map(|next| next as u16)
-        })
+        self.with(|head| head.held(at, |row| row.next())).flatten()
     }
 
     /// Make `next` follow the held row at `at` in its chain, or end the chain there.
     pub fn set_next(self, at: u16, next: Option<u16>) {
-        self.with(|head| {
-            if let Some(slot) = head.slots().1.get_mut(usize::from(at)) {
-                slot.link = next.map_or(NIL, |next| link(usize::from(next)));
-            }
-        });
+        let _ = self.with(|head| head.held(at, |mut row| row.set_next(next)));
+    }
+
+    /// The run noted at the held row at `at` ([`Self::set_run`]): zero from when it is taken.
+    pub(crate) fn run(self, at: u16) -> u16 {
+        self.with(|head| head.held(at, |row| row.run()))
+            .unwrap_or_default()
+    }
+
+    /// Note at the held row at `at` how many rows of its chain from it on its owner finds by
+    /// counting ([`crate::row_pool`]), kept until the row is released.
+    pub(crate) fn set_run(self, at: u16, run: u16) {
+        let _ = self.with(|head| head.held(at, |mut row| row.set_run(run)));
     }
 
     /// The place of the row at `at`, the rows `stride` bytes each.
@@ -1129,7 +1187,11 @@ impl ChainSlots {
             rows: usize::from(head.cols.room),
             used: usize::from(head.core.held),
             peak: usize::from(head.peak),
-            untouched: usize::from(head.cols.room.saturating_sub(head.cols.slots)),
+            untouched: usize::from(
+                head.cols
+                    .room
+                    .saturating_sub(head.touched.max(head.cols.slots)),
+            ),
             refused: u32::from(head.refused),
         })
     }
