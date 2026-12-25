@@ -7334,6 +7334,30 @@
       "carry_forward_bullets": [
         "Another selector, a lower cursor, a row term whose rows moved, or a zid term when a handshake names a new node still begins a walk over what is held; the values door has one memory, so two selectors asked in turn begin again each time. The selection and census doors, asked by a new selector at the ceiling, do not know the key ids that only a trimmed row declared. The session table is built again at each call, at a cost that follows flows and not rows."
       ]
+    },
+    "Round 7625": {
+      "decision_summary": "The transport models are written by the generator the fleet keeps\n\nformal-transport-models read one document and wrote six files, and took 992 seconds in one landing: it\nbuilt the generator of the pinned SCE itself, on each machine that did not hold it. regen-codegen\ntakes that generator as a product another action makes once for the fleet, and so do\nformal-transport-models and formal-units now. sce_codegen_take is the one way a run that writes files\nfrom the documents has its generator: the one bx laid, and by hand the machine's own or a build. In an\naction it never builds, so a missing declaration is a refusal in seconds and not a build.",
+      "changes_bullets": [
+        "scripts/lib/sce-codegen-oracle.sh: sce_codegen_take",
+        "scripts/regen-codegen.sh, scripts/formal/regen-transport-models.sh, scripts/formal/formal-units.sh: call it",
+        "bx.toml: both formal actions name products/sce-codegen, declare 2048 MB, and formal-units no longer asks for the network",
+        "scripts/lib/apt_package_census.py: a script that calls it is one that may build the generator",
+        "scripts/lib/derive_rehearsal.py: why the two actions are not rehearsed, as it is now",
+        "crates/wz-codegen-build/tests/system/files/products.rs: the two scripts over a laid generator, none, and one of another pin"
+      ],
+      "verification_bullets": [
+        "wz-codegen-build, products: 5 of 5; with the refusal in an action taken out, 2 of the 5 are red",
+        "clippy of wz-codegen-build ends in 0; apt_package_census.py and derive_rehearsal.py --selftest, and apt_package_census.py --check, end in 0",
+        "the static gates and land_preflight.py --tip end in 0",
+        "not run: either action under bx with the real generator"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "2048 MB is what regen-codegen is given for the same program over every document; neither run was measured by itself",
+        "vendor/sce stays an input of both: the schemas are read there, and the build is named by its commit"
+      ]
     }
   },
   "inventory_entries": {
