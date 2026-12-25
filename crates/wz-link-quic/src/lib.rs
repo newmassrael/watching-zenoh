@@ -142,7 +142,8 @@ impl<U: DatagramSocket + 'static> QuicOpen for QuicHost<U> {
     }
 }
 
-/// The address a dial of `at` whose endpoint names none binds its socket to: any of its family's, at a port the host chooses.
+/// The address a dial of `at` whose endpoint names none binds its socket to: any of its family's,
+/// at a port the host chooses.
 fn unspecified(at: SocketAddr) -> SocketAddr {
     let any = match at {
         SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),

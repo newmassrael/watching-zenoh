@@ -267,6 +267,10 @@ owner-ports = ["alloc"]
 [lints]
 workspace = true
 
+# Why wz has a feature upstream does not, one line a feature.
+[package.metadata.wz.basis]
+link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
+
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
 # (scripts/lib/each_feature.py).
