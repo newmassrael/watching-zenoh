@@ -5978,8 +5978,9 @@ mod tests {
             check(|| {
                 let (script, transport) = transport();
                 let waits = AppWaits::new(transport.clone());
-                let stream = AppStreamSocket::dial(&session(&transport, 64), &waits.clone(), PEER)
-                    .expect("the program answers up");
+                let mut stream =
+                    AppStreamSocket::dial(&session(&transport, 64), &waits.clone(), PEER)
+                        .expect("the program answers up");
                 let handle = stream.held.handle;
                 let ready = [LinkWait::input(
                     stream.input_wait().expect("a wait for the owner"),

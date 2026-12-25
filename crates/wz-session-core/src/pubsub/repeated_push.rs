@@ -206,6 +206,9 @@ impl RepeatedPush {
 
     /// The Push noted ([`Self::note`]) is `wire`, whole: whether it is kept. One that is not read here
     /// as a repeat of itself is not, nor one that begins with more bytes than are kept.
+    // Out of line: it reads the bytes again, and its caller is the walk of a frame's records, whose
+    // frame lies under every callback a record reaches.
+    #[inline(never)]
     pub fn keep(&mut self, wire: &[u8]) -> bool {
         let Some((front, behind)) = core::mem::take(&mut self.noted)
             .then(|| front_of(wire))
