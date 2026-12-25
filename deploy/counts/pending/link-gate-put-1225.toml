@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+[[raise]]
+count = "ssot_second_form_gate/bytes of copies"
+by = 543
+why = "PublishOptions and the Rust API's Publication, which already hold each statement of a put, both name the publisher whose gate on each link the put goes by"
