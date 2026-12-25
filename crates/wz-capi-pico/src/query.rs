@@ -2316,7 +2316,7 @@ pub(crate) mod tests {
                     crate::bytes::z_bytes_move(&mut payload),
                     &put
                 ),
-                Z_EINVAL
+                crate::result::Z_ERR_NULL
             );
             assert_eq!(last(), row(&REPLY_SEND), "z_query_reply reads by its row");
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
@@ -2327,7 +2327,7 @@ pub(crate) mod tests {
             del.attachment = crate::bytes::z_bytes_move(&mut attachment);
             assert_eq!(
                 z_query_reply_del(core::ptr::null(), core::ptr::null(), &del),
-                Z_EINVAL
+                crate::result::Z_ERR_NULL
             );
             assert_eq!(
                 last(),
@@ -2351,7 +2351,7 @@ pub(crate) mod tests {
                     crate::bytes::z_bytes_move(&mut payload),
                     &err
                 ),
-                Z_EINVAL
+                crate::result::Z_ERR_NULL
             );
             assert_eq!(
                 last(),
