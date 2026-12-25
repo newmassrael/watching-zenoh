@@ -341,7 +341,7 @@ mod tests {
     fn an_enum_a_union_and_a_record_are_read_from_their_documents() {
         let body = r#"
             <sce:import kind="enum" src="tmp_result.scxml" as="Result"/>
-            <sce:import kind="union" src="tmp_upper_message.scxml" as="Upper"/>
+            <sce:import kind="union" src="tmp_upper_pdu.scxml" as="Upper"/>
             <sce:import kind="event-schema" src="tmp_msg_confirm.scxml" as="Confirm"/>"#;
         let source = written("tmp", "event-schema", "", body);
         let (result, _) = Type::parse(&source, "enum:Result").unwrap();

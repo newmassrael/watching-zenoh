@@ -35,7 +35,7 @@ use wz_conformance_ut::tmp::tmp_ind_reply::TmpIndReplyPayload;
 use wz_conformance_ut::tmp::tmp_ind_sample::TmpIndSamplePayload;
 use wz_conformance_ut::tmp::tmp_ind_sample_sample_kind::TmpIndSampleSampleKind;
 use wz_conformance_ut::tmp::tmp_lower::TmpLower;
-use wz_conformance_ut::tmp::tmp_lower_message::TmpLowerMessage;
+use wz_conformance_ut::tmp::tmp_lower_pdu::TmpLowerPdu;
 use wz_conformance_ut::tmp::tmp_msg_command::TmpMsgCommandPayload;
 use wz_conformance_ut::tmp::tmp_msg_hello::TmpMsgHelloPayload;
 use wz_conformance_ut::tmp::tmp_msg_reset::TmpMsgResetPayload;
@@ -72,7 +72,7 @@ use wz_conformance_ut::tmp::tmp_req_token_undeclare::TmpReqTokenUndeclarePayload
 use wz_conformance_ut::tmp::tmp_request::TmpRequest;
 use wz_conformance_ut::tmp::tmp_result::TmpResult;
 use wz_conformance_ut::tmp::tmp_upper::TmpUpper;
-use wz_conformance_ut::tmp::tmp_upper_message::TmpUpperMessage;
+use wz_conformance_ut::tmp::tmp_upper_pdu::TmpUpperPdu;
 use wz_conformance_ut_c::frame::{write_frame, Frames};
 use wz_host_test_support::stall::until;
 use zenoh::bytes::Encoding;
@@ -123,11 +123,11 @@ impl UpperTester {
             sent: 0,
             indications: VecDeque::new(),
         };
-        upper.send(TmpLowerMessage::Hello(TmpMsgHelloPayload {
+        upper.send(TmpLowerPdu::Hello(TmpMsgHelloPayload {
             tmp_version: TMP_VERSION,
             suite: text("zenoh"),
         }));
-        let TmpUpperMessage::HelloReply(reply) = upper.received("the hello-reply") else {
+        let TmpUpperPdu::HelloReply(reply) = upper.received("the hello-reply") else {
             panic!("a hello is answered first");
         };
         assert_eq!(reply.refusal, None);
@@ -166,7 +166,7 @@ impl UpperTester {
         self.send(message(self.sent));
         loop {
             match self.received("a confirm") {
-                TmpUpperMessage::Confirm(confirm) => {
+                TmpUpperPdu::Confirm(confirm) => {
                     assert_eq!(confirm.sequence_number, self.sent);
                     return confirm;
                 }
@@ -177,7 +177,7 @@ impl UpperTester {
 
     fn ask(&mut self, request: TmpRequest<Heap>) -> Confirm {
         self.confirmed(|sequence_number| {
-            TmpLowerMessage::Command(TmpMsgCommandPayload {
+            TmpLowerPdu::Command(TmpMsgCommandPayload {
                 sequence_number,
                 request,
             })
@@ -193,7 +193,7 @@ impl UpperTester {
 
     fn indicated(&mut self, message: Upper) {
         match message {
-            TmpUpperMessage::Indication(indication) => {
+            TmpUpperPdu::Indication(indication) => {
                 self.indications.push_back(indication.report);
             }
             other => panic!("not an indication: {other:?}"),
@@ -715,9 +715,8 @@ fn every_primitive(of: &str, mut upper: UpperTester) -> Vec<(&'static str, Strin
     if let Some(limited) = limited.handle {
         upper.settled(limited);
     }
-    let reset = upper.confirmed(|sequence_number| {
-        TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number })
-    });
+    let reset = upper
+        .confirmed(|sequence_number| TmpLowerPdu::Reset(TmpMsgResetPayload { sequence_number }));
     rows.keep("reset", &reset);
     dialling.close().wait().expect("the dialling peer closes");
     upper.end();
@@ -818,7 +817,7 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
     );
     assert!(delete.attachment().is_none());
     let periodic = upper.confirmed(|sequence_number| {
-        TmpLowerMessage::RunProcedure(TmpMsgRunProcedurePayload {
+        TmpLowerPdu::RunProcedure(TmpMsgRunProcedurePayload {
             sequence_number,
             compound: TmpCompound::PeriodicPut(TmpProcPeriodicPutPayload {
                 publisher,

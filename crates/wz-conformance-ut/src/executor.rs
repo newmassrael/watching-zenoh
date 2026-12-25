@@ -32,7 +32,7 @@ use crate::tmp::tmp_ind_reply::TmpIndReplyPayload;
 use crate::tmp::tmp_ind_reply_end::TmpIndReplyEndPayload;
 use crate::tmp::tmp_ind_sample::TmpIndSamplePayload;
 use crate::tmp::tmp_lower::TmpLower;
-use crate::tmp::tmp_lower_message::TmpLowerMessage;
+use crate::tmp::tmp_lower_pdu::TmpLowerPdu;
 use crate::tmp::tmp_msg_confirm::TmpMsgConfirmPayload;
 use crate::tmp::tmp_msg_hello::TmpMsgHelloPayload;
 use crate::tmp::tmp_msg_hello_reply::TmpMsgHelloReplyPayload;
@@ -56,15 +56,15 @@ use crate::tmp::tmp_req_token_declare::TmpReqTokenDeclarePayload;
 use crate::tmp::tmp_request::TmpRequest;
 use crate::tmp::tmp_result::TmpResult;
 use crate::tmp::tmp_upper::TmpUpper;
-use crate::tmp::tmp_upper_message::TmpUpperMessage;
+use crate::tmp::tmp_upper_pdu::TmpUpperPdu;
 
 /// The version of the protocol this upper tester speaks (`tmp.toml`, `version`).
 pub const TMP_VERSION: u64 = 4;
 
 /// A message of the lower tester.
-pub type Lower = TmpLowerMessage<Heap>;
+pub type Lower = TmpLowerPdu<Heap>;
 /// A message of the upper tester.
-pub type Upper = TmpUpperMessage<Heap>;
+pub type Upper = TmpUpperPdu<Heap>;
 /// The confirm of a numbered message.
 pub type Confirm = TmpMsgConfirmPayload<Heap>;
 /// A text of the protocol, at its bound.
@@ -458,22 +458,22 @@ impl<A: Adapter> Executor<A> {
     /// `confirm` to every other.
     pub fn receive(&mut self, message: &Lower) -> Upper {
         match message {
-            TmpLowerMessage::Hello(hello) => TmpUpperMessage::HelloReply(self.hello(hello)),
-            TmpLowerMessage::Command(command) => {
+            TmpLowerPdu::Hello(hello) => TmpUpperPdu::HelloReply(self.hello(hello)),
+            TmpLowerPdu::Command(command) => {
                 let request = &command.request;
-                TmpUpperMessage::Confirm(self.numbered(command.sequence_number, |executor| {
+                TmpUpperPdu::Confirm(self.numbered(command.sequence_number, |executor| {
                     executor.carry_out(request)
                 }))
             }
-            TmpLowerMessage::Reset(reset) => {
-                TmpUpperMessage::Confirm(self.numbered(reset.sequence_number, |executor| {
+            TmpLowerPdu::Reset(reset) => {
+                TmpUpperPdu::Confirm(self.numbered(reset.sequence_number, |executor| {
                     executor.release_all();
                     Ok(Done::default())
                 }))
             }
-            TmpLowerMessage::RunProcedure(run) => {
+            TmpLowerPdu::RunProcedure(run) => {
                 let compound = &run.compound;
-                TmpUpperMessage::Confirm(self.numbered(run.sequence_number, |executor| {
+                TmpUpperPdu::Confirm(self.numbered(run.sequence_number, |executor| {
                     executor.run_procedure(compound)
                 }))
             }
@@ -527,7 +527,7 @@ impl<A: Adapter> Executor<A> {
                 TmpReport::REPLYEND(TmpIndReplyEndPayload { get })
             }
         };
-        Some(TmpUpperMessage::Indication(TmpMsgIndicationPayload {
+        Some(TmpUpperPdu::Indication(TmpMsgIndicationPayload {
             at_ns,
             report,
         }))
@@ -548,7 +548,7 @@ impl<A: Adapter> Executor<A> {
             Unreadable::Codec(error) => write!(detail, "{error:?}"),
             Unreadable::Trailing { bytes } => write!(detail, "{bytes} bytes past the message"),
         };
-        Some(TmpUpperMessage::Confirm(refusal(
+        Some(TmpUpperPdu::Confirm(refusal(
             number,
             Failure {
                 result: TmpResult::Malformed,
@@ -560,7 +560,7 @@ impl<A: Adapter> Executor<A> {
     /// The `observations-lost` of `count` observations the queue could not hold, sent `at_ns`;
     /// none of none, and none before a hello was accepted.
     pub fn lost(&self, at_ns: u64, count: u64) -> Option<Upper> {
-        (self.open && count > 0).then_some(TmpUpperMessage::ObservationsLost(
+        (self.open && count > 0).then_some(TmpUpperPdu::ObservationsLost(
             TmpMsgObservationsLostPayload { at_ns, count },
         ))
     }
@@ -1087,14 +1087,14 @@ mod tests {
     }
 
     fn hello(version: u64) -> Lower {
-        TmpLowerMessage::Hello(TmpMsgHelloPayload {
+        TmpLowerPdu::Hello(TmpMsgHelloPayload {
             tmp_version: version,
             suite: text("zenoh"),
         })
     }
 
     fn command(number: u64, request: TmpRequest<Heap>) -> Lower {
-        TmpLowerMessage::Command(TmpMsgCommandPayload {
+        TmpLowerPdu::Command(TmpMsgCommandPayload {
             sequence_number: number,
             request,
         })
@@ -1162,7 +1162,7 @@ mod tests {
     }
 
     fn periodic(number: u64, publisher: u64, count: u64, size: u64) -> Lower {
-        TmpLowerMessage::RunProcedure(TmpMsgRunProcedurePayload {
+        TmpLowerPdu::RunProcedure(TmpMsgRunProcedurePayload {
             sequence_number: number,
             compound: TmpCompound::PeriodicPut(TmpProcPeriodicPutPayload {
                 publisher,
@@ -1175,14 +1175,14 @@ mod tests {
 
     fn confirm(upper: Upper) -> Confirm {
         match upper {
-            TmpUpperMessage::Confirm(confirm) => confirm,
+            TmpUpperPdu::Confirm(confirm) => confirm,
             other => panic!("not a confirm: {other:?}"),
         }
     }
 
     fn reply(upper: Upper) -> TmpMsgHelloReplyPayload<Heap> {
         match upper {
-            TmpUpperMessage::HelloReply(reply) => reply,
+            TmpUpperPdu::HelloReply(reply) => reply,
             other => panic!("not a hello-reply: {other:?}"),
         }
     }
@@ -1453,7 +1453,7 @@ mod tests {
     #[test]
     fn a_reset_takes_every_entity_back_and_the_handles_go_on() {
         let mut executor = with_publisher();
-        let reset = TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number: 3 });
+        let reset = TmpLowerPdu::Reset(TmpMsgResetPayload { sequence_number: 3 });
         assert_eq!(confirm(executor.receive(&reset)).result, TmpResult::Ok);
         assert_eq!(
             executor.adapter().released,
@@ -1535,7 +1535,7 @@ mod tests {
             payload: None,
         };
         let indicated = executor.observed(42, query).expect("an indication");
-        let TmpUpperMessage::Indication(indication) = indicated else {
+        let TmpUpperPdu::Indication(indication) = indicated else {
             panic!("not an indication");
         };
         assert_eq!(indication.at_ns, 42);
@@ -1569,12 +1569,12 @@ mod tests {
         let indicated = executor.observed(7, Observation::Sample(sample(3)));
         assert!(matches!(
             indicated,
-            Some(TmpUpperMessage::Indication(TmpMsgIndicationPayload {
+            Some(TmpUpperPdu::Indication(TmpMsgIndicationPayload {
                 at_ns: 7,
                 report: TmpReport::SAMPLE(TmpIndSamplePayload { subscriber: 3, .. }),
             }))
         ));
-        let reset = TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number: 4 });
+        let reset = TmpLowerPdu::Reset(TmpMsgResetPayload { sequence_number: 4 });
         assert_eq!(confirm(executor.receive(&reset)).result, TmpResult::Ok);
         assert!(executor
             .observed(8, Observation::Sample(sample(3)))
@@ -1639,7 +1639,7 @@ mod tests {
         let end = executor.observed(5, Observation::ReplyEnd { get: 3 });
         assert!(matches!(
             end,
-            Some(TmpUpperMessage::Indication(TmpMsgIndicationPayload {
+            Some(TmpUpperPdu::Indication(TmpMsgIndicationPayload {
                 report: TmpReport::REPLYEND(TmpIndReplyEndPayload { get: 3 }),
                 ..
             }))
@@ -1747,7 +1747,7 @@ mod tests {
         assert!(executor.lost(1, 0).is_none());
         assert!(matches!(
             executor.lost(9, 3),
-            Some(TmpUpperMessage::ObservationsLost(
+            Some(TmpUpperPdu::ObservationsLost(
                 TmpMsgObservationsLostPayload { at_ns: 9, count: 3 }
             ))
         ));
