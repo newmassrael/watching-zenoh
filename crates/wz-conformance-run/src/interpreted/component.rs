@@ -12,7 +12,7 @@ use sce_rust_runtime::test::{ComponentContext, ComponentMachine, Verdict};
 use wz_conformance_suite::ats::guard_duration;
 
 use super::codec_named;
-use super::expression::{Expression, Kind, Place, Scalar};
+use super::expression::{Expression, Kind, Scalar};
 use super::source::{attribute, elements, only, required, Node, Source};
 use super::template::Template;
 use super::value::{message, Datum, Type};
@@ -69,8 +69,6 @@ struct State {
 struct Branch {
     on: Event,
     condition: Option<Expression>,
-    /// Where the message's parts are stored.
-    stores: Vec<(usize, Place)>,
     content: Vec<Action>,
     target: Option<usize>,
 }
@@ -280,7 +278,6 @@ impl Reading<'_> {
                 "timeout",
                 "cond",
                 "target",
-                "value-redirect",
             ],
         )?;
         let templated = attribute(node, "test-template").is_some();
@@ -308,23 +305,9 @@ impl Reading<'_> {
                 _ => Err(format!("{text:?} is no truth value")),
             }
         });
-        let mut stores = Vec::new();
-        let redirects = attribute(node, "value-redirect").unwrap_or_default();
-        for redirect in redirects.split(',').filter(|text| !text.trim().is_empty()) {
-            let wrong = || format!("{redirect:?} stores nothing");
-            let (variable, place) = redirect.split_once(":=").ok_or_else(wrong)?;
-            let variable = self.variable(variable.trim())?;
-            let place = Place::parse(place.trim())?;
-            let of = place.type_in(taken.as_ref().ok_or_else(wrong)?)?;
-            if of != self.component.variables[variable].1 {
-                return Err(format!("{redirect:?} stores a value of another type"));
-            }
-            stores.push((variable, place));
-        }
         Ok(Branch {
             on,
             condition: condition.transpose()?,
-            stores,
             content: self.content(node, taken.as_ref())?,
             target: attribute(node, "target")
                 .map(|id| self.state(id))
@@ -532,9 +515,6 @@ impl Machine {
         branch: &Branch,
         message: Option<&Datum>,
     ) -> Result<(), String> {
-        for (at, place) in &branch.stores {
-            self.variables[*at] = place.of(message.ok_or("no message to store")?)?.clone();
-        }
         self.run(context, &branch.content, message)?;
         match branch.target {
             None => Ok(()),
@@ -746,7 +726,8 @@ mod tests {
                 <sce:setverdict value="fail"/>
               </transition>
               <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
-                          sce:value-redirect="other := pdu.confirm.sequence_number" target="b">
+                          target="b">
+                <assign location="other" expr="_event.data.pdu.confirm.sequence_number"/>
                 <assign location="n" expr="n + 1"/>
                 <sce:stop-timer timer="t"/>
               </transition>
@@ -878,16 +859,18 @@ mod tests {
                 "not given the values",
             ),
             (
-                states(r#"<transition sce:receive="ut" sce:value-redirect="seq := pdu"/>"#),
-                "stores nothing",
+                states(
+                    r#"<transition sce:receive="ut"><assign location="seq"
+                         expr="_event.data.pdu.confirm.sequence_number"/></transition>"#,
+                ),
+                "where none was taken",
             ),
             (
                 states(
                     r#"<transition sce:receive="ut" sce:test-template="ConfirmOf"
-                         sce:template-args="seq"
-                         sce:value-redirect="n := pdu.confirm.sequence_number"/>"#,
+                         sce:template-args="seq" sce:value-redirect="n := pdu"/>"#,
                 ),
-                "of another type",
+                "states value-redirect",
             ),
             (
                 entry(r#"<assign location="m" expr="1"/>"#),
