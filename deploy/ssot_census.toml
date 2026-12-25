@@ -4,13 +4,13 @@
 # (`bash scripts/wz-verify.sh ssot_<kind>_gate --no-new`): an item this file does not list, a row
 # no item matches, and an item stated in more places than its row counts each fail. An item
 # stated in fewer places passes its row, so a step that removes one copy leaves the row; the step
-# that removes the last copy removes the row. `[totals.<section>]` holds the red items (those no
-# `allow` names) and the bytes of their copies exactly: a total that rose fails, and one that
-# fell fails until the commit that lowered it lowers the number here too. `--check` lists every
-# item still red; `--table` prints a section as the tree computes it, to replace the one here;
+# that removes the last copy removes the row. The red items (those no `allow` names) and the bytes
+# of their copies are counted, and a landing raises neither past main's
+# (`scripts/lib/held_counts.py`): no number of them is written here. `--check` lists every item
+# still red; `--table` prints a section as the tree computes it, to replace the one here;
 # `--fold <entity>` fails while an item whose `folds` names the entity is left.
 #
-# Held: `key`, `count`, the totals, and `allow`, one line of why the places are two facts and
+# Held: `key`, `count`, and `allow`, one line of why the places are two facts and
 # not one copy, read from them (an allow with no reason is refused). `bytes` (the size of the
 # copies past the largest), `sites`, `source` (the one place the kind's rule names as the
 # source; empty where the rule names none) and `register` (the size-step register rows that name
@@ -35,10 +35,6 @@
 #   config_default  ssot_config_default_gate  a declared default restated as a literal
 
 # ---- type_twin ----
-
-[totals.type_twin]
-items = 408
-bytes = 239770
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -116,7 +112,7 @@ why = "one compound name in 2 crates, 0 member(s) in common"
 [[type_twin]]
 key = "name:FaceTable"
 count = 2
-bytes = 435
+bytes = 251
 linked = { api = 3771, client = 1335, peer = 3095 }
 images = ["api", "client", "peer"]
 sites = [
@@ -638,7 +634,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
   "crates/wz-keyexpr-match/src/lib.rs:278",
-  "crates/wz-router-core/src/linkstate_pending.rs:121",
+  "crates/wz-router-core/src/linkstate_pending.rs:94",
 ]
 source = "crates/wz-keyexpr-match/src/lib.rs"
 register = []
@@ -1390,35 +1386,6 @@ sites = [
 ]
 source = "crates/wz-session-core/src/transport_compose.rs"
 register = ["codec-tx-S7a"]
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:HeldFace"
-count = 2
-bytes = 291
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["group"]
-sites = [
-  "crates/wz-capi-coop/src/engine/registry.rs:1495",
-  "crates/wz-router-core/src/router_forward/held_route.rs:37",
-]
-source = "crates/wz-router-core/src/router_forward/held_route.rs"
-register = []
-why = "one compound name in 2 crates, 1 member(s) in common"
-
-[[type_twin]]
-key = "name:HeldHead"
-count = 2
-bytes = 190
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-coop/src/engine/owed.rs:68",
-  "crates/wz-capture/src/fields_json.rs:552",
-]
-source = "crates/wz-capture/src/fields_json.rs"
-register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
@@ -6102,15 +6069,11 @@ why = "6 members, the same set, in 2 crates"
 
 # ---- second_form ----
 #
-# Red and kept, with the commits that made them (255 to 256 accepted on them):
+# Red and kept, with the commits that made them:
 # - z_publisher_options_t~qos::QosLevels, made visible by 3cc34af05e, which moved QosLevels out
 #   of the alloc-gated publish_options: the pico ABI's options struct, laid out and valued as
 #   zenoh-pico's header writes it, read into the core's levels by declared_by. Neither side can
 #   go: the struct is the ABI, the levels are the core's.
-
-[totals.second_form]
-items = 239
-bytes = 340374
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_subscriber::state::Outlet~wz-ext-pubsub::advanced_subscriber::state::State"
@@ -8058,7 +8021,7 @@ bytes = 507
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-router-core/src/linkstate_pending.rs:121",
+  "crates/wz-router-core/src/linkstate_pending.rs:94",
   "crates/wz-session-core/src/shared_key_ids.rs:599",
 ]
 source = "crates/wz-router-core/src/linkstate_pending.rs"
@@ -8078,21 +8041,6 @@ sites = [
 source = "crates/wz-router-core/src/router_forward.rs"
 register = []
 why = "4 field(s) copied by facts"
-
-[[second_form]]
-key = "form:wz-router-core::router_forward::RouterFaceState~wz-router-core::router_forward::held_route::HeldFace"
-count = 2
-bytes = 291
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-folds = ["group"]
-sites = [
-  "crates/wz-router-core/src/router_forward.rs:2336",
-  "crates/wz-router-core/src/router_forward/held_route.rs:37",
-]
-source = "crates/wz-router-core/src/router_forward.rs"
-register = []
-why = "3 field(s) copied by of"
 
 [[second_form]]
 key = "form:wz-routing-graph::LocalLinkState~wz-routing-graph::Node"
@@ -9603,10 +9551,6 @@ register = ["GO-1", "OL-3a", "ONE-query-answer-1", "ONE-query-own-1", "one-read"
 why = "4 field(s) copied by asked_of"
 
 # ---- value_table ----
-
-[totals.value_table]
-items = 121
-bytes = 16105
 
 [[value_table]]
 key = "table:wz-session-core::ext_chain_role::ExtChainRole"
@@ -11391,10 +11335,6 @@ why = "one list of codes, 3 or more of one name and value, in 2 places"
 
 # ---- generated_twin ----
 
-[totals.generated_twin]
-items = 10
-bytes = 3665
-
 [[generated_twin]]
 key = "scxml:sources/session/app_link.scxml#states=wz-session-core::app_link_table::OpenProgress"
 count = 2
@@ -11563,10 +11503,6 @@ register = []
 why = "one list of codes, 3 or more of one name and value, in 2 places"
 
 # ---- config_default ----
-
-[totals.config_default]
-items = 2
-bytes = 59
 
 [[config_default]]
 key = "limit:MAX_ACCEPT_PENDING"

@@ -54,7 +54,9 @@ use wz_session_core::query_sink::AnswerParts;
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
-use wz_session_core::sample::{EncodingRef, QosLevel, SampleKind, SourceInfo, TimestampHint};
+use wz_session_core::sample::{
+    EncodingRef, QosLevel, SampleKind, SourceInfo, SourceRef, TimestampHint,
+};
 
 // What a record on the heap is built with; a build with no cache on the heap names none of it.
 #[cfg(any(test, feature = "cache-heap"))]
@@ -463,10 +465,19 @@ impl CacheStore {
         now: impl Fn() -> u64 + Send + Sync + 'static,
         filter: F,
     ) -> impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static {
+        let answer = self.answering(filter);
+        move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| answer(now(), view, out)
+    }
+
+    /// [`Self::query_handler_filtering`] handed the "now" of each query by its caller, for a host
+    /// that reaches the engine whose clock tells it only as the query is answered.
+    pub(crate) fn answering<F: TimeFilter + Send + Sync + 'static>(
+        &self,
+        filter: F,
+    ) -> impl Fn(u64, &QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static {
         let samples = Arc::clone(&self.samples);
         let replies_config = self.replies_config;
-        move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-            let now_ntp64 = now();
+        move |now_ntp64: u64, view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
             let held = samples.lock_called();
             answer_from_ring(
                 &held.samples,
@@ -797,9 +808,10 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         let timestamp = sample
             .timestamp
             .and_then(|(time, zid)| TimestampHint::new(time, zid));
+        let source_info = sample.source_info.map(SourceRef::to_info);
         let meta = ReplyMeta::new()
             .with_timestamp(timestamp.as_ref())
-            .with_source_info(sample.source_info)
+            .with_source_info(source_info.as_ref())
             .with_qos(Some(replies_config.qos()));
         // R3063 -- a sample cached as a buffer of shared memory is replied AS the buffer, so a
         // recovering subscriber that can map the segment is sent the descriptor again, as

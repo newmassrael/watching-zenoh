@@ -325,6 +325,10 @@ pub mod link_cells;
 #[cfg(feature = "session-unicast")]
 pub mod stream_link;
 
+// The right to read a socket, which every read of one that is shared takes.
+#[cfg(feature = "session-unicast")]
+pub mod read_right;
+
 // A secure channel as a stream over that link's stream, whatever library seals its records: the
 // library supplies one session that moves its records through the stream below
 // (`tls_stream::SealedChannel`), and the stream, the dial and the listener are here.

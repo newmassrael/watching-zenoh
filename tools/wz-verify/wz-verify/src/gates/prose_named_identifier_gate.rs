@@ -29,16 +29,15 @@
 //!
 //! 1. The files are the corpus's tracked files; the script splits `git ls-files` on whitespace,
 //!    so a path with a space is two paths to it.
-//! 2. The files a name is searched in are those whose text holds an ASCII word that begins with
-//!    it (any file that holds it, for a name with a character no word has), less the files git
-//!    reads as binary (a NUL in the first 8000 bytes); the script asks `git grep -l -I -F`. Every
-//!    file where a search can match is in both. A `diff` attribute that makes a text file binary
-//!    to git is not read here.
+//! 2. A name is looked up among the words of each file's lines outside prose, less the files git
+//!    reads as binary (a NUL in the first 8000 bytes); the script searches the files
+//!    `git grep -l -I -F` gives for it. A `diff` attribute that makes a text file binary to git is
+//!    not read here.
 //! 3. A Python file the tokenizer refuses keeps none of its comments as prose; the script keeps
 //!    the comments `tokenize` gave before it stopped.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -76,6 +75,13 @@ static BRACED: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$", pyre::NONE));
 static ASSIGNED: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^([A-Za-z_][A-Za-z0-9_]*)=\S*$", pyre::NONE));
+/// The item a line of Rust at a module's level defines.
+static DEFINITION: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"^(?:pub(?:\([a-z]+\))?\s+)?(?:const|static|fn|struct|enum|type)\s+(\w+)",
+        pyre::NONE,
+    )
+});
 static SPACES: LazyLock<Re> = LazyLock::new(|| Re::new(r"\s+", pyre::NONE));
 
 const ALL_PROSE_SUFFIX: [&str; 3] = [".md", ".txt", ".json"];
@@ -285,6 +291,11 @@ fn hash_lines(body: &[&str]) -> BTreeSet<usize> {
         .collect()
 }
 
+/// Whether every line of a file is prose.
+fn is_all_prose(rel: &str) -> bool {
+    !CMAKE_NAMES.contains(&basename(rel)) && ALL_PROSE_SUFFIX.contains(&extension(rel))
+}
+
 /// The lines of a file that are prose, by its language.
 fn prose_lines(rel: &str, text: &str) -> BTreeSet<usize> {
     let body: Vec<&str> = text.split('\n').collect();
@@ -295,7 +306,7 @@ fn prose_lines(rel: &str, text: &str) -> BTreeSet<usize> {
     if CMAKE_NAMES.contains(&basename(rel)) || CMAKE_SUFFIX.contains(&suffix) {
         return hash_lines(&body);
     }
-    if ALL_PROSE_SUFFIX.contains(&suffix) {
+    if is_all_prose(rel) {
         return (1..=body.len()).collect();
     }
     if HASH_SUFFIX.contains(&suffix) || (rel.starts_with(".githooks/") && suffix.is_empty()) {
@@ -346,46 +357,79 @@ fn is_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(8000)].contains(&0)
 }
 
-/// Whether `c` is a byte of an ASCII word.
-fn is_word_byte(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_'
+/// Whether `c` is a character of a word, as a pattern's `\w` reads one.
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || (!c.is_ascii() && pyre::unicode_alnum(c))
 }
 
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    needle.is_empty() || haystack.windows(needle.len()).any(|w| w == needle)
-}
-
-/// Every ASCII word of every UTF-8 file, and the files (by index) that hold it.
-fn word_index(files: &[SourceFile]) -> BTreeMap<String, Vec<usize>> {
-    let mut index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (i, file) in files.iter().enumerate() {
-        let Ok(bytes) = file.bytes() else {
-            continue;
-        };
-        if std::str::from_utf8(bytes).is_err() {
-            continue;
-        }
-        let words: BTreeSet<&[u8]> = bytes
-            .split(|c| !is_word_byte(*c))
-            .filter(|w| !w.is_empty())
-            .collect();
-        for word in words {
-            let word = String::from_utf8_lossy(word).into_owned();
-            index.entry(word).or_default().push(i);
-        }
+/// Whether `rest`, what follows a name in a word, makes the word the name itself or a longer
+/// identifier it heads.
+fn heads(rest: &str) -> bool {
+    let part = |part: &str| !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric());
+    match rest.strip_prefix('_') {
+        Some(more) => more.split('_').all(part),
+        None => rest.is_empty(),
     }
-    index
+}
+
+/// The files (by index) that carry each word outside prose, from one reading of each: thousands of
+/// names are looked up, and a search of the files for each reads the tree as often.
+struct Carriers {
+    /// Of the files whose every use of a name carries it.
+    used: BTreeMap<String, Vec<usize>>,
+    /// Of the verifier's, where a definition alone does.
+    defined: BTreeMap<String, Vec<usize>>,
+}
+
+impl Carriers {
+    fn of(tree: &Tree) -> Carriers {
+        let (mut used, mut defined) = (BTreeMap::new(), BTreeMap::new());
+        for (i, file) in tree.corpus.files().iter().enumerate() {
+            let rel = file.path();
+            if !tree.searched(file) || is_all_prose(rel) {
+                continue;
+            }
+            let read = tree.read(rel);
+            let code = (1..)
+                .zip(&read.lines)
+                .filter(|(at, _)| !read.prose.contains(at))
+                .map(|(_, line)| line.as_str());
+            let (into, held): (_, HashSet<&str>) = if rel.starts_with(VERIFIER) {
+                let name = |line| DEFINITION.match_(line).map(|d| d.g(1));
+                (&mut defined, code.filter_map(name).collect())
+            } else {
+                let words = code.flat_map(|line| line.split(|c| !is_word(c)));
+                (&mut used, words.filter(|word| !word.is_empty()).collect())
+            };
+            for word in held {
+                match into.get_mut(word) {
+                    None => drop(into.insert(word.to_string(), vec![i])),
+                    Some(at) => at.push(i),
+                }
+            }
+        }
+        Carriers { used, defined }
+    }
+
+    /// The files that carry the identifier `name`, or a longer one it heads.
+    fn of_name<'c>(&'c self, name: &'c str) -> impl Iterator<Item = usize> + 'c {
+        self.used
+            .range(name.to_string()..)
+            .take_while(move |(word, _)| word.starts_with(name))
+            .filter(move |(word, _)| heads(&word[name.len()..]))
+            .chain(self.defined.get_key_value(name))
+            .flat_map(|(_, at)| at.iter().copied())
+    }
 }
 
 /// The tracked files, read once, split into prose lines and code lines.
 struct Tree<'a> {
     corpus: &'a Corpus,
-    /// The tree the gate guards: the files a name is searched in are those git greps. A fixture
-    /// searches every file.
+    /// The tree the gate guards: the files a name is searched in are those git reads as text. A
+    /// fixture searches every file.
     real: bool,
     cache: RefCell<HashMap<String, Rc<Read>>>,
-    carried: RefCell<HashMap<String, bool>>,
-    words: OnceCell<BTreeMap<String, Vec<usize>>>,
+    carriers: OnceCell<Carriers>,
 }
 
 impl<'a> Tree<'a> {
@@ -394,8 +438,7 @@ impl<'a> Tree<'a> {
             corpus,
             real,
             cache: RefCell::new(HashMap::new()),
-            carried: RefCell::new(HashMap::new()),
-            words: OnceCell::new(),
+            carriers: OnceCell::new(),
         }
     }
 
@@ -470,9 +513,14 @@ impl<'a> Tree<'a> {
     /// `name -> the crates/** Rust files whose prose spells it as code`, of the upstream families.
     fn rust_named(&self) -> NameSites {
         let mut out = NameSites::new();
+        let spells = |rel: &&str| {
+            let text = self.text(rel);
+            UPSTREAM_PREFIXES.iter().any(|p| text.contains(p))
+        };
         for rel in self
             .paths()
             .filter(|rel| rel.starts_with("crates/") && rel.ends_with(".rs"))
+            .filter(spells)
         {
             self.spans_of(
                 rel,
@@ -483,52 +531,50 @@ impl<'a> Tree<'a> {
         out
     }
 
+    /// Whether a name is searched for in `file`.
+    fn searched(&self, file: &SourceFile) -> bool {
+        !self.real || file.bytes().is_ok_and(|bytes| !is_binary(bytes))
+    }
+
     /// Whether the name, or a longer identifier it heads, is on a line that resolves.
     fn carries(&self, name: &str) -> bool {
-        if let Some(&known) = self.carried.borrow().get(name) {
-            return known;
+        if name.chars().all(is_word) {
+            self.carriers().of_name(name).next().is_some()
+        } else {
+            !self.search(name).is_empty()
         }
-        let carried = !self.non_prose_hits(name, true).is_empty();
-        self.carried.borrow_mut().insert(name.to_string(), carried);
-        carried
     }
 
     /// Every file that carries the name outside prose.
     fn carrier_sites(&self, name: &str) -> BTreeSet<String> {
-        self.non_prose_hits(name, false)
+        if !name.chars().all(is_word) {
+            return self.search(name);
+        }
+        let files = self.corpus.files();
+        let at = self.carriers().of_name(name);
+        at.map(|i| files[i].path().to_string()).collect()
     }
 
-    fn non_prose_hits(&self, name: &str, first_only: bool) -> BTreeSet<String> {
+    fn carriers(&self) -> &Carriers {
+        self.carriers.get_or_init(|| Carriers::of(self))
+    }
+
+    /// [`Tree::carrier_sites`] of any name, one that is no word included, by a search for it.
+    fn search(&self, name: &str) -> BTreeSet<String> {
         let pattern = Re::new(
             &format!(r"\b{}(?:_[A-Za-z0-9]+)*\b", pyre::escape(name)),
             pyre::NONE,
         );
-        let definition = Re::new(
-            &format!(
-                r"^(?:pub(?:\([a-z]+\))?\s+)?(?:const|static|fn|struct|enum|type)\s+{}\b",
-                pyre::escape(name)
-            ),
-            pyre::NONE,
-        );
         let mut hits = BTreeSet::new();
-        for rel in self.grep_files(name) {
-            let carrier = if rel.starts_with(VERIFIER) {
-                &definition
-            } else {
-                &pattern
-            };
+        for rel in self.files_with(name) {
             let read = self.read(&rel);
-            for (i, line) in read.lines.iter().enumerate() {
-                if read.prose.contains(&(i + 1)) {
-                    continue;
-                }
-                if carrier.search(line).is_some() {
-                    hits.insert(rel.clone());
-                    if first_only {
-                        return hits;
-                    }
-                    break;
-                }
+            let on = |line: &str| match rel.starts_with(VERIFIER) {
+                true => DEFINITION.match_(line).is_some_and(|d| d.g(1) == name),
+                false => pattern.search(line).is_some(),
+            };
+            let mut lines = (1..).zip(&read.lines);
+            if lines.any(|(at, line)| !read.prose.contains(&at) && on(line)) {
+                hits.insert(rel);
             }
         }
         hits
@@ -537,38 +583,18 @@ impl<'a> Tree<'a> {
     /// Every file whose prose spells the name as a code span.
     fn prose_sites(&self, name: &str) -> BTreeSet<String> {
         let mut sites = NameSites::new();
-        for rel in self.grep_files(name) {
+        for rel in self.files_with(name) {
             self.spans_of(&rel, |n| n == name, &mut sites);
         }
         sites.remove(name).unwrap_or_default()
     }
 
-    /// The files a search for `needle` reads: in a fixture every file; in the tree every text
-    /// file a match can be in.
-    fn grep_files(&self, needle: &str) -> Vec<String> {
-        if !self.real {
-            return self.paths().map(str::to_string).collect();
-        }
-        let files = self.corpus.files();
-        let held = |i: &usize| {
-            files[*i]
-                .bytes()
-                .is_ok_and(|bytes| !is_binary(bytes) && contains(bytes, needle.as_bytes()))
-        };
-        let found: BTreeSet<usize> = if needle.bytes().all(is_word_byte) {
-            let words = self.words.get_or_init(|| word_index(files));
-            words
-                .range(needle.to_string()..)
-                .take_while(|(word, _)| word.starts_with(needle))
-                .flat_map(|(_, at)| at.iter().copied())
-                .collect()
-        } else {
-            (0..files.len()).collect()
-        };
-        found
-            .into_iter()
-            .filter(held)
-            .map(|i| files[i].path().to_string())
+    /// The files searched for a name whose text holds `needle`.
+    fn files_with(&self, needle: &str) -> Vec<String> {
+        let files = self.corpus.files().iter();
+        files
+            .filter(|file| self.searched(file) && self.text(file.path()).contains(needle))
+            .map(|file| file.path().to_string())
             .collect()
     }
 }
@@ -1374,18 +1400,45 @@ mod tests {
     }
 
     #[test]
-    fn prose_named_identifier_gate_searches_the_files_a_name_could_be_in() {
+    fn prose_named_identifier_gate_looks_a_name_up_where_a_search_finds_it() {
         let corpus = Corpus::in_memory([
             ("a.sh", "X=1 WZ_ALPHA_BETA=2\n"),
-            ("b.sh", "XWZ_ALPHA\n"),
+            ("b.sh", "XWZ_ALPHA WZ_ALPHA__X WZ_ALPHAS WZ_ALPHA_\n"),
             ("c.bin", "WZ_ALPHA\u{0}\n"),
-            ("d.sh", "sce-codegen run\n"),
+            ("d.sh", "sce-codegen run\n# WZ_GAMMA\n"),
+            ("e.md", "WZ_GAMMA\n"),
+            (
+                "f.c",
+                "int \u{e9}WZ_OMEGA; int WZ_OMEGA\u{e9}; f(\u{e9}, WZ_ALPHA);\n",
+            ),
+            (
+                "tools/wz-verify/a.rs",
+                "pub(crate) const WZ_DELTA: u8 = 1;\n    const WZ_ALPHA: u8 = 2;\nfn go() {}\n",
+            ),
+            (
+                "tools/wz-verify/b.rs",
+                "static WZ_DELTA_ONE: u8 = WZ_ALPHA;\n",
+            ),
         ]);
-        let tree = Tree::new(&corpus, true);
-        assert_eq!(tree.grep_files("WZ_ALPHA"), ["a.sh"]);
-        assert_eq!(tree.grep_files("sce-codegen"), ["d.sh"]);
-        assert!(tree.carries("WZ_ALPHA"));
-        assert!(!tree.carries("WZ_GAMMA"));
+        for (real, alpha) in [
+            (true, vec!["a.sh", "f.c"]),
+            (false, vec!["a.sh", "c.bin", "f.c"]),
+        ] {
+            let tree = Tree::new(&corpus, real);
+            for (name, at) in [
+                ("WZ_ALPHA", alpha),
+                ("WZ_OMEGA", vec![]),
+                ("WZ_GAMMA", vec![]),
+                ("WZ_DELTA", vec!["tools/wz-verify/a.rs"]),
+                ("go", vec!["tools/wz-verify/a.rs"]),
+                ("sce-codegen", vec!["d.sh"]),
+            ] {
+                let at: BTreeSet<String> = at.into_iter().map(str::to_string).collect();
+                assert_eq!(tree.carrier_sites(name), at, "{name}");
+                assert_eq!(tree.search(name), at, "{name}");
+                assert_eq!(tree.carries(name), !at.is_empty(), "{name}");
+            }
+        }
     }
 
     #[test]

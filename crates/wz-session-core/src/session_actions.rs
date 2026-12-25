@@ -2662,6 +2662,40 @@ pub enum UnsentShared {
     Unshareable,
 }
 
+/// What a message its link had no room for, and which is not its sender's again, is answered on the
+/// conduit `($reliability, $priority)` of `$route`: a congestion drop, refused as another sender's
+/// lane where that is what it met (`$lane_held`), told as no room where a group's
+/// (`$of_group`), and settled as the expiry of its wait where it is a blocking one. One answered as
+/// sent is `$messages` lost. The body of the send's own arm, written once for it and for a send held
+/// back, and not a function: one inlined there grows the send of every build that holds none back.
+#[cfg(wz_data_send)]
+macro_rules! answer_no_room {
+    (
+        $actions:ident, $route:expr, $reliability:expr, $priority:expr, $count:expr,
+        lane_held: $lane_held:expr, of_group: $of_group:expr, droppable: $droppable:expr,
+        messages: $messages:expr $(,)?
+    ) => {{
+        #[cfg(feature = "transport-stats")]
+        Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
+        #[cfg(feature = "alloc")]
+        if $lane_held {
+            return Err(SendWireError::HeldConduit);
+        }
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        if $of_group {
+            return Ok(Dispatched::NoRoom);
+        }
+        if !$droppable && $actions.settle_blocking_expiry() == TxExpiry::Kept {
+            return Err($actions.kept_expiry());
+        }
+        // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
+        // above holds no message the session accepted.
+        #[cfg(feature = "link-loss-count")]
+        Self::count_lost($actions, $messages, &$route, $reliability, $priority);
+        Ok(Dispatched::Sent)
+    }};
+}
+
 /// How a pass through [`SessionLinkActions::dispatch_network_message_at`] ended, when it did not
 /// fail: the message left, or (only on `DispatchStage::Probe`) its conduit had no room for it, or
 /// it is a chain of fragments, and nothing was sent, counted or closed.
@@ -2746,6 +2780,102 @@ enum PutAsk {
     Asked(PushAsk),
     Promised(DispatchStage),
 }
+
+/// The message of a key expression the session declared, sent in one frame with that of the entity
+/// made on it ([`SessionLinkActions::send_declare_entity_in`],
+/// [`SessionLinkActions::send_undeclare_entity_beside`], [`SessionLinkActions::send_interest`]): its
+/// declaration ahead of the message that names the key by it, its retraction behind the one that
+/// let go of it, as each goes where the two are sent apart. A build whose senders do more for each
+/// message than write it makes none (`session_tables::told::KEY_BESIDE`), and sends each apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyBeside<'k> {
+    /// The declaration of `key` under `id`, in the envelope of the interest `interest` names.
+    #[cfg(wz_key_beside)]
+    Declared {
+        /// The id it is declared under.
+        id: core::num::NonZero<crate::wire_id::ExprId>,
+        /// The key expression.
+        key: &'k str,
+        /// The interest its envelope names.
+        interest: Option<u64>,
+    },
+    /// The retraction of the declaration under `id`.
+    #[cfg(wz_key_beside)]
+    Retracted {
+        /// The id it was declared under.
+        id: crate::wire_id::ExprId,
+    },
+    /// Never made.
+    #[cfg(not(wz_key_beside))]
+    Apart(core::convert::Infallible, core::marker::PhantomData<&'k ()>),
+}
+
+impl<'k> KeyBeside<'k> {
+    /// The declaration of `key` under `id`, in the envelope of the interest `interest` names:
+    /// `None` where the build sends it apart, or for `0`, which names no declaration.
+    #[inline(always)]
+    pub fn declared(
+        id: crate::wire_id::ExprId,
+        key: &'k str,
+        interest: Option<u64>,
+    ) -> Option<Self> {
+        #[cfg(wz_key_beside)]
+        {
+            let id = core::num::NonZero::new(id)?;
+            Some(Self::Declared { id, key, interest })
+        }
+        #[cfg(not(wz_key_beside))]
+        {
+            let _ = (id, key, interest);
+            None
+        }
+    }
+
+    /// The retraction of the declaration under `id`: `None` where the build sends it apart.
+    #[inline(always)]
+    pub fn retracted(id: crate::wire_id::ExprId) -> Option<Self> {
+        #[cfg(wz_key_beside)]
+        {
+            Some(Self::Retracted { id })
+        }
+        #[cfg(not(wz_key_beside))]
+        {
+            let _ = id;
+            None
+        }
+    }
+
+    /// Whether it goes ahead of the message it is sent with: the declaration does.
+    #[cfg(wz_key_beside)]
+    #[inline(always)]
+    fn goes_ahead(self) -> bool {
+        matches!(self, Self::Declared { .. })
+    }
+
+    /// The message as its writer takes it, and the interest its envelope names.
+    #[cfg(wz_key_beside)]
+    #[inline(always)]
+    fn declaration(self) -> (crate::lent_control::LentDeclaration<'k>, Option<u64>) {
+        use crate::lent_control::LentDeclaration;
+        match self {
+            Self::Declared { id, key, interest } => (
+                LentDeclaration::Keyexpr {
+                    mapping_id: id,
+                    suffix: key,
+                },
+                interest,
+            ),
+            Self::Retracted { id } => (LentDeclaration::UndeclareKeyexpr { mapping_id: id }, None),
+        }
+    }
+}
+
+/// What the heads of a frame and of the two messages it holds ([`KeyBeside`]) take past their
+/// texts, at most: the frame's (its header, a 64-bit number and its QoS), and each message's (its
+/// header, the interest it answers and its QoS, its body's header, id, key id and length, and what
+/// a queryable or an interest says past them).
+#[cfg(wz_key_beside)]
+const BESIDE_HEADS: usize = 128;
 
 /// How a send of the caller's own on a session asks its link for room
 /// ([`SessionLinkActions::set_room_ask`]): every send that names no way of its own, the typed
@@ -2954,6 +3084,32 @@ pub struct KeptPut<'a, B = ()> {
     parts: KeptParts<'a>,
 }
 
+/// The key a kept Put is on, for a link that reads it: one that judges the Put by its egress gate or
+/// counts it by its key. Nothing where the build has no such link, and then nothing names it.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[derive(Clone, Copy)]
+pub struct KeptKey<'a> {
+    #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+    key: crate::named_key::NamedKey<'a>,
+    _lent: core::marker::PhantomData<&'a str>,
+}
+
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+impl<'a> KeptKey<'a> {
+    /// The key `named` answers, asked only in a build whose links read it; `None` where it then
+    /// answers none.
+    #[inline(always)]
+    pub fn of(named: impl FnOnce() -> Option<crate::named_key::NamedKey<'a>>) -> Option<Self> {
+        #[cfg(not(any(wz_egress_gate, feature = "transport-stats")))]
+        let _ = named;
+        Some(Self {
+            #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+            key: named()?,
+            _lent: core::marker::PhantomData,
+        })
+    }
+}
+
 /// What a kept Put is made of ([`KeptPut::parts`]).
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
@@ -3075,7 +3231,7 @@ impl<'a, B> KeptPut<'a, B> {
     // would be a body of its own beside each of them.
     #[inline(always)]
     pub fn of(
-        key: crate::named_key::NamedKey<'a>,
+        key: KeptKey<'a>,
         put: &'a HeadPut<'a>,
         whole: &'a Option<HeadWrite<'a>>,
         send: SendAs,
@@ -3106,7 +3262,7 @@ impl<'a, B> KeptPut<'a, B> {
             express: send.express,
             #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
             parts: KeptParts {
-                key,
+                key: key.key,
                 put,
                 body: whole.as_ref().and_then(HeadWrite::fields),
             },
@@ -5030,11 +5186,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = self.link.tx.with_ends(&mut visit);
     }
 
-    /// The frames the session handed its link `at` that the link did not write
-    /// ([`crate::transport_tx::LinkTx::lost_frames`]), the links taken in the order
-    /// [`Self::visit_link_ends`] walks them; `None` past the last.
+    /// `read` on the transmit half of the session's link `at`, the links taken in the order
+    /// [`Self::visit_link_ends`] walks them; `None`, `read` not called, past the last.
     #[cfg(feature = "link-loss-count")]
-    pub fn link_lost_frames_at(&self, at: usize) -> Option<u64> {
+    pub fn with_link_tx_at<U>(
+        &self,
+        at: usize,
+        read: impl FnOnce(&crate::transport_tx::LinkTx<R>) -> U,
+    ) -> Option<U> {
         #[cfg(feature = "transport-multilink")]
         {
             let links = self
@@ -5042,48 +5201,33 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !links.is_empty() {
-                return links.get(at).map(|link| link.tx.lost_frames());
+                return links.get(at).map(|link| read(&link.tx));
             }
         }
-        (at == 0).then(|| self.link.tx.lost_frames())
+        (at == 0).then(|| read(&self.link.tx))
+    }
+
+    /// The frames the session handed its link `at` that the link did not write
+    /// ([`crate::transport_tx::LinkTx::lost_frames`]), as [`Self::with_link_tx_at`] finds it.
+    #[cfg(feature = "link-loss-count")]
+    pub fn link_lost_frames_at(&self, at: usize) -> Option<u64> {
+        self.with_link_tx_at(at, |tx| tx.lost_frames())
     }
 
     /// The messages the session accepted for its link `at` that did not reach the wire in that
-    /// link's current life ([`crate::transport_tx::LinkTx::messages_lost_this_life`]), the links
-    /// taken in the order [`Self::visit_link_ends`] walks them; `None` past the last.
+    /// link's current life ([`crate::transport_tx::LinkTx::messages_lost_this_life`]), as
+    /// [`Self::with_link_tx_at`] finds it.
     #[cfg(feature = "link-loss-count")]
     pub fn link_messages_lost_at(&self, at: usize) -> Option<u64> {
-        #[cfg(feature = "transport-multilink")]
-        {
-            let links = self
-                .links
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !links.is_empty() {
-                return links.get(at).map(|link| link.tx.messages_lost_this_life());
-            }
-        }
-        (at == 0).then(|| self.link.tx.messages_lost_this_life())
+        self.with_link_tx_at(at, |tx| tx.messages_lost_this_life())
     }
 
     /// The data messages the session's link `at` lost after a frame took them, in that link's
-    /// current life ([`crate::transport_tx::LinkTx::framed_data_lost_this_life`]), the links taken
-    /// in the order [`Self::visit_link_ends`] walks them; `None` past the last.
+    /// current life ([`crate::transport_tx::LinkTx::framed_data_lost_this_life`]), as
+    /// [`Self::with_link_tx_at`] finds it.
     #[cfg(feature = "link-loss-detail")]
     pub fn link_framed_data_lost_at(&self, at: usize) -> Option<u64> {
-        #[cfg(feature = "transport-multilink")]
-        {
-            let links = self
-                .links
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !links.is_empty() {
-                return links
-                    .get(at)
-                    .map(|link| link.tx.framed_data_lost_this_life());
-            }
-        }
-        (at == 0).then(|| self.link.tx.framed_data_lost_this_life())
+        self.with_link_tx_at(at, |tx| tx.framed_data_lost_this_life())
     }
 
     /// `resource-snapshot` — what this session's receive path has counted: the
@@ -5456,16 +5600,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.tx.conduits.frame_lend_counts()
     }
 
-    /// One message the session answered as sent that no frame carried, counted lost on the link
-    /// its conduit routes to ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
+    /// A send the session answered as sent that no frame carried, its `messages` counted lost on
+    /// the link its conduit routes to
+    /// ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
     #[cfg(all(feature = "link-loss-count", wz_data_send))]
-    fn count_lost_message(
+    fn count_lost(
         &self,
+        messages: u64,
         on: &crate::transport_tx::TxRoute<'_, R>,
         reliability: crate::reliability::Reliability,
         route: Priority,
     ) {
-        on.with_conduit_link(reliability, route, |link| link.count_lost_messages(1));
+        on.with_conduit_link(reliability, route, |link| {
+            link.count_lost_messages(messages);
+        });
     }
 
     /// R2952 — a congestion drop, counted: upstream's `tx_n_dropped` is the
@@ -5553,7 +5701,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "transport-stats")]
             self.count_congestion_drop(&self.route(), wire_reliability, route, count.class());
             #[cfg(feature = "link-loss-count")]
-            self.count_lost_message(&self.route(), wire_reliability, route);
+            self.count_lost(1, &self.route(), wire_reliability, route);
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
@@ -5616,6 +5764,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: false,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair: false,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -5753,6 +5903,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: false,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair: false,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -11565,6 +11717,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // What the counters take of the message once it is pushed.
             count: _count,
             told,
+            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+            pair,
             body: encode_body,
         } = *message;
         // A send of its caller's own on a session whose owner defers some of its sends: deferred,
@@ -11689,12 +11843,41 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // (`TxRoute::push`): the gate is all a send asks here.
         let wire_reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
         #[cfg(not(feature = "codec-linkstate"))]
-        let (open, stands_back) = (self.sends_open(), false);
-        // One held back behind the owner's list is answered below as one with no room.
+        let open = self.sends_open();
+        // The word that says whether a close was ordered says whether the sends are held back too,
+        // so where it says neither nothing more is asked of a hold, here or below.
         #[cfg(feature = "codec-linkstate")]
-        let (open, stands_back) = {
-            let (open, held) = self.sends_open_or_held();
-            (open, held && !reserved && !self.goes_on_with_a_chain())
+        let open = if self.core.out_of_band.congestion_close_ordered.is_clear() {
+            self.session_send_available()
+        } else {
+            let open = self.sends_open();
+            if open && self.sends_held() && !reserved && !self.goes_on_with_a_chain() {
+                // The senders the arm below for no room hands their message back to.
+                #[cfg(feature = "alloc")]
+                let again = stage == DispatchStage::Probe;
+                #[cfg(wz_chain_to_end)]
+                let again = again || to_end.is_some();
+                #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+                let again = again || group == Some(false);
+                #[cfg(not(feature = "alloc"))]
+                let again = false;
+                return self.answer_held_back(
+                    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
+                    stage,
+                    message,
+                    #[cfg(any(
+                        all(feature = "alloc", not(feature = "tx-lend-only")),
+                        feature = "transport-stats",
+                        feature = "link-loss-count"
+                    ))]
+                    priority,
+                    again,
+                    #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+                    of_group,
+                    droppable,
+                );
+            }
+            open
         };
         if !open {
             // R2825 — no link can take it: upstream's `no-link` drop.
@@ -11987,6 +12170,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let take = crate::transport_tx::ConduitTake::Wait;
         use crate::transport_tx::Pushed;
         use crate::tx_deadline::PushOutcome;
+        // What this sender counts lost where no frame took its message.
+        #[cfg(all(feature = "link-loss-count", wz_key_beside))]
+        let messages = if pair { 2 } else { 1 };
+        #[cfg(all(feature = "link-loss-count", not(wz_key_beside)))]
+        let messages = 1;
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
@@ -12005,6 +12193,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     express: qos.is_express(),
                     #[cfg(feature = "link-loss-detail")]
                     control: message_priority == Priority::Control,
+                    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                    pair,
                     #[cfg(feature = "transport-lowlatency")]
                     lean,
                 },
@@ -12013,11 +12203,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 encode_body,
             )
         };
-        let pushed = if stands_back {
-            Pushed::Written(Ok(PushOutcome::Congested))
-        } else {
-            push()
-        };
+        let pushed = push();
         #[cfg(feature = "alloc")]
         let held_dropped = matches!(pushed, Pushed::NotTaken);
         #[cfg(feature = "alloc")]
@@ -12087,24 +12273,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 if group == Some(false) {
                     return Ok(Dispatched::NoRoom);
                 }
-                #[cfg(feature = "transport-stats")]
-                self.count_congestion_drop(&route, wire_reliability, priority, _count.class());
-                #[cfg(feature = "alloc")]
-                if held_dropped {
-                    return Err(SendWireError::HeldConduit);
-                }
-                #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-                if of_group {
-                    return Ok(Dispatched::NoRoom);
-                }
-                if !droppable && self.settle_blocking_expiry() == TxExpiry::Kept {
-                    return Err(self.kept_expiry());
-                }
-                // Answered as sent and on no wire: lost on the link it was for. A sender told of
-                // its drop above holds no message the session accepted.
-                #[cfg(feature = "link-loss-count")]
-                self.count_lost_message(&route, wire_reliability, priority);
-                Ok(Dispatched::Sent)
+                answer_no_room!(
+                    self,
+                    route,
+                    wire_reliability,
+                    priority,
+                    _count,
+                    lane_held: held_dropped,
+                    of_group: of_group,
+                    droppable: droppable,
+                    messages: messages,
+                )
             }
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
             // probe's never is: it waited for nothing, and its cut chain is `Congested` above.
@@ -12123,7 +12302,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(self.kept_expiry());
                 }
                 #[cfg(feature = "link-loss-count")]
-                self.count_lost_message(&route, wire_reliability, priority);
+                self.count_lost(messages, &route, wire_reliability, priority);
                 Ok(Dispatched::Sent)
             }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
@@ -14314,7 +14493,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         what: &crate::lent_control::LentDeclaration<'_>,
     ) -> Result<(), SendWireError> {
-        self.dispatch_written(what.written_as(self.declare_form()))
+        self.dispatch_written(what.written_as(self.declare_form()), None)
     }
 
     /// [`Self::dispatch_declare_lent`] of a declaration written already, its envelope as the
@@ -14337,12 +14516,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn dispatch_written(
         &self,
         written: crate::lent_control::WrittenDeclaration<'_, '_>,
+        beside: Option<KeyBeside<'_>>,
     ) -> Result<(), SendWireError> {
         #[cfg(feature = "routing-namespace")]
         let written =
             written.under_namespace(self.egress_namespace().map(OwnedNonWildKeyExpr::as_str));
-        self.dispatch_network_message_at(
-            DispatchStage::Fresh,
+        self.dispatch_beside(
             crate::transport_tx::OutboundMessage::declaration(
                 written.qos(),
                 true,
@@ -14352,8 +14531,123 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     crate::lent_control::WrittenDeclaration::write_wire,
                 ),
             ),
+            beside,
         )
-        .map(|_| ())
+    }
+
+    /// Send `message`, a declaration, a retraction or an interest of the session's own, with
+    /// `beside` in its frame where there is one, both or neither: one message to the send, whose
+    /// body lays out the two. The caller asked whether a frame holds them
+    /// ([`Self::keeps_together`]): a chain of fragments carries one message.
+    #[cfg(any(
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token",
+        all(
+            feature = "declare-interest",
+            feature = "alloc",
+            feature = "tx-lend-only"
+        )
+    ))]
+    #[inline(always)]
+    fn dispatch_beside(
+        &self,
+        message: crate::transport_tx::OutboundMessage<'_>,
+        beside: Option<KeyBeside<'_>>,
+    ) -> Result<(), SendWireError> {
+        #[cfg(wz_key_beside)]
+        if let Some(key) = Self::handed_beside(beside) {
+            let (what, interest) = key.declaration();
+            let written = what.written_as(self.declare_form()).in_interest(interest);
+            let both = |out: &mut crate::tx_buf::Layout<'_>| {
+                if key.goes_ahead() {
+                    written.write_wire(out)?;
+                    message.body.call(out)
+                } else {
+                    message.body.call(out)?;
+                    written.write_wire(out)
+                }
+            };
+            let sent = self.dispatch_network_message_at(
+                DispatchStage::Fresh,
+                crate::transport_tx::OutboundMessage {
+                    #[cfg(feature = "link-loss-count")]
+                    pair: true,
+                    body: crate::tx_buf::WireWriter::new(&both),
+                    ..message
+                },
+            );
+            // A retraction's id is the session's to forget whatever the send came to, as the
+            // retraction's own send (`Self::send_undeclare_kexpr`) forgets it.
+            if sent.is_ok() || !key.goes_ahead() {
+                self.key_sent(key);
+            }
+            return sent.map(|_| ());
+        }
+        #[cfg(not(wz_key_beside))]
+        let _ = beside;
+        self.dispatch_network_message_at(DispatchStage::Fresh, message)
+            .map(|_| ())
+    }
+
+    /// `beside` as a send reads it: none where the profile hands none
+    /// ([`SessionRuntime::KEYS_GO_BESIDE`]), so its senders compile no pair.
+    #[cfg(wz_key_beside)]
+    #[inline(always)]
+    fn handed_beside(beside: Option<KeyBeside<'_>>) -> Option<KeyBeside<'_>> {
+        debug_assert!(
+            R::KEYS_GO_BESIDE || beside.is_none(),
+            "a profile that hands none"
+        );
+        beside.filter(|_| R::KEYS_GO_BESIDE)
+    }
+
+    /// `key`'s message was sent: what the sends of a key expression's declaration and
+    /// retraction alone note of it on the link.
+    #[cfg(wz_key_beside)]
+    #[inline(always)]
+    fn key_sent(&self, key: KeyBeside<'_>) {
+        // A link whose session keeps the table notes nothing.
+        #[cfg(feature = "session-keeps-keyexprs")]
+        let _ = key;
+        #[cfg(not(feature = "session-keeps-keyexprs"))]
+        self.with_facts(|facts| {
+            let keys = &mut facts.own_keyexprs;
+            match key {
+                KeyBeside::Declared { id, key, .. } => {
+                    keys.told_declaration(id.get());
+                    keys.sent_declaration(id.get(), key);
+                }
+                KeyBeside::Retracted { id } => keys.sent_retraction(id),
+            }
+        });
+    }
+
+    /// Whether one frame of the link holds a key expression's message and that of the entity on it,
+    /// whose texts take `text` bytes together: where it does not, each is sent apart. So is each on
+    /// a link that names keys in a form of its own, which may name one longer than `text` says or
+    /// keep the key expression's declaration off its wire (`Self::withholds_declaration`).
+    pub fn keeps_together(&self, text: usize) -> bool {
+        #[cfg(wz_key_beside)]
+        {
+            #[cfg(feature = "key-wire-forms")]
+            if self.with_facts(|facts| facts.link_keys.form())
+                != crate::policy::KeyWireForm::Declared
+            {
+                return false;
+            }
+            let class = crate::transport_tx::FrameClass::Reliable;
+            let (budget, _) = self.link.tx.limits.frame(class);
+            text.checked_add(BESIDE_HEADS)
+                .is_some_and(|both| both <= budget)
+        }
+        #[cfg(not(wz_key_beside))]
+        {
+            let _ = text;
+            false
+        }
     }
 
     /// See [`Self::dispatch_push`]. The OAM-LINKSTATE TX path (c3d
@@ -14606,14 +14900,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         interest: &crate::lent_control::LentInterest<'_>,
         qos: crate::sample::QosLevel,
+        beside: Option<KeyBeside<'_>>,
     ) -> Result<(), SendWireError> {
+        #[cfg(wz_key_beside)]
+        let beside = Self::handed_beside(beside);
+        // A frame that carries a declaration is no more dropped than the declaration is.
+        let qos = match beside {
+            Some(_) => crate::declare_ext_qos::QOS_DECLARE,
+            None => qos,
+        };
         let interest_of = crate::lent_control::InterestOf(interest);
         let encode = crate::tx_buf::WireWriter::of(
             &interest_of,
             crate::lent_control::InterestOf::write_wire,
         );
-        self.dispatch_network_message_at(
-            DispatchStage::Fresh,
+        self.dispatch_beside(
             crate::transport_tx::OutboundMessage::interest(
                 qos,
                 true,
@@ -14621,8 +14922,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(encode)),
                 encode,
             ),
+            beside,
         )
-        .map(|_| ())
+    }
+
+    /// Send `key`'s message in a frame of its own, the message it was to go with having none.
+    #[cfg(all(wz_key_beside, feature = "declare-interest"))]
+    #[cold]
+    #[inline(never)]
+    fn send_key_alone(&self, key: KeyBeside<'_>) -> Result<(), SendWireError> {
+        let (what, interest) = key.declaration();
+        let written = what.written_as(self.declare_form()).in_interest(interest);
+        let sent = self.dispatch_written(written, None);
+        if sent.is_ok() || !key.goes_ahead() {
+            self.key_sent(key);
+        }
+        sent
     }
 
     /// R311jp — express short-circuit, zenoh-pico parity: an
@@ -15574,6 +15889,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
                 .written_as(self.declare_form())
                 .in_interest(interest),
+                None,
             )
             .map_err(SendDeclareError::from);
         self.told_if_sent(declared.get(), sent)
@@ -15826,12 +16142,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
         complete: bool,
     ) -> Result<(), SendDeclareError> {
-        self.send_declare_entity_in(kind, id, key, complete, None)
+        self.send_declare_entity_in(kind, id, key, complete, None, None)
     }
 
     /// [`Self::send_declare_entity`] in the envelope of the interest `interest` names, as the
     /// caller settled it once for what it sends (`crate::extbound::declaration_interest`); none
-    /// is a declaration made as it is made.
+    /// is a declaration made as it is made. With `beside`, the message of the key expression goes
+    /// in its frame ([`KeyBeside`]), which the caller asked the link holds
+    /// ([`Self::keeps_together`]).
     #[cfg(any(
         feature = "declare-subscriber",
         feature = "declare-queryable",
@@ -15844,6 +16162,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
         complete: bool,
         interest: Option<u64>,
+        beside: Option<KeyBeside<'_>>,
     ) -> Result<(), SendDeclareError> {
         // A declaration the link's egress gate refuses is consumed, and kept for no replay.
         #[cfg(wz_egress_gate)]
@@ -15856,7 +16175,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "alloc")]
         {
             let send = || {
-                self.dispatch_written(written)
+                self.dispatch_written(written, beside)
                     .map_err(SendDeclareError::from)
             };
             match kind {
@@ -15874,7 +16193,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "alloc"))]
         {
-            self.dispatch_written(written)
+            self.dispatch_written(written, beside)
                 .map_err(SendDeclareError::from)
         }
     }
@@ -15899,6 +16218,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         id: u64,
         names: Option<(crate::wire_id::ExprId, &str)>,
     ) -> Result<(), SendWireError> {
+        self.send_undeclare_entity_beside(kind, id, names, None)
+    }
+
+    /// [`Self::send_undeclare_entity`] with `beside`, the message of the key expression its key was
+    /// named by, in its frame ([`KeyBeside`]), which the caller asked the link holds
+    /// ([`Self::keeps_together`] of [`Self::retraction_text`]).
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    pub fn send_undeclare_entity_beside(
+        &self,
+        kind: DeclaredKind,
+        id: u64,
+        names: Option<(crate::wire_id::ExprId, &str)>,
+        beside: Option<KeyBeside<'_>>,
+    ) -> Result<(), SendWireError> {
         // Judged by the key it names, before anything of it is sent or forgotten. A retraction
         // that names none is not asked: upstream's egress judges a retraction by its declaration's
         // key, which this link does not keep, and the declaration was judged by that key on its
@@ -15921,7 +16258,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
             let names = self.retraction_names(kind, names, &mut whole);
-            let emit = || self.write_retraction(kind, id, names);
+            let emit = || self.write_retraction(kind, id, names, beside);
             // A retraction a paced replay never told the declaration of is not sent.
             match kind {
                 #[cfg(feature = "declare-subscriber")]
@@ -15939,8 +16276,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "declare-undeclare"))]
         {
-            let _ = (kind, id, names);
+            let _ = (kind, id, names, beside);
             Ok(())
+        }
+    }
+
+    /// The bytes the key of the retraction of an entity of `kind` takes, at most, where its
+    /// declaration was named `names`: what [`Self::keeps_together`] is asked of it.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    pub fn retraction_text(
+        &self,
+        kind: DeclaredKind,
+        names: Option<(crate::wire_id::ExprId, &str)>,
+    ) -> usize {
+        #[cfg(feature = "declare-undeclare")]
+        {
+            use wz_package_face::RetractionName;
+            match self.retraction_form(kind) {
+                RetractionName::NoKey => 0,
+                RetractionName::AsDeclared => names.map_or(0, |(_, rest)| rest.len()),
+                RetractionName::Whole => crate::caps::MAX_KEYEXPR_BYTES,
+            }
+        }
+        #[cfg(not(feature = "declare-undeclare"))]
+        {
+            let _ = (kind, names);
+            0
         }
     }
 
@@ -15963,6 +16328,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         kind: DeclaredKind,
         id: u64,
         names: Option<(crate::wire_id::ExprId, &str)>,
+        beside: Option<KeyBeside<'_>>,
     ) -> Result<(), SendWireError> {
         // A key that cannot be named goes by the id alone. The key a queryable's retraction names
         // is written under the session's namespace (`Self::dispatch_written`); the retractions of
@@ -15971,7 +16337,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let key = self
             .named_key_body(&mut body, names)
             .map(crate::lent_control::NamedKeyexpr::ext);
-        self.dispatch_declare_lent(&kind.retracted(id, key))
+        self.dispatch_written(
+            kind.retracted(id, key).written_as(self.declare_form()),
+            beside,
+        )
     }
 
     /// R121i — encode + dispatch a `Declare(DeclSubscriber)` on the
@@ -16898,13 +17267,70 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.core.out_of_band.congestion_close_ordered.read().held
     }
 
-    /// Whether a data send goes out now ([`Self::sends_open`]) and whether it is held back
-    /// ([`Self::hold_sends`]), read as one word.
+    /// What a message of a session that holds its sends back ([`Self::hold_sends`]) is answered:
+    /// a block-first one is scheduled as ever, whose push meets the hold itself, and any other is
+    /// one its link has no room for, its sender's `again` where it asked once or came back for the
+    /// rest of what it sends. `stage` is read by the schedule alone, and `priority`, its conduit's,
+    /// by the schedule and by the counts of a drop.
     #[cfg(all(feature = "codec-linkstate", wz_data_send))]
-    #[inline(always)]
-    fn sends_open_or_held(&self) -> (bool, bool) {
-        let order = self.core.out_of_band.congestion_close_ordered.read();
-        (!order.raised && self.session_send_available(), order.held)
+    #[cold]
+    #[inline(never)]
+    fn answer_held_back(
+        &self,
+        #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))] stage: DispatchStage,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        #[cfg(any(
+            all(feature = "alloc", not(feature = "tx-lend-only")),
+            feature = "transport-stats",
+            feature = "link-loss-count"
+        ))]
+        priority: Priority,
+        again: bool,
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))] of_group: bool,
+        droppable: bool,
+    ) -> Result<Dispatched, SendWireError> {
+        let conduit = message.outbound.conduit;
+        #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
+        {
+            let qos = message.outbound.qos;
+            let block_first = qos.congestion() == crate::qos::CongestionControl::BlockFirst;
+            #[cfg(feature = "transport-lowlatency")]
+            let block_first = block_first && !self.is_lowlatency();
+            if stage == DispatchStage::Fresh
+                && block_first
+                && self.schedule_block_first(
+                    conduit.priority,
+                    Conduit::new(priority, conduit.reliable),
+                    qos,
+                    message.outbound.size,
+                    message.count,
+                    message.body,
+                )?
+            {
+                return Ok(Dispatched::Sent);
+            }
+        }
+        if again {
+            return Ok(Dispatched::NoRoom);
+        }
+        // What the send's own body counts lost of it.
+        #[cfg(all(feature = "link-loss-count", wz_key_beside))]
+        let messages = if message.pair { 2 } else { 1 };
+        #[cfg(all(feature = "link-loss-count", not(wz_key_beside)))]
+        let messages = 1;
+        let _route = self.route();
+        let _reliability = crate::reliability::Reliability::from_reliable_bool(conduit.reliable);
+        answer_no_room!(
+            self,
+            _route,
+            _reliability,
+            priority,
+            message.count,
+            lane_held: false,
+            of_group: of_group,
+            droppable: droppable,
+            messages: messages,
+        )
     }
 
     /// Whether the message sent now goes on with a chain a send place keeps for its sender
@@ -17524,6 +17950,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 InterestAsk::tokens(history, true),
                 keyexpr_mapping_id,
                 keyexpr_suffix,
+                None,
             )
         }
         #[cfg(not(feature = "alloc"))]
@@ -17547,6 +17974,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// Without `declare-interest` an interest is `SendWireError::FeatureDisabled` and a Final,
     /// which then ends nothing, is `Ok`.
+    ///
+    /// With `beside`, the message of the key expression goes in its frame ([`KeyBeside`]), which
+    /// the caller asked the link holds ([`Self::keeps_together`]), and alone where the link carries
+    /// no such interest.
     // Out of line: the sends that name their own parts (`Self::send_interest_kinds` and the
     // liveliness ones) are each a call of this one body.
     #[cfg(feature = "alloc")]
@@ -17557,11 +17988,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         ask: InterestAsk,
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
+        beside: Option<KeyBeside<'_>>,
     ) -> Result<(), SendWireError> {
         #[cfg(feature = "declare-interest")]
         {
             let unsent = |why| if ask.is_snapshot() { Err(why) } else { Ok(()) };
             if !self.carries_interest(ask.sent()) {
+                // The key expression is the link's to be told whatever is asked on it.
+                #[cfg(wz_key_beside)]
+                if let Some(key) = Self::handed_beside(beside) {
+                    self.send_key_alone(key)?;
+                }
                 return unsent(SendWireError::NotCarried);
             }
             #[cfg(wz_egress_gate)]
@@ -17576,6 +18013,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             {
                 return unsent(SendWireError::EgressRefused);
             }
+            // Made in no build that sends an owned interest.
+            #[cfg(not(wz_key_beside))]
+            let _ = beside;
             #[cfg(not(feature = "tx-lend-only"))]
             {
                 self.send_owned_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix)
@@ -17610,13 +18050,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     qos = crate::declare_ext_qos::QOS_DECLARE;
                 }
                 self.record_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix, || {
-                    self.dispatch_interest_lent(&interest, qos)
+                    self.dispatch_interest_lent(&interest, qos, beside)
                 })
             }
         }
         #[cfg(not(feature = "declare-interest"))]
         {
-            let _ = (interest_id, keyexpr_mapping_id, keyexpr_suffix);
+            let _ = (interest_id, keyexpr_mapping_id, keyexpr_suffix, beside);
             if ask.ends() {
                 Ok(())
             } else {
@@ -17762,6 +18202,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 InterestAsk::tokens(true, false),
                 keyexpr_mapping_id,
                 keyexpr_suffix,
+                None,
             )
         }
         #[cfg(not(feature = "alloc"))]
@@ -17920,7 +18361,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 sce_forge_runtime::codec::CodecError::PresentIfMismatch,
             ));
         }
-        self.send_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix)
+        self.send_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix, None)
     }
 
     /// R279 — encode + dispatch an `Interest(Final)` (no C, no F)
@@ -17950,7 +18391,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn send_interest_final(&self, interest_id: u64) -> Result<(), SendWireError> {
         #[cfg(feature = "alloc")]
         {
-            self.send_interest(interest_id, InterestAsk::FINAL, 0, None)
+            self.send_interest(interest_id, InterestAsk::FINAL, 0, None, None)
         }
         #[cfg(not(feature = "alloc"))]
         {
@@ -19186,7 +19627,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     let named =
                         names_key.then(|| (*mapping_id, suffix.as_deref().unwrap_or_default()));
                     let names = self.retraction_names(kind, named, &mut whole);
-                    self.write_retraction(kind, *id, names)
+                    self.write_retraction(kind, *id, names, None)
                 }
                 #[cfg(not(all(
                     feature = "declare-undeclare",

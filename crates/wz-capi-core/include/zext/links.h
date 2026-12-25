@@ -971,9 +971,11 @@ zext_link_get_facts(const z_loaned_session_t *session,
                     const z_loaned_link_t *link, zext_link_facts_t *out);
 
 /* The session's unicast links that are up, counted by the end that opened
- * each and by whether its declarations are synced, in one walk of the links
- * and no callback; a group's members are counted in none. Written to out no
- * further than its struct_size. Z_OK; ZEXT_ERR_NULL for a NULL session or out;
+ * each and by whether its declarations are synced, with no callback; a
+ * group's members are counted in none. The links counted are those up at one
+ * moment; a session that routes counts them one peer at a time, so a link
+ * that comes up or goes down meanwhile may be left out or counted. Written to
+ * out no further than its struct_size. Z_OK; ZEXT_ERR_NULL for a NULL session or out;
  * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_SESSION_CLOSED for a
  * closed session. out is written only with Z_OK.
  * Requires: link-facts, Z_FEATURE_CONNECTIVITY. Stable. */

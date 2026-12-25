@@ -39,7 +39,7 @@ use core::sync::atomic::Ordering;
 use wz_codecs::whatami::WhatAmI;
 
 #[cfg(feature = "session-unicast")]
-use crate::bounded::ZeroOption;
+use crate::bounded::{left_empty, ZeroEmpty, ZeroOption};
 #[cfg(feature = "session-unicast")]
 use crate::face_table::Strided;
 #[cfg(feature = "session-unicast")]
@@ -460,8 +460,8 @@ impl<W, M> LinkStage<W, M> {
 /// sends of the face's link.
 ///
 /// Laid out as declared (`repr(C)`): the parts written as the row is made, then the rooms written
-/// once something comes to lie in them, a dial under way (the end of `locked`) and the link placed
-/// in the row. A row no link was placed in, as the dial role's of a session that only listens, so
+/// once something comes to lie in them: what a dial, a link or a refusal of one leaves (the end of
+/// `locked`) and the link placed in the row. A row no link was placed in, as the dial role's of a session that only listens, so
 /// writes its front alone ([`Self::MADE_BYTES`]): in the compiler's order the rooms lay between the
 /// parts, and the row of a session with no link was written at both of its ends, a page each.
 /// First of the parts, those each message reads.
@@ -486,7 +486,7 @@ pub struct PeerRow<K: PeerParts> {
     pub slot: ManuallyDrop<K::Slot>,
     /// The part the session's lock guards: reached only through the table of faces, whose hold
     /// is the proof that the lock is held, and so never read through a shared borrow of the row.
-    /// Last of the parts a making writes, as it ends in a room of its own.
+    /// Last of the parts a making writes, as it ends in those left zero.
     locked: UnsafeCell<MaybeUninit<PeerLocked<K>>>,
     /// Where the session of the link placed in the row lies.
     pub session: K::Session,
@@ -561,8 +561,9 @@ impl<K: PeerParts> PeerRow<K> {
         }
     }
 
-    /// The bytes of a row from its first to the end of the parts its making writes: past them lie
-    /// only the rooms of a dial of its link and of the link placed in it.
+    /// The bytes of a row from its first to the end of the parts the making of its first face
+    /// writes: past them lie only what a dial, a link or a refusal of one leaves in the row, and the
+    /// rooms of the link placed in it.
     // An `UnsafeCell` and a `MaybeUninit` are each laid out as the value they hold, so the locked
     // part's fields lie at its own offsets.
     pub const MADE_BYTES: usize = core::mem::offset_of!(Self, locked) + PeerLocked::<K>::MADE_BYTES;
@@ -595,8 +596,10 @@ impl<K: PeerParts> Drop for PeerRow<K> {
 /// face holds the row's place in the table of faces, written as it takes the place and dropped as
 /// it lets go of it.
 ///
-/// Laid out as declared (`repr(C)`), wider alignments first, and the room of a dial last: a dial is
-/// kept while it is under way alone, and the row's making writes nothing of its place.
+/// Laid out as declared (`repr(C)`): first what a face's making writes, then what holds something
+/// only once a dial, a link or a refusal of one left it there. Each of those is empty at zero bytes
+/// ([`ZeroEmpty`]) and the row is made in zeroed memory, so a place's first face writes none of
+/// them and the pages they alone lie in stay unwritten.
 #[cfg(feature = "session-unicast")]
 #[repr(C)]
 pub struct PeerLocked<K: PeerParts> {
@@ -607,16 +610,10 @@ pub struct PeerLocked<K: PeerParts> {
     pub id: u64,
     /// The session's half of the face: what its peer wrote and is owed.
     pub row: K::Row,
-    /// What the face's watchers are still to be told of it.
-    pub told: K::Told,
-    /// What the face's life left of its link, written by the look at the life.
-    pub up: K::Up,
     /// The link the face holds.
     pub link: LinkStage<K::Placed, K::Made>,
     /// Where the telling of the session's declarations to the link's peer stands.
     pub replay: K::Replay,
-    /// What the link said of its peer when it came up, while it is up.
-    pub facts: K::Facts,
     /// The rate limits of the session's ingress rules as the face's link runs them.
     pub ingress: K::Ingress,
     /// What the face's links lost in the lives that ended.
@@ -629,6 +626,15 @@ pub struct PeerLocked<K: PeerParts> {
     /// Whether the row holds a face: a place taken for a face still being made, one whose face
     /// was dropped while the session keeps its row, and a group's hold none.
     pub held: bool,
+    /// Whether a face was made here before, so the parts below lie as it left them; `false` in the
+    /// zeroed memory the row is made in.
+    pub made: bool,
+    /// What the face's watchers are still to be told of it.
+    pub told: K::Told,
+    /// What the face's life left of its link, written by the look at the life.
+    pub up: K::Up,
+    /// What the link said of its peer when it came up, while it is up.
+    pub facts: K::Facts,
     /// The dial under way of the face, while it dials: let go of before the link it made.
     pub dial: ZeroOption<K::Dial>,
 }
@@ -643,10 +649,14 @@ impl<K: PeerParts> Drop for PeerLocked<K> {
 
 #[cfg(feature = "session-unicast")]
 impl<K: PeerParts> PeerLocked<K> {
-    /// The bytes of the part from its first to the last its making writes: past them lies the
-    /// place of a dial alone.
-    pub const MADE_BYTES: usize =
-        core::mem::offset_of!(Self, dial) + ZeroOption::<K::Dial>::FLAG_BYTES;
+    /// The bytes of the part from its first to the last the making of a place's first face writes:
+    /// past them lie the parts left zero.
+    pub const MADE_BYTES: usize = core::mem::offset_of!(Self, told);
+
+    /// The bytes a later face's making writes zero past them: every part left zero, to the flag of
+    /// the dial, whose place holds nothing without it.
+    const LEFT_BYTES: usize =
+        core::mem::offset_of!(Self, dial) + ZeroOption::<K::Dial>::FLAG_BYTES - Self::MADE_BYTES;
 
     /// The session's half of the row at `at`: what a maker of the set writes before the face's
     /// number and life are, and a region's walk reaches before the face is made.
@@ -690,21 +700,23 @@ impl<K: PeerParts> PeerLocked<K> {
 
     /// Write every part of the row at `at` beside its session's half, its number and its life:
     /// nothing told of the face yet, no link and no dial, and what the engine keeps of the link
-    /// as it keeps it of none; held as a face by `held`.
+    /// as it keeps it of none; held as a face by `held`. The parts empty at zero bytes are left as
+    /// they lie for a place's first face, and written zero over what an earlier face left.
     ///
     /// # Safety
-    /// `at` is valid for writes of a `Self` and aligned for it, and nothing else reaches the
-    /// parts written; what they held is overwritten without being dropped.
+    /// `at` is valid for reads and writes of a `Self` and aligned for it, and nothing else reaches
+    /// the parts written; what they held is overwritten without being dropped. From `made` on, the
+    /// place's bytes are zero, or a face was made there before by this and dropped.
     // Out of line: one body for every place a session makes, whichever role it is made for.
     #[inline(never)]
     pub unsafe fn write_parts(at: *mut Self, held: bool)
     where
-        K::Told: Default,
+        K::Told: ZeroEmpty,
         K::Replay: Default,
-        K::Facts: Default,
+        K::Facts: ZeroEmpty,
         K::Ingress: Default,
         K::Lost: Default,
-        K::Up: Default,
+        K::Up: ZeroEmpty,
     {
         // A part added to the row and not written here or by its makers above would be read
         // uninitialised: this names every field with no `..`, so adding one does not compile
@@ -717,6 +729,7 @@ impl<K: PeerParts> PeerLocked<K> {
                 told: _,
                 up: _,
                 held: _,
+                made: _,
                 dial: _,
                 link: _,
                 replay: _,
@@ -727,15 +740,21 @@ impl<K: PeerParts> PeerLocked<K> {
                     taken_on: _,
             } = row;
         };
-        // SAFETY: the caller's contract; each part is written once through a pointer to it.
+        // SAFETY: the caller's contract; each part is written once through a pointer to it, those
+        // past the front (`repr(C)`) by their bytes, whose zeros are each one's empty value.
         unsafe {
-            addr_of_mut!((*at).told).write(K::Told::default());
-            addr_of_mut!((*at).up).write(K::Up::default());
+            left_empty(addr_of_mut!((*at).told));
+            left_empty(addr_of_mut!((*at).up));
+            left_empty(addr_of_mut!((*at).facts));
+            left_empty(addr_of_mut!((*at).dial));
+            if addr_of_mut!((*at).made).replace(true) {
+                at.cast::<u8>()
+                    .add(Self::MADE_BYTES)
+                    .write_bytes(0, Self::LEFT_BYTES);
+            }
             addr_of_mut!((*at).held).write(held);
-            ZeroOption::write_none(addr_of_mut!((*at).dial));
             addr_of_mut!((*at).link).write(LinkStage::Idle);
             addr_of_mut!((*at).replay).write(K::Replay::default());
-            addr_of_mut!((*at).facts).write(K::Facts::default());
             addr_of_mut!((*at).ingress).write(K::Ingress::default());
             addr_of_mut!((*at).lost).write(K::Lost::default());
             #[cfg(feature = "listen-set")]
@@ -811,9 +830,9 @@ mod tests {
     #[test]
     fn a_rows_parts_are_written_holding_no_link_and_no_dial() {
         for held in [false, true] {
-            let mut row = MaybeUninit::<PeerLocked<Bare>>::uninit();
+            let mut row = MaybeUninit::<PeerLocked<Bare>>::zeroed();
             let at = row.as_mut_ptr();
-            // SAFETY: the row is this test's alone and aligned; only its parts are written and
+            // SAFETY: the row is this test's alone, aligned and zero; only its parts are written and
             // read, each through a pointer to it, and nothing of the row is dropped.
             let (written, idle, dial) = unsafe {
                 // The port a face before this one was taken on, which the place's new face holds
@@ -835,13 +854,74 @@ mod tests {
         }
     }
 
+    /// A row whose link leaves facts in it.
+    struct Kept;
+
+    impl PeerParts for Kept {
+        type Row = ();
+        type Told = u8;
+        type Placed = u8;
+        type Made = u16;
+        type Dial = u32;
+        type Replay = ();
+        type Facts = ZeroOption<u64>;
+        type Ingress = ();
+        type Lost = ();
+        type Slot = ();
+        type Words = ();
+        type Site = ();
+        type Session = ();
+        type Body = ();
+        type Group = ();
+        type Common = ();
+        type Life = FaceLife;
+        type Up = ();
+    }
+
+    /// A place's first face writes nothing past the row's front, and a later one finds nothing of
+    /// the face before it there. Turned red by a `write_parts` that writes a part left zero, by
+    /// one that takes a place's second face for its first, whose row would hold the facts and the
+    /// dial of the face that went, or by a part declared past the front that a making writes.
+    #[test]
+    fn a_places_first_face_leaves_its_late_parts_and_a_later_one_empties_them() {
+        const LEFT: u8 = 0x5a;
+        type Row = PeerLocked<Kept>;
+        let mut row = MaybeUninit::<Row>::zeroed();
+        let at = row.as_mut_ptr();
+        let bytes = core::mem::size_of::<Row>();
+        // SAFETY: the row is this test's alone and aligned, zero but for the marks past its front,
+        // which are read as bytes alone; its parts are read once the marks are written zero, and
+        // none of them holds anything to drop.
+        unsafe {
+            at.cast::<u8>()
+                .add(Row::MADE_BYTES)
+                .write_bytes(LEFT, bytes - Row::MADE_BYTES);
+            PeerLocked::write_parts(at, true);
+            let past = core::slice::from_raw_parts(
+                at.cast::<u8>().add(Row::MADE_BYTES),
+                bytes - Row::MADE_BYTES,
+            );
+            assert!(
+                past.iter().all(|byte| *byte == LEFT),
+                "the first making writes past its front of {} bytes",
+                Row::MADE_BYTES
+            );
+            PeerLocked::write_parts(at, true);
+            assert_eq!(*addr_of_mut!((*at).told), 0, "nothing told");
+            assert!((*addr_of_mut!((*at).facts)).is_none(), "no facts");
+            assert!((*addr_of_mut!((*at).dial)).is_none(), "no dial");
+        }
+    }
+
     /// What a test's row drops, counted: its told part and its own drop.
     static TOLD_DROPS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
     static ROW_DROPS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
     /// A told part that counts its drops.
-    #[derive(Default)]
     struct CountedTold;
+
+    // SAFETY: a type of no bytes, whose drop counts and gives nothing back.
+    unsafe impl ZeroEmpty for CountedTold {}
 
     impl Drop for CountedTold {
         fn drop(&mut self) {
@@ -885,7 +965,7 @@ mod tests {
     #[test]
     fn a_rows_locked_part_lies_in_its_cell_and_its_drop_is_the_engines() {
         let mut row = PeerRow::<Counted> {
-            locked: UnsafeCell::new(MaybeUninit::uninit()),
+            locked: UnsafeCell::new(MaybeUninit::zeroed()),
             slot: ManuallyDrop::new(()),
             words: 9,
             site: ManuallyDrop::new(()),
@@ -923,8 +1003,10 @@ mod tests {
         core::sync::atomic::AtomicUsize::new(0);
 
     /// A link's told part that counts its drops.
-    #[derive(Default)]
     struct LinkTold;
+
+    // SAFETY: as `CountedTold`.
+    unsafe impl ZeroEmpty for LinkTold {}
 
     impl Drop for LinkTold {
         fn drop(&mut self) {
@@ -933,8 +1015,10 @@ mod tests {
     }
 
     /// A group's told part that counts its drops.
-    #[derive(Default)]
     struct GroupTold;
+
+    // SAFETY: as `CountedTold`.
+    unsafe impl ZeroEmpty for GroupTold {}
 
     impl Drop for GroupTold {
         fn drop(&mut self) {
@@ -1007,7 +1091,7 @@ mod tests {
             Strided<PeerLocked<Grouped>>,
         >;
         let link_row = |words| PeerRow::<Linked> {
-            locked: UnsafeCell::new(MaybeUninit::uninit()),
+            locked: UnsafeCell::new(MaybeUninit::zeroed()),
             slot: ManuallyDrop::new(()),
             site: ManuallyDrop::new(()),
             session: (),
@@ -1018,7 +1102,7 @@ mod tests {
         };
         let mut links = [link_row(1), link_row(2)];
         let mut groups = [PeerRow::<Grouped> {
-            locked: UnsafeCell::new(MaybeUninit::uninit()),
+            locked: UnsafeCell::new(MaybeUninit::zeroed()),
             slot: ManuallyDrop::new(()),
             site: ManuallyDrop::new(()),
             session: (),

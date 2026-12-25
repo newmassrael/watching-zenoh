@@ -375,8 +375,8 @@ pub mod drive_mode;
 #[cfg(feature = "session-step")]
 pub mod session_step;
 // The simulated world of the unit tests: sessions over a transport the program supplies, driven by
-// the application and stepped from the test's thread. A build without `peer` has no listener for
-// its turns to step a session to: its tests open a session alone and read the open's refusal.
+// the application and stepped from the test's thread. A build without `peer` has no session
+// that listens: its client dials the test (`coop_engine/tests/client_alone.rs`).
 #[cfg_attr(not(feature = "peer"), allow(dead_code))]
 #[cfg(all(
     test,
@@ -385,6 +385,20 @@ pub mod session_step;
     feature = "session-step"
 ))]
 mod sim_world;
+// What the sessions of the simulated world allocate after they open, by operation family.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "config-drive",
+    feature = "session-step",
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "liveliness-get",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+mod heap_after_open;
 // The program's own size of a struct it hands a door or has one fill.
 #[cfg(any(
     feature = "app-transport",
