@@ -13,6 +13,6 @@ owner = "fix-c-answers-1223"
 # closure) 44. This step takes the second walk and two of the three bodies away: at most some 120 of
 # the 781, read off that table and not counted. The rest is the Close's own write, which stays.
 estimate = [0, 200]
-# At cc2bf78c81 against its merge base d142c04542, static RAM 0.
-measured = ["nostd=-164", "api=+0", "pdef=-4", "ship=+0"]
+# At f7419f6b5b against its merge base f8d94491a5, static RAM 0 in each.
+measured = ["nostd=-164", "api=-68", "pdef=-52", "ship=-20"]
 deletes = ["the second walk of the open batches at a link's end", "SessionLinkActions::hand_close", "SessionLinkActions::write_close_on_this_link", "SessionLinkActions::note_closed_here", "close_and_take_down's own copy of the close"]
