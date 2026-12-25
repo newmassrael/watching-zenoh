@@ -277,7 +277,7 @@ pub(crate) const fn id_at(at: u8) -> &'static str {
 }
 
 /// Whether `a` and `b` are the same text, in a constant.
-const fn same_text(a: &str, b: &str) -> bool {
+pub(crate) const fn same_text(a: &str, b: &str) -> bool {
     let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
     loop {
         match (a, b) {

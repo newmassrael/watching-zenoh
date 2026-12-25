@@ -1108,13 +1108,16 @@ fn a_session_decides_a_bound_only_where_its_link_reads_the_regions() {
 
 /// A request staged on the session from outside its loop is owed until the loop takes it, and no
 /// longer: the word the loop reads at every step follows the requests as each raise and take left
-/// them. CONTROL: a new session owes nothing. Turned red by a raise or a take that leaves the word
+/// them, and it is read under no lock while nothing is owed, in a build with other links too, whose
+/// loop asks besides whether the peer deleted the transport. CONTROL: a new session owes nothing.
+/// Turned red by a deletion read under the requests' lock, or by a raise or a take that leaves the word
 /// as it stood (`OutOfBand::left` not called), whose loop then never sees the request, or sees
 /// one it already took at every step after.
 #[test]
 fn a_staged_request_is_owed_until_the_loop_takes_it() {
     let (actions, _link) = bundle();
-    assert!(!actions.out_of_band_owed(), "CONTROL: nothing staged");
+    let holds = holds_in(|| assert!(!actions.out_of_band_owed(), "CONTROL: nothing staged"));
+    assert_eq!(holds, 0, "asked at every step, under no lock");
     actions.request_congestion_close();
     assert!(actions.out_of_band_owed(), "the request is owed");
     assert!(actions.out_of_band_owed(), "and stays owed while untaken");
@@ -4065,6 +4068,75 @@ mod egress_gate {
                 "the frames of an unbroken send, owned: {owned}"
             );
         }
+    }
+
+    /// A put sent under a group's promised room is kept by its sender while the link has no room for
+    /// the rest of its chain, and cut by the send its sender makes as it comes back no more: both
+    /// answer that it found no room, nothing of it leaves twice, the cut tells the members to let go of
+    /// what they hold of it, and the group stays open for the next sender. CONTROL: a sender behind the kept chain is promised nothing. Turned red by a cut
+    /// that keeps the chain, or by a group's put answered as a peer's, whose blocking expiry closes
+    /// the link (`DispatchStage::past_group`).
+    #[cfg(all(wz_chain_to_end, wz_group_promises))]
+    #[test]
+    fn a_groups_promised_put_is_cut_once_its_sender_comes_no_more_and_closes_nothing() {
+        use crate::session_actions::{Probed, PushParts, PushPromise};
+
+        const LONG: &[u8] = &[0x5a; 200_000];
+        let meta = crate::metadata::PushMetadata::default();
+        let key = NamedKey::literal("lab/open/a").expect("a key");
+        let parts_of = |value: &'static [u8]| PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: crate::byte_run::RunRef::of(value),
+            meta: &meta,
+        };
+        let (actions, link) = established_bundle();
+        link.promises_one.store(true, Ordering::SeqCst);
+        actions.set_chain_sender(7);
+        let Some(Ok(PushPromise::Held(mut room))) =
+            actions.promise_push(key, parts_of(LONG), SEND, EgressAsk::Admission)
+        else {
+            panic!("the link promises the put its first frame");
+        };
+        room.on_group(false);
+        link.full.store(true, Ordering::SeqCst);
+        for pass in ["begun", "gone on with"] {
+            assert_eq!(
+                actions.send_promised_push(key, parts_of(LONG), &mut room),
+                Some(Ok(Probed::NoRoom)),
+                "{pass}"
+            );
+            assert_eq!(written(&link), 1, "{pass}: the first frame, once");
+        }
+        let promised_behind = || {
+            actions.set_chain_sender(8);
+            let promised = matches!(
+                actions.promise_push(key, parts_of(b"v"), SEND, EgressAsk::Admission),
+                Some(Ok(PushPromise::Held(_)))
+            );
+            actions.set_chain_sender(7);
+            promised
+        };
+        assert!(!promised_behind(), "CONTROL: the chain is kept");
+
+        room.on_group(true);
+        assert_eq!(
+            actions.send_promised_push(key, parts_of(LONG), &mut room),
+            Some(Ok(Probed::NoRoom)),
+            "cut"
+        );
+        let left = link.frames.lock().expect("no write panicked").clone();
+        assert_eq!(
+            left.len(),
+            2,
+            "the first frame, and the stop of a cut chain"
+        );
+        assert!(left[1].len() < 16, "the stop carries nothing of the put");
+        assert!(promised_behind(), "nothing of the chain is kept");
+        assert_eq!(
+            link.closed.load(Ordering::SeqCst),
+            0,
+            "the group stays open"
+        );
     }
 
     /// A gate that gives what it admits a QoS of its own (`EgressVerdict::AdmitWith`) has each
@@ -9870,23 +9942,23 @@ mod facts_lock {
         let written = || link.written.load(Ordering::SeqCst);
 
         let before = written();
-        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
-        assert_eq!(actions.resend_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert_eq!(actions.send_declare_keyexpr(40, "lab/rig"), Ok(()));
+        assert_eq!(actions.resend_declare_keyexpr(40, "lab/rig"), Ok(()));
         assert_eq!(written(), before, "the dictionary's key is not declared");
         assert_eq!(actions.send_declare_keyexpr(4, "lab/mark"), Ok(()));
         assert!(written() > before, "CONTROL: a key outside it is declared");
 
         let kept = (!cfg!(feature = "session-keeps-keyexprs")).then_some("lab/rig");
         assert_eq!(
-            actions.resolve_outbound_mapping(3).as_deref(),
+            actions.resolve_outbound_mapping(40).as_deref(),
             kept,
             "only the frame is withheld: the link resolves its declaration by its id"
         );
 
         let before = written();
-        let _ = actions.send_undeclare_kexpr(3);
+        let _ = actions.send_undeclare_kexpr(40);
         assert_eq!(written(), before, "nor retracted");
-        assert_eq!(actions.resolve_outbound_mapping(3), None, "and forgets it");
+        assert_eq!(actions.resolve_outbound_mapping(40), None, "and forgets it");
         let _ = actions.send_undeclare_kexpr(4);
         assert!(written() > before, "CONTROL: a key outside it is retracted");
 
@@ -9896,13 +9968,13 @@ mod facts_lock {
         actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Router.to_wire()));
         let written = || link.written.load(Ordering::SeqCst);
         let before = written();
-        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert_eq!(actions.send_declare_keyexpr(40, "lab/rig"), Ok(()));
         assert!(
             written() > before,
             "a router is declared the dictionary's key"
         );
         let before = written();
-        let _ = actions.send_undeclare_kexpr(3);
+        let _ = actions.send_undeclare_kexpr(40);
         assert!(written() > before, "and told it went");
     }
 

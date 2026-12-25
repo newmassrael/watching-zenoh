@@ -88,10 +88,9 @@ impl<K: PartialEq, V> BoundedSlots<K, V> {
         self.entries.drain(..excess);
     }
 
-    /// The value under `key`, made by `make` when there is none, handed the one
-    /// last used, and marked the most recently used. Making one may give up the
-    /// least recently used.
-    pub(crate) fn touch(&mut self, key: &K, make: impl FnOnce(Option<&V>) -> V) -> &mut V
+    /// The value under `key`, made by `make` when there is none, and marked the
+    /// most recently used. Making one may give up the least recently used.
+    pub(crate) fn touch(&mut self, key: &K, make: impl FnOnce() -> V) -> &mut V
     where
         K: Clone,
     {
@@ -100,8 +99,7 @@ impl<K: PartialEq, V> BoundedSlots<K, V> {
             // back: nothing is removed, so nothing is lost.
             Some(at) => self.entries[at..].rotate_left(1),
             None => {
-                let value = make(self.entries.last().map(|(_, newest)| newest));
-                self.entries.push((key.clone(), value));
+                self.entries.push((key.clone(), make()));
                 self.trim();
             }
         }
@@ -115,15 +113,15 @@ impl<K: PartialEq, V> BoundedSlots<K, V> {
     /// The value under `key`, marked the most recently used, and whether one held
     /// already `serves`: the one under `key`, or another's, of which this key is
     /// given a `copy`. Where the other is the one this key's place is taken from,
-    /// it changes its name and nothing is copied. `make` makes one, handed every
-    /// value held, newest last, when none serves.
+    /// it changes its name and nothing is copied. `make` makes one when none
+    /// serves.
     #[cfg(feature = "dissect")]
     pub(crate) fn touch_from(
         &mut self,
         key: &K,
         serves: impl Fn(&V) -> bool,
         copy: impl FnOnce(&V) -> V,
-        make: impl FnOnce(&[(K, V)]) -> V,
+        make: impl FnOnce() -> V,
     ) -> (&mut V, bool)
     where
         K: Clone,
@@ -140,7 +138,7 @@ impl<K: PartialEq, V> BoundedSlots<K, V> {
             _ => {
                 let value = match from {
                     Some(from) => copy(&self.entries[from].1),
-                    None => make(&self.entries),
+                    None => make(),
                 };
                 match own {
                     Some(own) => self.entries[own].1 = value,
@@ -180,23 +178,19 @@ mod tests {
         let mut slots: BoundedSlots<&str, (u32, bool)> = BoundedSlots::default();
         slots.set_capacity(2);
         let mut ask = |key, least: u32, fresh: u32| {
-            let (value, found) = slots.touch_from(
-                &key,
-                |v| v.0 >= least,
-                |v| (v.0, true),
-                |held| (fresh + held.len() as u32, false),
-            );
+            let (value, found) =
+                slots.touch_from(&key, |v| v.0 >= least, |v| (v.0, true), || (fresh, false));
             (*value, found, slots.evicted())
         };
         assert_eq!(ask("a", 0, 10), ((10, false), false, 0), "made");
         assert_eq!(ask("a", 10, 0), ((10, false), true, 0), "its own");
         assert_eq!(ask("b", 5, 0), ((10, true), true, 0), "a copy of a's");
-        assert_eq!(ask("b", 20, 30), ((32, false), false, 0), "its own no more");
+        assert_eq!(ask("b", 20, 30), ((30, false), false, 0), "its own no more");
         // a is the oldest and serves: c takes its name, and nothing is copied.
         assert_eq!(ask("c", 5, 0), ((10, false), true, 0), "a's own, renamed");
-        assert_eq!(ask("d", 40, 50), ((52, false), false, 1), "b's place");
+        assert_eq!(ask("d", 40, 50), ((50, false), false, 1), "b's place");
         assert_eq!(ask("c", 5, 0), ((10, false), true, 1));
-        assert_eq!(ask("b", 11, 0), ((52, false), true, 1), "d's own, renamed");
-        assert_eq!(ask("d", 60, 70), ((72, false), false, 2), "c's place");
+        assert_eq!(ask("b", 11, 0), ((50, false), true, 1), "d's own, renamed");
+        assert_eq!(ask("d", 60, 70), ((70, false), false, 2), "c's place");
     }
 }
