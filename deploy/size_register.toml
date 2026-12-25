@@ -500,6 +500,10 @@ path = "docs/size/steps/encoding-in-place.md"
 about = "an encoding's name found at its place in the table and a short schema kept in the encoding's own words; structural replacement EN"
 
 [[document]]
+path = "docs/size/steps/token-state-one-look.md"
+about = "TS: a token's row, links and told faces read by one look at its slot, and the faces walked in the reader's own loop (diet step)"
+
+[[document]]
 path = "docs/size/steps/codec-one-form.md"
 about = "one form a message: the writer reads the record, the reader hands the record, a reply is a publication"
 
