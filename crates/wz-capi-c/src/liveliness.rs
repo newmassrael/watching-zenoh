@@ -219,9 +219,7 @@ pub(crate) unsafe fn declare_token_on(
         // own face and tells the faces that asked. Its retraction names it by id alone, as
         // zenoh's does. A set of links an engine cannot honour, and a session that has handed out
         // every entity id, are this ABI's code for a declaration it cannot make; a closed session
-        // is named, as zenoh-pico's token finds the session closed where it registers the key's
-        // resource (`vendor/zenoh-pico/src/session/resource.c` @
-        // `_Z_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn));`).
+        // is refused as zenoh-c refuses one (`Z_EGENERIC`).
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
             &ke,
@@ -231,7 +229,7 @@ pub(crate) unsafe fn declare_token_on(
             ListenerAsk::token(()),
         ) {
             Ok(declared) => declared.id,
-            Err(Refusal::Closed) => return crate::result::Z_ESESSION_CLOSED,
+            Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
             Err(_) => return Z_EUNAVAILABLE,
         };
         let boxed = Box::new(TokenState { engine, row });
@@ -415,8 +413,7 @@ pub(crate) unsafe fn declare_subscriber_on(
         };
         // One declaration through the port, whichever engine holds the session: the registry
         // asks every face for the tokens on the key and each face that comes up, a node hosts it
-        // on its own face, which is told the tokens of the others. Refused as a token is, a closed
-        // session by name as zenoh-pico's subscriber registers the key's resource first, the
+        // on its own face, which is told the tokens of the others. Refused as a token is, the
         // closure the engine dropped having run its drop. It is handed back as the same
         // `z_owned_subscriber_t` a data subscription is, so one `z_undeclare_subscriber`
         // retracts both, and waits for the callback to be let go of. The callback is told of the
@@ -435,7 +432,7 @@ pub(crate) unsafe fn declare_subscriber_on(
             ListenerAsk::liveliness_subscriber(history, sink),
         ) {
             Ok(declared) => declared.id,
-            Err(Refusal::Closed) => return crate::result::Z_ESESSION_CLOSED,
+            Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
             Err(_) => return Z_EUNAVAILABLE,
         };
         let handle = state_handle(SubscriberHolder { engine, row });
@@ -639,11 +636,14 @@ pub(crate) unsafe fn liveliness_get_on(
         // refuses a get that states one, and asks nothing.
         let issued =
             wz_capi_port::SessionApi::issue_get(held.engine_ref(), &order, token, callback);
-        // A closed session is named as a get names it, `Z_ESESSION_CLOSED`: zenoh-pico's liveliness
-        // get finds the session closed where it registers the query and answers its closed-session
-        // code (`vendor/zenoh-pico/src/net/liveliness.c` @
-        // `_z_session_mutex_lock_if_open(zn), _z_keyexpr_clear(&query_ke);`).
-        crate::get::get_answer(issued)
+        match issued {
+            // zenoh-c answers any refusal of its liveliness get with `Z_EGENERIC`, a closed
+            // session's among them (`zenoh-c/src/liveliness.rs` @
+            // `crate::report_error!("Failed to subscribe to liveliness: {e}");`), where its get
+            // names the closed session.
+            Err(Refusal::Closed) => crate::result::Z_EGENERIC,
+            issued => crate::get::get_answer(issued),
+        }
     })
 }
 
