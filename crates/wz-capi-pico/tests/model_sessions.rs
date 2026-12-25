@@ -54,7 +54,10 @@ mod models {
         z_publisher_get_matching_status, z_undeclare_matching_listener,
     };
     use wz_capi_pico::query::{z_loaned_query_t, z_owned_queryable_t};
-    use wz_capi_pico::result::{ZEXT_ERR_READ_TASK_RUNS, Z_ERR_SESSION_CLOSED};
+    use wz_capi_pico::result::{
+        ZEXT_ERR_READ_TASK_RUNS, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_OPEN_FAILED,
+        Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
+    };
     use wz_capi_pico::session_step::zext_session_step;
     use wz_capi_pico::time_base::{
         zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
@@ -70,21 +73,22 @@ mod models {
         z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move,
         z_congestion_control_t, z_declare_publisher, z_declare_queryable, z_declare_subscriber,
         z_get, z_get_options_default, z_get_options_t, z_internal_queryable_check,
-        z_internal_subscriber_check, z_loaned_sample_t, z_open, z_open_options_default,
-        z_open_options_t, z_owned_config_t, z_owned_publisher_t, z_owned_query_t,
-        z_owned_session_t, z_owned_subscriber_t, z_publisher_drop, z_publisher_loan,
-        z_publisher_move, z_publisher_put, z_put, z_put_options_default, z_put_options_t,
-        z_query_clone, z_query_drop, z_query_move, z_queryable_move, z_sample_payload,
-        z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_move,
-        z_undeclare_publisher, z_undeclare_queryable, z_undeclare_subscriber,
+        z_internal_session_check, z_internal_subscriber_check, z_loaned_sample_t, z_open,
+        z_open_options_default, z_open_options_t, z_owned_config_t, z_owned_publisher_t,
+        z_owned_query_t, z_owned_session_t, z_owned_subscriber_t, z_publisher_drop,
+        z_publisher_loan, z_publisher_move, z_publisher_put, z_put, z_put_options_default,
+        z_put_options_t, z_query_clone, z_query_drop, z_query_move, z_queryable_move,
+        z_sample_payload, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+        z_subscriber_move, z_undeclare_publisher, z_undeclare_queryable, z_undeclare_subscriber,
         z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_batch_start,
         zp_batch_stop, zp_config_insert, zp_start_read_task, zp_stop_read_task, ZResult,
         Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
     };
     use wz_host_sync::model::{self, Sampled, Search};
     use wz_host_sync::Mutex;
+    use wz_session_core::caps::PICO_CONNECT_TIMEOUT_MS;
 
-    use super::streams::Streams;
+    use super::streams::{Answers, Handed, Streams};
 
     /// The search every scenario here runs under: every schedule that switches away from a thread
     /// that could go on at most once, then runs drawn by PCT's priorities for the faults that need
@@ -1409,6 +1413,64 @@ mod models {
                 close(listener);
             }
         });
+    }
+
+    /// An open whose peer takes the connection and never says a word, and one whose peer never takes
+    /// it, each fail when the time an open gives an endpoint (`PICO_CONNECT_TIMEOUT_MS`) has passed
+    /// on the model's clock and not before: the first with the code of a read nobody answered in
+    /// time, its InitSyn said once, the second with that of a link that did not open, and each with
+    /// its link closed. An open is
+    /// of one thread until its link is up, so its one order is the whole search. Turned red by an
+    /// open that waits for its peer with no bound, which the model reports as every thread of the
+    /// run asleep, by one bounded by another time, or by one that leaves its link open.
+    #[cfg(feature = "link-tcp")]
+    #[test]
+    fn an_open_its_peer_never_answers_fails_as_its_time_passes() {
+        for (answers, code) in [
+            (Answers::Bare, Z_ERR_TRANSPORT_RX_DURATION_EXPIRED),
+            (Answers::Late, Z_ERR_TRANSPORT_OPEN_FAILED),
+        ] {
+            model::simulate(move || {
+                let streams = Streams::new();
+                streams.answer_dials(streams.next_session(), Streams::LOCATOR, answers);
+                streams.record_next();
+                let began = model::now_ns();
+                // SAFETY: every object is the test's own, alive while it is used.
+                let opened = unsafe {
+                    let mut config: z_owned_config_t = std::mem::zeroed();
+                    assert_eq!(z_config_default(&mut config), Z_OK);
+                    let connect = zp_config_insert(
+                        z_config_loan_mut(&mut config),
+                        Z_CONFIG_CONNECT_KEY,
+                        Streams::LOCATOR.as_ptr(),
+                    );
+                    assert_eq!(connect, Z_OK);
+                    streams.carry(&mut config);
+                    let mut session: z_owned_session_t = std::mem::zeroed();
+                    let opened = z_open(&mut session, z_config_move(&mut config), std::ptr::null());
+                    assert!(
+                        !z_internal_session_check(&session),
+                        "{answers:?}: a refused open leaves its session null"
+                    );
+                    opened
+                };
+                let took_ms = (model::now_ns() - began) / 1_000_000;
+                assert_eq!(
+                    (opened, took_ms),
+                    (code, PICO_CONNECT_TIMEOUT_MS as u64),
+                    "{answers:?}: what the open answered, and after how many ms"
+                );
+                let said: Vec<Handed> =
+                    streams.handed().into_iter().map(|(_, what)| what).collect();
+                match answers {
+                    Answers::Bare => assert!(
+                        matches!(said.as_slice(), [Handed::Bytes(_), Handed::Closed]),
+                        "the InitSyn, and the link's close: {said:?}"
+                    ),
+                    _ => assert_eq!(said, [Handed::Closed], "a dial given up"),
+                }
+            });
+        }
     }
 
     /// The key the far end's queryable answers on and every get asks.
