@@ -773,6 +773,44 @@ with it. After it come the dial's own frames, then `read_control` and the chain'
 answer's frames that are the handshake's. Memories without a block taken ahead keep the values in a
 frame, as they keep the limits and the config, and are not judged on this cell.
 
+**What ST-8j6 pays of session 1's 2,840, before it is built.** The two chains that stand over the limit
+at 12524f1fa14, on one thread. The values are read **M**, the sums **E**; the 656 bytes of `place_in`
+no value names are counted on neither side.
+
+| | the assembling | the reading |
+|---|---:|---:|
+| the chain | 3,936 **M** | 4,192 |
+| has to go | 1,096 | 1,352 |
+| the reading's answer, the statements and what the input names leave `place_in` | -528 | -528 |
+| the assembled engine and `asked`, a stage of their own after both | -112 | -112 |
+| the links' parts and the engine's input, read by the assembling and made after the reading | 0 | -456 |
+| left | 3,296 | 3,096 |
+| **over 2,840** | **456** | **256** |
+
+- **ST-8j6 alone does not win session 1.** The parts and the input are read while the engine is
+  assembled, so a stage of their own moves them between two frames of one chain and takes nothing off.
+- The 456 lies in `session_links` 512, which makes the program's links as a value and moves it into
+  its place, and in `assemble_unpublished` 1,232. The 256 lies in the link settings'
+  `admit_at_open` 816 and in `read_open` 736.
+- So the step is `place_in` taken apart into the reading, the input, the assembling and the handle,
+  none standing under another, and the links made where the session keeps them.
+- Completion asks nostd at 0 or less over ST-8j4 to ST-8j6: the 16 the first two cost are this step's.
+- Beside the open, a declaration received stands at 4,072 in the same scene and is not this step's.
+
+**What the open's grown bodies stand in place of**, many threads, 12-23 (4b5e47a8740) to main
+57d5640d7da **M**; the pairs are read off the source, a body inlined before and out of line since:
+
+| now | B | before | B | |
+|---|---:|---|---:|---:|
+| `place_session` 615, `place_in` 4,549, `state_input` 4,698, `read_open` 5,297, `judged_endpoints` 304 | 15,463 | `place_session` 10,674 and two closures 1,582, `read_open` 7,496, `judged_endpoints` 744 | 20,496 | -5,033 |
+| both `look` 7,485, `look_life` 3,359, `join` 4,402, `open_join` 1,477, `bring_up` 3,073 | 19,796 | both `look`, the other four inlined in them | 20,732 | -936 |
+| `assemble_unpublished` 14,181, `assemble_walked` 4,698, `engine_of` 3,862 | 22,741 | `assemble_unpublished` 16,178, `engine_of` 2,894, `from_config` 1,364, `entity_rows` 840, `TransportRows::laid` 741 | 22,017 | +724 |
+| `declare_row` 1,158, `decided_apart` 2,544 | 3,702 | `declare_row` | 3,151 | +551 |
+
+No old body stands beside its new one in these four. The assembling's 724 is the walk of a config no
+region was laid out for, which `assemble_walked` counts and hands to the one assembling body; the last
+row's is a declaration decided in a frame that ends before a face is told, for its stack.
+
 ## 5. What the replacement deletes
 
 The reading inlined into `place_session` and the input's second move; `assemble_unpublished`'s
