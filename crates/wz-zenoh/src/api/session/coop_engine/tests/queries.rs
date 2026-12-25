@@ -121,6 +121,47 @@ fn a_get_is_answered_by_the_queryables_of_both_sessions() {
     });
 }
 
+/// The value and the attachment a get states reach the other session's queryable whole. CONTROL: a
+/// get that states neither is handed on with neither. Turned red by a query written without one of
+/// them, or by a queryable's sink that hands on another's bytes.
+#[test]
+fn a_gets_value_and_attachment_reach_the_other_sessions_queryable() {
+    let (value, attachment) = (vec![0x5Cu8; 4096], vec![0xA7u8; 2048]);
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [listener, dialler] = world.two_peers(["", ""]);
+        let (teller, asked) = channel();
+        let teller = Mutex::new(teller);
+        let _queryable = listener
+            .declare_queryable("lab/coop/valued")
+            .callback(move |query| {
+                let read = |bytes: &crate::bytes::ZBytes| bytes.to_bytes().into_owned();
+                let _ = teller
+                    .lock()
+                    .unwrap()
+                    .send((query.payload().map(read), query.attachment().map(read)));
+            })
+            .wait()
+            .expect("declares");
+        world.turns_to_rest();
+        let _valued = dialler
+            .get("lab/coop/valued")
+            .payload(value.clone())
+            .attachment(attachment.clone())
+            .wait()
+            .expect("asks");
+        world.turns_to_rest();
+        // Not `assert_eq!`, which would write the bytes out.
+        assert!(
+            told(&asked) == [(Some(value.clone()), Some(attachment.clone()))],
+            "both, whole"
+        );
+        let _bare = dialler.get("lab/coop/valued").wait().expect("asks");
+        world.turns_to_rest();
+        assert!(told(&asked) == [(None, None)], "CONTROL: stated neither");
+    });
+}
+
 /// A querier of one session is answered by the other's queryable, as a get of the session is, and
 /// its undeclaration ends a get of it that is still under way, the world's time standing still, so
 /// long before the get's own timeout. Turned red by a querier the engine refuses, or an

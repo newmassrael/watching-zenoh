@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Five test files of the tokio engine that opened host sockets are dropped, each test after its twin on the new engine, or in the session core, went red on a planted defect.
+'''
+changes = '''
+- Dropped from wz-runtime-tokio tests/it: query_reply_e2e, namespace_matching_e2e, namespace_reassembly_e2e, metadata_wire_e2e, resource_snapshot_e2e, with two legs of C1AX.
+- New in the simulated world: a fragmented put and a peer's matching under a namespace, a put's encoding, attachment and time, and a get's value and attachment.
+- The coop namespace legs turn on listen and connectivity, so the test of two namespaces on one link, which ran in no leg, runs.
+- The two message-reading legs build transport-stats, so their equality with the byte counters is asked.
+- removed.toml names the three tests C1AX's record lists.
+'''
+verification = '''
+- Tip 0da46dc1bc71d99e4fed795ea651c009831dba82, over 09da619782c: wz-capi-coop namespace and metadata tests 11 passed, the two message-reading tests 2 passed, zenoh's get value test 1 passed.
+- Defects planted on a branch that never lands (cca2d1f8db9, 0e619a925ef, 302a05090d7): each twin went red.
+- Clippy with -D warnings, all targets, rc 0 on the tip: wz-capi-coop default, all features and the namespace form; zenoh default and its coop-engine form; wz-runtime-tokio default.
+- Static gates rc 0; fact_owner_gate --entities rc 1. The landing preflight, leg_filter_gate and the lanes were not run.
+'''
+carry = '''
+- The other test files of wz-runtime-tokio tests/it that open host sockets are still to be dropped or moved the same way.
+'''
