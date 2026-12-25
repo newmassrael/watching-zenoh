@@ -60,7 +60,9 @@ reads the same. `--show`, which land.sh prints at the end of a submission and in
 printed last and the landings that may have broken it, each with its items and their branches: who repairs it is one of
 those. Which landings they are is bx's to say: those after the last pass up to the first failure, which it narrows by asking
 for the unit alone at the middle one. The plan of such a question is told of that one unit, asked for and not answered,
-and names it as it names any other. Of a form's landings only those that changed a file it reads are named.
+and names it as it names any other. Where bx gives its name too (`BX_LAND_UNIT`) that unit is the whole plan, and what the
+landing changed is not read; a name the tree has no unit of is passed over. Of a form's landings only those that changed a
+file it reads are named.
 
 bx keeps a red until the unit is asked again and passes, and one main has no more is never asked: such a red is counted and
 not said to be one (`dropped`).
@@ -130,6 +132,8 @@ AHEAD, LOOK_BACK = 30, 2
 NAMED_AT_ONCE = 1000
 #: What bx hands the plan of its after-landing set: the commit the turn before asked at, main's new tip, what is known.
 BASE_ENV, TIP_ENV, KNOWN_ENV = "BX_LAND_BASE", "BX_LAND_TIP", "BX_LAND_KNOWN"
+#: The one unit bx asks for where it looks for the landing that made it red.
+UNIT_ENV = "BX_LAND_UNIT"
 #: The unit that says a change's derivation came near the budget of the tool that derives it for its author.
 MEMORY_UNIT, MEMORY_TOOL = "postsubmit-forms:memory", "nondefault_legs.py"
 #: How long a landing of main may be without a turn planned at it or after it, and how far back one is looked for.
@@ -331,10 +335,39 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
     if read:
         tell(f"{len(users.named)} leg(s) of packages that use a changed one are asked for, and {len(ahead)} more go before those "
              f"that wait, {min(AHEAD, most)} a turn at most")
-    # A form's verdict is of what its unit names, and bx follows the reads of a unit it keeps the pass of; a lane's is not
-    # (`plan_lanes`).
-    return [{**({**leg_forms.unit(forms[u], tree), "cache": True} if u in forms else lines[u]["unit"]), "stamp": stamp}
+    return [{**(form_line(forms[u], tree) if u in forms else lines[u]["unit"]), "stamp": stamp}
             for u, stamp in to_judge(known, packages, called, stamps, most, ahead)]
+
+
+def form_line(form: leg_forms.Form, tree: GitTree) -> dict:
+    """A form's unit. Its verdict is of what the unit names, and bx follows the reads of a unit it keeps the pass of; a lane's
+    is not (`plan_lanes`)."""
+    return {**leg_forms.unit(form, tree), "cache": True}
+
+
+def form_alone(root: Path, tip: str, unit: str, lanes: Callable[[list[str]], list[dict]],
+               parts: Callable[[str], list[str]]) -> list[dict]:
+    """The line of `unit` as `plan` gives it, read with no other unit and no change; none where the tree has no such unit."""
+    tree = GitTree(root, tip)
+    if unit.startswith(f"{leg_forms.FORM_UNIT}:"):
+        form = next((f for f in leg_forms.every_form(tree) if f.unit_id() == unit), None)
+        return [{**form_line(form, tree), "stamp": leg_forms.read_key(form, tree)}] if form is not None else []
+    lane, part = ledger.split_id(unit)
+    if lane in LEG_LANES:
+        legs = row_table.legs(row_table.parse(tree.text(LEG_LANES[lane]) or ""))
+        return line_alone(tip, unit, lanes) if part in {row_table.leg_part(leg.name) for leg in legs} else []
+    return line_alone(tip, unit, lanes) if lane in WAITING_LANES and part in parts(lane) else []
+
+
+def lane_alone(tip: str, unit: str, lanes: Callable[[list[str]], list[dict]], parts: Callable[[str], list[str]]) -> list[dict]:
+    """The line of `unit` as `plan_lanes` gives it, as `form_alone`."""
+    lane, part = ledger.split_id(unit)
+    held = lane in LANES and part in (parts(lane) if lane in runci_plan.PARTED_LANES else [None])
+    return line_alone(tip, unit, lanes) if held else []
+
+
+def line_alone(tip: str, unit: str, lanes: Callable[[list[str]], list[dict]]) -> list[dict]:
+    return [{**row["unit"], "stamp": str(row["digest"])} for row in rows_of(lanes, [unit], tip)]
 
 
 def memory_budget() -> int:
@@ -398,28 +431,33 @@ def print_plan(root: Path, env: dict[str, str], lanes: Callable[[list[str]], lis
         return plan(root, env.get(BASE_ENV, ""), tip, known, lanes or lanes_at(root, tip), parts, report_of,
                     users_of=users_of, tell=tell) + memory
 
-    return print_units(SET, env, units)
+    return print_units(SET, env, units, lambda tip, unit: form_alone(root, tip, unit, lanes or lanes_at(root, tip), parts))
 
 
-def print_lanes(root: Path, env: dict[str, str], lanes: Callable[[list[str]], list[dict]] | None = None) -> int:
+def print_lanes(root: Path, env: dict[str, str], lanes: Callable[[list[str]], list[dict]] | None = None,
+                parts: Callable[[str], list[str]] = parts_here) -> int:
     """The plan of the lanes' set, as `print_plan` prints the forms'."""
-    return print_units(LANES_SET, env, lambda tip, known, tell: plan_lanes(tip, known, lanes or lanes_at(root, tip), tell))
+    return print_units(LANES_SET, env, lambda tip, known, tell: plan_lanes(tip, known, lanes or lanes_at(root, tip), tell),
+                       lambda tip, unit: lane_alone(tip, unit, lanes or lanes_at(root, tip), parts))
 
 
 def print_units(name: str, env: dict[str, str],
-                units: Callable[[str, dict[str, Last], Callable[[str], None]], list[dict]]) -> int:
-    """Prints the plan `units` makes of a turn of the set `name`: of its commit, what is known, and what it is told by."""
-    tip, named = env.get(TIP_ENV, ""), env.get(KNOWN_ENV, "")
+                units: Callable[[str, dict[str, Last], Callable[[str], None]], list[dict]],
+                alone: Callable[[str, str], list[dict]] = lambda _tip, _unit: []) -> int:
+    """Prints the plan `units` makes of a turn of the set `name`: of its commit, what is known, and what it is told by; or
+    `alone`, the line of the one unit bx asks for at that commit, where it gives one."""
+    tip, named, unit = env.get(TIP_ENV, ""), env.get(KNOWN_ENV, ""), env.get(UNIT_ENV, "")
     if not tip or not named:
         print(f"{name}: a plan is of a turn bx takes, which names {TIP_ENV} and {KNOWN_ENV}", file=sys.stderr)
         return EXIT_USAGE
     try:
-        made = units(tip, known_units(Path(named).read_text(encoding="utf-8")), lambda said: print(f"{name}: {said}", file=sys.stderr))
+        known = known_units(Path(named).read_text(encoding="utf-8"))
+        made = (alone(tip, unit) if unit else []) or units(tip, known, lambda said: print(f"{name}: {said}", file=sys.stderr))
     except (GitError, OSError, ValueError, KeyError, leg_forms.Unread, ledger.LedgerError) as err:
         print(f"{name}: what the landing asks for could not be planned: {err!r}", file=sys.stderr)
         return EXIT_USAGE
-    for unit in made:
-        print(json.dumps(unit, separators=(",", ":")))
+    for line in made:
+        print(json.dumps(line, separators=(",", ":")))
     return EXIT_OK
 
 
@@ -867,6 +905,38 @@ def selftest() -> int:
             sought = known_units(line(unit, asked={"commit": tip, "state": "unanswered"}))
             expect(f"a search for {unit} finds it in the forms' plan, though no landing asks for it",
                    unit in {u["name"] for u in plan(root, based, tip, sought, lane_rows, parts_of, called_by([]), 0)})
+
+        def sought_alone(program: Callable[..., int], unit: str, *words: Callable) -> tuple[int, list[dict], str]:
+            (root / "known").write_text(line(unit, asked={"commit": tip, "state": "unanswered"}), encoding="utf-8")
+            env = {BASE_ENV: based, TIP_ENV: tip, KNOWN_ENV: str(root / "known"), UNIT_ENV: unit}
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = program(root, env, *words)
+            return code, [json.loads(text) for text in out.getvalue().splitlines()], err.getvalue()
+
+        def unread(_root: Path, span: str) -> leg_forms.Report:
+            raise ValueError(f"{span} was read")
+
+        # Red if a named unit's plan reads the change (`unread`) or the lanes of any other unit, holds a line of another unit, or
+        # holds another line of it than a turn's plan does.
+        in_a_turn = {u["name"]: u for u in plan(root, tip, tip, {}, lane_rows, parts_of, called_by([]))}
+        for unit in (extra, next(iter(leg_units)), f"{WAITING_LANES[0]}:app.y"):
+            lane_asks.clear()
+            got_alone = sought_alone(print_plan, unit, lane_rows, parts_of, unread)
+            expect(f"a search that names {unit} derives it alone", got_alone == (EXIT_OK, [in_a_turn[unit]], "")
+                   and lane_asks == ([] if unit == extra else [[unit]]), (got_alone, lane_asks))
+        lane_asks.clear()
+        got_alone = sought_alone(print_lanes, done, lane_rows, lambda _: ["one", "two"])
+        expect("one that names a lane's part derives it alone", got_alone == (EXIT_OK, plan_lanes(tip, {}, lane_rows)[:1], "")
+               and lane_asks[0] == [done], (got_alone, lane_asks))
+        # Red if a name the tree has no unit of empties the plan or ends it: bx takes no line as nothing to judge.
+        for unit in ("C1bnl:gone", f"{WAITING_LANES[0]}:gone.z", f"{leg_forms.FORM_UNIT}:gone", MEMORY_UNIT, "gone"):
+            got_alone = sought_alone(print_plan, unit, lane_rows, parts_of, lambda _root, span: called_by([extra])(span), lambda: None)
+            expect(f"a search that names {unit}, which the tree lacks, is planned as a turn is",
+                   got_alone[0] == EXIT_OK and extra in {u["name"] for u in got_alone[1]} and "the turn before" in got_alone[2], got_alone)
+        for unit in (f"{LANES[0]}:gone", "C0s:gone", "gone"):
+            got_alone = sought_alone(print_lanes, unit, lane_rows, lambda _: ["one", "two"])
+            expect(f"and one that names {unit} in the lanes' plan is planned as a turn of it is",
+                   got_alone[0] == EXIT_OK and len(got_alone[1]) == len(every_lane), got_alone)
         # The legs of a package that uses what changed. Red if one that names the feature waits, if one that turns it on by
         # another name is dropped or put behind the oldest, or if what the turns before read as changed is forgotten.
         by_leg = {leg.name: f"C1bnl:{row_table.leg_part(leg.name)}" for leg in row_table.legs(row_table.parse(legs_now))}
