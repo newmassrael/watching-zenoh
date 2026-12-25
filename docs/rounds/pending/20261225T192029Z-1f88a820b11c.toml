@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- wz: the gate on what an end-to-end test waits for reads a table a loop walks by its name
+The gate refuses a wait on a string that no program in the tree can print. It read the strings of a table where a loop takes each element by its parts, and called a loop that takes the element whole unreadable. It also stopped at the semicolon in an array's type, so a table written with its length was no table in either loop.
+
+One reader now finds the table for both loops, and takes the length as part of the type. What it finds is judged as before: a value the loop's body sends to a program is the test's own, and a loop over a name that is no table of the file is still reported.
+'''
+changes = '''
+- wz-verify barrier_needle_gate: one reader of a named table for both forms of a loop
+- wz-verify barrier_needle_gate: an array type's length is read as part of the type
+- the gate's selftest: three rows more, 42 in all
+'''
+verification = '''
+- wz-verify, the tests of the gate: 8 passed, 0 failed
+- each half of the change taken out alone: the selftest and the reader's test fail
+- clippy of wz-verify, all targets, warnings denied: exit 0
+- the static gates and the door's judgement of the tip: exit 0
+- not run: the gate over the tree, which the lane runs
+'''
+carry = '''
+- none
+'''
