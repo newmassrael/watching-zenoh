@@ -11269,9 +11269,9 @@ fn a_planned_fan_pins_the_rows_its_plan_names_and_not_those_declared_between_its
 
 /// A message on a planned key asks the table for the rows its plan names and for no other, however
 /// many the session declared, by the pin of a read and by the tables' own delivery alike. The
-/// CONTROL is the key named by its text, whose walk asks for every row and the table's end. Turned
-/// red by a walk that passes a row its plan does not name (`WalkRows::seek`), or one that asks
-/// again past the last it names.
+/// CONTROL is the key named by its text, whose walk asks for every row; both ask for the end. Turned
+/// red by a walk that passes a row its plan does not name (`SessionTables::walk_rows` or
+/// `PinReach::reaches` leaving the place where it stood).
 #[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
 #[test]
 fn a_planned_walk_asks_the_table_for_the_rows_its_plan_names_alone() {
@@ -11288,7 +11288,11 @@ fn a_planned_walk_asks_the_table_for_the_rows_its_plan_names_alone() {
     let read = tables.read_plan("a/1", &plan);
     for (mut fan, want, what) in [
         (PinnedFanOut::new("a/1", None), ROWS as usize + 1, "CONTROL"),
-        (PinnedFanOut::of_peer("a/1", None, read), 2, "the plan's"),
+        (
+            PinnedFanOut::of_peer("a/1", None, read),
+            2 + 1,
+            "the plan's",
+        ),
     ] {
         let mut calls = BoundedVec::<_, 4, Static>::new_static();
         let before = walked();
@@ -11303,7 +11307,7 @@ fn a_planned_walk_asks_the_table_for_the_rows_its_plan_names_alone() {
     }
     let before = walked();
     assert_eq!(latched_planned(&mut tables, "a/1", &plan), std::vec![1, 4]);
-    assert_eq!(walked() - before, 2, "the tables' own delivery");
+    assert_eq!(walked() - before, 2 + 1, "the tables' own delivery");
 }
 
 /// The walk that pins one row at a time reaches the rows a peer's fan-out reaches, in its order: a

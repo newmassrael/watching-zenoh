@@ -8496,14 +8496,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // kind, which would else be asked again for each part of it.
         let mut at = reach.place().map_or(PinPlace::START, |place| *place);
         let whole = loop {
-            if !rows.seek(&mut at.next) {
-                break reach.whole();
-            }
             let place = at.next;
-            let Some((handle, row)) = self.next_entity(&mut at.next) else {
+            let Some((_, row)) = self.next_entity(&mut at.next) else {
                 break reach.whole();
             };
-            if row.id > at.fence || !reach.reaches(self, handle.place(), row, &rows) {
+            // The reach is asked of a row past the fence too: it moves a planned walk on.
+            if !reach.reaches(self, &mut at.next, row, &rows) || row.id > at.fence {
                 continue;
             }
             if calls.room_left() == 0 {
@@ -8532,7 +8530,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 if !self.fan_admitted(fan) {
                     return None;
                 }
-                Some(self.walk_rows(fan.key, &mut fan.planned))
+                Some(self.walk_rows(fan.key, &mut fan.planned, &mut fan.place.next))
             }
             // A query names its key by its text: its walk matches each queryable by the query's rule.
             #[cfg(all(feature = "request-query", feature = "storage-profile"))]
@@ -8564,7 +8562,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// key's plan (`read`, [`Self::read_plan`]), the rows it names ([`Self::planned`]), kept in
     /// `read` for the walk's next pin; else the key's facts, each row's pattern matched against
     /// it. A key named by its text has no plan, and its walk matches the rows.
-    fn walk_rows(&self, key: &str, read: &mut Option<Planned>) -> WalkRows<P::PlanPresence> {
+    ///
+    /// `next`, the place the walk looks for its next row from, is moved on to the next row the plan
+    /// names. A walk of the rows it names goes from each to the next ([`PlannedRows::go_on`]), so
+    /// it passes no other row, and a walk with no plan is asked nothing for it.
+    fn walk_rows(
+        &self,
+        key: &str,
+        read: &mut Option<Planned>,
+        next: &mut usize,
+    ) -> WalkRows<P::PlanPresence> {
         if <P::PlanPresence as Presence>::KEPT {
             if let Some(held) = read.as_mut() {
                 let planned = self.planned(key, *<KeyPlans as Presence>::read(held));
@@ -8572,6 +8579,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     *held = again;
                 }
                 if let Some(rows) = <P::PlanPresence as Presence>::record(planned.rows) {
+                    planned.rows.go_on(next);
                     return WalkRows::Named(rows);
                 }
             }
@@ -8632,19 +8640,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 return 0;
             }
         }
-        let walk = self.walk_rows(key, &mut read);
+        let mut cursor = 0;
+        let walk = self.walk_rows(key, &mut read, &mut cursor);
         let facts = KeyFacts::of(key);
         // The rows reached are found before any is handed the message; a row of another kind is
         // handed no sample (`SubscriberRows::sink_at`).
         let mut handed_rows = PlannedRows::EMPTY;
-        let mut cursor = 0;
-        while walk.seek(&mut cursor) {
-            let Some((handle, row)) = self.next_entity(&mut cursor) else {
-                break;
-            };
+        while let Some((handle, row)) = self.next_entity(&mut cursor) {
             let place = handle.place();
-            if row_hears(row.stated.origin.get(), row.links, heard)
-                && walk.meets(place, row, key, facts)
+            if walk.meets(&mut cursor, row, key, facts)
+                && row_hears(row.stated.origin.get(), row.links, heard)
             {
                 let held = handed_rows.insert(place);
                 debug_assert!(held, "a set of rows has a bit for every place of the table");
@@ -9847,34 +9852,22 @@ enum WalkRows<Pr: Presence> {
 }
 
 impl<Pr: Presence> WalkRows<Pr> {
-    /// Move `cursor`, the place a walk of the table looks for its next row from, on to the next row
-    /// the key's plan names, so the walk passes no row it does not: `false` where it names none
-    /// there or after. Every row is walked where the walk read no plan.
-    #[inline]
-    fn seek(&self, cursor: &mut usize) -> bool {
-        let Self::Named(rows) = self else {
-            return true;
-        };
-        match Pr::read(rows).next_from(*cursor) {
-            Some(place) => {
-                *cursor = place;
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Whether the walk on `key`, read as `facts`, reaches `row`, at `place` of the table, by
-    /// its pattern: named by the key's plan, or matched against the key ([`pattern_meets`]).
+    /// Whether the walk on `key`, read as `facts`, reaches `row`, the row just before `next`, by its
+    /// pattern: named by the key's plan, as every row its walk is given is, or matched against the
+    /// key ([`pattern_meets`]). `next`, the place the walk looks for its next row from, is moved on
+    /// to the next row the plan names.
     fn meets<Key: KeyBacking, S, L, T, Q, M, Lt>(
         &self,
-        place: usize,
+        next: &mut usize,
         row: &KindsRow<Key, S, L, T, Q, M, Lt>,
         key: &str,
         facts: KeyFacts,
     ) -> bool {
         match self {
-            Self::Named(rows) => Pr::read(rows).contains(place),
+            Self::Named(rows) => {
+                Pr::read(rows).go_on(next);
+                true
+            }
             Self::Matched => pattern_meets(row, key, facts),
         }
     }
@@ -10032,27 +10025,27 @@ impl PinReach<'_, '_> {
         !matches!(self, Self::Verdict { taken: true, .. })
     }
 
-    /// Whether the walk reaches `row`, at `place` of the table of `tables`: a fan's a row that takes
+    /// Whether the walk reaches `row` of the table of `tables`: a fan's a row that takes
     /// its record by what the row alone decides ([`FanReach::hears`]) and whose pattern meets the
     /// key as `rows` reads it ([`WalkRows::meets`]); a query's a queryable by the rule of every
     /// fan-out of a peer's query; a verdict's the first listener owed a status and no row after
-    /// it, the status recorded as told as the listener is taken, as its call is told it.
+    /// it, the status recorded as told as the listener is taken, as its call is told it. A planned
+    /// fan's walk is given the rows its plan names alone, and moves `next`, the place it looks for
+    /// its next row from, on to the next of them.
     // Out of line: inlined, the walk's loop is compiled again for each kind of reach, its kind
     // being the same at every row.
     #[inline(never)]
     fn reaches<F: RowCallbacks, P: Storage>(
         &mut self,
         tables: &SessionTables<F, P>,
-        place: usize,
+        next: &mut usize,
         row: &Subscriber<F, P>,
         rows: &WalkRows<P::PlanPresence>,
     ) -> bool {
         match self {
             Self::Fan(fan) => match rows {
-                // The walk asked for the next row the plan names ([`WalkRows::seek`]), and a plan
-                // names standing rows alone, so the row is that one.
                 WalkRows::Named(rows) => {
-                    debug_assert!(<P::PlanPresence as Presence>::read(rows).contains(place));
+                    <P::PlanPresence as Presence>::read(rows).go_on(next);
                     fan.reach.hears(fan.face, row)
                 }
                 WalkRows::Matched => fan_reaches(fan, row),

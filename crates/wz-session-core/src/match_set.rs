@@ -54,8 +54,14 @@ impl<const W: usize> PlaceSet<W> {
             .is_some_and(|word| word & bit_of(place) != 0)
     }
 
+    /// Move `cursor` on to the first place the set holds at or after it, or to [`Self::WIDTH`],
+    /// past every place, where it holds none there.
+    pub fn go_on(&self, cursor: &mut usize) {
+        *cursor = self.next_from(*cursor).unwrap_or(Self::WIDTH);
+    }
+
     /// The first place the set holds at or after `place`, `None` past the last.
-    pub fn next_from(&self, place: usize) -> Option<usize> {
+    fn next_from(&self, place: usize) -> Option<usize> {
         let mut at = place.wrapping_shr(6);
         let mut word = self.words.get(at)? & u64::MAX.wrapping_shl((place & 63) as u32);
         while word == 0 {
@@ -165,6 +171,9 @@ mod tests {
         for from in 0..=TwoWords::WIDTH + 64 {
             let want = set.places().find(|place| *place >= from);
             assert_eq!(set.next_from(from), want, "from {from}");
+            let mut cursor = from;
+            set.go_on(&mut cursor);
+            assert_eq!(cursor, want.unwrap_or(TwoWords::WIDTH), "from {from}");
         }
     }
 
