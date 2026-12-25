@@ -4257,6 +4257,15 @@ pub(crate) struct Takes {
     /// `Session::pay_joined`).
     #[cfg(all(feature = "std", wz_joins_apart, wz_face_places))]
     pub(crate) before_joined_payment: AfterBringUp,
+    /// What a test runs once, handed the row, on the read's thread, before the look that joins the
+    /// row's link to another row's face takes any lock: a send on another thread may take either
+    /// row's place there (`direct`, `Session::look`).
+    #[cfg(all(feature = "std", wz_joins_apart, wz_face_places))]
+    pub(crate) before_join: crate::engine::once_call::OnceCall<Box<dyn FnOnce(usize) + Send>>,
+    /// How often a look that joins a link came to wait for a send place the join is made under
+    /// (`Session::hold_parting`).
+    #[cfg(wz_joins_apart)]
+    pub(crate) join_waits: core::sync::atomic::AtomicUsize,
     /// What a test runs on the read's thread at the end of each Declare a take of units handed,
     /// the session still held: where another thread comes to wait for it (`direct`,
     /// `DirectSink::end_declare`).
@@ -8062,6 +8071,20 @@ struct VerdictInputs {
     unasked: bool,
     #[cfg(feature = "router")]
     speaks: bool,
+}
+
+impl VerdictInputs {
+    /// These at the faces' writes of `now`: equal to `now` where the peers' declarations alone moved
+    /// between the two, so what the session's own rows answered at the one they answer at the other.
+    fn with_written_of(self, now: Self) -> Self {
+        Self {
+            plans: PlanInputs {
+                written: now.plans.written,
+                ..self.plans
+            },
+            ..self
+        }
+    }
 }
 
 /// What a write filter's plan stands on (`WriteFilterRow::keep_plan`), as one hold leaves it: the
@@ -13425,7 +13448,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             .verdict_writes
             .set(self.engine.verdict_writes.get() + 1);
         // Under a hold the let-go after this may read them otherwise, and writes them again there.
-        self.engine.verdicts_at.set(Some(inputs));
+        let before = self.engine.verdicts_at.replace(Some(inputs));
+        let own_stands = wz_session_core::session_tables::OWN_COUNTED
+            && before.is_some_and(|before| before.with_written_of(inputs) == inputs);
         let tables = tables(&self.app);
         // A prepared put stands on what a plan and a verdict do, and on its row's way and node,
         // which a hold that moved one of them writes through here too: every one is forgotten, and
@@ -13487,7 +13512,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 }
                 match before {
                     Some(before) if stands => before,
-                    _ => tables.judge_filter(row, judging, &peers),
+                    _ => {
+                        let stood = before.filter(|_| own_stands);
+                        tables.judge_filter(row, judging, stood, &peers)
+                    }
                 }
             });
     }

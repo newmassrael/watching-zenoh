@@ -284,16 +284,6 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteQueryables<P>> {
         table.iter_declared(keys)
     }
 
-    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
-    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]).
-    #[cfg(feature = "storage-profile")]
-    pub fn iter_declared_held(
-        self,
-    ) -> impl Iterator<Item = (u64, &'v str, Option<&'v crate::key_arena::KeyRef>)> + 'v {
-        let (table, keys) = self.parts();
-        table.iter_declared_held(keys)
-    }
-
     /// [`Self::iter_declared`] carrying the peer's advertised `QueryableInfo::complete`.
     #[cfg(feature = "storage-profile")]
     pub fn iter_declared_info(self) -> impl Iterator<Item = (u64, &'v str, bool)> + 'v {
@@ -427,16 +417,6 @@ impl<P: Storage> RemoteQueryables<P> {
         keys: &'a P::Keys,
     ) -> impl Iterator<Item = (u64, &'a str)> + 'a {
         self.0.iter_declared(keys, KIND)
-    }
-
-    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
-    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]).
-    #[cfg(feature = "storage-profile")]
-    pub(crate) fn iter_declared_held<'a>(
-        &'a self,
-        keys: &'a P::Keys,
-    ) -> impl Iterator<Item = (u64, &'a str, Option<&'a crate::key_arena::KeyRef>)> + 'a {
-        self.0.iter_declared_held(keys, KIND)
     }
 
     /// [`Self::iter_declared`] carrying the peer's advertised `QueryableInfo::complete`.

@@ -6,14 +6,45 @@
 //! the system's sockets, where a third session dials it. What the program's transport carries is the
 //! streams of `tests/support/program_streams.rs`; the listener is the host's.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 
-use wz_capi_pico::link_settings::{ZEXT_LINK_CARRIER_CONFIG, ZEXT_LINK_CARRIER_SYSTEM};
-use wz_capi_pico::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
+use wz_capi_pico::link_settings::{
+    zext_config_set_link_settings, zext_link_carrier_t, zext_link_settings_default,
+    zext_link_settings_t, ZEXT_LINK_CARRIER_CONFIG, ZEXT_LINK_CARRIER_SYSTEM,
+};
+use wz_capi_pico::{
+    z_config_loan_mut, z_owned_config_t, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    Z_CONFIG_MODE_KEY, Z_OK,
+};
+use wz_host_test_support::kept_port::KeptPort;
 
-use crate::port;
-use crate::session::{a_put_reaches, peer, Opened, Subscriber};
-use crate::streams::Streams;
+use crate::links::program_time::ProgramTime;
+use crate::links::session::{a_put_reaches, config, Opened, Subscriber};
+use crate::links::streams::Streams;
+
+/// A peer's config of `endpoints`, each a key and its locator with the stack that carries it.
+fn peer(time: &ProgramTime, endpoints: &[(u8, &CStr, zext_link_carrier_t)]) -> z_owned_config_t {
+    let mut entries = vec![(Z_CONFIG_MODE_KEY, c"peer".to_owned())];
+    entries.extend(
+        endpoints
+            .iter()
+            .map(|(key, at, _)| (*key, (*at).to_owned())),
+    );
+    let mut cfg = config(time, &entries);
+    // SAFETY: a config made here, C strings, and a whole statement for each endpoint.
+    unsafe {
+        for (_, locator, carrier) in endpoints {
+            let mut settings: zext_link_settings_t = std::mem::zeroed();
+            settings.struct_size = std::mem::size_of::<zext_link_settings_t>();
+            zext_link_settings_default(&mut settings);
+            settings.carrier = *carrier;
+            let loan = z_config_loan_mut(&mut cfg);
+            let stated = zext_config_set_link_settings(loan, locator.as_ptr(), &settings);
+            assert_eq!(stated, Z_OK, "{locator:?}");
+        }
+    }
+    cfg
+}
 
 /// Samples pass both ways over each of the session's two links, and the program was asked to dial
 /// the one link and to listen on nothing. Turned red by an open refused for links on both stacks, a
@@ -22,6 +53,7 @@ use crate::streams::Streams;
 #[test]
 fn one_session_dials_over_the_programs_transport_and_listens_on_the_systems_sockets() {
     let _program = crate::programs::admit();
+    let time = ProgramTime::new();
     let streams = Streams::new();
     let carried = |mut cfg| {
         // SAFETY: a config made here.
@@ -29,25 +61,31 @@ fn one_session_dials_over_the_programs_transport_and_listens_on_the_systems_sock
         cfg
     };
     let far = Opened::of(
-        carried(peer(&[(
-            Z_CONFIG_LISTEN_KEY,
-            Streams::LOCATOR,
-            ZEXT_LINK_CARRIER_CONFIG,
-        )])),
-        "the peer over the program's transport",
-    );
-    let address = port::address();
-    let own_at = CString::new(format!("tcp/{address}:0")).expect("a locator");
-    let session = streams.next_session();
-    let both = Opened::of(
-        carried(peer(&[
-            (
-                Z_CONFIG_CONNECT_KEY,
+        carried(peer(
+            &time,
+            &[(
+                Z_CONFIG_LISTEN_KEY,
                 Streams::LOCATOR,
                 ZEXT_LINK_CARRIER_CONFIG,
-            ),
-            (Z_CONFIG_LISTEN_KEY, &own_at, ZEXT_LINK_CARRIER_SYSTEM),
-        ])),
+            )],
+        )),
+        "the peer over the program's transport",
+    );
+    let port = KeptPort::take();
+    let own_at = CString::new(format!("tcp/127.0.0.1:{}", port.port())).expect("a locator");
+    let session = streams.next_session();
+    let both = Opened::of(
+        carried(peer(
+            &time,
+            &[
+                (
+                    Z_CONFIG_CONNECT_KEY,
+                    Streams::LOCATOR,
+                    ZEXT_LINK_CARRIER_CONFIG,
+                ),
+                (Z_CONFIG_LISTEN_KEY, &own_at, ZEXT_LINK_CARRIER_SYSTEM),
+            ],
+        )),
         "the session over both stacks",
     );
     assert_eq!(
@@ -58,10 +96,11 @@ fn one_session_dials_over_the_programs_transport_and_listens_on_the_systems_sock
         (1, 0),
         "the dials and the listeners the program was asked for"
     );
-    let port = port::of_listener_at(address);
-    let bound = CString::new(format!("tcp/{address}:{port}")).expect("a locator");
     let near = Opened::of(
-        peer(&[(Z_CONFIG_CONNECT_KEY, &bound, ZEXT_LINK_CARRIER_CONFIG)]),
+        peer(
+            &time,
+            &[(Z_CONFIG_CONNECT_KEY, &own_at, ZEXT_LINK_CARRIER_CONFIG)],
+        ),
         "the session that dials its listener",
     );
 

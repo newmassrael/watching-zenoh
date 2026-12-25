@@ -9,7 +9,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::datagram_tests::{frame_carrying, push, sender_space, udp_packet};
+use crate::agg::tests::undeclare_kexpr;
+use crate::datagram_tests::{frame_carrying, push, sender_space, tcp_packet, udp_packet};
 use crate::exchange::tests::declare_kexpr;
 use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
 use crate::field_values_tests::{declarations, pose};
@@ -17,6 +18,7 @@ use crate::fields_json::RowCoordinates;
 use crate::filter::Filter;
 use crate::link::{FlowKey, LINKTYPE_ETHERNET};
 use crate::segment_row_tests::piece;
+use crate::selection_since_tests::framed;
 use crate::{Dissection, DissectionLimits, E2eMemory};
 
 /// How many messages the list keeps.
@@ -62,6 +64,8 @@ impl RowCoordinates for Handle {
 /// One flow under a ceiling, and the values door asked of it.
 struct Tap {
     d: Dissection,
+    /// Where the next segment begins, for a flow that is a TCP stream.
+    stream: Option<u32>,
     packets: usize,
     values: ValuesMemory,
     judge: E2eMemory,
@@ -69,11 +73,16 @@ struct Tap {
 
 impl Tap {
     fn new() -> Self {
+        Self::under(DissectionLimits {
+            frames_per_flow: Some(KEPT),
+            ..DissectionLimits::default()
+        })
+    }
+
+    fn under(limits: DissectionLimits) -> Self {
         Self {
-            d: Dissection::with_limits(DissectionLimits {
-                frames_per_flow: Some(KEPT),
-                ..DissectionLimits::default()
-            }),
+            d: Dissection::with_limits(limits),
+            stream: None,
             packets: 0,
             values: ValuesMemory::new(),
             judge: E2eMemory::new(),
@@ -82,13 +91,16 @@ impl Tap {
 
     /// One record alone in a Frame, from the low end.
     fn send(&mut self, record: &[u8]) {
-        let packet = udp_packet(
-            [10, 0, 0, 1],
-            43210,
-            [10, 0, 0, 2],
-            7447,
-            &frame_carrying(record),
-        );
+        let message = frame_carrying(record);
+        let packet = match &mut self.stream {
+            Some(seq) => {
+                let unit = framed(&message);
+                let at = *seq;
+                *seq += unit.len() as u32;
+                tcp_packet(at, &unit)
+            }
+            None => udp_packet([10, 0, 0, 1], 43210, [10, 0, 0, 2], 7447, &message),
+        };
         self.d.push_packet_at(
             LINKTYPE_ETHERNET,
             self.packets,
@@ -365,6 +377,211 @@ fn a_new_selector_of_the_other_doors_knows_the_key_a_gone_row_declared() {
             "step {step}: {doc}"
         );
     }
+}
+
+/// An id declared anew in a row the ceiling takes before any door reads it: the
+/// rows after it are read under the new key by the doors that go on, by the ones
+/// that begin, and never under the key those that go on had read. The ceiling
+/// falls right before the declaration, right after it, and further on; it is a
+/// flow's own or the capture's, and the flow is of datagrams or a stream.
+#[test]
+fn a_declaration_a_ceiling_took_unread_names_the_rows_after_it() {
+    let text = declarations().replace("\ndemo/pose=", "\ndemo/*=");
+    let of_the_flow = DissectionLimits {
+        frames_per_flow: Some(KEPT),
+        ..DissectionLimits::default()
+    };
+    let of_the_capture = DissectionLimits {
+        frames_total: Some(KEPT),
+        ..DissectionLimits::default()
+    };
+    let taps = [
+        (of_the_flow, None),
+        (of_the_flow, Some(1000)),
+        (of_the_capture, None),
+        (of_the_capture, Some(1000)),
+    ];
+    for (poses, (limits, stream)) in (KEPT - 1..KEPT + 3).flat_map(|n| taps.map(|tap| (n, tap))) {
+        let mut tap = Tap {
+            stream,
+            ..Tap::under(limits)
+        };
+        let mut census = crate::CensusMemory::new();
+        let mut said = crate::selection_json::SelectionMemories::default();
+        let picks = Filter::parse("key == demo/b").expect("parses");
+        // The rows the values door reads under `name` and all it writes, and those
+        // a selection of the second key picks. The censuses are asserted here.
+        let mut read = |tap: &mut Tap, name: &str, census: &mut crate::CensusMemory| {
+            let through = tap.packets as u64;
+            let values = tap.ask(&text, "1", 0, through);
+            let selection = crate::selection_json::selection_since_json_coordinated(
+                &tap.d,
+                &picks,
+                None,
+                &Handle::of(&tap.d),
+                crate::selection_json::SelectionWindow {
+                    after_seq: 0,
+                    through_seq: through,
+                },
+                said.for_selector("key == demo/b", None),
+            );
+            let went_on =
+                crate::census_json::census_json_where_resumable(&tap.d, &Filter::any(), census);
+            let begun = crate::census_json::census_json_where(&tap.d, &Filter::any());
+            for doc in [&went_on, &begun] {
+                assert!(doc.contains("\"unresolved\":[]"), "{poses} poses: {doc}");
+                assert!(
+                    doc.contains(&alloc::format!("\"{name}\"")),
+                    "{poses} poses: {doc}"
+                );
+            }
+            assert!(!values.contains("keyexpr_unresolved"), "{values}");
+            (
+                keys(&values)
+                    .iter()
+                    .filter(|key| key.trim_matches('"') == name)
+                    .count(),
+                keys(&values).len(),
+                selection.matches("\"selected\":\"yes\"").count(),
+            )
+        };
+        tap.send(&declare_kexpr(7, "demo/a"));
+        tap.pose(1);
+        assert_eq!(read(&mut tap, "demo/a", &mut census), (1, 1, 0));
+        tap.send(&declare_kexpr(7, "demo/b"));
+        for x in 0..poses {
+            tap.pose(x as i64 + 2);
+        }
+        let held = poses.min(KEPT);
+        assert_eq!(
+            read(&mut tap, "demo/b", &mut census),
+            (held, held, held),
+            "{poses} poses after the declaration"
+        );
+    }
+}
+
+/// `DeclKexpr`: bind `id` to `suffix` after what the id `base` names.
+fn declare_alias(id: u64, base: u16, suffix: &'static str) -> Vec<u8> {
+    wz_codecs::lent::Declare {
+        body: wz_codecs::lent::DeclareVariant::CodecZenohDeclKexpr(wz_codecs::lent::DeclKexpr {
+            header: wz_session_core::wire_const::D_MID_KEXPR
+                | wz_session_core::wire_const::FLAG_D_N,
+            id,
+            keyexpr: sender_space(base, Some(suffix)),
+            extensions: Default::default(),
+        }),
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
+
+/// What makes an id name another key, or none, does so for the rows after it,
+/// whether its row is held or a ceiling took it unread: another id's key and more,
+/// an id nothing declared, and a withdrawal.
+#[test]
+fn an_id_a_ceiling_took_unread_names_what_it_was_made_to_and_never_what_it_had() {
+    let text = declarations().replace("\ndemo/pose=", "\ndemo/*=");
+    let cases: [(&[Vec<u8>], Option<&str>); 3] = [
+        (
+            &[declare_kexpr(5, "demo"), declare_alias(7, 5, "/b")],
+            Some("\"demo/b\""),
+        ),
+        (&[declare_alias(7, 99, "/b")], None),
+        (&[undeclare_kexpr(7)], None),
+    ];
+    for (case, (made, name)) in cases.into_iter().enumerate() {
+        for poses in [2, KEPT, KEPT + 3] {
+            let mut tap = Tap::new();
+            tap.send(&declare_kexpr(7, "demo/a"));
+            tap.pose(1);
+            let first = tap.ask(&text, "1", 0, 2);
+            assert_eq!(keys(&first), ["\"demo/a\""], "{first}");
+            for record in made {
+                tap.send(record);
+            }
+            let from = tap.packets as u64;
+            for x in 0..poses {
+                tap.pose(x as i64 + 2);
+            }
+            let through = tap.packets as u64;
+            let held = poses.min(KEPT);
+            // Going on, and begun by another selector.
+            for selector in ["", "kind == put"] {
+                let doc = tap.ask_of(&text, selector, "1", (from, through));
+                let unknown = doc.matches("keyexpr_unresolved").count();
+                match name {
+                    Some(name) => {
+                        assert_eq!(keys(&doc), alloc::vec![name; held], "case {case}: {doc}");
+                        assert_eq!(unknown, 0, "case {case}: {doc}");
+                    }
+                    None => assert_eq!(unknown, held, "case {case}, {poses} poses: {doc}"),
+                }
+                assert!(!doc.contains("demo/a"), "case {case}: {doc}");
+            }
+        }
+    }
+}
+
+/// How many declarations of gone rows the lists keep.
+fn declarations_kept(d: &Dissection) -> usize {
+    d.taken_ids()
+        .map(|taken| taken.declarations_from(0).len())
+        .sum()
+}
+
+/// An id declared again and again while no door reads: what is kept of the gone
+/// rows does not grow with them. A reader that stopped before an id was withdrawn
+/// does not read it under the key it had, though that word is kept no more.
+#[test]
+fn a_reader_left_far_behind_reads_an_id_withdrawn_since_as_unknown() {
+    let text = declarations().replace("\ndemo/pose=", "\ndemo/*=");
+    let mut tap = Tap::new();
+    tap.send(&declare_kexpr(7, "demo/a"));
+    tap.pose(1);
+    assert_eq!(keys(&tap.ask(&text, "1", 0, 2)), ["\"demo/a\""]);
+    tap.send(&undeclare_kexpr(7));
+    let mut most = 0;
+    for step in 0..1_000 {
+        tap.send(&declare_kexpr(8, ["demo/b", "demo/c"][step % 2]));
+        most = most.max(declarations_kept(&tap.d));
+    }
+    assert!((200..=300).contains(&most), "{most} declarations were kept");
+    let withdrawn = tap.d.taken_ids().any(|taken| taken.left_out().produced > 2);
+    assert!(withdrawn, "the withdrawal is kept no more");
+    for x in 0..KEPT {
+        tap.pose(x as i64 + 2);
+    }
+    let after = tap.packets as u64;
+    let doc = tap.ask(&text, "1", after - KEPT as u64, after);
+    assert_eq!(doc.matches("keyexpr_unresolved").count(), KEPT, "{doc}");
+    assert!(!doc.contains("demo/a"), "{doc}");
+    tap.send(&declare_kexpr(7, "demo/d"));
+    tap.pose(9);
+    let doc = tap.ask(&text, "1", after, after + 2);
+    assert_eq!(keys(&doc), ["\"demo/d\""], "{doc}");
+}
+
+/// The rows a consumer lets go of with their containers say what they declared as
+/// the rows of a ceiling do, and it is kept to what the rows held can read.
+#[test]
+fn a_declaration_let_go_of_with_its_container_names_the_rows_after_it() {
+    let text = declarations().replace("\ndemo/pose=", "\ndemo/*=");
+    let mut tap = Tap::under(DissectionLimits::default());
+    tap.send(&declare_kexpr(7, "demo/a"));
+    tap.pose(1);
+    assert_eq!(keys(&tap.ask(&text, "1", 0, 2)), ["\"demo/a\""]);
+    for step in 0..1_000 {
+        tap.send(&declare_kexpr(8, ["demo/b", "demo/c"][step % 2]));
+    }
+    tap.send(&declare_kexpr(7, "demo/b"));
+    let from = tap.packets;
+    tap.pose(2);
+    let released = tap.d.release_containers(1, from);
+    assert_eq!(released.messages, from as u64);
+    assert!(declarations_kept(&tap.d) <= 4, "one or two for each id");
+    let doc = tap.ask(&text, "1", from as u64, from as u64 + 1);
+    assert_eq!(keys(&doc), ["\"demo/b\""], "{doc}");
 }
 
 /// Two readers of one handle, each its own paths, selector and cursor, asked in
