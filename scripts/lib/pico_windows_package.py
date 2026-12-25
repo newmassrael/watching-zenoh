@@ -4934,15 +4934,17 @@ def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str, licensing: Lic
     dst.write_text(text if licensing is None else licensed_text(text, licensing), encoding="utf-8", newline="")
 
 
-def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licensing: Licensing) -> None:
+def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licensing: Licensing,
+                    numbers: capi_headers.Numbers | None = None) -> None:
     """Copy a text of wz's own the package carries as a program reads it (a header), written in wz's
     default names, with the package's names in it (`named_text`), so it names no file the package
     does not carry, its licence tags with the package's (`licensed_text`), and each note's revision
-    written in (`capi_headers.shipped_text`)."""
+    written in (`capi_headers.shipped_text`), numbered by `numbers` where a caller copying many reads
+    the registers once for them all."""
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
     try:
-        text = capi_headers.shipped_text(src)
+        text = capi_headers.shipped_text(src, numbers=numbers)
     except capi_headers.Unshippable as err:
         raise Refusal(f"{src.name} cannot be packaged: {err}") from err
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -4977,11 +4979,12 @@ def stage_headers(stage: pathlib.Path, naming: Naming, licensing: Licensing) -> 
     """The headers a package carries but its `config.h`, written under `stage`'s `include` in `naming`'s
     names and with `licensing`'s licence tags: zenoh-pico's and wz's own (`EXT_HEADER`,
     `SPI_HEADER`, the headers of `EXT_DIR`)."""
+    numbers = capi_headers.Numbers(ROOT)
     stage_pico_headers(PICO_TREE, stage / "include")
-    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing)
-    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing)
+    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing, numbers)
+    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing, numbers)
     for src in sorted(EXT_DIR.glob("*.h")):
-        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming, licensing)
+        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming, licensing, numbers)
 
 
 def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
@@ -10106,6 +10109,21 @@ def selftest() -> int:
                "its own, their includes of the zext/ headers kept",
                kept.read_bytes() == src.read_bytes()
                and named.read_bytes() == b'/* Part of pinned_ext.h; pinned_pico.dll */\n#include "zext/api.h"\n')
+        # Red where a staging reads the registers for each header it copies.
+        readings: list[pathlib.Path] = []
+        record_numbers = abi_register.record_numbers
+
+        def counted_numbers(*given: object) -> dict:
+            readings.append(src)
+            return record_numbers(*given)
+
+        abi_register.record_numbers = counted_numbers
+        try:
+            stage_headers(pathlib.Path(tmp) / "staged-once", Naming(), licensing)
+        finally:
+            abi_register.record_numbers = record_numbers
+        expect(f"the headers one staging copies are numbered by one reading of the registers ({len(readings)})",
+               len(readings) == 1)
         # A Windows checkout's sources end their lines with CRLF (`core.autocrlf`): what the package
         # carries of them keeps those line ends, renamed or not.
         crlf = pathlib.Path(tmp) / "src" / "crlf.h"

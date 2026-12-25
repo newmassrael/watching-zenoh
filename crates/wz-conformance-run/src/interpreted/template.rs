@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use super::codec;
+use super::record_of;
 use super::source::{attribute, elements, is, numbered, only, required, Node, Source};
 use super::value::{Datum, Field, Type};
 
@@ -60,7 +60,7 @@ impl Template {
         let of = required(source.root(), "type")?;
         let alias = of.strip_prefix("record:");
         let alias = alias.ok_or_else(|| format!("is over {of}, which is no message"))?;
-        let codec = codec(&source.import(alias)?.path)?;
+        let record = record_of(&source.import(alias)?.path)?;
         let (parameters, matchers): (Vec<_>, Vec<_>) = source
             .body()
             .into_iter()
@@ -78,9 +78,10 @@ impl Template {
             source,
             parameters: &parameters,
         };
-        let root = reading.matcher(root, &Type::Record(codec.record()), false)?;
+        let name = record.name.clone();
+        let root = reading.matcher(root, &Type::Record(record), false)?;
         Ok(Template {
-            record: codec.name().to_string(),
+            record: name,
             parameters,
             root,
         })

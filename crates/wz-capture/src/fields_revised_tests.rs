@@ -120,7 +120,7 @@ pub(crate) fn init_wire(zid: &[u8]) -> Vec<u8> {
 }
 
 /// The text of the array under `key`, brackets included.
-fn array_of<'a>(doc: &'a str, key: &str) -> &'a str {
+pub(crate) fn array_of<'a>(doc: &'a str, key: &str) -> &'a str {
     let at = doc
         .find(&alloc::format!("\"{key}\":["))
         .unwrap_or_else(|| panic!("no {key} in {doc}"))
@@ -387,7 +387,7 @@ fn framed(message: &[u8]) -> Vec<u8> {
 
 /// The document with its `revised` list emptied, for comparing a document that
 /// wrote rows again with the plain one, which never does.
-fn without_revised(doc: &str) -> String {
+pub(crate) fn without_revised(doc: &str) -> String {
     let list = array_of(doc, "revised");
     doc.replacen(&alloc::format!("\"revised\":{list}"), "\"revised\":[]", 1)
 }

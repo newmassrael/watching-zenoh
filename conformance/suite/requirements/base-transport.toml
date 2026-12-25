@@ -590,6 +590,63 @@ sources = [
 ]
 
 [[requirement]]
+id = "B-CLOSE-3"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+A node that closes a transport of its own accord sends a Close of reason generic on each of its
+links, and nothing after it.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/transport/close.rs` @ `2) at any time to arbitrarily close the transport with the corresponding zenoh node.`',
+    '`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = tu.close(close::reason::GENERIC).await;`',
+]
+issue = '''
+The definition gives the message and when it is sent, not the reason of a close no error causes,
+which is the pinned implementation's. The flag S differs between implementations: the pinned one
+leaves it clear and closes link by link, and zenoh-pico sets it
+(`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `return _z_unicast_send_close(ztu, reason, false);`).
+On a session of one link both end the session.
+'''
+
+[[requirement]]
+id = "B-CLOSE-4"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+What a node took to send on a link before it was asked to close, and did not drop by the
+message's congestion control, it sends before its Close.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/transport.rs` @ `p.push_transport_message(msg, Priority::Background);`',
+    '`io/zenoh-transport/src/unicast/universal/link.rs` @ `// Drain the transmission pipeline and write remaining bytes on the wire`',
+]
+issue = '''
+The definition does not order a Close after the data before it. The rule is the pinned
+implementation's, which queues the Close behind every priority and writes the queue out before it
+ends the link; zenoh-pico writes each message before the call that sends it returns.
+'''
+
+[[requirement]]
+id = "B-CLOSE-5"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "receiver"
+text = '''
+A node that reads a Close ends the link it came on, and with S set every link of the session. A
+session whose last link has ended is closed. The reason changes nothing of this.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/transport/close.rs` @ `If S==1 close the whole session, close only the link otherwise`',
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `fn handle_close(&self, link: &Link, _reason: u8, session: bool) -> ZResult<()> {`',
+]
+
+[[requirement]]
 id = "B-KA-1"
 strength = "MUST"
 kind = "dynamic"

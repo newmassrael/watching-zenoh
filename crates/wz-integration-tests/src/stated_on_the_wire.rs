@@ -109,19 +109,22 @@ pub fn read_batch(batch: &[u8], stated: &mut Stated) {
     }
 }
 
-/// What the start of a stream states: its batches are each behind their length in two bytes, the
-/// low one first. A batch the stream has not all of yet is left out.
+/// The batches of a stream, each behind its length in two bytes, the low one first. A batch the
+/// stream has not all of yet is left out.
+pub fn batches_of(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = stream;
+    std::iter::from_fn(move || {
+        let (length, after) = rest.split_first_chunk::<2>()?;
+        let (batch, after) = after.split_at_checked(usize::from(u16::from_le_bytes(*length)))?;
+        rest = after;
+        Some(batch)
+    })
+}
+
+/// What the start of a stream states.
 pub fn read_stream(stream: &[u8]) -> Stated {
     let mut stated = Stated::new();
-    let mut rest = stream;
-    while let Some((length, after)) = rest.split_first_chunk::<2>() {
-        let Some((batch, after)) = after.split_at_checked(usize::from(u16::from_le_bytes(*length)))
-        else {
-            break;
-        };
-        read_batch(batch, &mut stated);
-        rest = after;
-    }
+    batches_of(stream).for_each(|batch| read_batch(batch, &mut stated));
     stated
 }
 

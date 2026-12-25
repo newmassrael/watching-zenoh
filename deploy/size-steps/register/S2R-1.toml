@@ -1,0 +1,24 @@
+title = "a turn of the declarations holds one whole change"
+design = "docs/size/steps/session2-stack.md"
+section = "9.12"
+status = "branch"
+branch = "s2-replay-1225"
+change = "I8b625c48c1ca57cce082101c29fbb93f87ef5551"
+families = ["open-close", "declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# For the open of session 2 with one thread, 4,168 B at 04cb09da9b4 against 4,152. Frames there:
+# Replays::tell_owing 416 and write_owed 496, by about 70 to 110 and 80, an estimate: that form is the
+# measuring lane's to build. The images are read over 50cb40bbcc9, static RAM 0 in each; none of the
+# three keeps an account of what a peer was told, so none has the two frames.
+# Lines of product code: 110 added, 95 deleted.
+measured = ["nostd=-4", "pdef=-32", "api=-48"]
+estimate = [-50, 0]
+deletes = [
+    "the second whole Change of a walk, which held a key expression's message (write_owed)",
+    "the end of a transfer as a whole Change (Change::Final, Replay::take_end)",
+]
+adds = [
+    "KeyMessage, an id and a text",
+]
+after = ["RL-10"]

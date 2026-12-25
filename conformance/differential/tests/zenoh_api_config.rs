@@ -119,7 +119,8 @@ impl Drop for Files {
     }
 }
 
-const GOOD: &str = r#"{ mode: "router", id: "1234abcd", listen: { endpoints: ["tcp/127.0.0.1:7447"] } }"#;
+const GOOD: &str =
+    r#"{ mode: "router", id: "1234abcd", listen: { endpoints: ["tcp/127.0.0.1:7447"] } }"#;
 /// Deserializes and is not a valid configuration: a user without a password.
 const NOT_VALID: &str = r#"{ transport: { auth: { usrpwd: { user: "u" } } } }"#;
 
@@ -536,7 +537,11 @@ fn compare(group: &str, up: &[String], wz: &[String]) {
 #[test]
 fn from_json5_over_inputs_good_and_bad() {
     let (u, w) = (up::from_json5(), wz::from_json5());
-    assert!(u.iter().any(|l| l.contains("Err(The config was correctly deserialized")), "{u:#?}");
+    assert!(
+        u.iter()
+            .any(|l| l.contains("Err(The config was correctly deserialized")),
+        "{u:#?}"
+    );
     assert!(u.iter().any(|l| l.contains("Ok(mode=")), "{u:#?}");
     compare("from_json5", &u, &w);
 }
@@ -545,7 +550,10 @@ fn from_json5_over_inputs_good_and_bad() {
 fn from_file_over_the_files_a_user_hands_it() {
     let files = Files::new("file");
     let (u, w) = (up::from_file(&files), wz::from_file(&files));
-    assert!(u.iter().any(|l| l.starts_with("from_file ok.yaml: Ok(")), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l.starts_with("from_file ok.yaml: Ok(")),
+        "{u:#?}"
+    );
     compare("from_file", &u, &w);
 }
 
@@ -560,33 +568,53 @@ fn from_env_with_the_variable_unset_and_set() {
 #[test]
 fn keys_read_inserted_and_removed() {
     let (u, w) = (up::keys(), wz::keys());
-    assert!(u.iter().any(|l| l.starts_with("insert \"mode\" \"\\\"router\\\"\": Ok(")), "{u:#?}");
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("insert \"mode\" \"\\\"router\\\"\": Ok(")),
+        "{u:#?}"
+    );
     compare("keys", &u, &w);
 }
 
 #[test]
 fn the_items_of_an_array_by_their_id() {
     let (u, w) = (up::array_items(), wz::array_items());
-    assert!(u.iter().any(|l| l.starts_with("try_insert \"qos/network/id=item2\": Ok(true)")), "{u:#?}");
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("try_insert \"qos/network/id=item2\": Ok(true)")),
+        "{u:#?}"
+    );
     compare("array items", &u, &w);
 }
 
 #[test]
 fn serde_clone_display_and_default() {
-    compare("serde and display", &up::serde_clone_display(), &wz::serde_clone_display());
+    compare(
+        "serde and display",
+        &up::serde_clone_display(),
+        &wz::serde_clone_display(),
+    );
 }
 
 #[test]
 fn the_unstable_arm_deserializer_deref_and_from() {
     let (u, w) = (up::unstable_arm(), wz::unstable_arm());
-    assert!(u.iter().any(|l| l.starts_with("from_deserializer") && l.contains("Err(Ok(")), "{u:#?}");
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("from_deserializer") && l.contains("Err(Ok(")),
+        "{u:#?}"
+    );
     compare("unstable arm", &u, &w);
 }
 
 #[test]
 fn the_notifier_tells_its_subscribers() {
     let (u, w) = (up::notifier(), wz::notifier());
-    assert!(u.iter().any(|l| l.contains("subscriber 0 got [\"plugins/p/x\"]")), "{u:#?}");
+    assert!(
+        u.iter()
+            .any(|l| l.contains("subscriber 0 got [\"plugins/p/x\"]")),
+        "{u:#?}"
+    );
     compare("notifier", &u, &w);
 }
 
@@ -602,22 +630,27 @@ fn notifications_sent_from_several_threads() {
 /// reads when its documentation is built; a copy that differs by a byte would show another example.
 #[test]
 fn the_example_of_the_documentation_is_upstreams_file() {
-    let ours = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/wz-zenoh/DEFAULT_CONFIG.json5"))
-        .expect("the copy in the crate");
+    let ours = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/wz-zenoh/DEFAULT_CONFIG.json5"),
+    )
+    .expect("the copy in the crate");
     let home = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")))
         .expect("a cargo home");
     let mut found = None;
     for index in fs::read_dir(home.join("registry/src")).expect("the registry sources") {
-        let p = index.unwrap().path().join("zenoh-1.10.2/DEFAULT_CONFIG.json5");
+        let p = index
+            .unwrap()
+            .path()
+            .join("zenoh-1.10.2/DEFAULT_CONFIG.json5");
         if p.is_file() {
             found = Some(p);
             break;
         }
     }
-    let theirs = fs::read(found.expect("zenoh-1.10.2 in the registry, which up_zenoh builds from"))
-        .unwrap();
+    let theirs =
+        fs::read(found.expect("zenoh-1.10.2 in the registry, which up_zenoh builds from")).unwrap();
     assert_eq!(ours.len(), theirs.len(), "the copy differs in length");
     assert!(ours == theirs, "the copy differs in content");
 }
@@ -626,7 +659,10 @@ fn the_example_of_the_documentation_is_upstreams_file() {
 fn the_comparison_sees_a_config_that_differs() {
     let u = up::keys();
     let mut w = wz::keys();
-    let i = w.iter().position(|l| l.starts_with("get \"mode\"")).unwrap();
+    let i = w
+        .iter()
+        .position(|l| l.starts_with("get \"mode\""))
+        .unwrap();
     w[i] = format!("{} changed", w[i]);
     assert!(u.iter().zip(&w).any(|(x, y)| x != y));
     assert_ne!(up::keys(), up::array_items());

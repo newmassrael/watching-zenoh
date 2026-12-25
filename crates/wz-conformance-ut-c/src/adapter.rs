@@ -74,6 +74,7 @@ pub struct WzutSessionOpen {
     pub mode: u8,
     pub connect_to: *const c_char,
     pub listen_on: *const c_char,
+    pub max_message_size: i64,
 }
 
 /// `wzut_publisher_declare`.
@@ -405,6 +406,15 @@ fn c_optional_bytes<const N: usize>(value: &Option<SceBytes<N, Heap>>) -> WzutBy
     )
 }
 
+/// An optional number as the header has one, -1 when absent; `what` names it in a refusal.
+fn c_number(value: Option<u64>, what: &str) -> Result<i64, Failure> {
+    value.map_or(Ok(-1), |number| {
+        i64::try_from(number).map_err(|_| {
+            Failure::with_detail(TmpResult::InvalidArgument, &format!("{what}: past i64"))
+        })
+    })
+}
+
 fn c_flag(value: Option<bool>) -> i8 {
     value.map_or(-1, i8::from)
 }
@@ -462,6 +472,7 @@ impl Adapter for CAdapter {
             mode: request.session_mode as u8,
             connect_to: pointer_of(&connect_to),
             listen_on: pointer_of(&listen_on),
+            max_message_size: c_number(request.max_message_size, "max-message-size")?,
         };
         let (context, observer) = (self.functions.context, self.observer_pointer());
         Self::make(kind::SESSION, |out, detail| {
@@ -721,16 +732,11 @@ impl Adapter for CAdapter {
             return Err(Failure::unsupported());
         };
         let selector = c_text(request.selector.as_str())?;
-        let query_timeout_ms = request.query_timeout.map_or(Ok(-1), |ms| {
-            i64::try_from(ms).map_err(|_| {
-                Failure::with_detail(TmpResult::InvalidArgument, "a query timeout past i64")
-            })
-        })?;
         let get_request = WzutGet {
             selector: selector.as_ptr(),
             target: c_code(request.target.map(|t| t as u8)),
             consolidation: c_code(request.consolidation.map(|c| c as u8)),
-            query_timeout_ms,
+            query_timeout_ms: c_number(request.query_timeout, "query-timeout")?,
             payload: c_optional_bytes(&request.payload),
         };
         let (context, observer) = (self.functions.context, self.observer_pointer());
@@ -987,7 +993,7 @@ pub unsafe fn identity_of(
 mod tests {
     use super::*;
     use wz_conformance_ut::executor::{Executor, Lower, Upper, TMP_VERSION};
-    use wz_conformance_ut::tmp::tmp_lower_message::TmpLowerMessage;
+    use wz_conformance_ut::tmp::tmp_lower_pdu::TmpLowerPdu;
     use wz_conformance_ut::tmp::tmp_msg_command::TmpMsgCommandPayload;
     use wz_conformance_ut::tmp::tmp_msg_confirm::TmpMsgConfirmPayload;
     use wz_conformance_ut::tmp::tmp_msg_hello::TmpMsgHelloPayload;
@@ -996,7 +1002,7 @@ mod tests {
     use wz_conformance_ut::tmp::tmp_req_session_open_session_mode::TmpReqSessionOpenSessionMode;
     use wz_conformance_ut::tmp::tmp_req_session_zid::TmpReqSessionZidPayload;
     use wz_conformance_ut::tmp::tmp_request::TmpRequest;
-    use wz_conformance_ut::tmp::tmp_upper_message::TmpUpperMessage;
+    use wz_conformance_ut::tmp::tmp_upper_pdu::TmpUpperPdu;
 
     #[derive(Default)]
     struct Record {
@@ -1047,8 +1053,9 @@ mod tests {
             "?"
         };
         record(context).calls.push(format!(
-            "open {} {handle} {connect} {listen} {}",
+            "open {} {handle} {connect} {listen} {} {}",
             request.mode,
+            request.max_message_size,
             !observer.is_null()
         ));
         // SAFETY: the library's place for the entity.
@@ -1136,19 +1143,19 @@ mod tests {
         let adapter =
             CAdapter::new(functions, identity(), Arc::new(Observer::new(4))).expect("an adapter");
         let mut executor = Executor::new(adapter);
-        let hello = TmpLowerMessage::Hello(TmpMsgHelloPayload {
+        let hello = TmpLowerPdu::Hello(TmpMsgHelloPayload {
             tmp_version: TMP_VERSION,
             suite: text("zenoh"),
         });
         assert!(matches!(
             executor.receive(&hello),
-            TmpUpperMessage::HelloReply(_)
+            TmpUpperPdu::HelloReply(_)
         ));
         executor
     }
 
     fn command(number: u64, request: TmpRequest<Heap>) -> Lower {
-        TmpLowerMessage::Command(TmpMsgCommandPayload {
+        TmpLowerPdu::Command(TmpMsgCommandPayload {
             sequence_number: number,
             request,
         })
@@ -1159,12 +1166,13 @@ mod tests {
             session_mode: TmpReqSessionOpenSessionMode::Peer,
             connect_to: Some(text("tcp/127.0.0.1:7447")),
             listen_on: None,
+            max_message_size: None,
         })
     }
 
     fn confirm(upper: Upper) -> TmpMsgConfirmPayload<Heap> {
         match upper {
-            TmpUpperMessage::Confirm(confirm) => confirm,
+            TmpUpperPdu::Confirm(confirm) => confirm,
             other => panic!("not a confirm: {other:?}"),
         }
     }
@@ -1187,13 +1195,36 @@ mod tests {
         let mut executor = executor(functions(context));
         let opened = confirm(executor.receive(&command(1, open_request())));
         assert_eq!((opened.result, opened.handle), (TmpResult::Ok, Some(1)));
-        let reset = TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number: 2 });
+        let reset = TmpLowerPdu::Reset(TmpMsgResetPayload { sequence_number: 2 });
         assert_eq!(confirm(executor.receive(&reset)).result, TmpResult::Ok);
         drop(executor);
         // SAFETY: made by `Box::into_raw` above, and no function is called after.
         let record = unsafe { Box::from_raw(context) };
-        assert_eq!(record.calls, ["open 1 1 tcp/127.0.0.1:7447 - true"]);
+        assert_eq!(record.calls, ["open 1 1 tcp/127.0.0.1:7447 - -1 true"]);
         assert_eq!(record.released, [(kind::SESSION, 0x1001)]);
+    }
+
+    #[test]
+    fn the_largest_message_is_the_programs_and_one_past_the_header_never_reaches_it() {
+        let context = Box::into_raw(Box::<Record>::default());
+        let mut executor = executor(functions(context));
+        let mut open_with = |number, most| {
+            let TmpRequest::SESSIONOPEN(mut asked) = open_request() else {
+                unreachable!("an open");
+            };
+            asked.max_message_size = Some(most);
+            confirm(executor.receive(&command(number, TmpRequest::SESSIONOPEN(asked))))
+        };
+        assert_eq!(open_with(1, 2000).result, TmpResult::Ok);
+        let refused = open_with(2, u64::MAX);
+        assert_eq!(
+            (refused.result, detail(&refused)),
+            (TmpResult::InvalidArgument, "max-message-size: past i64")
+        );
+        drop(executor);
+        // SAFETY: made by `Box::into_raw` above, and no function is called after.
+        let record = unsafe { Box::from_raw(context) };
+        assert_eq!(record.calls, ["open 1 1 tcp/127.0.0.1:7447 - 2000 true"]);
     }
 
     #[test]
@@ -1266,7 +1297,7 @@ mod tests {
         let refused = confirm(executor.receive(&command(2, close)));
         assert_eq!(refused.result, TmpResult::Unsupported);
         // The session is still the executor's: a reset takes it back.
-        let reset = TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number: 3 });
+        let reset = TmpLowerPdu::Reset(TmpMsgResetPayload { sequence_number: 3 });
         assert_eq!(confirm(executor.receive(&reset)).result, TmpResult::Ok);
         drop(executor);
         // SAFETY: made by `Box::into_raw` above, and no function is called after.

@@ -27,7 +27,7 @@ use std::{
 use zenoh_result::ZResult;
 
 use crate::api::handlers::{
-    callback::{refuse_a_wait_in_a_callback, Callback},
+    callback::{wait_for, Callback},
     IntoHandler, API_DATA_RECEPTION_CHANNEL_SIZE,
 };
 
@@ -92,8 +92,8 @@ impl<T> FifoChannelHandler<T> {
     /// Wait for an incoming value from the channel associated with this receiver, returning an
     /// error if all senders have been dropped.
     pub fn recv(&self) -> ZResult<T> {
-        refuse_a_wait_in_a_callback("a blocking receive")?;
-        self.0.recv().map_err(Into::into)
+        let received = wait_for(RECEIVE, || arrived(&self.0), || self.0.recv().ok())?;
+        received.ok_or_else(|| flume::RecvError::Disconnected.into())
     }
 
     /// Wait for an incoming value from the channel associated with this receiver, returning an
@@ -101,8 +101,12 @@ impl<T> FifoChannelHandler<T> {
     ///
     /// If the deadline has expired, this will return [`None`].
     pub fn recv_deadline(&self, deadline: Instant) -> ZResult<Option<T>> {
-        refuse_a_wait_in_a_callback("a blocking receive")?;
-        match self.0.recv_deadline(deadline) {
+        let received = wait_for(
+            RECEIVE,
+            || arrived(&self.0).map(|value| value.ok_or(flume::RecvTimeoutError::Disconnected)),
+            || self.0.recv_deadline(deadline),
+        )?;
+        match received {
             Ok(value) => Ok(Some(value)),
             Err(flume::RecvTimeoutError::Timeout) => Ok(None),
             Err(err) => Err(err.into()),
@@ -114,8 +118,12 @@ impl<T> FifoChannelHandler<T> {
     ///
     /// If the timeout has expired, this will return [`None`].
     pub fn recv_timeout(&self, duration: Duration) -> ZResult<Option<T>> {
-        refuse_a_wait_in_a_callback("a blocking receive")?;
-        match self.0.recv_timeout(duration) {
+        let received = wait_for(
+            RECEIVE,
+            || arrived(&self.0).map(|value| value.ok_or(flume::RecvTimeoutError::Disconnected)),
+            || self.0.recv_timeout(duration),
+        )?;
+        match received {
             Ok(value) => Ok(Some(value)),
             Err(flume::RecvTimeoutError::Timeout) => Ok(None),
             Err(err) => Err(err.into()),
@@ -127,10 +135,10 @@ impl<T> FifoChannelHandler<T> {
     ///
     /// # Panics
     ///
-    /// Each step of it panics inside a callback of the cooperative engine, which runs on the
-    /// thread the step would wait for; [`Self::try_iter`] does not wait.
+    /// A step of it that would wait panics inside a callback of the cooperative engine where
+    /// [`Self::recv`] is refused; [`Self::try_iter`] does not wait.
     pub fn iter(&self) -> Iter<'_, T> {
-        Iter(self.0.iter())
+        Iter(&self.0)
     }
 
     /// A non-blocking iterator over the values received on the channel that finishes iteration when
@@ -195,7 +203,7 @@ impl<'a, T> IntoIterator for &'a FifoChannelHandler<T> {
     type IntoIter = Iter<'a, T>;
 
     fn into_iter(self) -> Self::IntoIter {
-        Iter(self.0.iter())
+        Iter(&self.0)
     }
 }
 
@@ -205,30 +213,46 @@ impl<T> IntoIterator for FifoChannelHandler<T> {
 
     /// Creates a self-owned but semantically equivalent alternative to [`FifoChannelHandler::iter`].
     fn into_iter(self) -> Self::IntoIter {
-        IntoIter(self.0.into_iter())
+        IntoIter(self.0)
     }
 }
 
 /// An iterator over the msgs received from a channel.
 #[derive(Debug)]
-pub struct Iter<'a, T>(flume::Iter<'a, T>);
+pub struct Iter<'a, T>(&'a flume::Receiver<T>);
 
 impl<T> Iterator for Iter<'_, T> {
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
-        refuse_a_blocking_step();
-        self.0.next()
+        step(self.0)
     }
 }
 
-/// A blocking step of an iteration, refused where a receive is: an iterator cannot return the
-/// error, and ending the iteration would tell the program the channel ended, so it panics with
-/// the reason, as a wait that would never return is a fault of the program and not of the data.
-fn refuse_a_blocking_step() {
-    if let Err(refused) = refuse_a_wait_in_a_callback("a blocking iteration") {
-        panic!("{refused}");
+/// What a receive that blocks is called where it is refused.
+pub(super) const RECEIVE: &str = "a blocking receive";
+
+/// What `receiver` answers with no wait: a value, `Some(None)` once all senders have been dropped,
+/// and `None` where a receive would wait.
+fn arrived<T>(receiver: &flume::Receiver<T>) -> Option<Option<T>> {
+    match receiver.try_recv() {
+        Ok(value) => Some(Some(value)),
+        Err(flume::TryRecvError::Disconnected) => Some(None),
+        Err(flume::TryRecvError::Empty) => None,
     }
+}
+
+/// A blocking step of an iteration over `receiver`, refused where a receive is: an iterator cannot
+/// return the error, and ending the iteration would tell the program the channel ended, so it
+/// panics with the reason, as a wait nothing would end is a fault of the program and not of the
+/// data.
+fn step<T>(receiver: &flume::Receiver<T>) -> Option<T> {
+    wait_for(
+        "a blocking iteration",
+        || arrived(receiver),
+        || receiver.recv().ok(),
+    )
+    .unwrap_or_else(|refused| panic!("{refused}"))
 }
 
 /// A non-blocking iterator over the msgs received from a channel.
@@ -263,14 +287,13 @@ impl<T> ExactSizeIterator for Drain<'_, T> {
 
 /// An owned iterator over the msgs received from a channel.
 #[derive(Debug)]
-pub struct IntoIter<T>(flume::IntoIter<T>);
+pub struct IntoIter<T>(flume::Receiver<T>);
 
 impl<T> Iterator for IntoIter<T> {
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
-        refuse_a_blocking_step();
-        self.0.next()
+        step(&self.0)
     }
 }
 

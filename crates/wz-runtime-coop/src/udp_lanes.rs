@@ -300,6 +300,15 @@ where
         }
     }
 
+    // As its device: a lane's packets carry the mark its port's socket was given.
+    #[cfg(feature = "link-socket-place")]
+    fn mark_packets(&self, class: u32) -> Option<Result<bool, S::Error>> {
+        match self {
+            Self::Own(socket) => socket.mark_packets(class),
+            Self::Lane { .. } => Some(Ok(true)),
+        }
+    }
+
     // A lane's end is the address the node answers its peer from, on the port's port.
     fn local(&self) -> SocketAddr {
         match self {

@@ -1171,3 +1171,32 @@ V1 is first: where every caller of `dispatch_record` can take the pinned form, i
 dispatch of a lent Request (`dispatch_lent`, `fire_lent_query`), which reads the pinned one's rules. The size of `PinnedQuery` on
 the target is to be read before its saving is stated. The answer's send below the queryable is
 another lane's.
+
+### 9.12 S2R-1: a turn of the declarations holds one whole change
+
+The open of session 2 with one thread peaks where the declarations already standing are told to the link that came up.
+At `04cb09da9b4` it is 4,168 B **M**, 16 over the limit of 4,152, and on main `0db17f6ad93` 4,200 **M**. Two frames of
+that chain, as the measuring lane read them **M**, and what lay in them **R**:
+
+| frame | bytes | what lay in it past its own work |
+| --- | ---: | --- |
+| `Replays::tell_owing` | 416 | the end of the transfer, held as a whole `Change` for the one id it says |
+| `write_owed` | 496 | two whole `Change`s: the one it hands, and the key expression's message beside it |
+
+A `Change` is 104 B with the parts of a group, of liveliness and of a link's key forms **M**. A key expression's message is
+an id and a text, 24 B **M** by the test that holds it, and the end of a transfer says nothing the send does not know.
+
+So the message beside a change is a `KeyMessage`, in a walk and where a made row is told straight to a face. The end of a
+transfer is what `send_change` sends when it is given no change, and `Change::Final` is gone. About 80 B leave `write_owed`
+and 70 to 110 `tell_owing` **E**: the frames of this step are not read, for the form of one thread is the measuring lane's to
+build. `Replays::tell_made` still reads the key's change and the entity's whole, one beside the other.
+
+**The images** over main `50cb40bbcc9` **M**: nostd -4, pdef -32, api -48, RAM 0. None of the three has the chain: each
+tells a change as it is made and keeps no account of what a peer was told, so the bytes are the kind that left `Change`.
+
+| | lines added, comments among them | deleted |
+| --- | ---: | ---: |
+| S2R-1, product | 110 | 95 |
+| S2R-1, tests | 37 | 26 |
+
+No body stands beside the ones it replaces, and nothing is held at run time that was not.

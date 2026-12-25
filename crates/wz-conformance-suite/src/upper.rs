@@ -23,8 +23,8 @@ use crate::answer::RUST_API;
 use crate::ats::{selection_of, AtsFile};
 use crate::structure::{Configuration, End, LinkKind, Purpose, Role, Structure};
 use crate::{
-    answer, answer_cited, configured_by_default, AnswerFile, AnswerKind, Catalogue, CitedAnswers,
-    PicsAnswer, PicsItem, Selection, Statement, Suite,
+    answer, answer_cited, configured_by_default, resolve, AnswerFile, AnswerKind, Catalogue,
+    CitedAnswers, PicsAnswer, PicsItem, Selection, Statement, Suite,
 };
 
 /// The format name and the one version of `upper-testers.toml` this module reads.
@@ -222,6 +222,27 @@ pub fn pics_of(
         .find(|(file, _)| *file == of.file)
         .ok_or_else(|| format!("{}: {} is no answer file", tester.id, of.file))?;
     answer_cited(&suite.pics, answers).map(Some)
+}
+
+/// The number the library of the upper tester `tester` answers the PICS item `item` with, as a
+/// session nobody configures has it: what a test of the library itself holds it to.
+///
+/// Refused: an upper tester the suite has not, a library it has no PICS answers of, and an item
+/// whose answer is no number.
+pub fn number_answered(tester: &str, item: &str) -> Result<u64, String> {
+    let file = UpperTesterFile::committed()?;
+    let of = file
+        .tester(tester)
+        .ok_or_else(|| format!("{tester} is no upper tester"))?;
+    let suite = Suite::committed()?;
+    let pics =
+        pics_of(&suite, of)?.ok_or_else(|| format!("{tester}: its library has no PICS answers"))?;
+    match resolve(&suite.pics, &pics, &configured_by_default()?)?.get(item) {
+        Some(PicsAnswer::Value(value)) => value
+            .parse()
+            .map_err(|_| format!("{tester}: {item} is {value}, which is no number")),
+        other => Err(format!("{tester}: {item} is answered {other:?}")),
+    }
 }
 
 fn support(pics: &BTreeMap<String, PicsAnswer>) -> impl Fn(&str) -> Option<bool> + '_ {
@@ -461,8 +482,8 @@ impl Count {
         }
     }
 
-    /// The values the PICS answers give, each with what holds it: the messages that state it, or
-    /// nothing but the source it was read from.
+    /// The values the PICS answers give, each with what holds it: the messages that state it, what
+    /// the implementations do that shows it, or nothing but the source it was read from.
     fn values(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
@@ -471,9 +492,13 @@ impl Count {
         )?;
         self.head(f, "PICS value | held to")?;
         for item in &self.values {
-            let held = match item.stated_in.as_slice() {
-                [] => "nothing sent: read from the source".to_owned(),
-                messages => messages.join(", "),
+            let held = match (item.stated_in.as_slice(), &item.shown_by) {
+                ([], Some(shown_by)) => match &item.shown_of {
+                    Some(one) => format!("of {one}, {shown_by}; of the others, the source"),
+                    None => shown_by.clone(),
+                },
+                ([], None) => "nothing sent: read from the source".to_owned(),
+                (messages, _) => messages.join(", "),
             };
             write!(f, "| {} | {held} |", item.id)?;
             for at in 0..self.file.testers.len() {
@@ -617,8 +642,9 @@ fn worded(name: &str) -> String {
 /// says a result of it, a refusal of the library with its reason; what a tester reads some row
 /// says, and what a row says some tester reads; a tester that is written names a fixture of its own
 /// and one that is not names none; a tester has PICS answers or says why its library has none;
-/// every library the suite has PICS answers of has a tester; and no upper tester refuses, as what
-/// its library has no place for, a request the PICS answers say the library has.
+/// every library the suite has PICS answers of has a tester; what a PICS item is `shown_of` is an
+/// implementation some tester is above; and no upper tester refuses, as what its library has no
+/// place for, a request the PICS answers say the library has.
 pub fn check_upper_testers(
     suite: &Suite,
     structure: &Structure,
@@ -700,6 +726,17 @@ pub fn check_upper_testers(
             (Some(_), Some(_)) => {
                 out.push(format!("{id}: has PICS answers, and a reason to have none"));
             }
+        }
+    }
+    for item in &suite.pics.items {
+        let Some(one) = &item.shown_of else {
+            continue;
+        };
+        if !file.testers.iter().any(|t| t.implementation == *one) {
+            out.push(format!(
+                "{}: is shown of {one}, which no tester is above",
+                item.id
+            ));
         }
     }
     let wz = AnswerFile::committed_wz()?;
@@ -1150,19 +1187,91 @@ mod tests {
             "{printed}"
         );
         let sent = "Open, Join | 10000 (X-IUT-LEASE) | 10000 (X-IUT-LEASE) | 10000 | 10000 |";
-        let read = "nothing sent: read from the source | 4 (X-IUT-KA-PER-LEASE) |";
         assert!(
             row("T-LEASE").any(|rest| rest.starts_with(&format!("{sent} unanswered |"))),
             "{printed}"
         );
-        assert!(
-            row("T-KA-PER-LEASE").any(|rest| rest.starts_with(read)),
-            "{printed}"
-        );
+        let of_one = |rest: &str| {
+            rest.starts_with("of wz, ")
+                && rest.contains("; of the others, the source | 4 (X-IUT-KA-PER-LEASE) |")
+        };
+        assert!(row("T-KA-PER-LEASE").any(of_one), "{printed}");
+        let shown = |rest: &str| {
+            rest.starts_with("a message of that length delivered")
+                && rest.contains(" | 1073741824 (X-IUT-FRAG-MAX) | ")
+                && rest.contains(" | 4096 | ")
+        };
+        assert!(row("T-FRAG-MAX").any(shown), "{printed}");
         let why = "zenoh-pico-integration has no PICS answers: ";
         assert!(printed.lines().any(|line| line.starts_with(why)));
         count.ats.purposes.clear();
         assert_eq!(runs(&count, "wz-zenoh"), none);
+    }
+
+    #[test]
+    fn a_value_nothing_sent_holds_is_said_to_be_read_from_the_source() {
+        let mut suite = Suite::committed().unwrap();
+        let items = suite.pics.items.iter_mut();
+        for item in items.filter(|item| item.id == "T-KA-PER-LEASE") {
+            (item.shown_by, item.shown_of) = (None, None);
+        }
+        let count = Count::new(
+            &suite,
+            Structure::committed().unwrap(),
+            AtsFile::committed().unwrap(),
+            UpperTesterFile::committed().unwrap(),
+        )
+        .unwrap();
+        let read = "| T-KA-PER-LEASE | nothing sent: read from the source | 4 (";
+        let printed = count.to_string();
+        assert!(
+            printed.lines().any(|line| line.starts_with(read)),
+            "{printed}"
+        );
+    }
+
+    #[test]
+    fn what_a_value_is_shown_of_is_above_a_tester() {
+        let mut suite = Suite::committed().unwrap();
+        let shown = |suite: &Suite| {
+            let structure = Structure::committed().unwrap();
+            let file = UpperTesterFile::committed().unwrap();
+            check_upper_testers(suite, &structure, &file).unwrap()
+        };
+        assert_eq!(shown(&suite), [""; 0]);
+        let items = &mut suite.pics.items;
+        let item = items.iter_mut().find(|item| item.shown_of.is_some());
+        let item = item.expect("an item shown of one implementation");
+        item.shown_of = Some("wzz".to_string());
+        let owed = format!("{}: is shown of wzz, which no tester is above", item.id);
+        assert_eq!(shown(&suite), [owed]);
+    }
+
+    #[test]
+    fn a_library_answers_an_item_with_a_number() {
+        for (tester, per_lease) in [
+            ("wz-pico", 3),
+            ("zenoh-pico", 3),
+            ("wz-zenoh-c", 4),
+            ("wz-zenoh", 4),
+            ("zenoh", 4),
+        ] {
+            assert_eq!(number_answered(tester, "T-KA-PER-LEASE"), Ok(per_lease));
+        }
+        let refused = |tester: &str, item: &str| number_answered(tester, item).unwrap_err();
+        assert_eq!(refused("zenoh-x", "T-LEASE"), "zenoh-x is no upper tester");
+        assert_eq!(
+            refused("zenoh-pico-integration", "T-LEASE"),
+            "zenoh-pico-integration: its library has no PICS answers"
+        );
+        assert_eq!(
+            refused("wz-pico", "T-UNICAST"),
+            "wz-pico: T-UNICAST is answered Some(Support(true))"
+        );
+        assert_eq!(
+            refused("wz-pico", "T-NONE"),
+            "wz-pico: T-NONE is answered None"
+        );
     }
 
     #[test]

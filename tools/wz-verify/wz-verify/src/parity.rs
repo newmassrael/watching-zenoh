@@ -107,6 +107,10 @@ pub fn pairs(all: &'static [&'static dyn Gate], args: &[String]) -> Result<Pairs
 }
 
 /// `wz-verify parity ARGS`: print each pair's verdict; the exit code.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the threads run the scripts, whose reads no run here records"
+)]
 pub fn command(cx: &Context, all: &'static [&'static dyn Gate], args: &[String]) -> u8 {
     let pairs = match pairs(all, args) {
         Ok(pairs) => pairs,

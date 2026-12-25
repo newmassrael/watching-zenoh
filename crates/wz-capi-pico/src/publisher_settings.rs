@@ -19,8 +19,8 @@
 
 use crate::encoding_parts::{parts_of, zext_encoding_parts_t};
 use crate::locality::z_locality_t;
-use crate::publication::{zext_retry_t, QosBytes, StatedQos, QOS_KNOWN};
-use crate::pubsub::{publisher_on, z_loaned_publisher_t, LiveSettings};
+use crate::publication::{zext_retry_t, QosBytes, QOS_KNOWN};
+use crate::pubsub::{publisher_on, z_loaned_publisher_t, LiveSettings, QosLevels};
 use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_OK};
 use crate::sized::{Out, SizedOut};
 use wz_session_core::locality::Locality;
@@ -190,21 +190,19 @@ fn changed(
     if settings.reserved != [0; 7] || settings.reserved_end != [0; 6] {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
-    let qos = StatedQos::of(
-        QosBytes {
-            stated: settings.stated,
-            congestion_control: settings.congestion_control,
-            priority: settings.priority,
-            reliability: settings.reliability,
-            is_express: settings.is_express,
-        },
-        SETTINGS_KNOWN,
-    )?;
+    let stated = QosBytes {
+        stated: settings.stated,
+        congestion_control: settings.congestion_control,
+        priority: settings.priority,
+        reliability: settings.reliability,
+        is_express: settings.is_express,
+    }
+    .levels(SETTINGS_KNOWN)?;
     // A member the program's struct ends before cannot be stated: it was read as zero.
     if settings.stated & past(settings.struct_size) != 0 {
         return Err(Z_EINVAL);
     }
-    let mut levels = qos.laid_over(live.levels);
+    let mut levels = QosLevels::of_bits(stated.over(live.levels.to_bits()));
     if settings.stated & ZEXT_QOS_DESTINATION != 0 {
         let destination = match z_locality_t::from(settings.allowed_destination) {
             crate::locality::Z_LOCALITY_ANY => Locality::Any,
@@ -389,7 +387,6 @@ mod tests {
     use crate::publication::{
         ZEXT_QOS_CONGESTION_CONTROL, ZEXT_QOS_EXPRESS, ZEXT_QOS_PRIORITY, ZEXT_QOS_RELIABILITY,
     };
-    use crate::pubsub::QosLevels;
     use crate::result::Z_ERR_NULL;
     use wz_session_core::qos::Priority;
 

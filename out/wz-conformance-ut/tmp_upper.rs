@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 534a28231cc8ed3afd84823625305e840f1ae7eefb92fcafedb1aef389c0bed7
+// source-hash: 077ec6651be44605270f1e4cc012b0d2dc8780b37c1e4790653021306035cefd
 // source: tmp_upper.scxml
 // SCE-MAP: tmp_upper.scxml:11 :: _forge_body
 
@@ -19,7 +19,7 @@ sce_forge_runtime::with_alloc! {
     use sce_forge_runtime::codec::VecSink;
 }
 
-use super::tmp_upper_message;
+use super::tmp_upper_pdu;
 use super::tmp_msg_hello_reply;
 use super::tmp_pics;
 use super::tmp_result;
@@ -33,49 +33,49 @@ use super::tmp_ind_reply;
 use super::tmp_ind_reply_end;
 use super::tmp_msg_observations_lost;
 
-/// Read one value of the union `tmp_upper_message` from `c`: a map of exactly one entry,
+/// Read one value of the union `tmp_upper_pdu` from `c`: a map of exactly one entry,
 /// judged for its count before its key is read, keyed by a case's variant
 /// name, whose value is the case's record or a map of no field it declares.
-fn decode_union_tmp_upper_message(c: &mut SceCursor<'_>) -> Result<tmp_upper_message::TmpUpperMessage::<::sce_forge_runtime::portable::Inline>, CodecError> {
+fn decode_union_tmp_upper_pdu(c: &mut SceCursor<'_>) -> Result<tmp_upper_pdu::TmpUpperPdu::<::sce_forge_runtime::portable::Inline>, CodecError> {
     match cbor::read_variant(c, &["hello_reply", "confirm", "indication", "observations_lost"])? {
-        0 => Ok(tmp_upper_message::TmpUpperMessage::HelloReply(decode_record_tmp_msg_hello_reply(c)?)),
-        1 => Ok(tmp_upper_message::TmpUpperMessage::Confirm(decode_record_tmp_msg_confirm(c)?)),
-        2 => Ok(tmp_upper_message::TmpUpperMessage::Indication(decode_record_tmp_msg_indication(c)?)),
-        3 => Ok(tmp_upper_message::TmpUpperMessage::ObservationsLost(decode_record_tmp_msg_observations_lost(c)?)),
+        0 => Ok(tmp_upper_pdu::TmpUpperPdu::HelloReply(decode_record_tmp_msg_hello_reply(c)?)),
+        1 => Ok(tmp_upper_pdu::TmpUpperPdu::Confirm(decode_record_tmp_msg_confirm(c)?)),
+        2 => Ok(tmp_upper_pdu::TmpUpperPdu::Indication(decode_record_tmp_msg_indication(c)?)),
+        3 => Ok(tmp_upper_pdu::TmpUpperPdu::ObservationsLost(decode_record_tmp_msg_observations_lost(c)?)),
         _ => Err(CodecError::CborUnknownVariant),
     }
 }
 
-/// Write one value of the union `tmp_upper_message`: the map of one entry its case's
+/// Write one value of the union `tmp_upper_pdu`: the map of one entry its case's
 /// variant name keys, then the case's record or the empty map.
-fn encode_union_tmp_upper_message<S: SceSink + ?Sized>(w: &mut S, value: &tmp_upper_message::TmpUpperMessage::<::sce_forge_runtime::portable::Inline>) -> Result<(), S::Error> {
+fn encode_union_tmp_upper_pdu<S: SceSink + ?Sized>(w: &mut S, value: &tmp_upper_pdu::TmpUpperPdu::<::sce_forge_runtime::portable::Inline>) -> Result<(), S::Error> {
     match value {
-        tmp_upper_message::TmpUpperMessage::HelloReply(record) => {
+        tmp_upper_pdu::TmpUpperPdu::HelloReply(record) => {
             cbor::write_variant(w, "hello_reply")?;
             encode_record_tmp_msg_hello_reply(w, record)
         }
-        tmp_upper_message::TmpUpperMessage::Confirm(record) => {
+        tmp_upper_pdu::TmpUpperPdu::Confirm(record) => {
             cbor::write_variant(w, "confirm")?;
             encode_record_tmp_msg_confirm(w, record)
         }
-        tmp_upper_message::TmpUpperMessage::Indication(record) => {
+        tmp_upper_pdu::TmpUpperPdu::Indication(record) => {
             cbor::write_variant(w, "indication")?;
             encode_record_tmp_msg_indication(w, record)
         }
-        tmp_upper_message::TmpUpperMessage::ObservationsLost(record) => {
+        tmp_upper_pdu::TmpUpperPdu::ObservationsLost(record) => {
             cbor::write_variant(w, "observations_lost")?;
             encode_record_tmp_msg_observations_lost(w, record)
         }
     }
 }
 
-/// Refuse a value of `tmp_upper_message` whose case's record has no encoding.
-fn check_union_tmp_upper_message(value: &tmp_upper_message::TmpUpperMessage::<::sce_forge_runtime::portable::Inline>) -> Result<(), CodecError> {
+/// Refuse a value of `tmp_upper_pdu` whose case's record has no encoding.
+fn check_union_tmp_upper_pdu(value: &tmp_upper_pdu::TmpUpperPdu::<::sce_forge_runtime::portable::Inline>) -> Result<(), CodecError> {
     match value {
-        tmp_upper_message::TmpUpperMessage::HelloReply(_) => Ok(()),
-        tmp_upper_message::TmpUpperMessage::Confirm(record) => check_record_tmp_msg_confirm(record),
-        tmp_upper_message::TmpUpperMessage::Indication(record) => check_record_tmp_msg_indication(record),
-        tmp_upper_message::TmpUpperMessage::ObservationsLost(_) => Ok(()),
+        tmp_upper_pdu::TmpUpperPdu::HelloReply(_) => Ok(()),
+        tmp_upper_pdu::TmpUpperPdu::Confirm(record) => check_record_tmp_msg_confirm(record),
+        tmp_upper_pdu::TmpUpperPdu::Indication(record) => check_record_tmp_msg_indication(record),
+        tmp_upper_pdu::TmpUpperPdu::ObservationsLost(_) => Ok(()),
     }
 }
 
@@ -1199,7 +1199,7 @@ fn encode_record_tmp_msg_observations_lost<S: SceSink + ?Sized>(w: &mut S, recor
 #[derive(Debug, Clone, PartialEq)]
 pub struct TmpUpper {
     /// Map key 0, required.
-    pub pdu: tmp_upper_message::TmpUpperMessage::<::sce_forge_runtime::portable::Inline>,
+    pub pdu: tmp_upper_pdu::TmpUpperPdu::<::sce_forge_runtime::portable::Inline>,
 }
 
 /// What the codec's wire is written through, as every codec has: a map's value
@@ -1217,7 +1217,7 @@ impl TmpUpper {
     pub fn decode(cursor: &mut SceCursor<'_>) -> Result<Self, CodecError> {
         let mut c = *cursor;
         let count = cbor::read_map_len(&mut c)?;
-        let mut pdu: Option<tmp_upper_message::TmpUpperMessage::<::sce_forge_runtime::portable::Inline>> = None;
+        let mut pdu: Option<tmp_upper_pdu::TmpUpperPdu::<::sce_forge_runtime::portable::Inline>> = None;
         for _ in 0..count {
             match cbor::read_uint(&mut c)? {
                 0 => {
@@ -1225,7 +1225,7 @@ impl TmpUpper {
                     if pdu.is_some() {
                         return Err(CodecError::CborDuplicateKey);
                     }
-                    pdu = Some(decode_union_tmp_upper_message(&mut c)?);
+                    pdu = Some(decode_union_tmp_upper_pdu(&mut c)?);
                 }
                 _ => cbor::skip(&mut c)?,
             }
@@ -1269,17 +1269,17 @@ impl TmpUpper {
 /// ([`TmpUpper::encode_form`]).
 pub trait TmpUpperSource {
     /// The entry with key 0, required.
-    fn pdu(&self) -> &tmp_upper_message::TmpUpperMessage::<::sce_forge_runtime::portable::Inline>;
+    fn pdu(&self) -> &tmp_upper_pdu::TmpUpperPdu::<::sce_forge_runtime::portable::Inline>;
 }
 
 impl<T: TmpUpperSource + ?Sized> TmpUpperSource for &T {
-    fn pdu(&self) -> &tmp_upper_message::TmpUpperMessage::<::sce_forge_runtime::portable::Inline> {
+    fn pdu(&self) -> &tmp_upper_pdu::TmpUpperPdu::<::sce_forge_runtime::portable::Inline> {
         (**self).pdu()
     }
 }
 
 impl TmpUpperSource for TmpUpper {
-    fn pdu(&self) -> &tmp_upper_message::TmpUpperMessage::<::sce_forge_runtime::portable::Inline> {
+    fn pdu(&self) -> &tmp_upper_pdu::TmpUpperPdu::<::sce_forge_runtime::portable::Inline> {
         &self.pdu
     }
 }
@@ -1301,8 +1301,8 @@ impl TmpUpper {
         cbor::write_map_head(w, count)?;
         let v = src.pdu();
         cbor::write_uint(w, 0)?;
-        check_union_tmp_upper_message(v)?;
-        encode_union_tmp_upper_message(w, v)?;
+        check_union_tmp_upper_pdu(v)?;
+        encode_union_tmp_upper_pdu(w, v)?;
         Ok(())
     }
 

@@ -599,10 +599,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut no_room: DroppedOn,
         mut pass: LaterPass<'_>,
     ) -> PassesEnded {
+        #[cfg(all(test, feature = "std"))]
+        if let Some(found_none) = self.takes.found_no_room.take() {
+            found_none();
+        }
         // The faces that hold the send back behind a topology list are written it and asked again,
-        // before a sender that waits for no room is refused.
+        // before a sender that waits for no room is refused: where another thread wrote the list
+        // since the pass found it owed, none is left to write, and the link has the room the send
+        // was held back from.
         #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
-        if self.tell_lists(&no_room) {
+        if self.tell_lists(&no_room) || (self.waits_for_no_room() && self.gossips()) {
             let mut found = DroppedOn::none(mark);
             pass.call(false, &Again::outside_the_lines(no_room), &mut found);
             no_room = found;

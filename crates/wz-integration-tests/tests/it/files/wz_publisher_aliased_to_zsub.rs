@@ -46,8 +46,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    read_captured, wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary, PortReservation,
-    Z_SUB_INIT_TIMEOUT,
+    read_captured, wait_for_substring, wz_ap_demo_binary_with, zenoh_pico_cli_binary,
+    PortReservation, Z_SUB_INIT_TIMEOUT,
 };
 
 // No cooperative form (docs/design/tokio-engine-exit.md, T9, demo-legs-coop): the cooperative
@@ -65,7 +65,7 @@ use wz_integration_tests::common::{
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo + zenoh-pico CLI); Layer E runs via --ignored"]
 fn wz_publisher_aliased_round_trip_against_zenoh_pico_z_sub() {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     let z_sub = zenoh_pico_cli_binary("z_sub");
     let port_res = PortReservation::pick();
     let port = port_res.port();

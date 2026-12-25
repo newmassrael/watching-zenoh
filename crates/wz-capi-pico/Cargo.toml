@@ -2616,6 +2616,8 @@ base64 = "0.22"
 # tests, from the crate that names no engine: a test build of this crate must not link the tokio
 # runtime (`wz-runtime-tokio` refuses to be built beside the lent-only selectors `os-host` names).
 wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }
+# What the conformance suite's PICS answers this library with, which a test holds a session to.
+wz-conformance-suite = { path = "../wz-conformance-suite" }
 # The datagram socket the engine's scout asks by (`udp_link::DatagramSocket`), which the scouting
 # group the tests stand up answers (`src/scout_world.rs`).
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false }

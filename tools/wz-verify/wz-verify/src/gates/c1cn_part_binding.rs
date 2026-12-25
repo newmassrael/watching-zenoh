@@ -18,7 +18,7 @@
 //! nothing.
 //!
 //! A sharded census lists units and judges nothing: a member's population and its legs may lie in
-//! two shards, so its verdict is the join's (`WZ_C1CN_PART=join`, `nondefault-tests-gate.sh
+//! two shards, so its verdict is the join's (`WZ_C1CN_PART=join`, `nondefault-tests-census.sh
 //! --census-join`), which reads every shard's units. So, when a census job has more than one
 //! shard, it names where its units go (`WZ_CENSUS_OUT`) and hands that directory on with
 //! `actions/upload-artifact` under `if: always()`, so a shard that failed still hands on what it

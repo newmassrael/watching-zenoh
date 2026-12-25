@@ -42,9 +42,7 @@ use wz_session_core::peer_target::PeerTargetError;
 #[cfg(feature = "publication-targets")]
 use wz_session_core::peer_target::{TargetNodes, TargetNodesError};
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
-use wz_session_core::qos::{CongestionControl, Priority};
-#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
-use wz_session_core::reliability::Reliability;
+use wz_session_core::qos::StatedLevels;
 #[cfg(any(
     feature = "publication-options",
     feature = "publisher-metadata",
@@ -508,16 +506,6 @@ pub struct zext_publisher_delete_options_t {
     pub reserved_targets_mode: [u8; 7],
 }
 
-/// The QoS a write or a publisher's settings state, each member `None` where nothing is stated.
-#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct StatedQos {
-    congestion_control: Option<CongestionControl>,
-    priority: Option<Priority>,
-    is_express: Option<bool>,
-    reliability: Option<Reliability>,
-}
-
 /// The QoS members of a struct a program sized, as the bytes it holds them in: the values of
 /// zenoh-pico's enums, and a byte for a `bool`.
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
@@ -532,85 +520,42 @@ pub(crate) struct QosBytes {
 }
 
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
-impl StatedQos {
-    /// The members `bytes` states, or the code a stated one answers: `ZEXT_ERR_UNSUPPORTED` for a
+impl QosBytes {
+    /// The levels these state, or the code a stated one answers: `ZEXT_ERR_UNSUPPORTED` for a
     /// bit outside `known`, the bits the struct has a member for, and `Z_EINVAL` for a value the
     /// member's zenoh-pico enum does not name. Bits of `known` past [`QOS_KNOWN`] are the
     /// caller's to read.
-    pub(crate) fn of(bytes: QosBytes, known: u32) -> Result<Self, ZResult> {
-        let stated = bytes.stated;
+    pub(crate) fn levels(self, known: u32) -> Result<StatedLevels, ZResult> {
+        let stated = self.stated;
         if stated & !known != 0 {
             return Err(ZEXT_ERR_UNSUPPORTED);
         }
         let named = |bit: u32| stated & bit != 0;
         // Each member read by the conversion its zenoh-pico option field is read by.
         use crate::c_enum::PicoEnum;
-        let congestion_control = if named(ZEXT_QOS_CONGESTION_CONTROL) {
-            Some(crate::qos::congestion_of(PicoEnum::from(
-                bytes.congestion_control,
-            ))?)
-        } else {
-            None
-        };
-        let priority = if named(ZEXT_QOS_PRIORITY) {
-            Some(crate::qos::priority_of(PicoEnum::from(bytes.priority))?)
-        } else {
-            None
-        };
-        let reliability = if named(ZEXT_QOS_RELIABILITY) {
-            Some(crate::qos::reliability_of(PicoEnum::from(
-                bytes.reliability,
-            ))?)
-        } else {
-            None
-        };
-        Ok(Self {
-            congestion_control,
-            priority,
-            is_express: named(ZEXT_QOS_EXPRESS).then_some(bytes.is_express != 0),
-            reliability,
-        })
-    }
-
-    /// Lay the stated members over `opts`, where they lie, the others left as they are.
-    #[cfg(feature = "publication-options")]
-    fn apply(self, opts: &mut PublishOptions<'_>) {
-        if let Some(congestion_control) = self.congestion_control {
-            opts.set_congestion_control(congestion_control);
+        let mut levels = StatedLevels::NONE;
+        if named(ZEXT_QOS_CONGESTION_CONTROL) {
+            let congestion = crate::qos::congestion_of(PicoEnum::from(self.congestion_control))?;
+            levels = levels.with_congestion(congestion);
         }
-        if let Some(priority) = self.priority {
-            opts.set_priority(priority);
+        if named(ZEXT_QOS_PRIORITY) {
+            levels = levels.with_priority(crate::qos::priority_of(PicoEnum::from(self.priority))?);
         }
-        if let Some(is_express) = self.is_express {
-            opts.set_express(is_express);
+        if named(ZEXT_QOS_RELIABILITY) {
+            let reliability = crate::qos::reliability_of(PicoEnum::from(self.reliability))?;
+            levels = levels.with_reliability(reliability);
         }
-        if let Some(reliability) = self.reliability {
-            opts.reliability = reliability;
+        if named(ZEXT_QOS_EXPRESS) {
+            levels = levels.with_express(self.is_express != 0);
         }
-    }
-
-    /// `levels` with the stated members laid over them, the others as they were.
-    pub(crate) fn laid_over(self, levels: crate::pubsub::QosLevels) -> crate::pubsub::QosLevels {
-        crate::pubsub::QosLevels {
-            congestion_control: self.congestion_control.unwrap_or(levels.congestion_control),
-            priority: self.priority.unwrap_or(levels.priority),
-            is_express: self.is_express.unwrap_or(levels.is_express),
-            reliability: self.reliability.unwrap_or(levels.reliability),
-            destination: levels.destination,
-        }
-    }
-
-    /// Whether any member is stated.
-    #[cfg(feature = "publication-options")]
-    fn any(self) -> bool {
-        self != Self::default()
+        Ok(levels)
     }
 }
 
 /// What the program's options state, read and checked.
 #[cfg(feature = "publication-options")]
 struct Stated {
-    qos: StatedQos,
+    qos: StatedLevels,
     /// The node the write goes to alone.
     destination: Option<SessionZid>,
     /// The nodes the write goes to, all of them or none, or those reached.
@@ -630,16 +575,14 @@ impl Stated {
     /// # Safety
     /// The destination of `members` is null or a readable id, and its set null or that many.
     unsafe fn of(members: &WriteMembers) -> Result<Self, ZResult> {
-        let qos = StatedQos::of(
-            QosBytes {
-                stated: members.qos.stated,
-                congestion_control: members.qos.congestion_control,
-                priority: members.qos.priority,
-                reliability: members.qos.reliability,
-                is_express: members.qos.is_express,
-            },
-            QOS_KNOWN,
-        )?;
+        let qos = QosBytes {
+            stated: members.qos.stated,
+            congestion_control: members.qos.congestion_control,
+            priority: members.qos.priority,
+            reliability: members.qos.reliability,
+            is_express: members.qos.is_express,
+        }
+        .levels(QOS_KNOWN)?;
         // SAFETY: the caller's: a readable id or null.
         let destination = match unsafe { members.destination.as_ref() } {
             Some(id) => Some(node_of(id)?),
@@ -1281,12 +1224,7 @@ impl WriteStatements {
         Self {
             #[cfg(feature = "publication-options")]
             stated: Ok(Stated {
-                qos: StatedQos {
-                    congestion_control: None,
-                    priority: None,
-                    is_express: None,
-                    reliability: None,
-                },
+                qos: StatedLevels::NONE,
                 destination: None,
                 #[cfg(feature = "publication-targets")]
                 targets: None,
@@ -1673,24 +1611,18 @@ impl WriteStatements {
         }
     }
 
-    /// The levels the write rides by where it states any, laid over `levels`, those its entity
-    /// sends every write with; none for a write that states none, which rides by those and reads
-    /// none of them here.
-    pub(crate) fn own_levels(
-        &self,
-        levels: impl FnOnce() -> crate::pubsub::QosLevels,
-    ) -> wz_session_core::qos::OwnLevels {
+    /// The levels the write rides by where it states any, laid over those of the word `bits`, which
+    /// its entity sends every write with; none for a write that states none, which rides by those.
+    pub(crate) fn own_levels(&self, bits: u32) -> wz_session_core::qos::OwnLevels {
         #[cfg(feature = "publication-options")]
-        {
-            let qos = self.stated.as_ref().ok().map(|stated| stated.qos);
-            let qos = qos.filter(|qos| qos.any());
-            wz_session_core::qos::OwnLevels::of(qos.map(|qos| qos.laid_over(levels())))
+        if let Ok(Stated { qos, .. }) = &self.stated {
+            if qos.any() {
+                return wz_session_core::qos::OwnLevels::of_bits(qos.over(bits));
+            }
         }
         #[cfg(not(feature = "publication-options"))]
-        {
-            let _ = (self, levels);
-            wz_session_core::qos::OwnLevels::NONE
-        }
+        let _ = (self, bits);
+        wz_session_core::qos::OwnLevels::NONE
     }
 
     /// The node the write goes to alone; `None` for every node.
@@ -3135,6 +3067,8 @@ mod members {
 mod tests {
     use super::*;
     use wz_session_core::policy::{TargetedPublication, TargetedQuery};
+    use wz_session_core::qos::{CongestionControl, Priority};
+    use wz_session_core::reliability::Reliability;
 
     /// Put options of this build's size with `stated` and the QoS members set as given.
     fn stating(stated: u32, congestion: u8, priority: u8, reliability: u8) -> zext_put_options_t {
@@ -3615,7 +3549,7 @@ mod tests {
             destination: wz_session_core::locality::Locality::Remote,
         };
         assert_eq!(
-            stated.own_levels(|| of_entity).get(),
+            stated.own_levels(of_entity.to_bits()).get(),
             Some(crate::pubsub::QosLevels {
                 priority: Priority::from_wire(2),
                 is_express: true,
@@ -3625,7 +3559,7 @@ mod tests {
         );
         assert_eq!(
             WriteStatements::none()
-                .own_levels(|| unreachable!("a write that states none reads none"))
+                .own_levels(of_entity.to_bits())
                 .get(),
             None,
             "a write that states none rides by its entity's"

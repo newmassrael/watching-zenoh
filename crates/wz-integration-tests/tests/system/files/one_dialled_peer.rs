@@ -27,7 +27,7 @@ pub fn send(link: &mut TcpStream, message: &[u8]) {
 }
 
 /// Read one message of a stream link and answer it with `reply`.
-fn answer(link: &mut TcpStream, reply: &[u8]) {
+pub fn answer(link: &mut TcpStream, reply: &[u8]) {
     let mut len = [0; 2];
     link.read_exact(&mut len).expect("the length of a message");
     let mut message = vec![0; usize::from(u16::from_le_bytes(len))];
@@ -50,17 +50,22 @@ fn dialled(listener: &TcpListener) -> Option<TcpStream> {
     }
 }
 
-/// The link of the session `program` opens to `listener`: its dial, and its handshake answered. The
-/// end of a program that never dialled is the error.
-pub fn session_of(program: &mut Child, listener: &TcpListener) -> Result<TcpStream, ExitStatus> {
-    let mut link = until("the program's dial, or its end", || {
+/// The dial of `program` to `listener`; the end of a program that never dialled is the error.
+pub fn dial_of(program: &mut Child, listener: &TcpListener) -> Result<TcpStream, ExitStatus> {
+    until("the program's dial, or its end", || {
         dialled(listener).map(Ok).or_else(|| {
             let ended = program
                 .try_wait()
                 .expect("the program is this test's child");
             ended.map(Err)
         })
-    })?;
+    })
+}
+
+/// The link of the session `program` opens to `listener`: its dial, and its handshake answered. The
+/// end of a program that never dialled is the error.
+pub fn session_of(program: &mut Child, listener: &TcpListener) -> Result<TcpStream, ExitStatus> {
+    let mut link = dial_of(program, listener)?;
     answer(
         &mut link,
         &craft_initack_wire_with_caps(&[0xC0, 0x01], SN_RES, BATCH),
@@ -70,7 +75,7 @@ pub fn session_of(program: &mut Child, listener: &TcpListener) -> Result<TcpStre
 }
 
 /// What the ended `program` printed.
-fn printed(program: &mut Child) -> String {
+pub fn printed(program: &mut Child) -> String {
     let mut stdout = String::new();
     program
         .stdout

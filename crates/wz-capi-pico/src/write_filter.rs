@@ -501,7 +501,7 @@ impl FilterOn<'_> {
     /// pico's matching status of the filter's entity: whether what the filter counts has a match
     /// (`!_z_write_filter_active`).
     pub(crate) fn matches(self) -> bool {
-        !self.engine.is_closed() && !self.filter.active(self.engine)
+        !self.filter.active(self.engine)
     }
 
     /// What the filter answers link by link (`wz_capi_port::SessionApi::write_filter_links`): `None` from an

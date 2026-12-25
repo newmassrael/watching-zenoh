@@ -41,9 +41,11 @@
 use crate::resource_snapshot::{bucket_of, interval_between, is_skew, MessageReading, MAX_BUCKETS};
 
 // The 64-bit word as `hlc` takes it.
-#[cfg(feature = "no_std")]
+#[cfg(feature = "model")]
+use crate::atomic::AtomicU64;
+#[cfg(all(feature = "no_std", not(feature = "model")))]
 use crate::atomic64::AtomicU64;
-#[cfg(not(feature = "no_std"))]
+#[cfg(not(any(feature = "no_std", feature = "model")))]
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering;
 
@@ -144,7 +146,6 @@ mod tests {
 
     use super::*;
     use crate::resource_snapshot::MessageStats;
-    use std::sync::atomic::AtomicU32;
 
     struct Rng(u64);
 
@@ -216,44 +217,56 @@ mod tests {
         );
     }
 
-    /// Four threads read a shared clock, one microsecond a reading, and observe. A thread can be
-    /// kept waiting between reading and storing, so its message is often behind the latest: skew.
-    /// Every message must be counted, and no span may reach a high bucket, because the whole run is
-    /// shorter than the skew limit and the clock moves by one a reading, so every real gap between
-    /// the latest messages is a few microseconds. A delayed receiver counted as an interval would
-    /// show as a span of thousands.
-    #[test]
-    fn under_several_threads_every_message_is_counted_and_a_delayed_receiver_makes_no_tail() {
-        const THREADS: u32 = 4;
-        const PER_THREAD: u32 = 100_000;
-        let meter = IntervalMeter::<32>::new();
-        let clock = AtomicU32::new(1_000);
-        std::thread::scope(|scope| {
-            for _ in 0..THREADS {
-                scope.spawn(|| {
-                    for _ in 0..PER_THREAD {
+    /// Two receivers at one meter, in every schedule and every store each step may read that the
+    /// model checker searches.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
+        use std::sync::atomic::AtomicUsize as Seen;
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicU32;
+        use wz_host_sync::model::{check, scope};
+
+        /// Two threads read a shared clock, one microsecond a reading, and observe. A thread can be
+        /// kept between its reading and its store, so its message is behind the latest: skew.
+        /// Every message is counted, the intervals chain through the latest messages, so they add
+        /// up to no more than the clock moved, and none is longer than that. The CONTROLs are that
+        /// the search met a run with skew and one with none. Turned red by a latest message read
+        /// and written in two steps, or a delayed receiver counted as an interval, which shows as
+        /// a span the clock never made.
+        #[test]
+        fn two_receivers_count_every_message_and_a_delayed_one_makes_no_span() {
+            const MESSAGES: u64 = 4;
+            let runs = Arc::new([Seen::new(0), Seen::new(0)]);
+            let counted = Arc::clone(&runs);
+            check(move || {
+                let meter = IntervalMeter::<32>::new();
+                let clock = AtomicU32::new(1_000);
+                let receive = || {
+                    for _ in 0..MESSAGES / 2 {
                         meter.observe(clock.fetch_add(1, Ordering::Relaxed));
                     }
+                };
+                scope(|threads| {
+                    threads.spawn(receive);
+                    receive();
                 });
-            }
-        });
-        let reading = meter.reading();
-        assert_eq!(reading.messages, u64::from(THREADS * PER_THREAD));
-        let counted: u64 = reading.intervals.iter().sum();
-        assert!(
-            counted < reading.messages,
-            "the first message has no interval"
-        );
-        let high: u64 = reading.intervals[4..].iter().sum();
-        assert_eq!(
-            high, 0,
-            "a delayed receiver was counted as an interval: {reading:?}"
-        );
-        // Most messages are the latest when they are stored; the rest are skew.
-        assert!(
-            counted > reading.messages / 2,
-            "{counted} of {}",
-            reading.messages
-        );
+                let reading = meter.reading();
+                assert_eq!(reading.messages, MESSAGES);
+                let spans: u64 = reading.intervals.iter().sum();
+                assert!(spans < MESSAGES, "the first message has no interval");
+                assert!(reading.interval_sum_us < MESSAGES, "{reading:?}");
+                assert_eq!(
+                    reading.intervals[4..].iter().sum::<u64>(),
+                    0,
+                    "a delayed receiver was counted as an interval: {reading:?}"
+                );
+                counted[usize::from(spans + 1 < MESSAGES)].fetch_add(1, Ordering::Relaxed);
+            });
+            assert!(
+                runs.iter().all(|seen| seen.load(Ordering::Relaxed) > 0),
+                "CONTROL: a run with no skew and one with some: {runs:?}"
+            );
+        }
     }
 }

@@ -103,7 +103,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         flag: "WZ_DEPLOY_REPORT_REQUIRE",
-        test: "wz-session-core/tests/it/files/session_slot_pool_deploy.rs",
+        test: "wz-session-core/tests/system/files/session_slot_pool_deploy.rs",
         oracles: &[("program", "python3"), ("python-module", "yaml")],
     },
     Row {

@@ -420,3 +420,37 @@ fn a_group_is_not_asked_beside_the_peer_that_covers_the_key() {
         }
     });
 }
+
+/// A query is asked of no peer known to answer nothing on its key (`get-asks-answerers`), whatever
+/// target it states, and one that nobody can answer is over as it is asked. Built without the
+/// feature every peer is asked and each owes its Final. Turned red by a query that waits for the
+/// Final of a peer that declared no queryable, or one its key does not meet
+/// (`leave_out_the_silent`).
+#[test]
+fn a_query_is_asked_of_no_peer_known_to_answer_nothing() {
+    const ASKS_ALL: bool = cfg!(not(feature = "get-asks-answerers"));
+    each_seed(|seed| {
+        for target in [None, Some(QueryTarget::All)] {
+            let sim = Sim::new(seed);
+            let (listener, clients) = listener_of::<3>(&sim, |_| {});
+            let meets = responder(clients[0].holder(), MEETS, false);
+            let elsewhere = responder(clients[1].holder(), "demo/elsewhere/**", true);
+            sim.turns_to_rest();
+            let mut opts = remote_get();
+            opts.target = target;
+            let (issued, leg) = ask(&listener, ASKED, &opts, None);
+            assert_eq!(issued, Ok(if ASKS_ALL { 3 } else { 1 }), "{target:?}");
+            sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+            assert_eq!(leg.lock().unwrap().replies.len(), 1, "{target:?}");
+            assert_eq!(counts(&[meets, elsewhere]), [1, 0], "{target:?}");
+
+            let (issued, leg) = ask(&listener, "demo/nowhere", &opts, None);
+            assert_eq!(issued, Ok(if ASKS_ALL { 3 } else { 0 }), "{target:?}");
+            assert_eq!(
+                leg.lock().unwrap().ended,
+                !ASKS_ALL,
+                "{target:?}: a get nobody can answer is over before it returns"
+            );
+        }
+    });
+}

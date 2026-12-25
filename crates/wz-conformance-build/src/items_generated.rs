@@ -988,7 +988,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "write-filter-scope",
         "WZ_POLICY_WRITE_FILTER_SCOPE",
-        &["session", "link", "off"],
+        &["session", "link", "off", "peer-told"],
         "session",
     ),
     (
@@ -1386,7 +1386,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "establishment-failure",
         "WZ_POLICY_ESTABLISHMENT_FAILURE",
         &["close-with-reason", "fin"],
-        "fin",
+        "close-with-reason",
     ),
     (
         "link-activation",
@@ -1567,6 +1567,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ),
     ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-c", "held-faces"),
     ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh", "held-faces"),
+    ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh-c", "peer-told"),
+    ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh", "peer-told"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh", "on"),
     ("WZ_POLICY_AGGREGATE_FILTER_MATCH", "zenoh-c", "intersects"),
@@ -1645,16 +1647,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_INITIAL_PUSH_REMOTE", "zenoh", "north-bound-peer"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh-c", "close-with-reason"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh", "close-with-reason"),
-    (
-        "WZ_POLICY_ESTABLISHMENT_FAILURE",
-        "zenoh-c",
-        "close-with-reason",
-    ),
-    (
-        "WZ_POLICY_ESTABLISHMENT_FAILURE",
-        "zenoh",
-        "close-with-reason",
-    ),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh-c", "after-last-receipt"),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh", "after-last-receipt"),
     ("WZ_POLICY_ENDPOINT_PAIR_RULE", "zenoh-c", "zenoh"),

@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 33315145abc24e695b277944d3b2d2312e68e4b811b631dab40b5fcf360369a1
+// source-hash: 8d83d515662df1c793b042877376e512a95841af74dd3893cd2b8a13eb76520c
 // source: tmp_lower.scxml
 // SCE-MAP: tmp_lower.scxml:11 :: _forge_body
 
@@ -19,7 +19,7 @@ sce_forge_runtime::with_alloc! {
     use sce_forge_runtime::codec::VecSink;
 }
 
-use super::tmp_lower_message;
+use super::tmp_lower_pdu;
 use super::tmp_msg_hello;
 use super::tmp_msg_command;
 use super::tmp_request;
@@ -55,49 +55,49 @@ use super::tmp_msg_run_procedure;
 use super::tmp_compound;
 use super::tmp_proc_periodic_put;
 
-/// Read one value of the union `tmp_lower_message` from `c`: a map of exactly one entry,
+/// Read one value of the union `tmp_lower_pdu` from `c`: a map of exactly one entry,
 /// judged for its count before its key is read, keyed by a case's variant
 /// name, whose value is the case's record or a map of no field it declares.
-fn decode_union_tmp_lower_message(c: &mut SceCursor<'_>) -> Result<tmp_lower_message::TmpLowerMessage::<::sce_forge_runtime::portable::Inline>, CodecError> {
+fn decode_union_tmp_lower_pdu(c: &mut SceCursor<'_>) -> Result<tmp_lower_pdu::TmpLowerPdu::<::sce_forge_runtime::portable::Inline>, CodecError> {
     match cbor::read_variant(c, &["hello", "command", "reset", "run_procedure"])? {
-        0 => Ok(tmp_lower_message::TmpLowerMessage::Hello(decode_record_tmp_msg_hello(c)?)),
-        1 => Ok(tmp_lower_message::TmpLowerMessage::Command(decode_record_tmp_msg_command(c)?)),
-        2 => Ok(tmp_lower_message::TmpLowerMessage::Reset(decode_record_tmp_msg_reset(c)?)),
-        3 => Ok(tmp_lower_message::TmpLowerMessage::RunProcedure(decode_record_tmp_msg_run_procedure(c)?)),
+        0 => Ok(tmp_lower_pdu::TmpLowerPdu::Hello(decode_record_tmp_msg_hello(c)?)),
+        1 => Ok(tmp_lower_pdu::TmpLowerPdu::Command(decode_record_tmp_msg_command(c)?)),
+        2 => Ok(tmp_lower_pdu::TmpLowerPdu::Reset(decode_record_tmp_msg_reset(c)?)),
+        3 => Ok(tmp_lower_pdu::TmpLowerPdu::RunProcedure(decode_record_tmp_msg_run_procedure(c)?)),
         _ => Err(CodecError::CborUnknownVariant),
     }
 }
 
-/// Write one value of the union `tmp_lower_message`: the map of one entry its case's
+/// Write one value of the union `tmp_lower_pdu`: the map of one entry its case's
 /// variant name keys, then the case's record or the empty map.
-fn encode_union_tmp_lower_message<S: SceSink + ?Sized>(w: &mut S, value: &tmp_lower_message::TmpLowerMessage::<::sce_forge_runtime::portable::Inline>) -> Result<(), S::Error> {
+fn encode_union_tmp_lower_pdu<S: SceSink + ?Sized>(w: &mut S, value: &tmp_lower_pdu::TmpLowerPdu::<::sce_forge_runtime::portable::Inline>) -> Result<(), S::Error> {
     match value {
-        tmp_lower_message::TmpLowerMessage::Hello(record) => {
+        tmp_lower_pdu::TmpLowerPdu::Hello(record) => {
             cbor::write_variant(w, "hello")?;
             encode_record_tmp_msg_hello(w, record)
         }
-        tmp_lower_message::TmpLowerMessage::Command(record) => {
+        tmp_lower_pdu::TmpLowerPdu::Command(record) => {
             cbor::write_variant(w, "command")?;
             encode_record_tmp_msg_command(w, record)
         }
-        tmp_lower_message::TmpLowerMessage::Reset(record) => {
+        tmp_lower_pdu::TmpLowerPdu::Reset(record) => {
             cbor::write_variant(w, "reset")?;
             encode_record_tmp_msg_reset(w, record)
         }
-        tmp_lower_message::TmpLowerMessage::RunProcedure(record) => {
+        tmp_lower_pdu::TmpLowerPdu::RunProcedure(record) => {
             cbor::write_variant(w, "run_procedure")?;
             encode_record_tmp_msg_run_procedure(w, record)
         }
     }
 }
 
-/// Refuse a value of `tmp_lower_message` whose case's record has no encoding.
-fn check_union_tmp_lower_message(value: &tmp_lower_message::TmpLowerMessage::<::sce_forge_runtime::portable::Inline>) -> Result<(), CodecError> {
+/// Refuse a value of `tmp_lower_pdu` whose case's record has no encoding.
+fn check_union_tmp_lower_pdu(value: &tmp_lower_pdu::TmpLowerPdu::<::sce_forge_runtime::portable::Inline>) -> Result<(), CodecError> {
     match value {
-        tmp_lower_message::TmpLowerMessage::Hello(_) => Ok(()),
-        tmp_lower_message::TmpLowerMessage::Command(record) => check_record_tmp_msg_command(record),
-        tmp_lower_message::TmpLowerMessage::Reset(_) => Ok(()),
-        tmp_lower_message::TmpLowerMessage::RunProcedure(_) => Ok(()),
+        tmp_lower_pdu::TmpLowerPdu::Hello(_) => Ok(()),
+        tmp_lower_pdu::TmpLowerPdu::Command(record) => check_record_tmp_msg_command(record),
+        tmp_lower_pdu::TmpLowerPdu::Reset(_) => Ok(()),
+        tmp_lower_pdu::TmpLowerPdu::RunProcedure(_) => Ok(()),
     }
 }
 
@@ -353,6 +353,7 @@ fn decode_record_tmp_req_session_open(c: &mut SceCursor<'_>) -> Result<tmp_req_s
     let mut held_session_mode: Option<tmp_req_session_open_session_mode::TmpReqSessionOpenSessionMode> = None;
     let mut held_connect_to: Option<::sce_forge_runtime::codec::SceString<255, ::sce_forge_runtime::portable::Inline>> = None;
     let mut held_listen_on: Option<::sce_forge_runtime::codec::SceString<255, ::sce_forge_runtime::portable::Inline>> = None;
+    let mut held_max_message_size: Option<u64> = None;
     for _ in 0..count {
         match cbor::read_text(c, None)? {
             "session_mode" => {
@@ -376,6 +377,13 @@ fn decode_record_tmp_req_session_open(c: &mut SceCursor<'_>) -> Result<tmp_req_s
                 }
                 held_listen_on = Some(::sce_forge_runtime::codec::SceString::<255, ::sce_forge_runtime::portable::Inline>::from_text(cbor::read_text(c, Some(255))?)?);
             }
+            "max_message_size" => {
+                // A key given twice is not one map entry.
+                if held_max_message_size.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_max_message_size = Some(cbor::read_uint(c)?);
+            }
             _ => cbor::skip(c)?,
         }
     }
@@ -383,6 +391,7 @@ fn decode_record_tmp_req_session_open(c: &mut SceCursor<'_>) -> Result<tmp_req_s
         session_mode: held_session_mode.ok_or(CodecError::CborRequiredKeyMissing)?,
         connect_to: held_connect_to,
         listen_on: held_listen_on,
+        max_message_size: held_max_message_size,
     })
 }
 
@@ -396,6 +405,9 @@ fn encode_record_tmp_req_session_open<S: SceSink + ?Sized>(w: &mut S, record: &t
     if record.listen_on.is_some() {
         count += 1;
     }
+    if record.max_message_size.is_some() {
+        count += 1;
+    }
     cbor::write_map_head(w, count)?;
     if let Some(value) = &record.listen_on {
         cbor::write_text(w, "listen_on")?;
@@ -407,6 +419,10 @@ fn encode_record_tmp_req_session_open<S: SceSink + ?Sized>(w: &mut S, record: &t
     }
     cbor::write_text(w, "session_mode")?;
     cbor::write_uint(w, u64::from(record.session_mode.to_underlying()))?;
+    if let Some(value) = &record.max_message_size {
+        cbor::write_text(w, "max_message_size")?;
+        cbor::write_uint(w, *value)?;
+    }
     Ok(())
 }
 
@@ -1800,7 +1816,7 @@ fn encode_record_tmp_proc_periodic_put<S: SceSink + ?Sized>(w: &mut S, record: &
 #[derive(Debug, Clone, PartialEq)]
 pub struct TmpLower {
     /// Map key 0, required.
-    pub pdu: tmp_lower_message::TmpLowerMessage::<::sce_forge_runtime::portable::Inline>,
+    pub pdu: tmp_lower_pdu::TmpLowerPdu::<::sce_forge_runtime::portable::Inline>,
 }
 
 /// What the codec's wire is written through, as every codec has: a map's value
@@ -1818,7 +1834,7 @@ impl TmpLower {
     pub fn decode(cursor: &mut SceCursor<'_>) -> Result<Self, CodecError> {
         let mut c = *cursor;
         let count = cbor::read_map_len(&mut c)?;
-        let mut pdu: Option<tmp_lower_message::TmpLowerMessage::<::sce_forge_runtime::portable::Inline>> = None;
+        let mut pdu: Option<tmp_lower_pdu::TmpLowerPdu::<::sce_forge_runtime::portable::Inline>> = None;
         for _ in 0..count {
             match cbor::read_uint(&mut c)? {
                 0 => {
@@ -1826,7 +1842,7 @@ impl TmpLower {
                     if pdu.is_some() {
                         return Err(CodecError::CborDuplicateKey);
                     }
-                    pdu = Some(decode_union_tmp_lower_message(&mut c)?);
+                    pdu = Some(decode_union_tmp_lower_pdu(&mut c)?);
                 }
                 _ => cbor::skip(&mut c)?,
             }
@@ -1870,17 +1886,17 @@ impl TmpLower {
 /// ([`TmpLower::encode_form`]).
 pub trait TmpLowerSource {
     /// The entry with key 0, required.
-    fn pdu(&self) -> &tmp_lower_message::TmpLowerMessage::<::sce_forge_runtime::portable::Inline>;
+    fn pdu(&self) -> &tmp_lower_pdu::TmpLowerPdu::<::sce_forge_runtime::portable::Inline>;
 }
 
 impl<T: TmpLowerSource + ?Sized> TmpLowerSource for &T {
-    fn pdu(&self) -> &tmp_lower_message::TmpLowerMessage::<::sce_forge_runtime::portable::Inline> {
+    fn pdu(&self) -> &tmp_lower_pdu::TmpLowerPdu::<::sce_forge_runtime::portable::Inline> {
         (**self).pdu()
     }
 }
 
 impl TmpLowerSource for TmpLower {
-    fn pdu(&self) -> &tmp_lower_message::TmpLowerMessage::<::sce_forge_runtime::portable::Inline> {
+    fn pdu(&self) -> &tmp_lower_pdu::TmpLowerPdu::<::sce_forge_runtime::portable::Inline> {
         &self.pdu
     }
 }
@@ -1902,8 +1918,8 @@ impl TmpLower {
         cbor::write_map_head(w, count)?;
         let v = src.pdu();
         cbor::write_uint(w, 0)?;
-        check_union_tmp_lower_message(v)?;
-        encode_union_tmp_lower_message(w, v)?;
+        check_union_tmp_lower_pdu(v)?;
+        encode_union_tmp_lower_pdu(w, v)?;
         Ok(())
     }
 

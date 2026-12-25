@@ -194,7 +194,7 @@ integrator judges the item the same whether anyone waits. So the two are separat
   landed, moves this worktree's branch onto `origin/main` as step 5 did. Who waits and who
   submits may differ, and a branch may carry an item that has not ended yet: the branch is moved
   only when this worktree submitted the item (kept in `<git dir>/wz-land-submitted`, one line
-  per item: id, number, commit), the branch still carries its commit, and it carries no other
+  per item: id, number or `-` where bx gave none yet, commit), the branch still carries its commit, and it carries no other
   item this worktree submitted that has not reached `origin/main`. Otherwise it says why it did
   not move the branch, and `git rebase origin/main` by hand takes up from there.
 

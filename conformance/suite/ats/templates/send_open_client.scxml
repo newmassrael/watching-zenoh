@@ -25,6 +25,7 @@
             <sce:specific field="session_mode" value="client"/>
             <sce:specific field="connect_to" param="locator"/>
             <sce:omit field="listen_on"/>
+            <sce:omit field="max_message_size"/>
           </sce:record-match>
         </sce:union-match>
       </sce:record-match>

@@ -462,6 +462,10 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
         segments.renumber_lists(|list| moves.list(list));
     }
 
+    fn settle(&mut self) {
+        self.plane.settle();
+    }
+
     fn moving_facts(&self) -> crate::filter::MovingFacts {
         self.plane.moving_facts()
     }
@@ -959,11 +963,12 @@ impl ValuesMemory {
     /// does not model (`wz_session_core::heap_account` says why), so the figure
     /// is a lower bound wherever pieces were joined, as every report is.
     pub fn memory(&self) -> usize {
-        self.fold.fold().map_or(0, |fold| {
-            fold.plane.memory()
-                + wz_session_core::heap_account::vec_bytes(&fold.held)
+        let held = |fold: &ValuesFold| {
+            wz_session_core::heap_account::vec_bytes(&fold.held)
                 + fold.held.iter().map(Held::heap_bytes).sum::<usize>()
-        })
+        };
+        self.fold.fold().map_or(0, |fold| fold.plane.memory())
+            + self.fold.copies().map(held).sum::<usize>()
     }
 }
 
@@ -1073,8 +1078,8 @@ pub fn field_values_since(
         memory.fold = crate::ordered_fold::Resumable::default();
     }
     let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes(dissection));
-    if let Some(fold) = memory.fold.fold_mut() {
-        fold.keep(&map);
+    for copy in memory.fold.copies_mut() {
+        copy.keep(&map);
     }
     memory
         .fold
@@ -1095,12 +1100,11 @@ pub fn field_values_since(
     memory.read = Some(read);
     memory.asked_from = ask.after_seq;
     memory.keying = keying;
-    let Some(fold) = memory.fold.fold_mut() else {
-        return Err(ValuesError::Cancelled);
-    };
     // Joined BEFORE the cursor gives payloads up: a piece at or below the
     // cursor still belongs to a message that may complete after it.
-    fold.join(&map);
+    for copy in memory.fold.copies_mut() {
+        copy.join(&map);
+    }
     // Asked only for declarations that describe a transfer: the judgement of a
     // frame is no part of this document.
     let judged = if map.has_transfer_rules() {
@@ -1112,10 +1116,15 @@ pub fn field_values_since(
     };
     // The payloads the cursor has passed are the caller's now.
     let after = ask.after_seq;
-    fold.held.retain(|h| {
-        ids.row_seq(h.list, h.produced)
-            .is_none_or(|seq| seq > after)
-    });
+    for copy in memory.fold.copies_mut() {
+        copy.held.retain(|h| {
+            ids.row_seq(h.list, h.produced)
+                .is_none_or(|seq| seq > after)
+        });
+    }
+    let Some(fold) = memory.fold.fold() else {
+        return Err(ValuesError::Cancelled);
+    };
     let lists: Vec<_> = dissection.message_lists().map(|(_, list)| list).collect();
     let reading = Reading {
         map: &map,

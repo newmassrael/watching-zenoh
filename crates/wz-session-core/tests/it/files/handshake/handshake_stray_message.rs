@@ -27,6 +27,7 @@ use wz_session_core::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
 };
 use wz_session_core::session_init_params::SessionInitParams;
+use wz_session_core::transport_refusal::HandshakeLoss;
 use wz_session_wire_fixtures::{
     craft_initack_wire, craft_initack_wire_with_caps, craft_openack_wire,
 };
@@ -87,11 +88,21 @@ fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
                     S::Closing,
                     "fail: the attempt ends, as upstream's establishment does"
                 );
+                assert_eq!(
+                    actions.handshake_loss(),
+                    HandshakeLoss::MessageRefused,
+                    "fail: told as the message refused"
+                );
             }
             HandshakeStrayMessage::Ignore => {
                 assert!(
                     matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
                     "ignore: {outcome:?}"
+                );
+                assert_eq!(
+                    actions.handshake_loss(),
+                    HandshakeLoss::Unanswered,
+                    "ignore: a dropped message ends nothing"
                 );
                 assert_eq!(
                     engine.get_current_state(),

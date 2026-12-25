@@ -12,8 +12,8 @@
 # after a space the form it is asked in. `said` is the result and, after a colon, the reason the
 # program gives; an indication is `Ok` where the test has read one and held it to what was sent. A
 # request that opens a session is asked in the form the test configurations need it in: the mode,
-# then `connect-to` or `listen-on`, then `datagram` or `group` on a link that is no stream. What no
-# row asks is not built, or not shown to be.
+# then `connect-to` or `listen-on`, then `datagram` or `group` on a link that is no stream; and once
+# with `max-message-size` beside them. What no row asks is not built, or not shown to be.
 #
 # `said` has one answer for each kind of library that answers in its own way, and a tester
 # `reads` them in its order: its answer to a row is the first of them the row has. A tester's
@@ -68,6 +68,7 @@ rows = [
     { asks = "SESSION-OPEN peer listen-on", said = { every = "Ok" } },
     { asks = "SESSION-OPEN peer listen-on group", said = { every = "Ok" } },
     { asks = "SESSION-OPEN client connect-to datagram", said = { every = "Ok" } },
+    { asks = "SESSION-OPEN client connect-to max-message-size", said = { every = "Ok", pico = "Unsupported: max-message-size: the library is built with it" } },
     { asks = "reset", said = { every = "Ok" } },
 ]
 

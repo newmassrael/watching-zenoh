@@ -63,6 +63,7 @@ use crate::session_drive::{
 };
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::{LinkWaits, NoWaits, WaitOn};
+use crate::socket_place::SocketPlace;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
 #[cfg(doc)]
 use crate::session_drive::SessionDatagramLink;
@@ -205,6 +206,18 @@ pub trait DatagramSocket: Sized {
     fn bind_to_device(&self, iface: &str) -> Result<(), Self::Error> {
         let _ = iface;
         Ok(())
+    }
+
+    /// Mark what this socket sends from now on with the traffic class `class`, as written: what
+    /// zenoh's links do to the socket of a dial and of a listener whose endpoint states a `dscp`
+    /// (`io/zenoh-link-commons/src/dscp.rs` @ `pub fn set_dscp<'a>(`). `Some(Ok(false))` where the
+    /// platform's sockets of its family have no option for it, and nothing is set. `None`, the
+    /// provided answer, for a stack that marks no socket: a link that states a mark there is
+    /// refused, where its packets would leave without the one asked for.
+    #[cfg(feature = "link-socket-place")]
+    fn mark_packets(&self, class: u32) -> Option<Result<bool, Self::Error>> {
+        let _ = class;
+        None
     }
 
     /// Whether a dial connects its socket to the peer it dials ([`Self::connect`]), as zenoh's
@@ -795,6 +808,10 @@ pub fn endpoint_interface(endpoint: &str) -> Option<&str> {
 /// bind is the stack's refusal ([`bind_refused`]). On a stack whose sockets connect
 /// ([`DatagramSocket::CONNECTS`]) the socket is connected to `peer` then, and a failed connect
 /// is refused as a failed bind is. Every `udp/` dial of a stack binds its socket here.
+///
+/// Where the endpoint names the address the socket is bound to (`link-socket-place`,
+/// [`SocketPlace::dialled`]) it is bound there in place of [`dial_bind`]'s, and where it states a
+/// mark the socket's packets carry it ([`DatagramSocket::mark_packets`]).
 pub fn dial_socket<S: DatagramSocket>(
     net: &S::Net,
     local: IpAddr,
@@ -802,7 +819,8 @@ pub fn dial_socket<S: DatagramSocket>(
     endpoint: &str,
     binding: UdpInterfaceBind,
 ) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
-    let at = dial_bind(local, peer);
+    let place = SocketPlace::dialled(endpoint, peer, S::resolve)?;
+    let at = place.local().unwrap_or_else(|| dial_bind(local, peer));
     let iface = endpoint_interface(endpoint);
     let by_device = matches!(binding.in_build(), UdpInterfaceBind::Device);
     let socket = match iface {
@@ -816,6 +834,7 @@ pub fn dial_socket<S: DatagramSocket>(
     if let (Some(iface), true) = (iface, by_device) {
         socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
     }
+    mark_socket(&socket, &place, peer)?;
     if S::CONNECTS {
         socket.connect(peer).map_err(bind_refused::<S>)?;
     }
@@ -829,20 +848,75 @@ pub fn dial_socket<S: DatagramSocket>(
 /// `address` the NIC is passed over, as zenoh-pico's listen reads none
 /// (`vendor/zenoh-pico/src/link/unicast/udp.c` @
 /// `return _z_udp_unicast_listen(&self->_socket._udp._sock, self->_socket._udp._rep, tout);`). A
-/// failed bind is the stack's refusal ([`bind_refused`]).
+/// failed bind is the stack's refusal ([`bind_refused`]). A mark the endpoint states
+/// (`link-socket-place`) is carried by every packet the port sends.
 pub fn listen_socket<S: DatagramSocket>(
     net: &S::Net,
     at: SocketAddr,
     endpoint: &str,
     binding: UdpInterfaceBind,
 ) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
+    let place = SocketPlace::listened(endpoint, S::resolve)?;
     let socket = S::bind(net, at).map_err(bind_refused::<S>)?;
     if let (Some(iface), UdpInterfaceBind::Device) =
         (endpoint_interface(endpoint), binding.in_build())
     {
         socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
     }
+    mark_socket(&socket, &place, at)?;
     Ok(socket)
+}
+
+/// The socket a connection protocol of the host's own runs over (QUIC): bound to `at`, then to the
+/// NIC `place` names and marked as it states, as zenoh's QUIC links place theirs
+/// (`io/zenoh-link-commons/src/quic/socket.rs` @
+/// `pub async fn new_listener(&self, addr: &SocketAddr) -> ZResult<UdpSocket> {`): by the device
+/// itself whatever `udp-interface-bind` says, which is a `udp/` link's. A failed bind is the
+/// stack's refusal ([`bind_refused`]).
+pub fn placed_socket<S: DatagramSocket>(
+    net: &S::Net,
+    at: SocketAddr,
+    place: &SocketPlace<'_>,
+) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
+    let socket = S::bind(net, at).map_err(bind_refused::<S>)?;
+    if let Some(iface) = place.iface() {
+        socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
+    }
+    mark_socket(&socket, place, at)?;
+    Ok(socket)
+}
+
+/// Mark the packets of `socket`, of `at`'s family, as `place` states: refused for good on a stack
+/// that marks no socket and for a mark the platform refuses, and told where the platform's sockets
+/// of the family have no option for one ([`crate::socket_place::tell_unmarked`]).
+#[cfg(feature = "link-socket-place")]
+fn mark_socket<S: DatagramSocket>(
+    socket: &S,
+    place: &SocketPlace<'_>,
+    at: SocketAddr,
+) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
+    let Some(class) = place.mark() else {
+        return Ok(());
+    };
+    match socket.mark_packets(class) {
+        Some(Ok(true)) => Ok(()),
+        Some(Ok(false)) => {
+            crate::socket_place::tell_unmarked(at.is_ipv4());
+            Ok(())
+        }
+        Some(Err(_)) | None => Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported),
+    }
+}
+
+/// See the form of this function with `link-socket-place`: a build that places no socket marks none.
+#[cfg(not(feature = "link-socket-place"))]
+#[inline(always)]
+fn mark_socket<S: DatagramSocket>(
+    _socket: &S,
+    _place: &SocketPlace<'_>,
+    _at: SocketAddr,
+) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
+    Ok(())
 }
 
 /// Whether a link of `proto` from `local` to `peer` names both its ends in the pair of locators a
@@ -1914,6 +1988,16 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for LinkSocket<S, N> {
         match self {
             Self::Own(socket) => socket.bind_to_device(iface).map_err(PortPeerError::Socket),
             Self::Port(share) => share.bind_to_device(iface),
+        }
+    }
+
+    #[cfg(feature = "link-socket-place")]
+    fn mark_packets(&self, class: u32) -> Option<Result<bool, Self::Error>> {
+        match self {
+            Self::Own(socket) => socket
+                .mark_packets(class)
+                .map(|marked| marked.map_err(PortPeerError::Socket)),
+            Self::Port(share) => share.mark_packets(class),
         }
     }
 
@@ -3595,6 +3679,110 @@ mod tests {
     /// The loop of a stack whose dial does not connect its socket.
     type Loop = LoopOf<false>;
 
+    /// A `udp/` dial binds its socket to the address its endpoint names in place of the node's own,
+    /// whatever `udp-interface-bind` says, and both ends mark their packets as theirs states; a
+    /// family with no option for the mark goes on unmarked, and a mark the stack refuses, a stack
+    /// that marks nothing, an address of the other family and a NIC beside an address refuse the
+    /// link for good. A listener binds where it listens whatever address its endpoint names. Turned
+    /// red by a dial bound at `dial_bind`'s address, a mark set at one end alone, or a refusal
+    /// dropped.
+    #[cfg(feature = "link-socket-place")]
+    #[test]
+    fn a_udp_link_is_placed_where_its_endpoint_says() {
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let node = IpAddr::from([10, 0, 0, 2]);
+        let peer = SocketAddr::from(([10, 0, 0, 1], 7447));
+        let dial = |config: &str| {
+            let endpoint = alloc::format!("udp/10.0.0.1:7447{config}");
+            dial_socket::<Loop>(&(), node, peer, &endpoint, UdpInterfaceBind::Device)
+        };
+        let plain = dial("").expect("CONTROL");
+        assert_eq!(plain.bound, Some(SocketAddr::new(node, 0)), "CONTROL");
+        assert_eq!(plain.marked.get(), None, "CONTROL");
+        let placed = dial("#bind=10.0.0.9:7000;dscp=0x10|8").expect("a dial");
+        assert_eq!(placed.bound, Some(SocketAddr::from(([10, 0, 0, 9], 7000))));
+        assert_eq!(placed.marked.get(), Some(0x18));
+        for config in [
+            "#iface=lo;bind=10.0.0.9:0",
+            "#bind=[::1]:0",
+            "#bind=10.0.0.9",
+            "#dscp=256",
+        ] {
+            assert_eq!(
+                dial(config).err(),
+                Some(LinkOpenError::Unsupported),
+                "{config}"
+            );
+        }
+        // The loop resolves no name.
+        assert_eq!(
+            dial("#bind=host.example:0").err(),
+            Some(LinkOpenError::Refused)
+        );
+        assert_eq!(
+            dial_socket::<Lending>(
+                &(),
+                node,
+                peer,
+                "udp/10.0.0.1:7447#dscp=8",
+                UdpInterfaceBind::Device
+            )
+            .err(),
+            Some(LinkOpenError::Unsupported),
+            "a stack that marks no socket"
+        );
+        let v6 = SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 7447));
+        let unmarked = dial_socket::<Loop>(
+            &(),
+            node,
+            v6,
+            "udp/[::1]:7447#dscp=8",
+            UdpInterfaceBind::Device,
+        )
+        .expect("a family that is not marked");
+        assert_eq!(unmarked.marked.get(), None);
+        let at = SocketAddr::from(([0, 0, 0, 0], 7447));
+        let port = listen_socket::<Loop>(
+            &(),
+            at,
+            "udp/0.0.0.0:7447#iface=lo;bind=10.0.0.9:1;dscp=8",
+            UdpInterfaceBind::Device,
+        )
+        .expect("a listener");
+        assert_eq!(port.bound, Some(at));
+        assert_eq!(port.marked.get(), Some(8));
+        assert!(port.on_device.get());
+    }
+
+    /// The socket of a connection protocol of the host's own is bound where it is asked, to the
+    /// device its place names and with its mark. Turned red by a key of the three passed over
+    /// (`placed_socket`).
+    #[cfg(feature = "link-socket-place")]
+    #[test]
+    fn a_placed_socket_is_on_its_device_with_its_mark() {
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let at = SocketAddr::from(([0, 0, 0, 0], 7447));
+        let none = placed_socket::<Loop>(&(), at, &SocketPlace::NONE).expect("CONTROL");
+        assert_eq!((none.bound, none.marked.get()), (Some(at), None), "CONTROL");
+        assert!(!none.on_device.get(), "CONTROL");
+        let resolve = <Loop as DatagramSocket>::resolve;
+        let placed = |endpoint| {
+            SocketPlace::listened(endpoint, resolve)
+                .and_then(|place| placed_socket::<Loop>(&(), at, &place))
+        };
+        let socket = placed("tcp/0.0.0.0:7447#iface=lo;dscp=8").expect("a socket");
+        assert_eq!((socket.bound, socket.marked.get()), (Some(at), Some(8)));
+        assert!(socket.on_device.get());
+        assert_eq!(
+            placed("tcp/0.0.0.0:7447#iface=eth9").err(),
+            Some(LinkOpenError::Exhausted)
+        );
+        assert_eq!(
+            placed("tcp/0.0.0.0:7447#dscp=256").err(),
+            Some(LinkOpenError::Unsupported)
+        );
+    }
+
     /// The loop of a stack whose dial connects its socket to the peer it dials.
     type ConnectingLoop = LoopOf<true>;
 
@@ -3613,6 +3801,11 @@ mod tests {
         local: Option<SocketAddr>,
         /// Whether the socket was bound to the loopback device (`bind_to_device`).
         on_device: Cell<bool>,
+        /// The address the socket was bound to, and the mark its packets carry (`mark_packets`).
+        #[cfg(feature = "link-socket-place")]
+        bound: Option<SocketAddr>,
+        #[cfg(feature = "link-socket-place")]
+        marked: Cell<Option<u32>>,
         /// The peer a dial connected the socket to (`ConnectingLoop`), and whether it refuses to.
         connected: Cell<Option<SocketAddr>>,
         refuses_connect: bool,
@@ -3688,8 +3881,26 @@ mod tests {
 
         const CONNECTS: bool = CONNECTS;
 
-        fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Refused> {
-            Ok(Self::default())
+        fn bind(_net: &(), at: SocketAddr) -> Result<Self, Refused> {
+            let _ = at;
+            Ok(Self::from(LoopState {
+                #[cfg(feature = "link-socket-place")]
+                bound: Some(at),
+                ..LoopState::default()
+            }))
+        }
+
+        // The test's host marks its IPv4 sockets, with a class of one octet, and no IPv6 one.
+        #[cfg(feature = "link-socket-place")]
+        fn mark_packets(&self, class: u32) -> Option<Result<bool, Refused>> {
+            if self.bound.is_some_and(|at| at.is_ipv6()) {
+                return Some(Ok(false));
+            }
+            if class > 0xff {
+                return Some(Err(Refused::Failed));
+            }
+            self.marked.set(Some(class));
+            Some(Ok(true))
         }
 
         fn connect(&self, peer: SocketAddr) -> Result<(), Refused> {

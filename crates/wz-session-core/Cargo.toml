@@ -1064,6 +1064,11 @@ link-times = ["link-settings"]
 # its stream sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
 # the two are keys no link of the build reads, and no byte of the image names them.
 stream-socket-buffers = []
+# Where the socket of a link is bound and how its packets are marked (`iface`, `bind`, `dscp`) as
+# keys of an endpoint's `#config` the reading of a link takes (`locator_grammar::SOCKET_PLACE_KEYS`):
+# an engine that places its sockets by them turns it on (`wz-runtime-coop`'s `link-socket-place`).
+# Without it `bind` and `dscp` are a group's keys alone (`multicast-locator-keys`).
+link-socket-place = []
 # SHA-256 compiled small: `sha2`'s rolled software compression (`force-soft-compact`) in place of
 # its unrolled one and of the SHA-NI form it picks at run time. What hashes here is the acceptor's
 # cookie MAC (`signing_key`), a few compressions a handshake and none on a frame after it, so the
@@ -2223,6 +2228,17 @@ name = "serde_numbers_cost"
 harness = false
 required-features = ["ext-pubsub-serde-codec"]
 
+[[bench]]
+name = "key_set_cost"
+harness = false
+required-features = [
+  "alloc",
+  "key-set-closed",
+  "keyexpr-dollar-star",
+  "keyexpr-wildcard-double",
+  "keyexpr-wildcard-single",
+]
+
 [dependencies]
 # Why a link went (`link::LinkCause`), the kinds a face's departure is told with and the one reading of
 # a host's error numbers into them, which every engine reads a link's failure through.
@@ -2386,6 +2402,9 @@ wz-session-core = { path = ".", default-features = false, features = ["transport
 # The host's lock for the process's snapshot in the test build (`process-runtime`), which links no
 # critical-section implementation.
 wz-platform = { path = "../wz-platform", features = ["std"] }
+# The host's mutex, which a build with the model checker (`model`) makes the checker's: a lock of
+# `std` is one no search sees.
+wz-host-sync = { path = "../wz-host-sync" }
 # The door a test's memory commits through, which records what it was asked
 # (`late_commit::recorded`), for the tests of the tables committed late.
 wz-heap = { path = "../wz-heap", default-features = false, features = ["test-doors"] }
@@ -2455,6 +2474,7 @@ workspace = true
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
+link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: A node that listens on several addresses gives one of them a budget of handshakes of its own, so that a burst on one address leaves the others theirs."
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."
@@ -2479,3 +2499,8 @@ says = "(the session lifecycle verbs) needs"
 [[test]]
 name = "wz_session_core_it"
 path = "tests/it/main.rs"
+
+# The tests whose subject is the host itself, as one executable named after the crate.
+[[test]]
+name = "wz_session_core_system"
+path = "tests/system/main.rs"

@@ -25,8 +25,11 @@ use core::sync::atomic::Ordering;
 // here is an add, a maximum or an update, none of which that core has as one instruction.
 #[cfg(not(target_has_atomic = "ptr"))]
 use crate::atomic_update::TryUpdate;
-#[cfg(target_has_atomic = "ptr")]
+#[cfg(all(target_has_atomic = "ptr", not(feature = "model")))]
 use core::sync::atomic::AtomicUsize;
+// The word the model checker searches the accesses of.
+#[cfg(feature = "model")]
+use crate::atomic::AtomicUsize;
 #[cfg(not(target_has_atomic = "ptr"))]
 use portable_atomic::AtomicUsize;
 
@@ -105,33 +108,18 @@ impl Gauge {
 #[cfg(test)]
 mod tests {
     use super::{Counter, Gauge};
-    use std::{sync::Arc, vec::Vec};
 
-    /// A gauge that is added to and subtracted from by many threads in equal measure reads where it
-    /// started, and each call answers the value it left.
+    /// A gauge added to and subtracted from in equal measure reads where it started, and each call
+    /// answers the value it left.
     #[test]
-    fn a_gauge_added_and_subtracted_from_many_threads_returns_to_where_it_started() {
-        const THREADS: usize = 8;
-        const EACH: usize = 50_000;
-        let gauge = Arc::new(Gauge::new());
-        gauge.add(7);
-        let workers: Vec<_> = (0..THREADS)
-            .map(|_| {
-                let gauge = Arc::clone(&gauge);
-                std::thread::spawn(move || {
-                    for _ in 0..EACH {
-                        gauge.add(3);
-                        gauge.sub(3);
-                    }
-                })
-            })
-            .collect();
-        for worker in workers {
-            worker.join().expect("a gauge thread ends");
-        }
-        assert_eq!(gauge.get(), 7);
+    fn a_gauge_added_and_subtracted_alike_reads_where_it_started() {
+        let gauge = Gauge::new();
+        assert_eq!(gauge.add(7), 7);
+        assert_eq!(gauge.add(3), 10);
+        assert_eq!(gauge.sub(3), 7);
         assert_eq!(gauge.add(2), 9);
         assert_eq!(gauge.sub(4), 5);
+        assert_eq!(gauge.get(), 5);
     }
 
     /// The three ways a counter rises, each from a known count.
@@ -149,48 +137,66 @@ mod tests {
         assert_eq!(counter.get(), 11);
     }
 
-    /// What a `Cell` could not do: many threads counting at once lose none. Eight threads of a hundred
-    /// thousand bumps each give exactly eight hundred thousand; the same loop over
-    /// `x.set(x.get() + 1)` on a shared cell does not compile, and over a plain read and write of an
-    /// atomic gives fewer on any machine with more than one core.
-    #[test]
-    fn counting_from_many_threads_loses_nothing() {
-        const THREADS: usize = 8;
-        const EACH: usize = 100_000;
-        let counter = Arc::new(Counter::new());
-        let workers: Vec<_> = (0..THREADS)
-            .map(|_| {
-                let counter = Arc::clone(&counter);
-                std::thread::spawn(move || {
-                    for _ in 0..EACH {
-                        counter.bump();
-                    }
-                })
-            })
-            .collect();
-        for worker in workers {
-            worker.join().expect("a counting thread ends");
-        }
-        assert_eq!(counter.get(), THREADS * EACH);
-    }
+    /// Two threads at one witness, in every schedule and every store each step may read that the
+    /// model checker searches.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::{Counter, Gauge};
+        use wz_host_sync::model::{check, scope};
 
-    /// A peak taken from many threads is the greatest of what each offered.
-    #[test]
-    fn a_peak_raised_from_many_threads_is_the_greatest_offered() {
-        let counter = Arc::new(Counter::new());
-        let workers: Vec<_> = (1..=8usize)
-            .map(|n| {
-                let counter = Arc::clone(&counter);
-                std::thread::spawn(move || {
-                    for i in 0..1_000 {
-                        counter.raise_to(n * 1_000 + i);
-                    }
-                })
-            })
-            .collect();
-        for worker in workers {
-            worker.join().expect("a raising thread ends");
+        /// What a `Cell` could not do: two threads counting at once lose no count. Turned red by a
+        /// count read and written back in two steps.
+        #[test]
+        fn two_threads_counting_lose_nothing() {
+            check(|| {
+                let counter = Counter::new();
+                let count = || {
+                    counter.bump();
+                    counter.add(2);
+                };
+                scope(|threads| {
+                    threads.spawn(count);
+                    count();
+                });
+                assert_eq!(counter.get(), 6);
+            });
         }
-        assert_eq!(counter.get(), 8 * 1_000 + 999);
+
+        /// A peak two threads raise is the greatest either offered. Turned red by a peak compared
+        /// and written in two steps.
+        #[test]
+        fn a_peak_two_threads_raise_is_the_greatest_offered() {
+            check(|| {
+                let counter = Counter::new();
+                scope(|threads| {
+                    threads.spawn(|| {
+                        counter.raise_to(1);
+                        counter.raise_to(4);
+                    });
+                    counter.raise_to(2);
+                    counter.raise_to(3);
+                });
+                assert_eq!(counter.get(), 4);
+            });
+        }
+
+        /// A gauge two threads add to and take from alike returns to where it started. Turned red
+        /// by a subtraction whose read and write another thread's falls between.
+        #[test]
+        fn a_gauge_two_threads_move_alike_returns_to_where_it_started() {
+            check(|| {
+                let gauge = Gauge::new();
+                gauge.add(7);
+                let hold_and_let_go = || {
+                    gauge.add(3);
+                    gauge.sub(3);
+                };
+                scope(|threads| {
+                    threads.spawn(hold_and_let_go);
+                    hold_and_let_go();
+                });
+                assert_eq!(gauge.get(), 7);
+            });
+        }
     }
 }

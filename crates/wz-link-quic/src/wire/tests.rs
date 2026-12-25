@@ -281,7 +281,7 @@ fn meet(
     carriage: impl Into<QuicCarriage>,
 ) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
     let carriage = carriage.into();
-    let listening = listener.listen(LOOPBACK, carriage).expect("a listener");
+    let listening = listener.listen(LOOPBACK, carriage, "").expect("a listener");
     meet_at(dialler, listening, carriage)
 }
 
@@ -461,7 +461,7 @@ fn what_comes_beside_the_control_stream_is_read_once_the_session_is_established(
         multistream: QuicStreamChoice::Auto,
         mixed_rel: QuicStreamChoice::Enabled,
     });
-    let listening = host.listen(LOOPBACK, carriage).expect("a listener");
+    let listening = host.listen(LOOPBACK, carriage, "").expect("a listener");
     let (mut dial, mut accepted, _listening) = connect_at(&host, listening, carriage);
     let opening = frame(b"opens the stream");
     write_all(&dial, &opening, Priority::Control);
@@ -565,7 +565,9 @@ fn a_dial_of_datagrams_is_refused_by_a_listener_that_offers_no_legacy_protocol()
         multistream: QuicStreamChoice::Enabled,
         mixed_rel: QuicStreamChoice::Disabled,
     };
-    let listening = host.listen(LOOPBACK, streamed.into()).expect("a listener");
+    let listening = host
+        .listen(LOOPBACK, streamed.into(), "")
+        .expect("a listener");
     let mut dial = host
         .dial(listening.local(), QuicCarriage::Datagrams, DialPeer::NONE)
         .expect("a dial");
@@ -739,7 +741,7 @@ fn a_stream_the_peer_stopped_ends_the_connection_behind_what_it_sent() {
     let pki = Pki::new();
     let host = pki.host();
     let carriage = QuicCarriage::from(QuicStreams::DEFAULT);
-    let listening = host.listen(LOOPBACK, carriage).expect("a listener");
+    let listening = host.listen(LOOPBACK, carriage, "").expect("a listener");
     let sent = frame(b"sent before");
     let (mut dial, accepted, _listening) = holding(&host, listening, carriage, &sent);
     accepted.with(|conn| {
@@ -871,7 +873,7 @@ fn answer_sent_again_when_its_first_datagram_is(spoiled: fn(&Tally) -> &AtomicBo
     let (server, client) = (Arc::new(Tally::default()), Arc::new(Tally::default()));
     let (listener, dialler) = (lossy_host(&pki, &server), lossy_host(&pki, &client));
     let listening = listener
-        .listen(LOOPBACK, QuicStreams::DEFAULT.into())
+        .listen(LOOPBACK, QuicStreams::DEFAULT.into(), "")
         .expect("a listener");
     assert_eq!(
         listening.step_due_ms(),
@@ -1126,7 +1128,7 @@ fn a_server_the_dials_roots_do_not_reach_is_refused() {
     let listener = theirs.host();
     let dialler = ours.host();
     let listening = listener
-        .listen(LOOPBACK, QuicStreams::DEFAULT.into())
+        .listen(LOOPBACK, QuicStreams::DEFAULT.into(), "")
         .expect("a listener");
     let mut dial = dialler
         .dial(
@@ -1154,7 +1156,7 @@ fn a_host_opens_only_the_ends_its_trust_makes() {
     let dial_only = host(None, Some(pki.roots));
     let listen_only = host(Some(pki.server.clone()), None);
     assert!(matches!(
-        dial_only.listen(LOOPBACK, QuicStreams::DEFAULT.into()),
+        dial_only.listen(LOOPBACK, QuicStreams::DEFAULT.into(), ""),
         Err(LinkOpenError::Unsupported)
     ));
     let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 7447));

@@ -306,3 +306,24 @@ fn a_queriers_matching_counts_a_peers_queryable_as_the_policy_says() {
         assert!(!matching(&querier));
     });
 }
+
+/// A get no peer can answer is over as it is asked, with no turn of the session made: its one peer
+/// told all it declares, and none of it meets the key. CONTROL: a get whose key a queryable of that
+/// peer meets is pending until the peer's answer is read. Turned red by a get asked of every peer
+/// (`leave_out_the_silent` not asked), which waits for the end of an answer the peer has none of: in a
+/// callback of that peer's link, until the get's timeout.
+#[test]
+fn a_get_no_peer_can_answer_is_over_as_it_is_asked() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [asker, peer] = world.two_peers(["", ""]);
+        let _queryable = answering(&peer, "lab/some/a", "answer");
+        world.turns_to_rest();
+        let unanswered = asker.get("lab/none/*").wait().expect("asks");
+        assert_eq!(ended(&unanswered), Vec::<String>::new());
+        let pending = asker.get("lab/some/*").wait().expect("asks");
+        assert!(!pending.is_disconnected(), "CONTROL: the peer is asked");
+        world.turns_to_rest();
+        assert_eq!(ended(&pending), ["answer"]);
+    });
+}

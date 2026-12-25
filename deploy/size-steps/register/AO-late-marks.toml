@@ -1,0 +1,15 @@
+title = "a face's mark of its owner and its room are written as a link takes the face"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.18"
+status = "branch"
+branch = "ao-fields-1225"
+change = "Ic3d5819fbb5263124a0e1b4aa98554d525441c8c"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# A step of AO-one-place: at 1,000 faces the open wrote eight pages of empty rooms and a page of
+# owners' marks between the engine's heads. It writes neither. The bytes reserved are the same, but
+# for the head of a table lent apart where the session's block is the system's pages.
+estimate = [0, 0]
+deletes = ["the fill of the rooms' table at the open", "the owners' marks past the eighth among the engine's fields, and their write at the open", "the walks of the owners' marks to the build's bound of faces"]
+after = ["AO-told-head"]

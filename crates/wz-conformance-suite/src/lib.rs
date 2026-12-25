@@ -258,10 +258,15 @@ pub struct PicsItem {
     pub min: Option<u64>,
     pub max: Option<u64>,
     pub unit: Option<String>,
-    /// The messages of a session's opening that state a value item's value. None when no message
-    /// does: an answer to it is then read from a source, and nothing on the wire holds it.
+    /// The messages of a session's opening that state a value item's value.
     #[serde(default)]
     pub stated_in: Vec<String>,
+    /// What an implementation does that shows a value item's value, where no message states it. An
+    /// answer to an item with neither is read from a source, and nothing on the wire holds it.
+    pub shown_by: Option<String>,
+    /// The one implementation `shown_by` is seen of, as an upper tester names it; without it, every
+    /// implementation shows the value.
+    pub shown_of: Option<String>,
     pub reference: Vec<String>,
 }
 

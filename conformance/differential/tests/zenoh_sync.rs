@@ -114,7 +114,13 @@ fn both_events_keep_one_notification_and_close_with_their_last_notifier() {
     // when its notifier goes.
     assert_eq!(
         wz,
-        ["Ok(())", "Ok(())", "Ok(())", "Err(Timeout expired)", "Err(No notifier available)"]
+        [
+            "Ok(())",
+            "Ok(())",
+            "Ok(())",
+            "Err(Timeout expired)",
+            "Err(No notifier available)"
+        ]
     );
 }
 

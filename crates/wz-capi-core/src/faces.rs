@@ -7211,9 +7211,13 @@ impl SharedSession {
         given: Option<wz_runtime_tokio::session::PlainPutParams>,
     ) -> FilteredPut {
         let scope = self.session_policy.write_filter_scope();
-        // The kept answer is the filter's for the whole session, which is all `session` asks.
+        // The kept answer is the filter's for the whole session, which is all `session` asks, and
+        // `peer-told`, whose faces the routing step below the filter reads (`peer_wants_no_put_on`).
         #[cfg(all(target_has_atomic = "64", not(debug_assertions)))]
-        if scope == WriteFilterScope::Session {
+        if matches!(
+            scope,
+            WriteFilterScope::Session | WriteFilterScope::PeerTold
+        ) {
             let kept = {
                 let guard = self.lock();
                 let targets = guard.fan_targets();

@@ -7,9 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::LazyLock;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use wz_corpus::cargo_answers::CargoAnswers;
+use wz_corpus::readings::Readings;
 #[cfg(test)]
 use wz_corpus::records::Records;
 use wz_corpus::trace::{LOCATION, STDIN};
@@ -423,6 +424,8 @@ pub struct Context {
     input: Option<Vec<u8>>,
     /// Whether the tree's `cargo tree` is answered from the machine's kept answers.
     keeping: bool,
+    /// What tells what the grammar reads of the tree's files, where a context has it.
+    readings: Option<Arc<Readings>>,
 }
 
 impl Context {
@@ -433,14 +436,22 @@ impl Context {
             tracer: Tracer::default(),
             input: None,
             keeping: false,
+            readings: None,
         }
     }
 
-    /// This context with the machine's kept answers of `cargo tree` ([`CargoAnswers`]), which the
-    /// command line asks and no test does: a test's verdict takes nothing another process left.
-    pub fn keeping(mut self) -> Self {
+    /// This context with the machine's kept answers of `cargo tree` ([`CargoAnswers`]) and what the
+    /// grammar read of a file told by `readings`, which the command line asks and no test does: a
+    /// test's verdict takes nothing another process left.
+    pub fn keeping(mut self, readings: Option<Arc<Readings>>) -> Self {
         self.keeping = true;
+        self.readings = readings;
         self
+    }
+
+    /// What tells what the grammar reads of a file, for another tree a run reads.
+    pub fn readings(&self) -> Option<Arc<Readings>> {
+        self.readings.clone()
     }
 
     /// This context with `input` as its standard input, as a lane that pipes it to the gate.
@@ -483,6 +494,7 @@ impl Context {
             tracer: self.tracer.beyond(what),
             input: self.input.clone(),
             keeping: self.keeping,
+            readings: self.readings(),
         }
     }
 
@@ -503,8 +515,12 @@ impl Context {
         self.corpus
             .get_or_init(|| {
                 let answers = self.keeping.then(CargoAnswers::of_this_machine).flatten();
-                Corpus::directory(&self.root)
-                    .map(|corpus| corpus.traced(self.tracer.clone()).keeping(answers))
+                Corpus::directory(&self.root).map(|corpus| {
+                    corpus
+                        .traced(self.tracer.clone())
+                        .keeping(answers)
+                        .reading(self.readings())
+                })
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -549,6 +565,14 @@ pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> R
         }
     }
     report
+}
+
+/// The arguments a lane runs `gate` with ([`Gate::check_args`]), as a command line gives them.
+pub fn default_args(gate: &dyn Gate) -> Vec<String> {
+    gate.check_args()
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect()
 }
 
 /// `gate.main` over `argv`, and what the run read.

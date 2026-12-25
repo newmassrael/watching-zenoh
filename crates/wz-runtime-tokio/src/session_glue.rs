@@ -80,7 +80,7 @@ use zeroize::Zeroizing;
 use crate::session_fsm_unicast::SessionFsmUnicastMachine;
 use wz_session_core::session_timeouts::HandshakeDeadlineTracker;
 // Re-exported: `drive_session_until_terminal` takes `&SessionTimeouts`, so
-// consumers that drive a session (wz-e2e-harness, wz-ap-demo) reach the
+// consumers that drive a session (wz-ap-demo) reach the
 // type through this crate's session API without a direct wz-session-core dep.
 pub use wz_session_core::session_timeouts::SessionTimeouts;
 

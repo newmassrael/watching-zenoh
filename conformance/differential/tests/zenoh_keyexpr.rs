@@ -329,7 +329,7 @@ fn both_crates_relate_every_pair_of_short_key_expressions_alike() {
 fn both_crates_relate_generated_pairs_alike() {
     // The generators are each crate's own, seeded alike but producing what they like: the pairs are
     // taken from wz's and both crates are asked about them.
-    let mut rng = StdRng::seed_from_u64(0x6b65_7965_7870_72);
+    let mut rng = StdRng::seed_from_u64(0x006b_6579_6578_7072);
     let pool: Vec<String> = wz_keyexpr::fuzzer::KeyExprFuzzer(&mut rng)
         .take(400)
         .map(|k| k.to_string())

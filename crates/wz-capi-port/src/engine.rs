@@ -390,8 +390,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
 
     /// Whether anything `plane` counts matches `keyexpr`, from the declarations `locality` admits,
     /// read now: the one-shot twin of [`Self::declare_matching_listener_in`], which never says
-    /// otherwise than its listener last did. `None` from an engine with no such status in this
-    /// build, which is the provided answer.
+    /// otherwise than its listener last did. Nothing matches on a closed session. `None` from an
+    /// engine with no such status in this build, which is the provided answer.
     fn matching_status(
         &self,
         plane: FilterPlane,
@@ -476,7 +476,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     fn filter_schema(&self, id: FilterId) -> Option<crate::BytesView>;
 
     /// Whether filter `id` says nothing matches, so a write is not sent (zenoh-pico's
-    /// `_z_write_filter_active`).
+    /// `_z_write_filter_active`): every filter of a closed session, which reaches no peer.
     fn write_filter_active(&self, id: FilterId) -> bool;
 
     /// Whether filter `id` holds a write back on this session: it says nothing matches and the
@@ -529,7 +529,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// the history the queryable `cache` keeps (`link-history-gate`): a link that comes up takes
     /// none of those writes until `cache`'s callback has returned for a query that came over it,
     /// or `wait_ms` has passed since it came up, and a write the gate keeps off a link is not sent
-    /// on it. The links that stand already are not gated. The provided answer is an engine's that
+    /// on it. A write is the entity's where it goes through its filter ([`Self::publish_filtered`]) or
+    /// its options name it (`PublishOptions::with_publisher`). The links that stand already are not
+    /// gated. The provided answer is an engine's that
     /// gates no link: refused as that statement ([`Refusal::NotHonoured`]), nothing kept.
     #[cfg(feature = "link-history-gate")]
     fn gate_write_filter_links(

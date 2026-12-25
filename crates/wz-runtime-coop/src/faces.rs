@@ -60,7 +60,7 @@ use crate::session_drive::{LinkListener, Locator, PortOpen};
 use crate::stream_link::DialPeer;
 #[cfg(feature = "listen")]
 use crate::stream_link::Taken;
-use crate::sync::{Lend, LockKind, PlaceHold, PlaceLock};
+use crate::sync::{Lend, LockKind, PlaceHold, PlaceLock, RankHeld};
 #[cfg(feature = "listen-in-background")]
 use wz_session_core::link_life::RetryPace;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -635,7 +635,7 @@ pub trait WireParts: FaceParts {
     /// Whether the faces of the parts' session share its send lock, which a send takes before it
     /// tries a face's place: each hold of the place that a send could meet is then made under that
     /// lock or the session's, checked in a debug build
-    /// ([`RankHeld::check_place_under_send_lock`](crate::sync::RankHeld::check_place_under_send_lock)).
+    /// ([`RankHeld::check_place_under_send_lock`]).
     const UNDER_SEND_LOCK: bool = false;
 
     /// What the record of the parts' link keeps of what the link counts
@@ -1269,12 +1269,33 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         // Taken once the place is held, so the count it marks is of the writes before this one.
         #[cfg(wz_link_owes)]
         let mark = self.facts.write_mark();
+        const { SiteSend::<K, P>::IN_TWO_REGISTERS };
         Some(SiteSend {
             site: self,
-            held: ManuallyDrop::new(held),
+            held: ManuallyDrop::new(PlaceHold::keep(held)),
+            _lent: core::marker::PhantomData,
             #[cfg(wz_link_owes)]
             mark,
         })
+    }
+
+    /// The end of a send held as a value ([`SiteSend`]): what it wrote told, and its hold, kept as
+    /// `held`, let go of.
+    ///
+    /// # Safety
+    /// As for [`PlaceLock::held_again`] of the site's place.
+    // Out of line: every send held as a value lets the place go through this one body.
+    #[inline(never)]
+    unsafe fn send_ends(&self, held: RankHeld, #[cfg(wz_link_owes)] mark: WriteMark) {
+        // SAFETY: the caller's contract.
+        let held = unsafe { self.place.held_again(held) };
+        #[cfg(wz_link_owes)]
+        let mut held = held;
+        #[cfg(wz_link_owes)]
+        if let Some(parts) = parts_in(&mut held) {
+            self.tell_written(mark, parts);
+        }
+        self.let_go_here(held);
     }
 
     /// [`Self::hold_send`] that waits for nothing ([`PlaceLock::try_hold_place`]): the send,
@@ -1314,7 +1335,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         let mark = self.facts.write_mark();
         Lend::Lent(SiteSend {
             site: self,
-            held: ManuallyDrop::new(held),
+            held: ManuallyDrop::new(PlaceHold::keep(held)),
+            _lent: core::marker::PhantomData,
             #[cfg(wz_link_owes)]
             mark,
         })
@@ -1323,20 +1345,45 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
 /// A send on a face's link held as a value ([`FaceSite::hold_send`]): the parts, held until the
 /// send drops, and the change left to the place meanwhile carried out as it lets go, as a lend of
-/// them carries it out.
+/// them carries it out. The site is what names the place held, so a send is handed back by
+/// [`FaceSite::hold_send`] in two registers and is never put together in its caller's frame.
 pub struct SiteSend<'a, K: LockKind, P: WireParts> {
     site: &'a FaceSite<K, P>,
-    /// Let go of in the send's drop, once the change left meanwhile is made.
-    held: ManuallyDrop<PlaceHold<'a, K, InPlace<P>>>,
+    /// The hold of the site's place, kept as its mark alone ([`PlaceHold::keep`]) and made again in
+    /// the send's drop, which lets it go once the change left meanwhile is made.
+    held: ManuallyDrop<RankHeld>,
+    /// The place's value, reached through the hold: shared between threads only where it may be.
+    _lent: core::marker::PhantomData<&'a mut InPlace<P>>,
     /// The count of the link's writes as the send took the place ([`FaceSite::tell_written`]).
     #[cfg(wz_link_owes)]
     mark: WriteMark,
 }
 
 impl<K: LockKind, P: WireParts> SiteSend<'_, K, P> {
+    /// A debug build's mark of the hold is words of its own.
+    const IN_TWO_REGISTERS: () = assert!(
+        core::mem::size_of::<RankHeld>() != 0
+            || core::mem::size_of::<Option<Self>>() <= 2 * core::mem::size_of::<usize>()
+    );
+
+    /// What the place holds.
+    #[inline(always)]
+    fn place(&self) -> &InPlace<P> {
+        // SAFETY: the send holds the place until it drops, so nothing else reaches the value, and
+        // the borrow of the send keeps every other reach through it out.
+        unsafe { &*self.site.place.value_ptr() }
+    }
+
+    /// [`Self::place`], to be written.
+    #[inline(always)]
+    fn place_mut(&mut self) -> &mut InPlace<P> {
+        // SAFETY: as for `Self::place`, and the send is borrowed whole.
+        unsafe { &mut *self.site.place.value_ptr() }
+    }
+
     /// The link the held parts hold, while they hold one.
     pub fn link(&self) -> Option<LentLink<'_, P::Session>> {
-        match &**self.held {
+        match self.place() {
             InPlace::Parts(parts) => parts.link(),
             InPlace::Gone(_) => None,
         }
@@ -1346,23 +1393,26 @@ impl<K: LockKind, P: WireParts> SiteSend<'_, K, P> {
 impl<K: LockKind, P: SendParts> SiteSend<'_, K, P> {
     /// The send part; `None` only for parts the place no longer holds, which a hold never finds.
     pub fn tx(&mut self) -> Option<&mut P::Tx> {
-        let place: &mut InPlace<P> = &mut self.held;
-        parts_in(place).map(SendParts::tx)
+        parts_in(self.place_mut()).map(SendParts::tx)
     }
 }
 
 impl<K: LockKind, P: WireParts> Drop for SiteSend<'_, K, P> {
-    // Out of line: every send held as a value lets the place go through this one body.
-    #[inline(never)]
+    // Handed on by value, so a send dropped where it was held is never written to a frame.
+    #[inline(always)]
     fn drop(&mut self) {
-        #[cfg(wz_link_owes)]
-        if let Some(parts) = parts_in(&mut self.held) {
-            self.site.tell_written(self.mark, parts);
-        }
-        // SAFETY: the hold is taken here alone, once, and is not reached after: the send is being
-        // dropped.
+        // SAFETY: the hold's mark is taken here alone, once, and is not reached after: the send is
+        // being dropped.
         let held = unsafe { ManuallyDrop::take(&mut self.held) };
-        self.site.let_go_here(held);
+        // SAFETY: the mark is of this send's hold of the site's place, kept as the send was made and
+        // made again nowhere else.
+        unsafe {
+            self.site.send_ends(
+                held,
+                #[cfg(wz_link_owes)]
+                self.mark,
+            );
+        }
     }
 }
 
@@ -3345,7 +3395,8 @@ pub struct FaceRead {
 pub enum HandshakeEnd {
     /// This end closed the link, with this reason.
     Closed(CloseReason),
-    /// It ended with no Close of this end's, in the way `.0` names.
+    /// It ended in the way `.0` names: with no Close of this end's, or with one whose reason says
+    /// less than that (`HandshakeLoss::is_refusal`).
     Ended(HandshakeLoss),
 }
 
@@ -5423,7 +5474,8 @@ impl<
     }
 
     /// End the handshake of the face at `at` that is over, say why, and let go of its link: the
-    /// Close this end staged for it, else `loss`, how its session's one record of the end reads
+    /// answer this end refused where `loss` names it, else the Close this end staged for it, else
+    /// `loss`, how its session's one record of the end reads
     /// (`SessionLinkActions::handshake_loss`), which a face's view of its link holds nothing of,
     /// its task's end included. The link's task is told to end once it is read, and the face holds
     /// no link after. A face that holds no link ended with it.
@@ -5437,6 +5489,7 @@ impl<
         // bodies every end and put of a link goes through (`Self::abort_link`, `Self::put_link`),
         // not through copies of them in the look that ends the handshake.
         let (closed, loss) = match faces.face(at).and_then(|face| face.link.wire()) {
+            Some(_) if loss.is_refusal() => (None, loss),
             Some(wire) => (wire.close_reason(), loss),
             None => (None, HandshakeLoss::LinkLost),
         };
@@ -13987,11 +14040,11 @@ mod tests {
         }
     }
 
-    /// A handshake that ended names the Close this end staged over how its session's record says
-    /// it ended, else how that record says it, its task's end read as nothing of it, and leaves
-    /// its face holding no link. Turned red by a record's loss read over the Close this end
-    /// staged, a loss read as another, a task's end read as a loss of its own, or a link left in
-    /// its face.
+    /// A handshake that ended names the answer this end refused, else the Close this end staged
+    /// over how its session's record says it ended, else how that record says it, its task's end
+    /// read as nothing of it, and leaves its face holding no link. Turned red by a refused answer
+    /// read as its Close's reason, a record's loss read over the Close this end staged, a loss
+    /// read as another, a task's end read as a loss of its own, or a link left in its face.
     #[test]
     fn a_handshake_end_names_the_close_the_task_end_or_the_deadline() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -14008,6 +14061,18 @@ mod tests {
             HandshakeEnd::Closed(CloseReason::Generic),
             "this end's Close first"
         );
+        for refused in [HandshakeLoss::SizesRefused, HandshakeLoss::MessageRefused] {
+            let closed = Session {
+                closed: Some(CloseReason::Invalid),
+                ..session(false, None)
+            };
+            faces.put_link(0, opening(closed));
+            assert_eq!(
+                faces.end_handshake(0, refused),
+                HandshakeEnd::Ended(refused),
+                "what this end refused over the reason its Close carries"
+            );
+        }
         for loss in [
             HandshakeLoss::LinkLost,
             HandshakeLoss::ClosedByPeer,

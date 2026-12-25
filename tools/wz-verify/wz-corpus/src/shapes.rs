@@ -20,6 +20,7 @@
 use std::str::FromStr;
 
 use proc_macro2::TokenStream;
+use serde::{Deserialize, Serialize};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::visit::{self, Visit};
@@ -28,7 +29,7 @@ use syn::{Attribute, Fields, GenericArgument, PathArguments, ReturnType, Type};
 use crate::cfg;
 
 /// The shape of a type, as written.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shape {
     /// A path (`Vec<Row>`, `core::cell::Cell<u8>`, `T`): each segment with the types its
     /// generic arguments name. A lifetime and a const argument are left out.
@@ -56,7 +57,7 @@ pub enum Shape {
 pub const QUALIFIED: &str = "<qualified>";
 
 /// One segment of a path type.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
     pub ident: String,
     /// The types among its generic arguments, in their order (an associated type's binding
@@ -79,7 +80,7 @@ impl Shape {
 }
 
 /// What kind of item a site is a part of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SiteKind {
     /// A field of a struct.
     Struct,
@@ -94,7 +95,7 @@ pub enum SiteKind {
 /// A `cfg` predicate as far as a build's features decide it: `feature = ".."`, `test` (never a
 /// shipped build), and `all`, `any`, `not` of those; every other predicate (a target's) is
 /// left to the build.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cfg {
     Feature(String),
     Test,
@@ -138,7 +139,7 @@ impl Cfg {
 }
 
 /// A place a value of a type is kept: a field, or a static.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Site {
     pub kind: SiteKind,
     /// The inline modules it is inside, outermost first, by their names.
@@ -158,14 +159,14 @@ pub struct Site {
 }
 
 /// A `type` alias outside an `impl` or a trait.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alias {
     pub name: String,
     pub shape: Shape,
 }
 
 /// What kind of type a file defines.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DefKind {
     Struct,
     Enum,
@@ -176,7 +177,7 @@ pub enum DefKind {
 }
 
 /// Whether a generic parameter takes a type or a value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ParamKind {
     Type,
     Const,
@@ -184,7 +185,7 @@ pub enum ParamKind {
 
 /// A generic parameter of a type, lifetimes left out: a written argument names no storage of
 /// a lifetime.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Param {
     pub name: String,
     pub kind: ParamKind,
@@ -196,7 +197,7 @@ pub struct Param {
 }
 
 /// A type a file defines.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeDef {
     pub kind: DefKind,
     pub name: String,
@@ -227,7 +228,7 @@ pub struct TypeDef {
 
 /// A type an impl of a trait gives an associated type of the trait:
 /// `impl<..> Trait for Self { type Name<..> = shape; }`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssocType {
     /// The inline modules it is inside, outermost first.
     pub inline: Vec<String>,
@@ -248,7 +249,7 @@ pub struct AssocType {
 }
 
 /// One name a `use` (or an `extern crate`) brings into its module, or one glob.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UseDecl {
     /// The inline modules it is inside, outermost first.
     pub inline: Vec<String>,
@@ -263,7 +264,7 @@ pub struct UseDecl {
 }
 
 /// An inline module, `mod name { .. }`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InlineMod {
     /// The inline modules it is inside, outermost first.
     pub inline: Vec<String>,
@@ -272,14 +273,14 @@ pub struct InlineMod {
 
 /// An `impl Copy for <Type>` (or, among [`Shapes::clone_impls`], an `impl Clone`) of the file:
 /// the type's last segment, in the inline modules the `impl` is inside.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyImpl {
     pub inline: Vec<String>,
     pub name: String,
 }
 
 /// A value as the text writes it: what a constant, a static or a discriminant holds.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Value {
     /// An integer literal, a leading minus and a cast read through (`-1`, `0x10 as u8`).
     Int(i128),
@@ -296,7 +297,7 @@ pub enum Value {
 }
 
 /// What an item is declared in, past its inline modules.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Container {
     /// A module, or a function's body.
     Module,
@@ -310,7 +311,7 @@ pub enum Container {
 }
 
 /// One variant of an enum, outside a test build.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Variant {
     /// The inline modules it is inside, outermost first.
     pub inline: Vec<String>,
@@ -329,7 +330,7 @@ pub struct Variant {
 }
 
 /// A `const` or a `static`, at any depth, outside a test build.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Constant {
     /// The inline modules it is inside, outermost first.
     pub inline: Vec<String>,
@@ -348,7 +349,7 @@ pub struct Constant {
 
 /// What a body reads, as far as a value is followed from where it is read to a call: a name
 /// (a parameter, a local) or a field of `self`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Read {
     Name(String),
     SelfField(String),
@@ -358,7 +359,7 @@ pub enum Read {
 /// value bound is read from: `let`, `for`, `if let`, `while let`, a `match` arm) and each
 /// call (the function's or the method's last name, and what its arguments and its receiver are
 /// read from). The items the body declares are left out.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flow {
     pub binds: Vec<(Vec<String>, Vec<Read>)>,
     pub calls: Vec<(String, Vec<Read>)>,
@@ -520,7 +521,7 @@ impl<'ast> Visit<'ast> for Flows {
 }
 
 /// A function or a method, outside a test build.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Function {
     /// The inline modules it is inside, outermost first.
     pub inline: Vec<String>,
@@ -547,7 +548,7 @@ pub struct Function {
 }
 
 /// What the types and statics of a file hold. Nothing that exists only in a test build is in it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shapes {
     pub sites: Vec<Site>,
     pub aliases: Vec<Alias>,

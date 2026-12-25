@@ -418,10 +418,10 @@ ABI_MACRO_CALL = re.compile(
 # `wz-runtime-tokio-test-support` read "a test-support crate; same reason as the
 # other one", and the other one reads "its consumers are this workspace's own
 # test targets, which the lanes already compile under every combination". The
-# first half is FALSE and the graph says so: `wz-e2e-harness` consumes it as a
-# NORMAL dependency, from a `lib` target, and its own manifest argues the case
-# in a comment nobody could reach from here. A `lib` is not a test target; it is
-# exactly the shape whose public paths a Rust consumer names.
+# first half was FALSE and the graph said so: `wz-e2e-harness` consumed it as a
+# NORMAL dependency, from a `lib` target, until that harness left the tokio
+# engine. A `lib` is not a test target; it is exactly the shape whose public
+# paths a Rust consumer names.
 #
 # The row is still RIGHT to be off the axis, and the reason for it was wrong --
 # the same shape R2260 found one row over. So the reason becomes a predicate,
@@ -465,7 +465,7 @@ ABI_MACRO_CALL = re.compile(
 #: non-dev edges. Empty means no library consumes it at all.
 TEST_ONLY_REACH: dict[str, frozenset[str]] = {
     "wz-codecs-test-support": frozenset(),
-    "wz-runtime-tokio-test-support": frozenset({"wz-e2e-harness"}),
+    "wz-runtime-tokio-test-support": frozenset(),
     # The port pickers and TLS fixtures that left `wz-runtime-tokio-test-support` for a crate
     # naming no engine; that crate re-exports them through a normal edge, so its closure is
     # this one's too, and it is a test-only crate the predicate above holds. `wz-integration-tests`
@@ -477,7 +477,6 @@ TEST_ONLY_REACH: dict[str, frozenset[str]] = {
     "wz-host-test-support": frozenset(
         {
             "wz-runtime-tokio-test-support",
-            "wz-e2e-harness",
             "wz-integration-tests",
         }
     ),

@@ -38,6 +38,7 @@ pub mod py;
 pub mod pyparse;
 pub mod pyre;
 pub mod pytok;
+pub mod readings;
 pub mod records;
 pub mod scratch;
 pub mod shapes;

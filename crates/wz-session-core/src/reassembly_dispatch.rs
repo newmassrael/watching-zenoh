@@ -2745,65 +2745,70 @@ mod tests {
             .expect("the arena is laid out for the table")
     }
 
-    /// A staging of the atomic hold keeps each chain's buffer for a reader on another thread, which
-    /// gives it back by dropping it while the staging claims buffers for the next chains: a buffer
-    /// its reader still holds is never claimed, and the reader reads what was staged. Turned red by
-    /// a claim that takes a cell its flag marks held, or a drop that frees the cell before the
-    /// reader is done with it.
-    #[test]
-    fn an_atomic_staging_never_claims_a_buffer_its_reader_on_another_thread_holds() {
+    /// A staging beside the reader of the chains it kept, in every schedule and every store each
+    /// step may read that the model checker searches.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
         use crate::byte_cells::KeptBytes;
         use crate::chain_staging::{ChainStaging, LentStaging};
-        use core::sync::atomic::AtomicBool;
-        use std::collections::BTreeSet;
-        use std::sync::{mpsc, Mutex};
+        use std::sync::atomic::AtomicUsize as Seen;
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicBool;
+        use wz_host_sync::model::{check, scope, switch_point};
 
-        const CHAINS: u64 = 20_000;
-        let cells = lent_cells_of::<AtomicBool>(8, 2);
-        let mut staging = LentStaging::<4, 64, AtomicBool>::over(&cells, 2);
-        let held = Mutex::new(BTreeSet::new());
-        std::thread::scope(|scope| {
-            let (kept, read) = mpsc::sync_channel::<(KeptBytes<AtomicBool>, [u8; 8])>(4);
-            let held = &held;
-            scope.spawn(move || {
-                for (bytes, stamp) in read {
-                    assert_eq!(
-                        bytes.as_slice(),
-                        &stamp[..],
-                        "the reader reads what was staged"
-                    );
-                    let at = bytes.as_slice().as_ptr() as usize;
-                    assert!(
-                        held.lock().expect("held").remove(&at),
-                        "a buffer it was sent"
-                    );
-                    drop(bytes);
-                }
+        type Staging = LentStaging<4, 64, AtomicBool>;
+
+        /// A chain of `stamp`, kept: `None` where no buffer is free.
+        fn staged(staging: &mut Staging, stamp: u64) -> Option<KeptBytes<AtomicBool>> {
+            let mut chain = staging.acquire()?;
+            staging
+                .append(&mut chain, &stamp.to_le_bytes())
+                .expect("a chain of the buffer's length");
+            let Ok(bytes) = staging.keep(chain) else {
+                panic!("the chain's buffer is kept")
+            };
+            assert_eq!(bytes.as_slice(), &stamp.to_le_bytes(), "what was staged");
+            Some(bytes)
+        }
+
+        /// A staging of the atomic hold keeps each chain's buffer for a reader on another thread,
+        /// which gives it back by dropping it while the staging claims buffers for the next chains:
+        /// a buffer its reader still holds is never claimed, so the reader reads what was staged for
+        /// as long as it holds it. The CONTROLs are that a chain beside the reader was refused a
+        /// buffer in some schedule and took one given back in another. Turned red by a claim that
+        /// takes a cell its flag marks held, or a drop that frees the cell before the reader is
+        /// done with it.
+        #[test]
+        fn a_staging_never_claims_a_buffer_its_reader_on_another_thread_holds() {
+            let claims = Arc::new([Seen::new(0), Seen::new(0)]);
+            let counted = Arc::clone(&claims);
+            check(move || {
+                let cells = lent_cells_of::<AtomicBool>(8, 2);
+                let mut staging = Staging::over(&cells, 2);
+                let first =
+                    [0, 1].map(|stamp| staged(&mut staging, stamp).expect("both buffers are free"));
+                scope(|threads| {
+                    threads.spawn(move || {
+                        for (bytes, stamp) in first.into_iter().zip(0u64..) {
+                            assert_eq!(bytes.as_slice(), &stamp.to_le_bytes(), "as staged");
+                            switch_point();
+                            assert_eq!(bytes.as_slice(), &stamp.to_le_bytes(), "while it is held");
+                            drop(bytes);
+                        }
+                    });
+                    for stamp in 2..4 {
+                        let kept = staged(&mut staging, stamp).is_some();
+                        counted[usize::from(kept)].fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+                assert_eq!(cells.in_use(), 0, "every buffer given back");
             });
-            let mut chain_no = 0u64;
-            while chain_no < CHAINS {
-                let Some(mut chain) = staging.acquire() else {
-                    std::thread::yield_now();
-                    continue;
-                };
-                let stamp = chain_no.to_le_bytes();
-                staging
-                    .append(&mut chain, &stamp)
-                    .expect("a chain of the buffer's length");
-                let Ok(bytes) = staging.keep(chain) else {
-                    panic!("the chain's buffer is kept")
-                };
-                let at = bytes.as_slice().as_ptr() as usize;
-                assert!(
-                    held.lock().expect("held").insert(at),
-                    "a buffer claimed while its reader holds it"
-                );
-                kept.send((bytes, stamp)).expect("the reader takes it");
-                chain_no += 1;
-            }
-        });
-        assert_eq!(cells.in_use(), 0, "every buffer given back");
-        assert!(held.lock().expect("held").is_empty());
+            assert!(
+                claims.iter().all(|seen| seen.load(Ordering::Relaxed) > 0),
+                "CONTROL: {claims:?}"
+            );
+        }
     }
 
     /// A Router over chains staged in lent buffers ends a chain at the buffer's length, the

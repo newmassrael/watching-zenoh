@@ -399,16 +399,13 @@ unsafe fn free_encoding(h: *mut c_void) {
     }
 }
 
-/// Let go of what the owned encoding at `owned` holds and leave it null.
+/// Let go of what the owned encoding at `owned` holds and leave it null, by the rule's one body in
+/// line: a message's end and the program's drop both let one go here.
 ///
 /// # Safety
 /// `owned` is an owned encoding, null or live.
 unsafe fn let_go(owned: *mut z_owned_encoding_t) {
-    let handle = (*owned).handle;
-    if !handle.is_null() {
-        free_encoding(handle);
-        *owned = z_owned_encoding_t::null_value();
-    }
+    crate::abi::obj_drop_in_line(owned.cast(), <z_owned_encoding_t>::facts());
 }
 
 const _: () = assert!(

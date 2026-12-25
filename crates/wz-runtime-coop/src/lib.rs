@@ -288,6 +288,11 @@ macro_rules! without_heap_link_seams {
     ($($tokens:tt)*) => { $($tokens)* };
 }
 
+// Where an endpoint places the socket of its link and how it marks the link's packets, for every
+// dial and listener over a platform's sockets. Documented in its own `//!`.
+#[cfg(feature = "session-unicast")]
+pub mod socket_place;
+
 // The session's link over UDP datagrams, written once for every stack that has BSD-style sockets
 // under a cooperative loop: a platform crate supplies the socket (`udp_link::DatagramSocket`),
 // the driver and the slot profile's stack over it are here.

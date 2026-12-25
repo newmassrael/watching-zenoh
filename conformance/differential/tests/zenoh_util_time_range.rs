@@ -85,7 +85,7 @@ fn instants() -> Vec<SystemTime> {
 macro_rules! time_cases {
     ($m:ident, $u:ident) => {
         mod $m {
-            use std::time::{Duration, SystemTime};
+            use std::time::SystemTime;
 
             use $u::time_range::{TimeBound, TimeExpr, TimeRange};
 

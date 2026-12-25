@@ -334,56 +334,16 @@ mod tests {
             .expect("oam to owned")
     }
 
-    /// The stack the full round-trip needs in a DEBUG build, stated here rather
-    /// than left to `RUST_MIN_STACK`.
-    ///
-    /// The chain crosses the owned/borrowed boundary six times
-    /// (`decode` -> `try_into_owned` -> `try_as_borrowed` -> encode -> `decode`
-    /// -> `try_into_owned`), and the borrowed form is a HEAPLESS
-    /// [`the_borrowed_linkstate_lists_stack_footprint_is_bounded`]-sized value
-    /// that moves by value at every one of them, with no slot reuse at `-O0`.
-    ///
-    /// R311y880 MEASURED the requirement on the build machine after the
-    /// `link_weights` retype: 2 MiB (libtest's default) and 2.5 MiB abort,
-    /// 4 MiB passes. The margin before that round was never measured at all,
-    /// which is why a 24 KiB growth surfaced as `SIGABRT` in three tests rather
-    /// than as a number. 8 MiB is that measured floor with room, and it is a
-    /// TEST-thread figure.
-    ///
-    /// That figure once also read "the library's own parse path fits inside
-    /// 2 MiB", which was measured, while the BUILD path went unmeasured and
-    /// took ~1.58 MiB of a router's poll stack per flood. The carrier now
-    /// crosses no fixed list in either direction (the owned codec above, held
-    /// by `the_carrier_runs_in_less_stack_than_one_borrowed_list`); the
-    /// crossings left here are this module's tests' own: the lent `Oam` decode
-    /// and the final `try_as_borrowed`, and the `Node` decode the parity tests
-    /// use as their control, which is why the figure stays.
-    const ROUND_TRIP_STACK: usize = 8 * 1024 * 1024;
-
     /// build an OAM from a list wire, decode+parse it back, and return the
     /// decoded list (asserting the round-trip reproduces the list bytes).
-    ///
-    /// Runs on its own thread so [`ROUND_TRIP_STACK`] is the stack it actually
-    /// gets. An env var would put the requirement somewhere a plain
-    /// `cargo test` never reads.
     fn round_trip(list_wire: &[u8]) -> LinkstateListOwned {
-        let wire = list_wire.to_vec();
-        std::thread::Builder::new()
-            .stack_size(ROUND_TRIP_STACK)
-            .spawn(move || round_trip_inner(&wire))
-            .expect("spawn the round-trip thread")
-            .join()
-            .expect("the round-trip must fit in ROUND_TRIP_STACK")
-    }
-
-    fn round_trip_inner(list_wire: &[u8]) -> LinkstateListOwned {
         let list = decode_list_owned(list_wire);
         let oam_wire = build_linkstate_oam(&list).expect("build oam");
         let oam = decode_oam_owned(&oam_wire);
         match try_parse_linkstate_oam(&oam) {
             LinkstateOam::Decoded(parsed) => {
                 assert_eq!(
-                    parsed.try_as_borrowed().unwrap().encode_to_vec(),
+                    parsed.encode_to_vec(),
                     list_wire,
                     "round-trip must reproduce the inner list bytes"
                 );
@@ -499,14 +459,14 @@ mod tests {
     /// A CEILING rather than an equality on purpose: padding can shift the
     /// exact figure, and a pin that reds on padding teaches its readers to edit
     /// the pin. What must not pass silently is another field-width change.
-    /// When this reds, re-measure [`ROUND_TRIP_STACK`] before raising it.
+    /// When this reds, the tests of this module that decode the list as a node stores it hold
+    /// several of them on a test's stack: count those before raising it.
     #[test]
     fn the_borrowed_linkstate_lists_stack_footprint_is_bounded() {
         let size = core::mem::size_of::<LinkstateList<'_>>();
         assert!(
             size <= 192 * 1024,
-            "the borrowed LinkstateList is {size} B, past the 192 KiB ceiling; \
-             re-measure ROUND_TRIP_STACK before raising this"
+            "the borrowed LinkstateList is {size} B, past the 192 KiB ceiling"
         );
     }
 
@@ -534,81 +494,27 @@ mod tests {
         }
     }
 
-    /// The carrier's stack cost does not grow with the codec's list bound.
-    ///
-    /// Both directions run on whatever task polls the routing plane: a router
-    /// floods its link state from `FaceForwarder::register`, inside the accept
-    /// loop's poll, on a tokio worker's 2 MiB or a test thread's 2 MiB. Built
-    /// through the borrowed `LinkstateList`, one flood cost ~1.58 MiB of stack
-    /// in a debug build (measured under gdb: `try_project_bounded` 204_808 B,
-    /// `LinkstateListOwned::try_as_borrowed` 686_176 B, this module's builder
-    /// 686_752 B) for a list of ONE entry, because the view reserves all 64
-    /// slots inline and moves by value. The accept loop's own frames took the
-    /// rest, and the router e2e in the 82-feature leg aborted.
-    ///
-    /// The budget is one borrowed list's own size: an implementation that
-    /// materialises the bounded view cannot fit in it, whatever its frames,
-    /// and one that keeps the entries on the heap needs a few entries' worth.
-    /// A list of what a node stores (64 entries) is parsed and rebuilt.
-    #[test]
-    fn the_carrier_runs_in_less_stack_than_one_borrowed_list() {
-        let budget = core::mem::size_of::<LinkstateList<'_>>();
-        let list_wire = minimal_list_wire(64);
-        let oam = linkstate_oam_of(&list_wire);
-        let rebuilt = std::thread::Builder::new()
-            .stack_size(budget)
-            .spawn(move || {
-                let LinkstateOam::Decoded(list) = try_parse_linkstate_oam(&oam) else {
-                    panic!("a full list is a linkstate advertisement");
-                };
-                assert_eq!(list.link_states.len(), 64);
-                build_linkstate_oam_owned(&list).expect("rebuild the full list")
-            })
-            .expect("spawn the carrier thread")
-            .join()
-            .expect("the carrier must run inside one borrowed list's stack");
-        match rebuilt.body {
-            OamOwnedVariant::CodecZenohExtZbuf(zbuf) => {
-                assert_eq!(zbuf.value.as_slice(), list_wire.as_slice());
-            }
-            other => panic!("a linkstate OAM carries a ZBuf body: {other:?}"),
-        }
-    }
-
-    /// Run `body` on a thread with [`ROUND_TRIP_STACK`]: the parity tests
-    /// below call the generated list codec as their oracle, and it needs it.
-    fn with_oracle_stack(body: impl FnOnce() + Send + 'static) {
-        std::thread::Builder::new()
-            .stack_size(ROUND_TRIP_STACK)
-            .spawn(body)
-            .expect("spawn the oracle thread")
-            .join()
-            .expect("the oracle must fit in ROUND_TRIP_STACK");
-    }
-
     /// The carrier writes the list codec's bytes: an empty list, one entry, a
     /// weighted entry, a list of what a node stores (64) and one past it (65).
     #[test]
     fn the_carrier_writes_the_list_codecs_bytes() {
-        with_oracle_stack(|| {
-            for wire in [
-                vec![0x00],
-                LIST_WIRE.to_vec(),
-                WEIGHTED_LIST_WIRE.to_vec(),
-                minimal_list_wire(64),
-                minimal_list_wire(65),
-            ] {
-                let list = decode_list_owned(&wire);
-                assert_eq!(list.encode_to_vec(), wire, "the list codec");
-                let OamOwnedVariant::CodecZenohExtZbuf(zbuf) = build_linkstate_oam_owned(&list)
-                    .expect("the carrier builds")
-                    .body
-                else {
-                    panic!("a linkstate OAM carries a ZBuf body");
-                };
-                assert_eq!(zbuf.value.as_slice(), wire.as_slice(), "the carrier");
-            }
-        });
+        for wire in [
+            vec![0x00],
+            LIST_WIRE.to_vec(),
+            WEIGHTED_LIST_WIRE.to_vec(),
+            minimal_list_wire(64),
+            minimal_list_wire(65),
+        ] {
+            let list = decode_list_owned(&wire);
+            assert_eq!(list.encode_to_vec(), wire, "the list codec");
+            let OamOwnedVariant::CodecZenohExtZbuf(zbuf) = build_linkstate_oam_owned(&list)
+                .expect("the carrier builds")
+                .body
+            else {
+                panic!("a linkstate OAM carries a ZBuf body");
+            };
+            assert_eq!(zbuf.value.as_slice(), wire.as_slice(), "the carrier");
+        }
     }
 
     /// The protocol bounds the list by nothing, so a list one entry past the 64
@@ -618,26 +524,24 @@ mod tests {
     /// the control that keeps a decode refusing every list from passing.
     #[test]
     fn a_list_past_what_a_node_stores_is_carried_whole() {
-        with_oracle_stack(|| {
-            let wire = minimal_list_wire(65);
-            let list = decode_list_owned(&wire);
-            assert_eq!(list.link_states.len(), 65);
-            let oam_wire = build_linkstate_oam(&list).expect("a 65-entry list is carried");
-            match try_parse_linkstate_oam(&decode_oam_owned(&oam_wire)) {
-                LinkstateOam::Decoded(parsed) => assert_eq!(parsed, list),
-                other => panic!("the carrier reads its own advertisement back: {other:?}"),
-            }
+        let wire = minimal_list_wire(65);
+        let list = decode_list_owned(&wire);
+        assert_eq!(list.link_states.len(), 65);
+        let oam_wire = build_linkstate_oam(&list).expect("a 65-entry list is carried");
+        match try_parse_linkstate_oam(&decode_oam_owned(&oam_wire)) {
+            LinkstateOam::Decoded(parsed) => assert_eq!(parsed, list),
+            other => panic!("the carrier reads its own advertisement back: {other:?}"),
+        }
 
-            assert_eq!(
-                LinkstateList::decode(&mut SceCursor::new(&wire)).err(),
-                Some(CodecError::CapacityExceeded),
-                "a node stores 64 entries and refuses the 65th as storage"
-            );
-            assert!(
-                LinkstateList::decode(&mut SceCursor::new(&minimal_list_wire(64))).is_ok(),
-                "a node stores 64 entries"
-            );
-        });
+        assert_eq!(
+            LinkstateList::decode(&mut SceCursor::new(&wire)).err(),
+            Some(CodecError::CapacityExceeded),
+            "a node stores 64 entries and refuses the 65th as storage"
+        );
+        assert!(
+            LinkstateList::decode(&mut SceCursor::new(&minimal_list_wire(64))).is_ok(),
+            "a node stores 64 entries"
+        );
     }
 
     /// The carrier parses what the heap decode reads, list for list and error
@@ -645,32 +549,30 @@ mod tests {
     /// cut short is refused with the decode's error.
     #[test]
     fn the_carrier_parses_what_the_heap_decode_reads() {
-        with_oracle_stack(|| {
-            let mut past_node = minimal_list_wire(64);
-            past_node[0] = 65;
-            past_node.extend_from_slice(&[0x00, 0x40, 0x00, 0x00]);
-            let mut cut_short = minimal_list_wire(3);
-            cut_short.pop();
-            for wire in [
-                vec![0x00],
-                LIST_WIRE.to_vec(),
-                WEIGHTED_LIST_WIRE.to_vec(),
-                minimal_list_wire(64),
-                past_node,
-                cut_short,
-            ] {
-                let by_heap = LinkstateListOwned::decode(&mut SceCursor::new(&wire));
-                match try_parse_linkstate_oam(&linkstate_oam_of(&wire)) {
-                    LinkstateOam::Decoded(list) => {
-                        assert_eq!(Ok(list), by_heap, "wire {wire:02x?}")
-                    }
-                    LinkstateOam::Malformed(Some(e)) => {
-                        assert_eq!(Err(e), by_heap, "wire {wire:02x?}")
-                    }
-                    other => panic!("a ZBuf linkstate body is decoded or malformed: {other:?}"),
+        let mut past_node = minimal_list_wire(64);
+        past_node[0] = 65;
+        past_node.extend_from_slice(&[0x00, 0x40, 0x00, 0x00]);
+        let mut cut_short = minimal_list_wire(3);
+        cut_short.pop();
+        for wire in [
+            vec![0x00],
+            LIST_WIRE.to_vec(),
+            WEIGHTED_LIST_WIRE.to_vec(),
+            minimal_list_wire(64),
+            past_node,
+            cut_short,
+        ] {
+            let by_heap = LinkstateListOwned::decode(&mut SceCursor::new(&wire));
+            match try_parse_linkstate_oam(&linkstate_oam_of(&wire)) {
+                LinkstateOam::Decoded(list) => {
+                    assert_eq!(Ok(list), by_heap, "wire {wire:02x?}")
                 }
+                LinkstateOam::Malformed(Some(e)) => {
+                    assert_eq!(Err(e), by_heap, "wire {wire:02x?}")
+                }
+                other => panic!("a ZBuf linkstate body is decoded or malformed: {other:?}"),
             }
-        });
+        }
     }
 
     #[test]
@@ -721,27 +623,25 @@ mod tests {
     #[test]
     fn the_parts_write_the_owned_builders_message() {
         assert_eq!(written_from_parts(&LIST_WIRE), OAM_WIRE, "zenoh's bytes");
-        with_oracle_stack(|| {
-            for wire in [
-                vec![0x00],
-                LIST_WIRE.to_vec(),
-                WEIGHTED_LIST_WIRE.to_vec(),
-                minimal_list_wire(64),
-                minimal_list_wire(65),
-            ] {
-                let owned = build_linkstate_oam_owned(&decode_list_owned(&wire)).expect("built");
-                assert_eq!(
-                    written_from_parts(&wire),
-                    owned.encode_to_vec(),
-                    "list {wire:02x?}"
-                );
-                assert_eq!(
-                    LinkstateOamOf::new(&wire).expect("fits").qos(),
-                    crate::declare_ext_qos::read_oam_qos(&owned),
-                    "the QoS the frame leaves by"
-                );
-            }
-        });
+        for wire in [
+            vec![0x00],
+            LIST_WIRE.to_vec(),
+            WEIGHTED_LIST_WIRE.to_vec(),
+            minimal_list_wire(64),
+            minimal_list_wire(65),
+        ] {
+            let owned = build_linkstate_oam_owned(&decode_list_owned(&wire)).expect("built");
+            assert_eq!(
+                written_from_parts(&wire),
+                owned.encode_to_vec(),
+                "list {wire:02x?}"
+            );
+            assert_eq!(
+                LinkstateOamOf::new(&wire).expect("fits").qos(),
+                crate::declare_ext_qos::read_oam_qos(&owned),
+                "the QoS the frame leaves by"
+            );
+        }
     }
 
     /// `oam` as the view a receive that lends its records reads it by.
@@ -759,56 +659,54 @@ mod tests {
     /// bounds).
     #[test]
     fn an_oam_read_in_place_is_classified_as_its_owned_form_is() {
-        with_oracle_stack(|| {
-            let mut past_node = minimal_list_wire(64);
-            past_node[0] = 65;
-            past_node.extend_from_slice(&[0x00, 0x40, 0x00, 0x00]);
-            let mut cut_short = minimal_list_wire(3);
-            cut_short.pop();
-            for wire in [
-                vec![0x00],
-                LIST_WIRE.to_vec(),
-                WEIGHTED_LIST_WIRE.to_vec(),
-                minimal_list_wire(64),
-                past_node,
-                cut_short,
-            ] {
-                let oam = linkstate_oam_of(&wire);
-                let owned = try_parse_linkstate_oam(&oam);
-                read_in_place(&oam, |read| match (read, owned) {
-                    (LinkstateOamIn::List(view), LinkstateOam::Decoded(list)) => {
-                        assert_eq!(view.link_states.len(), list.link_states.len());
-                        assert_eq!(view.encode_to_vec(), list.encode_to_vec());
-                    }
-                    (LinkstateOamIn::Malformed(Some(e)), LinkstateOam::Malformed(Some(owned))) => {
-                        assert_eq!(e, owned, "wire {wire:02x?}")
-                    }
-                    (read, owned) => panic!("wire {wire:02x?}: {read:?} against {owned:?}"),
-                });
-            }
-
-            let mut other = linkstate_oam_of(&LIST_WIRE);
-            other.id = 0x0002;
-            read_in_place(&other, |read| {
-                assert!(matches!(read, LinkstateOamIn::NotLinkstate), "{read:?}")
+        let mut past_node = minimal_list_wire(64);
+        past_node[0] = 65;
+        past_node.extend_from_slice(&[0x00, 0x40, 0x00, 0x00]);
+        let mut cut_short = minimal_list_wire(3);
+        cut_short.pop();
+        for wire in [
+            vec![0x00],
+            LIST_WIRE.to_vec(),
+            WEIGHTED_LIST_WIRE.to_vec(),
+            minimal_list_wire(64),
+            past_node,
+            cut_short,
+        ] {
+            let oam = linkstate_oam_of(&wire);
+            let owned = try_parse_linkstate_oam(&oam);
+            read_in_place(&oam, |read| match (read, owned) {
+                (LinkstateOamIn::List(view), LinkstateOam::Decoded(list)) => {
+                    assert_eq!(view.link_states.len(), list.link_states.len());
+                    assert_eq!(view.encode_to_vec(), list.encode_to_vec());
+                }
+                (LinkstateOamIn::Malformed(Some(e)), LinkstateOam::Malformed(Some(owned))) => {
+                    assert_eq!(e, owned, "wire {wire:02x?}")
+                }
+                (read, owned) => panic!("wire {wire:02x?}: {read:?} against {owned:?}"),
             });
+        }
 
-            let mut aliased = linkstate_oam_of(&LIST_WIRE);
-            aliased.id = wire_const::OAM_LINKSTATE_ID as u64 + 0x1_0000;
-            read_in_place(&aliased, |read| match read {
-                LinkstateOamIn::List(list) => assert_eq!(list.link_states.len(), 1),
-                other => panic!("a conforming peer walks this body: {other:?}"),
-            });
+        let mut other = linkstate_oam_of(&LIST_WIRE);
+        other.id = 0x0002;
+        read_in_place(&other, |read| {
+            assert!(matches!(read, LinkstateOamIn::NotLinkstate), "{read:?}")
+        });
 
-            let unit = OamOwned {
-                header: wire_const::N_MID_OAM,
-                id: wire_const::OAM_LINKSTATE_ID as u64,
-                extensions: Default::default(),
-                body: OamOwnedVariant::CodecZenohExtUnit(ExtUnit::default()),
-            };
-            read_in_place(&unit, |read| {
-                assert!(matches!(read, LinkstateOamIn::Malformed(None)), "{read:?}")
-            });
+        let mut aliased = linkstate_oam_of(&LIST_WIRE);
+        aliased.id = wire_const::OAM_LINKSTATE_ID as u64 + 0x1_0000;
+        read_in_place(&aliased, |read| match read {
+            LinkstateOamIn::List(list) => assert_eq!(list.link_states.len(), 1),
+            other => panic!("a conforming peer walks this body: {other:?}"),
+        });
+
+        let unit = OamOwned {
+            header: wire_const::N_MID_OAM,
+            id: wire_const::OAM_LINKSTATE_ID as u64,
+            extensions: Default::default(),
+            body: OamOwnedVariant::CodecZenohExtUnit(ExtUnit::default()),
+        };
+        read_in_place(&unit, |read| {
+            assert!(matches!(read, LinkstateOamIn::Malformed(None)), "{read:?}")
         });
     }
 

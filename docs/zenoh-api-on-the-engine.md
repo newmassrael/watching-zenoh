@@ -119,6 +119,8 @@ and the engine begins, what each side owns, which engine, and in what order the 
   avoids it with `block_in_place` on its multi-thread runtime. The rule is
   fixed in Z1, with a test that does exactly this on each engine, and an engine that cannot
   satisfy it refuses the combination at open with a named error; it is never left to hang.
+  The cooperative engine meets it on its pool of owners. A session read by one owner, or by the
+  program's driver, refuses each such wait by name (`docs/design/tokio-engine-exit.md`, 3.8).
 - **D5. Which engine, and how it is selected, is decided before Z1.** The Rust crate must open a
   session and the port does not open one. Decision: the `zenoh` crate depends on ONE engine per
   build, chosen by a Cargo feature declared in the build configuration's one declaration

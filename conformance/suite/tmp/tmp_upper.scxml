@@ -16,9 +16,9 @@
        sce:codec-format="2"
        sce:encode-may-fail="true"
        name="tmp_upper">
-  <sce:import kind="union" src="tmp_upper_message.scxml" as="TmpUpperMessage"/>
+  <sce:import kind="union" src="tmp_upper_pdu.scxml" as="TmpUpperPdu"/>
   <datamodel>
     <data id="raw" sce:type="bytes" sce:direction="in"/>
-    <data id="pdu" sce:type="union:TmpUpperMessage" sce:key="0" sce:direction="out"/>
+    <data id="pdu" sce:type="union:TmpUpperPdu" sce:key="0" sce:direction="out"/>
   </datamodel>
 </scxml>

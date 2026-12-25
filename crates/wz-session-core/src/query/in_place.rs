@@ -640,8 +640,7 @@ impl QueryPeer {
             target: ask.envelope.target,
             qos,
             requester: self.requester(),
-            keyexpr,
-            facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
+            key: crate::keyexpr_match::AskedKey::new(keyexpr),
             asked: query,
             // Handed its value and attachment borrowed, never as ranges.
             #[cfg(feature = "alloc")]

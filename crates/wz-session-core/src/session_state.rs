@@ -267,7 +267,7 @@ impl MatchingRead {
 mod tests {
     use super::*;
     use crate::bounded::{Arena, ARENA_ALIGN};
-    use crate::built_tables::Built;
+    use crate::built_tables::{Built, OfBuild};
     use crate::key_arena::KeySpace;
     use crate::limits::SessionLimits;
     use crate::session_tables::Absent;
@@ -324,17 +324,6 @@ mod tests {
         type Told<K> = crate::session_tables::told::Untold<K>;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
         type Published<Row> = crate::session_tables::Unpublished;
-    }
-
-    /// Tables a test's state is opened with: of no rows, of the build's policy.
-    trait BuiltApp {
-        fn built() -> Self;
-    }
-
-    impl<F: RowCallbacks> BuiltApp for SessionTables<F, Built> {
-        fn built() -> Self {
-            crate::built_tables::of_build::<F>()
-        }
     }
 
     /// The parts of an engine whose application's half is its tables alone, of rows that hold
@@ -472,12 +461,12 @@ mod tests {
             LocalRequests = LocalRequests,
             Holds = (),
         >,
-        P::App: BuiltApp,
+        P::App: OfBuild,
         P::Watchers: Default,
     {
         SessionState {
             engine: (),
-            app: <P::App as BuiltApp>::built(),
+            app: <P::App as OfBuild>::of_build(),
             departed: (),
             faces: (),
             watchers: Default::default(),

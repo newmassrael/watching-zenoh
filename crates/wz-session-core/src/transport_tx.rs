@@ -2872,7 +2872,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let (budget, ring) = link.limits.frame(class);
             let place = &mut batch.place;
             place.frame_by(budget, ring);
-            place.numbers_mut().on_ring(ring);
             #[cfg(not(feature = "tx-lend-only"))]
             place.lend_mut().size_next_frame(size);
             let wire = LinkWire::new(route);

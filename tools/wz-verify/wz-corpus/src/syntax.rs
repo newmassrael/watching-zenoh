@@ -14,6 +14,7 @@ use std::ops::Range;
 use std::str::FromStr;
 
 use proc_macro2::{Span, TokenStream, TokenTree};
+use serde::{Deserialize, Serialize};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::spanned::Spanned;
@@ -27,7 +28,7 @@ use crate::cfg;
 use crate::shapes::Cfg;
 
 /// An item a read can be in: a `fn` with a body, a `const`, a `static` or a `type`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemSpan {
     /// From its `fn`, `const`, `static` or `type` keyword to the end of its closing `}` or
     /// its `;`.
@@ -37,7 +38,7 @@ pub struct ItemSpan {
 }
 
 /// A struct and its fields.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StructDef {
     pub name: String,
     /// The offset of its name.
@@ -48,7 +49,7 @@ pub struct StructDef {
 }
 
 /// A field of a struct.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StructField {
     /// Its name, or its position in a tuple struct.
     pub name: String,
@@ -60,7 +61,7 @@ pub struct StructField {
 }
 
 /// An out-of-line module declaration, `mod <name>;`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModDecl {
     pub name: String,
     /// The file its `#[path = ".."]` names, as written.
@@ -76,7 +77,7 @@ pub struct ModDecl {
 }
 
 /// What a file declares. Every offset is a byte offset into the file's text.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Syntax {
     items: Vec<ItemSpan>,
     structs: Vec<StructDef>,

@@ -432,6 +432,21 @@ fn check_pics(suite: &Suite, out: &mut Vec<String>) {
                 "{at}: a support item has no value a message states"
             ));
         }
+        if let Some(shown_by) = &item.shown_by {
+            if shown_by.trim().is_empty() {
+                out.push(format!("{at}: is shown by nothing"));
+            }
+            if item.answer == AnswerKind::Support {
+                out.push(format!("{at}: a support item has no value to show"));
+            }
+            if !item.stated_in.is_empty() {
+                out.push(format!(
+                    "{at}: is stated in a message, and shown by something else"
+                ));
+            }
+        } else if item.shown_of.is_some() {
+            out.push(format!("{at}: is shown of an implementation by nothing"));
+        }
         if item.reference.is_empty() {
             out.push(format!("{at}: names no requirement it decides"));
         }
@@ -1319,6 +1334,38 @@ why = "The fixture says so."
         refused(
             &stated("T-ONE", r#"["Init"]"#),
             "T-ONE: a support item has no value a message states",
+        );
+    }
+
+    #[test]
+    fn a_value_no_message_states_is_shown_by_something() {
+        let shown = |id: &str, by: &str| {
+            let of = format!("id = \"{id}\"\n");
+            let pics = edit(PICS_FIXTURE, &of, &format!("{of}{by}\n"));
+            violations(&[REQUIREMENTS], &pics, PIXIT_FIXTURE)
+        };
+        let plain = violations(&[REQUIREMENTS], PICS_FIXTURE, PIXIT_FIXTURE);
+        assert_eq!(shown("T-VAL", r#"shown_by = "what it does""#), plain);
+        refused(
+            &shown("T-VAL", r#"shown_by = " ""#),
+            "T-VAL: is shown by nothing",
+        );
+        refused(
+            &shown("T-ONE", r#"shown_by = "what it does""#),
+            "T-ONE: a support item has no value to show",
+        );
+        refused(
+            &shown(
+                "T-VAL",
+                "stated_in = [\"Init\"]\nshown_by = \"what it does\"",
+            ),
+            "T-VAL: is stated in a message, and shown by something else",
+        );
+        let of_one = "shown_by = \"what it does\"\nshown_of = \"wz\"";
+        assert_eq!(shown("T-VAL", of_one), plain);
+        refused(
+            &shown("T-VAL", r#"shown_of = "wz""#),
+            "T-VAL: is shown of an implementation by nothing",
         );
     }
 

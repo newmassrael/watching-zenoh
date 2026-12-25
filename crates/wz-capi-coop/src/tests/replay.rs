@@ -1007,7 +1007,7 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
 /// Final of the initial interest: a peer meeting a peer with the switch on is told its subscriber
 /// and nothing after it. The CONTROL is the subscriber, which shows the replay ran over the link the
 /// Final would have ended. Turned red by a Final sent from a build without `listen` and without
-/// `interest-answer` (`start_link_replay` or the transfer's `Delta::Final` compiled into it).
+/// `interest-answer` (`start_link_replay` or the transfer's end compiled into it).
 #[cfg(not(wz_initial_final))]
 #[test]
 fn a_build_that_answers_no_interest_sends_no_initial_final() {

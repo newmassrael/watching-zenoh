@@ -65,14 +65,14 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, wait_for_substring, wz_ap_demo_binary, ChildGuard,
+    graceful_terminate, read_captured, wait_for_substring, wz_ap_demo_binary_with, ChildGuard,
     PortReservation,
 };
 
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo bin); Layer E runs via --ignored"]
 fn wz_remote_declare_round_trip_against_wz_initiator() {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");

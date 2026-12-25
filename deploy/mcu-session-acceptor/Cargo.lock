@@ -1101,6 +1101,7 @@ name = "wz"
 version = "0.1.0"
 dependencies = [
  "lwip-sys",
+ "wz-capi-coop",
  "wz-capi-pico",
  "wz-link-lwip",
  "wz-runtime-coop",

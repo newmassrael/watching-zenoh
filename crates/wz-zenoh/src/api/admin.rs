@@ -167,6 +167,8 @@ fn publish(session: &WeakSession, key_expr: OwnedKeyExpr, kind: SampleKind, payl
         ANY_LINKS,
         NO_RETRY,
         NOT_ATOMIC,
+        #[cfg(feature = "link-history-gate")]
+        None,
         Reliability::default(),
         None,
         None,

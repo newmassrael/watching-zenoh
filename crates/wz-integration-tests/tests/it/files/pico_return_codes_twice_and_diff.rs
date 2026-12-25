@@ -52,7 +52,7 @@ use std::time::Duration;
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, compile_pico_program, graceful_terminate,
-    spawn_on_ephemeral_port, wz_ap_demo_binary, zenoh_pico_library_dir, PicoHeaderArm,
+    spawn_on_ephemeral_port, wz_ap_demo_binary_with, zenoh_pico_library_dir, PicoHeaderArm,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
@@ -395,7 +395,7 @@ fn listening_demo(
     label: &str,
     scheme: &str,
 ) -> (wz_integration_tests::common::ChildGuard, File, String) {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     assert_demo_binary_newer_than_sources(&demo);
     let stderr = tempfile::tempfile().expect("the demo's stderr");
     // A bare address is the demo's TCP listen, as every other leg of the demo states it.

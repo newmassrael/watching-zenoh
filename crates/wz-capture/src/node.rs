@@ -1558,6 +1558,7 @@ impl NodeMemory {
                 first_produced: frames.produced() - frames.len() as u64,
                 produced: frames.produced(),
                 last_packet: 0,
+                also: Vec::new(),
             });
             parts.push(part);
         }
@@ -1643,6 +1644,7 @@ impl NodeMemory {
                 first_produced: frames.produced() - frames.len() as u64,
                 produced: frames.produced(),
                 last_packet: 0,
+                also: Vec::new(),
             });
             parts.push(part);
         }

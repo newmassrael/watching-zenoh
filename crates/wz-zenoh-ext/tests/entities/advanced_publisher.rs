@@ -20,6 +20,9 @@
 //! An advanced publisher of this crate against a second session: what its cache answers a get with,
 //! the token that says it is there, and the declarations it refuses.
 
+#[cfg(feature = "link-history-gate")]
+use std::time::Duration;
+
 use wz_host_test_support::seeds::each_seed;
 use zenoh::{
     query::{ConsolidationMode, ReplyKeyExpr},
@@ -251,6 +254,75 @@ fn the_now_of_a_time_range_is_the_time_the_samples_are_stamped_by() {
                 .expect("the get is sent");
             assert_eq!(texts(&answered(&world, &replies)), kept, "{range}");
         }
+    });
+}
+
+/// A link that comes up after a gated publisher's declaration takes none of its puts until the cache
+/// answered a query that came over it, which opens that link's gate alone, or until the publisher's
+/// wait passed. The CONTROL is the link that stood at the declaration, which takes every put. Turned
+/// red by a gate the builder does not hand the engine, or an engine built without it (the first put
+/// reaches the links that came up later), by an answer that opens no gate or every gate, or by a
+/// wait nothing reads.
+#[cfg(feature = "link-history-gate")]
+#[test]
+fn a_link_that_comes_up_later_takes_no_put_until_the_history_was_asked_or_the_wait_passed() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [writer, before] = pair(&world);
+        let key = "zext/gate";
+        let wait = Duration::from_secs(600);
+        let publisher = writer
+            .declare_publisher(key)
+            .cache(CacheConfig::default().max_samples(4))
+            .link_history(wait)
+            .wait()
+            .expect("the cooperative engine keeps the gate");
+        let later = |what| {
+            world.opened(
+                &format!(
+                    r#"{{ mode: "peer", connect: {{ endpoints: ["{}"] }} }}"#,
+                    World::locator(0)
+                ),
+                what,
+            )
+        };
+        let [asking, waiting] = [
+            later("a peer opens later"),
+            later("another peer opens later"),
+        ];
+        let [at_before, at_asking, at_waiting] = [&before, &asking, &waiting]
+            .map(|node| node.declare_subscriber(key).wait().expect("subscribe"));
+        world.turns_to_rest();
+        let up_by = world.wall_time().as_secs();
+        assert_eq!(world.streams().0, 3, "CONTROL: three links are up");
+        let arrived =
+            || [&at_before, &at_asking, &at_waiting].map(|samples| texts(&handed(&world, samples)));
+
+        publisher.put("one").wait().expect("put");
+        assert_eq!(arrived(), [vec!["one"], vec![], vec![]], "seed {seed:#x}");
+
+        assert_eq!(texts(&cached(&world, &asking, key)), ["one"]);
+        publisher.put("two").wait().expect("put");
+        assert_eq!(
+            arrived(),
+            [vec!["two"], vec!["two"], vec![]],
+            "seed {seed:#x}: the asking link's gate alone opened"
+        );
+
+        let opens = up_by + u32::try_from(wait.as_secs()).expect("seconds") + 1;
+        assert!(
+            world.wall_time().as_secs() < opens - 60,
+            "CONTROL: the wait was not over"
+        );
+        while world.wall_time().as_secs() < opens {
+            world.turns_to_rest();
+        }
+        publisher.put("three").wait().expect("put");
+        assert_eq!(
+            arrived(),
+            [vec!["three"], vec!["three"], vec!["three"]],
+            "seed {seed:#x}: the wait opened the last"
+        );
     });
 }
 

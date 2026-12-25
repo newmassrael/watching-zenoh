@@ -15,7 +15,7 @@ to one of two sets.
 
 | who reaches it | words | in a build of one thread |
 |---|---|---|
-| the library's calls alone | a session's state, a conduit, a place, a send half, a sender's name, the counts of a session's memory | a flag, a load and a store |
+| the library's calls alone | a session's state, a conduit, a place, a send half, a sender's name, the counts of a session's memory, the last stamp of a node's clock | a flag, a load and a store |
 | a hand-in of the program's thread too | the transport's table, its links' wakes | locked, as in any build |
 | a last commit of a lent place too | the counts, and the memory of the sessions | locked, in a build with `app-transport-lend` |
 | a call of a shared handle too | the handle's state | locked, in a build with such a handle |
@@ -55,6 +55,7 @@ one thread over the program's transport, on x86-64. Zenoh-pico's are 0.
 |---|---:|---:|---:|
 | in an open batch | 4, each a count | 0 | 0 |
 | in an open batch, its bytes copied by the library | not read | not read | 0 |
+| in an open batch, a time of the session asked for it | not read | not read | 0 |
 | sent alone, with the pass that follows it | 16: 8 counts, 4 of the table's lock, 2 wakes, 2 of the time base | 8 | 8 |
 
 The sent-alone put keeps the table's lock and the wakes: the program's thread may hand in bytes during it. A

@@ -20,6 +20,7 @@ use crate::lines::LineIndex;
 use crate::modules;
 use crate::py;
 use crate::pyre::{self, Re};
+use crate::readings::Readings;
 use crate::shapes::Shapes;
 use crate::strip::{strip, Literals};
 use crate::syntax::{as_written, Syntax};
@@ -156,7 +157,8 @@ impl Content {
 pub struct SourceFile {
     path: String,
     store: Arc<Store>,
-    blob: Option<ObjectId>,
+    /// The id its tree names, or the one its bytes hashed to when that was first asked.
+    blob: OnceLock<ObjectId>,
     content: OnceLock<Result<Content>>,
     stripped: OnceLock<String>,
     stripped_literals: OnceLock<String>,
@@ -168,7 +170,10 @@ pub struct SourceFile {
     json: OnceLock<Result<serde_json::Value>>,
     sha256: OnceLock<String>,
     tracer: Tracer,
-    /// The traced run that last read the file ([`Tracer::run`]), so a run records it once.
+    /// Where what the grammar reads of the file is kept ([`Corpus::reading`]).
+    readings: Option<Arc<Readings>>,
+    /// The traced run that last read the file ([`Tracer::run`]), so a run reading it again and again
+    /// records it once; two that read it in turn record it each time, which adds nothing.
     traced: AtomicU64,
 }
 
@@ -177,8 +182,9 @@ impl SourceFile {
         SourceFile {
             path,
             store,
-            blob,
+            blob: blob.map_or_else(OnceLock::new, OnceLock::from),
             tracer: tracer.clone(),
+            readings: None,
             traced: AtomicU64::new(0),
             content: OnceLock::new(),
             stripped: OnceLock::new(),
@@ -211,7 +217,7 @@ impl SourceFile {
         self.content
             .get_or_init(|| {
                 self.store
-                    .load(&self.path, self.blob)
+                    .load(&self.path, self.blob.get().copied())
                     .map(Content::from_bytes)
             })
             .as_ref()
@@ -232,10 +238,11 @@ impl SourceFile {
     /// to.
     pub fn blob_id(&self) -> Result<ObjectId> {
         self.note();
-        match self.blob {
-            Some(blob) => Ok(blob),
-            None => Ok(ObjectId::of_blob(self.bytes()?)),
+        if let Some(blob) = self.blob.get() {
+            return Ok(*blob);
         }
+        let bytes = self.bytes()?;
+        Ok(*self.blob.get_or_init(|| ObjectId::of_blob(bytes)))
     }
 
     /// The text with comments, and with [`Literals::Blank`] literal bodies, blanked
@@ -260,10 +267,11 @@ impl SourceFile {
 
     /// What the file declares ([`Syntax`]); an error when the grammar reads no Rust in it.
     pub fn syntax(&self) -> Result<&Syntax> {
-        let text = self.text()?;
+        self.note();
+        self.read_kept();
         self.syntax
             .get_or_init(|| {
-                Syntax::parse(text).map_err(|e| {
+                Syntax::parse(self.text()?).map_err(|e| {
                     Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
                 })
             })
@@ -288,10 +296,11 @@ impl SourceFile {
     /// What the file's types and statics hold, and its aliases ([`Shapes`]); an error when the
     /// grammar reads no Rust in it.
     pub fn shapes(&self) -> Result<&Shapes> {
-        let text = self.text()?;
+        self.note();
+        self.read_kept();
         self.shapes
             .get_or_init(|| {
-                Shapes::parse(text).map_err(|e| {
+                Shapes::parse(self.text()?).map_err(|e| {
                     Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
                 })
             })
@@ -303,7 +312,17 @@ impl SourceFile {
     /// both: [`SourceFile::syntax`] and [`SourceFile::shapes`] then answer what they would have. An
     /// error is theirs.
     pub fn read_items(&self) -> Result<()> {
-        let text = self.text()?;
+        if self.readings.is_none() {
+            self.parse_once(self.text()?);
+        }
+        self.syntax()?;
+        self.shapes()?;
+        Ok(())
+    }
+
+    /// Hold both readings of one parse of `text`, where neither is held and the text is read as it
+    /// is written.
+    fn parse_once(&self, text: &str) {
         if self.syntax.get().is_none() && self.shapes.get().is_none() && as_written(text) {
             if let Ok(file) = syn::parse_file(text) {
                 let _ = self.syntax.set(Ok(Syntax::of_file(&file)));
@@ -312,9 +331,31 @@ impl SourceFile {
             // As each reader lets go of the thread's map from spans to the text.
             proc_macro2::extra::invalidate_current_thread_spans();
         }
-        self.syntax()?;
-        self.shapes()?;
-        Ok(())
+    }
+
+    /// Hold both readings of the file as they are kept, or make them of one parse to be kept. With
+    /// nowhere to keep them, and for a file of whose text one parse does not say both, neither.
+    fn read_kept(&self) {
+        let Some(readings) = &self.readings else {
+            return;
+        };
+        if self.syntax.get().is_some() || self.shapes.get().is_some() {
+            return;
+        }
+        let Ok(blob) = self.blob_id() else {
+            return;
+        };
+        if let Some((syntax, shapes)) = readings.told(blob) {
+            let _ = self.syntax.set(Ok(syntax));
+            let _ = self.shapes.set(Ok(shapes));
+            return;
+        }
+        if let Ok(text) = self.text() {
+            self.parse_once(text);
+        }
+        if let (Some(Ok(syntax)), Some(Ok(shapes))) = (self.syntax.get(), self.shapes.get()) {
+            readings.made(blob, syntax, shapes);
+        }
     }
 
     /// The file read as TOML the way `tomllib.load` reads it: the bytes must be UTF-8, and every
@@ -833,6 +874,15 @@ impl Corpus {
         self
     }
 
+    /// The corpus with what the grammar reads of its files told by `readings`, and given to it
+    /// ([`crate::readings`]); with None every file is parsed.
+    pub fn reading(mut self, readings: Option<Arc<Readings>>) -> Corpus {
+        for file in &mut self.files {
+            file.readings.clone_from(&readings);
+        }
+        self
+    }
+
     /// What records the reads of this corpus.
     pub fn tracer(&self) -> &Tracer {
         &self.tracer
@@ -1100,7 +1150,10 @@ impl Corpus {
                 continue;
             }
             if let Some(read) = cargo_read(subcommand, path) {
-                let blob = self.index.get(path).and_then(|&i| self.files[i].blob);
+                let blob = self
+                    .index
+                    .get(path)
+                    .and_then(|&i| self.files[i].blob.get().copied());
                 held.insert(path.as_str(), (read, blob));
             }
         }
@@ -1671,17 +1724,24 @@ mod tests {
     #[test]
     fn a_tree_object_is_its_blobs_and_no_commit() {
         let fx = Fixture::new();
-        fx.commit(&[("a.txt", Some("a\n"))], &[]);
+        fx.commit(
+            &[
+                ("a.txt", Some("a\n")),
+                ("Cargo.toml", Some("[workspace]\n")),
+            ],
+            &[],
+        );
         std::fs::write(fx.root().join("a.txt"), "staged\n").unwrap();
         crate::git::git(fx.root(), &["add", "a.txt"]).unwrap();
         let id = crate::git::git_line(fx.root(), &["write-tree"]).unwrap();
         std::fs::write(fx.root().join("a.txt"), "on disk\n").unwrap();
+        std::fs::write(fx.root().join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
         let corpus = Corpus::tree(fx.root(), &id).unwrap();
         // Red when the disk is read, or the commit the index was staged on.
         assert_eq!(corpus.text("a.txt").unwrap(), Some("staged\n"));
         assert_eq!(corpus.tree_id(), Some(id.as_str()));
         assert_eq!(corpus.commit_id(), None);
-        // Red when a tree object's corpus is taken for a work tree.
+        // Red when a tree object's corpus is taken for a work tree: cargo would read the manifest on disk.
         assert!(corpus.cargo_metadata("", &[]).is_err());
         assert!(Corpus::tree(fx.root(), "no-such-tree").is_err());
     }

@@ -328,6 +328,28 @@ sources = [
 ]
 
 [[requirement]]
+id = "B-DECL-7"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "both"
+text = '''
+An undeclaration ends the declaration of its id, whether or not it carries the wire expression.
+The node that undeclared a subscriber gives it no sample of a Push it reads afterwards, and a
+router that has read the undeclaration sends that face no Push that only this subscriber matched.
+'''
+sources = [
+    '`zenoh/src/api/session.rs` @ `.retain(|sub| sub.id != sub_state.id);`',
+    '`zenoh/src/net/routing/dispatcher/face.rs` @ `zenoh_protocol::network::DeclareBody::UndeclareSubscriber(m) => {`',
+]
+issue = '''
+The definition gives the message and not its effect; the rule is the pinned implementation's. The
+extension is optional in it, and is what differs between the senders: the pinned implementation
+sends a router none, and zenoh-pico sends it in every mode but client
+(`vendor/zenoh-pico/src/net/primitives.c` @ `declaration = _z_make_undecl_subscriber(sub->_entity_id, &expr);`).
+'''
+
+[[requirement]]
 id = "B-DECL-6"
 strength = "MUST"
 kind = "dynamic"
@@ -378,7 +400,13 @@ the Interest's id, then with a Declare of the final declaration carrying the sam
 sources = [
     '`commons/zenoh-protocol/src/network/interest.rs` @ `///     |<------------------| -- With interest_id field set`',
     '`commons/zenoh-protocol/src/network/interest.rs` @ `///     |     DECL FINAL    |`',
+    '`zenoh/src/net/routing/dispatcher/interests.rs` @ `Current interests may only refer to tokens (illegal)`',
 ]
+issue = '''
+The definition gives mode current for every kind of declaration; the pinned implementation takes
+an Interest of that mode for tokens only, and answers one in the other kinds of mode current and
+future, from a client.
+'''
 
 [[requirement]]
 id = "B-INT-3"

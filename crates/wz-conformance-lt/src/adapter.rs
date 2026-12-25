@@ -472,12 +472,14 @@ impl LiveAdapter {
                 .map_err(|error| Unmade::Unaccepted(HostError::from(error)))
                 .and_then(|(stream, _)| {
                     let heard = events.clone();
-                    StreamLink::over(stream, Framing::Batch, clock, key, heard, tap, &cancel)
+                    StreamLink::unread(stream, Framing::Batch, clock, key, heard, tap, &cancel)
                         .map_err(|error| Unmade::Unusable(HostError::from(error)))
                 });
             match made {
-                Ok(link) => {
+                // The run answers what it hears of the link at once, so it is handed the link first.
+                Ok((link, unbegun)) => {
                     let _ = handed.send(link);
+                    unbegun.begin();
                 }
                 Err(why) => {
                     let _ = events.send(Heard::Unmade(key, why));

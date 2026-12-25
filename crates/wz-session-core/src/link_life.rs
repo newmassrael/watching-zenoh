@@ -1053,7 +1053,7 @@ struct LinkData {
     has_been_up: bool,
     /// Whether the time the open's retry has bounds the dials: until the link was up, and never of
     /// the endpoints of a node looked up ([`UnicastLink::walk_over`]), which are dialled once it is
-    /// found, however long that took of it.
+    /// found, however long that took of it, nor of a face told so ([`UnicastLink::own_dial_time`]).
     bounded: bool,
     /// The pace of the open's retry, counted from its open.
     pace: RetryPace,
@@ -1470,6 +1470,14 @@ impl UnicastLink {
     /// `pub(super) fn closed_session(session: &RuntimeSession) {`). Asked before the open.
     pub fn rest_when_lost(&mut self) {
         self.data.rests_lost = true;
+    }
+
+    /// Have the open's retry pace this link's tries alone, and give each dial the open's timeout
+    /// whatever is left of the retry: what a group's face asks, whose join the program's stack
+    /// answers in its own time, as zenoh-pico's open of a group waits on its socket's join. Asked
+    /// before the open.
+    pub fn own_dial_time(&mut self) {
+        self.data.bounded = false;
     }
 
     /// The peer ended the link that is up with a Close: where the session's `peer-close-is-final`
@@ -2317,6 +2325,11 @@ impl FaceLife {
     /// [`UnicastLink::rest_when_lost`].
     pub fn rest_when_lost(&mut self) {
         self.0.rest_when_lost();
+    }
+
+    /// [`UnicastLink::own_dial_time`].
+    pub fn own_dial_time(&mut self) {
+        self.0.own_dial_time();
     }
 
     /// [`UnicastLink::closed_by_peer`].
@@ -5010,9 +5023,10 @@ mod tests {
     }
 
     /// The time an open's retry has bounds no dial once the link was up, nor one of a node the
-    /// session looked up, each of which has the open's timeout from its report. The CONTROL is the
-    /// dial of the open, given up where that time is over. Turned red by a time read whatever the
-    /// link was (`LinkData::bounded` left as it was built), or a lookup that leaves its endpoints as the session's.
+    /// session looked up, nor one of a face with a dial time of its own, each of which has the
+    /// open's timeout from its report. The CONTROL is the dial of the open, given up where that
+    /// time is over. Turned red by a time read whatever the link was (`LinkData::bounded` left as
+    /// it was built), or a lookup that leaves its endpoints as the session's.
     #[test]
     fn a_redial_and_a_dial_of_a_node_looked_up_have_their_own_time() {
         let times = LinkTimes {
@@ -5056,6 +5070,14 @@ mod tests {
         #[cfg(feature = "face-departures")]
         lost.input(LinkInput::DepartureTold, 300 * MS);
         assert_eq!(deadline(lost, 300 * MS), Some(1300 * MS));
+
+        let mut slot = MaybeUninit::uninit();
+        let own = made(&mut slot, times, 1);
+        own.own_dial_time();
+        own.input(LinkInput::Open, 0);
+        assert_eq!(deadline(own, 200 * MS), Some(1200 * MS));
+        let over = own.input(LinkInput::Tick, 1200 * MS);
+        assert!(over.ends_session(), "no try past the time of the retry");
     }
 
     /// A link the session goes on without rests where no endpoint answered its open: no session

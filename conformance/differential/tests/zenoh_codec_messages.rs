@@ -50,7 +50,7 @@ macro_rules! message_cases {
             use std::fmt::Debug;
 
             use $b::{
-                reader::{DidntRead, Reader},
+                reader::DidntRead,
                 writer::{DidntWrite, HasWriter},
                 ZBuf, ZSlice,
             };

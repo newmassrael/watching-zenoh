@@ -550,6 +550,176 @@ fn a_write_left_owed_on_an_owned_face_wakes_its_owner_and_takes_no_heap() {
     });
 }
 
+/// A face whose read finds its send place held by another thread's send stays its owner's: what the
+/// read leaves to that send's holder the holder wakes the owner for, so the peer's next put is
+/// handed out by the owner too, where a callback may block. The peer's two puts are read beside a
+/// write of the session's own put to it, which holds the place. CONTROL: the read told that it waits
+/// for that holder, and both puts were heard. Turned red by a face given back to the seat for that
+/// wait (`Session::ownable`), whose turn hands out the second. Run under each seed of `SEEDS`.
+#[cfg(all(wz_place_waits, not(wz_dial_alone), wz_runtime_link_owes))]
+#[test]
+fn a_face_whose_send_place_is_held_stays_with_its_owner() {
+    use wz_session_core::publish_options::PublishOptions;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let peer = Rc::new(world_client(&sim, &endpoint, 3, 0xd3));
+        sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
+        let heard = Heard::by(&listener);
+        let _hears = Heard::by(&peer);
+        sim.turns_to_rest();
+        let waited = Rc::new(Cell::new(false));
+        sim.beside_stream_writes({
+            let (session, heard) = (listener.engine_hold(), heard.clone());
+            let (peer, waited) = (Rc::clone(&peer), Rc::clone(&waited));
+            let mut puts = 0;
+            move || {
+                if puts > 0 {
+                    return;
+                }
+                for n in 1..=2 {
+                    puts = n;
+                    put(&peer, KEY, &[n]);
+                    for _ in 0..64 {
+                        if heard.count() >= usize::from(n) {
+                            break;
+                        }
+                        super::sim::turn_beside();
+                    }
+                    waited.set(waited.get() || session.face_waits_for_place(0));
+                }
+            }
+        });
+        // Express, so the put is written by its own call.
+        listener
+            .publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                b"held",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_express(true),
+            )
+            .expect("the link takes the put");
+        sim.stop_beside_stream_writes();
+        sim.turns_until("CONTROL: both puts heard", || heard.count() == 2);
+        assert!(
+            waited.get(),
+            "CONTROL seed {seed:#x}: a read found the place held"
+        );
+        assert_eq!(heard.on_seat(), 0, "seed {seed:#x}: handed out in the seat");
+    });
+}
+
+/// A face whose link waits for a buffer another link holds stays its owner's, which reads it once
+/// the buffer is free, so what it then reads is handed out by the owner. One peer's chain of
+/// fragments stops after its first, which holds the session's one chain buffer, and another's first
+/// fragment comes meanwhile. CONTROL: that fragment was held for the buffer, and both messages
+/// were heard whole. Turned red by a face given back to the seat for that wait
+/// (`Session::ownable`), whose second message is then no owner's to read. Run under each seed of
+/// `SEEDS`.
+#[cfg(all(feature = "reassembly-router", not(feature = "grow-with-peers")))]
+#[test]
+fn a_face_that_waits_for_a_buffer_stays_with_its_owner() {
+    use super::sim::{beside_the_next_withheld_room, room_for_one_write, turn_beside};
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    /// The peers' batches, and a message of more fragments than a link's queue holds, so one write
+    /// never carries a chain whole.
+    const BATCH: u16 = 200;
+    const WHOLE: usize = 3_900;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (engine, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.max_faces = 3;
+                config.idle_wait_ms = BOUND_MS;
+                config.lease_ms = 4 * u64::from(BOUND_MS);
+                config.limits = super::entity_tables::lowered(|limits| {
+                    limits
+                        .select_reassembly_chains(wz_session_core::limit_binding::Quota::at_most(1))
+                });
+            },
+            |config| super::in_routers(reading(config, ConcurrentReads::On)),
+        );
+        let listener = sim.hand_team(engine, 1);
+        let dialler = |last: u8, id: u8| {
+            sim.open_handed(
+                super::listen::host(last),
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(id),
+                        batch_size: BATCH,
+                        lease_ms: 4 * u64::from(BOUND_MS),
+                        ..config
+                    })
+                    .dial(vec![endpoint.clone()]),
+            )
+        };
+        let (first, second) = (dialler(3, 0xd3), dialler(4, 0xd4));
+        sim.turns_until("CONTROL: both faces owned", || owned(&listener) == 2);
+        let heard = Heard::by(&listener);
+        sim.turns_to_rest();
+        let send = |peer: &IpEngine, byte: u8| {
+            peer.publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                &[byte; WHOLE],
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            )
+            .expect("the link takes the put");
+        };
+        let at = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+        let held = |session: &IpEngine| -> u32 {
+            [0, 1]
+                .map(|row| session.face_rx_paths(row).map_or(0, |p| p.fragment_held))
+                .iter()
+                .sum()
+        };
+        let found = Rc::new(Cell::new(0));
+        sim.withhold_room(at);
+        sim.beside_withheld_room({
+            let (session, found) = (listener.engine_hold(), Rc::clone(&found));
+            move || {
+                // The first peer's first fragment, read: its chain holds the buffer.
+                room_for_one_write(at);
+                beside_the_next_withheld_room(move || {
+                    (0..8).for_each(|_| turn_beside());
+                    // The second peer's first fragment, which finds none.
+                    beside_the_next_withheld_room(move || {
+                        room_for_one_write(at);
+                        beside_the_next_withheld_room(move || {
+                            (0..8).for_each(|_| turn_beside());
+                            found.set(held(&session));
+                            room_again(at);
+                        });
+                    });
+                    send(&second, 2);
+                });
+            }
+        });
+        send(&first, 1);
+        sim.turns_until("CONTROL: both messages heard", || heard.count() == 2);
+        assert!(
+            found.get() > 0,
+            "CONTROL seed {seed:#x}: a fragment was held for the buffer"
+        );
+        let mut whole = heard.samples.lock().unwrap().clone();
+        whole.sort();
+        assert_eq!(whole, [vec![1; WHOLE], vec![2; WHOLE]], "seed {seed:#x}");
+        assert_eq!(heard.on_seat(), 0, "seed {seed:#x}: handed out in the seat");
+    });
+}
+
 /// The puts of each of three peers are handed out once each and in the order the peer made them,
 /// while the peers' faces are stepped by the team's two owners, the first puts sent before the seat
 /// gave the faces. CONTROL: every face was given. Turned

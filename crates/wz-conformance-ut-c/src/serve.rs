@@ -215,7 +215,7 @@ mod tests {
     use sce_forge_runtime::portable::Heap;
     use wz_conformance_ut::executor::{text, Failure, Identity, Lower, Observation, TMP_VERSION};
     use wz_conformance_ut::tmp::tmp_lower::TmpLower;
-    use wz_conformance_ut::tmp::tmp_lower_message::TmpLowerMessage;
+    use wz_conformance_ut::tmp::tmp_lower_pdu::TmpLowerPdu;
     use wz_conformance_ut::tmp::tmp_msg_command::TmpMsgCommandPayload;
     use wz_conformance_ut::tmp::tmp_msg_hello::TmpMsgHelloPayload;
     use wz_conformance_ut::tmp::tmp_req_get::TmpReqGetPayload;
@@ -225,7 +225,7 @@ mod tests {
     use wz_conformance_ut::tmp::tmp_request::TmpRequest;
     use wz_conformance_ut::tmp::tmp_result::TmpResult;
     use wz_conformance_ut::tmp::tmp_upper::TmpUpper;
-    use wz_conformance_ut::tmp::tmp_upper_message::TmpUpperMessage;
+    use wz_conformance_ut::tmp::tmp_upper_pdu::TmpUpperPdu;
 
     use super::*;
 
@@ -348,14 +348,14 @@ mod tests {
     }
 
     fn hello() -> Step {
-        framed(TmpLowerMessage::Hello(TmpMsgHelloPayload {
+        framed(TmpLowerPdu::Hello(TmpMsgHelloPayload {
             tmp_version: TMP_VERSION,
             suite: text("zenoh"),
         }))
     }
 
     fn command(number: u64, request: TmpRequest<Heap>) -> Step {
-        framed(TmpLowerMessage::Command(TmpMsgCommandPayload {
+        framed(TmpLowerPdu::Command(TmpMsgCommandPayload {
             sequence_number: number,
             request,
         }))
@@ -366,6 +366,7 @@ mod tests {
             session_mode: TmpReqSessionOpenSessionMode::Peer,
             connect_to: None,
             listen_on: None,
+            max_message_size: None,
         })
     }
 
@@ -399,7 +400,7 @@ mod tests {
         socket_of(file).expect_err("no socket");
     }
 
-    type Run = (Vec<TmpUpperMessage<Heap>>, io::Result<()>, Vec<u64>);
+    type Run = (Vec<TmpUpperPdu<Heap>>, io::Result<()>, Vec<u64>);
 
     fn run(steps: Vec<Step>) -> Run {
         run_with(steps, false)
@@ -433,7 +434,7 @@ mod tests {
         (messages, ended, released)
     }
 
-    fn confirm_of(message: &TmpUpperMessage<Heap>) -> (u64, TmpResult) {
+    fn confirm_of(message: &TmpUpperPdu<Heap>) -> (u64, TmpResult) {
         let confirm = message.as_confirm().expect("a confirm");
         (confirm.sequence_number, confirm.result)
     }
@@ -488,7 +489,7 @@ mod tests {
 
     /// The command numbered 2 that closes the session of handle 1.
     fn close_of_two() -> Lower {
-        TmpLowerMessage::Command(TmpMsgCommandPayload {
+        TmpLowerPdu::Command(TmpMsgCommandPayload {
             sequence_number: 2,
             request: TmpRequest::SESSIONCLOSE(TmpReqSessionClosePayload { session: 1 }),
         })

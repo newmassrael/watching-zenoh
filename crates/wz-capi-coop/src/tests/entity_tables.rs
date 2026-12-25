@@ -2068,6 +2068,46 @@ fn a_filter_that_asks_nothing_holds_its_place_and_is_told_nothing() {
     });
 }
 
+/// A write filter that asks nothing keeps no slot once it is undeclared: more of them than the
+/// table has rows are declared and undeclared one after another over one link, each taking the row
+/// the last gave back. The CONTROL is as many that ask. Turned red, in a build with groups, whose
+/// quiet filter asks its groups by its row, by a face held as told a filter that told it nothing,
+/// whose slot then waits for a retraction no one owes (`SessionTables::told_links`).
+#[test]
+fn a_filter_that_asks_nothing_leaves_its_slot_free_once_it_goes() {
+    let cycles = wz_session_core::session_tables::FILTER_ROWS + 1;
+    each_seed(|seed| {
+        for asks in [true, false] {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let limits = lowered(|l| l.select_max_publishers(Quota::at_most(1)));
+            let engine = open_under(&sim, limits);
+            sim.rest(&engine);
+            for cycle in 0..cycles {
+                let filter = if asks {
+                    filter(&engine, FilterPlane::Subscribers, "demo/again")
+                } else {
+                    engine
+                        .declare_write_filter(
+                            FilterPlane::Subscribers,
+                            "demo/again",
+                            &WireKey::literal(),
+                            None,
+                            Locality::Remote,
+                            None,
+                        )
+                        .map(|declared| declared.id)
+                };
+                let filter = filter.unwrap_or_else(|refused| {
+                    panic!("cycle {cycle} of {cycles}, asks {asks}: {refused:?} (seed {seed:#x})")
+                });
+                engine.undeclare_write_filter(filter);
+                sim.rest(&engine);
+            }
+        }
+    });
+}
+
 /// A write filter of an entity that sends to its own session alone is taken only by a build whose
 /// filter rows keep that it counts no peer (`WRITE_FILTERS_KEEP_PEERS`); any other refuses it
 /// with `Refusal::NotBuilt`, keeping no row, since there it would count the peers. The CONTROL is

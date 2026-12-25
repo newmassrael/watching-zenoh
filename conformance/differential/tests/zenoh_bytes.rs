@@ -43,7 +43,10 @@ impl Read for Pieces {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.at >= self.data.len() {
             return if self.fail_at_end {
-                Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the reader broke"))
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "the reader broke",
+                ))
             } else {
                 Ok(0)
             };
@@ -444,7 +447,10 @@ fn compare(group: &str, up: &[String], wz: &[String]) {
 #[test]
 fn payloads_built_from_every_source() {
     let (u, w) = (up::built(), wz::built());
-    assert!(u.iter().any(|l| l.contains("Err(valid_up_to=")), "no invalid UTF-8 seen");
+    assert!(
+        u.iter().any(|l| l.contains("Err(valid_up_to=")),
+        "no invalid UTF-8 seen"
+    );
     compare("built", &u, &w);
 }
 
@@ -456,7 +462,10 @@ fn writers_chunks_and_appends() {
 #[test]
 fn readers_reads_and_seeks() {
     let (u, w) = (up::read(), wz::read());
-    assert!(u.iter().any(|l| l.contains("Err(")), "no failing read or seek seen");
+    assert!(
+        u.iter().any(|l| l.contains("Err(")),
+        "no failing read or seek seen"
+    );
     compare("read", &u, &w);
 }
 
@@ -467,18 +476,29 @@ fn the_optional_payload_wrapper() {
 
 #[test]
 fn encodings_from_text() {
-    compare("encodings from text", &up::encodings_from_text(), &wz::encodings_from_text());
+    compare(
+        "encodings from text",
+        &up::encodings_from_text(),
+        &wz::encodings_from_text(),
+    );
 }
 
 #[test]
 fn encodings_from_the_protocols() {
-    compare("encodings from protocol", &up::encodings_from_protocol(), &wz::encodings_from_protocol());
+    compare(
+        "encodings from protocol",
+        &up::encodings_from_protocol(),
+        &wz::encodings_from_protocol(),
+    );
 }
 
 #[test]
 fn encoding_constants_equality_and_hashing() {
     let (u, w) = (up::encoding_relations(), wz::encoding_relations());
-    assert!(!u.iter().any(|l| l.contains("are equal")), "two constants are equal");
+    assert!(
+        !u.iter().any(|l| l.contains("are equal")),
+        "two constants are equal"
+    );
     compare("relations", &u, &w);
 }
 

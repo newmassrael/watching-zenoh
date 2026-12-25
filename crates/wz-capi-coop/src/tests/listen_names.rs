@@ -98,8 +98,8 @@ fn a_port_is_bound_on_the_first_address_of_its_host_that_takes_it() {
     });
 }
 
-/// How long the opens below go on trying: shorter than the first wait between two tries, so that
-/// one wait of it and one more try are all a retry makes.
+/// How long the opens that listen below go on trying: shorter than the first wait between two
+/// tries, so that one wait of it and one more try are all a retry makes.
 const RETRY: OpenRetry = OpenRetry::For { ms: 1 };
 
 /// A port whose host the resolver does not answer at first is listened on again under the open's
@@ -177,8 +177,9 @@ fn a_port_whose_host_resolves_later_is_bound_behind_the_open() {
 }
 
 /// An endpoint to dial whose host the resolver does not answer at first is dialled again under the
-/// open's retry, and the session opens on it once it does. The CONTROL is an open that tries
-/// once. Turned red by a refused dial that ends the open's retry (`UnicastLink::end_retry`).
+/// open's retry, and the session opens on it once it does. The retry has time left past its first
+/// wait, which the dial and its handshake are made in. The CONTROL is an open that tries once.
+/// Turned red by a refused dial that ends the open's retry (`UnicastLink::end_retry`).
 #[test]
 fn a_host_resolved_later_is_dialled_by_the_opens_retry() {
     let sim = Sim::new(1);
@@ -203,7 +204,8 @@ fn a_host_resolved_later_is_dialled_by_the_opens_retry() {
         "CONTROL: tried once"
     );
     sim.name_host_after(1, "router.lab", &hosts);
-    let engine = opened(&sim, dialling(RETRY)).expect("the second asking is answered");
+    let engine = opened(&sim, dialling(OpenRetry::For { ms: 5_000 }))
+        .expect("the second asking is answered");
     assert_eq!(engine.faces_up(), 1);
     SessionDrive::close(&*engine);
 }

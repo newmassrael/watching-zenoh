@@ -30,6 +30,8 @@ disallowed-methods = [
     { path = "std::process::Command::new", reason = "start a program through Tracer::outside" },
     { path = "std::io::stdin", reason = "read the standard input through Context::stdin" },
     { path = "std::time::SystemTime::now", reason = "read the clock through Tracer::now" },
+    { path = "std::thread::spawn", reason = "a thread records no read of its run: use wz_corpus::jobs::par_map" },
+    { path = "std::thread::scope", reason = "a thread records no read of its run: use wz_corpus::jobs::par_map" },
     { path = "wz_corpus::Corpus::external", reason = "read another tree through Tracer::outside" },
     { path = "wz_corpus::Corpus::work_tree", reason = "read another tree through Tracer::outside" },
     { path = "wz_corpus::Corpus::directory", reason = "read the tree through Context::corpus" },

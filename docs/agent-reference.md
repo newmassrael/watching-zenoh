@@ -98,23 +98,24 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   by its path (`conformance/differential-coop`, whose tests are lane E19) is
   asked where it names a `pub` item the change took or moved. Each is a unit
   of `[checks.land-forms]`, one package a unit, never two packages with
-  `--all-features` in one command. They compile after the landing, in the
-  postsubmit tier
-  (`scripts/lib/postsubmit_forms.py`): a turn compiles, at main's
-  tip, the red ones, those main's landings asked for and those of the
-  package that has waited longest, and keeps each answer by the digest of
-  the command and of every file it reads (`leg_forms.key_of`). Its units
+  `--all-features` in one command. They compile after the landing: bx judges the set
+  `[checks.postsubmit-forms]` at each landing (`[land] after` of `bx.toml`),
+  whose plan (`scripts/lib/postsubmit_forms.py`) asks for the forms the
+  landing reaches, the red ones and those of the packages that have waited
+  longest, each by the digest of the command and of every file it reads
+  (`leg_forms.key_of`). Its units
   ask for the fleet's lowest band, so what a landing waits for goes first
   and bx decides how many run at once. Beside the forms a turn judges the
   lanes of `postsubmit_forms.LANES` (E19, zenoh on the cooperative engine;
   C0, a verdict for each static gate, and C0s; C0wv, the tests of
-  `tools/wz-verify` and each gate held to its reads), each by what it reads; one
-  main already knows is red is run once when that moves and not confirmed. `scripts/land.sh` starts a turn
-  after each submission, one at a time in a clone, and prints what is known,
-  as `--status` does: each red form with the landings that may have broken it,
-  each red lane with the landing that turned it red, how old the oldest
-  answer is, and RED where main got no answer. The postsubmit sheriff's clone keeps a
-  red form as a row of `deploy/red-lanes.json` (`source: land`). Changes of
+  `tools/wz-verify` and each gate held to its reads), each by what it reads, in the set
+  `[checks.postsubmit-lanes]`, one turn at a time. bx keeps the answers with
+  the queue's record, and `scripts/land.sh` prints what is red there after
+  each submission, as `--status` does: each red unit of either set with the
+  landings since it last passed and the item and branch of each, of a form
+  those alone that changed a file it reads, and RED where main got no answer.
+  Whoever landed one of those items repairs it. `bx --land-queue --after N`
+  counts the last N landings whose turn answered. Changes of
   2026-12-19 reached 1, 5, 92 and 233 forms, so most items are compiled
   whole before they land. `--first N` and `--after N` print a part of the
   ranking; run the first forms yourself before you submit an item that
