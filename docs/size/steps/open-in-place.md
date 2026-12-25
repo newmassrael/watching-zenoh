@@ -752,50 +752,47 @@ long bodies run once. What one open does twice, found in the same reading and st
 
 **What reaches 2,840.** The reading, the judging and the assembling stand on `place_in`, so with the
 bodies below it as they are it may take 584 for the reading, 1,528 for the judging and 840 for the
-assembling. It cannot take its values into the first link's receive buffer, as this section once
-said: the arena gives every byte zero until it is lent and the tables of the links are lent while the
-engine is assembled. The values go where the session keeps them instead, as its limits and its config
-already do.
+assembling. Read by the debug information of cb323e95c62, on one thread **M**: the peak of session 1
+is the assembling at 4,240 and that of session 2 a declaration sent at 4,248, and `place_in` is 1,952.
+Of the 392 of the reading's answer the policy is 75, not most of it.
 
-| value, in `place_in`'s frame **M** | B | goes |
+| value, in `place_in`'s frame **M** | B | after ST-8j6 |
 |---|---:|---|
-| the reading's answer | 392 | its policy, most of it, to the engine's own place of it |
-| the link statements, what the input names | 136 | the statements to the session's place of them |
-| the links' parts | 296 | the assembling stage's |
-| the endpoints read | 184 | stay for the reading and the judging |
-| the engine's input | 160 | stays, read by the assembling |
-| the assembled engine, `asked` | 112 | the assembling stage's |
+| the reading's answer | 392 | the room |
+| the links' parts | 296 | the room |
+| the endpoints read | 200 | the room |
+| the engine's input | 160 | the room |
+| the assembled engine, sharing its place with `asked` | 112 | the frame |
+| a result on its way | 88 | the frame |
+| the link statements | 72 | the room, inside the answer |
+| what the input names | 64 | the frame |
+| the plan's ground, the key ids, the links' shape, the groups | 136 | the frame |
 
-The assembling's half of `place_in` was tried as a stage of its own with no value moved: it grew nostd
-by 80 and put 192 more over the assembling of the api image **M**. It is worth its call only when the
-reading's values have left, so ST-8j6 does both, and takes one of the two readings of the key ids
-with it. After it come the dial's own frames, then `read_control` and the chain's walk under it, the
-answer's frames that are the handshake's. Memories without a block taken ahead keep the values in a
-frame, as they keep the limits and the config, and are not judged on this cell.
+**ST-8j6: the room.** The block is taken before the config is read, and the longest bytes in it that
+nothing uses yet are the first buffer the session will use: the receive buffer of its first link, or,
+in a session that joins a group alone, the ring of that group's sends. The open's values lie there
+(`OpenRoom`, `ArenaPlan::first_buffer`) from before the reading until the engine is assembled, and are
+written over with zeros before a link is opened. This note once said it cannot be done, since the
+arena gives every byte zero and the tables are lent while the engine is assembled. What a table asks
+zero as it is lent is the heads of its buffers and its links' words, not a buffer's bytes; the room
+starts past both, and a test fills it with another pattern and reads zeros before the links open.
 
-**What ST-8j6 pays of session 1's 2,840, before it is built.** The two chains that stand over the limit
-at 12524f1fa14, on one thread. The values are read **M**, the sums **E**; the 656 bytes of `place_in`
-no value names are counted on neither side.
+- A session whose first buffer is shorter than the room is given no block ahead and reads its config
+  in a frame, as one of another size does. At the default limits no first buffer is; a build whose
+  batch is under the room reads every config so.
+- Memories with no block taken ahead keep the values in a frame, as they keep the limits and the
+  config, and are not judged on this cell.
+- No byte is added to the block, and no page: the first link's handshake writes the buffer.
 
-| | the assembling | the reading |
-|---|---:|---:|
-| the chain | 3,936 **M** | 4,192 |
-| has to go | 1,096 | 1,352 |
-| the reading's answer, the statements and what the input names leave `place_in` | -528 | -528 |
-| the assembled engine and `asked`, a stage of their own after both | -112 | -112 |
-| the links' parts and the engine's input, read by the assembling and made after the reading | 0 | -456 |
-| left | 3,296 | 3,096 |
-| **over 2,840** | **456** | **256** |
+The links are made where the engine keeps them and no longer returned (`IpMaking`, `EitherMaking`,
+`MakeLinks::links` handed its place): 432 of `session_links` **M**. The stacks that wrap one of
+those, over a WebSocket, a serial line, a pipe, QUIC or DTLS, still make the wrapped one by value.
 
-- **ST-8j6 alone does not win session 1.** The parts and the input are read while the engine is
-  assembled, so a stage of their own moves them between two frames of one chain and takes nothing off.
-- The 456 lies in `session_links` 512, which makes the program's links as a value and moves it into
-  its place, and in `assemble_unpublished` 1,232. The 256 lies in the link settings'
-  `admit_at_open` 816 and in `read_open` 736.
-- So the step is `place_in` taken apart into the reading, the input, the assembling and the handle,
-  none standing under another, and the links made where the session keeps them.
-- Completion asks nostd at 0 or less over ST-8j4 to ST-8j6: the 16 the first two cost are this step's.
-- Beside the open, a declaration received stands at 4,072 in the same scene and is not this step's.
+By the frames above, the assembling's chain **E**: 4,240 less 1,120 of `place_in` and 432 of
+`session_links` is 2,688, under the 2,840 and to be read on the image. The dial, 3,200, is then the
+open's deepest, so **ST-8j6 does not win session 1 by itself**: the dial's last 400 for session 1 are
+a step of its own, and a declaration received stands beside the open in the same scene.
+Completion asks nostd at 0 or less over ST-8j4 to ST-8j6, and the row of the step holds what is owed.
 
 **What the open's grown bodies stand in place of**, many threads, 12-23 (4b5e47a8740) to main
 57d5640d7da **M**; the pairs are read off the source, a body inlined before and out of line since:

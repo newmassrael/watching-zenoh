@@ -1782,8 +1782,9 @@ fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResu
 /// which nothing was read into yet. `z_open` and the door that describes
 /// the open (`zext_config_get_device_requires`) read a config by this one body, so the door refuses
 /// what `z_open` refuses, with its code, in its order. Its answer is written whole at `place`, where
-/// the open keeps it, unless it refuses. Never inlined: its frame, the reading's iterators and the TLS material's on their
-/// way among it, has returned before the open's assembly runs under `place_session`'s.
+/// the open keeps it, unless it refuses. Never inlined: its frame, the reading's iterators and the
+/// TLS material's on their way among it, has returned before the open's assembly runs under
+/// `place_session`'s.
 #[inline(never)]
 fn read_open_in<'r, 'cfg>(
     cfg: &'cfg ConfigState,
