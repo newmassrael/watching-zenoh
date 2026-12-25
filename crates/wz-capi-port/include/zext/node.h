@@ -389,7 +389,7 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  *     of each step (zext_session_step), on its drive thread, and never inside
  *     a call into the program's transport;
  * @arm(single-threaded)
- *     in the single-threaded arm zp_read and zp_spin_once are such steps too;
+ *     zp_read and zp_spin_once are such steps too;
  * @arm-end
  *   - at the return of z_open, z_close and z_scout, on the calling thread.
  * A delivery hands on the records the ring held when it began; a record
@@ -563,10 +563,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
  * reads the time at each step the program has it take, so a deadline the
  * program's time has passed is acted on at the next step.
  * @arm(multi-threaded)
- * In the multi-threaded arm a pass of the read task is such a step.
+ * A pass of the read task is such a step.
  * @arm-end
  * @arm(single-threaded)
- * In the single-threaded arm zp_read and zp_spin_once are such steps.
+ * zp_read and zp_spin_once are such steps.
  * @arm-end
  * A library whose sessions wait on threads of their own ends such a wait only
  * when the program says its time has moved on: zext_time_base_advanced. Call
