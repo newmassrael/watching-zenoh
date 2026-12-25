@@ -721,8 +721,8 @@ impl FieldsMemory {
         if kept(&self.pairing) <= (4 * held + 1024).max(2 * self.pairing_after_forget) {
             return;
         }
-        let first = crate::selection_json::first_held(d);
-        let keep = |row: &crate::payload::RowKey| crate::selection_json::is_held(&first, row);
+        let first = crate::ordered_fold::first_held(d);
+        let keep = |row: &crate::payload::RowKey| crate::ordered_fold::is_held(&first, row);
         for copy in self.pairing.copies_mut() {
             copy.forget_rows(&keep);
             copy.forget_open(&keep);
@@ -1014,8 +1014,8 @@ fn document_since_judged<W: DocOut>(
     // The node census and the pairing below go on ACROSS a front trim: this memory
     // keeps the history of what it has folded, because the rows it writes are a
     // function of that history and a trim must not make every later call cost the
-    // whole capture. See `crate::TrimPolicy`.
-    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes_across_trims(d));
+    // whole capture. See `crate::Dissection::goes_on_since`.
+    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes(d));
     let origin_ms = d.capture_origin_ms();
     // Which request each `ResponseFinal` row closed, and the binding each keyexpr
     // id had at each packet: the exchange plane's own fold, continued from where
@@ -1027,7 +1027,7 @@ fn document_since_judged<W: DocOut>(
     let begun = memory.pairing_work.restarts;
     let stopped = memory
         .pairing
-        .advance_across_trims(d, &grouping, &mut memory.pairing_work, progress, || {
+        .advance(d, &grouping, &mut memory.pairing_work, progress, || {
             crate::exchange::ExchangeFold::begin(d, &crate::filter::Filter::any(), &grouping)
         })
         .is_none();
@@ -1047,7 +1047,7 @@ fn document_since_judged<W: DocOut>(
     // so a session given to a list that carried none moves no row. A trim of a
     // list's FRONT does not end it here: the rows already written were written
     // from the history this memory holds, and the messages a ceiling took are not
-    // rows that can still be asked for (see `crate::TrimPolicy`).
+    // rows that can still be asked for.
     //
     // A message among them can sort before rows already written, having waited
     // behind a loss: then the rows that follow it, which the pairing's fold names,
@@ -1067,7 +1067,6 @@ fn document_since_judged<W: DocOut>(
                 &grouping,
                 crate::filter::MovingFacts::default(),
                 true,
-                crate::TrimPolicy::Continue,
             )
         })
         .filter(|on| on.new.late.is_none() || pairing_went_on);

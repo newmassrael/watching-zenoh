@@ -909,8 +909,7 @@ pub struct ValuesMemory {
     keying: String,
     stats: crate::FoldStats,
     /// The node census the session grouping is read off, kept so that a call
-    /// folds the messages that arrived into it and not every message again. It
-    /// begins again at a front trim, as the fold does.
+    /// folds the messages that arrived into it and not every message again.
     nodes: crate::node::NodeMemory,
     /// Where a payload that has to be read whole and came in pieces is put
     /// together, between calls.

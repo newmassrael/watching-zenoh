@@ -2307,14 +2307,12 @@ impl PayloadFold {
 
     /// How many rows the plane holds a verdict for: what it keeps that grows
     /// with the messages it has taken.
-    #[cfg(feature = "dissect")]
     pub(crate) fn kept_entries(&self) -> usize {
         self.census.row_verdicts.len()
     }
 
     /// Give up the verdicts of the rows `keep` says no to: the rows no list
     /// holds any more, which nothing will ask for again.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     pub(crate) fn forget_rows(&mut self, keep: &impl Fn(&RowKey) -> bool) {
         self.census.row_verdicts.retain(keep);
     }

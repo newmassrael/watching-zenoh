@@ -984,9 +984,9 @@ impl E2eMemory {
             self.key = Some(String::from(text));
             self.fold = crate::ordered_fold::Resumable::default();
         }
-        let grouping = crate::node::SessionGrouping::of(&self.nodes.nodes_across_trims(dissection));
+        let grouping = crate::node::SessionGrouping::of(&self.nodes.nodes(dissection));
         self.fold
-            .advance_across_trims(dissection, &grouping, &mut self.stats, progress, || {
+            .advance(dissection, &grouping, &mut self.stats, progress, || {
                 crate::payload::PayloadFold::judging_everything(dissection, &grouping, map)
             })?;
         for copy in self.fold.copies_mut() {

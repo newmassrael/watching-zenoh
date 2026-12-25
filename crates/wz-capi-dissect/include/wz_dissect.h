@@ -9326,9 +9326,10 @@ int wz_dissect_pcap_local_options_of_link_type(
  * What no longer folds again. A flow that appears in front of others, as every
  * TCP connection does in front of the UDP flows, and a session named on it
  * number the ones behind them again; the planes keep what they folded of those
- * under the new numbers. Each scouting list is read once as it grows, and
- * again only when the ceiling trims its front; what it named is applied to the
- * census at every call. Each exchange still open is judged once, when the walk
+ * under the new numbers. Each scouting list is read once as it grows, and what
+ * it named is applied to the census at every call; a node only a scouting message
+ * named stays named when a ceiling takes that message, as one a handshake named
+ * does. Each exchange still open is judged once, when the walk
  * that took it ends, and keeps its verdict until a response to it arrives, so a
  * capture whose queries never close pays for each of them once; a call still
  * passes over the exchanges open to count them, without judging them again.

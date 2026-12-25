@@ -894,7 +894,7 @@ impl LiveDissection {
             next_id: 0,
             next_seq: 1,
             selection_said: wz_capture::selection_json::SelectionMemories::default(),
-            census_memory: std::sync::Mutex::new(wz_capture::CensusMemory::over_history()),
+            census_memory: std::sync::Mutex::new(wz_capture::CensusMemory::new()),
             fields_memory: wz_capture::fields_json::FieldsMemory::new(),
             facts_memory: wz_capture::fields_json::FieldsMemory::with_trees(
                 wz_capture::fields_json::Trees::Left,
@@ -1348,9 +1348,8 @@ impl LiveDissection {
     ///
     /// # What it counts: everything the planes folded, trimmed or not
     ///
-    /// The census goes on across a front trim
-    /// ([`wz_capture::CensusMemory::over_history`]): it counts every message its
-    /// planes have folded since they began, including the ones a ceiling has
+    /// The census goes on across a front trim ([`wz_capture::CensusMemory`]): it
+    /// counts every message its planes have folded since they began, including the ones a ceiling has
     /// since taken, as the field documents and the end-to-end judge of this
     /// handle read them. A record whose declaration was trimmed keeps its key.
     /// The document is the one the whole-capture door writes over a capture that
