@@ -20597,7 +20597,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "liveliness")]
                 EntityCallback::Tokens(sink) => Listener::Tokens(LivelinessRow::<Abi>::new(sink)),
                 #[cfg(feature = "liveliness")]
-                EntityCallback::Token(()) => Listener::Token(Default::default()),
+                EntityCallback::Token(()) => Listener::new_token(),
                 #[cfg(not(feature = "liveliness"))]
                 EntityCallback::Tokens(none) | EntityCallback::Token(none) => match none {},
                 #[cfg(feature = "queryable")]
