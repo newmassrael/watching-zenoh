@@ -63,10 +63,15 @@ use wz_codecs::response::ResponseViewVariant;
 /// sink is handed is made as the reply is read, and kept as it is: the reply is laid out once.
 pub struct LentReply<'r>(ReplyRef<'r>);
 
-impl LentReply<'_> {
+impl<'r> LentReply<'r> {
     /// The reply as the record a get's sink is handed.
     pub fn record(&self) -> ReplyRef<'_> {
         self.0
+    }
+
+    /// The record where it lies, for a caller that completes it and hands it on from there.
+    pub fn record_mut(&mut self) -> &mut ReplyRef<'r> {
+        &mut self.0
     }
 }
 
