@@ -137,6 +137,7 @@ judges the same before it submits.
       nothing: a gate whose binary is not kept is NOT JUDGED (`WZ_TOOL_BUILD=none`). It writes a
       temporary directory, gone at its end, and the machine's caches; no ref, index or file of the caller's
       checkout. 0 says no gate refuses the commit, and not that the queue would take it
+      Both say last which forms main itself is known not to compile in (`main_red`), and refuse no item for it
   python3 scripts/lib/land_preflight.py --ahead [--bx <path>] [--commit <sha>] [--base <rev>]
       `item <sha>` for each open item of the queue, in its order: what lands before an item submitted
       now; and `round <path>` for each round descriptor of the commit a landing with a round of its
@@ -229,10 +230,15 @@ SAYS_FAIL = re.compile(r"\b(?:FAIL|FAILED|ERROR)\b")
 SAYS_PASS = re.compile(r"\s*\[?ok\b|.*: ok$")
 #: How a gate that passes says of a file the item leaves behind that the landing's derive writes it.
 LANDING_WRITES = "the landing writes "
+#: How a gate that passes says what a part of it took, and the seconds from which that is shown.
+PART_TOOK = re.compile(r"[ ,:](\d+\.\d) s$")
+PART_SHOWN_SECS = 1.0
 #: The seconds after which the gates, the merges or a question of the fleet are given up. Nothing they do takes
 #: them where the machine is not stuck: the longest wait is bx making a missing binary of tools/wz-verify. What
 #: is given up is not judged, and nothing is submitted.
 ENDS_SECS = 600.0
+#: Where the forms main does not compile in are said, below the clone's common git directory (`queue_forms.py`).
+MAIN_RED = ("wz-queue-forms", "main-red")
 #: What runs a gate of tools/wz-verify, and the variable that names it the checkout bx is asked from: bx reads
 #: the clone, which holds no commit of `candidate`'s.
 WZ_VERIFY = "scripts/wz-verify.sh"
@@ -1180,15 +1186,25 @@ def find_bx(name: str = "bx") -> str | None:
     return str(home) if os.access(home, os.X_OK) else None
 
 
-def read_queue(root: Path, bx: str) -> tuple[list[Queued] | None, str]:
-    """The queue's open items as `bx --land-queue --json` says them, or None and why not."""
+def queue_doc(root: Path, bx: str) -> tuple[dict | None, str]:
+    """What `bx --land-queue --json` says, or None and why it said nothing."""
     done = subprocess.run([bx, "--land-queue", "--json"], cwd=root, capture_output=True, check=False)
     if done.returncode != 0:
         said = done.stderr.decode("utf-8", "replace").strip().splitlines()
         return None, f"bx --land-queue --json ended {done.returncode}: {said[-1] if said else 'no word'}"
     try:
-        return queue_ahead(json.loads(done.stdout)), ""
-    except (ValueError, json.JSONDecodeError) as err:
+        doc = json.loads(done.stdout)
+    except ValueError as err:
+        return None, f"bx --land-queue --json does not read as the queue: {err}"
+    return (doc, "") if isinstance(doc, dict) else (None, "bx --land-queue --json does not read as the queue: no object")
+
+
+def read_queue(root: Path, bx: str) -> tuple[list[Queued] | None, str]:
+    """The queue's open items as `bx --land-queue --json` says them, or None and why not."""
+    doc, why = queue_doc(root, bx)
+    try:
+        return (None, why) if doc is None else (queue_ahead(doc), "")
+    except ValueError as err:
         return None, f"bx --land-queue --json does not read as the queue: {err}"
 
 
@@ -1288,6 +1304,9 @@ class Gates:
                 self.notes += [line for line in words.splitlines() if line.startswith(LANDING_WRITES)]
                 self.notes += [f"gate {name}: {' '.join(line.split())}" for line in words.splitlines()
                                if one.gate.tells and line.startswith("  ")]
+                parts = ((PART_TOOK.search(line), line) for line in words.splitlines() if not line.startswith("  "))
+                self.notes += [f"gate {name}: {line}" for took, line in parts
+                               if took and float(took[1]) >= PART_SHOWN_SECS]
                 continue
             if status == 2 or status >= 126 or status < 0:
                 why = " | ".join(why_shown(words, WHY_SHOWN))
@@ -1477,6 +1496,15 @@ def _ahead_of(root: Path, bx: str, stages: Stages) -> tuple[list[Queued] | None,
     return queue, why
 
 
+def main_red(root: Path) -> list[str]:
+    """What the judge of the queue's forms last said of main, nothing where it said nothing."""
+    try:
+        common = _text(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        return Path(common, *MAIN_RED).read_text(encoding="utf-8").splitlines()
+    except (GitError, OSError):
+        return []
+
+
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
               head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES,
               reader: str | None = None, clock: Callable[[], float] = still, left: tuple[str, ...] = (),
@@ -1543,6 +1571,10 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
     stream = sys.stderr if report.refused() or report.unknown else sys.stdout
     for line in report.lines():
         print(line, file=stream)
+    if known := main_red(root):
+        print("land preflight: main is red, which this item is not refused for; a red of these forms on the item is main's "
+              "where the error is the same")
+        print("\n".join(f"  {line}" for line in known))
     if report.refused():
         return EXIT_FAIL
     if queue is None and not (report.nothing or alone):
@@ -1569,8 +1601,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             '    ! grep -qs "^leaves = .*\\"${f##*/}\\"" docs/rounds/pending/*.toml || continue\n'
             '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
             encoding="utf-8")
-        # The compiles of the queue's tip and of main outlive the call and ask the fleet (the own arms of
-        # queue_forms.py and postsubmit_forms.py): here each says how it was called, and a wait is told of a red where the file `red` is.
+        # The compile of the queue's tip outlives the call and asks the fleet, and what is said of main asks the queue (the
+        # own arms of queue_forms.py and postsubmit_forms.py): here each says how it was called, and a wait is told of a red
+        # where the file `red` is.
         (root / "scripts/lib/postsubmit_forms.py").write_text(
             "import pathlib, sys\nwith open(pathlib.Path('.git/fx-bin') / 'main-forms', 'a') as f:\n"
             "    print(*sys.argv[1:], file=f)\n", encoding="utf-8")
@@ -1640,24 +1673,25 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a round alone is refused", rc == 1 and took == [] and after == start, (rc, said))
 
         # Red when a call that submitted nothing has the queue's tip compiled.
-        expect("land.sh: a call that submits nothing starts no compile", not (tools / "forms").exists() and not (tools / "main-forms").exists())
+        expect("land.sh: a call that submits nothing starts no compile and says nothing of main", not (tools / "forms").exists() and not (tools / "main-forms").exists())
         rc, said, took, after = land(own, "--commit", own)
         expect("land.sh: the commit named, with a change of its own, is submitted",
                rc == 0 and took == [own] and "LAND_ITEM=id9" in said.splitlines(), (rc, said))
         expect("land.sh: a submission starts the compile of the queue's tip once",
                (tools / "forms").read_text(encoding="utf-8").splitlines() == ["--start"])
-        # Red when a submission says nothing of main's forms, or starts none.
-        expect("land.sh: a submission says what is known of main's forms and starts their compile",
-               (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--start"])
-        # Red when what is known is asked of the folder, which a session may be moving, where the tier has its own copy.
-        for judge in ("postsubmit_forms", "queue_forms"):
-            copied = root.joinpath(".claude", "worktrees", judge.replace("_", "-"), "scripts", "lib", f"{judge}.py")
-            copied.parent.mkdir(parents=True)
-            copied.write_text(f"import sys\nprint('{judge} was asked', *sys.argv[1:])\nsys.exit(5 if '--watch' in sys.argv else 0)\n",
-                              encoding="utf-8")
+        # Red when a submission says nothing of main's forms.
+        expect("land.sh: a submission says what is known of main's forms",
+               (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show"])
+        # Red when what is known of the queue's forms is asked of the folder, which a session may be moving, where their
+        # judge has its own copy.
+        copied = root.joinpath(".claude", "worktrees", "queue-forms", "scripts", "lib", "queue_forms.py")
+        copied.parent.mkdir(parents=True)
+        copied.write_text("import sys\nprint('queue_forms was asked', *sys.argv[1:])\nsys.exit(5 if '--watch' in sys.argv else 0)\n",
+                          encoding="utf-8")
         rc, said, _, _ = land(own, "--status")
-        expect("land.sh: what is known of main's forms and of the queue's is asked of the judges' own copies",
-               rc == 0 and "postsubmit_forms was asked --show" in said and "queue_forms was asked --show" in said, (rc, said))
+        expect("land.sh: what is known of main's forms is said, and of the queue's by their judge's own copy", rc == 0
+               and "queue_forms was asked --show" in said
+               and (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--show"], (rc, said))
         (tools / "red").touch()
         rc, said, _, _ = land(own, "--wait", "id9")
         (tools / "red").unlink()
@@ -2387,6 +2421,10 @@ def selftest() -> int:
             gate("tells", "echo '  ok     a.py --selftest (0.1 s)'; echo one arm", tells=True), gate("quiet", "echo '  ok'")))
         expect("a gate that tells says what it ran where it passes, and another does not",
                (got, said, unknown) == ([], ["gate tells: ok a.py --selftest (0.1 s)"], []), (got, said, unknown))
+        said = gates_say(start, judged, (
+            gate("parts", "echo 'one: 2 of 3 counted anew, 1.0 s'; echo 'two: 0.9 s'; echo 'in 7 s'; exit 0"),))[1]
+        # Red when a gate that takes long leaves unsaid which of its parts did.
+        expect("a gate that passes says each part that took a second", said == ["gate parts: one: 2 of 3 counted anew, 1.0 s"], said)
         with tempfile.TemporaryDirectory(prefix="wz-land-fixture-") as held:
             tree = Path(held, "tree")
             begun = Gates(tree, start, candidate(root, start, judged, tree), (gate("slow", "sleep 600 & wait"),))
@@ -2731,6 +2769,16 @@ def selftest() -> int:
                and "  ok: merges onto" in out.getvalue() and "ahead in the queue" not in out.getvalue(),
                (ends, out.getvalue(), why.getvalue()))
         expect("and the queue is not asked", not called.exists())
+        said_red = Path(root, ".git", *MAIN_RED)
+        said_red.parent.mkdir()
+        said_red.write_text("main does not compile in form:x\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as red, contextlib.redirect_stderr(io.StringIO()):
+            ends = [run_check(root, None, False, False, judged, start, (gate("1x", "exit 0"),), alone=True)]
+        shutil.rmtree(said_red.parent)
+        # Red when a lane that meets main's red looks for its cause, or is refused for it.
+        expect("a main known red is said, and refuses nothing", ends == [EXIT_OK]
+               and "  main does not compile in form:x" in red.getvalue().splitlines()
+               and "main is red" not in out.getvalue(), (ends, red.getvalue(), out.getvalue()))
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             ends = [run_check(root, str(ask), False, False, judged, start, (gate("1x", f'[ "${TOOL_BUILD}" != none ]'),))]
         expect("CONTROL: a submission asks it, and its gates may build", ends == [EXIT_OK] and called.exists(), ends)

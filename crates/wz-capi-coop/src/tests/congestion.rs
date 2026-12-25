@@ -127,6 +127,47 @@ fn rooms(answers: &Answers) -> Box<LinkRooms<Answers>> {
     }
 }
 
+/// An open writes no place of the table of rooms, however many faces it has room for: a face that
+/// takes a place writes the ones before it free and its own, and none past it. Turned red by
+/// rooms made with their places written, or by a face that writes the table whole.
+#[cfg(any(feature = "group", feature = "listen"))]
+#[test]
+fn an_open_writes_no_place_of_the_rooms() {
+    const UNWRITTEN: u8 = 0xa5;
+    const FACES: usize = 4;
+    let size = core::mem::size_of::<Option<RoomPlace>>();
+    let mut lent = places(FACES);
+    let at = lent.as_mut_ptr().cast::<u8>();
+    // SAFETY: the rows are the lent table's, which holds none of them yet, in an arena the test
+    // leaked.
+    unsafe { at.write_bytes(UNWRITTEN, FACES * size) };
+    let answers = Answers::default();
+    let mut place = Box::<LinkRooms<Answers>>::new_uninit();
+    // SAFETY: the box's place is valid for writes of the rooms, which stay there.
+    let rooms = unsafe {
+        LinkRooms::init_at(
+            NonNull::from(&mut *place).cast::<LinkRooms<Answers>>(),
+            || answers.clone(),
+            lent,
+        );
+        place.assume_init()
+    };
+    let unwritten_from = |row: usize| {
+        (row * size..FACES * size).all(|byte| {
+            // SAFETY: a byte of a row that nothing but the write above is to have written, in memory
+            // that stands.
+            unsafe { at.add(byte).read() == UNWRITTEN }
+        })
+    };
+    assert!(unwritten_from(0), "the open wrote a place");
+    rooms.forget(1);
+    assert!(unwritten_from(0), "a place no face took was freed");
+    rooms.hold(1, answers.face(10, true));
+    assert!(unwritten_from(2), "a place past the face's was written");
+    rooms.hold(0, answers.face(20, true));
+    assert!(unwritten_from(2), "the place before it was there to take");
+}
+
 /// The places of the faces `room` names congested, or `None` for another answer.
 #[cfg(wz_held_waits)]
 fn congested(room: Room) -> Option<Vec<usize>> {
@@ -3107,6 +3148,37 @@ mod stalled_link {
                 before.map(|heard| heard + 1),
                 "each is told it once (seed {seed:#x})"
             );
+        });
+    }
+
+    /// A row an operation made is owed to the one face whose link was not lent for it, whichever of
+    /// the two that is, and to no face that took it. Turned red by every face marked owed what one
+    /// was not told (`Replays::owe_made`): the operation's own write of what is owed would let go
+    /// of the mark again, so no peer would hear a difference.
+    #[cfg(all(feature = "listen", not(wz_told_at_once)))]
+    #[test]
+    fn a_row_a_link_was_not_lent_for_is_owed_to_its_face_alone() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _first = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let _second = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xd2);
+            sender
+                .attach_face(&format!("tcp/{SECOND_AT}"))
+                .expect("the second stand-in is dialled");
+            sim.steps_until(&sender, 0, "both faces to be up", || sender.faces_up() == 2);
+            let row = subscribe(&sender, "demo/stall/owed/one").expect("the subscriber");
+            sim.rest(&sender);
+            assert_eq!(
+                sender.marked_owed().0,
+                Vec::<usize>::new(),
+                "CONTROL: neither face is owed anything (seed {seed:#x})"
+            );
+            let owed = sender.owed_where_not_lent(row);
+            assert_eq!(owed.len(), 2, "CONTROL: both faces are asked for");
+            for (refuses, marked) in owed {
+                assert_eq!(marked, [refuses], "that face alone (seed {seed:#x})");
+            }
         });
     }
 

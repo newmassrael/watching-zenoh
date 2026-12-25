@@ -2796,11 +2796,10 @@ layer_0_preflight_lints() {
         return 1
     fi
     # OWED: workspaces the index discovery reached for the first time and that
-    # were not rustfmt-clean then (measured file by file: 2 of 6, 13 of 51 and
-    # 2 of 3). Each is still checked, its failure printed and not counted, and
+    # were not rustfmt-clean then. Each is still checked, its failure printed and not counted, and
     # one that PASSES fails the lane until it is taken off this list, so the
     # list can only shrink. A name here that is no longer a workspace fails too.
-    local -a fmt_owed=(conformance/differential conformance/differential-shm oracles)
+    local -a fmt_owed=(oracles)
     # ONE FORMATTER for every workspace: the rustfmt of the product's pinned toolchain
     # (`rust-toolchain.toml` at the root, whose components carry it), named with `+` so a
     # workspace's own toolchain file does not choose it. Formatting is a property of the
@@ -4034,6 +4033,7 @@ layer_c0_test_discipline() {
     # fabricated target by unit (deps, build, fingerprint, every profile).
     _runci_leg artifact_filenames.selftest -- python3 scripts/lib/artifact_filenames.py --selftest
     _runci_leg artifact_reap.selftest --after artifact_filenames.selftest -- python3 scripts/lib/artifact_reap.py --selftest
+    _runci_leg run_tests.selftest --after artifact_reap.selftest -- python3 scripts/lib/run_tests.py --selftest
     # The layout those trees are fabricated in is cargo's, and a toolchain may change it: this
     # builds a package with the cargo of this tree and holds the reap and the eviction to it.
     _runci_leg artifact_reap --after artifact_reap.selftest -- python3 scripts/lib/artifact_reap.py --check
@@ -6379,7 +6379,7 @@ layer_c0_test_discipline() {
     # are named by no guarded `--lib` filter, and the number is meaningless
     # because `--workspace` runs them. The hazard its two finds actually shared
     # is "runs in NO lane", and that splits: feature-only-reachable tests are
-    # already covered by `nondefault-tests-gate.sh --census` (derived
+    # already covered by `nondefault-tests-census.sh --census` (derived
     # population, leg-or-SKIPS, 11 crates / 2568 tests), and default-reachable
     # ones by this `--workspace` call — except for what it excludes. This is
     # that corner.
@@ -14853,7 +14853,7 @@ _c1cn_stand_in_build() {
 # changed-crate filter cannot see a crate broken by a change elsewhere.
 layer_c1cn_nondefault_features() {
     # Hosted CI shards the census (WZ_CENSUS_SHARD of WZ_CENSUS_SHARDS, see the
-    # census in nondefault-tests-gate.sh); with the layer unsplit, the two builds
+    # census, nondefault-tests-census.sh); with the layer unsplit, the two builds
     # that are not the census run once, in the LAST shard, and every shard runs
     # its slice of the census. Unset means unsharded, which is shard 0 of 1 and so
     # the last.
@@ -14877,7 +14877,7 @@ layer_c1cn_nondefault_features() {
         census) ;;
         builds) _shard0=1; _census=0 ;;
         join)
-            bash scripts/lib/nondefault-tests-gate.sh --census-join "${WZ_CENSUS_JOIN_DIR:-}" || return 1
+            bash scripts/lib/nondefault-tests-census.sh --census-join "${WZ_CENSUS_JOIN_DIR:-}" || return 1
             return 0
             ;;
         *)
@@ -14904,7 +14904,7 @@ layer_c1cn_nondefault_features() {
     # table does -- so this line is now the thing that keeps it closed, not a
     # report on how open it is.
     if [[ $_census -eq 1 ]]; then
-        _runci_leg nondefault-tests-census -- bash scripts/lib/nondefault-tests-gate.sh --census
+        _runci_leg nondefault-tests-census -- bash scripts/lib/nondefault-tests-census.sh --census
     fi
     # R3335 -- the BUILD half of the domain bundles: the census reads their
     # names, and nothing built one until this line.
@@ -14923,7 +14923,7 @@ layer_c1cn_nondefault_features() {
 layer_c1i_cargo_test_scouting() {
     # The classifier's own six unit tests are NOT here: they live in
     # `wz-session-core` behind `codec-scout` / `codec-hello`, and
-    # `nondefault-tests-gate.sh --census` reports that crate 1333/1333 run by a
+    # `nondefault-tests-census.sh --census` reports that crate 1333/1333 run by a
     # leg — its `wz-session-core` row is `hook`-scoped and already carries both
     # codecs, so pre-push runs them. That was ASKED of the census rather than
     # worked out by hand, which is the point of having it.
@@ -20709,17 +20709,13 @@ layer_e_ap_demo_round_trip() {
     # whatever its siblings did, and skips only when a leg whose output it reads did not pass.
     _runci_legs_open E || return 1
     _e_build_wz_binaries() {
-        # R311y265 — build the DEFAULT wz-ap-demo rather than SKIPping when it is absent,
-        # the same rule E2 / E6 / E8 / Z now follow: SKIP on a FOREIGN binary (a machine may
-        # legitimately lack the zenoh-pico CLI), never on a wz binary we can just build.
-        # Layer A4 treats "this lane is in ci.yml" as evidence its proofs EXECUTED, so a
-        # hosted lane that can SKIP green on a missing wz binary would make the number lie.
-        # The workflow still builds the demo explicitly before this lane; that step is now a
-        # belt to this brace rather than the only thing standing between CI and a silent SKIP.
-        # With `engine-coop`, which keeps the tokio run the demo's default and adds
-        # `--coop-engine`: the sweep runs each leg's tokio form and its cooperative form on
-        # this one binary (docs/design/tokio-engine-exit.md, T9, demo-legs-coop).
-        (cd crates && cargo build -p wz-ap-demo --features engine-coop --quiet) || return 1
+        # The demo every test of the sweep that spawns one names (`wz_ap_demo_binary_with`), made
+        # here so that a build that fails is this leg's red and no test waits for a compiler. A
+        # wz binary we can build is never a reason to skip. With `engine-coop`, which keeps the
+        # tokio run the demo's default and adds `--coop-engine`: the sweep runs each leg's tokio
+        # form and its cooperative form on this one binary (docs/design/tokio-engine-exit.md, T9,
+        # demo-legs-coop).
+        WZ_FIXTURE_FEATURES=engine-coop _runci_fixture wz-ap-demo || return 1
         # R311y338 — the query-timeout e2e's peer is `wz-e2e-silent-peer`, the test
         # double whose only job is to never answer (its predecessor borrowed its
         # silence from R311y337's defect and inverted when that was fixed). Built
@@ -26128,11 +26124,12 @@ layer_e5_router_forward() {
     _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
-    _e5_cargo() {
-        (cd crates && cargo "$@")
+    # The build of the demo this lane's tests name (`wz_ap_demo_binary_with`).
+    _e5_demo() {
+        WZ_FIXTURE_FEATURES=routing-routes _runci_fixture wz-ap-demo
     }
     _runci_legs_open E5 || return 1
-    _runci_leg demo -- _e5_cargo build -p wz-ap-demo --features routing-routes --quiet
+    _runci_leg demo -- _e5_demo
     # The file's three ignored legs: the two Push forwards and the wz querier
     # reaching a wz queryable across the router (the query plane's leg that needs
     # no foreign oracle).
@@ -26146,7 +26143,7 @@ layer_e5_router_forward() {
     # the FOREIGN pico CLI, so SKIP green when it is absent (WZ_PICO_REQUIRE
     # escalates to FAIL, per the E/E2/E6/E8 rule); the self-contained wz<->wz
     # wz_router_forward leg above stays a hard gate. Rides the SAME routing-routes
-    # demo binary (built above), so no extra build. --test-threads=1 keeps the
+    # demo fixture (made above), so no extra build. --test-threads=1 keeps the
     # per-router pico spawns from contending.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put \
           || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub ]]; then
@@ -29726,6 +29723,9 @@ layer_e17_stats_registry_writes_upstreams_document() {
 # enters `crates/`'s dependency graph. They are HERE with E16 and E17, the other two that link
 # upstream's crates, and need the registry and nothing else.
 #
+# No lane of `crates/` lints them for the same reason, so the last legs here do, every target with
+# warnings denied, and Layer E19's package with them: one place answers for the five.
+#
 # R3683 -- THE SHARED-MEMORY TESTS NEED LOCKABLE MEMORY. `shm::Segment::map` `mlock`s every mapping it
 # makes, upstream's crate and wz's alike, and a reader opens the process's own metadata segment a
 # second time, so a test binary that builds buffers holds more than one copy of it locked. A hosted
@@ -29986,6 +29986,16 @@ layer_e18_zenoh_family_conformance() {
         cargo test --locked --manifest-path ../conformance/patch-scenario/Cargo.toml --no-fail-fast
     _runci_leg control-graph -- _runci_guarded_test "Layer E18 (the control graph)" \
         cargo test --locked --manifest-path ../conformance/patch-control/Cargo.toml --no-fail-fast
+    _runci_leg clippy-differential -- cargo clippy --locked \
+        --manifest-path ../conformance/differential/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-differential-shm -- cargo clippy --locked \
+        --manifest-path ../conformance/differential-shm/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-differential-coop -- cargo clippy --locked \
+        --manifest-path ../conformance/differential-coop/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-patched-graph -- cargo clippy --locked \
+        --manifest-path ../conformance/patch-scenario/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-control-graph -- cargo clippy --locked \
+        --manifest-path ../conformance/patch-control/Cargo.toml --all-targets --quiet -- -D warnings
     _runci_legs_close
 }
 
@@ -29994,8 +30004,8 @@ layer_e18_zenoh_family_conformance() {
 # The top crate built on the engine the router, the peers and the C libraries run on, its sessions
 # held to what upstream's hand each other. A lane of its own and not legs of Layer E18: each leg
 # runs in seconds, and beside the interop oracles they were judged once a night, so a landing that
-# broke the engine's outbound side stood on main until then. The postsubmit tier runs this one at
-# main's newest tip after each submission (`scripts/lib/postsubmit_forms.py`). It needs the registry
+# broke the engine's outbound side stood on main until then. bx judges this one after each landing that
+# moves what it reads (`scripts/lib/postsubmit_forms.py`, `LANES`). It needs the registry
 # and the host's loopback, which carries the group of `zenoh_group`.
 layer_e19_zenoh_on_the_cooperative_engine() {
     # Each leg is a part of its own (`runci_plan.LEG_PARTED`).
@@ -31152,23 +31162,23 @@ layer_vmiri_interpreter() {
         _runci_skip not-asked "Layer Vmiri SKIP (opt-in verification lane; --layer Vmiri or WZ_RUN_LAYER_VERIFY=1)"
         return 0
     fi
-    # One part of it alone, as a unit of the gate runs it (`verify_plan.py --parts miri`): a unit's
-    # tests, whose crate and build scripts/verify.sh holds to the lane's.
+    # One part of it alone, as a unit of the gate runs it (`miri_units.py --parts miri`): a unit's
+    # tests, whose crate and build scripts/verify-miri.sh holds to the lane's.
     local part="${WZ_VMIRI_PART:-}"
     case "$part" in
     "") ;;
     ?*.?*)
-        bash scripts/verify.sh miri "${part%%.*}/${part#*.}"
+        bash scripts/verify-miri.sh "${part%%.*}/${part#*.}"
         return
         ;;
     *)
-        echo "  Layer Vmiri FAIL: \`$part\` is no part of it (python3 scripts/lib/verify_plan.py --parts miri lists them)" >&2
+        echo "  Layer Vmiri FAIL: \`$part\` is no part of it (python3 scripts/lib/miri_units.py --parts miri lists them)" >&2
         return 1
         ;;
     esac
     # A hosted matrix splits the lane by an index and a count (`WZ_VMIRI_SHARD` of
     # `WZ_VMIRI_SHARDS`, held to the matrix by `shard_matrix_binding`): the parts at the positions
-    # `verify_plan.py --shard` deals it, so the shards of one count run every part once.
+    # `miri_units.py --shard` deals it, so the shards of one count run every part once.
     local -a shard_units=()
     if [[ -n "${WZ_VMIRI_SHARD:-}${WZ_VMIRI_SHARDS:-}" ]]; then
         if [[ -z "${WZ_VMIRI_SHARD:-}" || -z "${WZ_VMIRI_SHARDS:-}" ]]; then
@@ -31176,8 +31186,8 @@ layer_vmiri_interpreter() {
             return 1
         fi
         local dealt shard_part
-        if ! dealt="$(python3 scripts/lib/verify_plan.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS")"; then
-            echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/verify_plan.py --parts miri --shard)" >&2
+        if ! dealt="$(python3 scripts/lib/miri_units.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS")"; then
+            echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/miri_units.py --parts miri --shard)" >&2
             return 1
         fi
         while IFS= read -r shard_part; do
@@ -31187,8 +31197,8 @@ layer_vmiri_interpreter() {
         done <<<"$dealt"
     fi
     _runci_legs_open Vmiri || return 1
-    _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
-    _runci_leg interpret --after verify_plan.selftest -- bash scripts/verify.sh miri ${shard_units[@]+"${shard_units[@]}"}
+    _runci_leg miri_units.selftest -- python3 scripts/lib/miri_units.py --selftest
+    _runci_leg interpret --after miri_units.selftest -- bash scripts/verify-miri.sh ${shard_units[@]+"${shard_units[@]}"}
     _runci_legs_close
 }
 

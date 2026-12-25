@@ -43,8 +43,9 @@ use std::time::{Duration, Instant};
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured, wz_ap_demo_binary,
-    wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir, ChildGuard,
+    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
+    wz_ap_demo_binary_with, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
+    ChildGuard,
 };
 
 /// The driver. Prints a marker for each phase, so the harness knows when to
@@ -250,7 +251,7 @@ fn wait_for_marker(capture: &mut File, needle: &str, budget: Duration, arm: &str
 /// it with a wz-ap-demo, let it list, then kill the peer and let the driver see
 /// it go. Returns everything the driver printed.
 fn run_arm(driver: &Path, arm: &str) -> String {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     assert_demo_binary_newer_than_sources(&demo);
     let port = wz_host_test_support::free_port();
     let endpoint = format!("tcp/127.0.0.1:{port}");

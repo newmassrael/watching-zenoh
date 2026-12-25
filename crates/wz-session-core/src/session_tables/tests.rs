@@ -77,6 +77,13 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
         .handle
 }
 
+/// How many replies the tables hold, of every get, read through what their set lends the hold.
+#[cfg(feature = "storage-profile")]
+fn rows_held<P: Storage>(tables: &mut SessionTables<Calls, P>) -> usize {
+    let lend = tables.held_lend();
+    tables.held.lend(lend).len()
+}
+
 /// The keys and payloads the standing get `get` holds back, in order, read where they lie.
 #[cfg(feature = "storage-profile")]
 fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
@@ -4651,9 +4658,13 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         [(std::string::String::from("a"), kept.to_vec())],
         "the first get holds the one of its tied replies the rule keeps, alone"
     );
-    assert_eq!(tables.held.len(), 2, "CONTROL: each get holds a row");
+    assert_eq!(rows_held(&mut tables), 2, "CONTROL: each get holds a row");
     assert!(tables.cancel_get(second.handle, |_| {}).is_some());
-    assert_eq!(tables.held.len(), 1, "what a retired get held went with it");
+    assert_eq!(
+        rows_held(&mut tables),
+        1,
+        "what a retired get held went with it"
+    );
     assert_eq!(held_by(&mut tables, first.handle).len(), 1, "and no other");
 }
 
@@ -4756,7 +4767,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
             ReplyAdmitted::Held
         ));
     }
-    let held = |tables: &mut Tables| tables.held.len();
+    let held = rows_held;
     assert_eq!(held(&mut tables), keys.len(), "CONTROL: a row a key held");
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(held(&mut tables), 0, "the retired get's rows are free");
@@ -5034,7 +5045,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
     }
 
     let mut tables = of_build::<Calls>();
-    let held = |tables: &mut Tables| tables.held.len();
+    let held = rows_held;
     for at_deadline in [
         HeldRepliesAtDeadline::Deliver,
         HeldRepliesAtDeadline::Discard,
@@ -5547,8 +5558,13 @@ fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
     );
 }
 
-/// The most bytes of keys a test's placed tables keep.
-pub(crate) const PLACED_KEY_BYTES: usize = 4096;
+/// The most bytes of keys a test's placed tables keep: the build's, and no fewer than a test of
+/// them states.
+pub(crate) const PLACED_KEY_BYTES: usize = if crate::caps::KEY_ARENA_BYTES > 4096 {
+    crate::caps::KEY_ARENA_BYTES
+} else {
+    4096
+};
 
 /// A session's tables of the region policy, their rows and their key arena, in a block of their
 /// own.
@@ -13287,13 +13303,17 @@ fn a_write_filters_plain_way_is_read_off_the_levels_its_word_keeps() {
     };
     assert_ne!(own.plain_params(), levels.plain_params(), "CONTROL: apart");
     assert_eq!(
-        row.plain_params_by(Some(own)),
+        row.plain_params_by(Some(own.to_bits())),
         own.plain_params(),
         "the levels a write states"
     );
     tables.keep_write_filter_plain(filter, None);
     assert_eq!(row.plain_params(), None, "the general way");
-    assert_eq!(row.plain_params_by(Some(own)), None, "whatever it states");
+    assert_eq!(
+        row.plain_params_by(Some(own.to_bits())),
+        None,
+        "whatever it states"
+    );
 }
 
 /// A write filter's row keeps the bytes its entity's ABI asks for, zero at the ask, at one address
@@ -17649,12 +17669,19 @@ fn a_queriers_facts_give_back_what_its_gets_ask() {
 /// declaration answers, as zenoh-pico finds a resource once on a declaration. A key declared for
 /// the first time asks besides whether another declaration holds the id it takes. Turned red by a
 /// second look at a row the declaration holds, in its key's admission (`admit_key`) or in its
-/// telling (`SessionTables::tell_keyexpr`).
+/// telling (`SessionTables::tell_keyexpr`), or by a search for a key whose text the key arena holds
+/// for nothing.
 #[test]
 fn a_declaration_finds_the_declaration_of_its_key_once() {
+    use crate::bounded::{KeyFound, KeyMaker};
     use crate::slot_map::finds;
 
+    type Key = <Built as Storage>::Key;
     let mut tables = of_build::<Calls>();
+    // Keys that are shared answer that nothing holds a new text, and no declaration is looked for
+    // by it.
+    let unheld = <<Built as Storage>::Keys as KeyMaker<Key>>::lookup(&tables.keys, "demo/once");
+    let by_key = usize::from(!KeyFound::<Key>::held_by_none(&unheld));
     let mut finds_of = |entity| {
         let ask = Asked {
             key: "demo/once",
@@ -17668,7 +17695,7 @@ fn a_declaration_finds_the_declaration_of_its_key_once() {
     let subscriber = |callback| Entity::Listener(ListenerAsk::subscriber(Locality::Any, callback));
     let (first, made, row) = finds_of(subscriber(1));
     assert!(made, "CONTROL: the first declares the key");
-    assert_eq!(first, 2, "the key, then the id it takes");
+    assert_eq!(first, by_key + 1, "the key, then the id it takes");
     let held = [
         ("a subscriber", subscriber(2)),
         (
