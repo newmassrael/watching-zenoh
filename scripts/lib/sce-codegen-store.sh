@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
+# R<landing> (no register item)
+#
 # What a build of a generator is named by, and where it is kept: the half of the oracle gate
 # (scripts/lib/sce-codegen-oracle.sh) its makers read, scripts/build-sce.sh and
 # scripts/build-xtask.sh. What a consumer does with a generator is that file's, which sources this one.
