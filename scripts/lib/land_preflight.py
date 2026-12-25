@@ -59,7 +59,9 @@ before submission: nothing of them has to wait for the integrator.
      builds nothing (`changed_gate_selftests.py --range`, gate `arms`), so a table one commit
      changes meets the module that reads it before the landing and not in a lane after it; whether each
      tool of scripts/lib the item changes has its memory budget and holds itself to it
-     (`tool_memory_gate.py --range`, gate `tools`); whether each test it adds behind a feature has a
+     (`tool_memory_gate.py --range`, gate `tools`); whether what its scripts, and those that call them,
+     ask of a module of scripts/lib is there and takes what it is given (`sibling_call_gate.py --range`,
+     gate `calls`); whether each test it adds behind a feature has a
      leg that builds it, and each leg it adds a test (`leg_filter_gate.py --range`, gate `legs`); whether
      the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
      declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether the landing
@@ -330,6 +332,12 @@ TIP_GATES = (
     TipGate("tools", "scripts/lib/tool_memory_gate.py",
             ("python3", "-I", "-B", "scripts/lib/tool_memory_gate.py", "--range", "{base}..{head}"),
             reads=("scripts/lib",)),
+    # what a script asks of a module of scripts/lib that the item took away or
+    # gave other parameters (sibling_call_gate.py). The caller is a script the item need not touch, whose
+    # selftest gate `arms` then does not run, and Python reads the call only when it makes it.
+    TipGate("calls", "scripts/lib/sibling_call_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/sibling_call_gate.py", "--range", "{base}..{head}"),
+            reads=(":(glob)scripts/**/*.py",)),
     # what the item adds to the findings of the C ABIs' records (abi_register.py
     # --check, a leg of Layer C0). The landing numbers the item's pending records, and the words
     # they said are then rows no later change writes again.
@@ -2514,6 +2522,25 @@ def selftest() -> int:
         given = fx.commit({"scripts/lib/tool_budgets.toml": row % "new.py" + "\n" + row % "old.py"})
         got, said, unknown = gates_say(with_tool, given, tools_gate)
         expect("CONTROL: the same tool with its budget passes", got == [] and said == [], (got, said))
+        # Gate `calls` on a function given another parameter: the real check, over the fixture's own tree.
+        of_calls = ("import sys\nfrom pathlib import Path\n"
+                    f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport sibling_call_gate as calls\n"
+                    "assert sys.argv[1] == '--range'\n"
+                    "sys.exit(calls.say(calls.range_findings(Path.cwd(), *sys.argv[2].split('..')), 'the item'))\n")
+        at(judged)
+        with_calls = fx.commit({"scripts/lib/sibling_call_gate.py": of_calls, "scripts/lib/lender.py": "def lent(a):\n    pass\n",
+                                "scripts/lib/borrower.py": "import lender\n\nlender.lent(1)\n"})
+        calls_gate = tuple(g for g in TIP_GATES if g.name == "calls")
+        wider = fx.commit({"scripts/lib/lender.py": "def lent(a, b):\n    pass\n"})
+        got, said, unknown = gates_say(with_calls, wider, calls_gate)
+        # Red when a caller the item leaves alone is not read, or the gate is not among TIP_GATES.
+        expect("an item that gives a function a parameter its caller does not give is refused",
+               [(g.name, text.splitlines()[0]) for g, text in got]
+               == [("calls", "sibling-calls: scripts/lib/borrower.py:3: lender.lent is not given b")] and unknown == [],
+               (got, said, unknown))
+        both = fx.commit({"scripts/lib/borrower.py": "import lender\n\nlender.lent(1, 2)\n"})
+        got, said, unknown = gates_say(with_calls, both, calls_gate)
+        expect("CONTROL: the same item with its caller changed passes", got == [] and unknown == [], (got, said, unknown))
         # Gate `drops` on a recorded test taken away: the real check, over the fixture's own tree.
         import row_table
         import test_sets

@@ -113,21 +113,37 @@ fn a_namespaced_session_declares_and_puts_under_its_namespace_and_reads_its_keys
     });
 }
 
+/// A listener of the namespace `at_listener` and a client of `at_client` that dialled it, each
+/// stating a batch of `batch_size`.
+#[cfg(all(feature = "push", feature = "listen", feature = "connectivity"))]
+fn two_within(
+    sim: &Sim,
+    at_listener: &str,
+    at_client: &str,
+    batch_size: u16,
+) -> (super::sim::HandedSession, super::sim::HandedSession) {
+    use super::transport_mode::{dialler, listener};
+    let within = |name: &str| {
+        super::client_config().with(|config| CoopConfig {
+            namespace: Some(OwnedNonWildKeyExpr::new(name).expect("a namespace")),
+            batch_size,
+            ..config
+        })
+    };
+    let (listener, endpoint) = listener(sim, within(at_listener));
+    let client = dialler(sim, &listener, &endpoint, within(at_client));
+    (listener, client)
+}
+
 /// The keys a listener of the namespace `at_listener` and a client of `at_client` that dials it
 /// each hear of the other in the world of `seed`, once each subscribed to `demo/**`, each put one
 /// sample under it, and the world rested.
 #[cfg(all(feature = "push", feature = "listen", feature = "connectivity"))]
 fn heard_across(seed: u64, at_listener: &str, at_client: &str) -> (Vec<String>, Vec<String>) {
-    use super::transport_mode::{dialler, hear, listener, Heard};
-    let within = |name: &str| {
-        super::client_config().with(|config| CoopConfig {
-            namespace: Some(OwnedNonWildKeyExpr::new(name).expect("a namespace")),
-            ..config
-        })
-    };
+    use super::transport_mode::{hear, Heard};
     let sim = Sim::new(seed);
-    let (listener, endpoint) = listener(&sim, within(at_listener));
-    let client = dialler(&sim, &listener, &endpoint, within(at_client));
+    let batch = super::client_config().batch_size;
+    let (listener, client) = two_within(&sim, at_listener, at_client, batch);
     let by_listener = hear(&listener, "demo/**");
     let by_client = hear(&client, "demo/**");
     sim.turns_to_rest();
@@ -179,6 +195,84 @@ fn two_sessions_of_different_namespaces_hear_nothing_of_each_other() {
             ),
             "CONTROL: one namespace"
         );
+    });
+}
+
+/// A put longer than the link's batch, which crosses in fragments, reaches the subscriber of its
+/// namespace whole and with the namespace taken off, as one in a single frame does. CONTROL: the
+/// client's stream carried fragments. Turned red by a rejoined message whose records are handed
+/// without the session's namespace asked of them (`drive`'s fragment arms).
+#[test]
+#[cfg(all(feature = "push", feature = "listen", feature = "connectivity"))]
+fn a_put_cut_into_fragments_is_read_bare_under_its_namespace() {
+    use std::net::{IpAddr, Ipv4Addr};
+    use wz_session_core::wire_const::T_MID_FRAGMENT;
+
+    const BATCH: u16 = 64;
+    let payload: Vec<u8> = (0..200u8).collect();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)));
+        let (listener, client) = two_within(&sim, "myns", "myns", BATCH);
+        let heard = super::transport_mode::hear(&listener, "demo/**");
+        client
+            .publish_on_wire_all(
+                "demo/frag",
+                &WireKey::literal(),
+                &payload,
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the link carries");
+        sim.turns_to_rest();
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [("demo/frag".to_owned(), payload.clone())]
+        );
+
+        let written = sim.recorded_writes();
+        let [stream] = written.as_slice() else {
+            panic!("the client dials one stream, recorded {}", written.len());
+        };
+        let mut rest = stream.as_slice();
+        let mut fragments = 0;
+        while let Some((head, tail)) = rest.split_first_chunk::<2>() {
+            let (batch, tail) = tail
+                .split_at_checked(usize::from(u16::from_le_bytes(*head)))
+                .expect("a batch is whole");
+            fragments += usize::from(batch[0] & 0x1f == T_MID_FRAGMENT);
+            rest = tail;
+        }
+        assert!(fragments > 1, "CONTROL: {fragments} fragments");
+    });
+}
+
+/// A peer's subscriber matches what a session of the same namespace asks of its bare key, and not
+/// what one of another namespace asks. CONTROL: nothing matches before the subscriber is declared.
+/// Turned red by a declaration kept in the session's tables under the key the wire names, or by
+/// one of another namespace kept at all.
+#[test]
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    feature = "connectivity",
+    feature = "key-matching-listener"
+))]
+fn a_peers_subscriber_matches_under_the_same_namespace_alone() {
+    use wz_capi_port::FilterPlane;
+
+    each_seed(|seed| {
+        for (at_listener, matches) in [("myns", true), ("other", false)] {
+            let sim = Sim::new(seed);
+            let batch = super::client_config().batch_size;
+            let (listener, client) = two_within(&sim, at_listener, "myns", batch);
+            let matched =
+                || client.matching_status(FilterPlane::Subscribers, "demo/v", Locality::Remote);
+            sim.turns_to_rest();
+            assert_eq!(matched(), Some(false), "CONTROL: none is declared");
+            let _heard = super::transport_mode::hear(&listener, "demo/v");
+            sim.turns_to_rest();
+            assert_eq!(matched(), Some(matches), "a subscriber of {at_listener}");
+        }
     });
 }
 

@@ -215,12 +215,28 @@ pub(super) fn raw_dial(endpoint: &str, last: u8) -> SimStream {
         .expect("the port accepts")
 }
 
+/// The InitSyn of a client whose zid is four bytes `zid`, behind the stream's two bytes of length:
+/// the header, the protocol's version, the length of its zid and its role in one byte, and its zid.
+fn init_syn(zid: u8) -> [u8; 9] {
+    [7, 0, 0x01, 0x09, 0x32, zid, zid, zid, zid]
+}
+
+/// How many bytes wait on `stream` now, taken off it.
+fn waiting(stream: &SimStream) -> usize {
+    let mut buf = [0u8; 256];
+    let mut read = 0;
+    while let Ok(Some(n @ 1..)) = stream.try_read(&mut buf) {
+        read += n;
+    }
+    read
+}
+
 /// Whether the other end has closed `stream`: a read past what waits finds the end of the stream.
 /// A stream still open reads nothing, which is the answer of a peer that holds it.
 pub(super) fn closed_by_peer(stream: &SimStream) -> bool {
     let mut buf = [0u8; 256];
     loop {
-        match stream.try_read(&mut buf) {
+        match stream.read_now(&mut buf) {
             Ok(Some(0)) | Err(_) => return true,
             Ok(Some(_)) => {}
             Ok(None) => return false,
@@ -559,7 +575,7 @@ pub(super) fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
 pub(super) fn read_to_end(stream: &SimStream, into: &mut Vec<u8>) -> bool {
     let mut buf = [0u8; 256];
     loop {
-        match stream.try_read(&mut buf) {
+        match stream.read_now(&mut buf) {
             Ok(Some(0)) | Err(_) => return true,
             Ok(Some(n)) => into.extend_from_slice(buf.get(..n).unwrap_or_default()),
             Ok(None) => return false,
@@ -645,7 +661,7 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
             let listener = sim.hand(listener);
             let _held = world_client(&sim, &endpoint, 3, 0xc1);
             sim.turns_until("the held node's face to be up", || listener.faces_up() == 1);
-            let second = raw_dial(&endpoint, 4);
+            let mut second = raw_dial(&endpoint, 4);
             assert!(
                 matches!(second.write(&INIT_SYN), Ok(9)),
                 "{value:?}: the InitSyn goes whole"
@@ -1383,17 +1399,22 @@ fn a_clients_port_is_bound_and_takes_no_connection() {
 /// A connection that arrives while as many handshakes are under way as the session takes at once
 /// is taken and closed at once under the session's `accept-pending-close` policy, as zenoh closes
 /// it, and waits on its port under the policy off, as zenoh-pico's accept task leaves it queued;
-/// the handshake under way is kept either way. CONTROL: the first connection is inside the bound
-/// and is kept. Turned red by a hold of the ports that does not read the policy
-/// (`AddedFaces::hold_ports_while_handshaking`). Run under each seed of `SEEDS`.
+/// the handshake under way is kept either way. It holds its place until it opens or its time
+/// passes: a node that says InitSyn, is answered and goes silent is counted as one that never spoke
+/// is, so a flood of InitSyns takes no more than the bound. CONTROL: the first connection is inside
+/// the bound and is kept. Turned red by a hold of the ports that does not read the policy
+/// (`AddedFaces::hold_ports_while_handshaking`), and by a count of the handshakes that leaves out
+/// a link once it is answered (`AddedFaces::handshakes_full`). Run under each seed of `SEEDS`.
 #[cfg(feature = "accept-pending-close")]
 #[test]
 fn a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy() {
     use wz_session_core::policy::{AcceptPendingClose, SessionPolicy};
     each_seed(|seed| {
-        for (value, closes) in [
-            (AcceptPendingClose::On, true),
-            (AcceptPendingClose::Off, false),
+        for (value, closes, speaks) in [
+            (AcceptPendingClose::On, true, false),
+            (AcceptPendingClose::On, true, true),
+            (AcceptPendingClose::Off, false, false),
+            (AcceptPendingClose::Off, false, true),
         ] {
             let sim = Sim::new(seed);
             let (engine, endpoint) = world_listener_under(
@@ -1413,6 +1434,12 @@ fn a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy() {
             );
             let _listener = sim.hand(engine);
             let pending = raw_dial(&endpoint, 3);
+            if speaks {
+                assert!(matches!(pending.write(&init_syn(0xc1)), Ok(9)));
+                sim.turns_until("the InitAck of the first connection", || {
+                    waiting(&pending) > 0
+                });
+            }
             sim.turns_to_rest();
             assert!(
                 !closed_by_peer(&pending),
@@ -1442,6 +1469,36 @@ fn a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy() {
     });
 }
 
+/// A close ends a taken connection whose handshake has not opened with the session, one that never
+/// spoke and one the session has answered alike: each reads the end of its stream once the close
+/// returns, the engine still held, rather than wait out the time a handshake is given. The CONTROL
+/// is both kept while the session is open. Turned red by a close that lets go of the links of the
+/// faces that are up alone. Run under each seed of `SEEDS`.
+#[test]
+fn a_close_ends_the_connections_whose_handshakes_are_under_way() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.accept_pending = 2;
+            config.timeouts.accepting_inactivity_ms = 60_000;
+        });
+        let silent = raw_dial(&endpoint, 3);
+        let answered = raw_dial(&endpoint, 4);
+        assert!(matches!(answered.write(&init_syn(0xc1)), Ok(9)));
+        sim.turns_until("the InitAck of the second connection", || {
+            waiting(&answered) > 0
+        });
+        sim.turns_to_rest();
+        assert!(
+            !closed_by_peer(&silent) && !closed_by_peer(&answered),
+            "CONTROL: the open session keeps both"
+        );
+        SessionDrive::close(&*listener);
+        assert!(closed_by_peer(&silent), "the connection that never spoke");
+        assert!(closed_by_peer(&answered), "the connection it answered");
+    });
+}
+
 /// A connection that never speaks is let go when the handshake's bound passes, by the session's
 /// clock and not before: the face it took is removed with its link, and the port takes the next
 /// connection as before. The CONTROL is the connection at rest inside the bound, kept. Run under
@@ -1463,10 +1520,10 @@ fn a_connection_that_never_speaks_is_let_go_when_the_bound_passes() {
         sim.turns_with_time(10, "the listener to let the silent connection go", || {
             closed_by_peer(&silent)
         });
+        let let_go_us = sim.clock().now_us() - since;
         assert!(
-            sim.clock().now_us() - since >= 300_000,
-            "let go at {} us, inside the bound",
-            sim.clock().now_us() - since
+            (300_000..400_000).contains(&let_go_us),
+            "let go at {let_go_us} us, not as the bound of 300 ms passed"
         );
         // The port is not spent: a client that speaks is taken.
         let _client = world_client(&sim, &endpoint, 4, 0xc1);

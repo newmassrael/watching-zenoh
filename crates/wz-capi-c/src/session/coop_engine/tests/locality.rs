@@ -393,3 +393,35 @@ fn a_get_is_asked_where_its_destination_says() {
         world.end([peer, session]);
     }
 }
+
+/// A session's own get reaches its own queryable as zenoh's does, which hands a get to the session's
+/// queryables beside sending it (`zenoh/src/api/session.rs` @
+/// `if destination != Locality::Remote {`), under the zenoh-c original's `local-queryable` policy,
+/// which is on. The CONTROL is the same session and get with the policy off: the get ends with no
+/// reply. Turned red by an engine that asks none of its own queryables, or asks them under the policy
+/// off.
+#[test]
+fn a_sessions_own_get_reaches_its_own_queryable_only_under_the_policy() {
+    for (stated, replies) in [
+        (None, 1),
+        (Some(r#"{ policies: { "local-queryable": "off" } }"#), 0),
+    ] {
+        let world = World::new();
+        let mut entries = vec![
+            ("mode", "\"peer\"".to_owned()),
+            ("listen/endpoints", format!("[\"{}\"]", World::locator(0))),
+        ];
+        entries.extend(stated.map(|object: &str| ("zext", object.to_owned())));
+        let session = world.opened(&entries, "the session opens");
+        let (queryable, asked) = answering(&session);
+        world.turns_to_rest();
+        assert_eq!(
+            replies_to(&world, &session, ZC_LOCALITY_ANY),
+            replies,
+            "{stated:?}"
+        );
+        assert_eq!(asked.load(SeqCst), replies, "{stated:?}");
+        undeclare_queryable(queryable);
+        world.end([session]);
+    }
+}

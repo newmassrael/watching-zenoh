@@ -1,0 +1,24 @@
+title = "a pinned query is shown by what its Request asks, and holds no copy of it"
+design = "docs/size/steps/session2-stack.md"
+section = "9.9"
+status = "branch"
+branch = "s2-pay2-1225"
+change = "I1088f3a220a7fba6edd0b22574efb9583444fbdf"
+families = ["query", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Pays back images. What S2 owed before it, S2Q-6b to S2Q-12 added up over the mains each was read on:
+# nostd +64, pdef +576, api +576. The figures below are S2Q-12's reading less this step's, pdef twice:
+# over main e898d61c586 (+32 to -384), and over the two mains after it, each with S2Q-12's merge under it
+# (pdef +896 to +480). Static RAM 0 in each. nostd +16, pdef +160 and api +160 stay owed, which S2Q-14
+# pays: the ask's fields are written out of the view and read again, in lend_view and hand_asked.
+# By the symbols in pdef: pin_request -265, hand_asked -94, publish_request -29, run_peer_queryable +35.
+# The frames under a queryable's callback, in pdef: hand_asked 808 to 680 B.
+measured = ["nostd=-48", "pdef=-416", "api=-416"]
+estimate = [-420, -40]
+deletes = [
+    "the pinned query's parameters, attachment, source info, value parts and stack",
+    "AskedQuery of query/in_place.rs, one with the pinned query's",
+    "publish_request's hold taken in and handed back",
+]
+after = ["S2Q-12"]

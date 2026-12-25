@@ -1293,6 +1293,11 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         next
     }
 
+    #[cfg(feature = "liveliness")]
+    fn any_tokens(&self, links: wz_session_core::link_restriction::RowLinks) -> bool {
+        standing(self).any(|(_, place)| face_holds_tokens(&place.row, links))
+    }
+
     // Out of line: the one walk of every caller that asks.
     #[cfg(feature = "liveliness")]
     #[inline(never)]
@@ -1368,6 +1373,11 @@ pub(super) trait FaceSets {
     /// of its own, as [`Self::any_declares`] is.
     #[cfg(feature = "liveliness")]
     fn next_id(&self, above: Option<FaceId>) -> Option<FaceId>;
+
+    /// Whether the peer of a face `links` admits holds a token, on whatever key: what a history's
+    /// walk ([`next_known_token`]) has to read, which alone meets a token's key.
+    #[cfg(feature = "liveliness")]
+    fn any_tokens(&self, links: wz_session_core::link_restriction::RowLinks) -> bool;
 
     /// Whether a set owes the liveliness subscribers the retraction of a lost link's tokens: a
     /// held face's, or one a departed face's place keeps until every one is handed.
@@ -2295,6 +2305,13 @@ fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> 
     }
 }
 
+/// Whether `links` admits the face whose row is `face` and its peer holds a token, as
+/// [`FaceSets::any_tokens`] asks each face.
+#[cfg(feature = "liveliness")]
+fn face_holds_tokens(face: &FaceRow, links: wz_session_core::link_restriction::RowLinks) -> bool {
+    links.admits(super::link_sets::face_link(face)) && face.peer.tokens().count() > 0
+}
+
 /// What the read takes of a face's records itself, ahead of the face's dispatch: every query of
 /// the face (`queries`), with queryables its Final owed in the query's row of the plane and
 /// handed to the queryables by the read, and without them dropped unread, so no plane stages a
@@ -3186,7 +3203,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// The query of `request`, the owned projection of a Request of face `face` the lent form
     /// does not represent, read for a walk that hands it to each
     /// queryable it reaches with the session let go of (`queries`), what the Request does not
-    /// hold kept in `room` (`QueryPeer::pin_request`): it borrows the face's peer, as long as
+    /// hold kept in `room` and what a queryable is shown of it in `asked` (`QueryPeer::pin_request`): it borrows the face's peer, as long as
     /// the session is held, the Request arriving at `finals`. `None`, with what the Request owes
     /// told to `finals`, for one no queryable is handed, and for a face the face table no longer
     /// holds.
@@ -3196,6 +3213,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         face: HeldFace,
         request: &'q wz_session_core::wire::RequestOwned,
         room: &'q mut wz_session_core::query::pinned::QueryRoom,
+        asked: &'q mut Option<wz_session_core::query::pinned::AskedQuery<'q>>,
         finals: &mut impl RequestFinals,
     ) -> Option<wz_session_core::query::pinned::PinnedQuery<'q>> {
         let set = face_set(
@@ -3212,7 +3230,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             ..
         } = set.peer.views_mut();
         let spaces = subscribers.into_shared().mapping_spaces_over(own);
-        queries.pin_request(request, spaces, room, finals)
+        queries.pin_request(request, spaces, room, asked, finals)
     }
 
     /// A member's Interest of the group whose face is `face`, lent where its frame lies
@@ -3961,6 +3979,15 @@ pub(super) mod test_faces {
                 }
             }));
             next
+        }
+
+        #[cfg(feature = "liveliness")]
+        fn any_tokens(&self, links: wz_session_core::link_restriction::RowLinks) -> bool {
+            let mut held = false;
+            self.walk(OnFace::new(&mut |_, face| {
+                held = held || super::face_holds_tokens(face, links);
+            }));
+            held
         }
 
         #[cfg(feature = "liveliness")]

@@ -16,7 +16,7 @@
 //! with the stream backend), and `handshake` runs the DEFERRED crypto
 //! (`complete_quic_datagram_accept`, which drops the `accept_bi` — datagrams open no
 //! stream). That deferral makes the datagram acceptor MESH-CAPABLE (proven wz<->wz by
-//! the `mesh_accept_loop_holds_two_quic_datagram_peers` unit); THIS file is the
+//! `wz-capi-coop`'s `a_node_on_quic_datagrams_holds_two_clients_and_routes_between_them`); THIS file is the
 //! ONE-SHOT cross-impl acceptor proof — a single foreign dialer reaches the accept
 //! seam and data crosses, the datagram twin of the y401 `wz_quic_acceptor` leg, NOT a
 //! mesh proof.

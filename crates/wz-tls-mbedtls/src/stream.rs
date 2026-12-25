@@ -655,7 +655,11 @@ mod place {
 
         fn wait_readable(&self, _timeout_ms: c_int) {}
 
-        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, ()> {
+        fn try_read_by(
+            &self,
+            _right: wz_runtime_coop::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<usize>, ()> {
             Ok(None)
         }
 
@@ -846,7 +850,11 @@ mod over_memory {
             (true, 0)
         }
 
-        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Infallible> {
+        fn try_read_by(
+            &self,
+            _right: wz_runtime_coop::read_right::ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<usize>, Infallible> {
             let mut way = self.inn.way.lock();
             let n = buf.len().min(way.bytes.len());
             if n == 0 {
@@ -904,6 +912,12 @@ mod over_memory {
         (client, server)
     }
 
+    /// The right to read a stream one thread of a test reads, its writers beside it on others.
+    fn own() -> wz_runtime_coop::read_right::ReadRight<'static> {
+        // SAFETY: the caller is the stream's one reader, for the one call the right is lent to.
+        unsafe { wz_runtime_coop::read_right::ReadRight::of_one_socket() }
+    }
+
     /// Run `body`, which one thread makes: with the model checker as its simulation, where a wait
     /// on a pipe nobody else moves is a deadlock it names, and without it as it is, where that wait
     /// never ends. A test takes the library's guard before it, so a body that fails keeps no other
@@ -919,7 +933,7 @@ mod over_memory {
     fn read_now(stream: &TlsStream<End>) -> Vec<u8> {
         let mut got = Vec::new();
         let mut buf = [0u8; 512];
-        while let Some(n) = stream.try_read(&mut buf).expect("a read") {
+        while let Some(n) = stream.try_read_by(own(), &mut buf).expect("a read") {
             got.extend_from_slice(&buf[..n]);
         }
         got
@@ -1136,7 +1150,7 @@ mod over_memory {
             let mut got = Vec::with_capacity(len);
             while got.len() < len {
                 let mut buf = [0u8; 128];
-                match stream.try_read(&mut buf).expect("a read") {
+                match stream.try_read_by(own(), &mut buf).expect("a read") {
                     Some(n) => got.extend_from_slice(&buf[..n]),
                     None => stream.wait_readable(10),
                 }
@@ -1157,7 +1171,7 @@ mod over_memory {
                 let (read, written) = model::scope(|scope| {
                     let reader = scope.spawn(|| {
                         let mut buf = [0u8; 64];
-                        ends.client().try_read(&mut buf)
+                        ends.client().try_read_by(own(), &mut buf)
                     });
                     let written = ends.client().write(SENT);
                     (reader.join(), written)

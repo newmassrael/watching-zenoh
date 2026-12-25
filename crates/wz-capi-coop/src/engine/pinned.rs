@@ -223,7 +223,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// `known` is the history of a session told of keys (`EngineState::known_keys`), read as the
     /// subscriber was declared; none has each pin read the tokens as they are then.
+    // Out of line: the walk holds a key's whole text, which would stand on the stack under the
+    // writes of every kind's declaration.
     #[cfg(feature = "liveliness")]
+    #[inline(never)]
     pub(super) fn tell_history(
         &self,
         handle: LivelinessSubscriberHandle,

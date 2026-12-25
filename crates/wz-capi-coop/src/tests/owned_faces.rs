@@ -8,17 +8,21 @@
 //! a seat and an owner on two threads is searched in `tests::listen`.
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SubscriberSink, WireKey};
+use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{ConcurrentReads, SessionPolicy};
 use wz_session_core::sink::SampleRef;
 
 use super::listen::{put, world_client, world_listener_under, world_listening_on};
-use super::sim::{each_seed, seat_turns, IpEngine, Sim, TeamSession, SESSION_HOST};
+use super::sim::{
+    break_streams_beside, each_seed, room_again, seat_turns, wakes_rung, IpEngine, Sim,
+    TeamSession, SESSION_HOST,
+};
 use super::{client_config, config_zid};
 use crate::CoopConfig;
 
@@ -98,6 +102,122 @@ impl Heard {
     fn on_seat(&self) -> usize {
         self.on_seat.load(Ordering::SeqCst)
     }
+}
+
+/// A session closed from inside a subscriber's call in an owner's turn, one of its links with no room
+/// for its Close: while that close waits for the room, a turn of the session's driver, as another
+/// worker makes it, takes the session's lock and gives its worker back with a wait, and a second
+/// close from inside a call returns at once. The path to the peers breaks there, so neither ends its
+/// link: the links stand, waited for by no thread, and go with the driver's turns once the path is
+/// whole again and their peers ended them; the driver ends then. CONTROL: both faces
+/// were owned, and the close waited for the room. Turned red by a drain made under the session's
+/// lock (`Session::drain_links`), which holds it at the wait; by a driver's turn that waits for the
+/// peers (`Session::read_ends`) or a closer that does in the driver's place
+/// (`Session::let_go_link_by`), counted where each waits (`Takes::read_out_waits`); by a close that
+/// wakes no driver (`Session::tell_driver_of_the_close`); and by a driver's turn that ends beside
+/// the close (`Session::driven_close`), which leaves the links held. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_the_driver() {
+    /// What the driver's turn beside the close's wait found.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Beside {
+        LockHeld,
+        Turned { waits: bool, links: usize },
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        // One owner for both faces: a close waits for the turns of the other owners, and the world
+        // turns them all on the thread that closes.
+        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let near = world_client(&sim, &endpoint, 3, 0xd3);
+        let _far = world_client(&sim, &endpoint, 4, 0xd4);
+        sim.turns_until("CONTROL: both faces owned", || owned(&listener) == 2);
+        let engine = Arc::new(Mutex::new(Some(listener.engine_hold())));
+        // The wakes rung as the close returned to the callback, and beside its wait.
+        let (rung, rung_beside) = (Arc::new(AtomicUsize::new(0)), Rc::new(Cell::new(0)));
+        let (rings, rings_beside) = (rung.clone(), rung_beside.clone());
+        listener
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let engine = engine.lock().unwrap().take();
+                        if let Some(engine) = engine {
+                            SessionDrive::close(&*engine);
+                            rings.store(wakes_rung(), Ordering::SeqCst);
+                        }
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.turns_to_rest();
+        let at = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+        let far_end = sim
+            .dialled_from(super::listen::host(4), at)
+            .expect("CONTROL: the far client dialled the session");
+        sim.withhold_room(far_end);
+        let found = Rc::new(Cell::new(None));
+        let (driver, beside, finds) = (
+            listener.driver_beside(),
+            listener.engine_hold(),
+            found.clone(),
+        );
+        sim.beside_withheld_room(move || {
+            // The lock is no lock two turns of one thread may both hold.
+            finds.set(Some(if wz_platform::sync::SessionHeld::any_here() {
+                Beside::LockHeld
+            } else {
+                SessionDrive::close(&*beside);
+                Beside::Turned {
+                    waits: matches!(driver(), wz_capi_port::DrivenTurn::Wait { .. }),
+                    links: beside.links_held(),
+                }
+            }));
+            rings_beside.set(wakes_rung());
+            room_again(far_end);
+            break_streams_beside();
+        });
+        put(&near, KEY, b"close");
+        sim.turns_to_rest();
+        assert_eq!(
+            listener.links_held(),
+            2,
+            "seed {seed:#x}: the links of peers that end nothing kept for them"
+        );
+        sim.mend_every_stream();
+        sim.turns_until("the links let go of", || listener.links_held() == 0);
+        assert_eq!(
+            found.get(),
+            Some(Beside::Turned {
+                waits: true,
+                links: 2
+            }),
+            "seed {seed:#x}: a driver's turn beside the close's wait for room"
+        );
+        assert_eq!(
+            rung.load(Ordering::SeqCst),
+            rung_beside.get() + 1,
+            "seed {seed:#x}: the driver woken by the close, its callback still running"
+        );
+        assert_eq!(
+            listener.takes.read_out_waits.load(Ordering::Relaxed),
+            0,
+            "seed {seed:#x}: no thread waited for a peer to end its link"
+        );
+        sim.turns_to_rest();
+        assert_eq!(
+            listener.driver_beside()(),
+            wz_capi_port::DrivenTurn::Stopped,
+            "seed {seed:#x}: the driver ends once the links are gone"
+        );
+    });
 }
 
 /// Where the faces go to the pool's owners the seat makes no program call: the periodic jobs that

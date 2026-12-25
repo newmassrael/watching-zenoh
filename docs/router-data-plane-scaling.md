@@ -276,7 +276,7 @@ green commit).
 that costs more than the quantum pays the excess by yielding that many rounds, which is deficit round
 robin with the run queue as the round. A task that becomes ready meanwhile, another face's timer
 included, runs within one turn, whatever the size of the frames. Two tests hold it without a clock or a
-loaded machine (`session_keepalive_tx.rs`, `a_task_that_wakes_during_a_backlog_runs_within_one_turn`
+loaded machine (`session_loop_turn.rs`, `a_task_that_wakes_during_a_backlog_runs_within_one_turn`
 and its control, which shows the same flood keeps the thread without the loop's yield).
 
 **The bound, and what is measured about it.** A session returns after at most
@@ -605,7 +605,7 @@ is built. Each face's outbound queue is bounded per priority lane at upstream's 
 congested mark and is dropped at once, counted as `zenoh_tx_network_message_dropped_payload` with the reason
 `congestion` (`stats_registry.rs`, `ReasonLabel::Congestion`, fed from `session_actions.rs`); one that asked
 to `Block` waits for room whatever the mark says, up to `wait_before_close`, and the session whose room does not
-come is closed as unresponsive (`link.rs`, `RoomWait`; `session_congestion_close.rs`). Control frames do not go through that path: the keepalive takes the
+come is closed as unresponsive (`link.rs`, `RoomWait`; `wz-capi-coop`'s `tests/tx_expiry.rs`). Control frames do not go through that path: the keepalive takes the
 urgent write (`send_urgent`). So the question 7.2 left open, what the router does with data for a face that
 does not read, is answered by upstream's pipeline and wz follows it. What (B) asks of it was measured on
 2026-10-24: whether a face that stops reading, with publishers that `Block`, holds router workers long enough

@@ -766,7 +766,7 @@ The two that grow at S2Q-9 are taken from the pdef image, whose `request` of 736
 
 | what is held twice | where | to look for |
 | --- | --- | ---: |
-| the Query as an ask and again as a pinned query, which copies its slices and source info | `walk_read` and `request` | about 130 |
+| the Query as an ask and again as a pinned query, which copied its slices and source info: gone with S2Q-13 (9.9) | `walk_read` and `request` | about 130 |
 | a reply's parts, as the ABI reads them and as the engine sends them | `send_reply` 480 and `reply_query` 496 | not read |
 | the query as the engine lends it and as the ABI shows it | `hand` 384 and `run_peer_queryable` 704 | not read |
 
@@ -933,7 +933,64 @@ The count is held over a stream link of a session with a pool of one buffer
 link leaves nothing, and the other link's next put unread where the walk does not let go.
 
 The images, with S2Q-10, against main `4023e06d37b` **M**: nostd +128, pdef +416, api +416, RAM 0.
-The instructions are not read.
+Read at `b4d6a6601e3`, two threads, against main `98c14191105` **M**: a query answered 28,224 to
+28,208 instructions, 298 of S2Q-10's gone, and its link asked to receive twice.
+
+### 9.8 S2Q-12: what a receive and an idle read were asked more
+
+The same reading **M** has a put received at +4, recovery at +142 in session 2 and +106 in session 1, and
+the links up at +109 and +75. The growth is in three bodies: the walk of a face's read (+91 of the
+142), the receive's end (+42) and the unit's hand (+13). A walk that took a message is 6 fewer there, so
+the walk's share is of the reads that find nothing.
+
+Read from the machine code of `pico-default` **R**, a walk that took nothing went through the joined
+causes of its serve, 25 instructions from the take to the serve, and asked a session in its handshake
+twice whether it completed. It asks nothing now after such a take: 8 instructions to the serve. The
+receive's end put the spent places to 0 for a batch left and one not left, and asked of the left one
+apart; a left batch keeps them now, as a buffer of the link's own does, until `let_go_lent` puts them to
+0 and gives the buffer back, and the end asks one question more than it did before S2Q-11.
+
+The images, with S2Q-11, against main `d930f3885dd` **M**: nostd -64, pdef +192, api +192, RAM 0.
+
+Read at `6c4383280a5`, two threads, against main `98c14191105` **M**:
+
+| | `98c14191105` | S2Q-11 | S2Q-12 |
+| --- | ---: | ---: | ---: |
+| a put received | 3,622 | 3,626 | 3,609 |
+| a batch of puts received | 6,862 | not read | 6,839 |
+| the same, each with a timestamp | 16,254 | not read | 15,430 |
+| the same, each with an encoding | 16,208 | not read | 15,346 |
+| a query received | 12,569 | not read | 12,537 |
+
+Recovery is at +1 in session 2 and +58 in session 1, and the open's links phase at +158. Still over the
+main: the unit's hand +4, whose body ST-8 writes, and the stream's receive +3.
+
+### 9.9 S2Q-13: a pinned query is shown by what its Request asks
+
+What a queryable is shown of a Query was held three times: in the ask its reader left (`RequestAsk`),
+in the pinned query, which copied each part of it out of the lock's hold, and in the record the
+callback reads (`QueryRef`). The pinned query now borrows the ask's parts where they lie
+(`AskedQuery`), as it borrows the frame: the place outlives the call. The two pins with no ask, a
+Request the copying receive decoded and the session's own get, write one in a room of their caller's.
+
+A Request is asked whether it carries a publication before the session is taken for it. Its body went
+to a call that took the hold and gave it back for every Query; now a publication's subscribers are
+handed it first, and the session is taken once for the Final, as before.
+
+| symbol of pdef | S2Q-12 | S2Q-13 |
+| --- | ---: | ---: |
+| `Dispatch::pin_request` | 1,367 | 1,102 |
+| `DirectSink::hand_asked` | 908 | 814 |
+| `DirectSink::publish_request` | 170 | 141 |
+| `Session::run_peer_queryable` | 347 | 382 |
+
+Of `hand_asked`'s frame, which stands under a queryable's callback, 128 B go: 808 to 680 in pdef **M**.
+The form of one thread is not read.
+
+The images **M**, S2Q-12's reading less this step's: nostd -48, pdef -416, api -416, RAM 0. What S2 owed,
+S2Q-6b to S2Q-12 added up over the mains each was read on: nostd +64, pdef +576, api +576. S2Q-9 is not what
+pays them, as the rows of S2Q-11 and S2Q-12 first said: it gave back S2Q-7's. S2Q-14 is to pay the +16, +160
+and +160 left.
 
 ## 10. After S2: a Request's view under its delivery
 
