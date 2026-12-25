@@ -326,7 +326,7 @@ struct Implementation {
     /// The largest sequence number of its session.
     largest: u64,
     /// The initial sequence number it states in a session of 8 bits.
-    begins: u64,
+    begins: u8,
     /// The largest batch its peer takes.
     peer_takes: usize,
     /// Whether both sides of the session stated the patch 1.
@@ -1775,7 +1775,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
 
 /// The run of a case over an implementation that states the initial sequence number `begins` in a
 /// session of 8 bits.
-fn recorded_from(prepared: &Prepared, fault: Fault, begins: u64) -> (TestCaseResult, Record) {
+fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResult, Record) {
     let case = executable(prepared).unwrap();
     let implementation = Implementation {
         fault,
