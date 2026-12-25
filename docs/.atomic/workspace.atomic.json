@@ -9702,6 +9702,68 @@
       "carry_forward_bullets": [
         "round_fed_gate_reach was not run over the whole tree from this branch; the lane runs it"
       ]
+    },
+    "Round 7737": {
+      "decision_summary": "The pico C ABI's differential check was red on main by two rows of the cell table. The cell of a listener's KeepAlive was filed under zp_send_keep_alive, which the reference, a build with threads, does not have; it is now a scene of z_open, the function that made the session. The cell of a First fragment after a gap named a test that held the two libraries apart without naming the cell; the test now holds each library to its own answer in it. Both got past the landing because nothing asked the check of an item: the module now declares what its check reads, so an item that moves a row, a crate's source or a policy runs it first, and it reads zenoh-pico's files where the checkout links the submodule.",
+      "changes_bullets": [
+        "Move the KeepAlive cell to z_open 0 scene-listener-keep-alive.",
+        "Hold each library to its own answer in the cell of a First fragment after a gap.",
+        "Declare what the check of the pico differential reads, and read a linked submodule."
+      ],
+      "verification_bullets": [
+        "capi_pico_differential.py --check and --selftest: rc 0; on main the check found the two.",
+        "Four tests of the system fixtures that hold the two cells: 4 passed.",
+        "clippy of wz-integration-tests --tests: rc 0. No other form was run.",
+        "land_preflight.py --tip: rc 0, with the check among the arms it ran."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7738": {
+      "decision_summary": "The C headers of a package speak of the threading its own library has and of no other. The lines of each arm already stand in blocks of their own, and the package of an arm leaves the other's out; what was left was the arm's own name before a block's sentences and the switch's name in prose, which tell a reader that another build exists. Both are gone from the headers, and the check that reads each text as each arm's package would hold it refuses an arm's name, the switch and a choice of arms, so a sentence written that way again is red. The reference facts, read by both arms' readers, say whose a block is from its mark.",
+      "changes_bullets": [
+        "Take the arm's name out of every block of the zext headers.",
+        "Refuse an arm's name, the switch or a choice of arms in a text a package copies.",
+        "Say whose a block is in the reference facts, from the block's mark."
+      ],
+      "verification_bullets": [
+        "capi_headers.py, capi_manual.py and pico_windows_package.py --selftest: rc 0; pico_windows_package.py --check: rc 0.",
+        "The 13 headers' code, comments left out, is the same text as before the change.",
+        "wz-capi-pico's library tests compile; no test of theirs reads a header.",
+        "land_preflight.py --tip: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The switch's conditions of the preprocessor still stand in a package's headers."
+      ]
+    },
+    "Round 7739": {
+      "decision_summary": "- wz-capi-pico: the tests of a session's links on the host no longer depend on how fast the host runs\nThe round trips over tls, dtls, quic, serial, unixpipe and ws each waited for a sample, or for an open to be refused, for a stated while, and picked a port by letting it go and binding it again. A busy host could fail them with nothing wrong in the library.\n\nTheir sessions now run on a time the test holds, which stands still unless the test moves it, so no lease and no handshake of theirs ends because the host stood still. A test keeps the port it listens on from the first moment, and waits for what the other end does with no limit of its own. A dial that ends only when its own budget does, a dtls dial of another key, runs while the time passes.\n\nThey are in the place of the tests whose subject is the host, tests/system. The one that reads the process's event log and the one that states the runtime's limits are executables of their own there.",
+      "changes_bullets": [
+        "wz-host-test-support: a port kept while a listener of the test binds it, and a datagram socket's port read by its address",
+        "wz-capi-pico tests/system: six files of links and their shared sessions, two executables; tests/link_roundtrip and the system tests' port reader are gone",
+        "the lanes C1bm and C1co and five legs of the non-default forms name time-base",
+        "17 rows of removed.toml: the same tests under the new target"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico tests/system in the form of all the links: 40 passed, 0 failed, 5 ignored",
+        "the same files over Mbed TLS alone: 16 passed; over rustls: 14 passed; quic: 1; the event of a dropped handshake: 2; the clock's bound: 1",
+        "wz-host-test-support, the two new tests: 2 passed",
+        "five faults put in by hand (the payload, the key, the name check, the peer's name, the word for a stall): 20 of the moved tests fail",
+        "clippy of both crates, all targets, warnings denied, in the forms touched: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "fifteen test modules of the three C ABI crates still read a clock or let threads race"
+      ]
     }
   },
   "inventory_entries": {
