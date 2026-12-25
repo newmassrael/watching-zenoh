@@ -166,7 +166,7 @@ type Accepting = Rc<RefCell<VecDeque<TestConnection>>>;
 struct Host {
     listeners: RefCell<BTreeMap<SocketAddr, Accepting>>,
     dialled: RefCell<Vec<(QuicCarriage, String)>>,
-    listened: RefCell<Vec<(QuicCarriage, String)>>,
+    listened: RefCell<Vec<QuicCarriage>>,
     /// The endpoint each listen was for.
     listened_for: RefCell<Vec<String>>,
     written: Lanes,
@@ -296,10 +296,7 @@ impl QuicOpen for TestOpen {
         carriage: QuicCarriage,
         endpoint: &str,
     ) -> Result<TestListener, LinkOpenError> {
-        self.0
-            .listened
-            .borrow_mut()
-            .push((carriage, String::from(endpoint)));
+        self.0.listened.borrow_mut().push(carriage);
         self.0
             .listened_for
             .borrow_mut()
@@ -559,9 +556,7 @@ fn a_locator_s_streams_reach_the_host_as_written() {
         multistream: QuicStreamChoice::Enabled,
         mixed_rel: QuicStreamChoice::Auto,
     };
-    let listener = links
-        .open_listener_for(quic(asked), "quic/listened.example:7447")
-        .expect("a listener");
+    let listener = links.open_listener(quic(asked)).expect("a listener");
     assert_eq!(listener.local(), quic(asked));
     let _dial = HeldDial::begin(&links.link_cells(), |keep, place| {
         let peer = DialPeer::of("quic/host.example:7447");
@@ -573,10 +568,7 @@ fn a_locator_s_streams_reach_the_host_as_written() {
         mixed_rel: QuicStreamChoice::Enabled,
     };
     let _required = links.begin_initiator(quic(required)).expect("a dial");
-    assert_eq!(
-        open.0.listened.borrow().as_slice(),
-        [(asked.into(), String::from("quic/listened.example:7447"))]
-    );
+    assert_eq!(open.0.listened.borrow().as_slice(), [asked.into()]);
     assert_eq!(
         open.0.dialled.borrow().as_slice(),
         [
@@ -627,7 +619,7 @@ fn a_connection_of_datagrams_carries_every_frame_apart() {
         .expect("the listener's end of the connection");
     assert_eq!(
         open.0.listened.borrow().as_slice(),
-        [(QuicCarriage::Datagrams, String::new())]
+        [QuicCarriage::Datagrams]
     );
     assert_eq!(
         open.0.dialled.borrow().as_slice(),

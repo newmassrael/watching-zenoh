@@ -274,9 +274,10 @@ fn a_put_and_a_get_pass_over_a_quic_link_on_datagrams() {
 /// `config.extend_from_iter(endpoint.config().iter());`): the listener presents the chain its
 /// endpoint states and the dial verifies it by the root its endpoint states, each over a
 /// document that names another issuer's, so the two meet only where each endpoint's own
-/// material wins, stated by file, by the PEM itself and by its base64. Turned red by an open that
-/// refuses the keys (`wz_capi_coop::endpoint_tails`), or links made of the document's material
-/// alone.
+/// material wins, stated by file, by the PEM itself and by its base64, and beside a key of the
+/// link's socket, which the engine is handed in the endpoint's text. Turned red by an open that
+/// refuses the keys (`wz_capi_coop::endpoint_tails`), links made of the document's material
+/// alone, or an endpoint whose material is lost by the text it is handed as.
 #[test]
 fn a_secure_link_is_made_of_the_material_its_endpoint_states() {
     let own = Material::issued("endpoint-own");
@@ -284,7 +285,10 @@ fn a_secure_link_is_made_of_the_material_its_endpoint_states() {
     let pem = |file: &str| std::fs::read_to_string(own.path(file)).expect("the PEM");
     let coded = |file: &str| base64(pem(file).as_bytes());
     let stated = [
-        (own.presented("listen"), own.trusted()),
+        (
+            format!("dscp=8;{}", own.presented("listen")),
+            format!("dscp=8;{}", own.trusted()),
+        ),
         (
             format!(
                 "listen_certificate_raw={};listen_private_key_raw={}",
