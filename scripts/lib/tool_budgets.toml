@@ -779,6 +779,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."held_counts.py"]
+mem_mb = 512
+where = "local"
+
+[tool."held_counts.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."hosted_artifacts.py"]
 mem_mb = 512
 where = "local"
