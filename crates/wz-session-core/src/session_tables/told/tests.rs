@@ -771,13 +771,8 @@ fn a_key_declarations_slot_kept_for_its_retraction_is_refused_as_owed() {
 #[cfg(feature = "declare-subscriber")]
 fn assert_gone_index(tables: &Tables, when: &str) {
     for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
-        let marked: std::vec::Vec<usize> = tables
-            .told
-            .column(table)
-            .iter()
-            .enumerate()
-            .filter(|(_, told)| told.went != 0)
-            .map(|(place, _)| place)
+        let marked: std::vec::Vec<usize> = (0..table.place_words() * 64)
+            .filter(|place| told_of(tables, table, *place).is_some_and(|told| told.went != 0))
             .collect();
         let indexed: std::vec::Vec<usize> = tables.told.gone.places_of(table).collect();
         assert_eq!(indexed, marked, "{when}: {table:?}");
@@ -1412,6 +1407,26 @@ fn a_retraction_in_a_quiet_spell_lets_go_of_the_rows_marked() {
     assert_eq!(tell_all(&mut tables, 0), [gone]);
 }
 
+/// What the tables keep over every row they tell is the sets of the rows and of the faces alone: each
+/// row's own told set lies in its slot, so no bound of a table adds a byte between the state's heads.
+/// The CONTROL is the slots', which do keep one a row. Turned red by a column of the rows kept in
+/// `ToldRows`.
+#[test]
+fn the_state_of_the_rows_told_keeps_no_byte_a_row() {
+    use core::mem::size_of;
+    const FACE_WORDS: usize = 3;
+    // The rows told and gone, the faces owing and up, the span of the rows marked, and two counts.
+    let most = 2 * size_of::<RowPlaces>()
+        + 2 * size_of::<FaceBits<FACE_WORDS>>()
+        + size_of::<Range<usize>>()
+        + 2 * size_of::<u64>();
+    assert!(size_of::<ToldRows<u32, FACE_WORDS>>() <= most);
+    assert!(
+        size_of::<ToldNamed<FACE_WORDS>>() >= size_of::<FaceBits<FACE_WORDS>>(),
+        "CONTROL"
+    );
+}
+
 /// Tables that owe no retraction answer none, and so do they again once the one owed was taken:
 /// the set of rows gone is read empty, and a retraction owed to one face is not another's. The
 /// CONTROL is the retraction owed to the face told its declaration. Turned red by `first_gone`
@@ -1422,16 +1437,20 @@ fn a_retraction_in_a_quiet_spell_lets_go_of_the_rows_marked() {
 fn no_retraction_is_owed_by_tables_whose_rows_gone_were_all_taken() {
     let mut tables = faces_up();
     assert!(tables.told.gone.is_empty());
-    assert_eq!(tables.told.first_gone(0), None);
+    assert_eq!(tables.told.first_gone(&tables, 0), None);
     let sub = subscribe(&mut tables, "demo/gone/a");
     tell_all(&mut tables, 0);
     let gone = retract(&mut tables, &sub);
     assert!(!tables.told.gone.is_empty());
-    assert!(tables.told.first_gone(0).is_some(), "CONTROL");
-    assert_eq!(tables.told.first_gone(1), None, "face 1 was never told it");
+    assert!(tables.told.first_gone(&tables, 0).is_some(), "CONTROL");
+    assert_eq!(
+        tables.told.first_gone(&tables, 1),
+        None,
+        "face 1 was never told it"
+    );
     assert_eq!(tell_all(&mut tables, 0), [gone]);
     assert!(tables.told.gone.is_empty(), "the retraction was taken");
-    assert_eq!(tables.told.first_gone(0), None);
+    assert_eq!(tables.told.first_gone(&tables, 0), None);
 }
 
 /// Each write of a told set answers whether the row is told to a face as `told` then reads, and
@@ -1445,39 +1464,49 @@ fn a_told_sets_write_answers_whether_the_row_is_told_to_a_face() {
     let sub = subscribe(&mut tables, "demo/held");
     let handle = sub.handle.erase();
     let (table, place, generation) = (ToldTable::Entities, handle.place(), handle.generation());
-    let told = &mut tables.told;
-    let named = |rows: &RowPlaces| rows.places().any(|at| at == (table, place));
-    assert!(told.tell(table, place, generation, 0), "CONTROL");
-    assert!(told.told(table, place, generation).has(0));
-    assert!(named(told.named()));
-    assert!(told.tell(table, place, generation, 1));
-    assert!(
-        told.untell(table, place, generation, 0),
-        "face 1 holds it still"
-    );
-    assert!(named(told.named()));
-    assert!(
-        !told.untell(table, place, generation, 1),
-        "no face holds it"
-    );
-    assert!(told.told(table, place, generation).is_empty());
-    assert!(!named(told.named()));
-    assert!(!told.tell_faces(table, place, generation, FaceBits::NONE));
-    assert!(!named(told.named()));
+    let named = |tables: &Tables| {
+        let mut places = tables.told.named().places();
+        places.any(|at| at == (table, place))
+    };
+    let told = |tables: &Tables, generation| tables.told.told(tables, table, place, generation);
+    let tell = |tables: &mut Tables, generation, at| {
+        let (told, mut rows) = tables.told_parts();
+        told.tell(&mut rows, table, place, generation, at)
+    };
+    let untell = |tables: &mut Tables, at| {
+        let (told, mut rows) = tables.told_parts();
+        told.untell(&mut rows, table, place, generation, at)
+    };
+    let tell_faces = |tables: &mut Tables, faces| {
+        let (told, mut rows) = tables.told_parts();
+        told.tell_faces(&mut rows, table, place, generation, faces)
+    };
+    assert!(tell(&mut tables, generation, 0), "CONTROL");
+    assert!(told(&tables, generation).has(0));
+    assert!(named(&tables));
+    assert!(tell(&mut tables, generation, 1));
+    assert!(untell(&mut tables, 0), "face 1 holds it still");
+    assert!(named(&tables));
+    assert!(!untell(&mut tables, 1), "no face holds it");
+    assert!(told(&tables, generation).is_empty());
+    assert!(!named(&tables));
+    assert!(!tell_faces(&mut tables, FaceBits::NONE));
+    assert!(!named(&tables));
     let mut faces = FaceBits::<1>::NONE;
     faces.set(2);
-    assert!(told.tell_faces(table, place, generation, faces));
-    assert!(named(told.named()));
+    assert!(tell_faces(&mut tables, faces));
+    assert!(named(&tables));
     let next = generation.wrapping_add(1);
-    assert!(told.tell(table, place, next, 3));
-    let now = told.told(table, place, next);
+    assert!(tell(&mut tables, next, 3));
+    let now = told(&tables, next);
     assert!(
         now.has(3) && !now.has(2),
         "the old generation's faces are gone"
     );
-    assert!(told.told(table, place, generation).is_empty());
-    told.untell_all(table, place, next);
-    assert!(!named(told.named()));
+    assert!(told(&tables, generation).is_empty());
+    let (state, mut rows) = tables.told_parts();
+    state.untell_all(&mut rows, table, place, next);
+    assert!(!named(&tables));
 }
 
 /// A row whose retraction is owed already keeps that one and its slot when it is said to go

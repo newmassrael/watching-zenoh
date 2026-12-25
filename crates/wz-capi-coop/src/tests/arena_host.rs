@@ -643,10 +643,10 @@ mod resident {
         const KEY: &str = "demo/arena/first-use";
 
         /// The first subscriber a dialling session declares, told to its peer, touches no page of
-        /// the session's state the open did not write: what the state keeps of a row told lies
-        /// beside the words every declaration writes. The CONTROL is the state's words, of which
-        /// the declaration leaves more than the open did. Turned red by a told column of another
-        /// table laid before the entities' (`ToldRows`), whose rows none declared.
+        /// the session's state the open did not write: what a face was told of a row lies in
+        /// the row's slot, and the state keeps the rows' places alone, among its words. The CONTROL is the state's words, of which
+        /// the declaration leaves more than the open did. Turned red by a told set of a row
+        /// kept among the state's fields (`ToldRows`) and not in the row's slot.
         #[test]
         fn a_first_subscriber_told_touches_no_page_of_the_state_of_its_own() {
             use super::{words_of, written_pages};
