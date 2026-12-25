@@ -18,10 +18,6 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-// Only the tests build a channel of their own: the open's hand-off to its caller is
-// `crate::handoff`, which parks the caller without a std `Thread` handle.
-#[cfg(test)]
-use std::sync::mpsc;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::task::{Context, Poll, Waker};
@@ -30,6 +26,8 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
+#[cfg(unix)]
+use wz_host_sync::Parker;
 use wz_host_sync::{atomic as gate_word, Condvar, Mutex as GateMutex, ThreadRole};
 use wz_open_plan::configured_zid::ZID_LENGTH;
 use wz_open_plan::secret_text::EndpointTexts;
@@ -717,9 +715,9 @@ impl ReadGate {
     /// (`registered`, taken at its first call, let go of by [`Self::leave`]) parks for each stop,
     /// so a stop returns once the thread is held here, as it returns once a gated future has
     /// parked. `wake` must end whatever the thread blocks in between two calls (its link's wait)
-    /// as well as this hold: a stop wakes it to come here.
+    /// as well as this hold, which waits on `thread`: a stop wakes it to come here.
     #[cfg(unix)]
-    fn hold_while_stopped(&self, registered: &mut Option<u64>, wake: &Waker) {
+    fn hold_while_stopped(&self, registered: &mut Option<u64>, wake: &Waker, thread: &Parker) {
         loop {
             let id = self.note_poll(registered, wake);
             if self.faces_may_run() {
@@ -732,7 +730,7 @@ impl ReadGate {
                 return;
             }
             self.acknowledge_park(id);
-            std::thread::park();
+            thread.park();
         }
     }
 
@@ -2094,8 +2092,8 @@ async fn drive_client(
 #[cfg(unix)]
 struct PumpWake {
     link: wz_runtime_tokio::face_pump::LinkWaker,
-    /// The face's thread, set by the thread as it starts.
-    thread: wz_platform::os::OnceLock<std::thread::Thread>,
+    /// What the face's thread waits on while it is held.
+    thread: Parker,
 }
 
 #[cfg(unix)]
@@ -2106,9 +2104,7 @@ impl std::task::Wake for PumpWake {
 
     fn wake_by_ref(self: &Arc<Self>) {
         self.link.wake();
-        if let Some(thread) = self.thread.get() {
-            thread.unpark();
-        }
+        self.thread.unpark();
     }
 }
 
@@ -2202,7 +2198,7 @@ async fn pump_face(
     };
     let wake = Arc::new(PumpWake {
         link: link.waker(),
-        thread: wz_platform::os::OnceLock::new(),
+        thread: Parker::new(),
     });
     let ring = Waker::from(Arc::clone(&wake));
     let stop = Arc::new(AtomicBool::new(false));
@@ -2223,7 +2219,6 @@ async fn pump_face(
         let (actions, shared, gate) = (actions.clone(), shared.clone(), gate.clone());
         move || {
             use wz_runtime_core::TimeSource as _;
-            let _ = wake.thread.set(std::thread::current());
             let Some(engine) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
                 return;
             };
@@ -2242,7 +2237,7 @@ async fn pump_face(
             let now = || clock.now_monotonic_ms();
             let mut registered = None;
             while !stop.load(Ordering::SeqCst) {
-                gate.hold_while_stopped(&mut registered, &ring);
+                gate.hold_while_stopped(&mut registered, &ring, &wake.thread);
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
@@ -5248,58 +5243,6 @@ pub use router_node::{
 mod tests {
     use super::*;
 
-    /// A thread that steps its own face is held by a stopped read task as a gated future is: the
-    /// stop returns once the thread is held, the thread passes nothing while the task is stopped,
-    /// and it passes again once the task is started. Ordered by the gate's own handshakes (the
-    /// stop waits for the thread's park, the thread reports each pass), with no sleep. Red on a
-    /// hold that lets the thread pass while the task is stopped, or one whose place in the gate
-    /// never parks (the stop would not return).
-    #[cfg(unix)]
-    #[test]
-    fn a_stopped_read_task_holds_a_face_its_own_thread_steps() {
-        struct Unpark(std::thread::Thread);
-        impl std::task::Wake for Unpark {
-            fn wake(self: Arc<Self>) {
-                self.0.unpark();
-            }
-        }
-        let gate = Arc::new(ReadGate::new(true));
-        gate.mark_opened();
-        let done = Arc::new(AtomicBool::new(false));
-        let (passes_tx, passes) = mpsc::channel::<()>();
-        let stepping = std::thread::spawn({
-            let (gate, done) = (gate.clone(), done.clone());
-            move || {
-                let wake = Waker::from(Arc::new(Unpark(std::thread::current())));
-                let mut registered = None;
-                while !done.load(Ordering::SeqCst) {
-                    gate.hold_while_stopped(&mut registered, &wake);
-                    let _ = passes_tx.send(());
-                    std::thread::park();
-                }
-                gate.leave(registered);
-            }
-        });
-        passes
-            .recv()
-            .expect("the thread passes while the task runs");
-        gate.stop()
-            .expect("a stop from outside the session's threads");
-        while passes.try_recv().is_ok() {}
-        assert!(
-            passes.try_recv().is_err(),
-            "nothing passes while the task is stopped"
-        );
-        gate.start()
-            .expect("a start from outside the session's threads");
-        passes
-            .recv()
-            .expect("the thread passes once the task is started");
-        done.store(true, Ordering::SeqCst);
-        stepping.thread().unpark();
-        stepping.join().expect("the thread ends");
-    }
-
     /// Both halves of what the links are told reach the parameters every role mints, the
     /// receive half included: it was `LinkRxConf::default()` there whatever the ABI passed. So
     /// does the outbound key gate the calling ABI states, here zenoh-pico's `AsHeld` and not
@@ -5763,7 +5706,7 @@ mod tests {
         rt.block_on(async {
             // A paused clock moves on by itself while the runtime is idle, which it is while a
             // message is on its way; it does not while a blocking task runs.
-            let (run_on, held) = mpsc::channel::<()>();
+            let (run_on, held) = handoff::<()>();
             let clock = tokio::task::spawn_blocking(move || held.recv());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
@@ -6240,16 +6183,16 @@ mod tests {
         let gate = Arc::new(ReadGate::new(true));
         gate.mark_opened();
         gate.stop().expect("a stop off the drive thread");
-        let ran_as = Arc::new(StdMutex::new(Vec::new()));
+        let ran_as = Arc::new(GateMutex::new(Vec::new()));
         let task = Pausable::new(gate.clone(), {
             let (gate, ran_as) = (gate.clone(), ran_as.clone());
-            async move { ran_as.lock().unwrap().push(gate.is_running()) }
+            async move { ran_as.lock().push(gate.is_running()) }
         });
         is_released_by(task, || {
-            assert!(ran_as.lock().unwrap().is_empty(), "a stopped task ran");
+            assert!(ran_as.lock().is_empty(), "a stopped task ran");
             gate.start().expect("a start off the drive thread");
         });
-        assert_eq!(*ran_as.lock().unwrap(), [true], "it ran once, started");
+        assert_eq!(*ran_as.lock(), [true], "it ran once, started");
     }
 
     /// Closing passes a stopped gate. Without it `SessionState::close` would join a
@@ -6316,16 +6259,20 @@ mod tests {
     }
 
     impl Steps {
-        /// `count` steps, each a poll of its own, inside which another thread may run, as it may
-        /// while a callback does.
+        /// `count` steps, each a poll of its own.
         async fn take(self: Arc<Self>, count: usize) {
             for _ in 0..count {
-                self.runs.store(true, Ordering::SeqCst);
-                wz_host_sync::model::switch_point();
-                self.runs.store(false, Ordering::SeqCst);
-                self.ended.fetch_add(1, Ordering::SeqCst);
+                self.step();
                 tokio::task::yield_now().await;
             }
+        }
+
+        /// One step, inside which another thread may run, as it may while a callback does.
+        fn step(&self) {
+            self.runs.store(true, Ordering::SeqCst);
+            wz_host_sync::model::switch_point();
+            self.runs.store(false, Ordering::SeqCst);
+            self.ended.fetch_add(1, Ordering::SeqCst);
         }
 
         /// No step runs now, and none ends before a start: a thread that could take one is let run
@@ -6387,6 +6334,46 @@ mod tests {
                 gate.stop().expect("a stop off the drive thread");
                 faces.iter().for_each(|steps| steps.stand_still());
                 gate.start().expect("a start off the drive thread");
+            });
+        });
+    }
+
+    /// A thread that steps its own face is held by a stopped read task as a gated future is: a
+    /// stop made at any moment of its steps and of the waits between them returns only when it
+    /// steps no more, and the start lets it go on to its end. In every order of the two threads.
+    /// Turned red by a hold that lets the thread pass while the task is stopped, one whose place
+    /// in the gate never parks, or one that reads the gate no more once its waker is out: the last
+    /// two leave a thread of the run asleep for good.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_read_task_holds_a_face_its_own_thread_steps() {
+        use wz_host_sync::model::{check, scope};
+        check(|| {
+            let gate = ReadGate::new(true);
+            gate.mark_opened();
+            let steps = Steps::default();
+            let over = gate_word::AtomicBool::new(false);
+            let face = Arc::new(RunsOne(Parker::new()));
+            let wake = Waker::from(Arc::clone(&face));
+            scope(|threads| {
+                threads.spawn(|| {
+                    let mut registered = None;
+                    loop {
+                        gate.hold_while_stopped(&mut registered, &wake, &face.0);
+                        steps.step();
+                        if over.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        // Its link's wait.
+                        face.0.park();
+                    }
+                    gate.leave(registered);
+                });
+                gate.stop().expect("a stop off the session's threads");
+                steps.stand_still();
+                // The start alone lets the thread go to its end.
+                over.store(true, Ordering::SeqCst);
+                gate.start().expect("a start off the session's threads");
             });
         });
     }
@@ -7059,8 +7046,7 @@ mod tests {
         stance
     }
 
-    /// A queryable of the session at `key` that keeps each query it is handed: the queries kept, as
-    /// they come.
+    /// A queryable of the session at `key` that keeps each query it is handed: the first it kept.
     #[cfg(all(
         feature = "peer",
         feature = "query",
@@ -7070,8 +7056,8 @@ mod tests {
     fn keeps_its_queries(
         state: &SessionState,
         key: &str,
-    ) -> mpsc::Receiver<wz_capi_port::QueryRow> {
-        let (keeps, kept) = mpsc::channel();
+    ) -> crate::handoff::Waiter<wz_capi_port::QueryRow> {
+        let (keeps, kept) = handoff();
         let session = Arc::downgrade(&state.shared);
         let sink = wz_capi_port::QueryableSink::shared(move |_, row, _queryable| {
             let session = session
@@ -7184,21 +7170,22 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_get_past_the_pending_bound_is_refused_and_one_ended_gives_its_place_back() {
+        use std::sync::atomic::AtomicUsize;
         use wz_runtime_tokio_test_support::stall;
 
-        /// The get's callback's own drop: told.
-        struct Ends(mpsc::Sender<()>);
+        /// The get's callback's own drop: counted.
+        struct Ends(Arc<AtomicUsize>);
         impl Drop for Ends {
             fn drop(&mut self) {
-                let _ = self.0.send(());
+                self.0.fetch_add(1, Ordering::SeqCst);
             }
         }
-        /// Ask a get of the session's own queryable, whose callback's drop is told on `ends`.
+        /// Ask a get of the session's own queryable, whose callback's drop `ends` counts.
         fn ask(
             state: &SessionState,
-            ends: &mpsc::Sender<()>,
+            ends: &Arc<AtomicUsize>,
         ) -> Result<usize, wz_capi_port::Refusal> {
-            let end = Ends(ends.clone());
+            let end = Ends(Arc::clone(ends));
             let callback = wz_capi_port::ReplyCallback::shared(move |_| {
                 let _ = &end;
             });
@@ -7233,32 +7220,37 @@ mod tests {
         .expect("a peer with nothing to dial or bind opens alone");
         let kept = keeps_its_queries(&state, "demo/bound/kept");
 
-        let (ends, first) = mpsc::channel();
+        let first = Arc::default();
         assert!(
-            ask(&state, &ends).is_ok(),
+            ask(&state, &first).is_ok(),
             "CONTROL: the first get is asked"
         );
         let row = kept.recv().expect("the queryable keeps the query");
-        assert!(first.try_recv().is_err(), "the kept query holds it");
+        assert_eq!(first.load(Ordering::SeqCst), 0, "the kept query holds it");
 
-        let (ends, second) = mpsc::channel();
+        let second = Arc::default();
         assert_eq!(
-            ask(&state, &ends),
+            ask(&state, &second),
             Err(wz_capi_port::Refusal::TableFull),
             "past the bound"
         );
-        second
-            .try_recv()
-            .expect("its callback let go of within the call");
+        assert_eq!(
+            second.load(Ordering::SeqCst),
+            1,
+            "its callback let go of within the call"
+        );
 
         wz_capi_port::SessionApi::release_query(&*state.shared, row);
-        first.recv().expect("the release ends the first get");
         // The place goes just after the callback, on the thread that let it go.
         stall::until("the ended get to give its place back", || {
             state.shared.pending_queries.admit()
         });
-        let (ends, _third) = mpsc::channel();
-        assert!(ask(&state, &ends).is_ok(), "a get is asked again");
+        assert_eq!(
+            first.load(Ordering::SeqCst),
+            1,
+            "the release ended the first get"
+        );
+        assert!(ask(&state, &Arc::default()).is_ok(), "a get is asked again");
         state.close();
     }
 
@@ -7340,27 +7332,27 @@ mod tests {
     fn a_close_returns_after_a_gets_end_running_on_another_thread() {
         /// The get's callback's own drop: tells it began, waits for its release, marks it over.
         struct SlowEnd {
-            entered: mpsc::Sender<()>,
-            release: StdMutex<mpsc::Receiver<()>>,
+            entered: Reporter<()>,
+            release: Option<crate::handoff::Waiter<()>>,
             over: Arc<AtomicBool>,
         }
         impl Drop for SlowEnd {
             fn drop(&mut self) {
                 let _ = self.entered.send(());
-                // Released by the sender's going, too.
-                let _ = self.release.lock().unwrap().recv();
+                // Released by the sender's going.
+                let _ = self.release.take().map(crate::handoff::Waiter::recv);
                 self.over.store(true, Ordering::SeqCst);
             }
         }
 
         let state = open_peer(Vec::new(), Vec::new())
             .expect("a peer with nothing to dial or bind opens alone");
-        let (entered, inside) = mpsc::channel();
-        let (release, released) = mpsc::channel::<()>();
+        let (entered, inside) = handoff();
+        let (release, released) = handoff::<()>();
         let over = Arc::new(AtomicBool::new(false));
         let end = SlowEnd {
             entered,
-            release: StdMutex::new(released),
+            release: Some(released),
             over: Arc::clone(&over),
         };
         let callback = wz_capi_port::ReplyCallback::shared(move |_| {
@@ -7416,7 +7408,7 @@ mod multicast_face_tests {
     use std::io;
     use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use tokio::sync::{mpsc, watch, Notify};
@@ -7771,17 +7763,14 @@ mod multicast_face_tests {
     /// is the get's end.
     #[cfg(feature = "queryable")]
     struct Leg {
-        replies: Arc<Mutex<Vec<Vec<u8>>>>,
+        replies: Arc<wz_host_sync::Mutex<Vec<Vec<u8>>>>,
         _end: Arc<EndsOnDrop>,
     }
 
     #[cfg(feature = "queryable")]
     impl Leg {
         fn fire(&self, view: &ReplyRef<'_>) {
-            self.replies
-                .lock()
-                .expect("replies")
-                .push(view.payload.to_vec());
+            self.replies.lock().push(view.payload.to_vec());
         }
     }
 
@@ -7858,7 +7847,7 @@ mod multicast_face_tests {
                     .expect("a put the codec can carry");
                 until(|| heard.load(Ordering::SeqCst) > 0).await;
 
-                let replies = Arc::new(Mutex::new(Vec::new()));
+                let replies = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
                 let ended = Arc::new(Notify::new());
                 let hold = Arc::new(EndsOnDrop(ended.clone()));
                 let mut legs = Vec::new();
@@ -7882,7 +7871,7 @@ mod multicast_face_tests {
                 assert_eq!(legs, [Locality::Remote], "one leg: the group, and no face");
                 // On B's final: its own timeout is past any run.
                 ended.notified().await;
-                assert_eq!(*replies.lock().expect("replies"), [b"pong".to_vec()]);
+                assert_eq!(*replies.lock(), [b"pong".to_vec()]);
 
                 b.port_retract(sub);
                 let after = Arc::new(AtomicUsize::new(0));
