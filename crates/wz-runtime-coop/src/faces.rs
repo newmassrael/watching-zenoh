@@ -5056,12 +5056,11 @@ impl<
         let left = dial.begun.walk.left();
         let answer = dial.answer_on::<N, L, Q, H>(links, hold, endpoint_row, texts, late);
         let Some(answer) = answer else {
-            let left_now = dial.begun.walk.left();
             #[cfg(feature = "link-times")]
-            row.life.dial_addresses(left_now);
+            row.life.dial_addresses(dial.begun.walk.left());
             // The next address of a host is given its time by the life, which gives the first its
             // own at the report of the dial's first ask.
-            if let Some(now) = now_us.filter(|_| left_now != left) {
+            if let Some(now) = now_us.filter(|_| dial.begun.walk.left() != left) {
                 row.life.dial_passed(now);
             }
             return None;
