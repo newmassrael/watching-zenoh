@@ -351,12 +351,6 @@ why = "No case agrees on channels of priorities."
 
 [[unasked]]
 requirement = "B-SN-1"
-text = "or a Fragment"
-because = "unwritten"
-why = "The case numbers the Frames the implementation sends: it brings it to send no Fragment."
-
-[[unasked]]
-requirement = "B-SN-1"
 text = "2^14 - 1 for 16 bits"
 beside = ["TP-SN-6"]
 because = "unwritten"
@@ -385,13 +379,9 @@ No case agrees on channels of priorities, so none sends or reads the extension.
 
 [[unasked]]
 requirement = "B-FRAG-3"
-text = "are used only on a session ... Init or Join."
-beside = ["TP-FRAG-3", "TP-FRAG-5"]
+text = "or Join,"
 because = "unwritten"
-why = '''
-The cases send the markers on a session of the patch: none reads that the implementation sends
-them there, and none elsewhere.
-'''
+why = "The cases of the markers are of a unicast session: none states a patch in a Join."
 
 [[unasked]]
 requirement = "B-JOIN-1"
