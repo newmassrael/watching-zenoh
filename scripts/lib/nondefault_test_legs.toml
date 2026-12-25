@@ -4289,11 +4289,10 @@
 # The model with no capability of its defaults, the build a caller that names the ones it wants
 # starts from: no peer, no query, no liveliness and no group, each the refusal or the stand-in the
 # call sites meet there (`faces::no_queryable_table`, `faces::no_liveliness_tables`). The registry's
-# tests hold sessions of zenoh's policies, which deliver to their own subscribers and queryables, and
-# a build carries those two values by name.
+# tests hold sessions that deliver to their own subscribers, and a build carries that value by name;
+# no test of this form asks its own queryables.
 "wz-capi-core:faces:::1396b1d4" = "wz-capi-core|hook|faces::|"
 "wz-capi-core:faces:::1396b1d4 -default" = ""
-"wz-capi-core:faces:::1396b1d4 local-queryable" = ""
 "wz-capi-core:faces:::1396b1d4 local-subscriber" = ""
 
 # A declared key put to a face whose link lacks the declaration, over key ids (`shared-key-ids`)
