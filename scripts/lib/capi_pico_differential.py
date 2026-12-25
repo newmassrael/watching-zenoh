@@ -1893,8 +1893,14 @@ def records(text: str) -> tuple[dict[str, list[str]], dict[str, str]]:
     return cells, own
 
 
-def _stronger(record: list[str], cls: str, own: dict[str, str]) -> str | None:
-    """Why 'record', wz's in a cell zenoh-pico leaves undefined, is not the stronger guarantee."""
+#: A closure's constructor: it hands a context the closure keeps, and a call it refuses made no
+#: closure to keep one, so the context stays the program's. A constructor of a payload, a slice or a
+#: string takes the buffer it is handed, and its context with it, on every path.
+_MAKES_A_CLOSURE = re.compile(r"ze?_closure_[a-z_]+")
+
+
+def _stronger(record: list[str], fn: str, cls: str, own: dict[str, str]) -> str | None:
+    """Why 'record', wz's in the cell of 'fn' zenoh-pico leaves undefined, is not the stronger guarantee."""
     fields = dict(part.partition("=")[::2] for part in record)
     if "signal" in fields or "exit" in fields:
         return "it ended by a signal or an exit"
@@ -1912,10 +1918,14 @@ def _stronger(record: list[str], cls: str, own: dict[str, str]) -> str | None:
         return f"{', '.join(unread)}: a refused view was not left empty"
     # A call that answers no code, a take, has none to say it kept the value by: with no target it
     # leaves the source as it was.
+    # The runs of a value's drop are read under its own name beside `.left`, a bare context's alone.
+    owed = "0" if _MAKES_A_CLOSURE.fullmatch(fn) else "1"
     kept = [name for name, value in fields.items() if "rc" in fields
-            if (name.endswith(".left") and value != "0") or (name.endswith(".dropped") and value != "1")]
+            if (name.endswith(".left") and value != "0")
+            or (name.endswith(".dropped") and value != ("1" if name.removesuffix("dropped") + "left" in fields else owed))]
     if kept:
-        return f"{', '.join(kept)}: a moved value was not consumed"
+        return (f"{', '.join(kept)}: the context of a closure that was not made was let go of" if owed == "0"
+                else f"{', '.join(kept)}: a moved value was not consumed")
     written = [name for name, value in fields.items()
                if name.endswith(".untouched") and name.removesuffix(".untouched") not in views and value != "1"]
     if written:
@@ -1961,7 +1971,7 @@ def compare(reference: str, wz: str, rows: dict[str, str]) -> tuple[list[str], l
         elif verdict == "pico-defect" and same:
             failed.append(f"{key}: its row says pico-defect and the records are equal: the row is stale")
         elif verdict == "stronger":
-            why = _stronger(actual, key.rsplit(" ", 1)[1], got_own)
+            why = _stronger(actual, key.split(" ", 1)[0], key.rsplit(" ", 1)[1], got_own)
             if why:
                 failed.append(f"{key}: its row says stronger and wz's record is not: {why}")
     told.append(f"{len(ref)} cell(s): {counts['equal']} equal, {counts['differ']} differ, {counts['unmade']} unmade or skipped")
@@ -2350,6 +2360,7 @@ def _runner_selftest() -> list[str]:
         return own + "".join(f"{key}\t{field}\n" for key, field in cells) + f"{_P}\tcells={len({k for k, _ in cells})}\n"
 
     k = "z_f 1 null"
+    ctor = "z_closure_zid 1 null"
     for what, ref, wz, rows, needle in (
         ("equal records and no row", run((k, "rc=0")), run((k, "rc=0")), {}, None),
         ("records that differ and no row", run((k, "signal=11")), run((k, "rc=-127")), {}, None),
@@ -2384,6 +2395,12 @@ def _runner_selftest() -> list[str]:
         ("a stronger row whose moved closure was never let go of", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.left=0"), (k, "a2.dropped=0")), {k: "stronger t::x"},
          "a2.dropped: a moved value was not consumed"),
+        ("a stronger row whose taken buffer's deleter never ran", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a5.dropped=0")), {k: "stronger t::x"}, "a5.dropped: a moved value was not consumed"),
+        ("a stronger row of a closure not made, its context kept", run((ctor, "signal=11")),
+         run((ctor, "rc=-127"), (ctor, "a4.dropped=0")), {ctor: "stronger t::x"}, None),
+        ("a stronger row of a closure not made, its context let go of", run((ctor, "signal=11")),
+         run((ctor, "rc=-127"), (ctor, "a4.dropped=1")), {ctor: "stronger t::x"}, "was let go of"),
         ("a stronger row of a call that answers no code and took nothing", run((k, "signal=11")),
          run((k, "ret=void"), (k, "a2.left=1")), {k: "stronger t::x"}, None),
         ("a reference that did not run whole", own + f"{k}\trc=0\n", run((k, "rc=0")), {}, "did not run whole"),

@@ -2105,8 +2105,9 @@ pub unsafe extern "C" fn z_info_transports(
             |c| (c._this.context, c._this.call, c._this.drop),
             |c| c._this = z_owned_closure_transport_t::null_value(),
         );
-        let Some(handle) = session_handle(zs) else {
-            return Z_ERR_NULL;
+        let handle = match crate::session::session_of(zs) {
+            Ok(handle) => handle,
+            Err(code) => return code,
         };
         for (row, _) in rows(engine_ref(handle)).filter(|(row, _)| row.link == 0) {
             let mut transport = transport_of_row(&row);
@@ -4554,6 +4555,34 @@ mod listener_door_tests {
             )
         };
         assert_eq!(rc, Z_ERR_NULL, "no closure");
+    }
+
+    /// The transports of no session are refused with none listed and the closure let go of: a null
+    /// loan with `Z_ERR_NULL` and a value that holds no session with `Z_EINVAL`. Turned red by
+    /// `z_info_transports` telling the two alike.
+    #[test]
+    fn the_transports_of_no_session_are_refused_and_the_closure_let_go() {
+        // SAFETY: a zeroed loan holds no session; the closure is moved in and its count outlives
+        // the calls.
+        unsafe {
+            let empty: z_loaned_session_t = core::mem::zeroed();
+            for (session, code) in [
+                (core::ptr::null(), Z_ERR_NULL),
+                (core::ptr::from_ref(&empty), Z_EINVAL),
+            ] {
+                let calls = AtomicUsize::new(0);
+                let mut closure: z_owned_closure_transport_t = core::mem::zeroed();
+                let context = core::ptr::from_ref(&calls).cast_mut().cast::<c_void>();
+                assert_eq!(
+                    z_closure_transport(&mut closure, Some(count_transport), None, context),
+                    Z_OK
+                );
+                let moved = z_closure_transport_move(&mut closure);
+                assert_eq!(z_info_transports(session, moved), code);
+                assert!(closure.call.is_none(), "the closure is taken");
+                assert_eq!(calls.load(Ordering::SeqCst), 0, "no transport is told");
+            }
+        }
     }
 
     /// Both listeners' undeclarations are one body, idempotent on a null pointer and a null

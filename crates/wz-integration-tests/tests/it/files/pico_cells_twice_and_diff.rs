@@ -11,8 +11,9 @@
 //! pico-defect is held to that row; a cell of a function still in not-compared.toml is told with
 //! both records and judges nothing, which is what its rows are written from.
 //!
-//! The cells whose row says pico-defect, each with both answers and the arbiter that decides
-//! (docs/capi-pico-differential.md, 4.5):
+//! A cell whose row says pico-defect has zenoh-pico's place and the promise it breaks in the row
+//! (docs/capi-pico-differential.md, 4.5). Three whose arbiter takes more words than a row, each
+//! with both answers:
 //!
 //! - `z_slice_copy_from_buf 3 zero`: zenoh-pico answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` (-78) and
 //!   leaves the gravestone, as its copy of no byte is the null slice its check then reads as an
