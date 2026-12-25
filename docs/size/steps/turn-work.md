@@ -610,8 +610,10 @@ where the row's own numbers are 5,827 and 5,846.
 **The key's facts, where a row asks for them (ST-RX3-14, made).** The fan of every message read the facts of its key as it was
 made: 143 instructions on a planned key and 179 on a new one **M**, whether a row's answer needed them or not. A pattern that is
 the key's text, one that holds a wildcard, and a row a plan names answer without them. The fan now keeps the key as the table of
-the plain receive does (`AskedKey`), and the walks of the one table of entities match by that one rule. A key past the matcher's
-depth is no case of the fan's any more: the match answers for it.
+the plain receive does (`AskedKey`), and a message, a query and the verdict of an own subscriber match by that one rule: the one
+that was handed both keys' facts is deleted. A key past the matcher's depth is no case of the fan's any more: the match answers
+for it. With the message moved alone the step grew the images by 80, 32 and 80 (nostd, api, pdef) **M**, a query's rule standing
+beside the message's in `PinReach::reaches`.
 
 **What a new key pays**, a key no plan holds, both builds **M**: the match of the two keys 451 (`keyexpr_walk`), 218
 (`chunk_relate`) and 214 (`relate`), the key's facts 179, and the check of its text 98. That case loses by 48 in one thread and by

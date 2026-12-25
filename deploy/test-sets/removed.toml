@@ -819,6 +819,7 @@
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::static_listen_with_connect_is_refused_before_any_socket" = "a rule of the one-link open; wz-capi-pico files::listen_and_connect holds the two halves together"
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::the_zenoh_peer_default_retries" = "wz-capi-coop open_plan::tests::a_peers_endpoints_that_may_fail_are_dialled_behind_its_open proves it"
 "C1o :: wz-keyexpr-match|src/lib.rs|tests::the_matchers_measured_on_the_shapes_a_router_meets" = "a measurement, now tests::benches of the same crate"
+"C1o :: wz-keyexpr-match|src/lib.rs|tests::two_keys_with_their_facts_intersect_as_the_text_form_says" = "the match it held is gone; the one of an asked key is held to the two texts by an_asked_key_answers_as_the_two_facts_do_and_reads_itself_only_when_needed"
 "C1p :: wz-session-core|src/lib.rs|face_read::tests::a_sorts_tell_is_apart_from_the_send_tell_and_the_rows_marks" = "the tells left the row's marks: wz-capi-coop's atomic::tests::word_left_twice_is_taken_once"
 "C1p :: wz-session-core|src/lib.rs|filter_verdicts::held::tests::held_puts_made_again_where_they_lay_read_none_of_what_was_kept" = "replaced by filter_verdicts::held::tests::puts_and_verdicts_at_zero_bytes_hold_none"
 "C1p :: wz-session-core|src/lib.rs|handed::tests::a_place_the_heap_refuses_keeps_nothing_and_takes_no_row" = "a session takes its tables at its open; the form that took them on use is gone"

@@ -6232,7 +6232,6 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
         let mut asked = Vec::new();
         let fired = tables.queryables_lent().fire_matching_queryables(
             "q/a",
-            KeyFacts::of("q/a"),
             crate::pubsub::HeardFrom::remote_through(
                 false,
                 crate::link_restriction::FaceLink::UNNAMED,
@@ -9380,7 +9379,6 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
         let mut asked = Vec::new();
         let fired = tables.queryables_lent().fire_matching_queryables(
             "q/a",
-            KeyFacts::of("q/a"),
             crate::pubsub::HeardFrom::remote_through(
                 remote,
                 crate::link_restriction::FaceLink::UNNAMED,

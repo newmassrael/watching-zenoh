@@ -248,23 +248,9 @@ impl KeyFacts {
     }
 }
 
-/// [`keyexpr_intersects`] for two keys whose [`KeyFacts`] are already known: the same answer,
-/// with no scan of either text unless a wildcard makes the walk necessary.
-pub fn keyexpr_intersects_text_with(
-    candidate: &str,
-    candidate_facts: KeyFacts,
-    target: &str,
-    target_facts: KeyFacts,
-) -> bool {
-    if !(candidate_facts.wild || target_facts.wild) {
-        return candidate == target && target_facts.key;
-    }
-    keyexpr_intersects(candidate, target)
-}
-
 /// A key asked against one pattern after another, its [`KeyFacts`] read the first time an answer
-/// needs them and kept for the rest: an arriving key is matched against every subscriber's
-/// pattern, and most answers need nothing of the key but its text.
+/// needs them and kept for the rest: an arriving key is matched against the pattern of every
+/// subscriber or queryable, and most answers need nothing of the key but its text.
 #[derive(Debug, Clone)]
 pub struct AskedKey<'k> {
     text: &'k str,
@@ -289,9 +275,10 @@ impl<'k> AskedKey<'k> {
     }
 }
 
-/// [`keyexpr_intersects_text_with`] for a pattern whose facts are known and a key whose facts are
-/// read only where the answer needs them: a wildcard pattern walks the two texts whatever the key
-/// holds, and a pattern equal to the key has the key's facts as its own.
+/// [`keyexpr_intersects`] for a pattern whose facts are known and a key whose facts are read only
+/// where the answer needs them: a wildcard pattern walks the two texts whatever the key holds, a
+/// pattern equal to the key has the key's facts as its own, and no other walks them unless the key
+/// holds a wildcard.
 pub fn keyexpr_intersects_asked(
     candidate: &str,
     candidate_facts: KeyFacts,
@@ -608,28 +595,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn two_keys_with_their_facts_intersect_as_the_text_form_says() {
-        for candidate in FACT_KEYS {
-            for target in FACT_KEYS {
-                assert_eq!(
-                    keyexpr_intersects_text_with(
-                        candidate,
-                        KeyFacts::of(candidate),
-                        target,
-                        KeyFacts::of(target)
-                    ),
-                    keyexpr_intersects(candidate, target),
-                    "{candidate:?} against {target:?}"
-                );
-            }
-        }
-    }
-
-    /// A key asked against patterns gives the answers the two keys' facts give, and reads its own
-    /// facts only for a pattern that holds no wildcard and is not the key's own text. Turned red
+    /// A key asked against patterns gives the answers the walk of the two texts gives, and reads its
+    /// own facts only for a pattern that holds no wildcard and is not the key's own text. Turned red
     /// by an answer that reads the key for a pattern equal to it, or one that differs from
-    /// `keyexpr_intersects_text_with`.
+    /// `keyexpr_intersects`.
     #[test]
     fn an_asked_key_answers_as_the_two_facts_do_and_reads_itself_only_when_needed() {
         for candidate in FACT_KEYS {
@@ -638,12 +607,7 @@ mod tests {
                 let mut asked = AskedKey::new(target);
                 assert_eq!(
                     keyexpr_intersects_asked(candidate, candidate_facts, &mut asked),
-                    keyexpr_intersects_text_with(
-                        candidate,
-                        candidate_facts,
-                        target,
-                        KeyFacts::of(target)
-                    ),
+                    keyexpr_intersects(candidate, target),
                     "{candidate:?} against {target:?}"
                 );
                 let needed = !candidate_facts.wild && candidate != target;

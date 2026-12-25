@@ -23,7 +23,7 @@
 //!
 //! [`PinnedQuery`]: crate::query::pinned::PinnedQuery
 
-use crate::keyexpr_match::KeyFacts;
+use crate::keyexpr_match::AskedKey;
 use crate::query_mode::QueryTarget;
 use crate::query_sink::QueryRef;
 use crate::sample::{QosLevel, SourceRef};
@@ -63,8 +63,7 @@ pub struct PinnedQuery<'q> {
     /// The zid the link's key proved, as each queryable is shown it (decision D12).
     pub(super) requester: Option<[u8; 16]>,
     /// The key, where it lies: the frame, the peer's literal, or the walk's buffer.
-    pub(super) keyexpr: &'q str,
-    pub(super) facts: KeyFacts,
+    pub(super) key: AskedKey<'q>,
     /// What each queryable is shown of the query beside its key.
     pub(super) asked: &'q AskedQuery<'q>,
     /// The value as shareable bytes, which `asked` reads: out of shared memory, or the range
@@ -134,9 +133,9 @@ impl PinnedQuery<'_> {
 
     /// Whether the query reaches `row`, by the rule of every fan-out of a query, through the face
     /// it came over or as the session's own.
-    pub(crate) fn reaches(&self, row: QueryableRef<'_>) -> bool {
+    pub(crate) fn reaches(&mut self, row: QueryableRef<'_>) -> bool {
         let heard = crate::pubsub::HeardFrom::remote_through(!self.is_own(), self.face);
-        row.reaches(self.keyexpr, self.facts, heard, self.target)
+        row.reaches(&mut self.key, heard, self.target)
     }
 
     /// Where the walk of the queryables stands.
@@ -167,7 +166,7 @@ impl PinnedQuery<'_> {
             attachment_shared: self.attachment_shared,
             #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
             ts_stack: asked.ts_stack.as_ref(),
-            ..QueryRef::new(self.rid, self.keyexpr, self.qos)
+            ..QueryRef::new(self.rid, self.key.text(), self.qos)
         }
     }
 }
@@ -334,8 +333,7 @@ impl QueryPeer {
             target: crate::request_routing_context::read_request_target(request),
             qos,
             requester: self.requester(),
-            keyexpr,
-            facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
+            key: AskedKey::new(keyexpr),
             asked: asked.insert(shown),
             value: value.as_ref().map(|(_, bytes)| bytes),
             attachment_shared: attachment.as_ref(),
@@ -374,8 +372,7 @@ impl QueryAsk<'_> {
             target: self.parts.target,
             qos: self.parts.qos,
             requester: None,
-            keyexpr,
-            facts: KeyFacts::of(keyexpr),
+            key: AskedKey::new(keyexpr),
             asked: asked.insert(AskedQuery {
                 parameters: carried.parameters.map(|(stated, flag)| {
                     if flag.is_empty() {

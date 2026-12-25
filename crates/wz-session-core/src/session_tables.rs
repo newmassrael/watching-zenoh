@@ -10385,12 +10385,11 @@ impl<F: RowCallbacks, P: Storage> crate::query::LocalQueryables for OwnQueryable
     fn fire_matching_queryables<D: FnMut(QueryableHandle, RowAccess<'_, Self::Sink>)>(
         &mut self,
         keyexpr: &str,
-        keyexpr_facts: KeyFacts,
         heard: HeardFrom,
         target: Option<crate::query_mode::QueryTarget>,
         deliver: D,
     ) -> usize {
-        fire_queryables(self, keyexpr, keyexpr_facts, heard, target, deliver)
+        fire_queryables(self, keyexpr, heard, target, deliver)
     }
 }
 
@@ -10429,12 +10428,11 @@ impl<F: RowCallbacks, P: Storage> crate::query::LocalQueryables for OwnQueriesMu
     fn fire_matching_queryables<D: FnMut(QueryableHandle, RowAccess<'_, Self::Sink>)>(
         &mut self,
         keyexpr: &str,
-        keyexpr_facts: KeyFacts,
         heard: HeardFrom,
         target: Option<crate::query_mode::QueryTarget>,
         deliver: D,
     ) -> usize {
-        fire_queryables(self, keyexpr, keyexpr_facts, heard, target, deliver)
+        fire_queryables(self, keyexpr, heard, target, deliver)
     }
 }
 
