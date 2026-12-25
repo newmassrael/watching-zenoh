@@ -11,10 +11,11 @@
 //!
 //! The connections are `std`'s: a build with this links it, and an image has none of it.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::net::SocketAddr;
 
-use wz_link_quic::QuicMaterial;
+use wz_link_quic::{QuicMaterial, QuicTuning};
 use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionTls, TlsRole};
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_tls_rustls::{MaterialError, Roots, RustlsError, RustlsTrust, SharedIdentity, WALL_CLOCK};
@@ -97,11 +98,7 @@ impl HostQuic {
         endpoints: &[EndpointTls],
         at_link: bool,
     ) -> Result<Self, LinkRefused<QuicRefused>> {
-        let quic = |own: &&EndpointTls| {
-            let scheme = own.endpoint.split_once('/').map(|(scheme, _)| scheme);
-            matches!(scheme, Some("quic" | "quic-datagram"))
-        };
-        for own in endpoints.iter().filter(quic) {
+        for own in endpoints.iter().filter(|own| is_quic(&own.endpoint)) {
             match own.role {
                 TlsRole::Dial => {
                     let made = own.dials.then(|| own_dial(&own.tls)).transpose();
@@ -140,6 +137,21 @@ impl QuicMaterial for HostQuic {
         let own = self.listens.iter().find(|(own, _)| own.names(at, endpoint));
         Some(own.map_or(&self.session, |(_, tls)| tls))
     }
+}
+
+/// Whether `endpoint` names a QUIC link.
+fn is_quic(endpoint: &str) -> bool {
+    let scheme = endpoint.split_once('/').map(|(scheme, _)| scheme);
+    matches!(scheme, Some("quic" | "quic-datagram"))
+}
+
+/// Why zenoh refuses the first QUIC listener of `listen` whose own keys do not say how its
+/// connections size and send their datagrams, in its words ([`QuicTuning::of`]): for an ABI that
+/// tells its caller, before the engine listens and refuses it unsaid. A dial of such an endpoint
+/// fails as it is made.
+pub fn listeners_tuned(listen: &[String]) -> Result<(), String> {
+    let mut quic = listen.iter().filter(|endpoint| is_quic(endpoint));
+    quic.try_for_each(|endpoint| QuicTuning::of(endpoint).map(|_| ()))
 }
 
 /// The TLS of one endpoint's dial, made of its own material `config`, with no listener's half.

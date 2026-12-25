@@ -34,8 +34,10 @@
 #[cfg(test)]
 use wz_test_panics as _;
 
+mod tuning;
 mod wire;
 
+pub use tuning::QuicTuning;
 pub use wire::{QuicConnection, QuicError, QuicListener};
 pub use wz_tls_rustls::QuicTls;
 
@@ -129,7 +131,7 @@ impl<U: DatagramSocket + 'static, M: QuicMaterial> QuicOpen for QuicHost<U, M> {
     ) -> Result<QuicConnection<U>, LinkOpenError> {
         let tls = self.tls.of_dial(peer).ok_or(LinkOpenError::Unsupported)?;
         let client = tls.client().ok_or(LinkOpenError::Unsupported)?;
-        let config = client_config(client, carriage)?;
+        let config = client_config(client, transport(carriage, peer.endpoint())?, carriage)?;
         let place = SocketPlace::dialled(peer.endpoint(), at, U::resolve)?;
         let from = place.local().unwrap_or_else(|| unspecified(at));
         let socket = placed_socket::<U>(&self.net, from, &place)?;
@@ -156,7 +158,7 @@ impl<U: DatagramSocket + 'static, M: QuicMaterial> QuicOpen for QuicHost<U, M> {
             .of_listen(at, endpoint)
             .ok_or(LinkOpenError::Unsupported)?;
         let server = tls.server().ok_or(LinkOpenError::Unsupported)?;
-        let config = server_config(server, carriage)?;
+        let config = server_config(server, transport(carriage, endpoint)?, carriage)?;
         let place = SocketPlace::listened(endpoint, U::resolve)?;
         let socket = placed_socket::<U>(&self.net, at, &place)?;
         Ok(QuicListener::new(
@@ -206,8 +208,12 @@ fn alpn(carriage: QuicCarriage) -> Vec<Vec<u8>> {
 /// off, as upstream sets both (`io/zenoh-link-commons/src/quic/unicast.rs` @
 /// `quic_transport_conf.max_concurrent_bidi_streams(1u8.into());`); on a link of datagrams no
 /// stream at all (`io/zenoh-link-commons/src/quic/utils.rs` @
-/// `self.0.max_concurrent_bidi_streams(0u8.into());`).
-fn transport(carriage: QuicCarriage) -> Arc<TransportConfig> {
+/// `self.0.max_concurrent_bidi_streams(0u8.into());`); and what `endpoint`'s text states of its
+/// datagrams ([`QuicTuning`]). A value of it no link reads makes none, for good.
+fn transport(
+    carriage: QuicCarriage,
+    endpoint: &str,
+) -> Result<Arc<TransportConfig>, LinkOpenError> {
     let (bidi, uni): (u8, u8) = match carriage {
         QuicCarriage::Streams(streams) => match streams.multistream {
             QuicStreamChoice::Disabled => (1, 0),
@@ -218,32 +224,36 @@ fn transport(carriage: QuicCarriage) -> Arc<TransportConfig> {
     let mut transport = TransportConfig::default();
     transport.max_concurrent_bidi_streams(VarInt::from(bidi));
     transport.max_concurrent_uni_streams(VarInt::from(uni));
-    Arc::new(transport)
+    let tuning = QuicTuning::of(endpoint).map_err(|_| LinkOpenError::Unsupported)?;
+    tuning.apply(&mut transport);
+    Ok(Arc::new(transport))
 }
 
-/// A dial's quinn config: `tls` offering the protocols of `carriage`. A config quinn cannot run
-/// QUIC over (no TLS 1.3 suite) is one the trust cannot make.
+/// A dial's quinn config over `transport`: `tls` offering the protocols of `carriage`. A config
+/// quinn cannot run QUIC over (no TLS 1.3 suite) is one the trust cannot make.
 fn client_config(
     tls: &rustls::ClientConfig,
+    transport: Arc<TransportConfig>,
     carriage: QuicCarriage,
 ) -> Result<ClientConfig, LinkOpenError> {
     let mut tls = tls.clone();
     tls.alpn_protocols = alpn(carriage);
     let crypto = QuicClientConfig::try_from(tls).map_err(|_| LinkOpenError::Unsupported)?;
     let mut config = ClientConfig::new(Arc::new(crypto));
-    config.transport_config(transport(carriage));
+    config.transport_config(transport);
     Ok(config)
 }
 
 /// A listener's quinn config, as [`client_config`] makes a dial's.
 fn server_config(
     tls: &rustls::ServerConfig,
+    transport: Arc<TransportConfig>,
     carriage: QuicCarriage,
 ) -> Result<Arc<ServerConfig>, LinkOpenError> {
     let mut tls = tls.clone();
     tls.alpn_protocols = alpn(carriage);
     let crypto = QuicServerConfig::try_from(tls).map_err(|_| LinkOpenError::Unsupported)?;
     let mut config = ServerConfig::with_crypto(Arc::new(crypto));
-    config.transport_config(transport(carriage));
+    config.transport_config(transport);
     Ok(Arc::new(config))
 }

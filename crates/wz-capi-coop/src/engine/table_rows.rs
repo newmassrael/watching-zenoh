@@ -42,9 +42,16 @@ pub(super) struct UnmadeRows<T, const N: usize> {
 impl<T, const N: usize> UnmadeRows<T, N> {
     /// The bytes the rows take in the arena, a constant of the build.
     #[cfg(wz_rows_apart)]
-    const SPAN: usize = match Arena::table_bytes::<T>(N) {
-        Some(bytes) => bytes,
-        None => panic!("the rows of a table of the engine pass the address space"),
+    const SPAN: usize = {
+        let bytes = Arena::table_bytes::<T>(N);
+        assert!(
+            bytes.is_some(),
+            "the rows of a table of the engine pass the address space"
+        );
+        match bytes {
+            Some(bytes) => bytes,
+            None => 0,
+        }
     };
 
     /// None: the table will hold its own.
