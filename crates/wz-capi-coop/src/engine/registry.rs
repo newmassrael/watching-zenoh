@@ -3500,6 +3500,7 @@ pub(super) mod test_faces {
     ))]
     const TIMES: LinkTimes = LinkTimes {
         open_timeout_ms: 1_000,
+        open_counts: wz_session_core::link_life::OpenCounts::APART,
         redial_ms: None,
         dial_look_ms: 10,
         accept_timeout_ms: 1_000,
