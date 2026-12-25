@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A reply is handed from the record its read made, and a reply and a query each stand under a frame of their own: 992 bytes under a reply's callback in place of 1,600 in the api image. A library that lends alone builds no second read of a reply.
+'''
+changes = '''
+- crates/wz-session-core/src/reply/in_place.rs: a reply says whether it was read whole, and its record is completed where it lies
+- crates/wz-session-core/src/driver_loop.rs: a left record is handed as a Request or as an answer, and one with no owned projection keeps no view
+- crates/wz-session-core/src/network_message.rs: a body's parts are written into a place its caller lends
+- crates/wz-capi-coop/src/engine/direct.rs: the hand of a left record chooses, and each kind has a body of its own
+- crates/wz-capi-coop/src/engine/replies.rs: a reply's record is completed in place and not copied
+- docs/size/steps/session2-stack.md: sections 9.16 and 9.17
+'''
+verification = '''
+- the tip is f1819ba6b45 over 00b358ab6ac, its code at 64d5e35267d
+- images over 00b358ab6ac: nostd +16, pdef -636, api -604, static RAM 0
+- frames of the api image: hand_asked 672 to 8, a Request's hand 656, an answer's 192, hand_reply 928 to 800
+- wz-capi-coop tests:: at 64d5e35267d: 1,759 passed with its default features and the full set of mine, 740 without its default features
+- wz-session-core at be82442c128, the same core source as the tip: 487 passed with all features, 563 with an owned projection beside the lent form
+- the lines the new tests hold were changed and seen red: ReplyAsk::lent's read-whole check, AskPlace::leave's view, and of S2Q-18a the place let go of, the drop's let go and the walk's stop
+- wz-session-core checked for i686 with and without rx-lent-only, rc 0
+- clippy rc 0: wz-session-core default, all and no default features; wz-capi-coop with all features at the tip's code, default and no default features at be82442c128
+- the static gates 0; land_preflight rc 0
+- merged with main 1d3a38a7835, the narrow form of wz-capi-coop: 743 passed, 2 failed, and both fail on that main alone
+- not run: instructions, lines and the stack of the cells; the full form of wz-capi-coop on the merged content
+'''
+carry = '''
+- stream-reply-error with one thread and the lines of two cells still lose; section 9.17 states step S2Q-19, which is also to pay the nostd's 16 and 48 bytes.
+'''
