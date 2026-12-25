@@ -1794,7 +1794,7 @@ fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_th
 /// reads no row in the pass of any other: over the one table of entities it takes the steps of the
 /// kinds it is to read. One that stopped goes on from its place, and one of no table ends at once.
 /// The CONTROL is the walk of every table. Turned red by a walk that reads a table it was not to
-/// and passes its rows over (`ToldPasses::at_or_after` answering the pass it is handed), or by a
+/// and passes its rows over (`ToldPasses::reads` answering every pass), or by a
 /// table read in another's pass (`told_pass`).
 #[cfg(all(
     feature = "declare-subscriber",

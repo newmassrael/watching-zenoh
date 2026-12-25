@@ -1224,17 +1224,6 @@ const fn pass_starts(pass: usize) -> usize {
     }
 }
 
-/// The pass `place` of that order lies in.
-fn pass_at(place: usize) -> usize {
-    let Some(into) = place.checked_sub(ENTITIES_AT) else {
-        return KEYEXPRS_PASS;
-    };
-    into.checked_div(ENTITY_PASS_PLACES)
-        .map_or(FILTERS_PASS, |before| {
-            before.saturating_add(1).min(FILTERS_PASS)
-        })
-}
-
 /// The pass of the walk of every told row in which a face is told a row of `table`: the key
 /// expressions, then the one table of entities one kind to a pass, then the write filters. Of the
 /// entities, every subscriber, then every queryable, then every token, as zenoh-pico pushes its
@@ -1283,14 +1272,11 @@ impl ToldPasses {
         }
     }
 
-    /// The first pass read at or after `pass`, `None` past the last.
+    /// Whether `pass` is read.
+    // Every table is asked first, so a walk of all of them folds to one that asks nothing.
     #[inline(always)]
-    fn at_or_after(self, pass: usize) -> Option<usize> {
-        // Stated apart, so a walk of every table folds to the pass it is at.
-        if self == Self::EVERY {
-            return Some(pass);
-        }
-        (pass..=FILTERS_PASS).find(|pass| self.0 >> pass & 1 != 0)
+    fn reads(self, pass: usize) -> bool {
+        self == Self::EVERY || self.0 >> pass & 1 != 0
     }
 }
 
@@ -1576,12 +1562,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         const FILTERS: usize = pass_starts(FILTERS_PASS);
         loop {
             *said = None;
-            let at = pass_at(*from);
-            let pass = read.at_or_after(at)?;
-            if pass != at {
-                *from = pass_starts(pass);
-            }
-            let row = if pass == KEYEXPRS_PASS {
+            let row = if *from < ENTITIES {
+                if !read.reads(KEYEXPRS_PASS) {
+                    *from = ENTITIES;
+                    continue;
+                }
                 let Some(found) = self
                     .keyexprs
                     .next_headed_from_in(self.keyexprs_lend(), from)
@@ -1594,9 +1579,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     continue;
                 }
                 DeclaredRow::of(handle)
-            } else if pass < FILTERS_PASS {
-                let first = pass_starts(pass);
-                let mut at = from.saturating_sub(first);
+            } else if *from < FILTERS {
+                let into = from.saturating_sub(ENTITIES);
+                let before = into.checked_div(ENTITY_PASS_PLACES).unwrap_or(FILTERS_PASS);
+                let first = ENTITIES.saturating_add(before.saturating_mul(ENTITY_PASS_PLACES));
+                let pass = before.saturating_add(1);
+                if !read.reads(pass) {
+                    *from = first.saturating_add(ENTITY_PASS_PLACES);
+                    continue;
+                }
+                let mut at = into.checked_rem(ENTITY_PASS_PLACES).unwrap_or(0);
                 let Some((handle, row)) = self.next_entity(&mut at) else {
                     *from = first.saturating_add(ENTITY_PASS_PLACES);
                     continue;
@@ -1614,6 +1606,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     row: handle.to_bits(),
                 }
             } else {
+                if !read.reads(FILTERS_PASS) {
+                    return None;
+                }
                 let mut at = from.saturating_sub(FILTERS);
                 let (handle, row) = self.kept_write_filters()?.next_from(&mut at)?;
                 *from = FILTERS.saturating_add(at);
