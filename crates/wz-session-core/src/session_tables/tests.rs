@@ -16,6 +16,23 @@ use core::cell::Cell;
 use core::ptr::NonNull;
 use std::vec::Vec;
 
+impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// The next write filter at or after `cursor` whose status moved for its listeners, with the
+    /// status it moved to: the filters asked one after another, as a hold that judges them does.
+    fn next_matching_change(
+        &self,
+        cursor: &mut usize,
+        peers: &impl PeerDeclarations,
+    ) -> Option<(WriteFilterHandle, bool)> {
+        while let Some((handle, row)) = self.next_kept_write_filter(cursor) {
+            if self.matching_moved(row, peers) {
+                return Some((handle, row.matching()));
+            }
+        }
+        None
+    }
+}
+
 /// A test's callback the tables call only while they are held.
 macro_rules! called_while_held {
     ($($ty:ty),*) => {$(
@@ -3384,7 +3401,7 @@ fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
     use crate::declare::remote::DeclKind;
     let mut tables = of_build::<Calls>();
     assert!(
-        !tables.write_filters_meet(DeclKind::Subscriber, "demo/a"),
+        !tables.write_filters_meet(DeclKind::Subscriber, "demo/a", None),
         "CONTROL: tables with no filter meet nothing"
     );
     tables
@@ -3399,38 +3416,38 @@ fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
             false,
         )
         .unwrap();
-    assert!(tables.write_filters_meet(DeclKind::Subscriber, "demo/a"));
+    assert!(tables.write_filters_meet(DeclKind::Subscriber, "demo/a", None));
     let start = crate::keyexpr_match::intersect_walks();
-    assert!(tables.write_filters_meet(DeclKind::Subscriber, "demo/a"));
+    assert!(tables.write_filters_meet(DeclKind::Subscriber, "demo/a", None));
     assert_eq!(
         crate::keyexpr_match::intersect_walks(),
         start,
         "a second declaration on the filter's own key reads neither text"
     );
-    assert!(!tables.write_filters_meet(DeclKind::Subscriber, "other/a"));
+    assert!(!tables.write_filters_meet(DeclKind::Subscriber, "other/a", None));
     assert!(
-        !tables.write_filters_meet(DeclKind::Subscriber, "q/a"),
+        !tables.write_filters_meet(DeclKind::Subscriber, "q/a", None),
         "a querier's filter meets no subscriber"
     );
-    assert!(tables.write_filters_meet(DeclKind::Queryable, "q/a"));
+    assert!(tables.write_filters_meet(DeclKind::Queryable, "q/a", None));
     assert!(
-        !tables.write_filters_meet(DeclKind::Queryable, "demo/a"),
+        !tables.write_filters_meet(DeclKind::Queryable, "demo/a", None),
         "a publisher's filter meets no queryable"
     );
-    assert!(tables.write_filters_meet(DeclKind::Token, "anything"));
+    assert!(tables.write_filters_meet(DeclKind::Token, "anything", None));
     #[cfg(feature = "keyexpr-wildcard-double")]
     assert!(
-        tables.write_filters_meet(DeclKind::Subscriber, "demo/**"),
+        tables.write_filters_meet(DeclKind::Subscriber, "demo/**", None),
         "a wild declaration that intersects the filter's key meets it"
     );
     #[cfg(feature = "keyexpr-wildcard-single")]
     {
-        assert!(tables.write_filters_meet(DeclKind::Queryable, "q/*"));
+        assert!(tables.write_filters_meet(DeclKind::Queryable, "q/*", None));
         tables
             .declare_write_filter(Plane::Subscribers, "wild/*", false)
             .unwrap();
         assert!(
-            tables.write_filters_meet(DeclKind::Subscriber, "wild/a"),
+            tables.write_filters_meet(DeclKind::Subscriber, "wild/a", None),
             "a declaration on a key a wild filter covers meets it"
         );
     }
@@ -3995,6 +4012,36 @@ fn a_matching_listener_is_told_each_change_once() {
         tables.next_matching_change(&mut cursor, &peers),
         Some((filter, true))
     );
+}
+
+/// The status of the one filter a listener is declared on is read by the listener's own handle, the
+/// new one recorded as owed; another filter's change is left for its own reading, and a listener
+/// undeclared reads none. Turned red by a reading that walks to another filter's row, or that
+/// records nothing.
+#[test]
+fn a_listeners_own_filter_is_read_by_its_handle() {
+    let mut tables = of_build::<Calls>();
+    let mut filter = || {
+        tables
+            .declare_write_filter(Plane::Subscribers, "k", false)
+            .unwrap()
+            .handle
+    };
+    let (one, other) = (filter(), filter());
+    let listener = tables.declare_matching_listener(one, 3).unwrap();
+    tables.declare_matching_listener(other, 4).unwrap();
+    let peers = Peers::default();
+    assert!(!tables.read_listened(listener, &peers), "nothing declared");
+    peers.declares.set(true);
+    peers.written.set(1);
+    assert!(tables.read_listened(listener, &peers));
+    assert!(!tables.read_listened(listener, &peers), "read once");
+    let matching = |filter| tables.write_filters().get(filter).unwrap().matching();
+    assert_eq!((matching(one), matching(other)), (true, false));
+    let _ = tables.undeclare_matching_listener(listener);
+    peers.declares.set(false);
+    peers.written.set(2);
+    assert!(!tables.read_listened(listener, &peers), "undeclared");
 }
 
 /// A listener's verdict is read and recorded through a shared borrow of the tables, so an engine
@@ -15663,6 +15710,78 @@ fn an_aggregate_filter_holds_the_shared_interest_and_counts_none_of_the_sessions
         tables.write_filter_open(control, &NoPeers),
         Some(cfg!(feature = "carries-local-subscriber"))
     );
+}
+
+/// A peer's declaration answers each filter it opens under the count it is told, so the filter is read
+/// open with no peer asked, and closed again by their answer once the count moves on. A filter it does
+/// not open by meeting alone keeps no answer and asks the peers: one on another key, one of the other
+/// plane, a querier's of complete queryables, one that asked for an aggregated answer on a key other
+/// than its own, and one addressed to one node. The CONTROL is the same declaration told no count,
+/// which answers none. Turned red by a walk that ends at the first filter met, or a filter answered
+/// that counts more than the meeting (`WriteFilterRow::opened_by`).
+#[cfg(feature = "keyexpr-wildcard-double")]
+#[test]
+fn a_peers_declaration_answers_the_filters_it_opens_alone() {
+    use crate::declare::remote::DeclKind;
+    let mut tables = of_build::<Calls>();
+    let mut filter = |plane, key, ask| {
+        tables
+            .declare_write_filter_as(plane, key, false, ask, None)
+            .unwrap()
+            .handle
+    };
+    let subscribers = Plane::Subscribers;
+    let queryables = |complete_required| Plane::Queryables { complete_required };
+    let opened = [
+        filter(subscribers, "demo/a", Some(false)),
+        filter(subscribers, "demo/b", None),
+        filter(queryables(false), "demo/a", Some(false)),
+    ];
+    let aggregated = filter(subscribers, "demo/c", Some(true));
+    let asking = [
+        filter(subscribers, "other/a", Some(false)),
+        filter(queryables(true), "demo/a", Some(false)),
+        aggregated,
+    ];
+    #[cfg(feature = "publish-statements")]
+    let addressed = {
+        let node = SessionZid::new(&[0xc7]).expect("a zid");
+        addressed(&mut tables, "demo/a", Locality::Remote, node)
+    };
+    let peers = Peers::default();
+    let answered = |filter| {
+        let asked = peers.asked.get();
+        let open = tables.write_filter_open(filter, &peers).unwrap();
+        (open, peers.asked.get() - asked)
+    };
+    let declare = |key, at: Option<u64>| {
+        let at = at.and_then(core::num::NonZeroU64::new);
+        assert!(tables.write_filters_meet(DeclKind::Subscriber, key, at));
+        assert!(tables.write_filters_meet(DeclKind::Queryable, key, at));
+        peers.written.set(peers.written.get() + 1);
+    };
+    declare("demo/**", None);
+    for filter in opened {
+        assert_eq!(answered(filter), (false, 1), "CONTROL: told no count");
+    }
+    declare("demo/**", Some(2));
+    for filter in opened {
+        assert_eq!(answered(filter), (true, 0), "opened by the declaration");
+    }
+    for filter in asking {
+        assert_eq!(answered(filter), (false, 1), "read off the peers");
+    }
+    #[cfg(feature = "publish-statements")]
+    assert_eq!(answered(addressed), (false, 1), "one node's peer is asked");
+    peers.written.set(3);
+    assert_eq!(answered(opened[0]), (false, 1), "the count moved on");
+    assert!(tables.write_filters_meet(
+        DeclKind::Subscriber,
+        "demo/c",
+        core::num::NonZeroU64::new(4)
+    ));
+    peers.written.set(4);
+    assert_eq!(answered(aggregated), (true, 0), "on its own key");
 }
 
 /// A write filter whose Interest asked its peers for an aggregated answer is read by their answer

@@ -13,6 +13,9 @@ history, a publisher whose matching is watched. The bar is the reference's total
 | SD-3 | a declaration judged twice for the watches of declarations | a history, a subscriber |
 | SD-4 | a filter's verdict and its matching status, a walk each | a publisher's matching |
 | SD-10 | a key walked against the one it is equal to | a declaration received on a key watched or written |
+| SD-12 | a pass of the session's own entry to tell a matching listener | a declaration received on a key written |
+| SD-13 | a second round of the watches' hand-out, to find it empty | a declaration received on a key watched |
+| SD-14 | the walk of the peers' rows for a filter a declaration opened | a declaration received on a key written |
 
 Instructions of the session that declares, on main of `57d5640d7da` (M):
 
@@ -163,3 +166,66 @@ declaration that met a filter, and the watches' second round.
 each. The nostd image takes the compare and has no watch whose second judging would leave: `KeyMeets` is 125 more and
 the relation of two keys 50 more. The bytes are owed back by the relation, whose generated body reads the shape of a key
 twice in line, 233 and 257 B: one body for both is 230 less (E), and is SD-2.
+
+## 6. SD-12: a listener is told where its filter is judged
+
+A peer's declaration that met a filter wrote the faces' tables, and that write alone owed the session a pass of its own
+entry: the session taken again, its ledger settled, its due computed, each listener's filter walked once more. The hold that
+read the declaration judges the filters as it lets go. It reads each listener's status beside the verdict, and the thread
+that let go tells the listener with the session free, where zenoh-pico calls it
+(`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_update_state`).
+
+A hold whose thread tells no one, as that of a lost link, leaves the telling owed. It is part of the session's due, so the
+session's entry makes it.
+
+| a declaration on a key the session writes | before | after |
+|---|---|---|
+| holds of the session | the step's, and the entry's | the step's |
+| the filter's peers walked | for the verdict, and for each listener | for the verdict, and for a listener whose filter's count moved |
+| what owes the entry | every write of the faces' tables | a listener left owed |
+
+What goes: the walk that read each listener's status, in its two forms, the count of the tables' writes the ledger kept, and
+the count the listeners were last read at, whose place holds the mark of a telling owed. Memory: none.
+
+**Expected (E).** Of a subscriber declared to a session that writes the key, 800; with a matching listener on it 1,258. Not
+measured.
+
+## 7. SD-13: the watches' hand-out ends where it finds nothing owed
+
+One caller hands the watches' calls out at a time. After the last call it let the claim go and asked again whether anything
+was owed, since a caller that found the claim taken may have left an event for it: the claim taken a second time, the
+session with it, and no call found.
+
+The claim ends under the lock that finds nothing owed. An event held before that is handed out by the claim's holder, and
+one held after it by the caller that held it, which finds the claim free. The session is taken for a call alone.
+
+What goes: the round that finds nothing. Memory: none.
+
+**Expected (E).** 200 of a declaration or an undeclaration that a watch is told. Not measured.
+
+## 8. SD-14: a declaration answers the filter it opens
+
+The record that binds a peer's declaration asks each filter whether the key meets its own, and the let-go then walked every
+face's rows to ask whether any meets it. A declaration adds a row, so it can only open a filter: where it met one, the peers'
+half of that filter's verdict is known. It is written there, stamped with the count of the tables' writes this declaration is
+about to make, and the judging that finds the stamp of the count it judges at reads it and walks nothing.
+
+A filter that does not open for the meeting alone is judged by the walk, as before: one that counts a complete queryable, or one
+whose key covers its own; one whose Interest names one node; and one that asked for an aggregated answer, but on its own key.
+So is every filter after an undeclaration, which may close it, and in a build with the router, whose own tables answer for
+the other nodes. A declaration the peer's rows had no room for opens it too: rows that miss one are read as reaching every
+key.
+
+A session with no write filter compared what a verdict is read off twice, once to know whether to judge and once to know what
+stood; the second is asked where a filter is judged.
+
+| a declaration on a key the session writes | before | after |
+|---|---|---|
+| the filter's key, against the declaration's | once | once |
+| the peers' rows | walked for each filter | not read for a filter it opened |
+
+What goes: no body, since the walk still answers an undeclaration. Memory: none; the stamp is the word the listener's
+answer was kept in.
+
+**Expected (E).** Of a subscriber declared to a session that writes the key, 170; with a matching listener on it 600, of
+which 443 are SD-12's too. Not measured.

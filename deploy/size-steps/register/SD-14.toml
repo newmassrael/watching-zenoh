@@ -1,0 +1,13 @@
+title = "a declaration answers the filter it opens"
+design = "docs/size/steps/session-declares.md"
+section = "8"
+status = "branch"
+branch = "drx-filter-opens-1226"
+change = "I50f696ce83c38fb1a4074d4208112b6bace4ce48"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["SD-13"]
+# A step for instructions: a build without filters holds none of it.
+estimate = [-32, 160]
+deletes = ["the walk of the peers' rows for a filter the declaration opened"]

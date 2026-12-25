@@ -374,6 +374,12 @@ pub struct TakenAhead {
     /// one message at a time by the caller (`SlotObserverOf::dispatch_declare_message`), so a
     /// room the caller hands out after each message holds no more than one message makes.
     pub declares: bool,
+    /// The count the caller's read of the peers' declarations stands at once the record moved it
+    /// (`PeerDeclarations::written`), where the caller counts one write after the dispatch of a
+    /// record that moved it, and none for one that did not: a write filter the record's declaration
+    /// opens keeps that answer under it. `None` where the caller counts otherwise, or where the
+    /// faces' tables are not what answers its filters.
+    pub written: Option<core::num::NonZeroU64>,
 }
 
 /// [`TakenAhead`] with what the entry point itself says of the answers to the pending gets and
@@ -840,9 +846,15 @@ pub trait ObserverTables: LocalSubscribers + Sized {
     /// Whether a peer's declaration of `kind` on `key` can move what these tables read the peers'
     /// declarations for: a verdict or a listener of one of their write filters, whose key it
     /// meets. Tables that keep no write filter read nothing of them here; ones that do not say
-    /// are read as watching every key.
-    fn watches_declared(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
-        let _ = (kind, key);
+    /// are read as watching every key. Where the peer declares it now, `opens` is what the filters
+    /// it opens keep that answer under ([`TakenAhead::written`]).
+    fn watches_declared(
+        &self,
+        kind: crate::declare::remote::DeclKind,
+        key: &str,
+        opens: Option<core::num::NonZeroU64>,
+    ) -> bool {
+        let _ = (kind, key, opens);
         true
     }
 
@@ -1215,8 +1227,13 @@ impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
 
     fn hold_to(&mut self, _limits: &crate::limits::SessionLimits) {}
 
-    fn watches_declared(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
-        self.write_filters_meet(kind, key)
+    fn watches_declared(
+        &self,
+        kind: crate::declare::remote::DeclKind,
+        key: &str,
+        opens: Option<core::num::NonZeroU64>,
+    ) -> bool {
+        self.write_filters_meet(kind, key, opens)
     }
 
     fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
@@ -2338,7 +2355,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 let (kind, table) = (DeclKind::Subscriber, &mut self.remote_subscribers.0);
                 #[cfg(all(feature = "declare-queryable", not(feature = "declare-subscriber")))]
                 let (kind, table) = (DeclKind::Queryable, &mut self.remote_queryables.0);
-                let meets = |key: &str| own_tables.watches_declared(kind, key);
+                let written = taken.ahead.written;
+                let meets = |key: &str, declared: bool| {
+                    own_tables.watches_declared(kind, key, written.filter(|_| declared))
+                };
                 let mut frame = Default::default();
                 table.dispatch_record_of_kind(
                     kind,
