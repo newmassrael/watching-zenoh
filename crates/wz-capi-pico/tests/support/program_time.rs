@@ -27,6 +27,9 @@ pub(crate) struct ProgramTime {
     base: zext_owned_time_base_t,
 }
 
+// SAFETY: a time base is told that its time moved from any thread, and the rest is an atomic.
+unsafe impl Sync for ProgramTime {}
+
 impl ProgramTime {
     /// A time that starts at one second and stands.
     pub(crate) fn new() -> Self {

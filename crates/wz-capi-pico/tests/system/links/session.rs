@@ -7,7 +7,7 @@
 #![allow(dead_code)]
 
 use std::ffi::{c_void, CStr, CString};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use base64::{engine::general_purpose, Engine};
@@ -52,6 +52,29 @@ pub(crate) fn value(text: &str) -> CString {
 /// `pem` as the value of a key that takes its material inline.
 pub(crate) fn base64_of(pem: &str) -> CString {
     value(&general_purpose::STANDARD.encode(pem))
+}
+
+/// What `call` answers, `time` passing while it runs: for a call that ends only when a budget of its
+/// own does, so how fast the time passes decides nothing.
+pub(crate) fn while_time_passes<T>(time: &ProgramTime, call: impl FnOnce() -> T) -> T {
+    /// Says the call is over, though it panicked.
+    struct Over<'a>(&'a AtomicBool);
+    impl Drop for Over<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let _over = Over(&over);
+        scope.spawn(|| {
+            until("the call to end", || {
+                time.advance_ms(10);
+                over.load(Ordering::SeqCst)
+            });
+        });
+        call()
+    })
 }
 
 /// A session, closed when this is dropped.

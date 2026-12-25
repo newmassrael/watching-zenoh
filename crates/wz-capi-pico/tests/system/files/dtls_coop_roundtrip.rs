@@ -16,7 +16,7 @@ use wz_host_test_support::kept_port::KeptPort;
 use wz_host_test_support::socket_place::{datagram_port_at, own_address};
 
 use crate::links::program_time::ProgramTime;
-use crate::links::session::{a_put_reaches, config, value, Opened, Subscriber};
+use crate::links::session::{a_put_reaches, config, value, while_time_passes, Opened, Subscriber};
 
 /// The key both ends of the sessions that meet prove, as hex: 16 bytes.
 const KEY: &str = "000102030405060708090a0b0c0d0e0f";
@@ -66,14 +66,16 @@ fn a_dial_of_the_listeners_key_opens_a_session_that_carries_a_put_each_way() {
     a_put_reaches(&listener, c"demo/from/listener", &[&client_hears]);
 }
 
-/// Turned red by a listener that takes a dial whatever key it proves.
+/// A record sealed by another key says nothing to its reader, so the dial ends when its budget
+/// does. Turned red by a listener that takes a dial whatever key it proves.
 #[test]
 fn a_dial_of_another_key_does_not_open() {
     let _program = crate::programs::admit();
     let time = ProgramTime::new();
     let (_listener, at) = listening(&time);
     let dial = |key| open(&time, &[(Z_CONFIG_CONNECT_KEY, &keyed(&at, key))]);
-    assert!(dial(OTHER_KEY).is_err(), "a dial of another key opened");
+    let refused = while_time_passes(&time, || dial(OTHER_KEY));
+    assert!(refused.is_err(), "a dial of another key opened");
     opened(dial(KEY), "CONTROL: the dial of the listener's key");
 }
 
