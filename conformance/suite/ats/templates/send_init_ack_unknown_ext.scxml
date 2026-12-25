@@ -38,6 +38,7 @@
                 <sce:record-match>
                   <sce:specific field="header_ext_id" value="14"/>
                   <sce:specific field="header_m" param="mandatory"/>
+                  <sce:specific field="header_enc" value="2"/>
                   <sce:record-match field="body">
                     <sce:union-match field="arm" variant="body_zbuf">
                       <sce:record-match>
