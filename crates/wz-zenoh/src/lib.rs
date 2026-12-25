@@ -91,7 +91,6 @@ pub const FEATURES: &str = zenoh_util::concat_enabled_features!(
         "transport_ws",
         "transport_vsock",
         "unstable",
-        "engine-tokio",
         "engine-coop",
         "default"
     ]
@@ -952,7 +951,7 @@ pub mod config {
 /// the one a build without the feature opens, its random source the host's. The world is the
 /// cooperative engine's, so a build that runs the tokio engine has none.
 #[doc(hidden)]
-#[cfg(all(feature = "test-support", not(feature = "engine-tokio")))]
+#[cfg(feature = "test-support")]
 pub mod test_support {
     pub use crate::api::sim_world::{Node, Wire, WireListener, World};
 }

@@ -44,11 +44,7 @@ const QUERYABLES: usize = 2;
 /// (`api::admin::init`, under `unstable`): its space and the advanced publisher's beside it. Both
 /// are the session's alone (`Locality::SessionLocal`), which the tokio engine's tables count and
 /// the cooperative engine's router is not told.
-const OWN_ADMIN_QUERYABLES: usize = if cfg!(all(feature = "unstable", feature = "engine-tokio")) {
-    2
-} else {
-    0
-};
+const OWN_ADMIN_QUERYABLES: usize = if false { 2 } else { 0 };
 
 /// The legs a build with `plugins` answers of the plugins started on the node, as its surface lists
 /// them: each plugin's row, the path it was started from and what it says of itself.
@@ -255,7 +251,6 @@ pub(super) fn holds_the_declarations(text: &str) -> bool {
 /// Turned red by an answer that adds or drops a document, or another byte of one.
 #[cfg(all(
     feature = "engine-coop",
-    not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "program-driver",
     feature = "time-base"
@@ -316,7 +311,6 @@ fn a_router_answers_its_admin_space_in_the_expected_bytes() {
 /// configuration as it was read.
 #[cfg(all(
     feature = "engine-coop",
-    not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "program-driver",
     feature = "time-base"

@@ -549,7 +549,6 @@ pub(super) fn payload_of_sample(sample: &SampleRef<'_>) -> ZBytes {
 #[cfg(all(
     test,
     feature = "engine-coop",
-    not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "program-driver",
     feature = "time-base"

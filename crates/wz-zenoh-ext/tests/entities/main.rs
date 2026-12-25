@@ -22,7 +22,7 @@
 //! a run is a function of its seed. The world is the cooperative engine's, so a build that runs the
 //! tokio engine has none of these tests.
 
-#![cfg(all(feature = "unstable", not(feature = "engine-tokio")))]
+#![cfg(feature = "unstable")]
 
 mod advanced_publisher;
 mod advanced_subscriber;

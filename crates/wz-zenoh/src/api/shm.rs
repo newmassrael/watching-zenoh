@@ -188,23 +188,6 @@ pub(crate) mod transport {
         }
     }
 
-    /// The reader every session of the tokio engine is given: the reader of the process, over the
-    /// storage of clients the application opened the session with, or over the process's global
-    /// one. The cooperative engine makes its one reader over the same storage itself
-    /// (`wz_capi_coop::SessionShm`).
-    #[cfg(feature = "engine-tokio")]
-    pub(crate) fn resolver_factory(
-        storage: Option<Arc<zenoh_shm::api::client_storage::ShmClientStorage>>,
-    ) -> Arc<dyn Fn() -> Box<dyn wz_session_core::extshm::ShmResolver + Send + Sync> + Send + Sync>
-    {
-        use wz_shm_host::shm_reader::{global_client_storage, ShmReaderResolver};
-
-        Arc::new(move || {
-            let storage = storage.clone().unwrap_or_else(global_client_storage);
-            Box::new(ShmReaderResolver::new(storage))
-        })
-    }
-
     /// The reference a sender takes for its receiver, counted in the buffer's own header: given
     /// back when the frame is not sent, and kept for the receiver when it is.
     #[cfg(test)]
@@ -264,68 +247,6 @@ pub(crate) mod transport {
                 base,
                 "the frame was not sent: it is given back"
             );
-        }
-
-        /// ONE READER IN THE PROCESS: a buffer the application allocated is read by the reader the
-        /// engine gives every session it opens, a buffer the engine allocated (as the C ABI does)
-        /// by the reader this crate gives its sessions, and each is handed up as the buffer itself,
-        /// which this crate reads back as a `ZShm`; the reference each sender took comes back when
-        /// the receiver lets go.
-        ///
-        /// Turned red by a second implementation of the reader: a resolver of this crate's own
-        /// hands up a storage `payload_of` does not read back from the engine's, or the engine's
-        /// hands up one this crate cannot read back as a buffer.
-        #[cfg(feature = "engine-tokio")]
-        #[test]
-        fn one_reader_reads_the_buffers_of_both_providers() {
-            // This crate's provider, as a peer of this crate sends its buffer.
-            let (_provider, payload) = a_shared_payload();
-            let base = references(&payload);
-            let reservation = send_handle_of(&payload)
-                .expect("a handle of the buffer")
-                .reserve_for_receiver();
-            let ours = reservation.descriptor();
-            reservation.commit();
-            // A buffer the engine allocated, as the C ABI sends its buffer.
-            let mut engine = wz_shm_host::shm_buffer::IssuedBuffer::alloc(64)
-                .expect("a buffer the engine allocated");
-            engine.write(&[9u8; 64]);
-            let wire = engine.wire_reference();
-            let theirs = wire.descriptor();
-            wire.commit();
-
-            use wz_session_core::extshm::ShmResolver;
-
-            let engines_reader = ShmReaderResolver::global();
-            let make_ours = resolver_factory(None);
-            let our_reader = make_ours();
-            let read_by_the_engine = engines_reader
-                .resolve_shared(&ours)
-                .expect("the engine's reader reads this crate's buffer");
-            let read_by_us = our_reader
-                .resolve_shared(&theirs)
-                .expect("this crate's reader reads the engine's buffer");
-            for (view, byte) in [(&read_by_the_engine, 7u8), (&read_by_us, 9u8)] {
-                assert!(view.as_slice().iter().all(|&b| b == byte));
-                let read_back = payload_of(view).expect("the view is the buffer itself");
-                assert!(
-                    read_back.single_shm_slice().is_some(),
-                    "the application is handed the buffer, not a copy of it"
-                );
-            }
-            assert_eq!(
-                references(&payload),
-                base + 1,
-                "the receiver holds the reference its sender took"
-            );
-            drop(read_by_the_engine);
-            assert_eq!(
-                references(&payload),
-                base,
-                "the receiver's drop returns the reference"
-            );
-            drop(read_by_us);
-            drop(engine);
         }
 
         /// A receiver of the session that sent the application's buffer is handed that buffer
@@ -536,8 +457,7 @@ mod lazy {
             any(test, feature = "test-support"),
             feature = "app-transport",
             feature = "program-driver",
-            feature = "time-base",
-            not(feature = "engine-tokio")
+            feature = "time-base"
         ))]
         in_a_world: bool,
     }
@@ -550,8 +470,7 @@ mod lazy {
                     any(test, feature = "test-support"),
                     feature = "app-transport",
                     feature = "program-driver",
-                    feature = "time-base",
-                    not(feature = "engine-tokio")
+                    feature = "time-base"
                 ))]
                 in_a_world: crate::api::sim_world::is_opening(),
             }
@@ -563,8 +482,7 @@ mod lazy {
                 any(test, feature = "test-support"),
                 feature = "app-transport",
                 feature = "program-driver",
-                feature = "time-base",
-                not(feature = "engine-tokio")
+                feature = "time-base"
             ))]
             if self.in_a_world {
                 return provider.unwatched();

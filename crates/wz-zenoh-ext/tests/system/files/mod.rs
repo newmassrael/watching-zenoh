@@ -17,6 +17,4 @@
 // derivative and a modified one: what is here are this crate's own tests of that crate's names
 // and of the behaviour it documents; none of them is upstream's.
 
-#[cfg(all(feature = "engine-tokio", feature = "link-history-gate"))]
-mod link_gates;
 mod publication_cache;

@@ -53,21 +53,13 @@ use crate::api::{
 
 /// What holds the engine of this build's sessions: the port's object on the tokio engine, the
 /// cooperative engine's own holder on the other. One type a build, as a build runs one engine.
-#[cfg(feature = "engine-tokio")]
-pub type EngineHold = std::sync::Arc<wz_capi_port::PortEngine>;
-/// What holds the engine of this build's sessions: the port's object on the tokio engine, the
-/// cooperative engine's own holder on the other. One type a build, as a build runs one engine.
-#[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+#[cfg(feature = "engine-coop")]
 pub type EngineHold = super::coop_engine::Hold;
 
 /// The engine a session runs on and the node clock its publications are stamped with, as an
 /// entity hosted on the session holds them for its life.
 pub struct SessionHost {
     engine: EngineHold,
-    /// The tokio engine's node clock, which its registry or its node keeps beside the port; the
-    /// cooperative engine lends its own through its holder.
-    #[cfg(feature = "engine-tokio")]
-    clock: wz_node_time::node_clock::NodeHlc,
     /// What the session records on an instrumented sample it delivers.
     timestamps: Arc<TimestampSource>,
 }
@@ -82,19 +74,7 @@ impl SessionHost {
         }
         let timestamps = session.0.timestamps.clone();
         match &*session.0.engine {
-            #[cfg(feature = "engine-tokio")]
-            Engine::Tokio(state) => Ok(Self {
-                engine: state.shared.as_engine(),
-                clock: state.shared.node_hlc().clone(),
-                timestamps,
-            }),
-            #[cfg(feature = "engine-tokio")]
-            Engine::Router(router) => Ok(Self {
-                engine: router.node.as_engine(),
-                clock: router.node.node_hlc(),
-                timestamps,
-            }),
-            #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+            #[cfg(feature = "engine-coop")]
             Engine::Coop(coop) => Ok(Self {
                 engine: coop.engine_hold().clone(),
                 timestamps,
@@ -115,11 +95,7 @@ impl SessionHost {
 
     /// The node clock the session's publications are stamped with, lent for one use.
     pub fn clock(&self) -> NodeHlcRef<'_> {
-        #[cfg(feature = "engine-tokio")]
-        {
-            self.clock.view()
-        }
-        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+        #[cfg(feature = "engine-coop")]
         {
             self.engine.node_clock().view()
         }

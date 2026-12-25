@@ -24,7 +24,7 @@
 //! file is `files::<name>::<test>`.
 
 #![cfg(all(
-    any(feature = "engine-coop", feature = "engine-tokio"),
+    feature = "engine-coop",
     feature = "unstable",
     feature = "transport_tcp"
 ))]

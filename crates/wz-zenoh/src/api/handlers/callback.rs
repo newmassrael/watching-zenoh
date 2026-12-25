@@ -229,11 +229,7 @@ where
 #[cfg(wz_engine)]
 pub(crate) use ordered::Ordered;
 
-#[cfg(all(
-    feature = "engine-coop",
-    not(feature = "engine-tokio"),
-    feature = "program-driver"
-))]
+#[cfg(all(feature = "engine-coop", feature = "program-driver"))]
 pub(crate) use blocking::InDriverTurn;
 pub(crate) use blocking::{inside_a_callback, refuse_a_wait_in_a_callback};
 
@@ -247,7 +243,7 @@ pub(crate) use blocking::{inside_a_callback, refuse_a_wait_in_a_callback};
 mod blocking {
     use zenoh_result::ZResult;
 
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     std::thread_local! {
         /// How many callbacks of the engine the calling thread is inside.
         static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -255,10 +251,10 @@ mod blocking {
 
     /// Held while a callback of the engine runs on the calling thread, and let go of when it
     /// returns or unwinds.
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     pub(super) struct InCallback(());
 
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     impl InCallback {
         pub(super) fn enter() -> Self {
             DEPTH.with(|depth| depth.set(depth.get() + 1));
@@ -266,18 +262,14 @@ mod blocking {
         }
     }
 
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     impl Drop for InCallback {
         fn drop(&mut self) {
             DEPTH.with(|depth| depth.set(depth.get() - 1));
         }
     }
 
-    #[cfg(all(
-        feature = "engine-coop",
-        not(feature = "engine-tokio"),
-        feature = "program-driver"
-    ))]
+    #[cfg(all(feature = "engine-coop", feature = "program-driver"))]
     std::thread_local! {
         /// How many turns of a driver of the program's the calling thread is inside.
         static TURNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -286,18 +278,10 @@ mod blocking {
     /// Held while a driver of the program's turns a session on the calling thread
     /// (`program-driver`), and let go of when the turn returns or unwinds: what the turn reads
     /// is handed to its callback there (`in_a_driver_turn`).
-    #[cfg(all(
-        feature = "engine-coop",
-        not(feature = "engine-tokio"),
-        feature = "program-driver"
-    ))]
+    #[cfg(all(feature = "engine-coop", feature = "program-driver"))]
     pub(crate) struct InDriverTurn(());
 
-    #[cfg(all(
-        feature = "engine-coop",
-        not(feature = "engine-tokio"),
-        feature = "program-driver"
-    ))]
+    #[cfg(all(feature = "engine-coop", feature = "program-driver"))]
     impl InDriverTurn {
         pub(crate) fn enter() -> Self {
             TURNS.with(|turns| turns.set(turns.get() + 1));
@@ -305,11 +289,7 @@ mod blocking {
         }
     }
 
-    #[cfg(all(
-        feature = "engine-coop",
-        not(feature = "engine-tokio"),
-        feature = "program-driver"
-    ))]
+    #[cfg(all(feature = "engine-coop", feature = "program-driver"))]
     impl Drop for InDriverTurn {
         fn drop(&mut self) {
             TURNS.with(|turns| turns.set(turns.get() - 1));
@@ -317,17 +297,13 @@ mod blocking {
     }
 
     /// Whether the calling thread is inside a turn of a driver of the program's.
-    #[cfg(all(
-        feature = "engine-coop",
-        not(feature = "engine-tokio"),
-        feature = "program-driver"
-    ))]
+    #[cfg(all(feature = "engine-coop", feature = "program-driver"))]
     pub(super) fn in_a_driver_turn() -> bool {
         TURNS.with(std::cell::Cell::get) > 0
     }
 
     /// Refuse `what`, a wait that blocks, inside a callback of the cooperative engine.
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     pub(crate) fn refuse_a_wait_in_a_callback(what: &str) -> ZResult<()> {
         if DEPTH.with(std::cell::Cell::get) > 0 {
             bail!(
@@ -340,20 +316,20 @@ mod blocking {
     }
 
     /// Every wait may block in a build of another engine.
-    #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
+    #[cfg(not(feature = "engine-coop"))]
     pub(crate) fn refuse_a_wait_in_a_callback(_what: &str) -> ZResult<()> {
         Ok(())
     }
 
     /// Whether the calling thread is inside a callback of the cooperative engine, so a step that
     /// would hand work to another thread and wait for it must do the work here instead.
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     pub(crate) fn inside_a_callback() -> bool {
         DEPTH.with(std::cell::Cell::get) > 0
     }
 
     /// No thread of another engine's is one a callback must not wait for.
-    #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
+    #[cfg(not(feature = "engine-coop"))]
     pub(crate) fn inside_a_callback() -> bool {
         false
     }
@@ -405,11 +381,7 @@ mod ordered {
     /// session a task of its own runtime to be turned on, and a queue would start the receive
     /// runtime's threads beside it for a callback the turn can call itself.
     fn called_where_delivered() -> bool {
-        #[cfg(all(
-            feature = "engine-coop",
-            not(feature = "engine-tokio"),
-            feature = "program-driver"
-        ))]
+        #[cfg(all(feature = "engine-coop", feature = "program-driver"))]
         if super::blocking::in_a_driver_turn() {
             return true;
         }
@@ -445,7 +417,7 @@ mod ordered {
         /// runtime (`called_where_delivered`).
         pub(crate) fn deliver(self: &Arc<Self>, item: T) {
             if called_where_delivered() {
-                #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+                #[cfg(feature = "engine-coop")]
                 let _inside = super::blocking::InCallback::enter();
                 self.callback.call(item);
                 return;
