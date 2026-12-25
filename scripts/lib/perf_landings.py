@@ -1398,9 +1398,15 @@ def count_plan(root: Path, tip: str, landed: str, known: dict[str, turns.Last],
 
 def print_count_plan(root: Path, env: dict[str, str], reads: Callable[[GitTree], dict[str, str]] = library_reads) -> int:
     """The plan as bx reads it: no line and exit 0 is the answer that nothing is to be judged."""
+    def every(tip: str) -> list[dict]:
+        """Each unit, beside the landing before, whatever this one changed: a question by hand is asked for its answer."""
+        before = git(root, "rev-parse", f"{tip}^1").strip()
+        return [line for unit in COUNT_UNITS for line in count_plan(root, tip, before, {}, reads, unit)]
+
     return turns.print_units(COUNTS_SET, env,
                              lambda tip, known, _: count_plan(root, tip, env.get(turns.BASE_ENV, ""), known, reads,
-                                                          env.get(turns.UNIT_ENV, "")))
+                                                          env.get(turns.UNIT_ENV, "")),
+                             hand=lambda: turns.by_hand(root, (), lambda _tip, _unit: [], every))
 
 
 #: Reads the counts of a commit beside the tip's, of the operations named (all when none is), by cell.
@@ -1883,7 +1889,7 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         kept = Path(tmp) / "known"
         kept.write_text(json.dumps({"unit": COUNT_UNITS[0], "last": {"commit": slow, "at": 1, "stamp": red.stamp}, "red_since": slow,
                                     "green": began}) + "\n", encoding="utf-8")
-        for env, want in (({}, (EXIT_USAGE, 0)), ({turns.TIP_ENV: ruled, turns.KNOWN_ENV: str(kept)}, (EXIT_OK, 1)),
+        for env, want in (({turns.TIP_ENV: ruled}, (EXIT_USAGE, 0)), ({}, (EXIT_OK, len(COUNT_UNITS))), ({turns.TIP_ENV: ruled, turns.KNOWN_ENV: str(kept)}, (EXIT_OK, 1)),
                           ({turns.TIP_ENV: page, turns.KNOWN_ENV: str(kept)}, (EXIT_OK, 0)),
                           ({turns.TIP_ENV: page, turns.KNOWN_ENV: str(kept), turns.UNIT_ENV: COUNT_UNITS[0]}, (EXIT_OK, 1)),
                           ({turns.TIP_ENV: "0" * 40, turns.KNOWN_ENV: str(kept)}, (EXIT_USAGE, 0))):

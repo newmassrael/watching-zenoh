@@ -3,8 +3,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R<landing> (no register item) -- every form of main compiles: what bx judges after a landing.
 
-    postsubmit_forms.py --plan           print the units a turn of bx's after-landing set of the forms judges
-    postsubmit_forms.py --plan-lanes     print those a turn of the set of the lanes judges
+    postsubmit_forms.py --plan [--unit NAME]...         print the units a turn of bx's after-landing set of the forms judges
+    postsubmit_forms.py --plan-lanes [--unit NAME]...   print those a turn of the set of the lanes judges
     postsubmit_forms.py --show           what is red after a landing, with the items that may have broken it
     postsubmit_forms.py --selftest
 
@@ -48,6 +48,10 @@ before ended, with how long after its commit its last answer came.
 A unit whose last answer, a pass or a red, was of the same stamp is left out: the stamp is the digest of its command and
 of every file it reads (`leg_forms.read_key`, a lane's own digest), which its line carries and bx hands back. An answer
 of the whole tree (its run read past its inputs) is of no stamp. The first two parts are never cut: a change none of whose units is judged is what this tier exists against.
+
+A plan nobody gives a turn's words (`bx --checks <set> --at <commit> --unit <name>`, a question asked by hand) is every unit of
+the set at the commit it runs in, since bx runs of a plan the units it is asked for by name and no other. `--unit` is that name
+said to the plan too, after bx's `--`: those units are all it derives, and one the tree has none of ends it.
 
 An author derives the same change's forms within a budget of memory (`nondefault_legs.py forms`), past which none are
 listed. So a turn whose derivation held `tool_memory.NEAR_SHARE` of that budget or more has a unit `MEMORY_UNIT` that
@@ -404,7 +408,7 @@ def print_plan(root: Path, env: dict[str, str], lanes: Callable[[list[str]], lis
                parts: Callable[[str], list[str]] = parts_here,
                derive: Callable[[Path, str], leg_forms.Report] | None = None,
                peak: Callable[[], int | None] = tool_memory.most_held_mb,
-               users: Callable[[Path, str], leg_forms.Users] | None = None) -> int:
+               users: Callable[[Path, str], leg_forms.Users] | None = None, names: Iterable[str] = ()) -> int:
     """The plan as bx reads it. No line and exit 0 is the answer that nothing is to be judged: bx takes the landing as read
     and the next turn's change starts at it. A turn that could not say what to judge ends otherwise and prints no line, so its
     change is the next turn's."""
@@ -434,28 +438,53 @@ def print_plan(root: Path, env: dict[str, str], lanes: Callable[[list[str]], lis
         return plan(root, env.get(BASE_ENV, ""), tip, known, lanes or lanes_at(root, tip), parts, report_of,
                     users_of=users_of, tell=tell) + memory
 
-    return print_units(SET, env, units, lambda tip, unit: form_alone(root, tip, unit, lanes or lanes_at(root, tip), parts))
+    def alone(tip: str, unit: str) -> list[dict]:
+        return form_alone(root, tip, unit, lanes or lanes_at(root, tip), parts)
+
+    return print_units(SET, env, units, alone, lambda: by_hand(root, names, alone, lambda tip: plan(
+        root, "", tip, {}, lanes or lanes_at(root, tip), parts, report_of, sys.maxsize)))
 
 
 def print_lanes(root: Path, env: dict[str, str], lanes: Callable[[list[str]], list[dict]] | None = None,
-                parts: Callable[[str], list[str]] = parts_here) -> int:
+                parts: Callable[[str], list[str]] = parts_here, names: Iterable[str] = ()) -> int:
     """The plan of the lanes' set, as `print_plan` prints the forms'."""
+    def alone(tip: str, unit: str) -> list[dict]:
+        return lane_alone(tip, unit, lanes or lanes_at(root, tip), parts)
+
     return print_units(LANES_SET, env, lambda tip, known, tell: plan_lanes(tip, known, lanes or lanes_at(root, tip), tell),
-                       lambda tip, unit: lane_alone(tip, unit, lanes or lanes_at(root, tip), parts))
+                       alone, lambda: by_hand(root, names, alone, lambda tip: plan_lanes(tip, {}, lanes or lanes_at(root, tip))))
+
+
+def by_hand(root: Path, names: Iterable[str], alone: Callable[[str, str], list[dict]],
+            every: Callable[[str], list[dict]]) -> list[dict]:
+    """The plan of a question asked by hand at the checkout's commit: the lines `alone` gives of the units `names`, or
+    where none is named `every` unit of the set. ValueError for a name the tree has no unit of."""
+    tip = git(root, "rev-parse", "HEAD").decode().strip()
+    of = {name: alone(tip, name) for name in names}
+    lost = [name for name, lines in of.items() if not lines]
+    if lost:
+        raise ValueError(f"no unit of the set at {tip[:12]}: {', '.join(lost)}")
+    return [line for lines in of.values() for line in lines] if of else every(tip)
 
 
 def print_units(name: str, env: dict[str, str],
                 units: Callable[[str, dict[str, Last], Callable[[str], None]], list[dict]],
-                alone: Callable[[str, str], list[dict]] = lambda _tip, _unit: []) -> int:
+                alone: Callable[[str, str], list[dict]] = lambda _tip, _unit: [],
+                hand: Callable[[], list[dict]] | None = None) -> int:
     """Prints the plan `units` makes of a turn of the set `name`: of its commit, what is known, and what it is told by; or
-    `alone`, the line of the one unit bx asks for at that commit, where it gives one."""
+    `alone`, the line of the one unit bx asks for at that commit, where it gives one. The plan `hand` makes where no word
+    of a turn is given; one given a part of them is refused."""
     tip, named, unit = env.get(TIP_ENV, ""), env.get(KNOWN_ENV, ""), env.get(UNIT_ENV, "")
-    if not tip or not named:
-        print(f"{name}: a plan is of a turn bx takes, which names {TIP_ENV} and {KNOWN_ENV}", file=sys.stderr)
+    asked = hand if not any(env.get(word) for word in (BASE_ENV, TIP_ENV, KNOWN_ENV, UNIT_ENV)) else None
+    if asked is None and not (tip and named):
+        print(f"{name}: a turn bx takes names {TIP_ENV} and {KNOWN_ENV}, and this plan was given a part of its words", file=sys.stderr)
         return EXIT_USAGE
     try:
-        known = known_units(Path(named).read_text(encoding="utf-8"))
-        made = (alone(tip, unit) if unit else []) or units(tip, known, lambda said: print(f"{name}: {said}", file=sys.stderr))
+        if asked is not None:
+            made = asked()
+        else:
+            known = known_units(Path(named).read_text(encoding="utf-8"))
+            made = (alone(tip, unit) if unit else []) or units(tip, known, lambda said: print(f"{name}: {said}", file=sys.stderr))
     except (GitError, OSError, ValueError, KeyError, leg_forms.Unread, ledger.LedgerError) as err:
         print(f"{name}: what the landing asks for could not be planned: {err!r}", file=sys.stderr)
         return EXIT_USAGE
@@ -1003,7 +1032,7 @@ def selftest() -> int:
         plan(root, based, tip, {}, lane_rows, parts_of, called_by([]), 0)
         expect("no lane is read that no one asks for", lane_asks == [], lane_asks)
         with contextlib.redirect_stderr(io.StringIO()) as told:
-            codes = [print_plan(root, {}), print_plan(root, {TIP_ENV: tip}),
+            codes = [print_plan(root, {BASE_ENV: tip}), print_plan(root, {TIP_ENV: tip}),
                      print_plan(root, {TIP_ENV: tip, KNOWN_ENV: str(root / "gone")})]
             (root / "known").write_text("cut\n", encoding="utf-8")
             codes.append(print_plan(root, {TIP_ENV: tip, KNOWN_ENV: str(root / "known")}))
@@ -1022,6 +1051,28 @@ def selftest() -> int:
         answered = "\n".join(line(u["name"], **pass_at(9, str(u["stamp"]))) for u in whole)
         expect("with nothing known every unit is a line, and the answer is one", said("")[:2] == (EXIT_OK, len(whole)) and whole, said(""))
         expect("with every unit answered no line is the answer", said(answered) == (EXIT_OK, 0, ""), said(answered))
+
+        # Red if a question by hand is refused, leaves out a unit of the set, derives another than the one it names, or
+        # answers with none for a name the tree lacks: bx would say then that the set has no such unit, and not why.
+        git(root, "checkout", "-q", "--detach", tip)
+
+        def handed(program: Callable[..., int], *names: str) -> tuple[int, list[dict], str]:
+            lane_asks.clear()
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = program(root, {}, lane_rows, lambda _: ["one", "two"] if program is print_lanes else listed_parts, names=names)
+            return code, [json.loads(text) for text in out.getvalue().splitlines()], err.getvalue()
+
+        by_name = {u["name"]: u for u in whole}
+        code, lines, told_of = handed(print_plan)
+        expect("a plan asked for by hand is every unit of the set", (code, {u["name"]: u for u in lines}, told_of) == (EXIT_OK, by_name, ""), lines)
+        code, lines, told_of = handed(print_lanes)
+        expect("and so is the lanes'", (code, sorted(u["name"] for u in lines), told_of) == (EXIT_OK, every_lane, ""), lines)
+        some = [next(iter(leg_units)), extra]
+        expect("one that names units derives those alone", handed(print_plan, *some) == (EXIT_OK, [by_name[u] for u in some], "")
+               and lane_asks == [[some[0]]], lane_asks)
+        expect("and a lane's", handed(print_lanes, done)[:2] == (EXIT_OK, plan_lanes(tip, {}, lane_rows)[:1]))
+        code, lines, told_of = handed(print_plan, extra, "C1bnl:gone")
+        expect("a name the tree has no unit of ends it", (code, lines) == (EXIT_USAGE, []) and "C1bnl:gone" in told_of and extra not in told_of, told_of)
 
         # Red if a derivation near the hook's budget is not named, stays named after one that is not near, or is named
         # again at each turn between; or if the turn that never came near pays for the unit.
@@ -1078,13 +1129,17 @@ def main(argv: list[str]) -> int:
     what = parser.add_mutually_exclusive_group(required=True)
     for flag in ("--plan", "--plan-lanes", "--show", "--selftest"):
         what.add_argument(flag, action="store_true")
+    parser.add_argument("--unit", action="append", default=[], metavar="NAME",
+                        help="of a plan asked for by hand: derive this unit alone (repeatable)")
     args = parser.parse_args(argv)
+    if args.unit and not (args.plan or args.plan_lanes):
+        parser.error("--unit names a unit of a plan")
     if args.selftest:
         return selftest()
     if args.show:
         return print_show(ROOT, time.time())
     account_cargo(os.environ, Path.home())
-    return (print_plan if args.plan else print_lanes)(ROOT, dict(os.environ))
+    return (print_plan if args.plan else print_lanes)(ROOT, dict(os.environ), names=args.unit)
 
 
 if __name__ == "__main__":
