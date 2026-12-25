@@ -154,7 +154,10 @@ fn verdicts(id: &str) -> Vec<(String, String)> {
             &prepared,
             Over::Live { upper, tap },
             Arc::new(WallClock::starting_now()),
-            &mut |record| log.push(record.json.to_owned()),
+            &mut |record| {
+                let unsent = record.unsent.map(|why| format!(" NOT SENT: {why}"));
+                log.push(format!("{}{}", record.json, unsent.unwrap_or_default()));
+            },
             &Cancel::default(),
         );
         drop(upper_tester);
@@ -206,10 +209,10 @@ fn hold(ids: &[&str], table: &[&str]) {
 ///
 /// TP-INIT-3 fails on zenoh-pico. zenoh ends a refused establishment with a Close of reason invalid
 /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @ `if i_fsn_res > m_fsn_res {`), the
-/// source of B-INIT-8. zenoh-pico's open returns without one
+/// source of B-INIT-8, and wz's library does so too, by the `close-with-reason` of the policy
+/// `establishment-failure`. zenoh-pico's open returns without one
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`). wz's library sends it, which is the default of the
-/// policy `establishment-failure`.
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
 ///
 /// TP-CLOSE-1 fails on both. zenoh-pico's `z_close` ends the link with no Close: the function that
 /// would send it has no caller (`vendor/zenoh-pico/src/transport/transport.c` @
