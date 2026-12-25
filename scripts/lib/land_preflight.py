@@ -2008,6 +2008,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
 
 def selftest() -> int:
     failures: list[str] = []
+    # `--tip` runs this as a gate of a tip that changes this file, with no build let; the cases say
+    # themselves which of theirs may build.
+    os.environ.pop(TOOL_BUILD, None)
 
     def expect(name: str, ok: bool, detail: object = "") -> None:
         print(f"  selftest -- {name}: {'ok' if ok else 'FAIL ' + str(detail)}")
