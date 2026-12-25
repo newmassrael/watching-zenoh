@@ -4428,7 +4428,7 @@ layer_c0_test_discipline() {
     _runci_leg leg_forms.selftest -- python3 scripts/lib/leg_forms.py --selftest
     # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md): the
     # module's fixtures, then every tool has its table and holds itself to it, and every selftest,
-    # its representative input, holds within its budget.
+    # its representative input, holds within its budget: here those that are no leg of this lane.
     _runci_leg tool_memory_gate.selftest -- python3 scripts/lib/tool_memory_gate.py --selftest
     _runci_leg tool_memory_gate --after tool_memory_gate.selftest -- python3 scripts/lib/tool_memory_gate.py --check --all
     # The test records (scripts/lib/test_sets.py): the judge's fixtures, then no script or workflow
