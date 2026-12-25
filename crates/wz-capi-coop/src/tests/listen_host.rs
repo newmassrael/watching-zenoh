@@ -2555,18 +2555,20 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
 
 /// A face a read claims lies in its row's place of the session's room of claims, which holds the
 /// face's read slot from the claim until the claims are cleared or dropped (`direct::ClaimRoom`),
-/// so a read's own value holds no claim. CONTROL: the dial role's slot is free as the test
+/// so a read's own value holds no claim. CONTROL: the client's face's slot is free as the test
 /// begins, the read task stopped. Turned red by a claim kept anywhere but its row's place, or by
 /// claims that let go of no slot as they are cleared or dropped, which leaves the face to no read
 /// again.
 #[cfg(wz_leaders)]
 #[test]
 fn a_claim_lies_in_its_rows_place_and_holds_the_slot_until_let_go() {
-    let (listener, _endpoint) = listening(|_| {});
+    let (listener, endpoint) = listening(|_| {});
+    let _client = client(&endpoint, 0xc1);
+    until("the client's face", || listener.faces_up() == 1);
     SessionDrive::stop_read_task(&*listener).expect("the read task stops");
     let [claimed, in_room, held, cleared, dropped] = listener
         .claim_in_room()
-        .expect("CONTROL: the dial role's slot is free with no read");
+        .expect("CONTROL: the client's face's slot is free with no read");
     assert!(claimed, "the claim is taken");
     assert!(in_room, "the claim lies in its row's place of the room");
     assert!(held, "the claim holds the face's read slot");
@@ -3544,7 +3546,7 @@ fn a_declarations_leg_to_one_face_is_written_while_another_faces_place_is_held()
     assert_eq!(count(), 0, "CONTROL: no peer knows a subscriber yet");
     std::thread::scope(|scope| {
         let mut declaring = None;
-        let held = holding_place_beside(scope, &listener, 1, || {
+        let held = holding_place_beside(scope, &listener, 0, || {
             let started = scope.spawn(|| subscribe(&listener, "demo/legs/**"));
             until("the free face's peer to be told", || count() == 1);
             assert!(
@@ -3553,7 +3555,7 @@ fn a_declarations_leg_to_one_face_is_written_while_another_faces_place_is_held()
             );
             declaring = Some(started);
         });
-        assert!(held, "a client's face holds its link at place 1");
+        assert!(held, "a client's face holds its link at place 0");
         declaring
             .expect("the declaration began")
             .join()
@@ -3605,7 +3607,7 @@ fn a_face_is_told_two_declarations_in_the_order_of_their_decisions() {
     };
     std::thread::scope(|scope| {
         let mut writers = Vec::new();
-        let held = holding_place_beside(scope, &listener, 1, || {
+        let held = holding_place_beside(scope, &listener, 0, || {
             writers.push(scope.spawn(|| subscribe(&listener, "demo/order/a/**")));
             until("CONTROL: the earlier to reach the free face", || {
                 told('a') == 1
@@ -3619,7 +3621,7 @@ fn a_face_is_told_two_declarations_in_the_order_of_their_decisions() {
                 "neither declaration returns while the held face is owed it"
             );
         });
-        assert!(held, "a client's face holds its link at place 1");
+        assert!(held, "a client's face holds its link at place 0");
         for writer in writers {
             writer.join().expect("each declaration returns");
         }
@@ -3661,12 +3663,12 @@ fn a_write_to_a_face_that_went_before_it_reaches_no_link() {
     let off_link = listener.takes.writes_off_link.load(Ordering::SeqCst);
     std::thread::scope(|scope| {
         let mut declaring = None;
-        // The first client's link was taken into the first row past the dial role's.
+        // The first client's link was taken into the first row.
         let gone = peers[0].take();
         let held = holding_an_ended_place_beside(
             scope,
             &listener,
-            1,
+            0,
             || drop(gone),
             |look| {
                 declaring = Some(scope.spawn(|| subscribe(&listener, "demo/gone/**")));
@@ -3678,7 +3680,7 @@ fn a_write_to_a_face_that_went_before_it_reaches_no_link() {
                 until("the held face to go", || listener.faces_up() == 1);
             },
         );
-        assert!(held, "a client's face holds its link at place 1");
+        assert!(held, "a client's face holds its link at place 0");
         declaring
             .expect("the declaration began")
             .join()
@@ -3710,7 +3712,7 @@ fn a_link_taken_while_a_send_holds_the_first_rows_last_parts_takes_the_next_row(
         let held = holding_an_ended_place_beside(
             scope,
             &listener,
-            1,
+            0,
             || drop(first),
             |look| {
                 look();
@@ -3726,7 +3728,7 @@ fn a_link_taken_while_a_send_holds_the_first_rows_last_parts_takes_the_next_row(
                 );
             },
         );
-        assert!(held, "the first client's face holds its link at place 1");
+        assert!(held, "the first client's face holds its link at place 0");
         drop(second);
     });
 }
@@ -3746,12 +3748,12 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     until("both faces", || listener.faces_up() == 2);
     let (issued, leg) = std::thread::scope(|scope| {
         let mut asking = None;
-        // The first client's link was taken into the first row past the dial role's.
+        // The first client's link was taken into the first row.
         let gone = peers[0].take();
         let held = holding_an_ended_place_beside(
             scope,
             &listener,
-            1,
+            0,
             || drop(gone),
             |look| {
                 asking = Some(scope.spawn(|| ask(&*listener, "demo/back/x", &remote_get(), None)));
@@ -3763,7 +3765,7 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
                 until("the held face to go", || listener.faces_up() == 1);
             },
         );
-        assert!(held, "a client's face holds its link at place 1");
+        assert!(held, "a client's face holds its link at place 0");
         asking
             .expect("the get began")
             .join()
@@ -3840,9 +3842,9 @@ fn a_gets_request_goes_to_the_place_that_comes_free_first_while_another_stays_he
     };
     let (issued, _leg) = std::thread::scope(|scope| {
         let mut asking = None;
-        let held = holding_place_beside(scope, &listener, 1, || {
+        let held = holding_place_beside(scope, &listener, 0, || {
             let tried = listener.takes.place_tries.load(Ordering::SeqCst);
-            let both = holding_place_beside(scope, &listener, 2, || {
+            let both = holding_place_beside(scope, &listener, 1, || {
                 asking = Some(scope.spawn(|| ask(&*listener, "demo/back/x", &remote_get(), None)));
                 until("the first pass to find both places held", || {
                     listener.takes.place_tries.load(Ordering::SeqCst) >= tried + 2
@@ -3853,12 +3855,12 @@ fn a_gets_request_goes_to_the_place_that_comes_free_first_while_another_stays_he
                     "CONTROL: no peer was asked while both were held"
                 );
             });
-            assert!(both, "a client's face holds its link at place 2");
+            assert!(both, "a client's face holds its link at place 1");
             until("the peer at the place let go of to be asked", || {
                 total() == 1
             });
         });
-        assert!(held, "a client's face holds its link at place 1");
+        assert!(held, "a client's face holds its link at place 0");
         asking
             .expect("the get began")
             .join()
@@ -3908,8 +3910,8 @@ fn a_gets_request_behind_two_held_places_spends_little_cpu_waiting() {
     let (spent_us, tries) = std::thread::scope(|scope| {
         let mut asking = None;
         let mut tries = 0;
-        let held = holding_place_beside(scope, &listener, 1, || {
-            let both = holding_place_beside(scope, &listener, 2, || {
+        let held = holding_place_beside(scope, &listener, 0, || {
+            let both = holding_place_beside(scope, &listener, 1, || {
                 let tried = listener.takes.place_tries.load(Ordering::SeqCst);
                 asking = Some(scope.spawn(|| {
                     let began = thread_cpu_us();
@@ -3919,9 +3921,9 @@ fn a_gets_request_behind_two_held_places_spends_little_cpu_waiting() {
                 std::thread::sleep(HELD);
                 tries = listener.takes.place_tries.load(Ordering::SeqCst) - tried;
             });
-            assert!(both, "a client's face holds its link at place 2");
+            assert!(both, "a client's face holds its link at place 1");
         });
-        assert!(held, "a client's face holds its link at place 1");
+        assert!(held, "a client's face holds its link at place 0");
         let spent = asking
             .expect("the get began")
             .join()
@@ -3955,8 +3957,8 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let peer = client(&endpoint, 0xc1);
     until("the face", || listener.faces_up() == 1);
-    // The face at place 1 refuses the get's message at its write and keeps its link.
-    listener.takes.refuse_own_at.store(2, Ordering::SeqCst);
+    // The face at place 0 refuses the get's message at its write and keeps its link.
+    listener.takes.refuse_own_at.store(1, Ordering::SeqCst);
     let (refused, leg) = ask(&*listener, "demo/went/x", &remote_get(), None);
     listener.takes.refuse_own_at.store(0, Ordering::SeqCst);
     assert_eq!(
@@ -3977,7 +3979,7 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
         let held = holding_an_ended_place_beside(
             scope,
             &listener,
-            1,
+            0,
             || drop(peer),
             |look| {
                 asking = Some(scope.spawn(|| ask(&*listener, "demo/went/y", &remote_get(), None)));
@@ -3989,7 +3991,7 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
                 until("the face to go", || listener.faces_up() == 0);
             },
         );
-        assert!(held, "the client's face holds its link at place 1");
+        assert!(held, "the client's face holds its link at place 0");
         asking
             .expect("the get began")
             .join()
@@ -4047,8 +4049,8 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
         .expect("the engine has queryables in this build");
     }
     until("both faces", || listener.faces_up() == 2);
-    // The link of the face at place 1 refuses the get's message at its write.
-    listener.takes.refuse_own_at.store(2, Ordering::SeqCst);
+    // The link of the face at place 0 refuses the get's message at its write.
+    listener.takes.refuse_own_at.store(1, Ordering::SeqCst);
     // A deadline past the wait's bound: a leg left owed would keep the get standing past it.
     let mut opts = remote_get();
     opts.timeout_ms = 60_000;
@@ -4115,8 +4117,8 @@ fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it(
         .expect("the engine has queryables in this build");
     }
     until("both faces", || listener.faces_up() == 2);
-    // The link of the face at place 1 refuses the get's message at its write.
-    listener.takes.refuse_own_at.store(2, Ordering::SeqCst);
+    // The link of the face at place 0 refuses the get's message at its write.
+    listener.takes.refuse_own_at.store(1, Ordering::SeqCst);
     let reported = super::get::Reported::with_room(4);
     let opts: wz_session_core::query_options::QueryOptionsOf<'_> = remote_get();
     let (issued, leg) = ask(
@@ -5231,7 +5233,7 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_a_faces_place_not_a_sends(
         let (answered, answer) = mpsc::channel();
         let found = engine.takes.puts_found_held.load(Ordering::SeqCst);
         engine
-            .holding_the_send_place_of_as_its_read(1, || {
+            .holding_the_send_place_of_as_its_read(0, || {
                 scope.spawn(move || {
                     let _ = answered.send(droppable());
                 });
@@ -5243,7 +5245,7 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_a_faces_place_not_a_sends(
                     "the put waits while the session's own hold has the place"
                 );
             })
-            .expect("the client's face holds its link at the first place past the dial role's");
+            .expect("the client's face holds its link at the first place");
         let sent = answer
             .recv_timeout(STALL)
             .expect("the put returns once the place is let go of");
@@ -5260,13 +5262,13 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_a_faces_place_not_a_sends(
     std::thread::scope(|scope| {
         let (answered, answer) = mpsc::channel();
         let dropped = engine
-            .holding_the_send_place_of(1, || {
+            .holding_the_send_place_of(0, || {
                 scope.spawn(move || {
                     let _ = answered.send(droppable());
                 });
                 answer.recv_timeout(STALL)
             })
-            .expect("the client's face holds its link at the first place past the dial role's");
+            .expect("the client's face holds its link at the first place");
         assert_eq!(
             dropped,
             Ok(Err(FanoutError::HeldConduit)),

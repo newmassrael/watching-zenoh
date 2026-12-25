@@ -740,9 +740,9 @@ impl InitialFinal {
     /// No place is told it, whatever else the rule holds.
     const NO_PLACE: u8 = 2;
 
-    /// Settle the rule by whether the open `listened` on a port before its first dial: the port
-    /// is then the first transport, so the dial role's link is told the Final as every other peer
-    /// link is.
+    /// Settle the rule by whether the open `listened` on a port before its first dial, or dials
+    /// nothing: the dial role's link is then not the first transport, so the link of the face at
+    /// the first place is told the Final as every other peer link is.
     #[cfg(feature = "listen")]
     pub(crate) fn past_a_listener(&mut self, listened: bool) {
         self.0 |= u8::from(listened);
@@ -9290,15 +9290,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.message_reading()
     }
 
-    // The face's one link: no build of this engine aggregates links.
+    // The face's own link's: a link that joined the face counts its own (`told::joined_loss_at`).
     #[cfg(feature = "link-facts")]
     fn link_loss(&self) -> Option<wz_runtime_coop::faces::LinkLoss> {
-        Some(wz_runtime_coop::faces::LinkLoss {
-            frames: self.actions.link_lost_frames_at(0)?,
-            messages_this_life: self.actions.link_messages_lost_at(0)?,
-            #[cfg(feature = "link-loss-detail")]
-            framed_data_this_life: self.actions.link_framed_data_lost_at(0)?,
-        })
+        Some(direct::link_loss(&self.actions.link.tx))
     }
 
     fn offer_kept(&self) {
@@ -11593,7 +11588,7 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
         let Some(faces) = shape.faces() else {
             return Err(ArenaRefused::TooLarge);
         };
-        crate::arena::FacePeers::sets_of(faces, shape.dial_role())
+        crate::arena::places_of(faces, shape.groups)
     };
     // The body starts with the rows the open and the first link write, so that they lie beside the
     // head's: the ABI's places of the session's own, the faces' claims, the admission's rows and
@@ -14406,7 +14401,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     slot,
                     // The face is made in the row by whoever took the place, which holds it then.
                     false,
-                    |set| sets.make_set(at, set, limits),
+                    |set| sets.make_set(set, limits),
                 );
             })
         }
@@ -16085,30 +16080,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         wz_session_core::link_restriction::FaceLink::UNNAMED,
                         // The dial role's face is held from the open on: no link yet.
                         true,
-                        |row| sets.make_set(0, row, limits),
+                        |row| sets.make_set(row, limits),
                     );
                 };
             // The place is the dial role's row's locked part, which its row holds from the open
-            // on: its take asks for no memory.
-            let made = (*addr_of_mut!((*at).faces)).take(0, FaceKind::Dial, make_dial);
-            debug_assert!(made.is_some(), "the dial role's place is free at the open");
-            // A walk that does not look its node up again after a loss goes on without the node,
-            // as zenoh's client does where it scouted it (`LinkLife::rest_when_lost`).
-            #[cfg(feature = "lookup-walk")]
-            if config.look_ask().is_some_and(|ask| !ask.after_loss) {
-                if let Some(place) = (*addr_of_mut!((*at).faces)).get_mut(0) {
-                    place.life.rest_when_lost();
-                }
-            }
-            // A peer or a router goes on without the node it dialled once that link was up and is
-            // lost with nothing dialled again: zenoh-pico's peer drops that peer alone and keeps
-            // its session (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-            // `// Peer will be dropped thanks to the error`), a send to no peer answered as sent
-            // (`vendor/zenoh-pico/src/transport/common/tx.c` @
-            // `} else if (!_z_transport_peer_unicast_slist_is_empty(zn->_tp._transport._unicast._peers)) {`).
-            // A client's session ends with its link, as zenoh-pico's client transport does.
-            if config.whatami != WhatAmI::Client {
-                if let Some(place) = (*addr_of_mut!((*at).faces)).get_mut(0) {
+            // on: its take asks for no memory. A session that dials nothing leaves its first place
+            // to the first face that comes.
+            if !crate::arena::TAKES_FACES || plan.peers().dial {
+                let made = (*addr_of_mut!((*at).faces)).take(0, FaceKind::Dial, make_dial);
+                debug_assert!(made.is_some(), "the dial role's place is free at the open");
+                // A peer or a router goes on without the node it dialled once that link was up and
+                // is lost with nothing dialled again: zenoh-pico's peer drops that peer alone and
+                // keeps its session (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+                // `// Peer will be dropped thanks to the error`), a send to no peer answered as
+                // sent (`vendor/zenoh-pico/src/transport/common/tx.c` @
+                // `} else if (!_z_transport_peer_unicast_slist_is_empty(zn->_tp._transport._unicast._peers)) {`).
+                // A client's session ends with its link, as zenoh-pico's client transport does.
+                let rests = config.whatami != WhatAmI::Client;
+                // A walk that does not look its node up again after a loss goes on without the
+                // node too, as zenoh's client does where it scouted it
+                // (`LinkLife::rest_when_lost`).
+                #[cfg(feature = "lookup-walk")]
+                let rests = rests || config.look_ask().is_some_and(|ask| !ask.after_loss);
+                if let Some(place) = made.filter(|_| rests) {
                     place.life.rest_when_lost();
                 }
             }
@@ -18141,8 +18135,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Where the dial role's link stands, as the life of its face's record says: what a test of
-    /// the redials reads. Read under the lock, uncounted as a take.
+    /// Where the dial role's link of a session that dials stands, as the life of its face's record
+    /// says: what a test of the redials reads. Read under the lock, uncounted as a take.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn dial_phase(&self) -> Option<wz_session_core::link_life::LinkPhase> {
         self.lock().0.faces.get(0).map(|place| place.life.phase())
@@ -26371,10 +26365,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The peer's side of the sync of a face the router holds is the router's to read, with
         // the session let go of.
         #[cfg(feature = "router")]
-        let facts = match side {
-            Some((place, ours, peer_hat)) => self.synced_where_routed(facts, place, ours, peer_hat),
-            None => facts,
-        };
+        let facts = self.synced_where_routed(facts, side);
         #[cfg(not(feature = "router"))]
         let () = side;
         // A link of a path that runs a dispatch task reports the lane's losses, read past the
@@ -26387,13 +26378,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some((row, texts, facts))
     }
 
-    /// The session's [`SessionApi::session_link_counts`]: what the engine keeps of its links as a
-    /// whole while it is open, and nothing counted once it closed.
+    /// The session's [`SessionApi::session_link_counts`], in one hold of the session, and nothing
+    /// counted once it closed. A session that routes counts its faces' links a face to a hold
+    /// (`Self::count_routed`).
     #[cfg(feature = "link-facts")]
     pub(crate) fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts {
-        let Some(counts) = self.live().map(|core| core.0.session_link_counts()) else {
-            return wz_capi_port::SessionLinkCounts::default();
-        };
+        let mut counts = wz_capi_port::SessionLinkCounts::default();
+        #[cfg(feature = "router")]
+        let routed = self.count_routed(&mut counts);
+        #[cfg(not(feature = "router"))]
+        let routed = false;
+        {
+            let Some(core) = self.live() else {
+                return wz_capi_port::SessionLinkCounts::default();
+            };
+            if !routed {
+                for face in core.0.counted_faces(&self.direct, 0) {
+                    counts.count(&face.said.0, face.links);
+                }
+            }
+            core.0.count_session(&mut counts);
+        }
         // The paths' dispatch lanes, read past the engine's lock as every task of a path is.
         #[cfg(feature = "link-dispatch")]
         let counts = wz_capi_port::SessionLinkCounts {

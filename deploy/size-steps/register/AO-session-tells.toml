@@ -10,7 +10,9 @@ owner = "ao-1222"
 # The first half of the step that leaves the dial role's row unmade in a session that dials nobody:
 # three marks of the whole session were bits of that row's word, which every turn reads. They are
 # flags of the engine now, each in the builds that use it, beside the flags it had. No page goes
-# before the second half does.
+# before the second half does. Against main d930f3885dd this step was at most +32 of nostd, over the
+# +128 of AO-face-front, pdef and api 0, and no byte of RAM. Both are owed: the finished replacement
+# brings nostd to 0 or under, and the second half, AO-dial-place, already reads -32 with both in it.
 estimate = [-64, 64]
 deletes = ["the bits, the methods and the masks of the session's three marks in a face row's word"]
 after = ["AO-face-front"]

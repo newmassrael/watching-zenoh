@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session that listens and dials nobody made a face row and a set of no rows for a dial role it does not have, and its first client took the second place. The first place is now the first face's: such a session makes no row before it takes a face, and that face lies at place 0. The listener's open is two pages less by the map of section 8.17, which is not yet a measurement of this build.
+
+What a dial role keeps, its place for the session's life and the bound of its let-go, goes by the kind of the place and no longer by its number. One count says how many places a session has, the faces' and the groups' (`arena::places_of`), where two counts told the session's places and its tables' apart. A build that takes no face beside its dial role's still reaches that row with no look. A session of groups alone keeps the first place empty, for the groups lie at fixed places from 1.
+'''
+changes = '''
+- crates/wz-runtime-coop/src/pump_rows.rs, faces.rs, transport/state.rs: the first row is made and let go of as any other, its role read of its kind
+- crates/wz-session-core/src/face_table.rs: the first free place is looked for from 0
+- crates/wz-capi-coop/src/engine.rs, engine/direct.rs, engine/faces_added.rs, engine/registry and its counted and placed sets, arena.rs, region.rs, on_use.rs: no place, row or set for a dial role that dials nobody; the bodies that told it apart are deleted
+- crates/wz-capi-coop/src/tests: the rows of sessions that dial nobody count from 0; four new tests, five that held the resting row are gone; the plan of every row lays the engine's rows, which AO-engine-rows left out of it
+- docs/size/steps/listener-face-at-open.md section 8.18, docs/c-abi-architecture.md, deploy/size-steps: the row AO-dial-place with its pending record
+'''
+verification = '''
+- At 7105f524875, main c1f7a59a090 merged: 133 named tests of wz-capi-coop passed in the form listen, group, replay-cache, host-pages, ticker, read-team, runtime-plan
+- Before that merge: 280 passed with every feature, the one that failed there corrected and passed after; one thread, 8 passed; wz-runtime-coop's face and row tests in two forms, 8 passed each
+- clippy with warnings denied, exit 0: wz-session-core, wz-runtime-coop and wz-capi-coop, default and all features, one form of wz-runtime-coop with its faces in it and two listed forms of wz-capi-coop (572ab824, 329fc648)
+- Images at 5fa37e90e71 against main c1f7a59a090, with the four steps under this one: nostd -32, pdef -112, api +32 flash, +0 RAM; ship not measured
+- Pages the open writes, release, by the print of section 8.18: the listener's face rows 6 before and 4 after, its block 25 before and 24 after in the same form, a transmit slot's front having come to lie past a page's end; the dialler's 10 before and after
+- 18 static gates exit 0
+'''
+carry = '''
+- The open's instructions are not counted.
+- A port's look makes the row of its next link before one waits, so a listener with one client holds two rows.
+- api's 32 bytes and nostd's bytes of the two steps under this one are repaid by the finished replacement; the first link's transmit slots go into the block's first run with the open's lane's table.
+'''

@@ -20,9 +20,9 @@
 //! joined links is listed a row for each, read off the face's actions under the session's lock.
 
 use super::*;
-#[cfg(feature = "link-facts")]
-use wz_runtime_coop::faces::LinkCounts;
 use wz_runtime_coop::faces::LinkWire;
+#[cfg(feature = "link-facts")]
+use wz_runtime_coop::faces::{LinkCounts, LinkLoss};
 use wz_session_core::face::{EndNames, EndpointId, LinkTexts, NumberedRow, RowTexts, TextId};
 use wz_session_core::face_plane::{Announced, Seat, UntoldChange, SEATS_PER_CELL};
 
@@ -232,6 +232,68 @@ pub(super) type SyncSide = Option<(usize, bool, Option<bool>)>;
 #[cfg(all(feature = "link-facts", not(feature = "router")))]
 pub(super) type SyncSide = ();
 
+/// A face of a link that stands, as the session counts its links (`Telling::counted_faces`).
+#[cfg(feature = "link-facts")]
+pub(super) struct CountedFace {
+    /// The face's place, past which the next is read once the session was let go of.
+    #[cfg(feature = "router")]
+    pub(super) at: usize,
+    /// How many links it has.
+    pub(super) links: usize,
+    /// What it says of each of them, but for what they lost, which is all of theirs summed, and
+    /// the session's side of their sync.
+    pub(super) said: (wz_capi_port::LinkFacts, SyncSide),
+}
+
+/// What the face `face`, which stands at place `at`, says of a link of its that lost `loss`.
+#[cfg(feature = "link-facts")]
+fn face_facts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    at: usize,
+    face: &FaceLocked<C, L, Abi>,
+    loss: Option<LinkLoss>,
+) -> Option<(wz_capi_port::LinkFacts, SyncSide)> {
+    let facts = FaceRec::facts(face)?;
+    let ours = face.replay.finished();
+    let said = wz_capi_port::LinkFacts {
+        role: facts.role(),
+        declarations_synced: wz_capi_port::LinkFacts::synced(
+            ours,
+            facts.peer_hat,
+            face.row
+                .peer
+                .remote_subscribers()
+                .initial_declarations_final(),
+        ),
+        lost_frames: loss.map(|loss| loss.frames),
+        messages_lost_this_life: loss.map(|loss| loss.messages_this_life),
+        // The lives that ended, the face's, and the one up now, its link's.
+        messages_lost_every_life: loss
+            .map(|loss| face.lost.saturating_add(loss.messages_this_life)),
+        // The session's paths are read past the engine's lock (`Session`).
+        dispatch_lost: None,
+        #[cfg(feature = "link-loss-detail")]
+        framed_data_lost_this_life: loss.map(|loss| loss.framed_data_this_life),
+    };
+    #[cfg(feature = "router")]
+    {
+        Some((said, Some((at, ours, facts.peer_hat))))
+    }
+    #[cfg(not(feature = "router"))]
+    {
+        let _ = at;
+        Some((said, ()))
+    }
+}
+
+/// What the own link of `face` lost, read through what the face's record keeps of it, with no lend
+/// of the place of its parts, which another thread may hold while it steps the link.
+#[cfg(feature = "link-facts")]
+fn own_loss<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    face: &FaceLocked<C, L, Abi>,
+) -> Option<LinkLoss> {
+    face.link.placed().and_then(LinkCounts::link_loss)
+}
+
 /// What the program is told of the faces and their peers: each face's change in the order it came,
 /// and the facts of each link.
 pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
@@ -275,12 +337,22 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         direct: &direct::DirectRows<L, C, Abi>,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts, SyncSide)>;
 
-    /// What the session counts of its links as a whole, beside any one link's facts
-    /// (`wz_capi_port::SessionApi::session_link_counts`): the unicast links that went since the
-    /// open, and the messages each group's link lost in its join's life, each group once, however
-    /// many members it has.
+    /// The faces of a link that stand at place `from` and past it, each with how many links it has
+    /// and what it says of them, for the session to count
+    /// (`wz_capi_port::SessionApi::session_link_counts`): the links the rows of
+    /// [`Self::face_link_facts_at`] are of, with no row read.
     #[cfg(feature = "link-facts")]
-    fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts;
+    fn counted_faces<'a>(
+        &'a self,
+        direct: &'a direct::DirectRows<L, C, Abi>,
+        from: usize,
+    ) -> impl Iterator<Item = CountedFace> + 'a;
+
+    /// Add to `counts` what the session counts beside its faces: the unicast links that went since
+    /// the open, and what each group's link lost in its join's life, each group once, however many
+    /// members it has.
+    #[cfg(feature = "link-facts")]
+    fn count_session(&self, counts: &mut wz_capi_port::SessionLinkCounts);
 
     /// What the link whose row names `said` said of itself as it came up, lent to `read`: read
     /// from the record of the face at the place `said` names while that face stands on the link
@@ -503,42 +575,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = self.read_row(AskedRow::Standing(at), direct)?;
         let (said, side) = match at {
             RowAt::Face(at) => {
-                let place = self.faces.face(at)?;
-                let face = place;
-                let facts = FaceRec::facts(face)?;
-                // Read through what the face's record keeps of its link, with no lend of the
-                // place of its parts, which another thread may hold while it steps the link.
-                let loss = face.link.placed().and_then(LinkCounts::link_loss);
-                let ours = face.replay.finished();
-                let said = wz_capi_port::LinkFacts {
-                    role: facts.role(),
-                    declarations_synced: wz_capi_port::LinkFacts::synced(
-                        ours,
-                        facts.peer_hat,
-                        place
-                            .row
-                            .peer
-                            .remote_subscribers()
-                            .initial_declarations_final(),
-                    ),
-                    lost_frames: loss.map(|loss| loss.frames),
-                    messages_lost_this_life: loss.map(|loss| loss.messages_this_life),
-                    // The lives that ended, the face's, and the one up now, its link's.
-                    messages_lost_every_life: loss
-                        .map(|loss| face.lost.saturating_add(loss.messages_this_life)),
-                    // The session's paths are read past the engine's lock (`Session`).
-                    dispatch_lost: None,
-                    #[cfg(feature = "link-loss-detail")]
-                    framed_data_lost_this_life: loss.map(|loss| loss.framed_data_this_life),
-                };
-                #[cfg(feature = "router")]
-                {
-                    (said, Some((at, ours, facts.peer_hat)))
-                }
-                #[cfg(not(feature = "router"))]
-                {
-                    (said, ())
-                }
+                let face = self.faces.face(at)?;
+                #[cfg(wz_face_joins)]
+                let loss = joined_loss_at(direct, at, told.row.link).or_else(|| own_loss(face));
+                #[cfg(not(wz_face_joins))]
+                let loss = own_loss(face);
+                face_facts(at, face, loss)?
             }
             // A standing row is a face's or a member's: the change of one link of a face is untold.
             #[cfg(wz_face_joins)]
@@ -565,31 +607,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "link-facts")]
-    fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts {
+    fn counted_faces<'a>(
+        &'a self,
+        direct: &'a direct::DirectRows<L, C, Abi>,
+        from: usize,
+    ) -> impl Iterator<Item = CountedFace> + 'a {
+        #[cfg(not(wz_face_joins))]
+        let _ = direct;
+        self.faces
+            .placed()
+            .filter(move |(at, _)| *at >= from)
+            .filter_map(move |(at, face)| {
+                face_row(face, false)?;
+                #[cfg(wz_face_joins)]
+                let (links, loss) = match joined_losses(direct, at) {
+                    Some((links, loss)) => (links, Some(loss)),
+                    None => (1, own_loss(face)),
+                };
+                #[cfg(not(wz_face_joins))]
+                let (links, loss) = (1, own_loss(face));
+                Some(CountedFace {
+                    #[cfg(feature = "router")]
+                    at,
+                    links,
+                    said: face_facts(at, face, loss)?,
+                })
+            })
+    }
+
+    #[cfg(feature = "link-facts")]
+    fn count_session(&self, counts: &mut wz_capi_port::SessionLinkCounts) {
+        counts.links_lost = Some(self.engine.links_lost);
+        #[cfg(feature = "link-loss-detail")]
+        {
+            counts.declared_links_lost = Some(self.engine.declared_links_lost);
+        }
         #[cfg(feature = "group")]
-        let groups_messages = groups_of(&self.faces)
-            .placed()
-            .map(|(_, group)| group.messages_lost_this_life())
-            .fold(0, u64::saturating_add);
-        // A build that joins no group: no group's link lost anything.
-        #[cfg(not(feature = "group"))]
-        let groups_messages = 0;
-        #[cfg(all(feature = "link-loss-detail", feature = "group"))]
-        let groups_framed_data = groups_of(&self.faces)
-            .placed()
-            .map(|(_, group)| group.framed_data_lost_this_life())
-            .fold(0, u64::saturating_add);
-        #[cfg(all(feature = "link-loss-detail", not(feature = "group")))]
-        let groups_framed_data = 0;
-        wz_capi_port::SessionLinkCounts {
-            links_lost: Some(self.engine.links_lost),
+        for (_, group) in groups_of(&self.faces).placed() {
+            counts.add_messages_lost(group.messages_lost_this_life());
             #[cfg(feature = "link-loss-detail")]
-            declared_links_lost: Some(self.engine.declared_links_lost),
-            groups_messages_lost_this_life: Some(groups_messages),
-            #[cfg(feature = "link-loss-detail")]
-            groups_framed_data_lost_this_life: Some(groups_framed_data),
-            // The session's paths are read past the engine's lock (`Session`).
-            dispatch_lost: None,
+            {
+                counts.framed_data_lost_this_life = counts
+                    .framed_data_lost_this_life
+                    .saturating_add(group.framed_data_lost_this_life());
+            }
         }
     }
 
@@ -768,6 +829,52 @@ fn joined_row_at<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
             FaceLinkRow::at_of_actions(actions, at, names)
         })
     }?
+}
+
+/// What link `at` of the face at `index` of the face table lost, the links counted as
+/// [`joined_row_at`] counts them; `None` for a face of its own link alone, whose record says it
+/// (`LinkCounts::link_loss`), and for one with no link `at`.
+#[cfg(all(wz_face_joins, feature = "link-facts"))]
+fn joined_loss_at<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    direct: &direct::DirectRows<L, C, Abi>,
+    index: usize,
+    at: usize,
+) -> Option<LinkLoss> {
+    let row = direct.get(index)?;
+    // SAFETY: the face at `index` of `direct` stands, read under the session's lock, which its
+    // caller holds as it reads the faces.
+    unsafe {
+        direct::DirectRow::joined_links_of(row, |actions| {
+            actions.with_link_tx_at(at, direct::link_loss)
+        })
+    }?
+}
+
+/// How many links the face at `index` of the face table has and what they lost, summed, where
+/// [`joined_loss_at`] reads them one at a time; `None` for a face of its own link alone.
+#[cfg(all(wz_face_joins, feature = "link-facts"))]
+fn joined_losses<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    direct: &direct::DirectRows<L, C, Abi>,
+    index: usize,
+) -> Option<(usize, LinkLoss)> {
+    let row = direct.get(index)?;
+    // SAFETY: the face at `index` of `direct` stands, read under the session's lock, which its
+    // caller holds as it reads the faces.
+    unsafe {
+        direct::DirectRow::joined_links_of(row, |actions| {
+            let mut links = 0usize;
+            let mut lost = LinkLoss::default();
+            while let Some(loss) = actions.with_link_tx_at(links, direct::link_loss) {
+                lost.absorb(&loss);
+                links = links.saturating_add(1);
+            }
+            (links, lost)
+        })
+    }
 }
 
 /// The links of the face at `index` of the face table, each named by its ends, where its links

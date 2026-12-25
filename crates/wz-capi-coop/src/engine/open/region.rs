@@ -427,7 +427,7 @@ pub(in crate::engine) fn lend_session<
         )
     };
     // The faces' read slots, one in each place's block, none made: made as the groups' rows are
-    // (above); the first row is the dial role's, which every table holds (`PumpRows::dial`).
+    // (above); the first row is the dial role's in a session that dials.
     // SAFETY: the blocks are the places just lent, each of `face_place` bytes, zero until a face
     // takes the place; the arena outlives the table, and the place's part is the face table's.
     #[cfg(wz_face_spans)]
@@ -570,11 +570,12 @@ pub(in crate::engine) fn lend_session<
     // as the faces made over them, which the session's state drops first.
     #[cfg(any(feature = "group", feature = "reassembly-router"))]
     let chains = unsafe { &*addr_of_mut!((*core).engine.face_chains) };
-    // The read slots and send places of the faces, the dial role's first, each with a Router of
-    // its own over the session's chain buffers (`direct::with_dial_row`).
+    // The read slots and send places of the faces, the dial role's first in a session that dials,
+    // each with a Router of its own over the session's chain buffers (`direct::with_dial_row`).
     #[cfg(wz_face_spans)]
     let faces = direct::with_dial_row::<L, C, Abi>(
         face_rows,
+        plan.peers().dial,
         #[cfg(feature = "reassembly-router")]
         policy,
         #[cfg(feature = "reassembly-router")]
@@ -644,7 +645,7 @@ mod tests {
     #[test]
     fn a_faces_table_past_its_planned_span_is_refused_before_the_take() {
         let mut plan = ArenaPlan::vacant();
-        let sets = plan.peers().sets();
+        let sets = plan.face_sets();
         plan.lay_face_rows(sets, 64);
         assert!(sets > 0, "CONTROL: the plan counts a set");
         assert_eq!(plan.session().face_rows_at().1, 64 * sets);
