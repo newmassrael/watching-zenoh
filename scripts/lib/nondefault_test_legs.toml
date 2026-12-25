@@ -8983,6 +8983,12 @@
 "wz-session-core:bounded::tests::inline_keys_give_room_of_zero_bytes:9b365678" = "wz-session-core|hook|bounded::tests::inline_keys_give_room_of_zero_bytes|"
 "wz-session-core:bounded::tests::inline_keys_give_room_of_zero_bytes:9b365678 filter-room" = ""
 
+# The tables the tests of a build that refuses growable ones (`heap-tables-refused`) are made with:
+# handles, their rows laid apart as the C library's are, so a test thread's stack holds them.
+"wz-session-core:built_tables:::fb0f64a2" = "wz-session-core|hook|built_tables::|"
+"wz-session-core:built_tables:::fb0f64a2 bounded-heapless" = ""
+"wz-session-core:built_tables:::fb0f64a2 heap-tables-refused" = ""
+
 # A table of the allocator's buffers that grow as they are written (`growing-chains`).
 "wz-session-core:byte_cells::tests:::d0d5d718" = "wz-session-core|hook|byte_cells::tests::|"
 "wz-session-core:byte_cells::tests:::d0d5d718 growing-chains" = ""
