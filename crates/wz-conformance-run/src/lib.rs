@@ -9,7 +9,7 @@
 //! run ([`Over`]). What it hands the run is its own: the clock, the place the log goes, the tap of
 //! the octets, and the [`Cancel`] that ends the run from another thread. It starts and stops the
 //! implementation and its upper tester itself. [`execute`] runs a test case whose machine the
-//! caller brings.
+//! caller brings. [`suite_revision`] names the suite the verdicts are of.
 //!
 //! # What a run ends with
 //!
@@ -65,6 +65,6 @@ pub use wz_conformance_lt::adapter::AdapterControl;
 pub use wz_conformance_lt::cancel::Cancel;
 pub use wz_conformance_lt::clock::{Clock, WallClock};
 pub use wz_conformance_lt::pixit::{ComponentEnd, TestLinkPixit};
-pub use wz_conformance_lt::tap::{Direction, Tap, TapSpan, TappedLink};
+pub use wz_conformance_lt::tap::{Carrier, Direction, Tap, TapSpan, TappedLink};
 pub use wz_conformance_suite::structure::End;
-pub use wz_conformance_suite::PicsAnswer;
+pub use wz_conformance_suite::{suite_revision, PicsAnswer};

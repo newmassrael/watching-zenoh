@@ -1936,19 +1936,16 @@ impl State {
 /// arms of upstream's one `handle_sample` would otherwise be forked again at each path:
 ///
 /// * WITH `source_info` — the SEQUENCED arm, keyed by the publisher's `(zid, eid)` and ordered
-///   by the sample's number. A zid outside `1..=16` bytes names no source
-///   ([`wz_session_core::sample::SourceInfo`]'s own contract) and takes the next arm.
+///   by the sample's number.
 /// * WITH a timestamp — the TIMESTAMPED arm
 ///   (`zenoh-ext/src/advanced_subscriber.rs` @ `} else if let Some(timestamp) = sample.timestamp() {`),
 ///   keyed by the timestamp's id and ordered by its time.
 /// * WITH neither — nothing to order by and nothing to de-duplicate against: `None`, and the
 ///   sample goes on as it came. It stays LAST: it is the fallback, not the rule.
 fn ordered_by(sample: &Delivery<'_>) -> Option<(SourceKey, u64)> {
-    let sequenced = sample
-        .source_info()
-        .and_then(|info| info.source_id().map(|id| (id, info.sn)));
-    if let Some((source, sn)) = sequenced {
-        return Some((SourceKey::Sequenced(source), u64::from(sn)));
+    if let Some(info) = sample.source_info() {
+        let (id, sn) = info.id_and_sn();
+        return Some((SourceKey::Sequenced(id), u64::from(sn)));
     }
     sample
         .timestamp_hint()

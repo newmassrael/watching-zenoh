@@ -7,6 +7,8 @@
 //! router sends goes through the other face's own send place to the client at its end, whose
 //! subscriber hears it.
 
+mod becomes;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
@@ -769,7 +771,7 @@ fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
 /// A session closed before its router is made makes none: it routes no face and holds no router
 /// of keys its open drew for it. The CONTROL is a hub of the same config left open, whose call
 /// makes its router. Turned red by a router made for a session already closed
-/// (`Session::make_router`).
+/// (`Session::make_node`).
 #[test]
 fn a_session_closed_before_its_router_is_made_makes_none() {
     each_seed(|seed| {
@@ -896,6 +898,114 @@ fn a_routing_sessions_get_refuses_a_report_of_its_links() {
             ))
         );
         assert!(reported.entries().is_empty(), "nothing noted");
+    });
+}
+
+/// A routing session refuses a set of links, a retry and the all-or-none form by name, whatever its
+/// policies say: its router sends by its own tables on every face they name, so each would be taken
+/// and kept by nothing, and what a set limits would go to the faces it leaves out. A put of each
+/// form, and a get, a subscriber, a write filter and a key on a set are refused, the get and the
+/// subscriber letting go of their callbacks in the call, and C hears no put but the CONTROL's,
+/// which states none; the CONTROL of the policies is that they are on. Turned red by a refusal that
+/// reads the policies alone (`Session::routes_its_own`), under which C hears each put.
+#[cfg(all(feature = "link-sets", feature = "query"))]
+#[test]
+fn a_routing_session_refuses_the_statements_its_router_would_not_keep() {
+    use wz_capi_port::{FanoutError, Refusal, StatementNotHonoured};
+    use wz_session_core::admission_retry::AdmissionRetry;
+    use wz_session_core::link_restriction::{LinkRestriction, DIAL_SLOTS};
+    use wz_session_core::policy::{MultiRouteAtomicTx, PublisherAdmissionRetry};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut policy = super::link_sets::sets_policy();
+        policy
+            .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+            .expect("the test build's domain holds every value");
+        policy
+            .select_multi_route_atomic_tx(MultiRouteAtomicTx::On)
+            .expect("the test build's domain holds every value");
+        assert!(
+            policy.entity_link_restriction()
+                && policy.publisher_admission_retry()
+                && policy.multi_route_atomic_tx(),
+            "CONTROL: the policies"
+        );
+        let (hub, hub_at) = handed_hub(
+            &sim,
+            sim.open_ip_keyed(hub_host(), node_config(), policy, crate::OpenKeyIds::none())
+                .expect("the node opens"),
+        );
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+        let at_c = hearing(&c, KEY);
+        sim.turns_to_rest();
+        // The hub dials nothing, so no face of it is one of the set.
+        let away = LinkRestriction::only([DIAL_SLOTS.start]).expect("one slot");
+        let refused = Refusal::NotHonoured(StatementNotHonoured::Links);
+
+        let put = PublishOptions::put().with_locality(Locality::Remote);
+        let retry = AdmissionRetry::new(1, 0).expect("one more pass");
+        for (stated, why) in [
+            (put.clone().with_links(away), StatementNotHonoured::Links),
+            (
+                put.clone().with_admission_retry(retry),
+                StatementNotHonoured::AdmissionRetry,
+            ),
+            (put.clone().with_atomic_tx(), StatementNotHonoured::AtomicTx),
+        ] {
+            assert_eq!(
+                hub.publish_on_wire_all(KEY, &WireKey::literal(), b"stated", &stated),
+                Err(FanoutError::NotHonoured(why))
+            );
+        }
+        let opts = super::get::remote_get().with_links(away);
+        let (asked, leg) = super::get::ask(&*hub, KEY, &opts, None);
+        assert_eq!(asked, Err(refused));
+        assert!(leg.lock().unwrap().ended, "the get let go of its callback");
+        let held = Arc::new(());
+        let kept = held.clone();
+        assert_eq!(
+            hub.declare_entity_on_link_set(
+                KEY,
+                WireKey::literal(),
+                away,
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let _ = &kept;
+                    }),
+                ),
+            )
+            .map(|declared| declared.id),
+            Err(refused)
+        );
+        assert_eq!(Arc::strong_count(&held), 1, "the subscriber let go of its");
+        let filter = filtering(&hub, FilterPlane::Subscribers, Locality::Remote);
+        assert_eq!(hub.limit_write_filter_links(filter, away), Err(refused));
+        assert_eq!(
+            hub.declare_write_filter_on_link_set(
+                wz_capi_port::FilterOrder {
+                    plane: FilterPlane::Subscribers,
+                    keyexpr: KEY,
+                    wire: &WireKey::literal(),
+                    ask: None,
+                    destination: Locality::Remote,
+                    schema: None,
+                },
+                away
+            )
+            .map(|declared| declared.id),
+            Err(refused)
+        );
+        assert_eq!(hub.acquire_keyexpr_on(KEY, away).map(|_| ()), Err(refused));
+
+        hub.publish_on_wire_all(KEY, &WireKey::literal(), b"every", &put)
+            .expect("CONTROL: a put that states none is sent");
+        sim.turns_until("C to hear the put that states none", || {
+            heard(&at_c).iter().any(|got| got == b"every")
+        });
+        assert_eq!(heard(&at_c), [b"every".to_vec()], "a refused put");
     });
 }
 
@@ -2151,7 +2261,7 @@ mod routed_queries {
             let answered = hub.reply_query(
                 row,
                 "demo/asked/kept",
-                &AnswerParts::keyed("demo/asked/kept", b"kept").into(),
+                &(&AnswerParts::keyed("demo/asked/kept", b"kept")).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             );
             assert_eq!(answered, Ok(()), "a kept query is answered");
@@ -2800,7 +2910,7 @@ mod routed_queries {
             let answered = c.reply_query(
                 row,
                 "demo/asked/kept",
-                &AnswerParts::keyed("demo/asked/kept", b"kept").into(),
+                &(&AnswerParts::keyed("demo/asked/kept", b"kept")).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             );
             assert_eq!(answered, Ok(()), "a kept query is answered");
@@ -2829,7 +2939,7 @@ mod routed_queries {
                 c.reply_query(
                     row,
                     "demo/asked/kept",
-                    &AnswerParts::keyed("demo/asked/kept", b"kept").into(),
+                    &(&AnswerParts::keyed("demo/asked/kept", b"kept")).into(),
                     wz_session_core::query_sink::ReplyFrom::default(),
                 ),
                 Err(ReplyError::NoQuery),

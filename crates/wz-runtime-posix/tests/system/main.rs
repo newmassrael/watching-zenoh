@@ -4,9 +4,6 @@
 //! The tests of this crate whose subject is the host itself, as one executable: what the kernel says
 //! of the sockets opened here, how its waits end, and the process's clock and entropy. A test of a
 //! file is `files::<name>::<test>`.
-//!
-//! In the builds whose sockets name what a wait is made on, the heap profile's; no other build has
-//! another host under it.
 
-#[cfg(all(any(unix, windows), feature = "alloc", not(feature = "session-slot")))]
+#[cfg(any(unix, windows))]
 mod files;

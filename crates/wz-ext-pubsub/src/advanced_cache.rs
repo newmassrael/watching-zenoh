@@ -846,7 +846,7 @@ fn held_matches<F: TimeFilter>(
     sn_range: Option<(Option<u32>, Option<u32>)>,
     time_range: Option<&F::Range>,
 ) -> bool {
-    sample_matches_sn(held.source_info.map(|si| si.sn), sn_range)
+    sample_matches_sn(held.source_info.map(SourceRef::sn), sn_range)
         && held.timestamp.map_or(time_range.is_none(), |(time, _)| {
             time_range.is_none_or(|range| F::contains(range, time))
         })

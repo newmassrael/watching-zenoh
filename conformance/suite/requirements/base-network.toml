@@ -320,11 +320,13 @@ binds = "both"
 text = '''
 A subscriber, queryable or token undeclaration carries the entity id it undeclares, and may carry
 the wire expression extension, id 0x0f, a byte sequence with M = 1, whose bytes are one byte of
-flags (bit 0 N, bit 1 M), a key scope and, when N is set, a key suffix.
+flags (bit 0 N, bit 1 M), a key scope and, when N is set, a key suffix. An extension of the scope 0
+with no suffix names no key: it says no more than the entity id does.
 '''
 sources = [
     '`commons/zenoh-protocol/src/network/declare.rs` @ `/// |Z|X|X|  U_SUB  |`',
     '`commons/zenoh-protocol/src/network/declare.rs` @ `pub type WireExprExt = zextzbuf!(0x0f, true);`',
+    '`zenoh/src/api/session.rs` @ `} else if m.ext_wire_expr.wire_expr != WireExpr::empty() {`',
 ]
 
 [[requirement]]

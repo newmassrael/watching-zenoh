@@ -38,9 +38,10 @@
 //!
 //! ## A session opened as a router
 //!
-//! A session opened as a router (`router-node`) routes between its own faces, so a statement is
-//! carried there as on any session: there is no node apart from the session for a call to be
-//! refused by.
+//! A session opened as a router (`router-node`) sends its puts and gets by its router's tables, on
+//! every face they name, which limit nothing to a set of links, try nothing again and promise room
+//! for nothing. A stated set of links, a retry and the all-or-none form are refused there with
+//! `Z_EUNAVAILABLE`, whatever the policies say; a target node is carried as on any session.
 
 use std::ffi::c_char;
 

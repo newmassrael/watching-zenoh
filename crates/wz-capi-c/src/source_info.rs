@@ -86,21 +86,20 @@ impl z_source_info_t {
         let mut zid = [0u8; Z_ID_SIZE];
         // The wire form strips trailing zeros; re-pad LEFT-aligned, the same
         // convention `z_timestamp_t::_id` follows.
-        let prefix = info.zid_prefix();
+        let prefix = info.zid();
         let n = prefix.len().min(Z_ID_SIZE);
         zid[..n].copy_from_slice(&prefix[..n]);
         Self {
             zid,
-            eid: info.eid,
-            sn: info.sn,
+            eid: info.eid(),
+            sn: info.sn(),
         }
     }
 
     /// The runtime form, or `None` for an all-zero zid.
     ///
-    /// An all-zero zid is not a source: `SourceInfo::default()` uses
-    /// `zid_len = 0` as exactly that sentinel, and a caller who zeroed the
-    /// struct rather than filling it means "none".
+    /// An all-zero zid is not a source: a caller who zeroed the struct rather
+    /// than filling it means "none".
     pub(crate) fn to_runtime(self) -> Option<SourceInfo> {
         let len = self.zid.iter().rposition(|b| *b != 0).map(|i| i + 1)?;
         Some(SourceInfo::new(&self.zid[..len], self.eid, self.sn))
@@ -202,9 +201,7 @@ mod tests {
         let info = SourceInfo::new(&[1, 2, 3, 4], 7, 99);
         let c = z_source_info_t::from_runtime(&info);
         let back = c.to_runtime().expect("a non-zero zid is a source");
-        assert_eq!(back.zid_prefix(), &[1, 2, 3, 4]);
-        assert_eq!(back.eid, 7);
-        assert_eq!(back.sn, 99);
+        assert_eq!(back, info);
     }
 
     /// An all-zero value is ABSENCE, not a source with a zero zid.
@@ -223,9 +220,7 @@ mod tests {
             sn: 2,
         };
         assert_eq!(
-            tail.to_runtime()
-                .expect("a one-byte zid is a source")
-                .zid_prefix(),
+            tail.to_runtime().expect("a one-byte zid is a source").zid(),
             &[9]
         );
     }

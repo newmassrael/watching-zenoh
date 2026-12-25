@@ -769,9 +769,9 @@ impl QueryBuilder {
             // The full-entry source_info SSOT (header ENC_ZBUF|0x01 +
             // ExtZbuf wrap); the Z bit is applied in the finalize loop.
             query_exts.push(crate::source_info_ext::encode_source_info_ext_entry(
-                si.zid_prefix(),
-                si.eid,
-                si.sn,
+                si.zid(),
+                si.eid(),
+                si.sn(),
             )?);
         }
         #[cfg(feature = "query-attachment")]
