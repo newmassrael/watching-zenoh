@@ -406,18 +406,14 @@ fn render(kind: Kind, bytes: &[u8]) -> String {
         Kind::FloatLe(_) | Kind::FloatBe(_) => {
             format!("{}", f64::from_bits(read_unsigned(kind, bytes)))
         }
-        Kind::Bytes(_) | Kind::Rest => hex(bytes),
+        // Lowercase, no separator: the spelling the rest of this crate's documents
+        // use for an opaque run.
+        Kind::Bytes(_) | Kind::Rest => {
+            let mut out = String::new();
+            wz_session_core::doc_out::hex_onto(bytes, &mut out);
+            out
+        }
     }
-}
-
-/// Raw bytes, lowercase, no separator -- the spelling the rest of this crate's
-/// documents already use for an opaque run.
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
 }
 
 impl PayloadFormat for DescribedFormat {
