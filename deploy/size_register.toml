@@ -988,6 +988,10 @@ path = "docs/size/steps/tables-at-open.md"
 about = "ALLOC-open: the tables' memory at the open and at no other moment, the on-use form retired (replacement ALLOC-open)"
 
 [[document]]
+path = "docs/size/steps/one-declaration-take.md"
+about = "OD: a program's declaration in one body and one take of its session, its cells and its four steps (replacement OD)"
+
+[[document]]
 path = "docs/size/steps/get.md"
 about = "GET: one get by instructions beside zenoh-pico's, layer by layer, what the run left unclassified and the steps that close it (replacement GET)"
 

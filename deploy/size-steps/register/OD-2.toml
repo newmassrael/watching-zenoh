@@ -1,0 +1,13 @@
+title = "a declaration told to no one while no face is up, and one memo of a let go"
+design = "docs/size/steps/one-declaration-take.md"
+section = "3"
+status = "branch"
+branch = "one-declaration-1225"
+change = "Id27ffbd8b20f9d67ea068d6fc8e908727c8ab33b"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-declaration-1225"
+# Step 2 of 4 of the replacement OD: about 490 instructions of each declaration made before a peer is
+# up (an estimate, not a reading). With a face up it moves nothing but the memo.
+deletes = ["EngineCell::verdicts_at", "EngineHalf::publish_verdicts_at"]
+after = ["OD-1"]
