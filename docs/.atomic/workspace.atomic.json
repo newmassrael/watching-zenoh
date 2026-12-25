@@ -16229,6 +16229,53 @@
         "TP-ROUTE-1 and 2 wait for a second component in the interpreter, TP-JOIN-1 and 2 for a multicast link of the lower tester",
         "an InitAck that sets the extension flag and holds no extension has no purpose of its own; a run that meets one ends with the verdict error"
       ]
+    },
+    "Round 7504": {
+      "decision_summary": "The gate that holds main's counts took up to 59 s of a submission. A change of any gate of tools/wz-verify made every count be made again, and each tree whose crates moved was parsed whole, on both sides of the comparison. A count is kept by the sources of its own gate now, and what the grammar reads of a file by the file's content.",
+      "changes_bullets": [
+        "What a gate said and counted is kept by the digest of its own file, the files every gate shares and the gates and crates its code names (code.rs), in place of all the sources of the binary: 167 of 175 gates have fewer than a tenth of the others among them.",
+        "The items and shapes of each Rust file are kept by its blob id and the reader's code (readings.rs), so counts, a gate's base and a single gate parse the files a tree moved and no other.",
+        "wz-verify counts lists a tree once for every count asked of it.",
+        "A submission names each part of a passing gate that took a second or more."
+      ],
+      "verification_bullets": [
+        "With every count to be made again the gate takes 14.2 s where it took 32.8 s, on a workstation at a load of 28 to 40; the first count, which reads every type of the tree, takes 3.6 s in place of 16.6 s, and naming what the counts read 0.6 s in place of 4.3 s.",
+        "The tests of code, counts, kept, gates, brings and base_tree of wz-verify and of readings and tree of wz-corpus pass, and clippy of both crates.",
+        "Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "What is kept of the files takes 164 MB for one version of the reader, and the store lets the least used go.",
+        "A change of the reader, of the lock or of a file every gate shares makes every count be made again.",
+        "The selftest of land_preflight.py takes near two minutes where its source changed, and the legs and scopes gates near 20 s each."
+      ]
+    },
+    "Round 7505": {
+      "decision_summary": "A landing that changes only the ledger asked again for every leg of Layer C1bnl and every unit of the interpreter's lane, 1,260 of 1,546 units, because each unit was keyed by files other units read: the planners, the census of the leg table, the resolver of the C library's profile, and whatever another leg's package names outside the crates. Each unit is now run by a program that names what that unit reads, and its key keeps a file outside the packages only when its own build or the lane itself names it. A part of a lane that runs a ported gate is also keyed by that gate's port, which it was not before.",
+      "changes_bullets": [
+        "scripts/lib/leg_run.py, leg_table.py, run_tests.py and miri_units.py: programs for running a leg, printing the leg table, running one cargo test under the run lock, and resolving the interpreter's units",
+        "scripts/lib/nondefault-tests-census.sh, verify-units.sh and scripts/verify-miri.sh: the census and the interpreter's lane out of the scripts every leg and unit ran",
+        "scripts/lib/lane_digest.py: a leg, a verify unit and a crate part keep the lane's own files and the ports of the gates the lane runs, and no file another package names",
+        "scripts/lib/nondefault_legs.py: a part reads no table of weights, which deal legs to shards and judge none",
+        "nondefault-tests-gate.sh refuses an unknown mode with exit 2, where it ran the hook legs before"
+      ],
+      "verification_bullets": [
+        "lane_digest.py --select over the same three landings, before and after: ledger only 1,546 to 285, a script 1,589 to 328, one crate file 2,562 to 979; measured at 4d2829ea450, the key code is the same at the tip",
+        "lane_digest selftest 572 cases; taking the leg rule, the verify rule or the port rule out turned its cases red, each alone",
+        "wz-verify clippy with -D warnings ended 0; tests of the changed gate ports 110 and 9 passed",
+        "land_preflight.py --tip at 2437312d287 onto 4a9917615fb ended 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no lane and none of the split shell scripts was run whole before the landing: the first run of Layers C1bnl, C1cn and Vmiri answers for them",
+        "scripts/lib/tool_budgets.toml is whole in every unit's key, and moved in 16 of 823 landings of four days",
+        "the shared modules of the gates' binary are in no crate part's key",
+        "docs/agent-reference.md and docs/design/nondefault-build-once.md still say artifact_reap.py run-tests"
+      ]
     }
   },
   "inventory_entries": {
