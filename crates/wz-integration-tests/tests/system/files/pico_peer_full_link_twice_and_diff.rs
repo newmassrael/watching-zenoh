@@ -7,9 +7,11 @@
 //! One C program per library opens a session of mode peer to this test, which answers the handshake
 //! and then reads nothing. The puts are more than the kernel's buffers of the two ends of a loopback
 //! connection take. zenoh-pico's never wait, so this test reads once they have all returned; wz's
-//! wait for the link, so it reads once no more of them return, within the time a put waits.
+//! wait for the link, so it reads once no more of them return, within the time a put waits, past
+//! which the session gives its link up: a third of the ten seconds of zenoh-pico's lease.
 
-use std::net::TcpListener;
+use std::io::{ErrorKind, Read as _};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -22,7 +24,7 @@ use wz_integration_tests::common::{
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
 use super::one_dialled_peer::session_of;
-use super::pico_close_unread_twice_and_diff::{read_to_its_end, says};
+use super::pico_close_unread_twice_and_diff::says;
 use super::pico_node_lists_twice_and_diff::compiled;
 
 /// How many puts the program makes, of 512 bytes each: twenty megabytes, past the most the kernel
@@ -102,6 +104,20 @@ fn numbers(stream: &[u8]) -> Vec<usize> {
         .collect()
 }
 
+/// All that is left of the stream of `link`, up to its end or its reset, read as fast as it comes: a
+/// peer that reads slowly keeps a put waiting past its time.
+fn rest_of(link: &mut TcpStream) -> Vec<u8> {
+    link.set_read_timeout(Some(Duration::from_secs(60)))
+        .expect("a link that is asked for so long");
+    let mut stream = Vec::new();
+    match link.read_to_end(&mut stream) {
+        Ok(_) => {}
+        Err(why) if why.kind() == ErrorKind::ConnectionReset => {}
+        Err(why) => panic!("the program's stream does not read: {why}"),
+    }
+    stream
+}
+
 /// What the program at `exe` was answered, and what its peer, which reads as `reads` says, heard.
 fn heard(exe: &Path, reads: Reads) -> Puts {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
@@ -139,7 +155,7 @@ fn heard(exe: &Path, reads: Reads) -> Puts {
             });
         }
     }
-    let numbers = numbers(&read_to_its_end(&mut link));
+    let numbers = numbers(&rest_of(&mut link));
     drop(link);
     let status = until("the program's end", || {
         program
