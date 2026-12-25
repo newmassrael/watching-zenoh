@@ -228,6 +228,22 @@ impl Laid {
     }
 }
 
+/// The place `at`, made for an `S`, as one of a `D` no longer and no more aligned: a `D` of the
+/// same type but for its lifetimes, say, whose place is kept past the borrows its value is of.
+#[inline(always)]
+pub fn place_within<S, D>(at: &mut core::mem::MaybeUninit<S>) -> &mut core::mem::MaybeUninit<D> {
+    const {
+        assert!(
+            core::mem::size_of::<D>() <= core::mem::size_of::<S>()
+                && core::mem::align_of::<D>() <= core::mem::align_of::<S>(),
+            "the place does not hold the value"
+        )
+    };
+    // SAFETY: as long and as aligned as the check above says, borrowed for as long as `at` is, and
+    // neither place promises that a value lies there.
+    unsafe { &mut *core::ptr::from_mut(at).cast() }
+}
+
 /// A place that holds nothing yet, lent to the making of a value that is to lie there (a link's
 /// records in its owner's row, a link's parameters in its kernel), which writes it whole there
 /// ([`Self::write`]) rather than handing it back by value through its frames.
@@ -708,6 +724,16 @@ mod tests {
         let place =
             unsafe { &mut *core::ptr::addr_of_mut!((*at).1).cast::<core::mem::MaybeUninit<u32>>() };
         assert_eq!(made_around(at, ValuePlace::new(place).write(6)), (7, 7));
+    }
+
+    /// A place made for one value holds a shorter one, where it lies. Turned red by a place of
+    /// another address.
+    #[test]
+    fn a_place_holds_a_value_no_longer_than_the_one_it_was_made_for() {
+        let mut place = core::mem::MaybeUninit::<[u64; 2]>::uninit();
+        let at = place.as_ptr() as usize;
+        let written = ValuePlace::new(place_within::<_, u32>(&mut place)).write(7);
+        assert_eq!((*written, written.lies_at().as_ptr() as usize), (7, at));
     }
 
     /// A value written at its place leaves it once: taken, or moved to where it stays, it is

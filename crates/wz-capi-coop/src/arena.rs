@@ -3982,6 +3982,20 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
+    /// How far into the arena the bytes of the first link's receive buffer lie, past the head that
+    /// counts its holders, and how many there are: nothing is read into them before the session
+    /// opens a link. `None` for a plan that lays out no link's buffers.
+    #[cfg(all(wz_open_ahead, wz_links_lent))]
+    pub(crate) const fn first_receive_buffer(&self) -> Option<(usize, usize)> {
+        if self.transport.rx_buffers == 0 {
+            return None;
+        }
+        Some((
+            self.head as usize + self.transport.rx_at.offset() + CELL_HEAD,
+            self.transport.rx_bytes(),
+        ))
+    }
+
     /// How far into the arena the first receive buffer and the first transmit slot lie.
     #[cfg(all(test, feature = "std", feature = "host-pages", wz_links_lent))]
     pub(crate) fn link_buffers_at(&self) -> (usize, usize) {

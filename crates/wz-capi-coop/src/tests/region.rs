@@ -158,7 +158,8 @@ fn opened_ahead(
     };
     let rows = IpEngine::ahead_rows(&guessed.limits).expect("a build that takes blocks ahead");
     let own = region(&config());
-    let mut ahead = IpEngine::take_ahead(&over(region(guessed)), rows);
+    let mut ahead: Option<crate::open_ahead::OpenAhead<()>> =
+        IpEngine::take_ahead(&over(region(guessed)), rows);
     assert!(ahead.is_some(), "a memory of pages gives one");
     let engine = crate::open_ahead::read_into(&mut ahead, |places| {
         config().open_read_to(places, |input| {
@@ -197,6 +198,78 @@ fn a_session_lies_in_the_block_its_config_was_read_into() {
     );
     drop(engine);
     assert_eq!(PAGES.0.counts(), (1, 1));
+}
+
+/// What an open holds beside its config while it assembles the session lies in the block it took,
+/// where the session's first link reads into, and leaves it zero before the session opens a link;
+/// a room longer than that buffer lies in a frame, and the config in the block still. Turned red by
+/// a room in a frame where the buffer holds it, by one that runs past the buffer, or by a buffer the
+/// links are lent with what the open held in it.
+#[cfg(wz_open_ahead)]
+#[test]
+fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
+    use super::CatchAll;
+    use crate::open_ahead::{read_into, OpenAhead};
+    use core::mem::MaybeUninit;
+
+    static PAGES: Paged = Paged(Counted::new());
+    /// Whether the room of an open lay in its block, and whether its bytes were zero once the open
+    /// was assembled.
+    fn held<const BYTES: usize>(seed: u64) -> (bool, bool) {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let region: &'static ShapeRegion = Box::leak(Box::new(
+            IpEngine::open_region(region_of(&sim.config()), HeldPlaces::NONE)
+                .expect("the engine's places lay out"),
+        ));
+        let over = || OpenStorage {
+            memory: &PAGES,
+            plan: PlanFrom::Regions {
+                regions: region,
+                at: 0,
+            },
+        };
+        let rows = IpEngine::ahead_rows(&sim.config().limits).expect("a build that takes blocks");
+        let mut ahead: Option<OpenAhead<[MaybeUninit<u8>; BYTES]>> =
+            IpEngine::take_ahead(&over(), rows);
+        assert!(ahead.is_some(), "a memory of pages gives one");
+        let block = PAGES.0.at.load(Ordering::SeqCst) as usize;
+        let block = block..block + PAGES.0.last.load(Ordering::SeqCst);
+        let mut room_at = None;
+        let engine = read_into(&mut ahead, |places| {
+            let limits_at = places.limits.as_ptr() as usize;
+            assert!(block.contains(&limits_at), "CONTROL: the limits do");
+            let room: *mut [MaybeUninit<u8>; BYTES] = places.room.as_mut_ptr();
+            // SAFETY: the place of the room, as long.
+            unsafe { room.cast::<u8>().write_bytes(0xa5, BYTES) };
+            room_at = Some(room.cast::<u8>());
+            sim.config().open_read_to(places, |input| {
+                IpEngine::assemble(
+                    sim.ip_links(SESSION_HOST),
+                    sim.clock(),
+                    sim.entropy(),
+                    input,
+                    wz_session_core::policy::SessionPolicy::defaults(),
+                    crate::OpenKeyIds::none(),
+                    over(),
+                )
+            })
+        })
+        .expect("the session is assembled");
+        let room_at = room_at.expect("the config was read");
+        let within = block.contains(&(room_at as usize));
+        // SAFETY: bytes of the block, which the session holds, read before it opens a link.
+        let zero = within
+            && unsafe { core::slice::from_raw_parts(room_at, BYTES) }
+                .iter()
+                .all(|byte| *byte == 0);
+        drop(IpEngine::open_assembled(engine).expect("the session opens"));
+        (within, zero)
+    }
+    let lent = cfg!(wz_links_lent);
+    assert_eq!(held::<256>(0x5eed_9e67), (lent, lent));
+    const PAST: usize = 1 << 18;
+    assert_eq!(held::<PAST>(0x5eed_9e68), (false, false));
 }
 
 /// A session of another size than the block its open took ahead opens in a memory with room for one
