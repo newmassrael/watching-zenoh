@@ -225,7 +225,7 @@ fn init_syn(zid: u8) -> [u8; 9] {
 fn waiting(stream: &SimStream) -> usize {
     let mut buf = [0u8; 256];
     let mut read = 0;
-    while let Ok(Some(n @ 1..)) = stream.try_read(&mut buf) {
+    while let Ok(Some(n @ 1..)) = stream.read_now(&mut buf) {
         read += n;
     }
     read
