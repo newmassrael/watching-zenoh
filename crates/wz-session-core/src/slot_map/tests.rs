@@ -2225,7 +2225,7 @@ fn an_emptied_chain_table_hands_its_slots_out_from_the_first() {
     let take = |rows: u16| {
         (0..rows)
             .map(|_| chain.take(ROW).expect("a slot"))
-            .collect::<Vec<_>>()
+            .collect::<std::vec::Vec<_>>()
     };
     let release = |at: u16| {
         // SAFETY: the row is held, holds no item, and no chain links to it.
