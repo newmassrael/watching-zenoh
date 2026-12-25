@@ -7,15 +7,15 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use pairs::{wait, wake_one};
 use timespec::timespec_of;
+use waits_on_pairs::{wait, wake_one};
 #[cfg(target_vendor = "apple")]
 use wz_host_sync::monotonic_ns;
 
-#[path = "../../../src/unix/pairs.rs"]
-mod pairs;
 #[path = "../../../src/unix/timespec.rs"]
 mod timespec;
+#[path = "../../../src/unix/pairs.rs"]
+mod waits_on_pairs;
 
 /// A word that no longer reads the value is not waited on, and one another thread changes and wakes
 /// ends the wait: two threads hand one word to and fro, each asleep on it until the other's turn ends,
