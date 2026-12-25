@@ -80,7 +80,9 @@ use crate::bounded::{
 use crate::caps;
 use crate::declare_form::RetractionKey;
 use crate::key_gate::{ClassId, KeyGate};
-use crate::keyexpr_match::{keyexpr_intersects, keyexpr_intersects_asked, AskedKey, KeyFacts};
+use crate::keyexpr_match::{
+    keyexpr_intersects, keyexpr_intersects_asked, keyexpr_intersects_known, AskedKey, KeyFacts,
+};
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
@@ -2657,6 +2659,14 @@ pub const WRITE_FILTERS_KEEP_PEERS: bool = cfg!(any(
     feature = "carries-local-queryable"
 ));
 
+/// Whether this build carries the session's own delivery to its entities of either plane, without
+/// which no answer of a write filter reads them ([`SessionTables::judge_filter`]) and none is worth
+/// keeping.
+pub const OWN_COUNTED: bool = cfg!(any(
+    feature = "carries-local-subscriber",
+    feature = "carries-local-queryable"
+));
+
 /// Whether a write filter counts the session's own entities: what its declaration asked, kept
 /// only where the build carries the session's own delivery to the entities of the filter's plane
 /// (`carries-local-subscriber`, `carries-local-queryable`). Elsewhere nothing the session sends
@@ -2750,6 +2760,10 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// nothing, or nothing.
     named: FilterName,
     key: Key,
+    /// Whether a declaration on the very key met it once, by which the key is one the matchers take
+    /// ([`KeyFacts::is_key`]): every other on it meets it too, with neither text read
+    /// ([`Self::meets`]).
+    meets_itself: Cell<bool>,
     /// The declaration the entity's key is named by, which the row holds as an entity's row holds
     /// its own ([`EntityKey::named`]), so the entity keeps no hold of its key; `None` for none.
     own: Option<KeyexprHandle>,
@@ -2984,6 +2998,21 @@ impl KeyexprRef {
 }
 
 impl<Key: KeyBacking> WriteFilterRow<Key> {
+    /// Whether the key `key` of a peer's declaration meets the filter's: one on the filter's own key
+    /// is asked once, and answered by the compare of the two texts from then on.
+    fn meets(&self, key: &str) -> bool {
+        let own = text(&self.key);
+        let same = own == key;
+        if same && self.meets_itself.get() {
+            return true;
+        }
+        let met = keyexpr_intersects(own, key);
+        if same {
+            self.meets_itself.set(met);
+        }
+        met
+    }
+
     /// What it counts.
     pub fn plane(&self) -> Plane {
         self.plane
@@ -4759,13 +4788,65 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
 }
 
 /// Which ids a key expression declaration of the session's own may take
-/// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or a caller's rule of its
-/// own, one type for every caller of the engine so the key step is one body whichever asks it.
+/// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or [`OwnIds`], one type for
+/// every caller of the engine so the key step is one body whichever asks it.
 pub trait KeyIdRule {
     /// The first id from `from` on, never 0, that a declaration may take; `None` when it may take
     /// none up to the last. One question however many ids lie refused in a row, as a dictionary's
     /// do from 1 on.
     fn next_from(&self, from: ExprId) -> Option<ExprId>;
+
+    /// The id a declaration of `key` takes where no declaration stands under it, which no
+    /// declaration of another key takes: none unless the rule names one.
+    fn own_id(&self, _key: &str) -> Option<ExprId> {
+        None
+    }
+}
+
+/// The ids a key expression declaration of a session's own may take beside the key ids its
+/// deployment shares: a key of the dictionary the dictionary's own id for it, which names that key
+/// in this session's space too, and any other key none of the dictionary's. So an id alone says
+/// whether a declaration was of a key of the dictionary, which is what a link of the `shared` form
+/// sends no retraction by (`LinkKeys::withholds_retraction`).
+#[derive(Clone, Copy)]
+pub struct OwnIds<'a> {
+    #[cfg(feature = "shared-key-ids")]
+    shared: Option<&'a crate::shared_key_ids::KeyIds>,
+    #[cfg(not(feature = "shared-key-ids"))]
+    shared: core::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> OwnIds<'a> {
+    /// Beside the dictionary `ids`, `None` for a session that holds none.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn beside(ids: Option<&'a crate::shared_key_ids::KeyIds>) -> Self {
+        Self { shared: ids }
+    }
+
+    /// Of a session that holds no dictionary: any id.
+    pub fn any() -> Self {
+        Self {
+            #[cfg(feature = "shared-key-ids")]
+            shared: None,
+            #[cfg(not(feature = "shared-key-ids"))]
+            shared: core::marker::PhantomData,
+        }
+    }
+}
+
+impl KeyIdRule for OwnIds<'_> {
+    fn next_from(&self, from: ExprId) -> Option<ExprId> {
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(ids) = self.shared {
+            return ids.next_free_id(from);
+        }
+        Some(from)
+    }
+
+    #[cfg(feature = "shared-key-ids")]
+    fn own_id(&self, key: &str) -> Option<ExprId> {
+        self.shared.and_then(|ids| ids.id_of(key))
+    }
 }
 
 impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
@@ -5723,7 +5804,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
         let table = self.address();
         let kept = KeyMaker::key_found(&self.keys, lookup).map_err(unkept)?;
-        let id = self.mint_expr(usable).ok_or(RegisterError::IdsExhausted)?;
+        let id = self
+            .mint_expr(key, usable)
+            .ok_or(RegisterError::IdsExhausted)?;
         // The first hold is taken on the row where it is put, with no second look at the table.
         let lend = self.keyexprs_lend();
         let vacant = self
@@ -6111,11 +6194,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The next key expression id: from 1, past any still declared, any `usable` refuses and any
-    /// of the build's table, which every node holds declared already; `None` when every id is one
-    /// of those. The rows are searched for the id only once ids are minted again: two keys share
-    /// none before then.
-    fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
+    /// The id of a declaration of `key`: the one `usable` names for it while no declaration stands
+    /// under that, and the next otherwise: from 1, past any still declared, any `usable` refuses
+    /// and any of the build's table, which every node holds declared already; `None` when every id
+    /// is one of those. The rows are searched for the next id only once ids are minted again: two
+    /// keys share none before then.
+    fn mint_expr(&mut self, key: &str, usable: impl KeyIdRule) -> Option<ExprId> {
+        let own = usable.own_id(key);
+        if let Some(id) = own.filter(|id| keyexpr_row_by_id(self.keyexprs(), *id).is_none()) {
+            return Some(id);
+        }
         // Every id once, those `usable` passes at once among them.
         let mut left = usize::from(ExprId::MAX).saturating_add(1);
         while left != 0 {
@@ -7240,6 +7328,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 FilterNumber::Quiet => FilterName::Quiet,
             },
             key: key.key,
+            meets_itself: Cell::new(false),
             own: key.prefix,
             count_local: Cell::new(CountsOwn::new(plane, count_local)),
             #[cfg(any(
@@ -7439,7 +7528,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 && match plane {
                     Plane::Subscribers => {
                         row.callback.samples().is_some()
-                            && keyexpr_intersects(text(&row.key.key), key)
+                            && keyexpr_intersects_known(text(&row.key.key), row.facts, key)
                     }
                     Plane::Queryables { complete_required } => {
                         row.callback.queries().is_some()
@@ -7493,33 +7582,35 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> bool {
         let key = text(&row.key);
         let node = row.node();
-        // A write addressed to one node reaches none of the session's own subscribers.
-        let entity_local = |tables: &Self| {
-            node.is_none() && row.count_local() && tables.local_declares(row.plane, key)
-        };
-        // A listener on a key reads what zenoh's matching status reads: the session's own
-        // entities whatever their origin, and the peers' only where it counts them. An entity's
-        // filter counts the peers' unless the entity sends to its own session alone.
+        // A listener on a key counts the peers only where it says so; an entity's filter counts them
+        // unless the entity sends to its own session alone.
         #[cfg(feature = "key-matching-listener")]
-        let (local, asks_peers, on_key) = match row.owner {
-            FilterOwner::KeyListener { peers: counted } => (
-                row.count_local() && self.local_matches(row.plane, key),
-                counted,
-                true,
-            ),
-            FilterOwner::Entity => (entity_local(self), row.counts_peers(), false),
+        let (asks_peers, on_key) = match row.owner {
+            FilterOwner::KeyListener { peers: counted } => (counted, true),
+            FilterOwner::Entity => (row.counts_peers(), false),
             #[cfg(feature = "declaration-aggregation")]
-            FilterOwner::Aggregate => (false, true, false),
+            FilterOwner::Aggregate => (true, false),
         };
         #[cfg(not(feature = "key-matching-listener"))]
-        let (local, asks_peers, on_key) = (entity_local(self), row.counts_peers(), false);
-        if local {
+        let (asks_peers, on_key) = (row.counts_peers(), false);
+        // The peers first: the row keeps their answer for the judge that asks it as the hold lets go,
+        // where the session's own entities are walked for each that asks.
+        if asks_peers && Self::peers_answer(row, key, node.as_ref(), on_key, peers) {
             return true;
         }
-        if !asks_peers {
-            return false;
+        // A listener on a key reads what zenoh's matching status reads: the session's own entities
+        // whatever their origin.
+        #[cfg(feature = "key-matching-listener")]
+        match row.owner {
+            FilterOwner::KeyListener { .. } => {
+                return row.count_local() && self.local_matches(row.plane, key);
+            }
+            FilterOwner::Entity => {}
+            #[cfg(feature = "declaration-aggregation")]
+            FilterOwner::Aggregate => return false,
         }
-        Self::peers_answer(row, key, node.as_ref(), on_key, peers)
+        // A write addressed to one node reaches none of the session's own subscribers.
+        node.is_none() && row.count_local() && self.local_declares(row.plane, key)
     }
 
     /// What the peers answer write filter `row` on `key`, addressed to `node` or to every node, by
@@ -7551,8 +7642,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether write filter `row` lets a write through by the reach its row keeps, and by each half
-    /// of a reach whatever reach the row keeps: the session's own entities, where the session
-    /// delivers to them (`own_delivered`) and the row is addressed to no node, and the peers. The
+    /// of a reach whatever reach the row keeps: the session's own entities, which reach the row's key
+    /// as `own` says where the row is addressed to no node, and the peers. The
     /// halves are what a write that carries its own reach is judged by
     /// (`crate::filter_verdicts::FilterVerdicts::way`), so a write read before a change of its
     /// entity's reach and one read after are each judged by the reach they carry. A row that is
@@ -7562,7 +7653,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         row: &WriteFilterRow<P::Key>,
         peers: &impl PeerDeclarations,
-        own_delivered: bool,
+        own: bool,
     ) -> FilterAnswer {
         if !row.is_entitys() {
             let open = self.write_filter_row_open(row, peers);
@@ -7574,9 +7665,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let key = text(&row.key);
         let node = row.node();
-        let own = node.is_none()
-            && CountsOwn::new(row.plane, own_delivered).get()
-            && self.local_declares(row.plane, key);
+        let own = node.is_none() && CountsOwn::new(row.plane, true).get() && own;
         let peers = Self::peers_answer(row, key, node.as_ref(), false, peers);
         FilterAnswer {
             // The row's own count asks no more than the session delivers, so its half is the
@@ -7592,24 +7681,36 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// reach ([`Self::write_filter_row_answer`]), and whether one of the session's own subscribers
     /// wants what its key carries, which none is asked of a filter addressed to one node. A filter no peer's declarations judge holds nothing back, nor
     /// does one addressed to no node while a filter of the session was left unasked.
+    ///
+    /// `stood` is the verdict last written of the row where nothing but the peers' declarations moved
+    /// since it was judged so: what the session's own entities answered then they answer now, and none
+    /// is walked. They are walked once otherwise, the subscribers for both what they want and what a
+    /// publisher's filter lets through.
     pub fn judge_filter(
         &self,
         row: &WriteFilterRow<P::Key>,
         judging: FilterJudging,
+        stood: Option<crate::filter_verdicts::RowVerdict>,
         peers: &impl PeerDeclarations,
     ) -> crate::filter_verdicts::RowVerdict {
-        let own_delivered = match row.plane() {
-            Plane::Subscribers => judging.own_subscribers,
-            Plane::Queryables { .. } => judging.own_queryables,
+        let (wanted_here, own) = match stood.filter(|_| OWN_COUNTED) {
+            Some(stood) => (stood.wanted_here, !stood.shut_own),
+            None => {
+                let wanted = judging.own_subscribers
+                    && crate::pubsub::LocalSubscribers::has_local_matching(self, row.key());
+                let own = match row.plane() {
+                    Plane::Subscribers => wanted,
+                    plane => judging.own_queryables && self.local_declares(plane, row.key()),
+                };
+                (wanted, own)
+            }
         };
         let answer =
             (judging.judged && row.holds_writes() && (row.node().is_some() || !judging.unasked))
-                .then(|| self.write_filter_row_answer(row, peers, own_delivered));
+                .then(|| self.write_filter_row_answer(row, peers, own));
         crate::filter_verdicts::RowVerdict {
             holds_back: answer.is_some_and(|answer| !answer.by_row),
-            wanted_here: judging.own_subscribers
-                && row.node().is_none()
-                && crate::pubsub::LocalSubscribers::has_local_matching(self, row.key()),
+            wanted_here: wanted_here && row.node().is_none(),
             shut_own: answer.is_some_and(|answer| !answer.own),
             shut_peers: answer.is_some_and(|answer| !answer.peers),
         }
@@ -9262,7 +9363,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 (DeclKind::Token, _) => return true,
                 _ => false,
             };
-            planes && crate::keyexpr_match::keyexpr_intersects(text(&row.key), key)
+            planes && row.meets(key)
         })
     }
 

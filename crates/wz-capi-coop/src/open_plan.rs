@@ -790,20 +790,33 @@ fn retry_of(budget: PhaseBudget) -> OpenRetry {
 /// (`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_peer_connector(endpoint.clone()).await`).
 /// A client's open waits for its one link whatever its endpoints state.
 pub(crate) fn dialled_behind(plan: &OpenPlan, endpoint: &str) -> bool {
-    plan.role != WhatAmI::Client
-        && endpoint_policy(plan.dial.policy, endpoint)
-            .arm(endpoint_schedule(plan.dial.schedule, endpoint))
-            == PhaseArm::RetryInBackground
+    dial_arm(plan, endpoint) == Some(PhaseArm::RetryInBackground)
 }
 
-/// Whether the engine's open of `plan` returns with its dials under way, since an endpoint is
-/// connected behind it ([`dialled_behind`]): what the open waits for after that is each endpoint
-/// tried once and its start window (`crate::start_window`). None beside such a one fails the open,
-/// the endpoints of a plan being dialled under one failure policy (`EndpointsPhase::of`).
-fn dials_behind(plan: &OpenPlan) -> bool {
+/// How the open of `plan` treats `endpoint`: `None` for a client's, whose one link is the engine's
+/// open to wait for.
+fn dial_arm(plan: &OpenPlan, endpoint: &str) -> Option<PhaseArm> {
+    (plan.role != WhatAmI::Client).then(|| {
+        endpoint_policy(plan.dial.policy, endpoint)
+            .arm(endpoint_schedule(plan.dial.schedule, endpoint))
+    })
+}
+
+/// Whether the engine's open of `plan` returns with its dials under way: an endpoint is connected
+/// behind it ([`dialled_behind`]), or endpoints that may fail are tried once under a bound of the
+/// connect phase, past which zenoh's open fails and the engine's goes on without them. What the
+/// open waits for after that is each endpoint tried once and its start window
+/// (`crate::start_window`). None beside such a one fails the open, the endpoints of a plan being
+/// dialled under one failure policy (`EndpointsPhase::of`).
+pub(crate) fn dials_behind(plan: &OpenPlan) -> bool {
+    let bounded = plan.dial.policy.budget.deadline().is_some();
     plan.connect
         .iter()
-        .any(|endpoint| dialled_behind(plan, endpoint))
+        .any(|endpoint| match dial_arm(plan, endpoint) {
+            Some(PhaseArm::RetryInBackground) => true,
+            Some(PhaseArm::OnceThenSkip) => bounded,
+            Some(PhaseArm::OnceThenFail | PhaseArm::RetryThenFail) | None => false,
+        })
 }
 
 /// `plan` with the endpoints its open tries once before those it connects behind it
@@ -1693,8 +1706,9 @@ mod tests {
     }
 
     /// The open of a peer connects behind it the endpoints that are dialled again, beside one tried
-    /// once, which it tries first and waits for itself whichever is stated first; the material an
-    /// endpoint states stays its own. The CONTROLs are a list all of which is tried once, which the
+    /// once, which it tries first and waits for itself whichever is stated first, and it waits so
+    /// for a list tried once under a bound of its phase; the material an endpoint states stays its
+    /// own. The CONTROLs are a list all of which is tried once, which the
     /// engine's open waits for, and a client's, dialled in the order stated. Turned red by an open
     /// that waits for each endpoint because one is tried once (`dials_behind`), by an order that
     /// keeps the one behind first or takes a row's material to another (`tried_once_first`), or by a
@@ -1749,6 +1763,25 @@ mod tests {
             opened_as(peer, "peer", &[ONCE]),
             (vec![ONCE.to_owned()], (vec![], vec![]), OpenRetry::Endless),
             "CONTROL: the engine's open waits"
+        );
+        let bounded = r#"{ mode: "peer", connect: { timeout_ms: 500 } }"#;
+        assert_eq!(
+            opened_as(bounded, "peer", &[ONCE]),
+            (vec![ONCE.to_owned()], (vec![0], vec![]), OpenRetry::Behind),
+            "a phase whose end fails the open, which the engine's open does not"
+        );
+        assert_eq!(
+            opened_as(
+                r#"{ mode: "peer", connect: { timeout_ms: 500, exit_on_failure: true } }"#,
+                "peer",
+                &[ONCE]
+            ),
+            (
+                vec![ONCE.to_owned()],
+                (vec![], vec![]),
+                OpenRetry::For { ms: 500 }
+            ),
+            "CONTROL: an endpoint the engine's open fails without"
         );
         let client = r#"{ mode: "client", connect: { timeout_ms: -1 } }"#;
         let (texts, rows, _) = opened_as(client, "client", &[AGAIN, ONCE]);
