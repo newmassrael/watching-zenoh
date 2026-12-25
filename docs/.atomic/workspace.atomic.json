@@ -13656,6 +13656,69 @@
       "carry_forward_bullets": [
         "the census of the three C ABI crates stays at 63 test modules that touch the host's clock, sockets, threads or processes: two moved to the place such tests have, where one waits by the event alone."
       ]
+    },
+    "Round 7387": {
+      "decision_summary": "Two tests of the night's legs are asked in the forms their question is asked in, and the cause of a third red is written down.\n\nA client build of the pico library refuses a config with a listener before it judges a locator, so the judgement links no reading of one. Four of its tests asked the judgement for a listener in such a build and read what it never says; they are built where the build is a peer, and the one that also judges a client's dials keeps those everywhere.\n\nA message its sender restarts past a gap was held to zenoh's rule, which begins it anew. The default of fragment-first-after-gap is zenoh-pico's, which drops the open message and the fragment that begins the next with it. The test holds the rule its build takes: one drop and the message whole, or a drop for each of its fragments and no message, and in both the message after it whole.\n\nThe night's abort of link_settings, \"a send on a face's link found it held\", was a defect of the engine: the read took a face's place for an Interest's answer and for a KeepAlive with the session's send lock not held, so an undeclare that held the lock found the place taken. 33c0bfcf962 takes the lock first. A single green run on a main without that commit had shown nothing, as the two threads must meet.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/session.rs builds the listener cases of open_persistence_tests in a build with peer",
+        "crates/wz-session-lwip/tests/rx_frame_allocations.rs reads fragment-first-after-gap and holds the message after the restarted one"
+      ],
+      "verification_bullets": [
+        "On main four tests failed in the form of leg 9a73be3d and one in the form of leg 21cd379b",
+        "After, 0 failed: 10 passed in the first form, 1 in the second, and open_persistence_tests in the default form",
+        "Clippy with every target and warnings denied exits 0 for wz-capi-pico in both forms and for wz-session-lwip in the form of its leg",
+        "Not run: the whole crate of legs da57f7f7 and b84a440f, whose build stopped at a dead constant; the first compiles with its tests on main now"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7388": {
+      "decision_summary": "The test of a put of no payload holds in a build without the zext put door too: the last payload its control makes for a door the build lacks is let go of there, where it had been left held and the test read it as a put that did not spend it.",
+      "changes_bullets": [
+        "wz-capi-pico tests: the stand-in of zext_publisher_put drops the payload it is handed"
+      ],
+      "verification_bullets": [
+        "vacated_entities tests: 7 passed in the form with the advanced entities and no zext put, 5 passed in the form with the publication options",
+        "clippy of three forms: no warning; the change is under cfg(test), so no image moves"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7389": {
+      "decision_summary": "A put is written from its publisher's head only where a take kept it. It is the fifth tip of LC-9's step after O-0, and it deletes an old body. Two bodies wrote a Push from that head: the kept put's, and a form of the general way, which asked each put whether its head names its key and carries its QoS. Now the general way writes by key, and the judgement is made once, as the take keeps the plan. The four images shrink and no RAM moves. No cell is expected to move, as a kept put never took the form that went.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_actions.rs: PushForm::Head, PushForm::HeadBody, PushParts::head, takes_head and head_of are deleted; PushParts::kept_head judges a head by name, QoS, timestamp stack and form",
+        "crates/wz-session-core/src/session_tables.rs: PlannedPut holds no head",
+        "crates/wz-capi-coop/src/engine/push: a put's record carries the head only in a build that keeps puts, and only for a put that plans its way",
+        "deploy/test-sets/removed.toml: the tests of the form that went",
+        "deploy/size-steps/register/LC-9P1e.toml: the step, its images, the bodies that went and those still to go, in order"
+      ],
+      "verification_bullets": [
+        "On 0393e9e0736, named tests, all passed: wz-session-core 140 of the head, the kept put and the bundles, in a form that builds them (tx-lend-only, storage-profile and action-trace among its features); wz-capi-coop 63 with a place per face",
+        "On 80d465274cf, before the test's one-line fix and the last merge of main: wz-capi-pico 129; on 091d1ebdc9c: wz-capi-coop 38 in the C library's form",
+        "Clippy, all targets, warnings denied, exit 0 on 091d1ebdc9c: wz-session-core in that form, wz-capi-coop by default; on 5216a1f8ec8, an earlier merge of the same change: wz-capi-coop with all features, wz-capi-pico by default",
+        "Mutations, each red in one test, a_head_is_kept_only_where_the_push_is_written_from_it: a head kept whatever its QoS; a head kept whatever key it names",
+        "Size of 80d465274cf against main 773d2106297, flash: -1120, -464, -304, and the DLL -444; RAM +0 in each",
+        "The door's own judgement of the tip (land_preflight.py --tip) exit 0 on 0393e9e0736 over main 2758dc56db7; the static gates exit 0 on 80d465274cf",
+        "Red on main as well, not of this step: a_close_beside_a_put_that_waits_is_held_no_longer_than_the_puts_bound of wz-capi-coop, in the form with the send lock",
+        "Not run: the whole suites; clippy in the other forms; instruction counts of this commit"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A kept put still passes five layers between its door and its link; TxRoute::push goes into the dispatch next, then send_kept_on and send_kept, then the doors into put_prepared",
+        "put_prepared is compiled twice, in publish_kept and in put_own, 2,467 bytes of the threaded library in the second; none of it is to be left at the end",
+        "GroupTx::send_within has the tokio engine's group for its only caller and goes with that engine"
+      ]
     }
   },
   "inventory_entries": {
