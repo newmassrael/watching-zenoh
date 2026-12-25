@@ -19,24 +19,20 @@ use crate::qos::{CongestionControl, Priority};
 use crate::sample::QosLevel;
 use crate::wire_id::ExprId;
 
-/// How a kept put is written: from the head, to the faces its take reached, or to the session's
-/// groups, its key named by a declaration (`0` for the literal key) and with the QoS byte its
-/// publisher states, if any.
-#[derive(Clone, Copy)]
-enum Goes {
-    Faces(KeptHead),
-    Groups(ExprId, Option<QosLevel>),
-}
-
 /// One row's put, as the take that kept it read it ([`HeldPuts::read`]): how it rides, and either
 /// the head it is written from and the faces it goes to, or what the session's groups are told its
-/// key by. A copy, which the next keep does not write over.
+/// key by. A copy, which the next keep does not write over, of the words its slot keeps: each part
+/// is made of them where it is asked, so a head is laid once, whole, where its put is written from.
 #[derive(Clone, Copy)]
 pub struct Kept<const WORDS: usize> {
     /// The text of the row's key, where the session's key arena keeps it.
     key: NonNull<str>,
+    /// How the put rides, [`TO_GROUPS`] set where it goes to the session's groups.
     rides: Rides,
-    goes: Goes,
+    /// The head's bytes, none for a put of the groups.
+    head: u64,
+    /// The declaration the key is named by.
+    id: ExprId,
     /// The faces the take reached, none for a put of the groups.
     reached: FaceSlots<WORDS>,
 }
@@ -68,20 +64,26 @@ impl<const WORDS: usize> Kept<WORDS> {
     /// The Put's head, as a link judged it, `None` for a put of the groups.
     #[inline(always)]
     pub fn head(&self) -> Option<KeptHead> {
-        match self.goes {
-            Goes::Faces(head) => Some(head),
-            Goes::Groups(..) => None,
+        if self.rides.has(TO_GROUPS) {
+            return None;
         }
+        let len = (self.rides.0 >> HEAD_LEN_AT) as u8 & 0xf;
+        Some(KeptHead(PutHead::of_words(
+            self.head,
+            len,
+            self.id,
+            self.rides.qos(),
+        )))
     }
 
     /// The declaration the groups are told the key by, `0` for the literal key, and the QoS byte
     /// the put states, if any: `None` for a put of the faces.
     #[inline(always)]
     pub fn of_groups(&self) -> Option<(ExprId, Option<QosLevel>)> {
-        match self.goes {
-            Goes::Groups(mapping_id, qos) => Some((mapping_id, qos)),
-            Goes::Faces(_) => None,
-        }
+        let states = self.rides.has(HAS_QOS);
+        self.rides
+            .has(TO_GROUPS)
+            .then(|| (self.id, states.then(|| self.rides.qos())))
     }
 
     /// How the Put rides.
@@ -388,19 +390,18 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         if self.turn.load(Ordering::Relaxed) != turn || row != filter.to_bits().get() {
             return None;
         }
-        let turned = brings_body && rides.has(BODIED);
-        let goes = if rides.has(TO_GROUPS) != turned {
-            Goes::Groups(id, rides.has(HAS_QOS).then(|| rides.qos()))
+        let turned = if brings_body && rides.has(BODIED) {
+            TO_GROUPS
         } else {
-            let len = (rides.0 >> HEAD_LEN_AT) as u8 & 0xf;
-            Goes::Faces(KeptHead(PutHead::of_words(head, len, id, rides.qos())))
+            0
         };
         let text = slice_from_raw_parts_mut(key, key_len) as *mut str;
         Some(Kept {
             // SAFETY: a keep stored the words loaded above, the address of a `str` as the key's.
             key: unsafe { NonNull::new_unchecked(text) },
-            rides,
-            goes,
+            rides: Rides(rides.0 ^ turned),
+            head,
+            id,
             reached,
         })
     }
