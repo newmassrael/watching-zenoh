@@ -786,7 +786,30 @@ impl UnresolvedCause {
 /// `(anchor, Some(literal))` is a bind and `(anchor, None)` a withdrawal, in the
 /// order they went past. See [`KeyexprSpaces::at_packet`] for what the anchor is
 /// and why a history replaces the single value this table used to hold.
-type BindingHistory = Vec<(usize, Option<String>)>;
+#[derive(Debug, Default, Clone)]
+struct BindingHistory(Vec<(usize, Option<String>)>);
+
+impl BindingHistory {
+    /// Put what happened to the id at `at` after everything that happened up to
+    /// there. A walk in capture order appends. One that reads again rows a table
+    /// it was handed knows already finds their bindings there, and says nothing
+    /// twice.
+    fn put(&mut self, at: usize, binding: Option<String>) {
+        let place = self.0.partition_point(|(anchor, _)| *anchor <= at);
+        let before = place.checked_sub(1).map(|last| &self.0[last]);
+        if before.is_some_and(|(anchor, held)| *anchor == at && *held == binding) {
+            return;
+        }
+        self.0.insert(place, (at, binding));
+    }
+
+    /// What the id was bound to at `at`: the last thing that happened to it up to
+    /// there.
+    fn at(&self, at: usize) -> Option<&str> {
+        let (_, binding) = self.0.iter().rev().find(|(anchor, _)| *anchor <= at)?;
+        binding.as_deref()
+    }
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct KeyexprSpaces {
@@ -1182,7 +1205,7 @@ impl KeyexprSpaces {
                         .or_default()
                         .entry(wz_session_core::wire_id::declared_peer_key(d.id))
                         .or_default()
-                        .push((at, Some(literal)));
+                        .put(at, Some(literal));
                 }
             }
             DeclareOwnedVariant::CodecZenohUndeclKexpr(u) => {
@@ -1200,7 +1223,7 @@ impl KeyexprSpaces {
                     if let Some(history) =
                         table.get_mut(&wz_session_core::wire_id::declared_peer_key(u.id))
                     {
-                        history.push((at, None));
+                        history.put(at, None);
                     }
                 }
             }
@@ -1236,19 +1259,11 @@ impl KeyexprSpaces {
     /// [`Self::at`], or `None` when the id is unbound there.
     ///
     /// The LAST entry at or before the anchor, scanned from the end: entries are
-    /// appended as the reader walks, so for a capture-ordered absorb the vector
-    /// is sorted by anchor and the first match from the back is the newest one
-    /// in effect. For entries sharing an anchor — every entry, for a caller that
+    /// kept sorted by anchor ([`BindingHistory::put`]), so the first match from the
+    /// back is the newest one in effect. For entries sharing an anchor — every entry, for a caller that
     /// sets none — the last pushed wins, which is what a map's `insert` did.
     fn binding_at(&self, owner: SpaceOwner, id: u64) -> Option<&str> {
-        self.tables
-            .get(&owner)?
-            .get(&id)?
-            .iter()
-            .rev()
-            .find(|(anchor, _)| *anchor <= self.at)?
-            .1
-            .as_deref()
+        self.tables.get(&owner)?.get(&id)?.at(self.at)
     }
 
     /// R2513 (open-debt item 713) — say WHERE IN THE CAPTURE the reader is.

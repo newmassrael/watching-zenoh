@@ -241,6 +241,27 @@ The definition gives the two messages and the id they share but not the order of
 the rule here is the pinned implementation's.
 '''
 
+[[requirement]]
+id = "B-RESP-4"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "both"
+applies = "N-QUERY"
+text = '''
+A Response or a ResponseFinal is of the query whose Request had its id, in whatever order the
+queries were made, so two Requests one side has made and not seen ended have different ids. One of
+an id that names no such Request is ignored, and the session goes on.
+'''
+sources = [
+    '`zenoh/src/api/session.rs` @ `warn!("Received ResponseFinal for unknown Request: {}", msg.rid);`',
+    '`zenoh/src/net/routing/dispatcher/queries.rs` @ `None => tracing::warn!("{}:{} Route reply: Query not found!", face, msg.rid),`',
+]
+issue = '''
+The definition gives the id and not what is done with one that names no Request; the rule is the
+pinned implementation's.
+'''
+
 # ---------------------------------------------------------------------------------------------
 # Declare
 

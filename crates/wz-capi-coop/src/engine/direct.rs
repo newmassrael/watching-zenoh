@@ -9369,6 +9369,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the link carries lands in the face's tables.
         if let (Some(held), RowRecords::Link(records)) = (joined, self.slot.beside_mut()) {
             records.face = held;
+            // A link the session's gossip dialled gives its node's next locator the turn.
+            #[cfg(feature = "gossip")]
+            if let Some(id) = state.faces.get(at).map(|place| place.id) {
+                state.engine.gossip_dial_ended(id);
+            }
         }
         true
     }
@@ -9443,6 +9448,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             row.words.joins.fetch_add(1, Ordering::AcqRel);
         }
         self.cut_runs();
+    }
+}
+
+#[cfg(all(wz_face_joins, any(feature = "gossip", feature = "scout-autoconnect")))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// Whether the face at `at` of `core` takes no link dialled at `locator`: its peer ran no
+    /// multilink extension, so a second link would be refused, or a link of the face carries the
+    /// same priorities with the same reliability already.
+    pub(super) fn face_takes_no_link(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        at: usize,
+        locator: &str,
+    ) -> bool {
+        let up = core.faces.get(at).is_some_and(|place| {
+            matches!(place.life.phase(), LinkPhase::Up) && FaceRec::facts(place).is_some()
+        });
+        let Some(row) = self.direct.get(at).filter(|_| up) else {
+            return true;
+        };
+        // SAFETY: the face stands, its link up, read under the session's lock the caller holds: the
+        // row's parts, the actions among them, go only after the face's record let go of its wire
+        // under that lock (`DirectRowOwn::drop_recorded_link`).
+        let actions = unsafe { row.placed_actions() };
+        !actions.multilink_negotiated() || actions.holds_link_as(locator)
     }
 }
 

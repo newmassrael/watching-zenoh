@@ -23,9 +23,8 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 # The statechart/buffer-pool regen leg shells the vendored sce-codegen binary
-# (the codec leg runs codec-gen, below). Ensure it is built AT THE PIN THIS
-# TREE CARRIES — an existence test was not enough: a binary left over from an
-# older vendor/sce rev regenerates out/** from that rev's templates, and the
+# (the codec leg runs codec-gen, below), at the pin this tree carries: one of
+# another vendor/sce would write out/** from that one's templates, and the
 # result is committed. See scripts/lib/sce-codegen-oracle.sh.
 # shellcheck source=scripts/lib/sce-codegen-oracle.sh
 source scripts/lib/sce-codegen-oracle.sh
@@ -33,24 +32,17 @@ source scripts/lib/sce-codegen-oracle.sh
 # Both generators are laid in the copy of the bx action by the two actions that make them, once for
 # the fleet, and the action holds the memory of a generation and not of their build: the one that
 # finds none laid stops here. A call outside it takes what is laid too, or builds.
+sce_codegen_take regen-codegen || exit 1
 codec_gen_laid() {
     WZ_ORACLE_STORE="$repo_root/products/codec-gen" bash scripts/build-codec-gen.sh --where 2>/dev/null
 }
 WZ_CODEC_GEN="$(codec_gen_laid)" || WZ_CODEC_GEN=""
 # `--where` names the checkout's own build where the store it is given holds none.
 [[ "$WZ_CODEC_GEN" == "$repo_root"/products/* ]] || WZ_CODEC_GEN=""
-sce_laid=1
-sce_codegen_use_product || sce_laid=0
-if [[ "${BX_ACTION:-}" == regen-codegen && ( -z "$WZ_CODEC_GEN" || "$sce_laid" == 0 ) ]]; then
-    echo "regen-codegen: products/sce-codegen or products/codec-gen holds no build of this tree's pin;" \
-        "the actions of those names make them, and this one names both in its inputs" >&2
+if [[ -n "${BX_ACTION:-}" && -z "$WZ_CODEC_GEN" ]]; then
+    echo "regen-codegen: products/codec-gen holds no build of this tree's pin; the action of that name" \
+        "makes it, and $BX_ACTION names it in its inputs" >&2
     exit 1
-fi
-if [[ "$sce_laid" == 0 ]]; then
-    sce_codegen_ensure "regen-codegen" || {
-        echo "regen-codegen: refusing to regenerate — the sce-codegen oracle is not at the pinned revision" >&2
-        exit 1
-    }
 fi
 
 # The codec leg runs `codec-gen`, the xtask's one module that links SCE's library, kept built for the

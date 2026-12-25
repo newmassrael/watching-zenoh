@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-REQ-5 (purposes/network.toml): a Response whose body is an Err is a reply that is an error.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_req_5"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_req_5_configuration.scxml"
+              as="Configuration"/>
+</scxml>
