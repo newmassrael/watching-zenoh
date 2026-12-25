@@ -58,5 +58,6 @@ written at, and a let go writes the one whose own inputs moved.
 
 **ODT-3.** No two keys share a number before the counter has gone round, so the rows are walked for one in
 use only after it has. A slot is added to a table only when none is free, so the slot added is the
-row's as it is added, at the generation it would have been taken at. A listener's row keeps what its
-key's text says of itself, and a key that holds no wildcard is declared whole with no search for one.
+row's as it is added, at the generation it would have been taken at. A let go asks once whether what the
+deadline is read off moved: moved, it is written with no second compare, and not moved, a let go that
+moved the verdicts alone writes them and does not read it.
