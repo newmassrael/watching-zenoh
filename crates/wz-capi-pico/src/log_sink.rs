@@ -267,7 +267,10 @@ impl Place {
     }
 }
 
-/// The records written and not yet handed on, `LOG_RECORDS_HELD` places of a record each.
+/// The records written and not yet handed on, `LOG_RECORDS_HELD` places of a record each. The places
+/// come first and in this order: they are the pages no process writes before its first record, and
+/// what the open writes lies past them ([`Log::UNWRITTEN`]).
+#[repr(C)]
 struct Ring {
     places: [Place; LOG_RECORDS_HELD],
     /// The next position a writer claims.
@@ -401,6 +404,8 @@ fn hand_on_drops(sink: Held, dropped: u32) {
 /// that let one thread at a time deliver. Laid in place with the context (`crate::process_pool`),
 /// and reached by the threads that write and deliver records through [`ATTACHED`], never under
 /// the context's lock: a record is written under whatever its thread holds.
+// The ring first, as its places come first in it.
+#[repr(C)]
 pub(crate) struct Log {
     ring: Ring,
     /// The sink the program set, read and written by the thread whose turn it is alone ([`Turn`]).
@@ -417,6 +422,11 @@ pub(crate) struct Log {
 unsafe impl Sync for Log {}
 
 impl Log {
+    /// The bytes at the log's start that laying it over zeros leaves as they are, a process that
+    /// writes no record with them: its places.
+    #[cfg(test)]
+    pub(crate) const UNWRITTEN: usize = size_of::<[Place; LOG_RECORDS_HELD]>();
+
     /// Lay at `at` a log that holds no record and no sink, over memory said `zeroed` or not.
     ///
     /// # Safety

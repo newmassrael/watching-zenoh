@@ -1500,7 +1500,15 @@ impl Drop for Pools {
 /// process holds no more of it than a pointer ([`RESERVED`]). The block is the one the first
 /// object reserves ([`Reserved::region`]) or one a program hands over (`object-pool-region`),
 /// and the context gives it back as its origin says ([`Self::let_go`]).
+///
+/// The log comes first, its places of records before anything a reservation writes: so the rest of
+/// the head lies beside the first slots, on one page of a host's, and no page lies between them for
+/// records no one wrote.
+#[repr(C)]
 struct Context {
+    /// The library's own log, which a sink the program sets is handed (`log-sink`).
+    #[cfg(feature = "log-sink")]
+    log: crate::log_sink::Log,
     /// Where the block came from, and so what letting it go does with it.
     origin: Origin,
     pools: Pools,
@@ -1508,9 +1516,6 @@ struct Context {
     /// which each pool commits its next slots by.
     #[cfg(feature = "commit-rows")]
     late: Option<LateBlock>,
-    /// The library's own log, which a sink the program sets is handed (`log-sink`).
-    #[cfg(feature = "log-sink")]
-    log: crate::log_sink::Log,
     /// The C locale the advanced publisher's cache reads a time's number in ([`c_reader`]),
     /// made as the context is laid so that no read after the open makes it: `None` where the C
     /// library could not make it, and a number is then read as none.
@@ -4196,6 +4201,35 @@ mod tests {
             block,
             "the block given back"
         );
+    }
+
+    /// What a reservation and the first config write of the context lies past the log's places and
+    /// beside the pools' first slots: over a block of zeros the first byte not zero comes after the
+    /// places, and from there to the arena's control is under a kilobyte, so the head takes no page
+    /// of its own. Turned red by a field laid before the log, a log whose places do not come first,
+    /// or a word written in them.
+    #[cfg(feature = "log-sink")]
+    #[test]
+    fn a_reservation_writes_nothing_before_the_logs_places_end() {
+        use crate::log_sink::Log;
+
+        let plan = first_plan().expect("the test binary's counts make pools");
+        let tail = Tail::taken();
+        let bytes = region_bytes(plan, tail).expect("a region");
+        let mut memory = alloc::vec![0_u128; bytes.div_ceil(16)];
+        let block = NonNull::new(memory.as_mut_ptr())
+            .expect("a vector")
+            .cast::<u8>();
+        let mut reserved = Reserved::apart();
+        // SAFETY: the vector holds the region's bytes on a slot's alignment, used by nothing else
+        // while the context lives; no context is held.
+        unsafe { reserved.lay(block, plan, tail, Origin::Program) };
+        // SAFETY: the head lies in the vector, whose bytes are all written.
+        let head = unsafe { core::slice::from_raw_parts(block.as_ptr(), HEAD) };
+        let first = head.iter().position(|byte| *byte != 0).expect("laid");
+        assert!(first >= Log::UNWRITTEN, "byte {first} of the places");
+        assert!(HEAD - Log::UNWRITTEN < 1024, "{} B", HEAD - Log::UNWRITTEN);
+        drop(reserved);
     }
 
     /// A block the program hands over heads the context as a block the library reserves does: the
