@@ -1,0 +1,30 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A read or a step made by the thread that keeps the hold of every link's transmit reads nothing and answers at once.
+
+A program may keep the send place of every link across its calls. What a step writes on a link it writes under that place and waits for it, so a step made by the keeping thread waited on itself for ever. The wait was looked for in the look that joins a link to a face, and three tests showed it there. With that look made to try and leave, the same three tests still stopped: the step's own answers, a keep-alive or a handshake's, wait on the same place, with or without a join.
+
+So the refusal stands where every read of a program begins, before the reader's seat: the step answers as one made inside a callback does, and the session is read by the first step after the let go, or by another thread. The look that tries and leaves was not kept, since the seat's refusal covers it for the keeping thread and another thread's read waits at its own answers all the same.
+
+A debug build now fails a wait of a thread on a face's place it already holds, by name, where it stopped before with nothing said.
+'''
+changes = '''
+- wz-capi-coop: Session::read_direct answers a read of the thread that keeps the transmit hold with nothing read (StepRefused::ReadUnderWay), only in a build with transmit-hold
+- wz-runtime-coop: lockset::holds says whether the thread holds a place; place_waited asserts it does not, in a debug build with std
+- wz-capi-port, wz-capi-pico, zext_testing.h: the door's doc says the holding thread's reads and steps read nothing meanwhile
+- tests: a_step_of_the_holding_thread_reads_nothing_until_it_lets_go, a_step_under_its_threads_own_hold_waits_on_no_link, a_debug_build_fails_a_wait_on_a_place_its_own_thread_holds
+'''
+verification = '''
+- red on 104aada785a, with transmit-hold and transport-multilink: three tests stepped a session under their own thread's hold and failed with "a face's place is waited on by the thread that holds it", 3 failed; a look that tries and leaves alone (not kept) left the same 3 failing
+- those three became the one test this change carries, a_step_under_its_threads_own_hold_waits_on_no_link; it and the two other new tests were not run against the code before the fix
+- on f3629a87e6d, tests::multilink_join::: 35 passed in the form of the leg e962b14e; the commit after it adds one test of wz-runtime-coop alone
+- on 1fd4bc88597: tests::transmit_hold:: 5 passed with transmit-hold; its_own_thread_holds 1 passed in wz-runtime-coop with std
+- on 1fd4bc88597, clippy with all targets, exit 0 each: wz-capi-coop and wz-capi-port with every feature, wz-capi-pico with transmit-hold, wz-runtime-coop with alloc, connectivity and session-unicast, and the two forms the change's list prints as 6 (50e0aac3) and 7 (8dc40fdd)
+- sizes against 3dba6a0d9b0: nostd, api and pdef +0 flash and +0 RAM
+- 18 static and ported gates: exit 0; the door's preflight onto main 69b581bdb82: exit 0
+- not run: whole suites; anything on Windows; the size of the shipped library
+'''
+carry = '''
+- a hold taken inside a callback a step runs, and kept past the callback, is not refused: the step goes on to write under it and would wait on itself; found by reading, not shown by a test
+- the holding thread's own blocking put or declaration waits on its own hold, which the door's doc forbids; a debug build now fails it by name
+'''
