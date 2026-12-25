@@ -82,8 +82,8 @@ use wz_codecs::init_body::InitBodyS;
 /// `crates/wz-integration-tests/tests/layer3_init_body.rs`. The
 /// transport-message header is one byte: `(flags) | T_MID_INIT`.
 #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
-pub fn encode_init(
-    params: &SessionInitParams,
+pub fn encode_init<P, M>(
+    params: &SessionInitParams<P, M>,
     is_ack: bool,
     extensions: &[ExtEntryOwned],
     cookie_override: Option<&[u8]>,
@@ -101,8 +101,8 @@ pub fn encode_init(
 /// stands: the session's sender, whose advertisement is also capped by what
 /// its link can receive (`SessionLinkActions::own_batch_advertisement`).
 #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
-pub fn encode_init_with_caps(
-    params: &SessionInitParams,
+pub fn encode_init_with_caps<P, M>(
+    params: &SessionInitParams<P, M>,
     caps: InitCaps,
     is_ack: bool,
     extensions: ChainRef<'_>,
@@ -141,7 +141,7 @@ pub struct InitCaps {
 #[cfg(feature = "codec-init-body")]
 impl InitCaps {
     /// What `params` advertises as it stands, as an InitSyn does.
-    pub fn of(params: &SessionInitParams) -> Self {
+    pub fn of<P, M>(params: &SessionInitParams<P, M>) -> Self {
         Self {
             seq_num_res: params.seq_num_res.wire_code(),
             req_id_res: params.req_id_res,
@@ -170,9 +170,9 @@ impl InitCaps {
 // Out of line: every Init send writes through this one body (`encode_init` and the lend-only
 // send alike).
 #[inline(never)]
-pub fn encode_init_into(
+pub fn encode_init_into<P, M>(
     out: &mut Layout<'_>,
-    params: &SessionInitParams,
+    params: &SessionInitParams<P, M>,
     caps: InitCaps,
     is_ack: bool,
     extensions: ChainRef<'_>,
@@ -205,9 +205,9 @@ pub fn encode_init_into(
         feature = "codec-open-body"
     )
 ))]
-pub(crate) fn encode_init_patch_into(
+pub(crate) fn encode_init_patch_into<P, M>(
     out: &mut Layout<'_>,
-    params: &SessionInitParams,
+    params: &SessionInitParams<P, M>,
     caps: InitCaps,
     is_ack: bool,
     cookie_override: Option<&[u8]>,
@@ -240,7 +240,7 @@ pub(crate) fn encode_init_patch_into(
 /// before it is written with the continuation bit. A `RegionName` is within the ZBuf's length
 /// by its type.
 #[cfg(feature = "codec-init-body")]
-fn region_entry(params: &SessionInitParams) -> Option<Entry<'_>> {
+fn region_entry<P, M>(params: &SessionInitParams<P, M>) -> Option<Entry<'_>> {
     params.region.as_ref().map(|name| Entry {
         header: crate::extregion::REGION_NAME_EXT_HEADER,
         body: EntryBody::Zbuf(name.as_str().as_bytes()),
@@ -346,8 +346,8 @@ impl InitMessage<'_> {
 /// `LengthOutOfRange` for a zid outside the protocol's 1..=16 bytes or a cookie
 /// past its `u16` length, before a byte is written.
 #[cfg(feature = "codec-init-body")]
-fn init_message<'p>(
-    params: &'p SessionInitParams,
+fn init_message<'p, P, M>(
+    params: &'p SessionInitParams<P, M>,
     caps: InitCaps,
     is_ack: bool,
     cookie_override: Option<&'p [u8]>,
@@ -391,8 +391,8 @@ fn init_message<'p>(
 /// argument is ignored when `is_ack=true` (OpenAck carries no
 /// cookie field per transport.c:300-302).
 #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
-pub fn encode_open(
-    params: &SessionInitParams,
+pub fn encode_open<P, M>(
+    params: &SessionInitParams<P, M>,
     is_ack: bool,
     cookie_override: Option<&[u8]>,
     extensions: &[ExtEntryOwned],
@@ -402,8 +402,8 @@ pub fn encode_open(
 
 /// [`encode_open`] of a chain as its writers read it: a staged chain, or a slice.
 #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
-pub(crate) fn encode_open_chain(
-    params: &SessionInitParams,
+pub(crate) fn encode_open_chain<P, M>(
+    params: &SessionInitParams<P, M>,
     is_ack: bool,
     cookie_override: Option<&[u8]>,
     extensions: ChainRef<'_>,
@@ -436,9 +436,9 @@ pub(crate) fn encode_open_chain(
 /// [`encode_init_into`] for where it is laid out; the whole message is written from its
 /// fields (`OpenMessage`).
 #[cfg(feature = "codec-open-body")]
-pub fn encode_open_into(
+pub fn encode_open_into<P, M>(
     out: &mut Layout<'_>,
-    params: &SessionInitParams,
+    params: &SessionInitParams<P, M>,
     initial_sn: u64,
     is_ack: bool,
     cookie_override: Option<&[u8]>,
@@ -479,9 +479,9 @@ pub fn encode_open_into(
 ))]
 // Out of line: the lend-only Open writes its head from two arms (an echoed cookie and none).
 #[inline(never)]
-pub(crate) fn encode_open_head_into(
+pub(crate) fn encode_open_head_into<P, M>(
     out: &mut Layout<'_>,
-    params: &SessionInitParams,
+    params: &SessionInitParams<P, M>,
     // The lease of the node a taken link answers by its statement, in place of the session's;
     // a build that answers no node announces the session's and carries no argument for it.
     #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))] lease_ms: u64,
@@ -604,8 +604,8 @@ impl OpenMessage<'_> {
 /// The Open message [`encode_open_into`] writes, and whose head
 /// `encode_open_head_into` writes.
 #[cfg(feature = "codec-open-body")]
-fn open_message<'p>(
-    params: &'p SessionInitParams,
+fn open_message<'p, P, M>(
+    params: &'p SessionInitParams<P, M>,
     initial_sn: u64,
     is_ack: bool,
     cookie_override: Option<&'p [u8]>,

@@ -675,25 +675,25 @@ impl<'a> ErrParts<'a> {
     }
 }
 
-/// One answer to a query as plain data, of either kind a responder stages: what an engine is
-/// handed to answer a query by its row, inside the query's callback and after a program kept it
+/// One answer to a query as plain data, of either kind a responder stages, read where its maker laid
+/// it: what an engine is handed to answer a query by its row, inside the query's callback and after a program kept it
 /// alike, so no responder object crosses to the program and every ABI's answer is written by one
 /// body ([`Self::write_to`]).
 #[derive(Clone, Copy)]
 pub enum QueryAnswer<'a> {
     /// A Put or a Del ([`ReplyOut::send`]).
-    Sample(AnswerParts<'a>),
+    Sample(&'a AnswerParts<'a>),
     /// An Err, under the query's own key ([`ReplyOut::send_err`]).
-    Err(ErrParts<'a>),
+    Err(&'a ErrParts<'a>),
 }
 
-impl<'a> QueryAnswer<'a> {
+impl QueryAnswer<'_> {
     /// Stage the answer into `out`, a responder of its query: the one body every engine answers a
     /// query by its row through.
     pub fn write_to(&self, out: &mut dyn ReplyOut) -> Result<(), ReplyError> {
         match *self {
-            Self::Sample(parts) => out.send(parts),
-            Self::Err(parts) => out.send_err(parts),
+            Self::Sample(parts) => out.send(*parts),
+            Self::Err(parts) => out.send_err(*parts),
         }
     }
 
@@ -817,11 +817,11 @@ impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ByValu
 
 impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ReplyOut for ByValue<F> {
     fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
-        self.hand(parts.into())
+        self.hand((&parts).into())
     }
 
     fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
-        self.hand(parts.into())
+        self.hand((&parts).into())
     }
 
     fn with_responder(&mut self, zid: &[u8], eid: u32) {
@@ -842,14 +842,14 @@ impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ReplyO
     }
 }
 
-impl<'a> From<AnswerParts<'a>> for QueryAnswer<'a> {
-    fn from(parts: AnswerParts<'a>) -> Self {
+impl<'a> From<&'a AnswerParts<'a>> for QueryAnswer<'a> {
+    fn from(parts: &'a AnswerParts<'a>) -> Self {
         Self::Sample(parts)
     }
 }
 
-impl<'a> From<ErrParts<'a>> for QueryAnswer<'a> {
-    fn from(parts: ErrParts<'a>) -> Self {
+impl<'a> From<&'a ErrParts<'a>> for QueryAnswer<'a> {
+    fn from(parts: &'a ErrParts<'a>) -> Self {
         Self::Err(parts)
     }
 }
@@ -1193,7 +1193,7 @@ mod tests {
             (
                 parts.encoding,
                 parts.timestamp,
-                parts.source_info.map(|si| (si.eid, si.sn)),
+                parts.source_info.map(|si| (si.eid(), si.sn())),
                 parts.attachment,
             )
         }
@@ -1206,7 +1206,7 @@ mod tests {
             time: 5,
             zid: &[1, 2],
         };
-        let si = crate::sample::SourceInfo::of_padded([3; 16], 4, 6);
+        let si = crate::sample::SourceInfo::of_padded(&[3; 16], 4, 6);
         assert_eq!(
             meta(&AnswerParts::keyed_encoded_parts("k", b"v", 9, Some("s"))),
             (Some(enc), None, None, None)
@@ -1416,20 +1416,20 @@ mod tests {
     #[test]
     fn one_body_writes_each_kind_of_answer() {
         let mut put = Staged::default();
-        QueryAnswer::from(AnswerParts::keyed("demo/a", b"v"))
+        QueryAnswer::from(&AnswerParts::keyed("demo/a", b"v"))
             .write_to(&mut put)
             .expect("staged");
         assert_eq!(put.sent, Some((Some(6), Some(1))));
         assert!(put.errs.is_none());
 
         let mut del = Staged::default();
-        QueryAnswer::from(AnswerParts::keyed_del("demo/bb"))
+        QueryAnswer::from(&AnswerParts::keyed_del("demo/bb"))
             .write_to(&mut del)
             .expect("staged");
         assert_eq!(del.sent, Some((Some(7), None)));
 
         let mut err = Staged::default();
-        QueryAnswer::from(ErrParts::new(Some(5), None, b"broken"))
+        QueryAnswer::from(&ErrParts::new(Some(5), None, b"broken"))
             .write_to(&mut err)
             .expect("staged");
         assert_eq!(err.errs, Some((Some(5), 6)));
@@ -1442,12 +1442,12 @@ mod tests {
     #[test]
     fn an_answer_written_as_its_responder_names_it_first() {
         let mut out = CountingReplyOut::default();
-        QueryAnswer::from(AnswerParts::put(b"v"))
+        QueryAnswer::from(&AnswerParts::put(b"v"))
             .write_as(ReplyFrom::named(&[0x5a, 0x01], 7), &mut out)
             .expect("staged");
         assert_eq!(out.responder(), Some((&[0x5a, 0x01][..], 7)));
         assert_eq!(out.replies, 1);
-        QueryAnswer::from(ErrParts::new(None, None, b"e"))
+        QueryAnswer::from(&ErrParts::new(None, None, b"e"))
             .write_as(ReplyFrom::default(), &mut out)
             .expect("staged");
         assert_eq!(out.responder(), Some((&[0x5a, 0x01][..], 7)));

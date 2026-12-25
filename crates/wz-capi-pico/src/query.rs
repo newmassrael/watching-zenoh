@@ -59,6 +59,7 @@ use wz_session_core::query_sink::{
     AnswerParts, ErrParts, QueryAnswer, QueryRef, ReplyError, ReplyFrom,
 };
 use wz_session_core::reply_stage::TimestampParts;
+use wz_session_core::sample::SourceInfo;
 
 use crate::abi::{impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::{guarded, CClosure as FfiClosure};
@@ -148,8 +149,8 @@ impl Route {
     }
 }
 
-/// The one reply a door of `kind` was moved, as the answer the engine writes ([`QueryAnswer`]), read
-/// where it lies: a sample under `keyexpr` with `payload`, `attachment` and what the door's
+/// The one reply a door of `kind` was moved, handed to `hand` as the answer the engine writes
+/// ([`QueryAnswer`]), read where it lies: a sample under `keyexpr` with `payload`, `attachment` and what the door's
 /// options carried (`parts`); an Err names no key, the responder sends it under the query's own,
 /// with only its encoding read of the options. Every reply is handed to the engine as this value
 /// ([`Route::reply`]), whichever route it takes, so no two answer differently.
@@ -160,20 +161,22 @@ impl Route {
 /// `_z_n_qos_create(is_express, _z_n_qos_get_congestion_control(query->_qos), _z_n_qos_get_priority(query->_qos));`).
 /// The stamps are the options' own (`timestamp`, `source_info`), which the caller reads and the
 /// answer borrows: one answer is made, and handed once.
-fn door_answer<'a>(
+fn door_answer<'a, R>(
     kind: ReplyKind,
     keyexpr: &'a str,
     payload: &'a [u8],
     attachment: Option<&'a [u8]>,
     parts: &'a SendParts,
-    (timestamp, source_info): (
+    (timestamp, source_info, query_qos): (
         Option<&'a wz_session_core::sample::TimestampHint>,
         Option<wz_session_core::sample::SourceRef<'a>>,
+        wz_session_core::sample::QosLevel,
     ),
-    query_qos: wz_session_core::sample::QosLevel,
-) -> QueryAnswer<'a> {
+    hand: impl FnOnce(&QueryAnswer<'_>) -> R,
+) -> R {
     let encoding = parts.encoding();
-    if kind == ReplyKind::Err {
+    let (error, mut answer);
+    let answer = if kind == ReplyKind::Err {
         // UNPACKED. `EncodingHint::packed_id` is the wire word `(id << 1) | has_schema`, while
         // `ErrParts::new` takes the content-type prefix and packs it itself, so the packed word
         // would be shifted twice and put a different content type on the wire. The zenoh-c ABI's
@@ -182,22 +185,26 @@ fn door_answer<'a>(
             Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
             None => (None, None),
         };
-        return ErrParts::new(id, schema, payload).into();
-    }
-    // A Del's body declares no encoding. The fields are laid over the answer where it lies, so a
-    // Put and a Del are made by one write of each.
-    let mut answer = if kind == ReplyKind::Put {
-        AnswerParts::keyed_encoded(keyexpr, payload, encoding)
+        error = ErrParts::new(id, schema, payload);
+        QueryAnswer::Err(&error)
     } else {
-        AnswerParts::keyed_del(keyexpr)
+        // A Del's body declares no encoding. The fields are laid over the answer where it lies, so
+        // a Put and a Del are made by one write of each.
+        answer = if kind == ReplyKind::Put {
+            AnswerParts::keyed_encoded(keyexpr, payload, encoding)
+        } else {
+            AnswerParts::keyed_del(keyexpr)
+        };
+        // Sent as its options state it: no clock stamps it where they state no timestamp.
+        answer.auto_stamp = false;
+        answer.timestamp = timestamp.map(TimestampParts::of);
+        answer.source_info = source_info;
+        answer.attachment = attachment.map(ReplyRun::of);
+        answer.qos = Some(query_qos.with_express(parts.is_express()));
+        QueryAnswer::Sample(&answer)
     };
-    // Sent as its options state it: no clock stamps it where they state no timestamp.
-    answer.auto_stamp = false;
-    answer.timestamp = timestamp.map(TimestampParts::of);
-    answer.source_info = source_info;
-    answer.attachment = attachment.map(ReplyRun::of);
-    answer.qos = Some(query_qos.with_express(parts.is_express()));
-    answer.into()
+    // Called once for either, so its one caller holds it once.
+    hand(&answer)
 }
 
 /// The code `z_query_reply` / `z_query_reply_del` answer for a reply the session's responder
@@ -304,8 +311,9 @@ pub(crate) struct QueryMarshal {
     /// R311y559 — the query's `(zid, eid, sn)` source triple, in the pico ABI
     /// shape `z_query_source_info` hands back a POINTER to. Stored rather than
     /// synthesised per call for the same reason every cached view here is: the
-    /// accessor returns a pointer, and a stack temporary would dangle.
-    pub(crate) source_info: Option<crate::pubsub::z_source_info_t>,
+    /// accessor returns a pointer, and a stack temporary would dangle. Pico's
+    /// null source for a query that carried none, as pico's own query holds one.
+    pub(crate) source_info: crate::pubsub::z_source_info_t,
     /// The query's ENCODING, if it carried one. A query that carried none lends
     /// the default encoding's constant view rather than a view of its own
     /// (`z_query_encoding`). Held in the marshal and pointed at by
@@ -398,9 +406,7 @@ impl QueryMarshal {
                 // SAFETY: as the payload's.
                 unsafe { crate::encoding::EncodingState::lent(packed_id, schema) }
             }),
-            // R311y559 — carried through the SAME projection the sample plane uses, so a
-            // `(zid, eid, sn)` read off a query and one read off a sample cannot render differently.
-            source_info: view.source_info.map(crate::pubsub::source_info_of),
+            source_info: crate::pubsub::z_source_info_t::empty(),
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
             loaned_payload: z_loaned_bytes_t {
                 handle: core::ptr::null_mut(),
@@ -440,6 +446,11 @@ impl QueryMarshal {
         // SAFETY: the caller's.
         unsafe {
             at.write(Self::showing(view, call, deferred, block));
+            // Through the projection the sample plane uses, so a `(zid, eid, sn)` read off a query
+            // and one read off a sample cannot render differently.
+            if let Some(info) = view.source_info {
+                crate::pubsub::source_info_at(core::ptr::addr_of_mut!((*at).source_info), info);
+            }
             (*at).bind();
         }
     }
@@ -1715,15 +1726,19 @@ unsafe fn send_reply(
             }
         };
         let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
-        marshal.reply(&door_answer(
+        door_answer(
             kind,
             key.unwrap_or(""),
             payload,
             attachment,
             &parts,
-            (timestamp.as_ref(), source_info),
-            marshal.qos,
-        ))
+            (
+                timestamp.as_ref(),
+                source_info.as_ref().map(SourceInfo::view),
+                marshal.qos,
+            ),
+            |answer| marshal.reply(answer),
+        )
     })
 }
 
@@ -1998,41 +2013,53 @@ pub(crate) mod tests {
                 del.is_express = express;
                 let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
                 let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
-                let answer = door_answer(
+                let staged = door_answer(
                     ReplyKind::Put,
                     "a/b",
                     &[1],
                     None,
                     &parts,
-                    (timestamp.as_ref(), source_info),
-                    qos,
+                    (
+                        timestamp.as_ref(),
+                        source_info.as_ref().map(SourceInfo::view),
+                        qos,
+                    ),
+                    |answer| answer.write_to(&mut tap),
                 );
-                assert_eq!(answer.write_to(&mut tap), Ok(()));
+                assert_eq!(staged, Ok(()));
                 let parts = SendParts::of(core::ptr::from_ref(&del).cast(), &REPLY_DEL_SEND);
                 let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
-                let answer = door_answer(
+                let staged = door_answer(
                     ReplyKind::Del,
                     "a/b",
                     &[],
                     None,
                     &parts,
-                    (timestamp.as_ref(), source_info),
-                    qos,
+                    (
+                        timestamp.as_ref(),
+                        source_info.as_ref().map(SourceInfo::view),
+                        qos,
+                    ),
+                    |answer| answer.write_to(&mut tap),
                 );
-                assert_eq!(answer.write_to(&mut tap), Ok(()));
+                assert_eq!(staged, Ok(()));
             }
             let parts = SendParts::of(core::ptr::null(), &REPLY_SEND);
             let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
-            let answer = door_answer(
+            let staged = door_answer(
                 ReplyKind::Put,
                 "a/b",
                 &[1],
                 None,
                 &parts,
-                (timestamp.as_ref(), source_info),
-                query_qos,
+                (
+                    timestamp.as_ref(),
+                    source_info.as_ref().map(SourceInfo::view),
+                    query_qos,
+                ),
+                |answer| answer.write_to(&mut tap),
             );
-            assert_eq!(answer.write_to(&mut tap), Ok(()));
+            assert_eq!(staged, Ok(()));
         }
         let expressed = query_qos.with_express(true);
         assert_eq!(
@@ -2046,6 +2073,56 @@ pub(crate) mod tests {
             ],
             "the express bit is the options', over the query's priority and congestion control"
         );
+    }
+
+    /// With the unstable API the source info a reply's options state is its answer's, a Put's and a
+    /// Del's alike, and pico's all-zero value is none. Turned red by an answer made without it or a
+    /// row that reads it at another offset.
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_reply_states_the_source_of_its_options() {
+        let said = |options, row, kind| {
+            // SAFETY: the options are a live local of the struct the row reads.
+            let parts = unsafe { SendParts::of(options, row) };
+            let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+            let source_info = source_info.as_ref().map(SourceInfo::view);
+            let qos = wz_session_core::sample::QosLevel::DEFAULT;
+            let stamps = (timestamp.as_ref(), source_info, qos);
+            door_answer(kind, "a/b", &[], None, &parts, stamps, |answer| {
+                let QueryAnswer::Sample(answer) = answer else {
+                    panic!("a sample is answered");
+                };
+                let source = answer.source_info?;
+                Some((source.zid().to_vec(), source.eid(), source.sn()))
+            })
+        };
+        let mut info = crate::pubsub::z_source_info_t {
+            _source_id: crate::entity::z_entity_global_id_t {
+                zid: crate::zid::z_id_t {
+                    id: [0xa1; crate::zid::Z_ID_SIZE],
+                },
+                eid: 0x5150,
+            },
+            _source_sn: 9001,
+        };
+        let mut unset = crate::pubsub::z_source_info_t::empty();
+        let stated = Some((vec![0xa1; crate::zid::Z_ID_SIZE], 0x5150, 9001));
+        for (info, expected) in [(&mut info, stated), (&mut unset, None)] {
+            // SAFETY: each options struct is a live local holding nothing moved.
+            let (mut put, mut del) = unsafe {
+                let mut put: z_query_reply_options_t = core::mem::zeroed();
+                z_query_reply_options_default(&mut put);
+                let mut del: z_query_reply_del_options_t = core::mem::zeroed();
+                z_query_reply_del_options_default(&mut del);
+                (put, del)
+            };
+            put.source_info = info;
+            del.source_info = info;
+            let put = core::ptr::from_ref(&put).cast();
+            assert_eq!(said(put, &REPLY_SEND, ReplyKind::Put), expected);
+            let del = core::ptr::from_ref(&del).cast();
+            assert_eq!(said(del, &REPLY_DEL_SEND, ReplyKind::Del), expected);
+        }
     }
 
     /// A Put reply moved a payload and an attachment of more than one piece is answered with each
@@ -2080,16 +2157,20 @@ pub(crate) mod tests {
             let sent = parts.sent_attachment().expect("room for the join");
             let qos = wz_session_core::sample::QosLevel::DEFAULT;
             let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
-            let answer = door_answer(
+            let staged = door_answer(
                 ReplyKind::Put,
                 "a/b",
                 moved.as_slice(),
                 sent,
                 &parts,
-                (timestamp.as_ref(), source_info),
-                qos,
+                (
+                    timestamp.as_ref(),
+                    source_info.as_ref().map(SourceInfo::view),
+                    qos,
+                ),
+                |answer| answer.write_to(&mut tap),
             );
-            assert_eq!(answer.write_to(&mut tap), Ok(()));
+            assert_eq!(staged, Ok(()));
             assert!(!crate::bytes::z_internal_bytes_check(&payload));
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
         }
@@ -2165,7 +2246,7 @@ pub(crate) mod tests {
             assert_eq!(parts.levels(), Ok(None), "a reply's levels are the query's");
             #[cfg(feature = "unstable-api")]
             assert_eq!(
-                parts.source_info().as_ref().map(|info| info.eid),
+                parts.source_info().as_ref().map(|info| info.eid()),
                 Some(0x11)
             );
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
@@ -2189,7 +2270,7 @@ pub(crate) mod tests {
             assert!(parts.is_express());
             #[cfg(feature = "unstable-api")]
             assert_eq!(
-                parts.source_info().as_ref().map(|info| info.eid),
+                parts.source_info().as_ref().map(|info| info.eid()),
                 Some(0x22)
             );
             assert_eq!(parts.sent_attachment().ok().flatten(), Some(&b"del"[..]));

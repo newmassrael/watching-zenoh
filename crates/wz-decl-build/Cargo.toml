@@ -35,6 +35,7 @@ toml = { version = "0.9.6", default-features = false, features = ["parse", "serd
 [dev-dependencies]
 # The files of the checkout the tests read at run time, each named by its tree path.
 wz-codegen-build = { path = "../wz-codegen-build" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

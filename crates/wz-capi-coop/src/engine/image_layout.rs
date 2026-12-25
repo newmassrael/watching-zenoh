@@ -152,6 +152,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("ways", offset_of!(Engine, ways)));
     #[cfg(wz_prepared_puts)]
     engine.push(("prepared", offset_of!(Engine, prepared)));
+    engine.push(("settings", offset_of!(Engine, settings)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("due", offset_of!(Engine, due)));
     #[cfg(all(test, feature = "std"))]
@@ -449,6 +450,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("router_tick_us", offset_of!(Half, router_tick_us)));
     #[cfg(feature = "router")]
     half.push(("hushed", offset_of!(Half, hushed)));
+    #[cfg(feature = "router")]
+    half.push(("role_ahead", offset_of!(Half, role_ahead)));
     #[cfg(feature = "router")]
     half.push(("routed_matches", offset_of!(Half, routed_matches)));
     #[cfg(feature = "scout-answer")]

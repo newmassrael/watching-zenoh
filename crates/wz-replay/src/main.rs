@@ -14,6 +14,9 @@
 //! given, and it is the same value a live run plays — not a second computation
 //! of it.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::process::ExitCode;
 
 use wz_replay::{plan, render, Mutation, Schedule, Selection, Timing};

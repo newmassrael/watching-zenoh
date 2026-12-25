@@ -26,6 +26,8 @@
 //! RED reproduction: with `Timed::tell_the_log` left out of `accept`, the junk connection is
 //! dropped as before and the log never receives the event.
 
+use wz_test_panics as _;
+
 use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::net::TcpStream;

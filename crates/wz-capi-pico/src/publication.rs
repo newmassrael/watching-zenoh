@@ -972,19 +972,20 @@ impl WriteStatements {
         }
     }
 
-    /// Nothing stated, the write refused with `code` once what it moved in is spent.
+    /// The write refused with `code` once what it moved in is spent.
     #[cfg(any(
         feature = "publication-options",
         feature = "publish-retry",
         feature = "switch-doors"
     ))]
-    fn refusing(code: ZResult) -> Self {
-        Self {
-            #[cfg(feature = "publication-options")]
-            stated: Err(code),
-            #[cfg(not(feature = "publication-options"))]
-            refused: Err(code),
-            ..Self::none()
+    fn refuse(&mut self, code: ZResult) {
+        #[cfg(feature = "publication-options")]
+        {
+            self.stated = Err(code);
+        }
+        #[cfg(not(feature = "publication-options"))]
+        {
+            self.refused = Err(code);
         }
     }
 
@@ -1006,10 +1007,10 @@ impl WriteStatements {
         }
     }
 
-    /// The program's options at `at`, read under the sized-struct rule: nothing stated for a
-    /// null `at`, the upstream twin's call. The moved attachment is spent whenever the struct is
-    /// read, one longer than this build's included; a struct short of its base is not read, and
-    /// its attachment stays the program's. A refusal is kept as the code the write answers once
+    /// Read the program's options at `at` over these, which state nothing yet, under the
+    /// sized-struct rule: nothing stated for a null `at`, the upstream twin's call. The moved
+    /// attachment is spent whenever the struct is read, one longer than this build's included; a
+    /// struct short of its base is not read, and its attachment stays the program's. A refusal is kept as the code the write answers once
     /// what it moved in is spent ([`Self::admitted`]): the size rule's, `ZEXT_ERR_UNSUPPORTED`
     /// for a reserved byte set or a member whose capability the build lacks
     /// ([`lacks_capability`]), then a short report's and the QoS's and the node's own.
@@ -1023,25 +1024,27 @@ impl WriteStatements {
         feature = "publish-retry",
         feature = "switch-doors"
     ))]
-    pub(crate) unsafe fn of<T: WriteOptions>(at: *const T) -> Self {
+    #[inline(always)]
+    unsafe fn read_options<T: WriteOptions>(&mut self, at: *const T) {
         // SAFETY: the caller's, `T` read in the form it is laid out in.
-        unsafe { Self::of_form(at.cast::<u8>(), T::FORM) }
+        unsafe { self.read_form(at.cast::<u8>(), T::FORM) }
     }
 
-    /// [`Self::of`] for the options at `at`, laid out as `form` says.
+    /// [`Self::read_options`] of the options at `at`, laid out as `form` says.
     ///
     /// # Safety
-    /// As [`Self::of`] requires of the struct of `form`.
+    /// As [`Self::read_options`] requires of the struct of `form`.
     #[cfg(any(
         feature = "publication-options",
         feature = "publish-retry",
         feature = "switch-doors"
     ))]
+    // Out of line, and written where the door keeps it: a value answered is copied there, and the
+    // copy reads in one load what was just written in several.
     #[inline(never)]
-    unsafe fn of_form(at: *const u8, form: WriteForm) -> Self {
-        let mut statements = Self::none();
+    unsafe fn read_form(&mut self, at: *const u8, form: WriteForm) {
         if at.is_null() {
-            return statements;
+            return;
         }
         let (own, base) = match form {
             WriteForm::Put => (
@@ -1059,7 +1062,7 @@ impl WriteStatements {
         // A struct longer than this build's with a byte set past it is refused below: what it
         // moves in is spent as a read struct's is.
         if !matches!(code, Z_OK | ZEXT_ERR_UNSUPPORTED) {
-            return Self::refusing(code);
+            return self.refuse(code);
         }
         // Read where the program laid it, where every byte of this build's struct lies there; a
         // program built before a member hands a shorter one, read over zeros.
@@ -1094,15 +1097,19 @@ impl WriteStatements {
         #[cfg(feature = "publication-options")]
         {
             // The attachment is sent in one piece; no room for its join refuses the write.
-            // SAFETY: the caller's: a moved payload or null.
-            let joined = unsafe { crate::bytes::take_moved_bytes(members.attachment) }
-                .map(|attachment| statements.attachment = attachment)
-                .map_err(|no_room| no_room.code());
+            let joined = if members.attachment.is_null() {
+                Ok(())
+            } else {
+                // SAFETY: the caller's: a moved payload.
+                unsafe { crate::bytes::take_moved_bytes(members.attachment) }
+                    .map(|attachment| self.attachment = attachment)
+                    .map_err(|no_room| no_room.code())
+            };
             // Read whatever the rest of the struct states, as a report read is one the door writes
             // on every path.
             // SAFETY: the caller's.
-            let reports = unsafe { statements.take_reports(&members) };
-            statements.stated = if whole {
+            let reports = unsafe { self.take_reports(&members) };
+            self.stated = if whole {
                 // SAFETY: the caller's.
                 joined
                     .and(reports)
@@ -1117,14 +1124,32 @@ impl WriteStatements {
             // SAFETY: the caller's: a moved payload or null.
             unsafe { crate::bytes::z_bytes_drop(members.attachment) };
             if !whole {
-                statements.refused = Err(ZEXT_ERR_UNSUPPORTED);
+                self.refused = Err(ZEXT_ERR_UNSUPPORTED);
             }
         }
-        if statements.read_whole() {
-            statements.links = members.links;
-            statements.retry = members.retry;
+        if self.read_whole() {
+            self.links = members.links;
+            self.retry = members.retry;
         }
-        statements
+    }
+
+    /// What [`Self::read_options`] reads of the options at `at`.
+    ///
+    /// # Safety
+    /// As [`Self::read_options`]'s.
+    #[cfg(all(
+        test,
+        any(
+            feature = "publication-options",
+            feature = "publish-retry",
+            feature = "switch-doors"
+        )
+    ))]
+    unsafe fn of<T: WriteOptions>(at: *const T) -> Self {
+        let mut stated = Self::none();
+        // SAFETY: the caller's.
+        unsafe { stated.read_options(at) };
+        stated
     }
 
     /// Take the reports `members` name, where the program laid them: the write's own, then the one of
@@ -1563,7 +1588,8 @@ fn retry_shaped(retry: zext_retry_t) -> DoorRetry {
 /// every path.
 ///
 /// # Safety
-/// As `crate::pubsub::write_family`'s; what `stated` points at stands as `WriteStatements::of` requires.
+/// As `crate::pubsub::write_family`'s; what `stated` points at stands as
+/// `WriteStatements::read_options` requires.
 // Out of line, and handed what was read where it lies: a door is its arguments and two calls.
 #[cfg(any(
     feature = "publication-options",
@@ -1592,16 +1618,18 @@ unsafe fn write_stated(
 /// admitted by the policy the publisher kept.
 ///
 /// # Safety
-/// As `crate::pubsub::publisher_door`'s; what `stated` points at stands as `WriteStatements::of`
-/// requires.
+/// As `crate::pubsub::publisher_door`'s; `ext` as [`WriteStatements::read_options`] requires.
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 #[inline(never)]
 unsafe fn publisher_stated(
     publisher: *const crate::pubsub::z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
     write: WriteOf,
-    stated: WriteStatements,
+    ext: *const zext_delete_options_t,
 ) -> ZResult {
+    let mut stated = WriteStatements::none();
+    // SAFETY: the caller's.
+    unsafe { stated.read_options(ext) };
     let retry = retry_shaped(stated.retry);
     // SAFETY: the caller's.
     let code =
@@ -1687,7 +1715,7 @@ pub unsafe extern "C" fn zext_publisher_delete_options_default(
 /// (`crate::link_sets`, `crate::publish_retry`). NULL `ext` is `z_put`.
 ///
 /// # Safety
-/// As `z_put`'s; `ext` null or as `WriteStatements::of` requires.
+/// As `z_put`'s; `ext` null or as `WriteStatements::read_options` requires.
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
@@ -1704,12 +1732,9 @@ pub unsafe extern "C" fn zext_put(
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
         unsafe {
-            write_stated(
-                (zs, keyexpr),
-                payload,
-                WriteOf::put(options),
-                WriteStatements::of(ext),
-            )
+            let mut stated = WriteStatements::none();
+            stated.read_options(ext);
+            write_stated((zs, keyexpr), payload, WriteOf::put(options), stated)
         }
     })
 }
@@ -1718,7 +1743,7 @@ pub unsafe extern "C" fn zext_put(
 /// `z_delete`.
 ///
 /// # Safety
-/// As `z_delete`'s; `ext` null or as `WriteStatements::of` requires.
+/// As `z_delete`'s; `ext` null or as `WriteStatements::read_options` requires.
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 #[no_mangle]
 pub unsafe extern "C" fn zext_delete(
@@ -1730,11 +1755,13 @@ pub unsafe extern "C" fn zext_delete(
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
         unsafe {
+            let mut stated = WriteStatements::none();
+            stated.read_options(ext);
             write_stated(
                 (zs, keyexpr),
                 core::ptr::null_mut(),
                 WriteOf::delete(options),
-                WriteStatements::of(ext),
+                stated,
             )
         }
     })
@@ -1747,7 +1774,7 @@ pub unsafe extern "C" fn zext_delete(
 /// `z_publisher_put`.
 ///
 /// # Safety
-/// As `z_publisher_put`'s; `ext` null or as `WriteStatements::of` requires.
+/// As `z_publisher_put`'s; `ext` null or as `WriteStatements::read_options` requires.
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 #[no_mangle]
 pub unsafe extern "C" fn zext_publisher_put(
@@ -1758,14 +1785,7 @@ pub unsafe extern "C" fn zext_publisher_put(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        unsafe {
-            publisher_stated(
-                publisher,
-                payload,
-                WriteOf::publisher_put(options),
-                WriteStatements::of(ext),
-            )
-        }
+        unsafe { publisher_stated(publisher, payload, WriteOf::publisher_put(options), ext) }
     })
 }
 
@@ -1773,7 +1793,7 @@ pub unsafe extern "C" fn zext_publisher_put(
 /// `ext` is `z_publisher_delete`.
 ///
 /// # Safety
-/// As `z_publisher_delete`'s; `ext` null or as `WriteStatements::of` requires.
+/// As `z_publisher_delete`'s; `ext` null or as `WriteStatements::read_options` requires.
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 #[no_mangle]
 pub unsafe extern "C" fn zext_publisher_delete(
@@ -1788,7 +1808,7 @@ pub unsafe extern "C" fn zext_publisher_delete(
                 publisher,
                 core::ptr::null_mut(),
                 WriteOf::publisher_delete(options),
-                WriteStatements::of(ext),
+                ext,
             )
         }
     })
@@ -3870,21 +3890,22 @@ mod sessions {
             assert_eq!(crate::pubsub::send_rows::handed(), family, "by its door");
             assert_eq!(bare(), (Z_OK, 1), "the publisher's own");
             assert_eq!(put(&defaults, &levels), (Z_OK, 1), "beside the defaults");
-            assert_ne!(
-                crate::pubsub::send_rows::handed(),
-                family,
-                "CONTROL: the family's"
-            );
             assert_eq!(
                 put(&defaults, core::ptr::null()),
                 (Z_OK, 1),
                 "the defaults alone"
             );
+            assert_eq!(crate::pubsub::send_rows::handed(), family, "by its door");
             let mut moved = payload();
             let mut brings = defaults;
             brings.attachment = z_bytes_move(&mut moved);
             assert_eq!(put(&brings, &levels), (Z_OK, 1), "beside an attachment");
             assert!(moved.handle.is_null(), "its attachment spent");
+            assert_ne!(
+                crate::pubsub::send_rows::handed(),
+                family,
+                "CONTROL: the family's"
+            );
 
             let unnamed = zext_publisher_put_options_t {
                 qos: zext_qos_t {

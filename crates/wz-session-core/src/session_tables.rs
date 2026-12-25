@@ -5164,7 +5164,13 @@ fn admit_key<P: Storage>(
             _ => Some((own.handle, keyexprs.declared(own.handle)?.held_at())),
         })
     });
-    let key = KeyMaker::key(keys, text).map_err(unkept)?;
+    // The declaration of the entity's own key keeps the text already, so its key is this row's too,
+    // with no search of the keys the session keeps.
+    let own = named.map(|(_, at)| KeyexprRow::<P::Key, P::KeyLen>::by_head(at.cast()));
+    let key = match own.filter(|own| own.key() == text) {
+        Some(own) => own.row().key.clone(),
+        None => KeyMaker::key(keys, text).map_err(unkept)?,
+    };
     let id = match ids.as_deref() {
         Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,

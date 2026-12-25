@@ -541,9 +541,9 @@ pub const ALLOWED: &[Allowed] = &[
     ),
     (
         "wz-capture/field_values.rs",
-        "fold.held.retain(|h| {",
+        "copy.held.retain(|h| {",
         at("wz-capture/field_values.rs", "field_values_since", "render(&reading, ids, &ask, &fold.held, &judged)"),
-        "The values door gives up the payloads of the rows a caller's cursor has passed: they were written to that caller under an earlier cursor, and the capture's own evidence (the rows, the census) is untouched. A cursor below the one last asked begins the walk again, so nothing a later call can ask for is lost.",
+        "The values door gives up, in its fold and in each copy kept below it, the payloads of the rows a caller's cursor has passed: they were written to that caller under an earlier cursor, and the capture's own evidence (the rows, the census) is untouched. A cursor below the one last asked begins the walk again, so nothing a later call can ask for is lost.",
     ),
     (
         "wz-session-core/passive_messages.rs",
@@ -565,7 +565,7 @@ pub const ALLOWED: &[Allowed] = &[
     ),
     (
         "wz-capture/e2e_plane.rs",
-        "let _ = self.begun.remove(&number);",
+        "self.begun.remove(&number);",
         at("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
         "Where the transfer of the entry above began, let go with it: the ledger no longer keeps the transfer, its rows were taken by the trim and counted where they went, and no kept judgement reads it",
     ),
@@ -708,6 +708,24 @@ pub const ALLOWED: &[Allowed] = &[
         "the answer each row no list holds any more carried (`forget_rows`, the entries above); the row was counted as lost when the ceiling took it",
     ),
     (
+        "wz-capture/exchange.rs",
+        "self.open.retain(|_, exchange| keep(&exchange.row));",
+        at("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        "an exchange still open whose request's row no list holds any more (`forget_open`); the row was counted as lost when the ceiling took it, and a final that closes the exchange later names no request, as it would to a walk that began at the oldest row held",
+    ),
+    (
+        "wz-capture/ordered_fold.rs",
+        "cuts.remove(1);",
+        at("wz-capture/ordered_fold.rs", "Resumable::advance_with", "stats.messages_folded += F::PLANES"),
+        "a PLACE a copy of the fold would have been left at, past the number of copies kept. It holds nothing read from the capture: a message that arrives there goes on from an older copy, or from the first message, and what is folded again is counted in `messages_folded`",
+    ),
+    (
+        "wz-capture/ordered_fold.rs",
+        "kept.remove(1);",
+        at("wz-capture/ordered_fold.rs", "Resumable::advance_with", "stats.messages_folded += F::PLANES"),
+        "a COPY of the fold past the number kept (the entry above, for the copies made): the fold it was copied from holds all it held, and the messages stay on their lists to be folded again",
+    ),
+    (
         "wz-capture/row_plane.rs",
         "self.rows.retain(keep);",
         at("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
@@ -730,6 +748,18 @@ pub const ALLOWED: &[Allowed] = &[
         "self.delta.retain(|k, _| keep(k));",
         at("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
         "the map's own `retain`, a primitive (the entry above), for its second layer",
+    ),
+    (
+        "wz-capture/overlay_map.rs",
+        "let _ = Arc::make_mut(&mut self.base).remove(key);",
+        at("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        "the map's own `remove`, a primitive: its one caller is the `begun` site of `e2e_plane.rs` registered above with its reason",
+    ),
+    (
+        "wz-capture/overlay_map.rs",
+        "let _ = self.delta.remove(key);",
+        at("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        "the map's own `remove`, a primitive (the entry above), for its second layer",
     ),
     (
         "wz-capture/verdict_column.rs",
@@ -1193,7 +1223,7 @@ mod tests {
 
     #[test]
     fn discard_site_lint_allowed_list_is_well_formed() {
-        assert_eq!(ALLOWED.len(), 50);
+        assert_eq!(ALLOWED.len(), 55);
         assert!(ALLOWED.iter().all(|(f, l, c, r)| {
             !f.is_empty() && !l.is_empty() && !r.is_empty() && ![c.file, c.item, c.by].contains(&"")
         }));

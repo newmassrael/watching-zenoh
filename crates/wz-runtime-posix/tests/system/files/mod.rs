@@ -3,86 +3,26 @@
 
 //! A test here is written once over `wz_runtime_posix::host`, and names a host where what it asks
 //! is that host's alone.
+//!
+//! A module that asks of a socket by the wait it names, or of the links the waits drive, is the heap
+//! profile's: the slot profile's links have no owner's waits. The others run in every build.
 
-use core::ffi::c_int;
-
-#[cfg(unix)]
-use libc as sys;
-#[cfg(windows)]
-use windows_sys::Win32::Networking::WinSock as sys;
-use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
-use wz_runtime_posix::host;
-
+#[cfg(not(feature = "session-slot"))]
 mod datagram;
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "session-slot")))]
 mod group;
+#[cfg(not(feature = "session-slot"))]
 mod links;
-#[cfg(windows)]
+#[cfg(not(feature = "session-slot"))]
+mod named;
+#[cfg(all(windows, not(feature = "session-slot")))]
 mod port;
 mod process;
 #[cfg(all(feature = "host-multicast", feature = "scout-group-socket"))]
 mod scouting;
+#[cfg(not(feature = "session-slot"))]
 mod stream;
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "session-slot")))]
 mod waits;
-#[cfg(feature = "ws")]
+#[cfg(all(feature = "ws", not(feature = "session-slot")))]
 mod ws;
-
-/// The codes the system refuses with, each by one name on every host.
-mod codes {
-    #[cfg(unix)]
-    pub use libc::{
-        EADDRINUSE as IN_USE, EAFNOSUPPORT as NO_FAMILY, ECONNREFUSED as REFUSED,
-        EMFILE as NO_MORE_SOCKETS,
-    };
-    #[cfg(windows)]
-    pub use windows_sys::Win32::Networking::WinSock::{
-        WSAEADDRINUSE as IN_USE, WSAEAFNOSUPPORT as NO_FAMILY, WSAECONNREFUSED as REFUSED,
-        WSAEMFILE as NO_MORE_SOCKETS,
-    };
-}
-
-/// A bound for a wait whose test says what ends it: an hour, which a wait that missed its event sits
-/// out where whoever runs the test sees it.
-const LONG_US: u64 = 3_600_000_000;
-
-/// The number the system knows a socket by.
-#[cfg(unix)]
-type Socket = c_int;
-#[cfg(windows)]
-type Socket = sys::SOCKET;
-
-/// The number of the socket that names `on` to its owner's wait.
-fn raw(on: Option<WaitOn>) -> Socket {
-    let Some(WaitOn::Socket(handle)) = on else {
-        panic!("a socket names itself, not {on:?}");
-    };
-    #[cfg(unix)]
-    let handle = c_int::try_from(handle).expect("a descriptor's number");
-    handle
-}
-
-/// The integer the system reports of `socket`'s option `name` at `level`.
-fn option(socket: Socket, level: c_int, name: c_int) -> c_int {
-    let mut value: c_int = 0;
-    let mut len = core::mem::size_of::<c_int>() as _;
-    // SAFETY: `value` and `len` are live and writable, and `len` is `value`'s size.
-    let rc = unsafe {
-        sys::getsockopt(
-            socket,
-            level,
-            name,
-            (&mut value as *mut c_int).cast(),
-            &mut len,
-        )
-    };
-    assert_eq!(rc, 0, "the system reports the option");
-    value
-}
-
-/// A session's waits, which keep room for `links` sockets as an open keeps it.
-fn waits(links: usize) -> host::Waits {
-    let waits: host::Waits = Default::default();
-    waits.hold_links(links).expect("the host has room");
-    waits
-}

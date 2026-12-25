@@ -47,7 +47,6 @@ use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::tx_deadline::PushDeadline;
 use wz_session_core::tx_ring::RING_RECORDS;
-use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
 #[cfg(all(feature = "listen", feature = "connectivity"))]
@@ -122,9 +121,9 @@ fn publisher(sim: &Sim) -> EngineHold<IpEngine> {
     sim.open_ip(publisher_config(sim))
 }
 
-/// [`publisher`] whose session speaks `dialect`.
-fn publisher_in(sim: &Sim, dialect: WireDialect) -> EngineHold<IpEngine> {
-    sim.open_ip(publisher_config(sim).spoken_in(dialect))
+/// [`publisher`] whose session's close is told where `tells`.
+fn publisher_telling(sim: &Sim, tells: bool) -> EngineHold<IpEngine> {
+    sim.open_ip(publisher_config(sim).telling(tells))
 }
 
 /// What [`publisher`] opens with.
@@ -1279,8 +1278,8 @@ fn a_keep_alive_the_stream_takes_in_part_is_finished_before_the_put_behind_it() 
 }
 
 /// A session that closes while the stream holds part of a put's frame writes the rest of it, then,
-/// in zenoh's dialect, its Close, once the peer reads again within the close's window: the peer
-/// hears the put whole and is told the Close, and in zenoh-pico's dialect, whose close writes none,
+/// where its queue tells its end, its Close, once the peer reads again within the close's window:
+/// the peer hears the put whole and is told the Close, and where the close writes none
 /// hears the put whole and reads the stream's end. A link whose ring holds one record
 /// (`RING_RECORDS`), the rest of the put's frame, writes its Close behind it in a build whose
 /// sessions tell their end (`close-tells-peers`), and without the feature has no place for it. A
@@ -1291,8 +1290,7 @@ fn a_keep_alive_the_stream_takes_in_part_is_finished_before_the_put_behind_it() 
 #[test]
 fn a_close_finishes_the_frame_the_stream_took_in_part() {
     each_seed(|seed| {
-        for dialect in [WireDialect::Zenoh, WireDialect::Pico] {
-            let tells = dialect.tells_peers_of_a_close();
+        for tells in [true, false] {
             // Where the put's frame is cut, then where the Close's is: inside its length, right
             // behind it, and inside the message.
             let of_the_put = CUTS.map(|cut| (true, cut));
@@ -1303,7 +1301,7 @@ fn a_close_finishes_the_frame_the_stream_took_in_part() {
                 }
                 let sim = Sim::new(seed);
                 let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
-                let publisher = publisher_in(&sim, dialect);
+                let publisher = publisher_telling(&sim, tells);
                 sim.rest(&publisher);
                 if cuts_put {
                     sim.cut_the_next_write(STAND_IN_AT, cut);
@@ -1332,19 +1330,19 @@ fn a_close_finishes_the_frame_the_stream_took_in_part() {
                     &heard(&peer),
                     &[last],
                     &format!(
-                        "({dialect:?}, put {cuts_put}, cut {cut}) the peer hears the put whole"
+                        "(told {tells}, put {cuts_put}, cut {cut}) the peer hears the put whole"
                     ),
                 );
                 assert!(
                     peer.ended(),
-                    "({dialect:?}, cut {cut}) the peer's session goes on"
+                    "(told {tells}, cut {cut}) the peer's session goes on"
                 );
                 let has_place =
                     !KEEPS_REST || RING_RECORDS > 1 || cfg!(feature = "close-tells-peers");
                 assert_eq!(
                     peer.read_a_close(),
                     tells && (has_place || !cuts_put),
-                    "({dialect:?}, put {cuts_put}, cut {cut}) whether the peer read a Close"
+                    "(told {tells}, put {cuts_put}, cut {cut}) whether the peer read a Close"
                 );
             }
         }
@@ -1429,7 +1427,7 @@ fn a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame() {
             let sim = Sim::new(seed);
             let cut_peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
             let free_peer = stand_in(&sim, SECOND_AT, 0xc8);
-            let publisher = publisher_in(&sim, WireDialect::Zenoh);
+            let publisher = publisher_telling(&sim, true);
             publisher
                 .attach_face(&format!("tcp/{SECOND_AT}"))
                 .expect("the second peer is dialled");

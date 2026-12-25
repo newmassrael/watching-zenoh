@@ -55,6 +55,8 @@ use crate::bytes::take_payload;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
+#[cfg(feature = "switch-doors")]
+use crate::result::Z_EUNAVAILABLE;
 use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::stated_on;
@@ -70,6 +72,8 @@ use crate::statement::stated_on;
     )
 ))]
 use wz_capi_port::SessionApi;
+#[cfg(feature = "switch-doors")]
+use wz_capi_port::{DeclareRefusal, Refusal};
 
 /// zenoh-c's `z_congestion_control_t` — a plain C enum, so `c_int`-sized.
 pub type z_congestion_control_t = std::ffi::c_int;
@@ -981,7 +985,7 @@ pub(crate) unsafe fn declare_publisher_stated(
         } else {
             Asking::Never
         };
-        let Ok((row, loan)) = engine.declare_row(
+        let declared = engine.declare_row(
             ke,
             KeyStated {
                 cut: OwnPrefix::Whole,
@@ -1003,10 +1007,16 @@ pub(crate) unsafe fn declare_publisher_stated(
                 schema: encoding.and_then(|encoding| encoding.schema),
                 plain,
             },
-        ) else {
+        );
+        let (row, loan) = match declared {
+            Ok(declared) => declared,
+            // A set of links this session does not honour, as a put that states one is answered.
+            #[cfg(feature = "switch-doors")]
+            Err(DeclareRefusal::Key(Refusal::NotHonoured(_)))
+            | Err(DeclareRefusal::Entity(Refusal::NotHonoured(_))) => return Z_EUNAVAILABLE,
             // The session has no entity id left, no room for the row, or is closed: a publisher
             // that cannot ask could never be told it matches.
-            return Z_EGENERIC;
+            Err(_) => return Z_EGENERIC,
         };
         let filter = row.row_id();
         // zenoh's publisher is held back by no filter: each write goes to every link, while the

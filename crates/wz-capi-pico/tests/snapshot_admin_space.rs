@@ -29,6 +29,8 @@
     feature = "multi-thread"
 ))]
 
+use wz_test_panics as _;
+
 #[path = "support/program_streams.rs"]
 mod streams;
 #[path = "support/program_world.rs"]

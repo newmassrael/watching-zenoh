@@ -208,7 +208,7 @@ impl RequestWriter<'_> {
         if let Some(info) = carried.source_info {
             left = left.saturating_sub(1);
             out.byte(chained(body_eid::SOURCE_INFO, left));
-            out.identity(info.zid, info.eid, Some(info.sn));
+            out.zbuf(info.bytes());
         }
         if let Some(attachment) = carried.attachment {
             out.byte(body_eid::QUERY_ATTACHMENT);
@@ -242,7 +242,7 @@ mod tests {
     use crate::declare_ext_qos::QOS_DECLARE;
     use crate::policy::{QueryForm, RequestTarget};
     use crate::query_mode::{ConsolidationMode, QueryTarget};
-    use crate::query_parts::{SOURCE_INFO_RIDES, VALUE_RIDES};
+    use crate::query_parts::VALUE_RIDES;
     use crate::reply_stage::EncodingParts;
     use crate::sample::SourceInfo;
     use crate::wire_key::WireKey;
@@ -594,29 +594,22 @@ mod tests {
         assert_eq!(writer.encoded_len(), Err(CodecError::LengthOutOfRange));
     }
 
-    /// What the owned builder refuses, the writer refuses, before a byte is written: a source
-    /// info naming no id, and a schema past the codec's bound.
+    /// What the owned builder refuses, the writer refuses, before a byte is written: a schema past
+    /// the codec's bound, under a value and alone.
     #[test]
     fn what_the_owned_builder_refuses_the_writer_refuses() {
-        let nobody = SourceInfo::default();
         let long_schema = [b's'; 256];
-        let refused = [
-            QueryParts {
-                source_info: Some(nobody.view()),
-                ..QueryParts::PLAIN
-            },
-            QueryParts {
+        for payload in [&b""[..], b"value"] {
+            let query = QueryParts {
                 value: Some((
                     EncodingParts {
                         packed_id: 1,
                         schema: Some(&long_schema),
                     },
-                    b"",
+                    payload,
                 )),
                 ..QueryParts::PLAIN
-            },
-        ];
-        for query in refused {
+            };
             let parts = GetParts {
                 rid: 1,
                 key: WireKey::literal("demo/a").expect("a literal"),
@@ -631,7 +624,7 @@ mod tests {
                 lent,
                 "the count refuses it alike"
             );
-            if SOURCE_INFO_RIDES && VALUE_RIDES {
+            if VALUE_RIDES {
                 assert_eq!(lent, Some(CodecError::LengthOutOfRange), "{query:?}");
                 assert!(
                     owned_bytes(&parts).is_err(),

@@ -17,6 +17,9 @@
 #![cfg(unix)]
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::ffi::CStr;
 
 // The sentences are the identity contract's, shared with the C library's identity door.
