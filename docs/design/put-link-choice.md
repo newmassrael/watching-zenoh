@@ -1167,5 +1167,13 @@ as a plain write went to every face. It no longer does: who is reached is read o
 filter's match, and a kept put holds the faces its take found. The three refusals are deleted, the way it
 is declared with, the way stated after and the bit of the filter's word. The one plan that does go to every
 face, the row's own where no put is kept, is made for no such row. The session's own subscribers no longer
-turn its put away from the plain way: none of them is handed one node's put. The cell is not counted again
-at this writing.
+turn its put away from the plain way: none of them is handed one node's put.
+
+| `put-gathered-fan-publisher-to`, instructions | threads | one thread |
+|---|---:|---:|
+| neither | 71,723 to 19,227 | 70,118 to 18,022 |
+| the dictionary and the filter for each peer | 131,861 to 19,317 | 130,253 to 18,109 |
+| each key declared, and the filter for each peer | 124,805 to 19,317 | 123,197 to 18,109 |
+| the reference, in its default form | 101,467 | 81,658 |
+
+Counted at `3e251007fc2` over `f843e6a4197`. The other 336 values of the gathered puts are as they were.
