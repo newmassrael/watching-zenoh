@@ -187,7 +187,7 @@ impl Implementation {
         }
         if holds("hello") {
             let (version, name) = (text("tmp_version"), text("implementation"));
-            let record: [&[u8]; 5] = [&[0xa2], &version, &[3], &name, &text("made")];
+            let record: [&[u8]; 5] = [&[0xa2], &version, &[4], &name, &text("made")];
             self.answers(now, "hello_reply", &record);
         } else if holds("SESSION_OPEN") {
             let version = if self.fault == Fault::OtherVersion {

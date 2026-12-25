@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: eaa7e0ddbb5304ea0719c24742884590d9157c678f77a8d62da667bc8afba65f
-// source: tmp_lower_message_kind.scxml
-// SCE-MAP: tmp_lower_message_kind.scxml:11 :: _forge_body
+// source-hash: 4fba895afa895eea02d2322ad15edbba9974de16702277e6e00aa8eba497df50
+// source: tmp_upper_pdu_kind.scxml
+// SCE-MAP: tmp_upper_pdu_kind.scxml:11 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="enum")
 // Runtime: none
@@ -10,20 +10,20 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xeaa7e0ddbb5304ea;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x4fba895afa895eea;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TmpLowerMessageKind {
+pub enum TmpUpperPduKind {
     #[default]
-    Hello = 1,
-    Command = 3,
-    Reset = 6,
-    RunProcedure = 7,
+    HelloReply = 2,
+    Confirm = 4,
+    Indication = 5,
+    ObservationsLost = 8,
 }
 
 #[allow(dead_code)]
-impl TmpLowerMessageKind {
+impl TmpUpperPduKind {
     /// The carrier value this variant declares.
     pub const fn to_underlying(self) -> u8 {
         self as u8
@@ -33,10 +33,10 @@ impl TmpLowerMessageKind {
     /// so a value outside it is not a value of this type.
     pub const fn from_underlying(raw: u8) -> Option<Self> {
         match raw {
-            1 => Some(Self::Hello),
-            3 => Some(Self::Command),
-            6 => Some(Self::Reset),
-            7 => Some(Self::RunProcedure),
+            2 => Some(Self::HelloReply),
+            4 => Some(Self::Confirm),
+            5 => Some(Self::Indication),
+            8 => Some(Self::ObservationsLost),
             _ => None,
         }
     }
@@ -44,17 +44,17 @@ impl TmpLowerMessageKind {
     /// The name the document declares for this variant.
     pub const fn declared_name(self) -> &'static str {
         match self {
-            Self::Hello => "hello",
-            Self::Command => "command",
-            Self::Reset => "reset",
-            Self::RunProcedure => "run_procedure",
+            Self::HelloReply => "hello_reply",
+            Self::Confirm => "confirm",
+            Self::Indication => "indication",
+            Self::ObservationsLost => "observations_lost",
         }
     }
 }
 
 /// docs/adr/0108, D1: a value of this enum is a key of a map by the number its
 /// document declares for it.
-impl ::sce_forge_runtime::portable::MapKey for TmpLowerMessageKind {
+impl ::sce_forge_runtime::portable::MapKey for TmpUpperPduKind {
     const ATOMS: usize = 1;
     #[inline]
     fn atom(&self, _at: usize) -> ::sce_forge_runtime::portable::KeyAtom<'_> {

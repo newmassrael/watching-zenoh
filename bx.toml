@@ -2112,6 +2112,105 @@ outputs = [
 ]
 cache = true
 
+# THE LOCKS THAT MANIFESTS OF ANOTHER WORKSPACE MOVE (scripts/lib/cargo_locks.py says which and why). An
+# item that takes a dependency out of a crate and one that brings a workspace building that crate share
+# no path, so they merged without a word and main held a lock that was not its manifests' (2026-12-25):
+# every branch that then merged main was refused at its next commit. The landing writes these locks on
+# each candidate that moves a manifest, with the packages they pin and no others: a manifest that asks
+# for one they do not pin returns its item by name.
+#
+# The inputs are the manifests, what cargo reads beside them, the locks and the scripts; no source, so
+# a candidate that moves none of them does not call it. `cargo_locks.py --check` judges in a copy that
+# holds them alone, and names one that a deeper manifest needs. A pattern has no `**`: it would meet the
+# outputs of `abi-file`, which reads `deploy/**` and so runs after this. The locks are read as well as written, so a merge still resolves one both sides
+# moved ([land.merge.derived]). `cache = true`: `xtask/Cargo.lock` is an input of `regen-codegen`, and bx
+# serves an action of a chain from its key alone (derive_outputs_gate.py, `chain_findings`).
+[actions.cargo-locks]
+run = "python3 -I scripts/lib/cargo_locks.py --write"
+inputs = [
+    ".cargo/config.toml",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+    "conformance/*/Cargo.toml",
+    "conformance/differential/probes/*/Cargo.toml",
+    "conformance/ut-zenoh/*/Cargo.toml",
+    "crates/*/Cargo.toml",
+    "crates/*/rust-toolchain.toml",
+    "crates/wz-fuzz/*/Cargo.toml",
+    "deploy/*/.cargo/config.toml",
+    "deploy/*/Cargo.toml",
+    "deploy/*/rust/Cargo.toml",
+    "examples/pinned-library/.cargo/config.toml",
+    "examples/pinned-library/Cargo.toml",
+    "examples/pinned-library/*/Cargo.toml",
+    "examples/pinned-library/rust-toolchain.toml",
+    "third-party/*/Cargo.toml",
+    "vendor/sce/.cargo/config.toml",
+    "vendor/sce/Cargo.toml",
+    "vendor/sce/*/Cargo.toml",
+    "vendor/sce/backends/rust/*/Cargo.toml",
+    "vendor/sce/rust-toolchain.toml",
+    "xtask/Cargo.toml",
+    "conformance/differential-coop/Cargo.lock",
+    "conformance/differential-shm/Cargo.lock",
+    "conformance/differential/Cargo.lock",
+    "conformance/patch-control/Cargo.lock",
+    "conformance/patch-scenario/Cargo.lock",
+    "conformance/ut-zenoh/Cargo.lock",
+    "crates/wz-fuzz/Cargo.lock",
+    "crates/wz-msvc-asan-probe/Cargo.lock",
+    "deploy/host-slot-node/Cargo.lock",
+    "deploy/mcu-admin-node/Cargo.lock",
+    "deploy/mcu-freertos-demo/Cargo.lock",
+    "deploy/mcu-link-noalloc-probe/Cargo.lock",
+    "deploy/mcu-multicast-e2e/Cargo.lock",
+    "deploy/mcu-noheap-probe/Cargo.lock",
+    "deploy/mcu-qemu-demo/Cargo.lock",
+    "deploy/mcu-session-acceptor/Cargo.lock",
+    "deploy/zephyr-admin-loopback/rust/Cargo.lock",
+    "deploy/zephyr-admin-node/rust/Cargo.lock",
+    "deploy/zephyr-app/rust/Cargo.lock",
+    "deploy/zephyr-capi-pico/rust/Cargo.lock",
+    "deploy/zephyr-pico-compare/rust/Cargo.lock",
+    "deploy/zephyr-tls-loopback/rust/Cargo.lock",
+    "examples/pinned-library/Cargo.lock",
+    "xtask/Cargo.lock",
+    "scripts/lib/cargo_locks.py",
+    "scripts/lib/derived_merge.py",
+    "scripts/lib/git_tree.py",
+    "scripts/lib/pinning_layout.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/wz_config.py",
+]
+outputs = [
+    "conformance/differential-coop/Cargo.lock",
+    "conformance/differential-shm/Cargo.lock",
+    "conformance/differential/Cargo.lock",
+    "conformance/patch-control/Cargo.lock",
+    "conformance/patch-scenario/Cargo.lock",
+    "conformance/ut-zenoh/Cargo.lock",
+    "crates/wz-fuzz/Cargo.lock",
+    "crates/wz-msvc-asan-probe/Cargo.lock",
+    "deploy/host-slot-node/Cargo.lock",
+    "deploy/mcu-admin-node/Cargo.lock",
+    "deploy/mcu-freertos-demo/Cargo.lock",
+    "deploy/mcu-link-noalloc-probe/Cargo.lock",
+    "deploy/mcu-multicast-e2e/Cargo.lock",
+    "deploy/mcu-noheap-probe/Cargo.lock",
+    "deploy/mcu-qemu-demo/Cargo.lock",
+    "deploy/mcu-session-acceptor/Cargo.lock",
+    "deploy/zephyr-admin-loopback/rust/Cargo.lock",
+    "deploy/zephyr-admin-node/rust/Cargo.lock",
+    "deploy/zephyr-app/rust/Cargo.lock",
+    "deploy/zephyr-capi-pico/rust/Cargo.lock",
+    "deploy/zephyr-pico-compare/rust/Cargo.lock",
+    "deploy/zephyr-tls-loopback/rust/Cargo.lock",
+    "examples/pinned-library/Cargo.lock",
+    "xtask/Cargo.lock",
+]
+cache = true
+
 # THE FOREIGN WITNESSES (scripts/lib/crossimpl_links.py): each claim of the cross-implementation
 # tests is a row of docs/crossimpl/links.toml, and a row no test gives is Layer A4's failure. The
 # filing adds the rows a candidate's tests bring, so no item writes one, and refuses a candidate that
@@ -2196,9 +2295,9 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in two sets. A turn's answers are read
+# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in three sets. A turn's answers are read
 # when it ends, so the lanes no landing waits for, the static gates first, are a set of some 340 units that ends by
-# itself, and no part of the one that compiles forms for hours.
+# itself, and no part of the one that compiles forms for hours; nor is what the landing costs in instructions.
 #
 # `postsubmit-lanes` judges each part of those lanes that main moved, one turn at a time. `postsubmit-forms` judges the
 # forms the landing asks for, the legs built in them, what is red or was not answered, and those that waited longest
@@ -2217,6 +2316,14 @@ priority = "measurement"
 
 [checks.postsubmit-forms]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan"]
+local = "never"
+priority = "measurement"
+
+# `postsubmit-counts` reads what an operation of the pico C library executes beside the last landing that passed, in one
+# run of the two libraries (scripts/lib/perf_landings.py, "The counts"), and asks for nothing where the library is made from
+# the same files. A cell that rose with no row that says why is its red, with the landing it came in by.
+[checks.postsubmit-counts]
+plan = ["python3", "scripts/lib/perf_landings.py", "--count-plan"]
 local = "never"
 priority = "measurement"
 
@@ -2250,6 +2357,7 @@ priority = "measurement"
 # `formal-transport-models`, whose document is one of those machines.
 #
 # `crossimpl-links` writes the foreign witnesses' rows, which no other derive reads or writes.
+# `cargo-locks` writes locks, one of them (xtask's) an input of `regen-codegen`, which runs after it.
 #
 # `window_max` is 2 (owner, 2026-12-24): a round judges the whole batch and the half of it at once, so
 # a batch red past its half still lands the half. With 1, three batches in a row were red or withdrawn
@@ -2303,7 +2411,8 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 remote         = "origin"
 ref            = "main"
 derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
-                  "opcount-file", "counts-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links"]
+                  "opcount-file", "counts-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links",
+                  "cargo-locks"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
@@ -2313,7 +2422,7 @@ window_max     = 2
 # gate 0c of the hook refused every item judged so (2026-12-20).
 alone          = true
 # Judged at each landing once it is on main; a red of these returns nothing and holds nothing.
-after          = ["postsubmit-lanes", "postsubmit-forms"]
+after          = ["postsubmit-lanes", "postsubmit-counts", "postsubmit-forms"]
 # Not "mark", which only writes down that an item conflicts with main as it is now: the item then cut a
 # round's candidate before the two ahead of it, and the round was lost (bx RFC 0103, 4.5).
 early          = "return"

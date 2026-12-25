@@ -607,6 +607,8 @@ tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt
 # The seeds the simulated worlds run under, and, for the tests whose subject is the host, the one wait
 # for what the code tells and a multicast group of a test's own on the loopback.
 wz-host-test-support = { path = "../wz-host-test-support" }
+# What the conformance suite's PICS answers this library with, which a test holds a session to.
+wz-conformance-suite = { path = "../wz-conformance-suite" }
 # The watchdog of the segments, which counts on the host's clock, watches no buffer of a world.
 zenoh-shm = { path = "../wz-zenoh-shm", features = ["test-support"] }
 # The simulated world of this crate's own tests, whose generator it is.

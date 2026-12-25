@@ -12,14 +12,14 @@
        xmlns:sce="http://sce.dev/ext"
        version="1.0"
        sce:kind="union"
-       name="tmp_lower_message">
-  <sce:import kind="enum" src="tmp_lower_message_kind.scxml" as="TmpLowerMessageKind"/>
+       name="tmp_lower_pdu">
+  <sce:import kind="enum" src="tmp_lower_pdu_kind.scxml" as="TmpLowerPduKind"/>
   <sce:import kind="event-schema" src="tmp_msg_hello.scxml" as="TmpMsgHello"/>
   <sce:import kind="event-schema" src="tmp_msg_command.scxml" as="TmpMsgCommand"/>
   <sce:import kind="event-schema" src="tmp_msg_reset.scxml" as="TmpMsgReset"/>
   <sce:import kind="event-schema" src="tmp_msg_run_procedure.scxml" as="TmpMsgRunProcedure"/>
   <datamodel>
-    <data id="kind" sce:type="enum:TmpLowerMessageKind">
+    <data id="kind" sce:type="enum:TmpLowerPduKind">
       <sce:case variant="hello" record="TmpMsgHello"/>
       <sce:case variant="command" record="TmpMsgCommand"/>
       <sce:case variant="reset" record="TmpMsgReset"/>

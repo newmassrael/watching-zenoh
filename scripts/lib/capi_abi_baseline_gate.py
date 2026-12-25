@@ -2406,12 +2406,15 @@ def macros_at(rev: str, repository: pathlib.Path = ROOT) -> tuple[int, list[str]
     if names.returncode != 0:
         return 2, [names.stderr.strip()]
     paths = [path for path in names.stdout.split("\0") if MACRO_TREE_RE.fullmatch(path)]
-    with tempfile.TemporaryDirectory(prefix="wz-abi-macros-") as tmp:
-        packed = subprocess.run(["git", "archive", "--format=tar", rev, "--", *paths], cwd=repository,
-                                capture_output=True)
-        if packed.returncode != 0:
-            return 2, [packed.stderr.decode("utf-8", "replace").strip()]
-        subprocess.run(["tar", "-xf", "-", "-C", tmp], input=packed.stdout, check=True)
+    with tempfile.TemporaryDirectory(prefix="wz-abi-macros-") as tmp, tempfile.TemporaryFile() as refused:
+        # From one program to the other: the records of the ABI grow with every landing.
+        with subprocess.Popen(["git", "archive", "--format=tar", rev, "--", *paths], cwd=repository,
+                              stdout=subprocess.PIPE, stderr=refused) as packing:
+            unpacked = subprocess.run(["tar", "-xf", "-", "-C", tmp], stdin=packing.stdout)
+        if packing.returncode != 0:
+            refused.seek(0)
+            return 2, [refused.read().decode("utf-8", "replace").strip()]
+        unpacked.check_returncode()
         # Cargo reads the features of a workspace whose targets are there, and not what they hold.
         for path in (path for path in names.stdout.split("\0") if path.endswith(".rs")):
             source = pathlib.Path(tmp, path)
@@ -3233,10 +3236,14 @@ def macro_process_arms(expect, decl: dict) -> None:
                                    "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
                                   cwd=root, env=env, capture_output=True, text=True, check=True).stdout.strip()
 
-        def commit(files: dict[str, str]) -> str:
+        def commit(files: dict[str, str | None]) -> str:
+            """The files committed, each with its text, or as this checkout holds it where that is None."""
             for name, text in files.items():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
-                (root / name).write_text(text, encoding="utf-8")
+                if text is None:
+                    shutil.copyfile(ROOT / name, root / name)
+                else:
+                    (root / name).write_text(text, encoding="utf-8")
             git("add", "-A")
             git("commit", "-q", "-m", "selftest")
             return git("rev-parse", "HEAD")
@@ -3250,7 +3257,7 @@ def macro_process_arms(expect, decl: dict) -> None:
         tracked = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                                  cwd=ROOT, env=env, capture_output=True, text=True, check=True).stdout
         git("init", "-q")
-        start = commit({name: (ROOT / name).read_text(encoding="utf-8") if MACRO_TREE_RE.fullmatch(name) else ""
+        start = commit({name: None if MACRO_TREE_RE.fullmatch(name) else ""
                         for name in tracked.split("\0")
                         if (MACRO_TREE_RE.fullmatch(name) or name.endswith(".rs")) and (ROOT / name).is_file()})
         import wz_config
