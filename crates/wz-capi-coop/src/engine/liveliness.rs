@@ -41,13 +41,15 @@ pub(crate) type LivelinessRow<Abi> = super::RowRecord<
 
 /// Send the Interest of liveliness subscriber `id` on `keyexpr` over `actions`: the tokens to
 /// come, and with `history` the ones alive now, its key named as the session's tables name it
-/// (`form`) or as the link's key-wire form says: whether the link took it.
+/// (`form`) or as the link's key-wire form says, `beside` in its frame where it has one: whether
+/// the link took it.
 pub(super) fn ask<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     id: SubId,
     keyexpr: &str,
     form: WireForm<'_>,
     history: bool,
+    beside: Option<wz_session_core::session_actions::KeyBeside<'_>>,
 ) -> bool {
     let own = (
         form.mapping,
@@ -55,6 +57,12 @@ pub(super) fn ask<C: ClockSource + 'static, D: ?Sized + DynSink>(
     );
     let (mapping_id, suffix) = super::names_on_link(actions, keyexpr, own);
     actions
-        .send_interest_liveliness_subscriber(u64::from(id), history, mapping_id, suffix)
+        .send_interest(
+            u64::from(id),
+            wz_session_core::session_actions::InterestAsk::tokens(history, true),
+            mapping_id,
+            suffix,
+            beside,
+        )
         .is_ok()
 }
