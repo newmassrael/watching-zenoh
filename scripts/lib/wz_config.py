@@ -300,6 +300,7 @@ import argparse
 import json
 import os
 import pathlib
+import pickle
 import re
 import shutil
 import subprocess
@@ -497,7 +498,25 @@ def _inline_line(rest: str, number: int) -> object:
     return value
 
 
+#: How many texts `read_decl_toml` keeps the reading of: more than a run over one tree asks again and
+#: again (the declaration, the registers and their pending records), and few enough that one over
+#: many commits holds little.
+TOML_TEXTS_KEPT = 64
+
+
+@functools.lru_cache(maxsize=TOML_TEXTS_KEPT)
+def _toml_read(text: str) -> bytes:
+    """`_read_toml` of `text`, as bytes a caller's copy is made from."""
+    return pickle.dumps(_read_toml(text), pickle.HIGHEST_PROTOCOL)
+
+
 def read_decl_toml(text: str) -> dict:
+    """The TOML of `text` (`_read_toml`), a copy of the caller's own: one text is read once a process
+    however many ask, since one run resolves many builds from one declaration."""
+    return pickle.loads(_toml_read(text))
+
+
+def _read_toml(text: str) -> dict:
     """The declaration file's TOML, read without `tomllib`.
 
     `tomllib` is stdlib from python 3.11 and the hosted floor is 3.10, so importing it died in
@@ -4935,11 +4954,12 @@ def host_graph() -> tuple[dict[str, set[str]], dict[str, str]]:
     return graph, roots
 
 
+@functools.cache
 def workspace_dependencies(crate: str) -> dict[str, tuple[str, bool, bool, list[str]]]:
     """The workspace crates the manifest of `crate` (a directory of `crates/`) depends on in its
-    build graph (`build_dependencies`). Cargo is asked, as for the features (`workspace_packages`):
-    an entry that spans lines is one the manifests are full of, and a reader of single lines left
-    each of them out without a word."""
+    build graph (`build_dependencies`), one answer a process that no caller changes. Cargo is asked, as
+    for the features (`workspace_packages`): an entry that spans lines is one the manifests are full of,
+    and a reader of single lines left each of them out without a word."""
     crates = (ROOT / "crates").resolve()
     manifest = crates / crate / "Cargo.toml"
     for package in workspace_packages():
@@ -13072,6 +13092,15 @@ def cmd_selftest() -> int:
     # The limits and their derivations.
     sample = read_decl_toml(SAMPLE)
     expect("a sample declaration validates", validate_decl(sample) == [])
+    other_reading = read_decl_toml(SAMPLE)
+    other_reading["limit"][0]["help"] = "changed"
+    other_reading["limit"].append({})
+    read_before = _toml_read.cache_info().misses
+    expect("a text asked for again is not read again, and each caller's reading is its own to change",
+           read_decl_toml(SAMPLE) == sample != other_reading
+           and _toml_read.cache_info().misses == read_before)
+    expect("a text the reader refuses is refused each time it is asked for",
+           _refuses_toml("a = 1\na = 2") and _refuses_toml("a = 1\na = 2"))
     sdecl = {"limits": sample["limit"]}
     expect("a ''' help keeps its lines and drops the newline after the opener",
            sample["limit"][0]["help"] == "A table.\n")

@@ -499,6 +499,8 @@ impl Sink<Sample> for Publisher<'_> {
             self.links,
             self.retry,
             self.atomic,
+            #[cfg(feature = "link-history-gate")]
+            Some(self.id),
             #[cfg(feature = "unstable")]
             self.reliability,
             None,

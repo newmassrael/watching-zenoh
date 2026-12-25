@@ -135,6 +135,10 @@ pub(crate) struct Publication<'a> {
     pub(crate) retry: Retry,
     /// Whether the publication states that it reaches every link it may use or none.
     pub(crate) atomic: Atomic,
+    /// The publisher the publication is made through, whose gate on each link it goes by; `None`
+    /// for a publication of the session itself.
+    #[cfg(feature = "link-history-gate")]
+    pub(crate) publisher: Option<Id>,
     #[cfg(feature = "unstable")]
     pub(crate) reliability: Reliability,
     pub(crate) timestamp: Option<uhlc::Timestamp>,
@@ -4222,6 +4226,7 @@ impl SessionInner {
         links: Links,
         retry: Retry,
         atomic: Atomic,
+        #[cfg(feature = "link-history-gate")] publisher: Option<Id>,
         #[cfg(feature = "unstable")] reliability: Reliability,
         timestamp: Option<uhlc::Timestamp>,
         #[cfg(feature = "unstable")] source_info: Option<SourceInfo>,
@@ -4265,6 +4270,8 @@ impl SessionInner {
             links,
             retry,
             atomic,
+            #[cfg(feature = "link-history-gate")]
+            publisher,
             #[cfg(feature = "unstable")]
             reliability,
             timestamp,
@@ -5427,6 +5434,7 @@ impl WeakSession {
         links: Links,
         retry: Retry,
         atomic: Atomic,
+        #[cfg(feature = "link-history-gate")] publisher: Option<Id>,
         #[cfg(feature = "unstable")] reliability: Reliability,
         timestamp: Option<uhlc::Timestamp>,
         #[cfg(feature = "unstable")] source_info: Option<SourceInfo>,
@@ -5445,6 +5453,8 @@ impl WeakSession {
             links,
             retry,
             atomic,
+            #[cfg(feature = "link-history-gate")]
+            publisher,
             #[cfg(feature = "unstable")]
             reliability,
             timestamp,
@@ -6285,6 +6295,7 @@ impl Session {
         links: Links,
         retry: Retry,
         atomic: Atomic,
+        #[cfg(feature = "link-history-gate")] publisher: Option<Id>,
         #[cfg(feature = "unstable")] reliability: Reliability,
         timestamp: Option<uhlc::Timestamp>,
         #[cfg(feature = "unstable")] source_info: Option<SourceInfo>,
@@ -6303,6 +6314,8 @@ impl Session {
             links,
             retry,
             atomic,
+            #[cfg(feature = "link-history-gate")]
+            publisher,
             #[cfg(feature = "unstable")]
             reliability,
             timestamp,
@@ -8691,6 +8704,8 @@ mod tests {
             links: ANY_LINKS,
             retry: NO_RETRY,
             atomic: NOT_ATOMIC,
+            #[cfg(feature = "link-history-gate")]
+            publisher: None,
             #[cfg(feature = "unstable")]
             reliability: Reliability::BestEffort,
             timestamp: Some(uhlc::Timestamp::new(uhlc::NTP64(0x1234_5678_9abc_def0), id)),

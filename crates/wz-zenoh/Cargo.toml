@@ -418,6 +418,7 @@ advanced-host = [
 # (`wz-ext-pubsub/link-history-gate`) keep the node of each message's link, which the engine then
 # names (`link-peer`).
 link-history-gate = [
+    "wz-session-core?/link-history-gate",
     "wz-capi-port?/link-history-gate",
     "wz-capi-coop?/advanced",
     "wz-capi-coop?/link-history-gate",

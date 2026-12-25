@@ -89,13 +89,34 @@ impl Drop for Files {
 /// The files of the first group, as (name, content).
 fn plain_files() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("ok.json5", r#"{ mode: "router", id: "abc", listen: { endpoints: ["tcp/127.0.0.1:7447"] } }"#),
-        ("ok.json", r#"{ "mode": "client", "connect": { "endpoints": ["tcp/localhost:7447"] } }"#),
-        ("ok.yaml", "mode: peer\nid: a1b2\nscouting:\n  multicast:\n    enabled: false\n"),
-        ("ok.yml", "mode: router\nlisten:\n  endpoints:\n    - tcp/0.0.0.0:7447\n"),
-        ("ok.toml", "mode = \"router\"\nid = \"abc\"\n\n[listen]\nendpoints = [\"tcp/localhost:7448\"]\n"),
-        ("commented.json5", "// a comment\n{ /* inline */ mode: 'peer', metadata: { a: [1, 2, 3], }, }\n"),
-        ("modes.json5", r#"{ connect: { timeout_ms: { router: -1, peer: 5000, client: 0 }, exit_on_failure: { client: true } } }"#),
+        (
+            "ok.json5",
+            r#"{ mode: "router", id: "abc", listen: { endpoints: ["tcp/127.0.0.1:7447"] } }"#,
+        ),
+        (
+            "ok.json",
+            r#"{ "mode": "client", "connect": { "endpoints": ["tcp/localhost:7447"] } }"#,
+        ),
+        (
+            "ok.yaml",
+            "mode: peer\nid: a1b2\nscouting:\n  multicast:\n    enabled: false\n",
+        ),
+        (
+            "ok.yml",
+            "mode: router\nlisten:\n  endpoints:\n    - tcp/0.0.0.0:7447\n",
+        ),
+        (
+            "ok.toml",
+            "mode = \"router\"\nid = \"abc\"\n\n[listen]\nendpoints = [\"tcp/localhost:7448\"]\n",
+        ),
+        (
+            "commented.json5",
+            "// a comment\n{ /* inline */ mode: 'peer', metadata: { a: [1, 2, 3], }, }\n",
+        ),
+        (
+            "modes.json5",
+            r#"{ connect: { timeout_ms: { router: -1, peer: 5000, client: 0 }, exit_on_failure: { client: true } } }"#,
+        ),
         ("empty.json5", ""),
         ("blank.json5", "   \n"),
         ("noext", r#"{ mode: "router" }"#),
@@ -107,21 +128,54 @@ fn plain_files() -> Vec<(&'static str, &'static str)> {
         ("broken.yaml", "mode: [router\n"),
         ("broken.toml", "mode = \n"),
         ("unknown_key.json5", r#"{ nonsense: 1 }"#),
-        ("unknown_section.json5", r#"{ transport: { link: { nonsense: true } } }"#),
+        (
+            "unknown_section.json5",
+            r#"{ transport: { link: { nonsense: true } } }"#,
+        ),
         ("bad_mode.json5", r#"{ mode: "emperor" }"#),
-        ("bad_type.json5", r#"{ listen: { endpoints: "tcp/127.0.0.1:7447" } }"#),
-        ("user_no_password.json5", r#"{ transport: { auth: { usrpwd: { user: "a" } } } }"#),
-        ("queue_zero.json5", r#"{ transport: { link: { tx: { queue: { size: { data: 0 } } } } } }"#),
-        ("queue_ok.json5", r#"{ transport: { link: { tx: { queue: { size: { data: 16 } } } } } }"#),
-        ("resolution_ok.json5", r#"{ transport: { link: { tx: { sequence_number_resolution: "16bit" } } } }"#),
-        ("resolution_bad.json5", r#"{ transport: { link: { tx: { sequence_number_resolution: "7bit" } } } }"#),
-        ("plugins_ok.json5", r#"{ plugins: { rest: { http_port: 8000 }, storage_manager: { __required__: true } } }"#),
+        (
+            "bad_type.json5",
+            r#"{ listen: { endpoints: "tcp/127.0.0.1:7447" } }"#,
+        ),
+        (
+            "user_no_password.json5",
+            r#"{ transport: { auth: { usrpwd: { user: "a" } } } }"#,
+        ),
+        (
+            "queue_zero.json5",
+            r#"{ transport: { link: { tx: { queue: { size: { data: 0 } } } } } }"#,
+        ),
+        (
+            "queue_ok.json5",
+            r#"{ transport: { link: { tx: { queue: { size: { data: 16 } } } } } }"#,
+        ),
+        (
+            "resolution_ok.json5",
+            r#"{ transport: { link: { tx: { sequence_number_resolution: "16bit" } } } }"#,
+        ),
+        (
+            "resolution_bad.json5",
+            r#"{ transport: { link: { tx: { sequence_number_resolution: "7bit" } } } }"#,
+        ),
+        (
+            "plugins_ok.json5",
+            r#"{ plugins: { rest: { http_port: 8000 }, storage_manager: { __required__: true } } }"#,
+        ),
         ("plugins_array.json5", r#"{ plugins: [1, 2] }"#),
-        ("qos.json5", r#"{ qos: { publication: [ { key_exprs: ["a/**"], config: { priority: "data_high", express: true } } ] } }"#),
+        (
+            "qos.json5",
+            r#"{ qos: { publication: [ { key_exprs: ["a/**"], config: { priority: "data_high", express: true } } ] } }"#,
+        ),
         ("namespace.json5", r#"{ namespace: "ns/one" }"#),
         ("namespace_wild.json5", r#"{ namespace: "ns/*" }"#),
-        ("deprecated.json5", r#"{ routing: { router: { peers_failover_brokering: true }, peer: { mode: "x" } } }"#),
-        ("wide_id.json5", r#"{ id: "0123456789abcdef0123456789abcdef00" }"#),
+        (
+            "deprecated.json5",
+            r#"{ routing: { router: { peers_failover_brokering: true }, peer: { mode: "x" } } }"#,
+        ),
+        (
+            "wide_id.json5",
+            r#"{ id: "0123456789abcdef0123456789abcdef00" }"#,
+        ),
         ("utf8_bom.json5", "\u{feff}{ mode: \"peer\" }"),
     ]
 }
@@ -135,32 +189,94 @@ fn include_files(dir: &Path) -> Vec<(String, String)> {
     vec![
         ("inc_a.json5".into(), r#"{ x: 1, y: { z: 2 } }"#.into()),
         ("inc_b.yaml".into(), "x: 1\nlist:\n  - a\n  - b\n".into()),
-        ("inc_chain.json5".into(), format!(r#"{{ child: {{ __config__: "inc_a.json5" }}, k: 1 }}"#)),
-        ("inc_self.json5".into(), format!(r#"{{ more: {{ __config__: "inc_self.json5" }} }}"#)),
-        ("inc_top.json5".into(), r#"{ __config__: "inc_a.json5", a: 1 }"#.into()),
+        (
+            "inc_chain.json5".into(),
+            r#"{ child: { __config__: "inc_a.json5" }, k: 1 }"#.into(),
+        ),
+        (
+            "inc_self.json5".into(),
+            r#"{ more: { __config__: "inc_self.json5" } }"#.into(),
+        ),
+        (
+            "inc_top.json5".into(),
+            r#"{ __config__: "inc_a.json5", a: 1 }"#.into(),
+        ),
         ("inc_array.json5".into(), r#"[1, 2, 3]"#.into()),
         ("inc_text.txt".into(), r#"{ a: 1 }"#.into()),
         ("inc_bad.json5".into(), "{ a: ".into()),
         ("inc_override.json5".into(), r#"{ x: 99, own: 3 }"#.into()),
         ("inc_sub.json5".into(), r#"{ sub: { z: 1 } }"#.into()),
-        ("cfg_one.json5".into(), cfg(&format!(r#"{{ __config__: "{d}/inc_a.json5" }}"#))),
-        ("cfg_yaml.json5".into(), cfg(&format!(r#"{{ __config__: "{d}/inc_b.yaml" }}"#))),
-        ("cfg_chain.json5".into(), cfg(&format!(r#"{{ __config__: "{d}/inc_chain.json5" }}"#))),
-        ("cfg_loop.json5".into(), cfg(&format!(r#"{{ __config__: "{d}/inc_self.json5" }}"#))),
-        ("cfg_top.json5".into(), cfg(&format!(r#"{{ __config__: "{d}/inc_top.json5" }}"#))),
-        ("cfg_array.json5".into(), cfg(&format!(r#"{{ __config__: "{d}/inc_array.json5" }}"#))),
-        ("cfg_text.json5".into(), cfg(&format!(r#"{{ __config__: "{d}/inc_text.txt" }}"#))),
-        ("cfg_bad.json5".into(), cfg(&format!(r#"{{ __config__: "{d}/inc_bad.json5" }}"#))),
-        ("cfg_missing.json5".into(), cfg(&format!(r#"{{ __config__: "{d}/nowhere.json5" }}"#))),
+        (
+            "cfg_one.json5".into(),
+            cfg(&format!(r#"{{ __config__: "{d}/inc_a.json5" }}"#)),
+        ),
+        (
+            "cfg_yaml.json5".into(),
+            cfg(&format!(r#"{{ __config__: "{d}/inc_b.yaml" }}"#)),
+        ),
+        (
+            "cfg_chain.json5".into(),
+            cfg(&format!(r#"{{ __config__: "{d}/inc_chain.json5" }}"#)),
+        ),
+        (
+            "cfg_loop.json5".into(),
+            cfg(&format!(r#"{{ __config__: "{d}/inc_self.json5" }}"#)),
+        ),
+        (
+            "cfg_top.json5".into(),
+            cfg(&format!(r#"{{ __config__: "{d}/inc_top.json5" }}"#)),
+        ),
+        (
+            "cfg_array.json5".into(),
+            cfg(&format!(r#"{{ __config__: "{d}/inc_array.json5" }}"#)),
+        ),
+        (
+            "cfg_text.json5".into(),
+            cfg(&format!(r#"{{ __config__: "{d}/inc_text.txt" }}"#)),
+        ),
+        (
+            "cfg_bad.json5".into(),
+            cfg(&format!(r#"{{ __config__: "{d}/inc_bad.json5" }}"#)),
+        ),
+        (
+            "cfg_missing.json5".into(),
+            cfg(&format!(r#"{{ __config__: "{d}/nowhere.json5" }}"#)),
+        ),
         ("cfg_number.json5".into(), cfg(r#"{ __config__: 7 }"#)),
-        ("cfg_override.json5".into(), cfg(&format!(r#"{{ x: 1, keep: 2, __config__: "{d}/inc_override.json5" }}"#))),
+        (
+            "cfg_override.json5".into(),
+            cfg(&format!(
+                r#"{{ x: 1, keep: 2, __config__: "{d}/inc_override.json5" }}"#
+            )),
+        ),
         // the section the included file replaces holds an include of its own that cannot be read:
         // upstream drops the replaced section without looking at it, so the file reads
-        ("cfg_shadow.json5".into(), cfg(&format!(r#"{{ sub: {{ __config__: "{d}/nowhere.json5" }}, __config__: "{d}/inc_sub.json5" }}"#))),
-        ("cfg_nested.json5".into(), cfg(&format!(r#"{{ deep: {{ deeper: {{ __config__: "{d}/inc_a.json5" }} }} }}"#))),
-        ("cfg_two.json5".into(), format!(r#"{{ plugins: {{ p: {{ __config__: "{d}/inc_a.json5" }}, q: {{ __config__: "{d}/inc_b.yaml" }} }} }}"#)),
-        ("cfg_plugin_not_object.json5".into(), r#"{ plugins: { p: 5 } }"#.into()),
-        ("cfg_directory.json5".into(), cfg(&format!(r#"{{ __config__: "{d}" }}"#))),
+        (
+            "cfg_shadow.json5".into(),
+            cfg(&format!(
+                r#"{{ sub: {{ __config__: "{d}/nowhere.json5" }}, __config__: "{d}/inc_sub.json5" }}"#
+            )),
+        ),
+        (
+            "cfg_nested.json5".into(),
+            cfg(&format!(
+                r#"{{ deep: {{ deeper: {{ __config__: "{d}/inc_a.json5" }} }} }}"#
+            )),
+        ),
+        (
+            "cfg_two.json5".into(),
+            format!(
+                r#"{{ plugins: {{ p: {{ __config__: "{d}/inc_a.json5" }}, q: {{ __config__: "{d}/inc_b.yaml" }} }} }}"#
+            ),
+        ),
+        (
+            "cfg_plugin_not_object.json5".into(),
+            r#"{ plugins: { p: 5 } }"#.into(),
+        ),
+        (
+            "cfg_directory.json5".into(),
+            cfg(&format!(r#"{{ __config__: "{d}" }}"#)),
+        ),
     ]
 }
 
