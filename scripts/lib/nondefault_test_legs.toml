@@ -2434,6 +2434,18 @@
 "wz-capi-coop:tests::group:::7d3386d5 connectivity" = ""
 "wz-capi-coop:tests::group:::7d3386d5 group" = ""
 
+# A group's session in the send-lock form (`wz_send_lock`), whose groups' places are taken after the
+# session's send lock: every other leg of the whole module keeps a send place for each face.
+"wz-capi-coop:tests::group:::91b847e8" = "wz-capi-coop|hook|tests::group::|"
+"wz-capi-coop:tests::group:::91b847e8 -default" = ""
+"wz-capi-coop:tests::group:::91b847e8 app-transport" = ""
+"wz-capi-coop:tests::group:::91b847e8 group" = ""
+"wz-capi-coop:tests::group:::91b847e8 listen" = ""
+"wz-capi-coop:tests::group:::91b847e8 query" = ""
+"wz-capi-coop:tests::group:::91b847e8 queryable" = ""
+"wz-capi-coop:tests::group:::91b847e8 std" = ""
+"wz-capi-coop:tests::group:::91b847e8 threads" = ""
+
 # And with `transport-stats`: a member's datagram is still read where it lies and its records
 # lent, each counted once against the member and in the session's `transport_stats`
 # (`tests::group::in_place::`), with the module's other tests, a get and its answer among them.
