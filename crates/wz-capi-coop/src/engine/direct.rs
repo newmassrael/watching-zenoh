@@ -972,9 +972,11 @@ struct DirectSink<
     /// it, a group's where its walk next reaches what the lock keeps (`EventSink::hold`).
     #[cfg(feature = "threads")]
     held: Option<super::CoreGuard<'a, L, C, Abi>>,
-    /// How many more of its frame's Pushes are read alone to be kept (`Self::asks_repeats`).
+    /// Whether the next of its frame's Pushes is read alone to be kept (`Self::asks_repeats`): the
+    /// first no one known was repeated by, so a frame of Pushes that say more than their keys apart
+    /// costs one such read.
     #[cfg(wz_push_runs)]
-    kept_left: usize,
+    keeps_next: bool,
     /// The step's reading of the clock, in microseconds, made before its input was read: what the gets past their deadline are ended at before a reply or a
     /// Final is admitted (`Self::end_due_gets`). Zero, at which none is due, in a sink that is
     /// handed neither.
@@ -1052,7 +1054,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "threads")]
             held,
             #[cfg(wz_push_runs)]
-            kept_left: super::push::repeats::KEPT_A_FRAME,
+            keeps_next: true,
             #[cfg(feature = "query")]
             read_us,
             #[cfg(feature = "queryable")]
@@ -1146,7 +1148,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "threads")]
             held,
             #[cfg(wz_push_runs)]
-            kept_left: 0,
+            keeps_next: false,
             #[cfg(feature = "query")]
             read_us,
             #[cfg(feature = "queryable")]
@@ -2836,7 +2838,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_push_runs)]
         {
-            self.kept_left = super::push::repeats::KEPT_A_FRAME;
+            self.keeps_next = true;
         }
     }
 
@@ -2952,8 +2954,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let link_joined = || false;
         let read = engine.hand_repeats(
             self.records.repeats,
+            #[cfg(wz_pushes_apart)]
+            self.records.apart,
             rest,
-            (reliable, priority),
+            (self.records.face, reliable, priority),
             link_joined,
         );
         #[cfg(all(test, feature = "std", feature = "queryable"))]
@@ -2968,11 +2972,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.one_link() {
             return false;
         }
-        self.kept_left != 0 && self.reads_repeats()
+        self.keeps_next && self.reads_repeats()
     }
 
     fn read_alone(&mut self, wire: &[u8]) {
-        self.kept_left = self.kept_left.saturating_sub(1);
+        self.keeps_next = false;
         self.records.repeats.keep(wire);
     }
 }

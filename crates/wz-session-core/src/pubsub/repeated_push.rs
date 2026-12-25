@@ -8,6 +8,10 @@
 //! QoS and every extension it carries; what they do not say, and whoever keeps one answers for, is
 //! what the peer names by an id, which its declarations alone change, and who hears the key.
 //!
+//! The key is the one of them a peer changes from a Push to the next: one that says all the others
+//! the same is the Push kept on another key ([`RepeatedPush::renamed_by`]), and takes its place once
+//! whoever keeps it told what the key is and who hears it ([`RepeatedPush::rename`]).
+//!
 //! Whether it is a Put or a Del, its time, its encoding, its source, its attachment and its payload
 //! are each record's own to say, so a publisher that changes any of them is known all the same, and
 //! nothing of a body is kept. Two of them seldom change among the records of one frame: the body's
@@ -23,7 +27,6 @@ use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::encoding::EncodingView;
 use wz_codecs::ext_entry::ExtEntryView;
 use wz_codecs::timestamp::TimestampView;
-use wz_codecs::vle::zint_len;
 use wz_codecs::wire_const::{FLAG_Z_PUT_E, FLAG_Z_PUT_T, FLAG_Z_PUT_Z};
 
 use crate::bounded::{BoundedVec, Static};
@@ -34,6 +37,7 @@ use crate::reliability::Reliability;
 use crate::sample::{read_source_info, QosLevel, SourceRef};
 use crate::sample_kind::SampleKind;
 use crate::sink::SampleRef;
+use crate::wire_id::ExprId;
 use crate::wireexpr_resolve::ViewedParts;
 
 /// The most bytes kept of a Push: those up to its body's header, and its key where those do not hold
@@ -44,6 +48,11 @@ const KEPT_BYTES: usize = 88;
 /// says there is no other part of it, and its length, one byte each.
 const KEY_AT: u8 = 3;
 
+/// The flags of a Push's header that say how its key is named: that a text follows its id, and that the
+/// id is one its sender declared.
+const TEXT: u8 = 0x20;
+const SENDERS: u8 = 0x40;
+
 /// The header with no flag of the two bodies a Push carries, its message's id: a Put's and a Del's.
 const PUT: u8 = 0x01;
 const DEL: u8 = 0x02;
@@ -52,47 +61,6 @@ const DEL: u8 = 0x02;
 /// do: a Del's are a Put's, and it has no flag for an encoding.
 const TIME: u8 = FLAG_Z_PUT_T;
 const CHAIN: u8 = FLAG_Z_PUT_Z;
-
-/// Where the key a Push names ends in its bytes, as the read of the whole Push left it: what tells
-/// where the front goes on with no second read of the key.
-#[derive(Clone, Copy)]
-enum KeyEnd {
-    /// A key that says text ends with it: the low byte of the address behind the text. The Push's
-    /// own address taken from it is the place, as a header, an id, a length and a text of
-    /// [`KEPT_BYTES`] are fewer bytes than a byte counts.
-    Text(u8),
-    /// A key that is an id alone ends with that: how many bytes the id is, written shortest, behind
-    /// the header's one.
-    Id(u8),
-}
-
-impl KeyEnd {
-    /// Where the key of `parts` ends. `None` for a text of no byte, which has no place, and for one
-    /// longer than is kept.
-    #[inline(always)]
-    fn of(parts: &ViewedParts<'_>) -> Option<Self> {
-        match parts.suffix {
-            None => Some(Self::Id(zint_len(u64::from(parts.id)) as u8)),
-            Some(text) if text.is_empty() || text.len() > KEPT_BYTES => None,
-            Some(text) => Some(Self::Text(
-                text.as_bytes().as_ptr_range().end as usize as u8,
-            )),
-        }
-    }
-
-    /// How many bytes of `wire`, the Push the key was read off, lie up to there. `None` where its id
-    /// is written longer than it may be, whose end is not told.
-    #[inline(always)]
-    fn within(self, wire: &[u8]) -> Option<usize> {
-        match self {
-            Self::Text(end) => Some(usize::from(end.wrapping_sub(wire.as_ptr() as usize as u8))),
-            Self::Id(len) => {
-                let last = usize::from(len);
-                (*wire.get(last)? < 0x80).then_some(last.saturating_add(1))
-            }
-        }
-    }
-}
 
 /// A Push one link's frame carried, kept to be known again by its bytes: those up to its body's
 /// header, and what the sample it was handed as said that every Push that begins with them says the
@@ -106,10 +74,12 @@ pub struct RepeatedPush {
     /// where nothing is kept.
     front_at: u8,
     front_len: u8,
+    /// How many bytes at the front's end lie behind the key's naming: the extensions.
+    behind_len: u8,
     /// How long the key is: whole characters of one `str`, as it was noted.
     key_len: u8,
-    /// Where the key ends of the Push noted, whose bytes are not kept yet; none where none is.
-    noted: Option<KeyEnd>,
+    /// Whether a Push is noted whose bytes are not kept yet.
+    noted: bool,
     /// The channel and the priority of the frame, which its sample says of it.
     reliable: bool,
     priority: Priority,
@@ -137,8 +107,9 @@ impl RepeatedPush {
             room: BoundedVec::new_static(),
             front_at: 0,
             front_len: 0,
+            behind_len: 0,
             key_len: 0,
-            noted: None,
+            noted: false,
             reliable: false,
             priority: Priority::DEFAULT,
             reliability: Reliability::BestEffort,
@@ -153,7 +124,13 @@ impl RepeatedPush {
     /// Keep nothing.
     pub fn forget(&mut self) {
         self.front_len = 0;
-        self.noted = None;
+        self.noted = false;
+    }
+
+    /// Whether a Push is kept, which a record may repeat.
+    #[inline(always)]
+    pub fn holds(&self) -> bool {
+        self.front_len != 0
     }
 
     /// The `len` bytes of the room from `at` on.
@@ -169,10 +146,10 @@ impl RepeatedPush {
     #[inline(always)]
     fn key(&self) -> &str {
         let at = if self.front_at == 0 { KEY_AT } else { 0 };
-        // SAFETY: the bytes named are those of the one `str` [`Self::note`] wrote to the room's
+        // SAFETY: the bytes named are those of the one `str` [`Self::take_key`] wrote to the room's
         // start, which the front lies behind, or bytes of a front that lies there itself, which
-        // [`Self::keep`] compared with all of them and found the same: whichever writes the room says
-        // where the front lies then, or names none of the key.
+        // [`Self::place`] compared with all of them and found the same: whichever writes the room
+        // says where the front lies then, or names none of the key.
         unsafe { core::str::from_utf8_unchecked(self.bytes_at(at, self.key_len)) }
     }
 
@@ -182,7 +159,7 @@ impl RepeatedPush {
     /// encoding, its source, its attachment and its payload is kept, a link's, on a key its peer
     /// names: one on an id of our own space is read against our own declarations.
     pub fn note(&mut self, record: &InPlaceRecord<'_, '_>, sample: &SampleRef<'_>) -> bool {
-        self.noted = None;
+        self.noted = false;
         // A Request's bytes are no Push's, whatever it publishes.
         let Some(push) = record
             .push_read()
@@ -191,29 +168,13 @@ impl RepeatedPush {
             return false;
         };
         let key = ViewedParts::of(&push.view.keyexpr.body);
-        let peers = record.sender() == 0 && (key.senders || key.id == 0);
-        if !peers || sample.keyexpr.len() > KEPT_BYTES || !says_no_more(sample, push) {
-            return false;
-        }
-        let Some(key_end) = KeyEnd::of(&key) else {
-            return false;
-        };
-        self.forget();
-        self.key_len = 0;
-        self.room.clear();
-        let Ok(key_len) = u8::try_from(sample.keyexpr.len()) else {
-            return false;
-        };
-        if self
-            .room
-            .extend_from_slice(sample.keyexpr.as_bytes())
-            .is_err()
+        if record.sender() != 0
+            || !peer_names(&key)
+            || !says_no_more(sample, push)
+            || !self.take_key(sample.keyexpr)
         {
             return false;
         }
-        self.key_len = key_len;
-        // Behind the key, so that it is read from the room's start.
-        self.front_at = key_len;
         self.reliability = sample.reliability;
         self.qos = sample.qos;
         #[cfg(feature = "pubsub-ts-stack")]
@@ -226,8 +187,55 @@ impl RepeatedPush {
         }
         self.reliable = record.reliable();
         self.priority = record.priority();
-        self.noted = Some(key_end);
+        self.noted = true;
         true
+    }
+
+    /// Write `key` to the room, in the place of what is kept: whether it is of no more bytes than are
+    /// kept, what is kept staying where it is not.
+    #[inline(always)]
+    fn take_key(&mut self, key: &str) -> bool {
+        let Some(key_len) = u8::try_from(key.len())
+            .ok()
+            .filter(|len| usize::from(*len) <= KEPT_BYTES)
+        else {
+            return false;
+        };
+        self.forget();
+        self.room.clear();
+        // Behind the key, so that it is read from the room's start.
+        self.front_at = key_len;
+        self.key_len = key_len;
+        self.room.extend_from_slice(key.as_bytes()).is_ok()
+    }
+
+    /// Keep `front`, the bytes up to its body's header of a Push on the key in the room
+    /// ([`Self::take_key`]), `behind_len` of them behind the key's naming: behind the key, or in its
+    /// place where they hold it. Whether the room holds them, nothing being kept where it does not.
+    #[inline(always)]
+    fn place(&mut self, front: &[u8], behind_len: u8) -> bool {
+        let holds_key = front
+            .get(usize::from(KEY_AT)..)
+            .is_some_and(|behind| behind.starts_with(self.key().as_bytes()));
+        if holds_key {
+            self.room.clear();
+            self.front_at = 0;
+        }
+        let front_len = u8::try_from(front.len()).unwrap_or(u8::MAX);
+        if self.room.extend_from_slice(front).is_err() {
+            self.drop_key();
+            return false;
+        }
+        self.front_len = front_len;
+        self.behind_len = behind_len;
+        true
+    }
+
+    /// Keep nothing, where the room may hold no byte of the key.
+    #[cold]
+    fn drop_key(&mut self) {
+        self.key_len = 0;
+        self.forget();
     }
 
     /// The Push noted ([`Self::note`]) is `wire`, whole and where its record was read: whether it is
@@ -237,28 +245,58 @@ impl RepeatedPush {
     // frame lies under every callback a record reaches.
     #[inline(never)]
     pub fn keep(&mut self, wire: &[u8]) -> bool {
-        let Some(front) = self.noted.take().and_then(|key| front_of(wire, key)) else {
+        if !core::mem::take(&mut self.noted) {
             return false;
-        };
-        let holds_key = front
-            .get(usize::from(KEY_AT)..)
-            .is_some_and(|behind| behind.starts_with(self.key().as_bytes()));
-        if holds_key {
-            self.room.clear();
-            self.front_at = 0;
         }
-        let kept = u8::try_from(front.len()).is_ok_and(|len| {
-            self.front_len = len;
-            self.room.extend_from_slice(front).is_ok()
-        }) && self
-            .first(wire, &mut self.sample())
-            .is_some_and(|(_, behind)| behind.is_empty());
+        let kept = front_of(wire).is_some_and(|(front, behind_len)| self.place(front, behind_len))
+            && self
+                .first(wire, &mut self.sample())
+                .is_some_and(|(_, behind)| behind.is_empty());
         if !kept {
-            // The room may hold no byte of the key now.
-            self.key_len = 0;
-            self.front_len = 0;
+            self.drop_key();
         }
         kept
+    }
+
+    /// The key the record at the front of `rest` names, on a frame of `reliable` and `priority`, and its
+    /// bytes up to its body's header, where it says what the Push kept says but the key: its header, but
+    /// for how the key is named, its extensions, and its frame. The Push kept is that Push once it is
+    /// told what the key is ([`Self::rename`]).
+    #[inline]
+    pub fn renamed_by<'f>(
+        &self,
+        rest: &'f [u8],
+        reliable: bool,
+        priority: Priority,
+    ) -> Option<(ViewedParts<'f>, &'f [u8])> {
+        const NAMING: u8 = TEXT | SENDERS;
+        let (&header, _) = rest.split_first()?;
+        let (&kept, _) = self.bytes_at(self.front_at, self.front_len).split_first()?;
+        if header & !NAMING != kept & !NAMING
+            || self.reliable != reliable
+            || self.priority != priority
+        {
+            return None;
+        }
+        let (key, behind) = naming_at(rest)?;
+        let extensions = self
+            .front_at
+            .wrapping_add(self.front_len)
+            .wrapping_sub(self.behind_len);
+        if !peer_names(&key) || !behind.starts_with(self.bytes_at(extensions, self.behind_len)) {
+            return None;
+        }
+        let named = rest.len().checked_sub(behind.len())?;
+        let front = rest.get(..named.checked_add(usize::from(self.behind_len))?)?;
+        Some((key, front))
+    }
+
+    /// The Push kept is on `key` from here, and begins with `front` ([`Self::renamed_by`]): whether
+    /// it is kept, nothing being kept where a key and a front of more bytes than the room are not.
+    #[inline]
+    pub fn rename(&mut self, key: &str, front: &[u8]) -> bool {
+        let behind_len = self.behind_len;
+        self.take_key(key) && self.place(front, behind_len)
     }
 
     /// Whether the record at the front of `rest`, on a frame of `reliable` and `priority`, repeats the
@@ -408,20 +446,56 @@ impl<'f> FrameRepeat<'f> {
     }
 }
 
-/// The bytes whose length is at the front of `after`, and the bytes after them. A length of one
-/// byte or of two, below 16,384, is read here, and a longer one by the reader of any.
+/// The number at the front of `after`, and how many bytes it is written in. One of one byte or of two,
+/// below 16,384, is read here, and a longer one by the reader of any.
 #[inline(always)]
-fn payload_at(after: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (len, width) = match *after {
-        [short, ..] if short < 0x80 => (usize::from(short), 1),
-        [low, high, ..] if high < 0x80 => (usize::from(low & 0x7F) | (usize::from(high) << 7), 2),
+fn number_at(after: &[u8]) -> Option<(usize, usize)> {
+    match *after {
+        [short, ..] if short < 0x80 => Some((usize::from(short), 1)),
+        [low, high, ..] if high < 0x80 => {
+            Some((usize::from(low & 0x7F) | (usize::from(high) << 7), 2))
+        }
         _ => {
             core::hint::cold_path();
-            let (len, width) = crate::vle::read_vle_u64(after)?;
-            (usize::try_from(len).ok()?, width)
+            let (number, width) = crate::vle::read_vle_u64(after)?;
+            Some((usize::try_from(number).ok()?, width))
         }
-    };
+    }
+}
+
+/// The bytes whose length is at the front of `after`, and the bytes after them.
+#[inline(always)]
+fn payload_at(after: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (len, width) = number_at(after)?;
     after.get(width..)?.split_at_checked(len)
+}
+
+/// How the Push at the front of `wire` names its key, and the bytes behind that. `None` where it is cut
+/// or no reader takes it.
+#[inline(always)]
+fn naming_at(wire: &[u8]) -> Option<(ViewedParts<'_>, &[u8])> {
+    let (&header, after) = wire.split_first()?;
+    let (id, width) = number_at(after)?;
+    let mut behind = after.get(width..)?;
+    let mut suffix = None;
+    if header & TEXT != 0 {
+        let text;
+        (text, behind) = payload_at(behind)?;
+        suffix = Some(core::str::from_utf8(text).ok()?);
+    }
+    let key = ViewedParts {
+        id: ExprId::try_from(id).ok()?,
+        suffix,
+        senders: header & SENDERS != 0,
+    };
+    Some((key, behind))
+}
+
+/// Whether a link's peer alone says what `key` names: one on an id of our own space is read against our
+/// own declarations.
+#[inline(always)]
+fn peer_names(key: &ViewedParts<'_>) -> bool {
+    key.senders || key.id == 0
 }
 
 /// Whether a repeat is read after a body's header `header`: a Put's, or a Del's, which has no flag
@@ -576,19 +650,22 @@ fn encoding_of<'f>(said: &EncodingView<'f>) -> (u32, Option<&'f [u8]>) {
     )
 }
 
-/// The bytes of the Push `wire` up to its body's header: its own header, the key it names, which ends
-/// at `key`, and its extensions, read past by the reader of each.
-fn front_of(wire: &[u8], key: KeyEnd) -> Option<&[u8]> {
-    let (named, behind) = wire.split_at_checked(key.within(wire)?)?;
-    if named.first()? & EXT_FLAG_Z == 0 {
-        return Some(named);
+/// The bytes of the Push `wire` up to its body's header, its own header, the key it names and its
+/// extensions, read past by the reader of each, and how many of them the extensions are.
+fn front_of(wire: &[u8]) -> Option<(&[u8], u8)> {
+    let (_, behind) = naming_at(wire)?;
+    let mut body = behind.len();
+    if wire.first()? & EXT_FLAG_Z != 0 {
+        let mut cursor = SceCursor::new(behind);
+        cursor
+            // A failed read answers zeros, so the walk of a cut chain ends.
+            .read_frame(|reader| while ExtEntryView::read(reader).header & EXT_FLAG_Z != 0 {})
+            .ok()?;
+        body = cursor.remaining();
     }
-    let mut cursor = SceCursor::new(behind);
-    cursor
-        // A failed read answers zeros, so the walk of a cut chain ends.
-        .read_frame(|reader| while ExtEntryView::read(reader).header & EXT_FLAG_Z != 0 {})
-        .ok()?;
-    wire.get(..wire.len().checked_sub(cursor.remaining())?)
+    let front = wire.get(..wire.len().checked_sub(body)?)?;
+    let extensions = behind.len().checked_sub(body)?;
+    Some((front, u8::try_from(extensions).ok()?))
 }
 
 /// Whether `sample`, which `push` is handed as, says nothing beside its key, what a repeat reads
@@ -1691,24 +1768,143 @@ mod tests {
         }
     }
 
-    /// A Push whose key's end is not told is not kept: an id alone written longer than it may be, a
-    /// text of no byte and one longer than is kept, whatever its sample's key. Red on an end taken for
-    /// the shortest id's where the wire's is another.
+    /// A Push whose id is written longer than it may be is known up to its body's header. Red on an end
+    /// of the key's naming told by the shortest id.
     #[test]
-    fn a_push_whose_keys_end_is_not_told_is_not_kept() {
+    fn a_push_is_known_by_its_own_writing_of_its_id() {
         let mut longer = put(b"v");
         assert_eq!(longer[1], 5, "the id");
         longer.splice(1..2, [0x85, 0x00]);
-        assert!(kept_of(&longer, SampleKind::Put).is_none(), "a longer id");
-        for len in [0, KEPT_BYTES + 1, 300] {
-            let text = "k".repeat(len);
-            let parts = ViewedParts {
-                id: 5,
-                suffix: Some(&text),
-                senders: true,
-            };
-            assert!(KeyEnd::of(&parts).is_none(), "{len} bytes of text");
+        let kept = kept_of(&longer, SampleKind::Put).expect("kept");
+        assert_eq!(usize::from(kept.front_len), longer.len() - 3);
+        assert_repeats_as_read(&kept, &longer);
+    }
+
+    /// `wire` with `chain` as its own extensions, where its body lies `body` bytes from its end.
+    fn extended(mut wire: Vec<u8>, body: usize, chain: &[u8]) -> Vec<u8> {
+        let front = wire.len() - body;
+        wire[0] |= EXT_FLAG_Z;
+        wire.splice(front..front, chain.iter().copied());
+        wire
+    }
+
+    /// The bytes of a Put of `v`, three of them its body, on the peer's id `id` with `text` behind it,
+    /// or on `text` alone.
+    fn named(id: ExprId, text: Option<&str>) -> Vec<u8> {
+        match (id, text) {
+            (0, Some(key)) => crate::push_build::build_push_literal(key, b"v"),
+            _ => crate::push_build::build_push_aliased(id, text, b"v"),
         }
+        .expect("builds")
+        .try_as_borrowed()
+        .expect("a view")
+        .encode_to_vec()
+    }
+
+    /// A Push that says all but its key as the one kept says it names its key, however either is named
+    /// and whether they carry extensions, and once the Push kept is told what that key is it is that
+    /// Push: its record is a repeat on that key, and the one it was no longer is. Red on a key read
+    /// where the last one lay, on extensions left out of the front or left where the longer key's lay,
+    /// and on a key kept beside bytes that hold it.
+    #[test]
+    fn a_push_on_another_key_is_the_one_kept_under_that_key() {
+        let long = "k".repeat(70);
+        let keys = [
+            (0, Some("demo/b"), "demo/b"),
+            (5, None, "demo/five"),
+            (300, None, "demo/other"),
+            (300, Some("/a"), "demo/other/a"),
+            (0, Some(long.as_str()), long.as_str()),
+            (0, Some("d"), "d"),
+        ];
+        for chain in [&[][..], &[0x21, 0x05], &[0xA1, 0x15, 0x4B, 2, PUT, PUT]] {
+            let wire = |id, text| match chain {
+                [] => named(id, text),
+                chain => extended(named(id, text), 3, chain),
+            };
+            for (id, text, key) in keys {
+                for (next_id, next_text, next) in keys {
+                    let first = wire(id, text);
+                    let mut kept = RepeatedPush::new();
+                    let sample = SampleRef {
+                        keyexpr: key,
+                        ..plain(b"v")
+                    };
+                    assert!(note(&mut kept, &first, &sample) && kept.keep(&first));
+                    let other = wire(next_id, next_text);
+                    let rest = [other.as_slice(), &first].concat();
+                    let (parts, front) = kept
+                        .renamed_by(&rest, true, Priority::DataHigh)
+                        .expect("the same but for the key");
+                    assert_eq!(parts.id, next_id);
+                    assert_eq!(parts.suffix, next_text);
+                    assert_eq!(front, &other[..other.len() - 3]);
+                    assert!(kept.rename(next, front));
+                    assert_repeats_as_read(&kept, &other);
+                    assert_eq!(kept.sample().keyexpr, next);
+                    let same = first == other;
+                    assert_eq!(kept.repeated_by(&first, true, Priority::DataHigh), same);
+                    let holds = if next_id == 0 { 0 } else { next.len() };
+                    assert_eq!(kept.room.len(), holds + front.len(), "its key once");
+                }
+            }
+        }
+    }
+
+    /// A Push that says another QoS than the one kept, or another extension, or one where that says
+    /// none or none where it does, on a frame of another channel or priority, is no other key of it:
+    /// nor is a record of another kind, one on an id of our own space, one cut in its front, or any
+    /// while nothing is kept. Red on any of them left out of the compare.
+    #[test]
+    fn a_push_that_says_more_than_another_key_is_not_the_one_kept() {
+        const QOS: &[u8] = &[0x21, 0x05];
+        let (plain_other, first) = (named(7, None), named(5, None));
+        let with = |chain: &[u8]| extended(plain_other.clone(), 3, chain);
+        let on = |kept: &RepeatedPush, wire: &[u8]| {
+            kept.renamed_by(wire, true, Priority::DataHigh).is_some()
+        };
+        assert!(!on(&RepeatedPush::new(), &plain_other), "nothing is kept");
+        let kept = kept_of(&first, SampleKind::Put).expect("kept");
+        assert!(on(&kept, &plain_other), "CONTROL");
+        assert!(!on(&kept, &with(QOS)), "a QoS where none was said");
+        assert!(kept
+            .renamed_by(&plain_other, false, Priority::DataHigh)
+            .is_none());
+        assert!(kept
+            .renamed_by(&plain_other, true, Priority::Data)
+            .is_none());
+        for (at, flip) in [(0, SENDERS), (0, 0x01)] {
+            let mut wire = plain_other.clone();
+            wire[at] ^= flip;
+            assert!(!on(&kept, &wire), "{wire:x?}");
+        }
+        let kept = kept_of(&extended(first, 3, QOS), SampleKind::Put).expect("kept");
+        let other = with(QOS);
+        assert!(on(&kept, &other), "CONTROL");
+        assert!(!on(&kept, &plain_other), "no QoS where one was said");
+        assert!(!on(&kept, &with(&[0x21, 0x06])), "another QoS");
+        assert!(!on(&kept, &with(&[0xA1, 0x05, 0x0B])), "one more extension");
+        for cut in 0..other.len() - 3 {
+            assert!(!on(&kept, &other[..cut]), "cut at {cut}");
+        }
+    }
+
+    /// The Push kept stands where another's key is longer than is kept, and nothing is kept where the
+    /// key fits and its front behind it does not. Red on a room left half written.
+    #[test]
+    fn a_key_past_the_room_does_not_take_the_place_of_the_one_kept() {
+        let first = named(5, None);
+        let mut kept = kept_of(&first, SampleKind::Put).expect("kept");
+        let other = named(7, None);
+        let front = &other[..other.len() - 3];
+        assert!(!kept.rename(&"k".repeat(KEPT_BYTES + 1), front));
+        assert!(
+            kept.repeated_by(&first, true, Priority::DataHigh),
+            "it stands"
+        );
+        assert!(!kept.rename(&"k".repeat(KEPT_BYTES), front));
+        assert!(!kept.holds());
+        assert_eq!(kept.sample().keyexpr, "");
     }
 
     /// A Push on an id of our own space is not kept: our own declarations name it, which no record

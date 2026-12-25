@@ -56,6 +56,14 @@ pub(in crate::engine) struct FaceKept {
 }
 
 #[cfg(wz_pushes_apart)]
+impl FaceKept {
+    /// The walk of the subscribers a Push of the face on `key` reaches.
+    pub(in crate::engine) fn fan<'k>(&self, key: &'k str) -> PinnedFanOut<'k> {
+        PinnedFanOut::new(key, self.class).through(self.link)
+    }
+}
+
+#[cfg(wz_pushes_apart)]
 impl PushApart {
     /// Nothing kept.
     pub(crate) const fn new() -> Self {
@@ -83,6 +91,12 @@ impl PushApart {
         }
     }
 }
+
+/// What a pin of the rows the tables told comes to ([`Session::pin_told`]).
+#[cfg(all(wz_pushes_apart, wz_push_runs))]
+type ToldPin = (bool, Option<usize>);
+#[cfg(all(wz_pushes_apart, not(wz_push_runs)))]
+type ToldPin = bool;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
@@ -386,24 +400,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             sample.link_peer = face.link_peer;
         }
-        let mut fan = PinnedFanOut::new(sample.keyexpr, face.class).through(face.link);
+        let mut fan = face.fan(sample.keyexpr);
         let mut calls = wz_session_core::session_tables::PinnedSubscribers::<CoopRows<Abi>>::new();
+        let whole = self.pin_told(&mut fan, &mut calls, EntityLatched::<Abi>::begin);
         #[cfg(wz_push_runs)]
-        let (open, reached_at);
-        let whole = {
-            let reading = self.published.read();
-            let gate_open = reading.gate_open();
-            #[cfg(wz_push_runs)]
-            {
-                (open, reached_at) = (gate_open, reading.moves());
-            }
-            reading.rows().is_some_and(|rows| {
-                fan.pin_published(gate_open, rows, &mut calls, EntityLatched::<Abi>::begin)
-                    .unwrap_or(false)
-            })
-        };
+        let (whole, reached_at) = whole;
         #[cfg(wz_push_runs)]
-        if let (Some(repeats), true, Some(call)) = (repeats, whole && open, calls.only()) {
+        if let (Some(repeats), true, Some(call), Some(reached_at)) =
+            (repeats, whole, calls.only(), reached_at)
+        {
             repeats.note(record, sample, call, reached_at);
         }
         let reached = self.call_pinned(
@@ -423,6 +428,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(test))]
         let _ = reached;
         true
+    }
+
+    /// Put in `calls` what `begin` answers for each row `fan` reaches among the rows the tables told,
+    /// read with nothing of the session held: whether the walk reached the last of them and, for a run
+    /// of Pushes to stand on, the count of the rows' moves they were read under where the key gate
+    /// asks nothing.
+    #[cfg(wz_pushes_apart)]
+    #[inline(always)]
+    pub(in crate::engine) fn pin_told<T>(
+        &self,
+        fan: &mut PinnedFanOut<'_>,
+        calls: &mut impl wz_session_core::bounded::PinRoom<T>,
+        begin: impl FnMut(&EntityLatched<Abi>) -> Option<T>,
+    ) -> ToldPin {
+        let reading = self.published.read();
+        let gate_open = reading.gate_open();
+        let whole = reading.rows().is_some_and(|rows| {
+            fan.pin_published(gate_open, rows, calls, begin)
+                .unwrap_or(false)
+        });
+        #[cfg(wz_push_runs)]
+        let whole = (whole, gate_open.then(|| reading.moves()));
+        whole
     }
 
     /// A publish's leg to the session's own subscribers, when its destination admits them: each

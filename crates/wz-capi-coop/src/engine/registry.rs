@@ -2312,6 +2312,17 @@ impl DispatchCounts {
     }
 }
 
+/// What the read of a peer's Push finds for the walk of the subscribers after it: the delivery plan of
+/// its key where the Push names a key its peer declared by its id alone
+/// (`SessionTables::read_plan`), the class the face's peer is gated by and the link it is heard
+/// through.
+#[cfg(feature = "push")]
+pub(super) type PushCame = (
+    Option<wz_session_core::session_tables::Planned>,
+    Option<wz_session_core::key_gate::ClassId>,
+    wz_session_core::link_restriction::FaceLink,
+);
+
 /// The set of face `face` in `faces`, looked up to be handed out, which the tests count
 /// (`counts`). It marks no write of the face's peer tables (`MatchingRead::written`): a caller
 /// that moves what the write filters read of them marks it where it does (`ControlParts`).
@@ -2809,13 +2820,48 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, '_>,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
-        came: &mut (
-            Option<wz_session_core::session_tables::Planned>,
-            Option<wz_session_core::key_gate::ClassId>,
-            wz_session_core::link_restriction::FaceLink,
-        ),
+        came: &mut PushCame,
         #[cfg(wz_pushes_apart)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
     ) -> LentPush<'r> {
+        let Some((set, tables)) = self.push_face(face, came) else {
+            return Ok(None);
+        };
+        let plan = &mut came.0;
+        let side = set.peer.subscribers_mut();
+        #[cfg(wz_pushes_apart)]
+        if let Some(kept) = kept {
+            return side.lend_in_place_kept(tables, record, key, plan, kept);
+        }
+        side.lend_in_place_apart(tables, record, key, plan)
+    }
+
+    /// The key `parts` name on the link of face `face`, as [`Self::lend_push`] reads a Push's, `came`
+    /// written as there: for a Push known by its bytes but for its key (`repeats`). `None` where the
+    /// read of the whole Push is to say what becomes of it.
+    #[cfg(wz_push_runs)]
+    pub(super) fn push_key<'r>(
+        &mut self,
+        face: HeldFace,
+        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'r>,
+        key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        came: &mut PushCame,
+    ) -> Option<&'r str> {
+        let (set, tables) = self.push_face(face, came)?;
+        set.peer
+            .subscribers_mut()
+            .key_in_place(tables, parts, key, &mut came.0)
+    }
+
+    /// The face `face`, looked up once for a Push of it, and the tables its key is read against and
+    /// its subscribers stand in: `came` is written its class and its link. `None` for a face the face
+    /// table no longer holds.
+    #[cfg(feature = "push")]
+    #[inline(always)]
+    fn push_face(
+        &mut self,
+        face: HeldFace,
+        came: &mut PushCame,
+    ) -> Option<(&mut FaceRow, &super::CoopTables<Abi>)> {
         // Once in `u32::MAX` moves of the rows: every face's plans are forgotten as the tables'
         // count starts again, before any plan is read under it.
         if self.state.app.tables.plans_turn_due() {
@@ -2825,28 +2871,17 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 .tables
                 .turn_plans(|| faces.each(OnFace::new(&mut |_, face| face.peer.forget_plans())));
         }
-        match face_set(
+        let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &mut self.state.faces,
             face,
-        ) {
-            Some(set) => {
-                (came.1, came.2) = (
-                    set.peer.subscribers().class(),
-                    super::link_sets::face_link(set),
-                );
-                let plan = &mut came.0;
-                let side = set.peer.subscribers_mut();
-                let tables = &self.state.app.tables;
-                #[cfg(wz_pushes_apart)]
-                if let Some(kept) = kept {
-                    return side.lend_in_place_kept(tables, record, key, plan, kept);
-                }
-                side.lend_in_place_apart(tables, record, key, plan)
-            }
-            None => Ok(None),
-        }
+        )?;
+        (came.1, came.2) = (
+            set.peer.subscribers().class(),
+            super::link_sets::face_link(set),
+        );
+        Some((set, &self.state.app.tables))
     }
 
     /// The query of the Request of face `face` that `record` lends, read over the frame, the face's
@@ -2968,25 +3003,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-        came: &mut (
-            Option<wz_session_core::session_tables::Planned>,
-            Option<wz_session_core::key_gate::ClassId>,
-            wz_session_core::link_restriction::FaceLink,
-        ),
+        came: &mut PushCame,
     ) -> Option<wz_session_core::sample::Sample> {
-        let set = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &mut self.state.faces,
-            face,
-        )?;
-        (came.1, came.2) = (
-            set.peer.subscribers().class(),
-            super::link_sets::face_link(set),
-        );
-        let peer = &mut set.peer;
-        peer.subscribers_mut()
-            .project_in_place(&self.state.app.tables, record)
+        let (set, tables) = self.push_face(face, came)?;
+        set.peer.subscribers_mut().project_in_place(tables, record)
     }
 
     /// The face `face`, looked up once for the whole hand of a Response of it

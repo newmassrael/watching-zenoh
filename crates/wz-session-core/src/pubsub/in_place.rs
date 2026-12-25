@@ -333,6 +333,24 @@ fn sample_of<'s, E>(
 /// What its set lends of the peer's aliases and interests, to write: each operation lent the
 /// set's key handle.
 impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
+    /// The key `parts` name on the peer's link, as [`Self::lend_in_place_apart`] reads a Push's, into
+    /// `key` wherever it does not lie in the frame, with its delivery plan in `plan`: for a reader that
+    /// knows the rest of the Push by its bytes ([`super::RepeatedPush::renamed_by`]). `None` for a key
+    /// no delivery is made of, or one past the row it is composed in, which the read of the whole Push
+    /// drops or counts.
+    pub fn key_in_place<'r, L: LocalSubscribers>(
+        &self,
+        subs: &L,
+        parts: &ViewedParts<'r>,
+        key: &'r mut KeyexprRow,
+        plan: &mut Option<crate::session_tables::Planned>,
+    ) -> Option<&'r str> {
+        let (table, keys) = self.shared().parts();
+        SubscriberPeer::key_apart(&table.naming, keys, subs, parts, 0, key, plan)
+            .ok()
+            .flatten()
+    }
+
     /// Lend a Push the in-place receive path read: the sample its subscribers are handed, over the
     /// frame, for a caller that hands it to the subscribers itself
     /// (`SessionTables::pin_subscribers`). `subs` are the subscriptions the sample is delivered to,
@@ -628,8 +646,25 @@ impl<Q: Storage> SubscriberPeer<Q> {
             return Ok(None);
         };
         let parts = ViewedParts::of(&push.keyexpr().body);
+        let keyexpr = Self::key_apart(naming, keys, subs, &parts, sender, key, plan)
+            .map_err(|KeyexprPastBound| Fallback::KeyexprPastBound)?;
+        Ok(keyexpr.map(|keyexpr| (body, keyexpr)))
+    }
+
+    /// The key of [`Self::read_apart`], which `parts` name: `None` where the delivery drops the Push,
+    /// as `Self::lend_sample` drops it.
+    #[inline(always)]
+    fn key_apart<'r, L: LocalSubscribers>(
+        naming: &PeerNaming<Q>,
+        keys: &Q::Keys,
+        subs: &L,
+        parts: &ViewedParts<'r>,
+        sender: u64,
+        key: &'r mut KeyexprRow,
+        plan: &mut Option<crate::session_tables::Planned>,
+    ) -> Result<Option<&'r str>, KeyexprPastBound> {
         let (keyexpr, planned): (&'r str, _) = match resolve_viewed_parts_planned(
-            &parts,
+            parts,
             naming.spaces(keys).from_sender(sender),
             subs.own_space().as_ref(),
             (&mut *key).into(),
@@ -639,12 +674,11 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 let key: &'r KeyexprRow = key;
                 (key.as_str(), plan)
             }
-            // Dropped, as `Self::lend_sample` drops it.
             Ok(None) => return Ok(None),
-            Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
+            Err(past) => return Err(past),
         };
         *plan = planned.and_then(|plan| subs.read_plan(keyexpr, plan));
-        Ok(Some((body, keyexpr)))
+        Ok(Some(keyexpr))
     }
 
     /// The fallback: the owned projection of `push`, the Push `record` lends, delivered by the
