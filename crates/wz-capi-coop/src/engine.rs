@@ -7141,12 +7141,11 @@ fn join_latch(latch: Option<NonNull<wz_session_core::row_callback::CallLatch>>) 
     }
 }
 
-/// What an undeclaration of an entity hands back (`Declarations::undo`): the row the tables took
-/// out, where they hand it back rather than retire it, and the join of its calls in flight.
-type TakenEntity<Abi> = (
-    Option<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>,
-    Option<Joined>,
-);
+/// Where an undeclaration of an entity writes the row the tables took out
+/// (`Declarations::undo`), the program's callback with it: a place of the caller's, let go of
+/// there after the lock, so the row lies in no frame but that one. `None` where a call of the row
+/// runs, which ends it.
+type TakenEntity<Abi> = Option<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>;
 
 /// The end a get a walk ends is told, by the fate the walk found it in or stopped it with
 /// (`EndsGets::stops`). A refused get's callback was told its refusal already, which no later end
@@ -13161,18 +13160,19 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// send never finds the tables borrowed: the entity's retraction or the end of the write
     /// filter's Interest, then the retraction of the key expression declaration let go of last
     /// ([`Self::tell_key_gone`]). The faces the told sets mark are owed theirs off the rows' going.
-    /// The row, with the program's callback, is handed back to be let go of after the lock (`None`
-    /// inside while a call of it runs), with the join of its calls in flight where `joins` asks for
-    /// it. A write filter a matching listener is declared on answers that listener, which goes
-    /// first. For a row that stands in no slot, what the word that named it is of.
+    /// The row, with the program's callback, is written to `taken` to be let go of after the lock
+    /// ([`TakenEntity`]), and the join of its calls in flight answered where `joins` asks for it. A
+    /// write filter a matching listener is declared on answers that listener, which goes first. For
+    /// a row that stands in no slot, what the word that named it is of.
     fn undo(
         &mut self,
         row: DeclaredRow,
         word: Option<u64>,
         going: Going<'_>,
         joins: bool,
+        taken: &mut TakenEntity<Abi>,
         legs: &mut Legs<'_, C, L, Abi>,
-    ) -> Result<Result<TakenEntity<Abi>, MatchingListenerHandle>, StaleWord>
+    ) -> Result<Result<Option<Joined>, MatchingListenerHandle>, StaleWord>
     where
         C: Clone;
 
@@ -13427,8 +13427,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         word: Option<u64>,
         going: Going<'_>,
         joins: bool,
+        taken: &mut TakenEntity<Abi>,
         legs: &mut Legs<'_, C, L, Abi>,
-    ) -> Result<Result<TakenEntity<Abi>, MatchingListenerHandle>, StaleWord>
+    ) -> Result<Result<Option<Joined>, MatchingListenerHandle>, StaleWord>
     where
         C: Clone,
     {
@@ -13491,13 +13492,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             self.tell_key_gone(key, legs);
         }
         let joined = join_latch(gone.joined);
-        let taken = tables_mut(&mut self.app).settle(gone);
+        *taken = tables_mut(&mut self.app).settle(gone);
         #[cfg(feature = "open-plan")]
         if let aggregation::Left::Last(aggregate) = left {
             // Its row calls nothing, so nothing of it is handed back.
-            let _ = self.undo(aggregate, None, Going::Told, false, legs);
+            let _ = self.undo(aggregate, None, Going::Told, false, &mut None, legs);
         }
-        Ok(Ok((taken, joined)))
+        Ok(Ok(joined))
     }
 
     // Out of line: the holds a row's going lets go of and each door whose key step evicted a
@@ -13549,7 +13550,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 .map_err(Declined::from)?,
         };
         if self.announce(declared.row, true, legs) {
-            let _ = self.undo(declared.row, None, Going::Untold(&[]), false, legs);
+            let _ = self.undo(
+                declared.row,
+                None,
+                Going::Untold(&[]),
+                false,
+                &mut None,
+                legs,
+            );
             return Err(Declined::ExceedsCapacity);
         }
         self.engine
@@ -20236,7 +20244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // declaration names is declared on them, the row made of them once, with the rule they are
         // read by (`EngineHalf::entity_links`).
         links: EntityLinks,
-        entity: RowAsk<'k, '_, BuiltCallback<Abi>>,
+        mut entity: RowAsk<'k, '_, BuiltCallback<Abi>>,
     ) -> Result<
         (
             EntityRow,
@@ -20350,13 +20358,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // numbered; its row holds the declaration its key is named by, so the entity keeps
             // no hold of its key and lends it from the row.
             let mut evicted = None;
-            let made = key_step(core, |tables, usable, mut side| {
+            let mut made = key_step(core, |tables, usable, mut side| {
                 let made = tables.declare(
                     key,
                     &stated,
                     set,
                     longest,
-                    entity,
+                    &mut entity,
                     make,
                     usable,
                     &mut side,
@@ -20374,8 +20382,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(evicted) = evicted.as_ref().filter(|_| RETIRES) {
                 core.tell_key_gone(evicted, legs);
             }
-            #[cfg_attr(not(feature = "liveliness"), allow(unused_mut))]
-            let mut made = made.map_err(step_refusal)?;
+            // Read where the step answered it.
+            let made = match &mut made {
+                Ok(made) => made,
+                Err(at) => return Err(step_refusal(*at)),
+            };
             let declared = made.entity;
             let row = declared.row;
             #[cfg(feature = "liveliness")]
@@ -20469,17 +20480,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Taken back as the declaration failed whole, the rows from the `told`th on held
             // untold first, as no peer was told them.
             if let Some((told, why)) = failed {
-                refused = core
-                    .undo(
-                        row,
-                        None,
-                        Going::Untold(rows.get(told..).unwrap_or(&[])),
-                        false,
-                        legs,
-                    )
-                    .ok()
-                    .and_then(Result::ok)
-                    .and_then(|(taken, _)| taken);
+                let _ = core.undo(
+                    row,
+                    None,
+                    Going::Untold(rows.get(told..).unwrap_or(&[])),
+                    false,
+                    &mut refused,
+                    legs,
+                );
                 return Err(why);
             }
             #[cfg(feature = "liveliness-to-self")]
@@ -20672,6 +20680,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Whether the row's retraction was taken by no link of a client's session
         // (`Legs::retraction_unsent`).
         let mut unsent = false;
+        // The row the tables took out, let go of past the lock.
+        let mut taken = None;
         // What the tables found of the row, or of its word: on an open session, or on one a step
         // ended, which the program's close has not let go of yet. `None` whole once it has.
         let found = loop {
@@ -20690,9 +20700,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         own_token = Some((id, core.key_holders(own_key.as_str(), but)));
                     }
                 }
-                let removed = core.undo(row, word, Going::Told, joins, legs);
+                let removed = core.undo(row, word, Going::Told, joins, &mut taken, legs);
                 #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
-                if let (Some((id, _)), Ok(Ok((Some(_), _)))) = (&own_token, &removed) {
+                if let (Some((id, _)), Some(_)) = (&own_token, &taken) {
                     counted = self.counts_own_token(*id, None);
                 }
                 unsent = legs.retraction_unsent(core.engine.config.whatami);
@@ -20710,10 +20720,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // legs that tell no one.
                 None => self.unreleased().map(|mut core| {
                     let mut untold = Legs::untold(self.unheld_tx());
-                    let taken = core.0.undo(row, word, Going::Told, joins, &mut untold);
+                    let removed =
+                        core.0
+                            .undo(row, word, Going::Told, joins, &mut taken, &mut untold);
                     #[cfg(all(feature = "router", feature = "open-plan"))]
                     retired.extend(core.0.engine.aggregation.take_retired());
-                    taken
+                    removed
                 }),
             };
             // A write filter's matching listeners go first, each as an entity's undeclaration lets
@@ -20739,11 +20751,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let retraction =
             match found {
-                Some(Ok(Ok((Some(taken), _)))) => {
+                Some(Ok(Ok(_))) if taken.is_some() => {
                     drop(taken);
                     ended
                 }
-                Some(Ok(Ok((None, joined)))) => {
+                Some(Ok(Ok(joined))) => {
                     // A write filter's row and a key's hold have no call to wait for.
                     if row.table.listener().is_some() {
                         self.release_joined(row, joined);
@@ -20974,6 +20986,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(job);
         }
         loop {
+            let mut taken = None;
             let undeclared = {
                 let mut guard = self.lock_called();
                 let Some(row) = tables(&guard.0.app).first_entity() else {
@@ -20996,17 +21009,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // `let _matching_listeners = std::mem::take(&mut state.matching_listeners);`).
                 guard
                     .0
-                    .undo(row, None, going, joins, &mut Legs::untold(self.unheld_tx()))
+                    .undo(
+                        row,
+                        None,
+                        going,
+                        joins,
+                        &mut taken,
+                        &mut Legs::untold(self.unheld_tx()),
+                    )
                     .ok()
                     .and_then(Result::ok)
-                    .map(|(taken, joined)| {
-                        let taken = taken.map(|taken| (taken, self.under_way()));
-                        (row, taken, joined)
+                    .map(|joined| {
+                        let under_way = taken.is_some().then(|| self.under_way());
+                        (row, under_way, joined)
                     })
             };
             match undeclared {
-                Some((_, Some(taken), _)) => {
-                    drop(taken);
+                Some((_, Some(under_way), _)) => {
+                    // The callback goes before the word that its drop is under way does.
+                    drop((taken, under_way));
                     #[cfg(feature = "threads")]
                     self.deliveries.tell_let_go();
                 }
@@ -24764,7 +24785,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         core.engine.aggregation.leave(declared)
                     {
                         // Its row calls nothing, so nothing of it is handed back.
-                        let _ = core.undo(aggregate, None, Going::Told, false, legs);
+                        let _ = core.undo(aggregate, None, Going::Told, false, &mut None, legs);
                     }
                     #[cfg(feature = "router")]
                     retired.extend(core.engine.aggregation.take_retired());

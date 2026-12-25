@@ -509,7 +509,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         stated: &KeyStated,
         links: Option<RowLinks>,
         longest: Quota,
-        entity: RowAsk<'k, '_, C>,
+        entity: &mut RowAsk<'k, '_, C>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
         usable: impl KeyIdRule,
         side: &mut impl DeclareSide,
@@ -580,8 +580,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             },
         };
         let mut id = 0;
-        let written = match entity {
-            RowAsk::Listener(place) => match place.take() {
+        let written = match *entity {
+            RowAsk::Listener(ref mut place) => match place.take() {
                 None => Err(RefusedAt::Entity(Unnamed::NotBuilt)),
                 #[cfg_attr(not(feature = "declaration-aggregation"), allow(unused_mut))]
                 Some(mut ask) => {
