@@ -8,7 +8,7 @@
 //! rows to the purposes, the configurations and the answers to the PICS: a test purpose stands
 //! above a library when the PICS selects it and the library's upper tester does every request the
 //! purpose lists. It holds no table of its own, so what it says moves with those files. Its
-//! `Display` is the count as text (`examples/upper_testers.rs` prints it).
+//! `Display` is the count as text, which the example `upper_testers` prints.
 //!
 //! A purpose lists primitives and not their parameters, so a primitive counts as done when the
 //! upper tester does it in one form; the forms the library has no place for are counted beside it.
