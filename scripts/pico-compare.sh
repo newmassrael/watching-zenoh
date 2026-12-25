@@ -59,7 +59,7 @@
 #                                             opprofile's counts on a machine shared with other work: the same runs,
 #                                             with a run whose count ended past its time tried again and never
 #                                             taken (THE COUNT ON ANY MACHINE, opprofile below); the run's record,
-#                                             per-op.tsv, waits.tsv and report also left under
+#                                             per-op.tsv, waits.tsv, functions.tsv and report also left under
 #                                             target/pico-compare/opcount-last/<host>/, which
 #                                             scripts/host-bench/opcount_agree.py reads two of
 #   scripts/pico-compare.sh opcount-pair <commit> [ops] [size]
@@ -2698,7 +2698,8 @@ subprofile_c() {
 # holds some 260 waits that found nothing, and how many is the life of the process and the host's scheduling. For a
 # wz arm whose run is one file, scripts/lib/opcount_waits.py reads each cell's two files again with every wait taken
 # out: what an operation executes outside them, the waits of an operation and what one wait executes, left as
-# waits.tsv, which scripts/lib/opcount_ratchet.py judges. It moves no line above. The turn the read task makes after
+# waits.tsv, which scripts/lib/opcount_ratchet.py judges, and the first by function as functions.tsv.
+# It moves no line above. The turn the read task makes after
 # a wait that found nothing stays in both figures, so the runs of a cell are paced to have as many of them: a get
 # every 100 ms raced the wait's own end, and 200 gets in 20 s waited 274 times in one run and 300 in another of the
 # same library. The smaller count of the get is 400 for that, a get every 50 ms, so that no wait of its span ends by
@@ -2721,7 +2722,7 @@ subprofile_c() {
 # what the tolerance of scripts/host-bench/opcount_agree.py is for, which reads two runs of one tree, on two
 # machines, against each other cell by cell. record.txt names the instrument a count depends on besides the tree:
 # the C library, valgrind, the CPUID class, the compilers and each counted binary's SHA-256. opcount leaves the
-# run's record.txt, per-op.tsv, waits.tsv and report.txt under target/pico-compare/opcount-last/<host>/ as well,
+# run's record.txt, per-op.tsv, waits.tsv, functions.tsv and report.txt under target/pico-compare/opcount-last/<host>/,
 # emptied at its start, which `bx --command pico-opcount` brings back beside the other machines' runs.
 #
 # THE PAIR OF COUNTS (opcount-pair). A count says what a change cost only beside one read with the same instrument, and
@@ -3153,14 +3154,15 @@ opprofile_role() {
 }
 
 # opprofile_waits <op> <variant> <role> <ops> <lo file> <hi file> <run>: the cell of a wz arm with its waits taken out
-# (THE WAITS above), appended to <run>/waits.tsv; nothing for zenoh-pico's, whose executor waits in functions of its
+# (THE WAITS above), appended to <run>/waits.tsv, and by function to <run>/functions.tsv;
+# nothing for zenoh-pico's, whose executor waits in functions of its
 # own. A read the reader refuses is said and changes no exit status: the line stands, and the ratchet, which judges
 # this figure, has none of the cell to judge.
 opprofile_waits() {
     local op="$1" variant="$2" role="$3" ops="$4" lo="$5" hi="$6" run="$7"
     [ "$variant" != P ] || return 0
     python3 -I "$root/scripts/lib/opcount_waits.py" --lo "$lo" --hi "$hi" --ops "$ops" --op "$op" --arm "$variant" \
-        --role "$role" --tsv "$run/waits.tsv" 2>&1 \
+        --role "$role" --tsv "$run/waits.tsv" --functions "$run/functions.tsv" 2>&1 \
         || echo "  op=$op arm=$variant role=$role: its waits were not read, so it has no row in waits.tsv"
 }
 
@@ -3487,6 +3489,7 @@ opprofile() {
     mkdir -p "$run"
     : >"$run/per-op.tsv"
     : >"$run/waits.tsv"
+    : >"$run/functions.tsv"
     last="$WZ_ARTIFACTS/target/pico-compare/opcount-last/$(hostname)"
     if opprofile_count_only; then
         rm -rf "$last"
@@ -3566,10 +3569,10 @@ opprofile() {
         fi
     done
     opprofile_summary "$run/per-op.tsv" | tee -a "$run/report.txt"
-    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, each run's files)"
+    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, functions.tsv, each run's files)"
     if opprofile_count_only; then
-        cp "$run/record.txt" "$run/per-op.tsv" "$run/waits.tsv" "$run/report.txt" "$last/"
-        echo "pico-compare: opcount: record.txt, per-op.tsv, waits.tsv and report.txt also in $last"
+        cp "$run/record.txt" "$run/per-op.tsv" "$run/waits.tsv" "$run/functions.tsv" "$run/report.txt" "$last/"
+        echo "pico-compare: opcount: record.txt, per-op.tsv, waits.tsv, functions.tsv and report.txt also in $last"
     fi
     return "$status"
 }
@@ -5153,6 +5156,8 @@ selftest() {
     held="$(opprofile_waits get W op 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir")"
     selftest_check "opprofile_waits: an operation outside its waits, its waits and one of them" \
         "$(tr '\t' ' ' <"$dir/waits.tsv")" "get W op 180.0 1.000 22.86"
+    selftest_check "opprofile_waits: the functions the operation is made of outside them" \
+        "$(tr '\t' ' ' <"$dir/functions.tsv")" "get W op 180.000 pump"
     held="$(opprofile_waits get P op 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir")"
     selftest_check "opprofile_waits: zenoh-pico's arm has none" "$held/$(wc -l <"$dir/waits.tsv")" "/1"
     held="$(opprofile_waits get W op 2 "$dir/calls.callgrind" "$dir/waits-14.callgrind" "$dir" | tail -n 1)"
