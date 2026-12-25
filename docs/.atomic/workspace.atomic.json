@@ -5367,6 +5367,25 @@
       "carry_forward_bullets": [
         "the fan-in latency and the named puts of the zenoh builds, on the measurement host"
       ]
+    },
+    "Round 7534": {
+      "decision_summary": "A submission waits some 20 seconds for the number the queue's integrator gives its item, of a median of 28. bx ends it once its refs are on the remote, and says the item by its id. What submits, waits and judges here reads both kinds: an item has a number or none yet, and it is called by its id.",
+      "changes_bullets": [
+        "land_preflight.py counts the items the queue has received and not numbered yet as open items behind the numbered ones, so an item that conflicts with one sent a moment ago is refused at the door; a document of the queue that does not say them whole is read as no queue.",
+        "land.sh takes \"item - <id>\" for a submission, keeps the item by its id, and waits for one named by its number under the id the queue gives that number (land_preflight.py --id-of).",
+        "queue_forms.py judges an item with no number, and gives the verdict its number and branch once the queue has them."
+      ],
+      "verification_bullets": [
+        "The selftests of land_preflight.py and queue_forms.py pass, with arms for a submission of each kind, a wait by number, a number the queue does not know, a conflict with a received item, one that is numbered and received both, and a verdict made before the number.",
+        "shellcheck of scripts/land.sh passes, and the landing preflight of the tip alone refuses nothing.",
+        "Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first submission through the bx that waits for no number is read for its seconds beside those before it."
+      ]
     }
   },
   "inventory_entries": {
