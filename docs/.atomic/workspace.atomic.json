@@ -16133,6 +16133,102 @@
       "carry_forward_bullets": [
         "The frames of write_owed and Replays::tell_owing in the one-thread library, and the peak of its second session's open, are to be read by the measuring lane."
       ]
+    },
+    "Round 7500": {
+      "decision_summary": "Seven test cases on the network messages join the conformance suite and run over a link on zenoh, zenoh-c, zenoh-pico and wz's library of each API: a batch kept under the peer's size, a Push and its QoS, a declared key expression and its use, a query answered and a query asked. All seven pass on all six libraries. An implementation may put its messages into batches as it likes, so a component now walks the lists of a batch and judges what it holds, not its shape. That a declaration was read is shown by a sample of a Push sent after it, not by a wait, and the two Push purposes say so.",
+      "changes_bullets": [
+        "conformance/suite/ats: the cases TP-BATCH-2, TP-PUSH-1, TP-PUSH-2, TP-DECL-1, TP-DECL-2, TP-REQ-1 and TP-REQ-2 with their components, configurations and templates; records/ gains 14 runs, seven each of zenoh-pico and of wz's library of zenoh-c's API",
+        "conformance/suite/purposes/network.toml: TP-PUSH-1 and TP-PUSH-2 state the sample that shows the declaration was read and name its primitives; the payload of TP-PUSH-1 is the text \"put\", since XML cannot write the octet 0x01",
+        "wz-conformance-run: a component's branch reads foreach, if, len and the join of texts; a field of a union or an optional is read only where an if has shown it is there; the open branches without an event are taken after a branch that stays",
+        "wz-integration-tests: the two tables of conformance_cases_netns.rs hold the verdicts of 16 cases"
+      ],
+      "verification_bullets": [
+        "wz-integration-tests conformance_cases_netns before the last merges of main: the seven cases pass on six libraries; 1 of 2 tests passed, the other failed on one run of the older case TP-KE-1, inconclusive on wz's library of zenoh-c's API",
+        "wz-conformance-run: interpreted 43, catalog 12, records 4 passed; wz-conformance-suite: documents 6, ats 23, check 38 passed",
+        "each new case is judged over made implementations: pass where they conform, whichever way they name a key; fail for a wrong key, QoS, size, id, order or count; inconclusive where the implementation gives nothing to judge",
+        "clippy with -D warnings of wz-conformance-run, wz-conformance-suite and wz-integration-tests is clean",
+        "not run: conformance_cases_netns on the merged tip, a build on Windows, Layer C1cc as a lane"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "One open of wz's library of zenoh-c's API sent no OpenSyn in the 10 s after the InitAck, and z_open failed; the cause is open and the live test can fail on it again",
+        "TP-BATCH-1 and TP-LEASE-1 wait for the interpreter to carry the adapter's control port",
+        "9 purposes have no test case yet",
+        "TP-INIT-3 fails on zenoh-pico and on wz's library of its API; wz's row moves when the policy establishment-failure does",
+        "The interpreter is deleted when SCE's generation of the documents is at our pin"
+      ]
+    },
+    "Round 7501": {
+      "decision_summary": "The cooperative engine places a link's socket where its endpoint says: the interface it is bound to (iface), the address a dial leaves from (bind) and the traffic class its packets carry (dscp), for tcp, tls, udp and quic links at once. Until now only the tokio engine read them for a link, so that engine could not leave while a session states one.\n\nWhat an endpoint asks is read in one place, which holds where upstream's four links differ: which refuse the interface beside the address, which address of a name a dial takes, and which end binds it. The stream links are placed by the host's dial and listener and the datagram ones where the engine binds their socket. The options are set in upstream's order, the device, the buffers, the mark. A platform without an option goes on and tells its diagnostics, as upstream warns.\n\nA build that does not turn the capability on reads nothing and refuses the keys by name as before. The pico library and the no_std images do not turn it on. The Rust API and zenoh's C ABI do, as the links of both read the keys upstream. A ws/ endpoint keeps refusing them: upstream's ws link reads none.",
+      "changes_bullets": [
+        "wz-session-core locator_grammar.rs: the three keys as a set of their own, under link-socket-place",
+        "wz-runtime-coop socket_place.rs (new): what a dial and a listener ask of an endpoint; stream_link.rs refuse_stated_options refuses a key a stack does not apply; udp_link.rs DatagramSocket::mark_packets and placed_socket; quic_link.rs hands a listener its endpoint",
+        "wz-runtime-posix net.rs, stream.rs and their Windows twins: the device, the address and the mark set on a socket",
+        "wz-link-quic: a dial and a listener bind the socket their endpoint places",
+        "wz-capi-coop endpoint_tails.rs: the keys handed to the links, by the build; wz-zenoh and wz-capi-c turn it on",
+        "wz-host-test-support socket_place.rs (new): a socket's place read back from the kernel",
+        "docs/design/tokio-engine-exit.md 3.10 and its rows; eleven legs in scripts/lib/nondefault_test_legs.toml"
+      ],
+      "verification_bullets": [
+        "read back from the kernel (SO_BINDTODEVICE, IP_TOS, IPV6_TCLASS, getsockname): tcp and udp sockets of the host, both ends of a quic link, a session of the Rust API over tcp, one of zenoh's C ABI over tcp and udp: passed",
+        "the named tests of the crates touched, with the feature and without: passed",
+        "mutations, each seen red: the mark left out of a tcp and of a udp socket, a quic dial that drops its place, a tcp socket on no device",
+        "clippy, all targets, warnings denied, one crate a run: the crates touched, with the feature and without, and wz-runtime-posix for x86_64-pc-windows-msvc: exit 0",
+        "size against main: nostd 0, api 0, pdef 0, flash and RAM",
+        "not run: the layers, the whole suites, the Windows tests and the form gate"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the last of the endpoint keys only the tokio engine reads are the QUIC family's three, which another lane holds.",
+        "a tls/ link is placed by the tcp dial and listener it runs over; no test reads a tls/ session's socket back on its own.",
+        "on Windows the code is compiled and linted; no test has read a socket's mark back there."
+      ]
+    },
+    "Round 7502": {
+      "decision_summary": "A peer tells its older neighbours of a new link before it sends the new one anything",
+      "changes_bullets": [
+        "wz-capi-coop: the list each older face is owed is written before a new face's own list, which opens it to sends",
+        "wz-capi-coop: a list whose face's place another send holds waits for that place, and one whose link is full is tried once",
+        "wz-session-core: a gossip test's helper session is built in forms without fragmentation"
+      ],
+      "verification_bullets": [
+        "both searches of tests::gossip::searches go red with the look's call removed, with the place only tried, and with a plan writing the lists itself",
+        "wz-capi-coop tests::gossip with gossip,model: 19 passed on the merged tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the receiver reads its links side by side, so a list and a put that cross two nodes keep no order there, as upstream's do not",
+        "a face the gossip is configured not to tell owes no list, so its sends wait for none"
+      ]
+    },
+    "Round 7503": {
+      "decision_summary": "Two purposes in which the lower tester dials are test cases now. TP-OPEN-2 gives a node that listens an OpenSyn with a cookie that is not its InitAck's, and TP-INT-1 asks it for its subscribers with an Interest. The pinned implementation answers an Interest in subscribers only of mode current and future, and only from a client, so the purpose asks that way and the lower tester of CF-UC-LT-DIALS is a client; B-INT-2 records what the pinned implementation leaves out of the definition. The lower tester's InitSyn states the patch, as the libraries' own do, because zenoh-pico's InitAck to one without it sets the extension flag and holds no extension, which no codec reads. docs/conformance-suite.md says on one page how a test system outside the repository runs the suite.",
+      "changes_bullets": [
+        "TP-OPEN-2 and TP-INT-1: a case, a component, a configuration and a record on zenoh-pico and on wz-zenoh-c each, and seven templates",
+        "The purposes of both, the lower role of CF-UC-LT-DIALS and the issue of B-INT-2 say what is asked and why",
+        "The made implementation of wz-conformance-run listens too, with four more faults",
+        "docs/conformance-suite.md: the programs and their arguments, the calls, the outcomes and verdicts, the log and the record"
+      ],
+      "verification_bullets": [
+        "the two cases over zenoh, wz-zenoh, zenoh-c and wz-zenoh-c: pass; over zenoh-pico and wz's library of its API: fail, as the table states with the reason",
+        "conformance_cases_netns 2, wz-conformance-run interpreted and catalog 56, records 4, wz-conformance-suite 94: passed, run by name",
+        "clippy -D warnings of wz-conformance-run, wz-conformance-suite and wz-integration-tests, all targets: exit 0",
+        "not run by the lane: the whole suites, Layer C1cc as a layer"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TP-KA-1 waits for the pin of SCE to hold the timer duration of an expression",
+        "TP-ROUTE-1 and 2 wait for a second component in the interpreter, TP-JOIN-1 and 2 for a multicast link of the lower tester",
+        "an InitAck that sets the extension flag and holds no extension has no purpose of its own; a run that meets one ends with the verdict error"
+      ]
     }
   },
   "inventory_entries": {
