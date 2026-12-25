@@ -5088,20 +5088,20 @@ impl<
             on_event.takes_units(true);
         }
         let mut units = 0_usize;
+        // The unit the last take left a record in, that record handed and the sink asked whether it
+        // reads on: from there in the same unit, or, of one read to its end, from the next.
         let mut held = left.take();
         loop {
-            let goes_on = runs && units < most;
-            let unit = match held.take() {
-                // Its record is handed, and the sink was asked whether it reads on: from there in the
-                // same unit, or, of one read to its end, from the next.
-                Some(unit) if !(goes_on && turn.ready() && Self::is_short(&mut turn, unit)) => {
-                    if self.end_unit(&mut turn, unit, goes_on) {
-                        continue;
-                    }
-                    break;
+            let resumed = held.take();
+            let reads = match resumed {
+                Some(unit) => {
+                    runs && units < most && turn.ready() && Self::is_short(&mut turn, unit)
                 }
+                None => turn.ready(),
+            };
+            let unit = match resumed {
                 Some(unit) => unit,
-                None if !turn.ready() => break,
+                None if !reads => break,
                 None => {
                     let Some(unit) = self.link.next_unit() else {
                         if units == 0 {
@@ -5121,25 +5121,29 @@ impl<
                     unit
                 }
             };
-            units = units.wrapping_add(1);
-            // SAFETY: the link is this session's, and is told the unit is over once its records are
-            // handed (`Self::end_unit`).
-            let bytes = unsafe { unit.bytes() };
-            // The link keeps the unit where it lies for as long as its session holds it, so whether
-            // another record is taken is the session's sink's alone to say.
-            let datagram = wz_session_core::drive::LentDatagram::bytes(bytes).kept_by_link(true);
-            turn.datagram(datagram, &mut self.engine, actions, peer, &mut *on_event);
-            // The unit that established the lean transport is the last one of the universal
-            // framing: the link reads the front of the next one once this one is over.
-            #[cfg(feature = "transport-lowlatency")]
-            if actions.is_lowlatency() && actions.is_established() {
-                self.link.lean_framing();
-            }
-            // The record the dispatch stopped at for the sink to hand (`EventSink::ask_place`): the
-            // take ends, so the program is called on none of its frames, the unit held still.
-            if on_event.ask_place().is_some_and(|place| place.holds()) {
-                *left = Some(unit);
-                break;
+            if reads {
+                units = units.wrapping_add(1);
+                // SAFETY: the link is this session's, and is told the unit is over once its records
+                // are handed (`Self::end_unit`).
+                let bytes = unsafe { unit.bytes() };
+                // The link keeps the unit where it lies for as long as its session holds it, so
+                // whether another record is taken is the session's sink's alone to say.
+                let datagram =
+                    wz_session_core::drive::LentDatagram::bytes(bytes).kept_by_link(true);
+                turn.datagram(datagram, &mut self.engine, actions, peer, &mut *on_event);
+                // The unit that established the lean transport is the last one of the universal
+                // framing: the link reads the front of the next one once this one is over.
+                #[cfg(feature = "transport-lowlatency")]
+                if actions.is_lowlatency() && actions.is_established() {
+                    self.link.lean_framing();
+                }
+                // The record the dispatch stopped at for the sink to hand
+                // (`EventSink::ask_place`): the take ends, so the program is called on none of its
+                // frames, the unit held still.
+                if on_event.ask_place().is_some_and(|place| place.holds()) {
+                    *left = Some(unit);
+                    break;
+                }
             }
             if !self.end_unit(&mut turn, unit, runs && units < most) {
                 break;

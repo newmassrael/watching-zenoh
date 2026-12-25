@@ -4265,39 +4265,46 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             cold_path();
             return false;
         };
-        let more = self.rx.behind.get().more();
+        #[cfg(feature = "placed-reads")]
+        let place = self.rx.place.take().map(|place| place.0);
+        #[cfg(not(feature = "placed-reads"))]
+        let place = None::<NonNull<u8>>;
+        // No room was asked of a place, so none was read full: the stream itself tells of what it
+        // holds past the place (`holds_unread`).
+        let more = place.is_none() && self.rx.behind.get().more();
+        let bytes = match place {
+            // SAFETY: the link holds the place still, and the session is done with the unit in it.
+            Some(place) => Some(unsafe { NonNull::slice_from_raw_parts(place, held).as_mut() }),
+            None => reading.buf.bytes(),
+        };
         // What is read to its end holds nothing whose front is to be read.
-        let front = |bytes: &mut [u8]| match start == held {
+        let last = bytes.map(|bytes| match start == held {
             true => Front::Partial { need: 0 },
             false => self.front_of(bytes, start, held, false),
-        };
-        #[cfg(feature = "placed-reads")]
-        if let Some(place) = self.rx.place.take() {
-            // SAFETY: the link holds the place still, and the session is done with the unit in it.
-            let last = front(unsafe { NonNull::slice_from_raw_parts(place.0, held).as_mut() });
-            // No room was asked of the place, so none was read full: the stream itself tells of what
-            // it holds past the place (`holds_unread`).
-            let behind = Behind::after(Some(last), false);
-            if behind == Behind::Whole && after == AfterUnit::ReadOn {
-                self.rx.place.set(Some(place));
-                self.rx.spent.set(start);
-            } else {
-                self.rx.spent.set(0);
-                self.rx.held.set(0);
-                self.stream_socket().let_go_input(start);
+        });
+        let behind = Behind::after(last, more);
+        self.rx.behind.set(behind);
+        let mut over = start == held;
+        if place.is_some() {
+            #[cfg(feature = "placed-reads")]
+            {
+                over = behind != Behind::Whole || after != AfterUnit::ReadOn;
+                if over {
+                    self.stream_socket().let_go_input(start);
+                } else {
+                    self.rx.place.set(place.map(HeldPlace));
+                }
             }
-            self.rx.behind.set(behind);
-            #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
-            self.keep_pool(&mut reading.buf);
-            drop(reading);
-            return self.input_held();
+        } else if reading.buf.is_pooled() {
+            if over {
+                reading.buf.idle();
+            }
+        } else {
+            over = false;
         }
-        let last = reading.buf.bytes().map(front);
-        self.rx.behind.set(Behind::after(last, more));
-        if start == held && reading.buf.is_pooled() {
+        if over {
             start = 0;
             held = 0;
-            reading.buf.idle();
         }
         self.rx.spent.set(start);
         self.rx.held.set(held);
