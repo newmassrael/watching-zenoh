@@ -4005,10 +4005,10 @@ pub(crate) const ARGV_ONLY_KIND_LEDGER: &[(&str, &str, &str)] = &[
         "transport/unicast/open_timeout",
         KIND_LEG_JUDGED,
         "expands to `--open-timeout-ms`. A local deadline on one open, the dial and \
-         the handshake together, held by \
-         `an_open_bounded_on_the_programs_time_is_given_up_only_when_that_time_passes` \
-         in the runtime's session_program_time.rs: an open that does not complete \
-         ends when its clock passes the bound, and not before.",
+         the handshake together, held on the cooperative engine by \
+         `an_open_its_peer_never_answers_fails_as_its_time_passes` in \
+         wz-capi-pico's tests/model_sessions.rs: an open against a peer that never \
+         answers ends when its clock passes the bound, and not before.",
     ),
     (
         "listen/retry",
