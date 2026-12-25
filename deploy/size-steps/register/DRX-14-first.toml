@@ -9,4 +9,5 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-14-ids", "DRX-14-run"]
 estimate = [-64, 64]
+measured = ["nostd=+0", "pdef=+48", "api=+48"]
 deletes = ["the circle a table's rows were linked in and the read of its last row's link", "the bit that said a table's ids climb", "the place a lookup of a row alone answered through memory"]
