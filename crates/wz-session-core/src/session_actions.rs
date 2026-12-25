@@ -11903,8 +11903,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(not(feature = "alloc"))]
                 let again = false;
                 return self.answer_held_back(
+                    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
                     stage,
                     message,
+                    #[cfg(any(
+                        all(feature = "alloc", not(feature = "tx-lend-only")),
+                        feature = "transport-stats",
+                        feature = "link-loss-count"
+                    ))]
                     priority,
                     again,
                     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
@@ -17311,21 +17317,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// What a message of a session that holds its sends back ([`Self::hold_sends`]) is answered:
     /// a block-first one is scheduled as ever, whose push meets the hold itself, and any other is
     /// one its link has no room for, its sender's `again` where it asked once or came back for the
-    /// rest of what it sends. `priority` is its conduit's.
+    /// rest of what it sends. `stage` is read by the schedule alone, and `priority`, its conduit's,
+    /// by the schedule and by the counts of a drop.
     #[cfg(all(feature = "codec-linkstate", wz_data_send))]
     #[cold]
     #[inline(never)]
     fn answer_held_back(
         &self,
-        stage: DispatchStage,
+        #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))] stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
+        #[cfg(any(
+            all(feature = "alloc", not(feature = "tx-lend-only")),
+            feature = "transport-stats",
+            feature = "link-loss-count"
+        ))]
         priority: Priority,
         again: bool,
         #[cfg(all(feature = "session-multicast", feature = "alloc"))] of_group: bool,
         droppable: bool,
     ) -> Result<Dispatched, SendWireError> {
-        #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
-        let _ = stage;
         let conduit = message.outbound.conduit;
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
         {
