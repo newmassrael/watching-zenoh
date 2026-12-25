@@ -1,0 +1,23 @@
+title = "a session lies in one place in the order it is written: three pages at the open and one its entities and keys meet on"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.19"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# The replacement of the open's pages, the two sessions together. At 7105f524875 the library's two
+# forms hold 40 pages with several threads and 34 with one, of which the sessions are 31 and 25.
+# Complete at 14 and 13 pages: a run of three pages a session, the page its rows and its keys meet
+# on, the page of its published list where it publishes with several threads, one page of the
+# process's pools and four outside them. Packing the parts in the order of tables-at-open.md 6.12
+# stops at 20 and 17, by the ends its tables have and not by its bytes, so the first row of the
+# faces lies apart from the others, the first link is read where its queue holds the bytes, and the
+# run's two ends each take a table.
+# The condition of the third page is not shown yet: the run's fields come to 13,262 B and are to
+# come to 12,288, each field that goes named with its size in the design before its step is built.
+# A run of four pages is not the replacement's end, as one thread then stands at 15.
+# Its steps are rows of their own, each with its pages and its images; no step of it takes RAM in a
+# build whose block is not the system's pages. The images' estimate is the finished replacement's.
+estimate = [-600, 0]
+deletes = ["the marks read of rows never made", "the log's ring between the context's head and the pools", "a mapping of its own for the first row of the table of engines", "a plan's words in its slot", "both copies of the limits in the engine and in a face's row", "the owner of each face and the reason of the end among the engine's written fields", "the receive buffer of a program's first link as the open's write", "the pages of the state's and the engine's tables between their heads"]
+after = ["AO-dial-place"]
