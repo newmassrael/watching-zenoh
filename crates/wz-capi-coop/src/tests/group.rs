@@ -5644,7 +5644,8 @@ mod cut {
     /// The group's batch, which every fragment of a chain fits.
     const BATCH: usize = 2_048;
     /// Whether a link has a batch for a cut chain's marker behind the fragment its socket refused:
-    /// its pipeline's, or a ring's of more than one.
+    /// its pipeline's, or a ring's of more than one. A ring of one batch has room for the marker
+    /// only where it is longer than that fragment, as one laid out for a wider batch is.
     const MARKS_THE_CUT: bool = cfg!(wz_link_pipeline) || crate::arena::LINK_TX_SLOTS > 1;
 
     /// A member's stack whose group socket can be made full: while it is, the socket takes nothing
@@ -6270,7 +6271,7 @@ mod cut {
     /// behind the fragment, and the put counted as a congestion drop. Once the socket takes
     /// datagrams again, the held fragment and the marker leave and the second member drops the
     /// chain: it hears the put that follows and never the large one. A link of one batch
-    /// ([`MARKS_THE_CUT`]) has its one slot under the held fragment, so its chain ends there with
+    /// ([`MARKS_THE_CUT`]) may have no room beside the held fragment, so its chain ends there with
     /// no marker, and the next frame takes the number the marker would have had. Every JOIN the
     /// first sent advertises the sequence number of the next reliable datagram its socket took,
     /// the one asked for while the socket was full among them.
@@ -6340,7 +6341,8 @@ mod cut {
         let wire = first.wire.lock().unwrap().clone();
         // The chain as the socket took it: fragments that say more follows, then the marker.
         let fragments = fragments_on(&first.wire);
-        let run = if MARKS_THE_CUT {
+        let marked = fragments.last().is_some_and(|(_, _, dropped)| *dropped);
+        let run = if MARKS_THE_CUT || marked {
             let (marker, run) = fragments
                 .split_last()
                 .expect("the chain's fragments were sent");

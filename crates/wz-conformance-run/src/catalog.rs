@@ -566,7 +566,10 @@ pub(crate) mod tests {
                 "TP-INIT-3",
                 "TP-OPEN-1",
                 "TP-EXT-1",
-                "TP-EXT-2"
+                "TP-EXT-2",
+                "TP-SN-1",
+                "TP-FRAG-1",
+                "TP-KE-1",
             ]
         );
         for case in &listed {
@@ -600,10 +603,11 @@ pub(crate) mod tests {
     #[test]
     fn an_excluded_case_is_listed_with_the_answers_that_exclude_it() {
         let mut pics = pics("pico");
+        let every = cases(&pics).unwrap().len();
         pics.insert("T-INITIATOR".to_string(), PicsAnswer::Support(false));
         pics.remove("T-STREAM-LINK");
         let listed = cases(&pics).unwrap();
-        assert_eq!(listed.len(), 6);
+        assert_eq!(listed.len(), every, "an excluded case is listed too");
         let Selected::No(unmet) = &listed[0].selected else {
             panic!("selected");
         };

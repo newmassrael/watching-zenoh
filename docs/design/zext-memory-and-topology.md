@@ -3,7 +3,7 @@
 Status: reference, 2026-12-22.
 
 Pays `debt-capi-ext-memory-and-topology-doors`: six capabilities `zext.h`
-(`crates/wz-capi-core/include/zext.h`) lacked. This note states, for each, what the library did
+(`crates/wz-capi-port/include/zext.h`) lacked. This note states, for each, what the library did
 before and why that fell short, the doors that answer it, their answers, and their tests. Every door
 is an ADDITION to the revision-7 surface: no existing door, member, enumerator or macro changes
 (`docs/design/capi-abi-baseline.md` section 4).
