@@ -20,6 +20,7 @@ use wz_router_core::gossip::{GossipPolicy, SCOUTING_DELAY_MS};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -56,6 +57,18 @@ fn peer(
     dial: Option<&str>,
     gossip: Option<GossipAsk>,
 ) -> (HandedSession, String) {
+    peer_under(sim, last, id, dial, gossip, |tx_queue| tx_queue)
+}
+
+/// [`peer`], its links' queues what `queues` makes of the build's.
+fn peer_under(
+    sim: &Sim,
+    last: u8,
+    id: u8,
+    dial: Option<&str>,
+    gossip: Option<GossipAsk>,
+    queues: impl FnOnce(TxQueueConf) -> TxQueueConf,
+) -> (HandedSession, String) {
     let at = host(last);
     let engine = sim.open_ip_on(
         at,
@@ -64,6 +77,7 @@ fn peer(
                 whatami: WhatAmI::Peer,
                 zid: config_zid(id),
                 gossip,
+                tx_queue: queues(config.tx_queue),
                 ..config
             })
             .dial(
@@ -533,10 +547,27 @@ fn told_of_every_node() -> Option<GossipAsk> {
     Some(GossipAsk::of(policy))
 }
 
+/// `tx_queue` with room for one message in each queue and none joined to another's, so that a link
+/// is full after a few puts in every build, one whose links keep a queue of batches for each
+/// priority too.
+#[cfg(not(wz_told_at_once))]
+fn one_message(tx_queue: TxQueueConf) -> TxQueueConf {
+    TxQueueConf {
+        sizes: [1; wz_session_core::qos::Priority::NUM],
+        batching: false,
+        ..tx_queue
+    }
+}
+
+/// The most blocking puts made before one waits for room: the stream or the link takes the first,
+/// and the ones after it ask for what is left.
+#[cfg(all(any(wz_send_waits, wz_plans, feature = "router"), not(wz_told_at_once)))]
+const FILL_AT_MOST: usize = 4;
+
 #[cfg(not(wz_told_at_once))]
 impl Told {
     fn new(sim: &Sim) -> Self {
-        let (m, m_at) = peer(sim, 2, 0xa1, None, told_of_every_node());
+        let (m, m_at) = peer_under(sim, 2, 0xa1, None, told_of_every_node(), one_message);
         let (a, _) = peer(sim, 3, 0xb2, Some(&m_at), told_of_every_node());
         sim.turns_until("M to hold A", || m.faces_up() == 1 && a.faces_up() == 1);
         let heard = hearing(&a);
@@ -556,13 +587,29 @@ impl Told {
         }
     }
 
-    /// A takes no byte from here on, and a put M's link stages for it leaves no room for what
-    /// comes after: a link lends one message a place before its stream has room for it, where a
-    /// list would stand in its order with nothing held.
+    /// A takes no byte from here on, and M's link to it has no room for what comes after: M makes
+    /// blocking puts of `staged` until one waits for room, which the link gives it for that one
+    /// write. A link with room left would take a list in its order, with nothing held. How many
+    /// puts it made, each of which A hears once it takes bytes again.
     #[cfg(any(wz_send_waits, wz_plans, feature = "router"))]
-    fn fill(&self, sim: &Sim) {
+    fn fill(&self, sim: &Sim) -> usize {
+        use wz_session_core::qos::CongestionControl;
         sim.withhold_room(self.a_end);
-        put(&self.m, b"staged");
+        let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+        sim.beside_withheld_room({
+            let (waited, a_end) = (waited.clone(), self.a_end);
+            move || {
+                waited.set(true);
+                super::sim::room_for_one_write(a_end);
+            }
+        });
+        let blocking = PublishOptions::put().with_congestion_control(CongestionControl::Block);
+        (1..=FILL_AT_MOST)
+            .find(|_| {
+                put_as(&self.m, b"staged", &blocking);
+                waited.get()
+            })
+            .expect("CONTROL: a put waited for room")
     }
 
     /// C, a third peer, begins its dial to M.
@@ -664,7 +711,7 @@ fn a_put_that_waits_for_room_goes_behind_the_list_it_writes() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let mut told = Told::new(&sim);
-        told.fill(&sim);
+        let staged = told.fill(&sim);
         let _c = told.joined(&sim);
         sim.turns_until("M to hold C", || told.m.faces_up() == 2);
         told.m.stand_still();
@@ -694,11 +741,9 @@ fn a_put_that_waits_for_room_goes_behind_the_list_it_writes() {
             "seed {seed:#x}: the put at byte {data} overtook the list at {list}"
         );
         sim.turns_to_rest();
-        assert_eq!(
-            told.heard.lock().as_slice(),
-            [b"staged".to_vec(), b"waited".to_vec()],
-            "seed {seed:#x}: each once"
-        );
+        let mut each = vec![b"staged".to_vec(); staged];
+        each.push(b"waited".to_vec());
+        assert_eq!(*told.heard.lock(), each, "seed {seed:#x}: each once");
     });
 }
 
@@ -899,8 +944,8 @@ fn a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends() {
         let _c = told.joined(&sim);
         sim.turns_until("M to hold C", || told.m.faces_up() == 2);
         assert_eq!(
-            sim.recorded_writes().len(),
-            1,
+            first_of(&sim.recorded_writes()[0], &[C_ZID; 4]),
+            None,
             "seed {seed:#x}: CONTROL: A is owed the list"
         );
         assert_eq!(told.m.route_faces(), 2, "the router holds both faces");
