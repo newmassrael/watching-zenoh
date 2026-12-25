@@ -463,9 +463,12 @@ pub use engine::TaskAttributesRefused;
 pub use engine::TransportHeld;
 #[cfg(feature = "query")]
 pub use engine::{get_row_fits, GetRowReading};
+/// A callback's mark that it is about to wait, and why one is refused.
+#[cfg(any(test, feature = "callback-waits"))]
+pub use engine::{mark_wait_in_callback, BlockedOwner, CallbackWait, CallbackWaitRefused};
 pub use engine::{
-    AfterStart, BatchStepped, BlockedOwner, BuiltCallback, BuiltCallbacks, ClockMovesWord,
-    CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive, CoopLinks, DialFrom, DialSet, EndpointAt,
+    AfterStart, BatchStepped, BuiltCallback, BuiltCallbacks, ClockMovesWord, CloseUnsettled,
+    ComposedLinks, CoopConfig, CoopDrive, CoopLinks, DialFrom, DialSet, EndpointAt,
     EndpointRefusal, EngineHold, EngineWeak, GossipAsk, InitialFinal, InterestTimeout,
     KeyWireFormRefused, LeaseBesideRead, Life, LinksAt, LivelinessToSelf, MadeLinks, NodeAsk,
     NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule,
