@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Let a session policy whose zenoh-pico value is a judged defect default to what upstream runs. Until now every policy had to default to zenoh-pico's own value, so a defect a policy decides could be judged in the differential table and still be what a program that states nothing got. The policy now names the pico-defect cell in `defect`, the row names the policy and the value that keeps the promise, and the two are held to each other; zenoh-pico's own value stays stated in `original_default` and stays selectable.
+'''
+changes = '''
+- scripts/lib/wz_config.py: the key `defect`; with it the default must differ from zenoh-pico's own value, without it the default must equal it; a stand-in for zenoh-pico, the Kconfig and the defconfigs read the default.
+- scripts/lib/capi_pico_differential.py: a pico-defect row may end with `switched by`, the policy and the value; --check refuses a row and a policy that do not name each other and a default that is not the row's value.
+- scripts/lib/neutral_basis_gate.py: a default that departs from zenoh-pico by a judged defect is no unlabelled departure.
+- docs/capi-pico-differential.md 4.5 and 5.1, docs/design/neutral-basis.md and the policy comment of deploy/wz-config.toml say the rule.
+'''
+verification = '''
+- wz_config.py --selftest: 1099 of 1099 arms, the four cases of a defect named or not and a default of either value among them; --check passes.
+- capi_pico_differential.py --selftest and --check, neutral_basis_gate.py --selftest and --check pass.
+- No policy names a defect in this change, so no generated file, build or image moves; nothing was compiled.
+'''
+carry = '''
+- close-tells-peers is the first policy to use it, in the change after this one.
+- The cookie and the Interest policies of the transport use the same door in changes of their own.
+- A carried policy still runs its first value in a build without its capability; one whose first value is the defect would run it there, and nothing refuses that yet.
+'''
