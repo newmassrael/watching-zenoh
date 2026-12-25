@@ -1296,12 +1296,18 @@ fn a_write_steps_between_the_two_rows_a_declaration_marks() {
     for at in 0..FACES {
         tell_all(&mut tables, at);
     }
+    // What one write is handed, read on from each row as `write_owed` reads it.
+    let write = |tables: &Tables| {
+        let mut from = 0;
+        core::iter::from_fn(|| {
+            tables.next_owed::<Said<'_>>(0, LINK, Telling::AsMade, &mut from, &mut None)
+        })
+        .collect::<std::vec::Vec<_>>()
+    };
     let between = tables
         .declare_subscriber("demo/step/between", Locality::Any, KeyForm::default(), 0)
         .expect("a row");
-    let key = declare_key(&mut tables, "demo/step/key");
-    let key = DeclaredRow::of(key.handle);
-    owe(&mut tables, key);
+    let key = DeclaredRow::of(declare_key(&mut tables, "demo/step/key").handle);
     let token = tables
         .declare_token("demo/step/token", KeyForm::default())
         .expect("a token");
@@ -1314,20 +1320,15 @@ fn a_write_steps_between_the_two_rows_a_declaration_marks() {
     assert_eq!(tables.told.owed_from(first + 1), Some(last));
     assert_eq!(tables.told.owed_from(last + 1), None);
     assert_eq!(
-        tell_all(&mut tables, 0),
-        [Owed::Declared(key), Owed::Declared(token)],
+        write(&tables),
+        [key, token].map(Owed::Declared),
         "the row between is walked by none"
     );
     let third = sub_row(&subscribe(&mut tables, "demo/step/third"));
     assert_eq!(tables.told.owed_from(first + 1), Some(first + 1));
     assert_eq!(
-        tell_all(&mut tables, 1),
-        [
-            Owed::Declared(key),
-            Owed::Declared(sub_row(&between)),
-            Owed::Declared(third),
-            Owed::Declared(token)
-        ],
+        write(&tables),
+        [key, sub_row(&between), third, token].map(Owed::Declared),
         "a third row marked opens the span"
     );
 }
