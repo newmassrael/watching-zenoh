@@ -10091,6 +10091,9 @@ enum FanReach {
     /// that asked for history.
     Tokens {
         historical: bool,
+        /// Whether the token is the session's own, which came over no face ([`PinnedFanOut::own`]).
+        #[cfg(feature = "link-sets")]
+        own: bool,
         /// The other holders of the token's key ([`PinnedFanOut::beside`]).
         #[cfg(feature = "liveliness-by-key")]
         beside: crate::link_restriction::KeyHolders,
@@ -10118,15 +10121,19 @@ impl FanReach {
             }
             Self::Tokens {
                 historical,
+                #[cfg(feature = "link-sets")]
+                own,
                 #[cfg(feature = "liveliness-by-key")]
                 beside,
             } => {
+                #[cfg(not(feature = "link-sets"))]
+                let own = false;
                 #[cfg(feature = "liveliness-by-key")]
                 if beside.reach(row.links) {
                     return false;
                 }
                 handed(row, KindRecord::Token)
-                    && row.links.admits(face)
+                    && (own || row.links.admits(face))
                     && (!historical || row.stated.history)
             }
         }
@@ -10281,6 +10288,8 @@ impl<'k> PinnedFanOut<'k> {
             planned: None,
             reach: FanReach::Tokens {
                 historical,
+                #[cfg(feature = "link-sets")]
+                own: false,
                 #[cfg(feature = "liveliness-by-key")]
                 beside: crate::link_restriction::KeyHolders::default(),
             },
@@ -10318,6 +10327,21 @@ impl<'k> PinnedFanOut<'k> {
         if let FanReach::Tokens { beside, .. } = &mut self.reach {
             *beside = holders;
         }
+        self
+    }
+
+    /// This walk, of a token of the session's own: no face is asked of a row's links, as none is of
+    /// a message of the session's own ([`Self::local`]).
+    pub fn own(self) -> Self {
+        #[cfg(feature = "link-sets")]
+        {
+            let mut walk = self;
+            if let FanReach::Tokens { own, .. } = &mut walk.reach {
+                *own = true;
+            }
+            walk
+        }
+        #[cfg(not(feature = "link-sets"))]
         self
     }
 

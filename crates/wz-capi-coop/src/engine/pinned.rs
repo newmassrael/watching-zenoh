@@ -219,7 +219,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// counts its own tokens with the router's instead (`Self::counts_own_token`).
     #[cfg(feature = "liveliness-to-self")]
     pub(super) fn hand_own_token(&self, sample: LivelinessSample<'_>, holders: KeyHolders) {
-        let mut fan = PinnedFanOut::token(sample.keyexpr, false).beside(holders);
+        let mut fan = PinnedFanOut::token(sample.keyexpr, false)
+            .own()
+            .beside(holders);
         // The hold that declared the token is let go of, so a subscriber declared since found it
         // standing. A retraction is told to every row that stands.
         if let (LivelinessSampleKind::Put, Ok(id)) =
