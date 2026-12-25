@@ -4848,6 +4848,41 @@
         "Layer E still builds the demo once; the form shares no target directory with the lane's test build",
         "133 files still read target/debug: 130 test files, 2 host-interop files, 1 example; not moved here"
       ]
+    },
+    "Round 7511": {
+      "decision_summary": "A live step after a lossy stretch works on the messages that followed the hole and not on the capture before it. A stream's message is read when its last byte arrives, and one behind a lost segment when the wait is given up, so it can sort in capture order before messages of other flows that were already folded; every kept reading then began again at the first message. Where such a message will stand is known while it waits, so a walk that passes the place now leaves a copy of its fold there and the walk that finds the message goes on from the copy. The field document holds the rows folded again against what it wrote and no others. Deleted: ordered_fold Share and Wanted with the tap, fields_json CaptureTables, keep_table, absorbed and pairing_outgrew, tcp earliest_unread_instant, capture_order_since_policy, segment_chain Frontier.",
+      "changes_bullets": [
+        "crates/wz-capture/src/ordered_fold.rs: Resumable keeps at most three copies below the fold, one before each place a stream still has bytes to read, and goes on from the nearest. lib.rs, tcp.rs: Dissection::unread_places and new_messages_since name the places and a late message. overlay_map.rs, verdict_column.rs, e2e_plane.rs: the copies share what was folded before them and merge their recent writes at the end of a call. fields_json.rs: bindings are read off the pairing's fold; a late message asks the rows that followed it; the joined pieces are kept where no unread piece precedes a joined one of its list and direction. selection_json.rs, field_values.rs, exchange.rs: what an owner does to a fold is done to its copies. FieldsStats gains asked_again."
+      ],
+      "verification_bullets": [
+        "wz-capture (dissect,fixtures): 972 lib tests of the touched areas passed on the fix and 138 on the tip. The count test asks every kept reading after each of 40 steps with a segment lost in the middle, and with messages as long as seven packets, behind 100 and behind 800 messages: the most messages folded, walked and compared in one step is the same number; before the fix it was 263 and 963. The documents equal those of a reading that begins again, and the rows a reader holds equal the whole document at the end. wz-capi-dissect: 45 lib tests by name. clippy of wz-capture in three forms, wz-capi-dissect, wz-ap-demo and wz-analyze: exit 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The fold still begins again, at the cost of the capture, where a message sorts before every place that was waiting: one a key opens later out of an encrypted record, and one of a recovered QUIC stream. A late message that declares a key, under a segment rule, makes the field document compare every row once. The work of a step still follows the messages that arrived since the hole, so a long wait is a long step."
+      ]
+    },
+    "Round 7512": {
+      "decision_summary": "Each landing that carried a round generated the Rust code again since the locks became a derive. bx reads two patterns as meeting once one is used up, so the locks' input deploy/*/Cargo.toml met the file the filing of a round writes in deploy/, and through one lock the regeneration followed. The inputs name the directories they read now, and a gate refuses an input that goes below a file a derive writes.",
+      "changes_bullets": [
+        "bx.toml: cargo-locks reads deploy/host-*, deploy/mcu-* and deploy/zephyr-*; its chain is itself, and regen-codegen's is the feature models and the locks.",
+        "derive_outputs_gate.py: below_file_findings names an input that meets a derive's file only by going below it, over every action of bx.toml; no other action has one.",
+        "Its arm --order reads the declaration alone and runs at the submission of a change of bx.toml."
+      ],
+      "verification_bullets": [
+        "Before: six derives in a row called by a round ran regen-codegen for 122 to 521 s, two of them of items that moved no source (277 and 259 s of derive).",
+        "The gate named all six edges on the declaration as it was, and passes on this one; its selftest and --check pass.",
+        "land_preflight.py --tip passes; the static gates pass: 14 under scripts/lib and four checks of tools/wz-verify."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A change of a crate's manifest still calls the regeneration, by the lock of xtask that the locks' derive writes: 95 of the 783 first-parent commits since 2026-12-22 move one.",
+        "What a derive with no round takes after this is read from the queue's phases once it has landed."
+      ]
     }
   },
   "inventory_entries": {

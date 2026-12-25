@@ -315,15 +315,22 @@ impl VerdictColumn {
             .rewrite_in_order(|row, _| *row = row.relisted(moves));
     }
 
-    /// Fold `delta` into the sorted rows when it has grown past a fraction of
-    /// them and nothing else holds them, which is what keeps a copy that is alive
-    /// (a reading in progress) from making the fold copy the rows.
+    /// Fold `delta` into the sorted rows when it is due and nothing else holds
+    /// them, which is what keeps a copy that is alive (a reading in progress)
+    /// from making the fold copy the rows.
     fn fold_into_base_if_due(&mut self) {
-        if self.delta.len() <= 64 + self.base.rows / 32 {
-            return;
+        if Arc::get_mut(&mut self.base).is_some() {
+            self.settle();
         }
-        if let Some(base) = Arc::get_mut(&mut self.base) {
-            *base = base.merged(&self.delta);
+    }
+
+    /// Fold `delta` into the sorted rows when it has grown past a fraction of
+    /// them, whoever else holds them: what a holder that keeps copies from call
+    /// to call does at the end of one, or every later write would stay in
+    /// `delta`, which each copy copies.
+    pub(crate) fn settle(&mut self) {
+        if self.delta.len() > 64 + self.base.rows / 32 {
+            self.base = Arc::new(self.base.merged(&self.delta));
             self.delta.clear();
         }
     }
@@ -470,6 +477,29 @@ mod tests {
                 Some(want.as_slice()),
                 "{k:?}"
             );
+        }
+    }
+
+    /// Settled while a copy holds the sorted rows, the column folds its recent
+    /// writes in, and the copy reads the rows it was given.
+    #[test]
+    fn a_settled_column_folds_beside_a_copy() {
+        let mut column = VerdictColumn::default();
+        let mut kept = Vec::new();
+        for call in 0..100usize {
+            for at in call * 50..(call + 1) * 50 {
+                column.record(key(0, 0, at), truth_of(at as u64));
+            }
+            column.settle();
+            assert!(column.delta.len() <= 64 + column.base.rows / 32);
+            kept.push(column.clone());
+        }
+        for (call, copy) in kept.iter().enumerate() {
+            let held = (call + 1) * 50;
+            assert_eq!(copy.len(), held);
+            let last = copy.get(&key(0, 0, held - 1)).map(RowVerdict::records);
+            assert_eq!(last, Some(&[truth_of(held as u64 - 1)][..]));
+            assert!(copy.get(&key(0, 0, held)).is_none());
         }
     }
 
