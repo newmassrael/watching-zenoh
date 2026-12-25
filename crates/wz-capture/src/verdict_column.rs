@@ -480,6 +480,29 @@ mod tests {
         }
     }
 
+    /// Settled while a copy holds the sorted rows, the column folds its recent
+    /// writes in, and the copy reads the rows it was given.
+    #[test]
+    fn a_settled_column_folds_beside_a_copy() {
+        let mut column = VerdictColumn::default();
+        let mut kept = Vec::new();
+        for call in 0..100usize {
+            for at in call * 50..(call + 1) * 50 {
+                column.record(key(0, 0, at), truth_of(at as u64));
+            }
+            column.settle();
+            assert!(column.delta.len() <= 64 + column.base.rows / 32);
+            kept.push(column.clone());
+        }
+        for (call, copy) in kept.iter().enumerate() {
+            let held = (call + 1) * 50;
+            assert_eq!(copy.len(), held);
+            let last = copy.get(&key(0, 0, held - 1)).map(RowVerdict::records);
+            assert_eq!(last, Some(&[truth_of(held as u64 - 1)][..]));
+            assert!(copy.get(&key(0, 0, held)).is_none());
+        }
+    }
+
     /// The distinct answers are few however many rows have them, and what a row
     /// costs is its coordinate and a pattern number.
     #[test]

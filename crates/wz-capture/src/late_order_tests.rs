@@ -117,6 +117,15 @@ fn most_in_a_step(before: usize, kept: Kept, text: &str) -> Vec<(&'static str, u
             most.1 = most.1.max(now.1 - was.1);
         }
         cursor = c.numbering.issued;
+        // Another connection comes while the first one's message waits, and its
+        // flow stands before the datagrams': the copies a reading goes back to
+        // have to name the lists as they stand by then.
+        if step == 1 {
+            for (from_low, message) in Reconnecting::connection(1) {
+                let packet = c.wire.packet(1, from_low, &message);
+                c.raw(packet);
+            }
+        }
     }
     most
 }

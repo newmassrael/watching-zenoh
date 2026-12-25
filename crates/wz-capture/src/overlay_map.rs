@@ -204,6 +204,7 @@ impl<K: Ord + Clone, V: Clone> OverlayMap<K, V> {
 mod tests {
     use super::*;
     use alloc::collections::BTreeMap;
+    use alloc::vec::Vec;
 
     /// A map and a plain one given the same writes read the same, through folds
     /// into the base and through copies that were written to and dropped.
@@ -252,6 +253,66 @@ mod tests {
         }
         assert_eq!(reading.get(&3), Some(&plain_sum(3)), "the copy is spared");
         assert_eq!(reading.len(), 900);
+    }
+
+    /// Values put, written in place and taken out singly and by range read as a
+    /// single map's do, in either layer, and a copy taken before reads what it
+    /// was given.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    #[test]
+    fn what_is_put_and_taken_out_reads_as_in_a_single_map() {
+        let mut overlay: OverlayMap<u32, u32> = OverlayMap::default();
+        assert!(overlay.is_empty());
+        assert_eq!(overlay.get_mut(&0), None);
+        for key in 0..300u32 {
+            overlay.insert(key, key);
+        }
+        assert!(!overlay.base.is_empty() && !overlay.delta.is_empty());
+        assert!(overlay.holds_its_own());
+        let reading = overlay.clone();
+        assert!(!overlay.holds_its_own(), "a copy holds the shared layer");
+        let last = 299u32;
+        assert!(overlay.base.get(&0).is_some() && overlay.delta.get(&last).is_some());
+        for key in [0, last] {
+            *overlay.get_mut(&key).expect("held") += 1000;
+            assert_eq!(overlay.get(&key), Some(&(key + 1000)));
+        }
+        overlay.remove_range(&10..&290);
+        for key in [1, 295] {
+            overlay.remove(&key);
+        }
+        for key in 0..300u32 {
+            let want = match key {
+                1 | 295 | 10..=289 => None,
+                0 | 299 => Some(key + 1000),
+                _ => Some(key),
+            };
+            assert_eq!(overlay.get(&key).copied(), want, "{key}");
+            assert_eq!(reading.get(&key), Some(&key), "{key}");
+        }
+    }
+
+    /// A holder that keeps copies from call to call and settles at the end of
+    /// each copies a fraction of the map a call, and the copies read what they
+    /// were given.
+    #[test]
+    fn a_settled_map_leaves_its_copies_a_small_layer_to_copy() {
+        let mut overlay: OverlayMap<u32, u32> = OverlayMap::default();
+        let mut kept = Vec::new();
+        for call in 0..100u32 {
+            for key in call * 50..(call + 1) * 50 {
+                overlay.insert(key, key);
+            }
+            overlay.settle();
+            assert!(!overlay.due(), "call {call}");
+            kept.push(overlay.clone());
+        }
+        assert!(overlay.delta.len() <= 64 + 5000 / 8);
+        for (call, copy) in kept.iter().enumerate() {
+            let held = (call as u32 + 1) * 50;
+            assert_eq!(copy.get(&(held - 1)), Some(&(held - 1)));
+            assert_eq!(copy.get(&held), None);
+        }
     }
 
     /// What the writes of the test above left at `key` of a single map.
