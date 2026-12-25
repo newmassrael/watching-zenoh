@@ -1583,10 +1583,10 @@ fn a_key_meets_the_pattern_of_every_kind_of_row_alike() {
             .unwrap();
         tables.declare_token(pattern, form).unwrap();
         for key in ["a/b", "a/c", "a/**", "a", "a//b", deep.as_str()] {
-            let facts = KeyFacts::of(key);
+            let mut asked = AskedKey::new(key);
             let met: Vec<bool> = tables
                 .entity_rows()
-                .map(|(_, row)| pattern_meets(row, key, facts))
+                .map(|(_, row)| pattern_meets(row, &mut asked))
                 .collect();
             let want = keyexpr_intersects(pattern, key);
             assert_eq!(
@@ -1596,6 +1596,60 @@ fn a_key_meets_the_pattern_of_every_kind_of_row_alike() {
             );
         }
     }
+}
+
+/// A pin reads the facts of its message's key where a row's answer needs them, and once: a row whose
+/// pattern is the key's text or holds a wildcard answers without them, whether the walk matches the
+/// rows or its key's plan names them. Turned red by
+/// a walk that reads the facts as it is made (`PinnedFanOut::from_origin`) or again for each row.
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
+#[test]
+fn a_pin_reads_the_facts_of_its_key_only_for_a_row_that_needs_them() {
+    let read = crate::keyexpr_match::keys_read;
+    let mut tables = latched_tables();
+    let mut declare = |key: &str, n| {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), latched(n))
+            .unwrap();
+    };
+    declare("a/b", 1);
+    declare("a/*", 2);
+    let plan = KeyPlan::default();
+    let planned = tables.read_plan("a/b", &plan);
+    let before = read();
+    for mut fan in [
+        PinnedFanOut::new("a/b", None),
+        PinnedFanOut::of_peer("a/b", None, planned),
+        PinnedFanOut::local("a/b"),
+    ] {
+        assert_eq!(pinned_in_turn(&mut tables, &mut fan), std::vec![1, 2]);
+    }
+    assert!(tables.own_sample_reaches_any("a/b"));
+    assert_eq!(read() - before, 0, "no row needed them");
+    for (n, key) in [(3, "c"), (4, "d")] {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), latched(n))
+            .unwrap();
+    }
+    let before = read();
+    let mut fan = PinnedFanOut::new("a/b", None);
+    assert_eq!(pinned_in_turn(&mut tables, &mut fan), std::vec![1, 2]);
+    assert_eq!(read() - before, 1, "two rows needed them");
+}
+
+/// A message on a key deeper than the fixed backing's bound pins no row, the one of every key
+/// included, as the match answers for it: a growable backing, which has no bound, pins that row.
+/// Turned red by a match that takes such a key.
+#[cfg(not(feature = "key-set-closed"))]
+#[test]
+fn a_key_deeper_than_the_bound_pins_no_row() {
+    let mut tables = latched_tables();
+    let deep = "a/".repeat(crate::keyexpr_match::MAX_KEYEXPR_CHUNKS) + "b";
+    tables
+        .declare_subscriber("**", Locality::Any, KeyForm::default(), latched(5))
+        .unwrap();
+    let reached = pinned_in_turn(&mut tables, &mut PinnedFanOut::new(&deep, None));
+    assert_eq!(reached.is_empty(), crate::bounded::ENFORCES_CAPACITY);
 }
 
 /// A message on a key a peer declared reaches the rows a walk reaches through the key's plan, and
@@ -6151,7 +6205,6 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
         let mut asked = Vec::new();
         let fired = tables.queryables_lent().fire_matching_queryables(
             "q/a",
-            KeyFacts::of("q/a"),
             crate::pubsub::HeardFrom::remote_through(
                 false,
                 crate::link_restriction::FaceLink::UNNAMED,
@@ -9299,7 +9352,6 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
         let mut asked = Vec::new();
         let fired = tables.queryables_lent().fire_matching_queryables(
             "q/a",
-            KeyFacts::of("q/a"),
             crate::pubsub::HeardFrom::remote_through(
                 remote,
                 crate::link_restriction::FaceLink::UNNAMED,
