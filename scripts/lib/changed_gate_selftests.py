@@ -562,7 +562,8 @@ def run(diff_range: str, root: Path = REPO_ROOT) -> int:
             plan_store.write_text(path, f"{arm.module} {arm.arm}\n")
     print("\n".join(told(arms, ran, refused)))
     for arm, said in refused.items():
-        print(f"--- {arm.module} {arm.arm} ---\n{said}", file=sys.stderr)
+        # Indented, as whoever shows a part of this reads a finding by its head and what is under it.
+        print(f"FAIL {arm.module} {arm.arm}:\n" + "\n".join(f"    {line}" for line in said.split("\n")), file=sys.stderr)
     return 1 if refused else 0
 
 
