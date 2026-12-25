@@ -1156,8 +1156,8 @@ Four changes, each a commit, and no step of a new kind: what sections 10 to 12 r
 No old path is left beside a new one. A queryable's chain of extensions is read in a frame of its own, since only a
 declaration that carries one needs it.
 
-**The images** of `0de3fef3794` over main `4c1a0cfcb05` (M): static rows 0, the client -240 B, the whole interface -416, the
-shipped library -404; static RAM 0 in each. The send's own change, taken back since, is in these figures.
+**The images** of `384544831d9` over its merge base `2758dc56db7` (M): static rows 0, the client -240 B, the whole interface
+-416, the shipped library -380; static RAM 0 in each. The send's own change is no part of them.
 
 ### 13.1 The frames
 
@@ -1194,8 +1194,8 @@ main `f3acc11be02`, two messages, many threads); one thread is taken the same. S
 | a token undeclared, the session told, many threads | 5,741 | 6,111 | the second take, not split | - | not known |
 | a watch begun, the session asked, many threads | 3,787 | 4,481 | nothing | 4,481 | no |
 
-- **What is left on the declaring session** is the one neighbour's face looked for by each stage (10.8, first line) and
-  the key checked as text a second time (`canon_status` 209).
+- **What is left on the declaring session** is the one neighbour's face looked for by each stage (10.8, first line). The
+  209 of `canon_status` are no second check: they are the one check of the call that makes the key, inside the cell.
 - **A watch begun is a line of its own.** It loses in the form of one message too, 12,254 against 11,332 (M, DRX-11), so
   neither the number of messages nor the walk above is its whole. Its face walks, `next_known_token`, `next_held`,
   `Standing::next` and `next_id`, are 1,432 (M), and are the router lane's to change.
@@ -1221,23 +1221,26 @@ many-thread one of the engine:
 
 ### 13.4 Measured
 
-`9a82d3506fd` beside `4c1a0cfcb05` (M), two messages, instructions of one operation. That tip still held the send's own
-change, which the merge took back.
+`9a82d3506fd` beside `4c1a0cfcb05` (M), two messages, instructions of one operation, in a build with the lent receive
+(`app-transport-lend`) on. That tip still held the send's own change, which the merge took back. The reference is met in
+the build with that receive off, where a step that receives takes 65 to 81 more: the last column is the tip carried to
+that build by the difference measured at `57d5640d7da`.
 
-| cell | reference | before | after | |
+| cell | reference | before | after | carried, against the reference |
 |---|---:|---:|---:|---|
-| a token declared, the session that declares, many threads | 8,439 | 9,141 | 8,479 | 40 over |
-| the same with a watcher standing | 8,439 | 9,252 | 8,590 | 151 over |
-| a token declared, the session that declares, one thread | 7,127 | 8,611 | 7,947 | 820 over |
-| the same with a watcher standing | 7,127 | 8,722 | 8,058 | 931 over |
-| a token declared, the session told, many threads | 6,486 | 6,551 | 6,446 | won |
-| a token undeclared, the session told, many threads | 5,741 | 6,010 | 5,908 | 167 over |
-| a watch begun on two chosen links, the session that asks, one thread | 18,203 | 20,441 | 18,181 | won |
-| a token declared on two chosen links, the session told, one thread | 5,728 | 6,199 | 6,099 | 371 over |
-| a watch begun, the session that asks, many threads | 11,332 | 13,331 | 13,056 | 1,724 over |
+| a token declared, the session that declares, many threads | 8,439 | 9,141 | 8,479 | 8,480, 41 over |
+| the same with a watcher standing | 8,439 | 9,252 | 8,590 | 8,591, 152 over |
+| a token declared, the session that declares, one thread | 7,127 | 8,611 | 7,947 | 7,947, 820 over |
+| the same with a watcher standing | 7,127 | 8,722 | 8,058 | 8,058, 931 over |
+| a token declared, the session told, many threads | 6,486 | 6,551 | 6,446 | 6,523, 37 over |
+| a token undeclared, the session told, many threads | 5,741 | 6,010 | 5,908 | 5,987, 246 over |
+| a watch begun on two chosen links, the session that asks, one thread | 18,203 | 20,441 | 18,181 | 18,181, won by 22 |
+| a token declared on two chosen links, the session told, one thread | 5,728 | 6,199 | 6,099 | 6,170, 442 over |
+| a watch begun, the session that asks, many threads | 11,332 | 13,331 | 13,056 | 13,057, 1,725 over |
 
 - **The step between the two rows took 662 of the 1,010** that 13.2 gave as the most (M): the walk's first row and its last
-  are still read. The two cells 13.2 called won at best are not won.
+  are still read. The two cells 13.2 called won at best are not won. One cell is won by this step, the watch begun on two
+  chosen links with one thread.
 - **The one thread's deepest calls rose 16 B**, eight of them (4,904 to 4,920, 4,728 to 4,744, 4,424 to 4,440). Where their
   chains were read (M, main `57d5640d7da`) each ends in a send: a put, or a reply. Of this step only the send's own change
   lay on those chains, and it is taken back, so the 16 are to go with it (D). They are not measured since.

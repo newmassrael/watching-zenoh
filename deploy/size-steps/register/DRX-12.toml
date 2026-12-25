@@ -8,9 +8,8 @@ families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-11"]
-# Read at 0de3fef3794 over main 4c1a0cfcb05, with a change of the send in it that was taken back at the merge with
-# LC-K6, which makes the same one. The static rows' image holds none of the changed bodies.
-# Instructions measured at 9a82d3506fd (note 13.4): two cells won, the declaring session's token 662 less.
+# Read at 384544831d9 over its merge base 2758dc56db7. The static rows' image holds none of the changed bodies.
+# Instructions measured at 9a82d3506fd (note 13.4): one cell won, the declaring session's token 662 less.
 measured = ["nostd=+0", "pdef=-240", "api=-416"]
 estimate = [-416, 0]
 deletes = [
