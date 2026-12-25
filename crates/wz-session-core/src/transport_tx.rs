@@ -764,8 +764,8 @@ pub struct LinkTx<R: SessionRuntime> {
     /// and rule a group's transmit state keeps too ([`crate::transmitted`]).
     #[cfg(feature = "transport-keepalive")]
     pub transmitted: crate::transmitted::Transmitted<AtomicBool>,
-    /// Whether a KeepAlive is owed: its tick ended while the link had no room for it, and it is
-    /// sent at the link's next turn unless the line spoke first
+    /// Whether a KeepAlive is owed: its tick ended with the line silent, and it is sent in the turn
+    /// that ended it, or at the link's next turns while it has no room, unless the line spoke first
     /// (`SessionLinkActions::send_owed_keep_alive`).
     #[cfg(feature = "transport-keepalive")]
     pub keep_alive_owed: R::Flag,
@@ -4750,11 +4750,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// Whether a frame may stand open in a conduit: a window is open, a drain of one just closed
     /// is under way, or a place keeps a batch its link had no room to begin. Otherwise each
     /// message left in the call that sent it, and a walk of the conduits finds nothing.
-    #[cfg(all(
-        feature = "transport-batching",
-        feature = "transport-qos",
-        wz_data_send
-    ))]
+    #[cfg(all(feature = "transport-qos", wz_express_drain))]
     pub(crate) fn may_hold_open(&self) -> bool {
         #[cfg(wz_link_keeps)]
         let kept = self.kept();
