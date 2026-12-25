@@ -5,9 +5,6 @@
 # `listed` is a test the night's census lists, and `unlisted` one it does not, as no build with every
 # feature on has it.
 
-"wz-capi-c session::coop_engine::tests::a_session_counts_what_its_links_sent_and_received" = "listed: asks os-host, peer, stats"
-"wz-capi-c session::coop_engine::tests::a_session_that_asks_for_compression_writes_a_repeated_payload_in_fewer_bytes" = "listed: asks os-host, peer, stats, transport_compression"
-"wz-capi-c session::coop_engine::tests::a_shared_key_form_opens_only_with_its_dictionary" = "listed: asks os-host, peer, shared-key-ids"
 "wz-capi-coop a_width_past_the_builds_owners_is_refused_at_the_door_before_any_start" = "listed: asks read-team"
 "wz-capi-coop engine::a_gets_answered_column_keeps_each_note" = "listed: asks interceptors, query, std"
 "wz-capi-coop engine::deliveries::tests::a_second_thread_delivers_beside_the_first" = "listed: asks read-team, std, threads"
@@ -114,7 +111,6 @@
 "wz-capi-pico files::client_only_dials_a_listener::local_query::a_client_only_build_answers_its_own_get_with_its_own_queryable" = "unlisted: asks !peer, link-tcp, locality-options-query, object-pool, query, queryable"
 "wz-capi-pico get::tests::a_reply_kept_into_a_claimed_slot_lies_there_and_one_past_it_is_refused" = "listed: asks placed-channels, query"
 "wz-capi-pico key_set::tests::sessions::an_advanced_entity_the_set_refuses_answers_the_sets_code" = "listed: asks advanced, app-transport, config-drive, config-limits, config-policy, connectivity, key-set-closed, multi-thread, peer, session-step, time-base"
-"wz-capi-pico link_facts::tests::framed_data_lost_is_summed_over_the_links_and_each_group_once" = "listed: asks link-facts, link-loss-detail"
 "wz-capi-pico link_facts::tests::the_detail_of_a_loss_is_the_engines_count_or_a_refusal_of_both" = "listed: asks link-facts, link-loss-detail"
 "wz-capi-pico link_stability_tests::a_listener_holds_its_clients_and_its_dialling_peer_under_load" = "listed: asks link-tcp, log-sink, multi-thread, peer, query, queryable"
 "wz-capi-pico models::a_batched_round_trip_comes_back_without_the_clock" = "listed: asks advanced, app-transport, config-drive, liveliness, model, multi-thread, peer, query, queryable, session-step, time-base"

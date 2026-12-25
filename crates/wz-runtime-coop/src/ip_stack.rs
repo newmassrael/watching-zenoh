@@ -2424,10 +2424,18 @@ mod tests {
         fn times_out(&self) -> bool {
             false
         }
-        fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, NoIpv6> {
+        fn recv_waiting_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<Received>, NoIpv6> {
             Ok(None)
         }
-        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, NoIpv6> {
+        fn try_recv_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<Received>, NoIpv6> {
             Ok(None)
         }
 
@@ -2475,10 +2483,18 @@ mod tests {
         fn times_out(&self) -> bool {
             false
         }
-        fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        fn recv_waiting_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<Received>, ()> {
             Ok(None)
         }
-        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        fn try_recv_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<Received>, ()> {
             Ok(None)
         }
 
@@ -2541,7 +2557,11 @@ mod tests {
             Ok(bytes.len())
         }
         fn wait_readable(&self, _timeout_ms: c_int) {}
-        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, ()> {
+        fn try_read_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<usize>, ()> {
             Ok(None)
         }
         fn shutdown(&self) {}
@@ -2577,8 +2597,12 @@ mod tests {
         fn wait_readable(&self, timeout_ms: c_int) {
             self.0.wait_readable(timeout_ms)
         }
-        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
-            self.0.try_read(buf)
+        fn try_read_by(
+            &self,
+            right: crate::read_right::ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<usize>, ()> {
+            self.0.try_read_by(right, buf)
         }
         fn shutdown(&self) {
             self.0.shutdown()
@@ -2927,8 +2951,12 @@ mod tests {
         fn wait_readable(&self, timeout_ms: c_int) {
             self.0.wait_readable(timeout_ms);
         }
-        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
-            self.0.try_read(buf)
+        fn try_read_by(
+            &self,
+            right: crate::read_right::ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<usize>, ()> {
+            self.0.try_read_by(right, buf)
         }
         fn connected(&mut self) -> Result<bool, ()> {
             Ok(false)
@@ -3108,10 +3136,18 @@ mod tests {
         fn times_out(&self) -> bool {
             false
         }
-        fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        fn recv_waiting_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<Received>, ()> {
             Ok(None)
         }
-        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        fn try_recv_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<Received>, ()> {
             Ok(None)
         }
 
@@ -4117,8 +4153,12 @@ mod tests {
             fn wait_readable(&self, timeout_ms: c_int) {
                 self.channel.wait_readable(timeout_ms)
             }
-            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
-                self.channel.try_read(buf)
+            fn try_read_by(
+                &self,
+                right: crate::read_right::ReadRight<'_>,
+                buf: &mut [u8],
+            ) -> Result<Option<usize>, ()> {
+                self.channel.try_read_by(right, buf)
             }
             fn connected(&mut self) -> Result<bool, ()> {
                 match self.answer.get() {
@@ -4566,10 +4606,18 @@ mod tests {
             fn times_out(&self) -> bool {
                 false
             }
-            fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+            fn recv_waiting_by(
+                &self,
+                _right: crate::read_right::ReadRight<'_>,
+                _buf: &mut [u8],
+            ) -> Result<Option<Received>, ()> {
                 Ok(None)
             }
-            fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+            fn try_recv_by(
+                &self,
+                _right: crate::read_right::ReadRight<'_>,
+                _buf: &mut [u8],
+            ) -> Result<Option<Received>, ()> {
                 Ok(None)
             }
             fn input_wait(&self) -> Option<WaitOn> {
@@ -4650,10 +4698,18 @@ mod tests {
         fn times_out(&self) -> bool {
             false
         }
-        fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        fn recv_waiting_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<Received>, ()> {
             Ok(None)
         }
-        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        fn try_recv_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<Received>, ()> {
             Ok(None)
         }
 
@@ -5220,8 +5276,12 @@ mod tests {
             fn wait_readable(&self, timeout_ms: c_int) {
                 self.0.wait_readable(timeout_ms);
             }
-            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
-                self.0.try_read(buf)
+            fn try_read_by(
+                &self,
+                right: crate::read_right::ReadRight<'_>,
+                buf: &mut [u8],
+            ) -> Result<Option<usize>, ()> {
+                self.0.try_read_by(right, buf)
             }
             fn shutdown(&self) {
                 self.0.shutdown();
@@ -5501,8 +5561,12 @@ mod tests {
             fn wait_readable(&self, timeout_ms: c_int) {
                 self.0.wait_readable(timeout_ms);
             }
-            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
-                self.0.try_read(buf)
+            fn try_read_by(
+                &self,
+                right: crate::read_right::ReadRight<'_>,
+                buf: &mut [u8],
+            ) -> Result<Option<usize>, ()> {
+                self.0.try_read_by(right, buf)
             }
             fn shutdown(&self) {
                 self.0.shutdown();
@@ -5704,14 +5768,22 @@ mod tests {
             fn times_out(&self) -> bool {
                 false
             }
-            fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
-                self.try_recv(buf)
+            fn recv_waiting_by(
+                &self,
+                right: crate::read_right::ReadRight<'_>,
+                buf: &mut [u8],
+            ) -> Result<Option<Received>, ()> {
+                self.try_recv_by(right, buf)
             }
             // A socket a wait may name, as a host's is.
             fn input_wait(&self) -> Option<WaitOn> {
                 Some(WaitOn::Socket(7))
             }
-            fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+            fn try_recv_by(
+                &self,
+                _right: crate::read_right::ReadRight<'_>,
+                buf: &mut [u8],
+            ) -> Result<Option<Received>, ()> {
                 self.recvs.set(self.recvs.get() + 1);
                 Ok(self.queued.borrow_mut().pop_front().map(|(bytes, from)| {
                     buf[..bytes.len()].copy_from_slice(&bytes);

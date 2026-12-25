@@ -339,6 +339,14 @@ where
         }
     }
 
+    fn wait_readable_by(&self, right: crate::read_right::ReadRight<'_>, timeout_ms: c_int) {
+        match self {
+            Self::Own(socket) => socket.wait_readable_by(right, timeout_ms),
+            // A lane posts nothing of its own.
+            Self::Lane { socket, .. } => socket.wait_readable(timeout_ms),
+        }
+    }
+
     // A blocking read of the port's socket would take another lane's datagram: a lane waits and
     // is then lent what is its own.
     fn times_out(&self) -> bool {
@@ -376,18 +384,26 @@ where
         S::lost_datagram(error)
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, S::Error> {
+    fn recv_waiting_by(
+        &self,
+        right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, S::Error> {
         match self {
-            Self::Own(socket) => socket.recv_waiting(buf),
-            Self::Lane { .. } => self.try_recv(buf),
+            Self::Own(socket) => socket.recv_waiting_by(right, buf),
+            Self::Lane { .. } => self.try_recv_by(right, buf),
         }
     }
 
     // A lane's datagram copied out of the queue, as much of it as `buf` holds, and told cut when
     // that is not all of it.
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, S::Error> {
+    fn try_recv_by(
+        &self,
+        right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, S::Error> {
         match self {
-            Self::Own(socket) => socket.try_recv(buf),
+            Self::Own(socket) => socket.try_recv_by(right, buf),
             Self::Lane { .. } => {
                 let mut got = None;
                 self.lend_recv(OnDatagram::new(&mut |datagram: &[u8], from: SocketAddr| {
@@ -405,11 +421,15 @@ where
         }
     }
 
-    unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, S::Error> {
+    unsafe fn recv_posted_by(
+        &self,
+        right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, S::Error> {
         match self {
             // SAFETY: the caller's contract for this socket is the platform socket's, passed on.
-            Self::Own(socket) => unsafe { socket.recv_posted(buf) },
-            Self::Lane { .. } => self.try_recv(buf),
+            Self::Own(socket) => unsafe { socket.recv_posted_by(right, buf) },
+            Self::Lane { .. } => self.try_recv_by(right, buf),
         }
     }
 

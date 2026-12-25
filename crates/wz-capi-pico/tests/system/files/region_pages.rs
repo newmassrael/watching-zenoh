@@ -49,11 +49,9 @@
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use std::ffi::CString;
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Read;
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use std::process::{Child, Command, Stdio};
-#[cfg(all(target_os = "linux", feature = "link-tcp"))]
-use std::time::Duration;
 
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use wz_capi_pico::{
@@ -63,32 +61,26 @@ use wz_capi_pico::{
     Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-use wz_host_test_support::free_port;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+use wz_host_test_support::stall::until;
+
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "app-transport"))]
+#[path = "../../support/pipe_pair.rs"]
+mod pipe_pair;
 
 /// The bytes of a page, as `/proc/self/pagemap` counts them.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const PAGE: usize = 4096;
 
-/// How long a step is given to settle: a link made or ended reaches the peer's read task.
-#[cfg(all(target_os = "linux", feature = "link-tcp"))]
-const SETTLE: Duration = Duration::from_millis(300);
-
 /// The variable that runs the test as a client of the endpoint it names.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const CLIENT_OF: &str = "WZ_REGION_PAGES_CLIENT_OF";
-
-/// The line a client prints once its session is open.
-#[cfg(all(target_os = "linux", feature = "link-tcp"))]
-const CLIENT_OPEN: &str = "region-pages-client: open";
 
 /// The clients a run dials at most: each is a process with its links' files open, so a run of
 /// a build's thousand faces would meet the host's bound of open files first.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const MOST_CLIENTS: usize = 10;
-
-/// The test's own name, which a client is run as.
-#[cfg(all(target_os = "linux", feature = "link-tcp"))]
-const MEASURED: &str = "a_listening_sessions_resident_pages_measured";
 
 /// The ranges `maps` names, one `start-end` each, from the lines of `/proc/self/maps`.
 fn ranges(maps: &str) -> Vec<(usize, usize)> {
@@ -392,6 +384,92 @@ fn alone() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The voluntary switches of the thread whose `status` (`/proc/self/task/<tid>/status`) this is, one
+/// each time it began to wait, while it waits now; none while it runs or can.
+fn waits(status: &str) -> Option<u64> {
+    let field = |name: &str| status.lines().find_map(|line| line.strip_prefix(name));
+    field("State:")?
+        .trim_start()
+        .starts_with('S')
+        .then(|| field("voluntary_ctxt_switches:")?.trim().parse().ok())?
+}
+
+/// Every thread of the process but this one with the switches [`waits`] reads of it, in the order of
+/// their ids; none while one runs or can, or ended as it was read.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn others_waiting() -> Option<Vec<(String, u64)>> {
+    let own = std::fs::read_link("/proc/thread-self").expect("this thread's directory");
+    let mut others = Vec::new();
+    for task in std::fs::read_dir("/proc/self/task").expect("the process's threads") {
+        let task = task.expect("a thread's directory");
+        if own.file_name() == Some(&task.file_name()) {
+            continue;
+        }
+        let status = std::fs::read_to_string(task.path().join("status")).ok()?;
+        others.push((
+            task.file_name().to_string_lossy().into_owned(),
+            waits(&status)?,
+        ));
+    }
+    others.sort_unstable();
+    Some(others)
+}
+
+/// Wait until the sessions of the process have done all they were woken for: every thread but this
+/// one waits, and none woke between two reads of them all, so there was an instant at which each
+/// waited. A byte sent to a link of this host wakes its reader in the call that sends it, so none is
+/// on its way then.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn at_rest() {
+    until("every thread of the process to wait", || {
+        others_waiting().is_some_and(|first| others_waiting() == Some(first))
+    });
+}
+
+/// The nodes `session` holds links to (`z_info_peers_zid`).
+///
+/// # Safety
+/// `session` is open.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn faces(session: &z_owned_session_t) -> usize {
+    use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid};
+    extern "C" fn counted(_: *const z_id_t, seen: *mut std::ffi::c_void) {
+        // SAFETY: the context is the count of the frame below, which outlives the call.
+        unsafe { *seen.cast::<usize>() += 1 };
+    }
+    let mut seen = 0_usize;
+    // SAFETY: the session is the caller's, open; the closure and the count are this frame's, and the
+    // call has run and dropped the closure by its return.
+    unsafe {
+        let mut closure = std::mem::zeroed();
+        let context = std::ptr::from_mut(&mut seen).cast();
+        assert_eq!(
+            z_closure_zid(&mut closure, Some(counted), None, context),
+            Z_OK
+        );
+        let session = wz_capi_pico::z_session_loan(session);
+        assert_eq!(
+            z_info_peers_zid(session, z_closure_zid_move(&mut closure)),
+            Z_OK
+        );
+    }
+    seen
+}
+
+/// Wait until `session` holds links to `count` nodes ([`faces`]), and what the last of them sent and
+/// was sent is read ([`at_rest`]).
+///
+/// # Safety
+/// `session` is open.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn holds(session: &z_owned_session_t, count: usize) {
+    until(format_args!("the session to hold {count} faces"), || {
+        // SAFETY: the session is the caller's, open.
+        unsafe { faces(session) == count }
+    });
+    at_rest();
+}
+
 /// The process's mappings now, as `/proc/self/maps` lists them.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn mappings() -> String {
@@ -444,13 +522,13 @@ struct Opened {
     written_before: u64,
 }
 
-/// Open a session of `mode` with `endpoint` under `key` and start its read task, reading the
-/// process's mappings around each step. No byte of the session's memory is read: its tasks write
-/// there from here on.
+/// Open a session of the config `made` makes and start its read task, reading the process's
+/// mappings around each step. No byte of the session's memory is read: its tasks write there from
+/// here on.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-unsafe fn open_read(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> Opened {
+unsafe fn open_read(made: impl FnOnce() -> z_owned_config_t) -> Opened {
     let bare = mappings();
-    let cfg = unsafe { config(mode, key, endpoint) };
+    let cfg = made();
     let configured = mappings();
     let written_before = written_kib();
     let mut session = unsafe { open(cfg) };
@@ -481,16 +559,16 @@ unsafe fn open_read(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> Opened {
     }
 }
 
-/// [`open_read`], and print what the open wrote once the session has settled: of a measurement
-/// alone, as the bytes are read while the session's tasks may write them.
+/// [`open_read`], and print what the open wrote once the session is at rest: of a measurement alone,
+/// as the bytes are read while the session's tasks may write them.
 ///
 /// # Safety
 /// As [`open_read`].
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-unsafe fn open_measured(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> Opened {
+unsafe fn open_measured(made: impl FnOnce() -> z_owned_config_t) -> Opened {
     // SAFETY: as the caller promises.
-    let opened = unsafe { open_read(mode, key, endpoint) };
-    std::thread::sleep(SETTLE);
+    let opened = unsafe { open_read(made) };
+    at_rest();
     opened.beside.report("open");
     print_pools();
     print_rows(&opened.session);
@@ -685,30 +763,30 @@ unsafe fn read_task(session: &mut z_owned_session_t) {
     );
 }
 
-/// The client's part, in a process of its own: open a client session of `endpoint`, say so, and
-/// hold it until the peer's process closes this one's input.
+/// The client's part, in a process of its own: open a client session of `endpoint` and hold it until
+/// the peer's process closes this one's input.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn be_a_client(endpoint: &str) {
     // SAFETY: the handles are this process's, made and used on this thread.
-    let opened = unsafe { open_measured(c"client", Z_CONFIG_CONNECT_KEY, endpoint) };
+    let opened = unsafe { open_measured(|| config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
     report("open", 1, opened.reservation, opened.written_before);
-    println!("{CLIENT_OPEN}");
-    let _ = std::io::stdout().flush();
     let mut rest = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut rest);
     unsafe { close(opened.session) };
 }
 
-/// Run this test again as a client of `endpoint`, and give it back once its session is open, what
-/// it read of its own process told here when `tell`; none when its open was refused (the peer
-/// holds every face it admits).
+/// Run this test again as a client of `endpoint`, and give it back once `peer` holds its face, the
+/// `count`th; none when its open was refused (the peer holds every face it admits), which ends it.
+///
+/// # Safety
+/// `peer` is open.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-fn dial(endpoint: &str, tell: bool) -> Option<Child> {
-    let mut child = Command::new(std::env::current_exe().expect("the test's executable"))
+unsafe fn dial(endpoint: &str, peer: &z_owned_session_t, count: usize) -> Option<Child> {
+    let mut client = Command::new(std::env::current_exe().expect("the test's executable"))
         .args([
             "--ignored",
             "--exact",
-            MEASURED,
+            &libtest_name!(a_listening_sessions_resident_pages_measured),
             "--nocapture",
             "--test-threads=1",
         ])
@@ -718,23 +796,22 @@ fn dial(endpoint: &str, tell: bool) -> Option<Child> {
         .stderr(Stdio::null())
         .spawn()
         .expect("a client process");
-    let out = child.stdout.take().expect("the client's output");
-    let opened = BufReader::new(out)
-        .lines()
-        .map_while(Result::ok)
-        .any(|line| {
-            // The harness opens the test's first line, so a reading is found within its line.
-            if let Some((_, read)) = line.split_once("region-pages: ").filter(|_| tell) {
-                println!("region-pages: dialler: {read}");
-            }
-            line.contains(CLIENT_OPEN)
-        });
-    if opened {
-        Some(child)
-    } else {
-        let _ = child.wait();
-        None
-    }
+    let joined = until("the client's face, or its end", || {
+        // Asked before the faces, so one it held before it ended is found.
+        let ended = client.try_wait().expect("the client's state").is_some();
+        // SAFETY: the session is the caller's, open.
+        let held = unsafe { faces(peer) } == count;
+        (held || ended).then_some(held)
+    });
+    joined.then_some(client)
+}
+
+/// Let `client` go and give back what it read of its own process, once it ended.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn let_go(client: Child) -> String {
+    // Its input is closed first, which is what it holds its session until.
+    let out = client.wait_with_output().expect("the client's end");
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 /// Close `session` and let its handle go.
@@ -750,24 +827,35 @@ unsafe fn close(mut session: z_owned_session_t) {
 #[test]
 #[ignore = "a measurement of a listening session's resident pages; run with --ignored --nocapture"]
 fn a_listening_sessions_resident_pages_measured() {
+    let _program = crate::programs::admit();
     if let Ok(endpoint) = std::env::var(CLIENT_OF) {
         be_a_client(&endpoint);
         return;
     }
+    // A port of the test's own network, which no other process has: not the network a lane runs its
+    // tests in, which they share.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_listening_sessions_resident_pages_measured),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let endpoint = "tcp/127.0.0.1:7447";
     let _alone = alone();
-    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
     // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
     let Opened {
         session: mut peer,
         reservation,
         beside,
         written_before,
-    } = unsafe { open_measured(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
+    } = unsafe { open_measured(|| config(c"peer", Z_CONFIG_LISTEN_KEY, endpoint)) };
     report("open", 0, reservation, written_before);
     // A second session of the same process, dialling the first: what one more session takes of
     // the pools both lie beside and of its own reservation.
-    let second = unsafe { open_measured(c"client", Z_CONFIG_CONNECT_KEY, &endpoint) };
-    std::thread::sleep(SETTLE);
+    let second = unsafe { open_measured(|| config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
+    unsafe { holds(&peer, 1) };
     report(
         "second-session",
         1,
@@ -791,14 +879,14 @@ fn a_listening_sessions_resident_pages_measured() {
         second.written_before,
     );
     unsafe { close(second.session) };
-    std::thread::sleep(SETTLE);
+    unsafe { holds(&peer, 0) };
     let mut clients = Vec::new();
     while clients.len() < wz_session_core::caps::MAX_FACES.min(MOST_CLIENTS) {
-        let Some(client) = dial(&endpoint, clients.is_empty()) else {
+        let Some(client) = (unsafe { dial(endpoint, &peer, clients.len() + 1) }) else {
             break;
         };
         clients.push(client);
-        std::thread::sleep(SETTLE);
+        at_rest();
         if clients.len() == 1 {
             report("one-face", 1, reservation, written_before);
         }
@@ -806,11 +894,18 @@ fn a_listening_sessions_resident_pages_measured() {
     assert!(!clients.is_empty(), "the peer admits a face");
     report("max-faces", clients.len(), reservation, written_before);
     beside.report("max-faces");
-    for mut client in clients {
-        drop(client.stdin.take());
-        let _ = client.wait();
+    for (at, client) in clients.into_iter().enumerate() {
+        let read = let_go(client);
+        // The harness opens the test's first line, so a reading is found within its line.
+        for (_, read) in read
+            .lines()
+            .filter(|_| at == 0)
+            .filter_map(|line| line.split_once("region-pages: "))
+        {
+            println!("region-pages: dialler: {read}");
+        }
     }
-    std::thread::sleep(SETTLE * 2);
+    unsafe { holds(&peer, 0) };
     report("all-left", 0, reservation, written_before);
     unsafe {
         z_close(z_session_loan_mut(&mut peer), std::ptr::null());
@@ -971,15 +1066,26 @@ unsafe fn subscribe(
 #[test]
 #[ignore = "a measurement of the pages an entity writes; run with --ignored --nocapture"]
 fn the_pages_an_open_and_each_entity_write_measured() {
+    let _program = crate::programs::admit();
+    // A port of the test's own network, which no other process has: not the network a lane runs its
+    // tests in, which they share.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_pages_an_open_and_each_entity_write_measured),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let endpoint = "tcp/127.0.0.1:7447";
     let _alone = alone();
-    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
     // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
-    let listener = unsafe { open_measured(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
+    let listener = unsafe { open_measured(|| config(c"peer", Z_CONFIG_LISTEN_KEY, endpoint)) };
     let before = listener.written_before;
     report("listener-open", 0, listener.reservation, before);
-    let dialler = unsafe { open_measured(c"client", Z_CONFIG_CONNECT_KEY, &endpoint) };
+    let dialler = unsafe { open_measured(|| config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
     let both = |point: &str| {
-        std::thread::sleep(SETTLE);
+        unsafe { holds(&listener.session, 1) };
         report(
             &format!("listener-{point}"),
             1,
@@ -1000,6 +1106,43 @@ fn the_pages_an_open_and_each_entity_write_measured() {
         }
         both(&format!("declared-{count}"));
     }
+}
+
+/// The pages two sessions hold once a face joins them over a transport the program supplies, whose
+/// links keep their rows and queues with their session: each one's block, and what the join mapped
+/// beside the two.
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "app-transport"))]
+#[test]
+#[ignore = "a measurement of the pages of a program's links; run with --ignored --nocapture"]
+fn the_pages_of_two_sessions_over_a_programs_transport_measured() {
+    let _program = crate::programs::admit();
+    use pipe_pair::{config_over, drop_transport, make_transport, Pipe, Side};
+    let _alone = alone();
+    let (pipe, teller) = Pipe::start();
+    let transports = [Side::Listening, Side::Dialling].map(|side| make_transport(&pipe, side));
+    // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread,
+    // and the transports outlive the sessions over them.
+    let listener = unsafe { open_measured(|| config_over(Z_CONFIG_LISTEN_KEY, transports[0])) };
+    let alone = mappings();
+    let dialler = unsafe { open_measured(|| config_over(Z_CONFIG_CONNECT_KEY, transports[1])) };
+    unsafe { holds(&listener.session, 1) };
+    let before = listener.written_before;
+    report("program-listener-joined", 1, listener.reservation, before);
+    report("program-dialler-joined", 1, dialler.reservation, before);
+    for (start, end) in added(&ranges(&alone), &ranges(&mappings())) {
+        println!(
+            "region-pages: program-joined beside start={start:#x} bytes={} resident={}",
+            end - start,
+            resident_pages(start, end) * PAGE,
+        );
+    }
+    unsafe {
+        close(dialler.session);
+        close(listener.session);
+    }
+    pipe.stop(teller);
+    drop_transport(&pipe, Side::Dialling);
+    drop_transport(&pipe, Side::Listening);
 }
 
 /// The parts `zext_session_get_memory_row` states that lie outside the block of a session whose
@@ -1025,11 +1168,22 @@ const OUTSIDE_THE_BLOCK: &[&str] = &[
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
 #[test]
 fn the_session_memory_door_states_the_bytes_the_open_mapped() {
+    let _program = crate::programs::admit();
+    // A port of the test's own network, which no other process has: not the network a lane runs its
+    // tests in, which they share.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_session_memory_door_states_the_bytes_the_open_mapped),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let endpoint = "tcp/127.0.0.1:7447";
     let _alone = alone();
-    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
-    // SAFETY (both unsafe calls): the handles are this test's, made and used on this thread.
-    let listener = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
-    let dialler = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, &endpoint) };
+    // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
+    let listener = unsafe { open_read(|| config(c"peer", Z_CONFIG_LISTEN_KEY, endpoint)) };
+    let dialler = unsafe { open_read(|| config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
     for (opened, which) in [(&listener, "the listener"), (&dialler, "the dialler")] {
         let (held, rows) = stated(&opened.session);
         assert!(held.total_bytes > 0, "{which} states its memory");
@@ -1061,6 +1215,7 @@ fn the_session_memory_door_states_the_bytes_the_open_mapped() {
 /// mapped, or a grown range found from its old start.
 #[test]
 fn what_was_mapped_between_two_reads_is_found_by_its_new_parts() {
+    let _program = crate::programs::admit();
     let before = [(0x1000, 0x3000), (0x8000, 0x9000)];
     let after = [(0x1000, 0x3000), (0x5000, 0x7000), (0x8000, 0xb000)];
     assert_eq!(added(&before, &after), [(0x5000, 0x7000), (0x9000, 0xb000)]);
@@ -1073,6 +1228,7 @@ fn what_was_mapped_between_two_reads_is_found_by_its_new_parts() {
 /// keeps taken for a reservation.
 #[test]
 fn a_stack_and_a_reservation_mapped_together_are_told_apart() {
+    let _program = crate::programs::admit();
     let before = "1000-3000 rw-p 00000000 00:00 0\n";
     let after = "1000-3000 rw-p 00000000 00:00 0\n\
                  5000-6000 rw-p 00000000 00:00 0\n\
@@ -1101,6 +1257,7 @@ fn a_stack_and_a_reservation_mapped_together_are_told_apart() {
 /// red by the hard limit read in its place.
 #[test]
 fn a_threads_stack_is_the_soft_limit_of_the_process() {
+    let _program = crate::programs::admit();
     let head = "Limit                     Soft Limit           Hard Limit           Units\n";
     let of = |soft: &str| {
         format!("{head}Max stack size            {soft}              unlimited            bytes\n")
@@ -1114,6 +1271,7 @@ fn a_threads_stack_is_the_soft_limit_of_the_process() {
 /// late, or by a run of one written as a range.
 #[test]
 fn held_pages_are_read_as_runs() {
+    let _program = crate::programs::admit();
     assert_eq!(
         held_runs(&[true, true, false, true, false, false, true, true, true]),
         "0-1,3,6-8"
@@ -1125,6 +1283,7 @@ fn held_pages_are_read_as_runs() {
 /// none is not. Turned red by a guard read off another mapping's start, or off its permissions.
 #[test]
 fn a_range_behind_a_guard_is_a_stack() {
+    let _program = crate::programs::admit();
     let maps = "1000-2000 ---p 0 0:0 0\n2000-4000 rw-p 0 0:0 0\n4000-5000 rw-p 0 0:0 0\n";
     assert!(behind_a_guard(maps, 0x2000));
     assert!(
@@ -1138,6 +1297,7 @@ fn a_range_behind_a_guard_is_a_stack() {
 /// Turned red by a range read in decimal or with its ends swapped.
 #[test]
 fn the_maps_lines_are_read_as_ranges() {
+    let _program = crate::programs::admit();
     let maps = "7f00a000-7f00c000 rw-p 00000000 00:00 0\nnot a mapping\n10-20 r--p 0 0:0 0 [x]\n";
     assert_eq!(ranges(maps), [(0x7f00_a000, 0x7f00_c000), (0x10, 0x20)]);
 }
@@ -1146,6 +1306,7 @@ fn the_maps_lines_are_read_as_ranges() {
 /// Turned red by a read of the first `Rss` line.
 #[test]
 fn the_rss_read_is_the_mappings_that_holds_the_address() {
+    let _program = crate::programs::admit();
     let smaps = "1000-2000 rw-p 0 0:0 0\nSize: 4 kB\nRss: 4 kB\n\
                  5000-9000 rw-p 0 0:0 0\nSize: 16 kB\nRss: 8 kB\n";
     assert_eq!(vma_rss_kib(smaps, 0x6000), Some(8));
@@ -1161,15 +1322,34 @@ fn the_rss_read_is_the_mappings_that_holds_the_address() {
 /// by a read of `Rss` or of the first number of the file.
 #[test]
 fn the_written_pages_are_the_rolled_up_maps_anonymous() {
+    let _program = crate::programs::admit();
     let rollup = "00400000-7fff [rollup]\nRss: 900 kB\nPss: 800 kB\nAnonymous:\t  412 kB\n";
     assert_eq!(anonymous_kib(rollup), Some(412));
     assert_eq!(anonymous_kib("Rss: 900 kB\n"), None, "no anonymous line");
+}
+
+/// A thread that waits is read with the times it began to, and one that runs, or ran out of its
+/// turn, is not at rest. Turned red by a count read of the turns taken from a thread, or by a thread
+/// that can run read as one that waits.
+#[test]
+fn a_thread_that_waits_is_read_with_its_switches() {
+    let _program = crate::programs::admit();
+    let status = |state: &str| {
+        format!(
+            "Name:\tread\nState:\t{state}\nvoluntary_ctxt_switches:\t41\nnonvoluntary_ctxt_switches:\t7\n"
+        )
+    };
+    assert_eq!(waits(&status("S")), Some(41));
+    for state in ["R", "D", "Z"] {
+        assert_eq!(waits(&status(state)), None, "{state}");
+    }
 }
 
 /// The bytes not zero are read as spans, two closer than the gap joined. Turned red by a span
 /// that ends past its last byte not zero, or by two spans the gap holds left apart.
 #[test]
 fn the_bytes_not_zero_are_read_as_spans() {
+    let _program = crate::programs::admit();
     let mut bytes = vec![0u8; 64];
     for at in [3, 4, 10, 40, 63] {
         bytes[at] = 1;
@@ -1187,6 +1367,7 @@ fn the_bytes_not_zero_are_read_as_spans() {
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 #[test]
 fn the_written_bytes_are_listed_by_page() {
+    let _program = crate::programs::admit();
     assert_eq!(
         written_runs(&[(0, 12), (3, 0), (9, 4096)]),
         (4108, String::from("0:12,3:0,9:4096"))
@@ -1199,6 +1380,7 @@ fn the_written_bytes_are_listed_by_page() {
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 #[test]
 fn the_bytes_a_block_wrote_are_counted_on_their_page() {
+    let _program = crate::programs::admit();
     let mut block = vec![0u8; 4 * PAGE];
     let first = (block.as_ptr() as usize).div_ceil(PAGE) * PAGE - block.as_ptr() as usize;
     block[first] = 1;
@@ -1215,6 +1397,7 @@ fn the_bytes_a_block_wrote_are_counted_on_their_page() {
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 #[test]
 fn the_spans_of_a_blocks_pages_are_read_by_offset() {
+    let _program = crate::programs::admit();
     let mut block = vec![0u8; 4 * PAGE];
     let first = (block.as_ptr() as usize).div_ceil(PAGE) * PAGE - block.as_ptr() as usize;
     block[first + 5] = 1;
@@ -1232,6 +1415,7 @@ fn the_spans_of_a_blocks_pages_are_read_by_offset() {
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 #[test]
 fn the_pages_a_block_wrote_are_read_present() {
+    let _program = crate::programs::admit();
     let mut block = vec![0u8; 16 * PAGE];
     for page in [0, 5, 15] {
         block[page * PAGE] = 1;

@@ -17,8 +17,8 @@
 //! policy alike.
 
 use super::test_engine::TestLocks;
+use super::test_session::SessionLinkActions;
 use super::test_session::TestRouter as RouterForwarder;
-use super::test_session::{SessionLinkActions, TestFace};
 use super::*;
 use crate::route_cache::TEST_KEYS;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

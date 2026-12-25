@@ -1067,3 +1067,66 @@ of the two-message form's 2,870. No step is started on these sums. The next plac
 1. the token met once: the history's own walk finds that none is owed, so the look before it goes;
 2. the ask made under the hold in which the history finds its end;
 3. the face found once for an operation (it serves every declaration sent).
+
+## 12. A watch's history met once, and its frames apart: DRX-11
+
+Four changes, each a commit, for the session that asks and for its stack.
+
+- **A known token meets the watch's key once.** The look before a history asked whether some known token meets the
+  key, and the history's own walk asked it again of each token. The look now asks only whether a face the watch's
+  links admit holds a token at all.
+- **The first answer is not carried on instead.** Between the look and each token handed the tables are let go of, and a
+  token found then may be retracted, or its handle name another token, by the time it is handed. The walk has to read
+  what stands when it hands it, so the look is the one to go.
+- **The price is one hold more** where tokens are known and none meets the key: the walk finds that, and the ask is
+  made as if no history were owed.
+- **A plan that tells no face anything is not written.** In a build with threads every declaration wrote its plan and
+  asked the tables again what each face owes. Both are skipped where no face owes, by one question.
+- **What is rare stands in a frame of its own**: the walk of a history, a list told as one, and a peer that asked.
+  None of them runs in a declaration that hands no history.
+
+### 12.1 Read, and expected
+
+**The images** of `3802488be22` over main `c1f7a59a090` (M): static rows -224 B, the client -144, the whole interface
+-80, the shipped library -232; static RAM 0 in each.
+
+| cell, two messages | reference | DRX-10 (M) | expected after (E) |
+|---|---:|---:|---:|
+| a watch begun, the session that asks, many threads | 11,332 | 16,470 | 15,120 |
+| the same, one thread | 9,470 | 14,802 | 13,800 |
+
+The parts of the first line: the key met once 785, the look's walk 350, the empty plan 217 (E). The cell is **not
+won**.
+
+**The frame of the declaration** is 16 B smaller in two of the images and unchanged in the third (M, read off their code).
+The 304 B of the history's walk shared their place with values of up to 144 B, so 160 B were expected; other values
+take the place in those builds. The library's own build is not read yet.
+
+### 12.2 What DRX-9 made dearer, and why
+
+Three cells grew at DRX-9 and stayed under the reference. The cause is read now (M, by function):
+
+| cell | grew by | what grew |
+|---|---:|---|
+| closing a list, the second session | 678 | the owed writer's sink 204 and the settling of a told row 228, both called apart now; the walk of faces 223 |
+| opening the links, the second session | 403 | the same two, 272 each, less 227 of the writer |
+| sixteen puts gathered for four neighbours, a put | 636 | the send 380, the dispatch 256; one thread 380 and -192 |
+
+The writer called its sink from three places and settled a row in three, so neither body was built into it any more.
+The send stores for each message whether it lays out two. Both are for the next step.
+
+### 12.3 The chains a declaration received stands on
+
+Read at `12524f1fa14` and `6ea73786120` (M). The frames up to the record's reading belong to the receive path.
+
+| scene | peak | up to the record | from the declaration on |
+|---|---:|---:|---:|
+| opening, many threads, first session: an entity | 3,928 | 2,784 | 1,144 |
+| the second scene, one thread, first session: a token | 4,312 | 2,496 | 1,816 |
+
+The goal of the second scene is 2,840 and 2,984. **The declaration's part cannot reach it alone**: with 1,816 all gone the
+first would still be 2,496, which leaves 344 for the whole of it. This step moves neither chain.
+
+The places of 48 B and more in the declaration's part: two copies of the spaces a key is read in, 72 B each, and a row
+taken out, 64 B, in the planes' reading (frame 512); a whole key's text, 256 B, in a token's reading (frame 368) and again
+in its caller's (496) where a pending get may claim it.
