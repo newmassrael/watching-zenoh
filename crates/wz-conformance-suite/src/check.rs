@@ -81,7 +81,7 @@ fn anchored_path(source: &str) -> Option<&str> {
 
 /// Whether `cite` is an anchor the upstream citation gate resolves: to a Rust file of the
 /// pinned upstream, or to a source of the zenoh-pico submodule or of the pinned zenoh-c.
-fn resolvable_cite(cite: &str) -> bool {
+pub(crate) fn resolvable_cite(cite: &str) -> bool {
     anchor(cite).is_some_and(|(path, _)| {
         let of = |root: &str, kinds: &[&str]| {
             path.strip_prefix(root).is_some_and(|rest| {

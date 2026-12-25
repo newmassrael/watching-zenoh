@@ -1,0 +1,30 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "pass"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+zenoh drops what it rejoined of a message with a Fragment missing and goes on, the source of
+B-FRAG-5, and wz's library does so too. zenoh-pico reads the Fragments after the gap as a message
+and ends the session when they are none.
+'''
+sources = [
+    '`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_MESSAGE_DESERIALIZATION_FAILED;`',
+]
+
+[faults]
+JoinsOverGap = "fail"
+EndsOverUnread = "fail"
+GivesNoSample = "fail"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"
