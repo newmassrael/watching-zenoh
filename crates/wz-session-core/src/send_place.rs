@@ -2855,6 +2855,7 @@ mod tests {
     use crate::sn::{mask_from_res, ConduitSn, MulticastTxConduits};
     use crate::transport_tx::GroupTxLimits;
     use crate::tx_buf::{Layout, WireWriter};
+    use crate::tx_deadline::LateDeadline;
     use crate::tx_deadline::PushDeadline;
     use crate::tx_deadline::PushOutcome;
     use crate::tx_ring::TxRing;
@@ -5416,6 +5417,42 @@ mod tests {
             self.out = false;
             self.releases += 1;
         }
+    }
+
+    /// The deadline a sender makes late is made by the message that opens a frame, once, and by
+    /// none that joins it. Turned red by a push that asks for the deadline before it looks for a
+    /// frame to join, or that makes it at each ask.
+    #[test]
+    fn only_a_message_that_opens_a_frame_makes_its_deadline() {
+        let conf = waits(5);
+        let socket = Socket::with_room(8);
+        let mut place = place(64, false);
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let makes = Cell::new(0);
+        for (bytes, made_by) in [(&b"a"[..], 1), (&b"b"[..], 0), (&b"c"[..], 0)] {
+            makes.set(0);
+            let make = || {
+                makes.set(makes.get() + 1);
+                PushDeadline::new(false, &conf)
+            };
+            let body = body(bytes);
+            assert_eq!(
+                place.push_riding(
+                    &socket,
+                    message(true, false),
+                    WireWriter::new(&body),
+                    windowed,
+                    &mut LateDeadline::new(false, make, &mut None),
+                ),
+                Ok(PushOutcome::Pushed)
+            );
+            assert_eq!(makes.get(), made_by, "{bytes:?}");
+        }
+        assert!(!place.flush(&socket), "nothing lost");
+        assert_eq!(socket.seen(), [frame(true, 0, &[b"a", b"b", b"c"])]);
     }
 
     /// Each claim names the lane of the frame it opens with and what that frame is: one sent
