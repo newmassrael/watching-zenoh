@@ -629,10 +629,12 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
         assert_eq!(
             SessionApi::session_link_counts(&*first),
             wz_capi_port::SessionLinkCounts {
-                links_lost: Some(0),
-                #[cfg(feature = "link-loss-detail")]
-                declared_links_lost: Some(0),
-                dispatch_lost: cfg!(feature = "link-dispatch").then_some(0),
+                links_lost: 0,
+                dispatch_lost: if cfg!(feature = "link-dispatch") {
+                    0
+                } else {
+                    wz_capi_port::SessionLinkCounts::UNREAD
+                },
                 ..wz_capi_port::SessionLinkCounts::default()
             },
             "the group's link counted by the session"

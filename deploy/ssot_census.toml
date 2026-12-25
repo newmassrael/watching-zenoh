@@ -7414,20 +7414,6 @@ register = []
 why = "3 field(s) copied by ze_closure_miss_loan"
 
 [[second_form]]
-key = "form:wz-capi-pico::session_counts::zext_session_counts_t~wz-capi-port::link_facts::SessionCounts"
-count = 2
-bytes = 1675
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-pico/src/session_counts.rs:24",
-  "crates/wz-capi-port/src/link_facts.rs:132",
-]
-source = "crates/wz-capi-port/src/link_facts.rs"
-register = []
-why = "9 field(s) copied by of"
-
-[[second_form]]
 key = "form:wz-capi-pico::session_groups::GroupOptions~wz-capi-pico::session_groups::zext_group_options_t"
 count = 2
 bytes = 456
