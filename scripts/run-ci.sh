@@ -24452,7 +24452,9 @@ layer_z_zenohd_interop() {
     # run 44165924219 was the first to reach the leg since). Additive: the flag
     # it reads, `--stats-filters`, is absent from every other leg's argv. Both
     # restatements carry it.
-    _runci_leg demo.full -- _z_in_crates cargo build -p wz-ap-demo --features ws,unixsock,tls,quic,quic-datagram,udp-reliable,routing-router,routing-routes,router-hat-router,router-connect-reconcile,router-multicast-faces,routing-token-tables,namespace,transport-qos,time-hlc,transport-lowlatency,session-extcompression,session-extshm,transport-link-unixpipe,vsock,advanced,group,locator-iface,routing-peer,routing-interest-pending-gc,transport-multilink,transport-stats,zenoh-config,session-close-ingress --quiet
+    # `engine-coop` is what the group-membership legs' cooperative forms read
+    # (`--coop-engine`); it changes no run without that flag. Both restatements carry it.
+    _runci_leg demo.full -- _z_in_crates cargo build -p wz-ap-demo --features ws,unixsock,tls,quic,quic-datagram,udp-reliable,routing-router,routing-routes,router-hat-router,router-connect-reconcile,router-multicast-faces,routing-token-tables,namespace,transport-qos,time-hlc,transport-lowlatency,session-extcompression,session-extshm,transport-link-unixpipe,vsock,advanced,group,locator-iface,routing-peer,routing-interest-pending-gc,transport-multilink,transport-stats,zenoh-config,session-close-ingress,engine-coop --quiet
     # R311y442 review (REVIEWER 3, finding 3) added a clippy of the demo's
     # `advanced` arm right here, closing the `-D warnings` hole R311y433 closed
     # for transport-lowlatency and session-extcompression. R311y443-review
@@ -24675,7 +24677,7 @@ layer_z_zenohd_interop() {
     # carry it. `routing-routes` likewise, for the reason at the opening build.
     # D17 adds `session-close-ingress`: the heap peer hosts the lifecycle queries whose sealed
     # commands the leg after Zcmd sends through zenohd. Both restatements carry it.
-    _runci_leg demo.full-rebuilt -- _z_in_crates cargo build -p wz-ap-demo --features ws,unixsock,tls,quic,quic-datagram,udp-reliable,routing-router,routing-routes,router-hat-router,router-connect-reconcile,router-multicast-faces,routing-token-tables,namespace,transport-qos,time-hlc,transport-lowlatency,session-extcompression,session-extshm,transport-link-unixpipe,vsock,advanced,group,locator-iface,routing-peer,routing-interest-pending-gc,transport-multilink,transport-stats,zenoh-config,session-close-ingress --quiet
+    _runci_leg demo.full-rebuilt -- _z_in_crates cargo build -p wz-ap-demo --features ws,unixsock,tls,quic,quic-datagram,udp-reliable,routing-router,routing-routes,router-hat-router,router-connect-reconcile,router-multicast-faces,routing-token-tables,namespace,transport-qos,time-hlc,transport-lowlatency,session-extcompression,session-extshm,transport-link-unixpipe,vsock,advanced,group,locator-iface,routing-peer,routing-interest-pending-gc,transport-multilink,transport-stats,zenoh-config,session-close-ingress,engine-coop --quiet
     # R311y435 — wz COMPOSED lowlatency x compression cross-impl: the measurement
     # R311y434 explicitly did NOT claim ("no leg dials zenohd with both modes,
     # because the demo cannot stage both offers"). The offer-SET widening of
@@ -26108,7 +26110,7 @@ layer_e4_router_reject() {
 # R311y447-review named the gap after R311y447 widened it by a field
 # (`recovery_periodic_ms`, which reached no gate at all).
 #
-# Needs the DEFAULT binary, hence its own lane immediately after E4's rebuild --
+# Needs a binary without the two features, hence its own lane after E4's rebuild --
 # on an `advanced` build all three tests fail (measured). Self-contained wz<->wz
 # (a second wz-ap-demo --listen is the peer), so there is no external prereq to
 # SKIP on and this is a hard gate.
@@ -26122,7 +26124,8 @@ layer_e4i_demo_inert_flags() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open E4i || return 1
-    _runci_leg demo -- _e4i_cargo build -p wz-ap-demo --quiet
+    # `engine-coop` for the legs' runs under `--coop-engine`; it brings neither feature.
+    _runci_leg demo -- _e4i_cargo build -p wz-ap-demo --features engine-coop --quiet
     wz_test_args wz-integration-tests wz_ap_demo_inert_flags
     _runci_leg inert-flags --after demo -- _runci_guarded_test E4i cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1

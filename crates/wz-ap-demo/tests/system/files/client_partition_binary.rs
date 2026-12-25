@@ -16,11 +16,12 @@ use wz::runtime_tokio::session_open::OpenError;
 use crate::met::Met;
 use crate::program::{Demo, Running, Taken};
 
-/// The words that ask each engine of the client's session: none for the tokio one.
-const ENGINES: &[&[&str]] = &[
-    &[],
+/// The words that ask each engine of the client's session, none for the tokio one, and what that
+/// run says of an open that reached no node.
+const ENGINES: &[(&[&str], &str)] = &[
+    (&[], "session open failed"),
     #[cfg(coop_sessions)]
-    &["--coop-engine"],
+    (&["--coop-engine"], "Unable to connect to any of [tcp/"),
 ];
 
 /// A client on `engine` whose south is `south`, and its open with a node of the kind `whatami`.
@@ -43,7 +44,7 @@ fn client_met_by(
 /// A client whose south is `south` tells a peer the bound `told`, on each engine.
 #[track_caller]
 fn tells_a_peer(south: &[&str], told: Option<u8>) {
-    for engine in ENGINES {
+    for (engine, _) in ENGINES {
         let (_client, met) = client_met_by(engine, WhatAmI::Peer, south);
         let met = met.unwrap_or_else(|why| panic!("the session opens {engine:?}: {why:?}"));
         assert_eq!(met.told_bound(), told, "{engine:?}");
@@ -75,10 +76,11 @@ fn a_partition_that_matches_nothing_announces_the_remote_north() {
 /// a router region below a node that is no router, and the client exits with a fault.
 #[test]
 fn a_router_the_rules_would_place_south_refuses_the_open() {
-    for engine in ENGINES {
+    for (engine, refusal) in ENGINES {
         let (client, met) = client_met_by(engine, WhatAmI::Router, &["--gateway-south", "[{}]"]);
         drop(met);
         let ran = client.ended();
         assert_eq!(ran.code, Some(1), "{engine:?}\n{}", ran.stderr);
+        assert!(ran.stderr.contains(refusal), "{engine:?}\n{}", ran.stderr);
     }
 }

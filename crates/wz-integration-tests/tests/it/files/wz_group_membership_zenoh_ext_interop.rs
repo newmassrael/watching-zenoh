@@ -83,8 +83,12 @@
 //! a demo built without these features, where `--group-join` is INERT.
 //!
 //! Opt-in (`#[ignore]`, run-ci Layer Z): zenohd and the zenoh-ext example are
-//! external binaries, and wz-ap-demo must be built `--features group` (without it
-//! the demo logs INERT and joins nothing, which the legs assert against).
+//! external binaries, and wz-ap-demo must be built `--features group,engine-coop`
+//! (without `group` the demo logs INERT and joins nothing, which the legs assert against).
+//!
+//! Each leg stands twice: on the demo's tokio run and, under its name with `on_the_coop_engine`,
+//! on the run on the zenoh API over the cooperative engine (`--coop-engine`), whose group is
+//! wz's zenoh-ext crate's. One body reads both, the two runs printing one text.
 
 use std::fs::File;
 use std::process::{Command, Stdio};
@@ -92,7 +96,7 @@ use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, spawn_zenohd_on_ephemeral_tcp, wait_for_substring,
-    wz_ap_demo_binary, zenoh_ext_example_binary, ChildGuard,
+    zenoh_ext_example_binary, ChildGuard, DemoRun, COOP_RUN, TOKIO_RUN,
 };
 
 /// How long a leg waits for a marker line before declaring the fixture dead.
@@ -220,8 +224,13 @@ fn tempfile() -> std::fs::File {
 /// derivation of how a wz group member is started: a second one would drift, and
 /// the legs that observe wz would then be observing a differently-configured
 /// member than the legs wz is observed by.
-fn spawn_wz_group_member(port: u16, group: &str, lease_secs: u64) -> (ChildGuard, File, String) {
-    let demo = wz_ap_demo_binary();
+fn spawn_wz_group_member(
+    run: &DemoRun,
+    port: u16,
+    group: &str,
+    lease_secs: u64,
+) -> (ChildGuard, File, String) {
+    let demo = (run.demo)();
     // R2622 — every leg in this file spawns the demo through here, so the
     // staleness check belongs here too rather than in six places.
     //
@@ -238,7 +247,7 @@ fn spawn_wz_group_member(port: u16, group: &str, lease_secs: u64) -> (ChildGuard
     let mut reader = stderr;
     let child = ChildGuard::wrap(
         "wz-ap-demo (--group-join)",
-        Command::new(&demo)
+        run.command(&demo)
             .arg("--connect")
             .arg(format!("127.0.0.1:{port}"))
             .arg("--group-join")
@@ -375,9 +384,6 @@ fn wait_view_verdict(reader: &mut std::fs::File) -> String {
     })
 }
 
-// No cooperative form (docs/design/tokio-engine-exit.md, T9, demo-legs-coop): the cooperative
-// run refuses --group-join, by the row of its refusals that begins `--group-join` (section 3.11,
-// demo-run-group); the leg gains its form when that row is done.
 /// Leg 1 — the PROOF for wz's KEEP-ALIVE plus its per-member QUERYABLE. wz joins
 /// first, so by the time the oracle arrives wz is already a member it has never
 /// heard announce itself; wz's periodic keep-alive is what reveals it, and wz's
@@ -407,8 +413,20 @@ fn wait_view_verdict(reader: &mut std::fs::File) -> String {
 #[test]
 #[ignore = "external binaries: zenohd + zenoh-ext z_view_size; run-ci Layer Z"]
 fn zenoh_ext_group_view_recovers_the_wz_member_after_its_keepalive() {
+    recovers_the_wz_member_after_its_keepalive(&TOKIO_RUN);
+}
+
+/// The same leg with wz on the cooperative engine.
+// wz-proves: ext-pubsub-group-membership wz->zenoh-ext
+#[test]
+#[ignore = "external binaries: zenohd + zenoh-ext z_view_size; run-ci Layer Z"]
+fn zenoh_ext_group_view_recovers_the_wz_member_after_its_keepalive_on_the_coop_engine() {
+    recovers_the_wz_member_after_its_keepalive(&COOP_RUN);
+}
+
+fn recovers_the_wz_member_after_its_keepalive(run: &DemoRun) {
     let (_zenohd, port) = spawn_zenohd_on_ephemeral_tcp(tempfile);
-    let (_wz, _wz_out, wz_log) = spawn_wz_group_member(port, GROUP, LEASE_SECS);
+    let (_wz, _wz_out, wz_log) = spawn_wz_group_member(run, port, GROUP, LEASE_SECS);
     let view = run_zenoh_ext_view_size(port, GROUP, 2);
     let ctx = format!("--- z_view_size ---\n{view}\n--- wz ---\n{wz_log}");
 
@@ -440,8 +458,20 @@ fn zenoh_ext_group_view_recovers_the_wz_member_after_its_keepalive() {
 #[test]
 #[ignore = "external binaries: zenohd + zenoh-ext z_view_size; run-ci Layer Z"]
 fn zenoh_ext_group_view_excludes_a_wz_member_of_another_group() {
+    excludes_a_wz_member_of_another_group(&TOKIO_RUN);
+}
+
+/// The same leg with wz on the cooperative engine.
+// wz-proves: none -- the CONTROL for the group-membership leg.
+#[test]
+#[ignore = "external binaries: zenohd + zenoh-ext z_view_size; run-ci Layer Z"]
+fn zenoh_ext_group_view_excludes_a_wz_member_of_another_group_on_the_coop_engine() {
+    excludes_a_wz_member_of_another_group(&COOP_RUN);
+}
+
+fn excludes_a_wz_member_of_another_group(run: &DemoRun) {
     let (_zenohd, port) = spawn_zenohd_on_ephemeral_tcp(tempfile);
-    let (_wz, _wz_out, wz_log) = spawn_wz_group_member(port, "other-group", LEASE_SECS);
+    let (_wz, _wz_out, wz_log) = spawn_wz_group_member(run, port, "other-group", LEASE_SECS);
     let view = run_zenoh_ext_view_size(port, GROUP, 2);
     let ctx = format!("--- z_view_size ---\n{view}\n--- wz ---\n{wz_log}");
 
@@ -474,11 +504,23 @@ fn zenoh_ext_group_view_excludes_a_wz_member_of_another_group() {
 #[test]
 #[ignore = "external binaries: zenohd + zenoh-ext z_view_size; run-ci Layer Z"]
 fn zenoh_ext_group_view_learns_the_wz_member_from_its_join_broadcast() {
+    learns_the_wz_member_from_its_join_broadcast(&TOKIO_RUN);
+}
+
+/// The same leg with wz on the cooperative engine.
+// wz-proves: ext-pubsub-group-membership wz->zenoh-ext
+#[test]
+#[ignore = "external binaries: zenohd + zenoh-ext z_view_size; run-ci Layer Z"]
+fn zenoh_ext_group_view_learns_the_wz_member_from_its_join_broadcast_on_the_coop_engine() {
+    learns_the_wz_member_from_its_join_broadcast(&COOP_RUN);
+}
+
+fn learns_the_wz_member_from_its_join_broadcast(run: &DemoRun) {
     let (_zenohd, port) = spawn_zenohd_on_ephemeral_tcp(tempfile);
     // ORACLE FIRST. It is already waiting, with an empty view, before wz exists.
     let (_oracle, mut oracle_out) =
         spawn_zenoh_ext_view_size(port, GROUP, 2, ORACLE_MEMBER, VIEW_TIMEOUT_SECS);
-    let (_wz, _wz_out, wz_log) = spawn_wz_group_member(port, GROUP, JOIN_ISOLATION_LEASE_SECS);
+    let (_wz, _wz_out, wz_log) = spawn_wz_group_member(run, port, GROUP, JOIN_ISOLATION_LEASE_SECS);
     let view = wait_view_verdict(&mut oracle_out);
     let ctx = format!("--- z_view_size ---\n{view}\n--- wz ---\n{wz_log}");
 
@@ -535,9 +577,10 @@ struct Observed {
 ///   * **the oracle is asked for an unreachable view size.** It then exits on its
 ///     own timeout at a moment the fixture chose, rather than the moment its view
 ///     happened to fill. See [`UNREACHABLE_VIEW_SIZE`].
-fn wz_observes_foreign_member(oracle_id: &str) -> Observed {
+fn wz_observes_foreign_member(run: &DemoRun, oracle_id: &str) -> Observed {
     let (zenohd, port) = spawn_zenohd_on_ephemeral_tcp(tempfile);
-    let (wz, mut wz_out, join_log) = spawn_wz_group_member(port, GROUP, JOIN_ISOLATION_LEASE_SECS);
+    let (wz, mut wz_out, join_log) =
+        spawn_wz_group_member(run, port, GROUP, JOIN_ISOLATION_LEASE_SECS);
     let (oracle, _oracle_out) = spawn_zenoh_ext_view_size(
         port,
         GROUP,
@@ -594,13 +637,25 @@ fn wz_observes_foreign_member(oracle_id: &str) -> Observed {
 #[test]
 #[ignore = "external binaries: zenohd + zenoh-ext z_view_size; run-ci Layer Z"]
 fn wz_group_elects_the_zenoh_ext_member_whose_id_sorts_above_its_own() {
+    elects_the_member_whose_id_sorts_above_its_own(&TOKIO_RUN);
+}
+
+/// The same leg with wz on the cooperative engine.
+// wz-proves: ext-pubsub-group-membership zenoh-ext->wz
+#[test]
+#[ignore = "external binaries: zenohd + zenoh-ext z_view_size; run-ci Layer Z"]
+fn wz_group_elects_the_zenoh_ext_member_whose_id_sorts_above_its_own_on_the_coop_engine() {
+    elects_the_member_whose_id_sorts_above_its_own(&COOP_RUN);
+}
+
+fn elects_the_member_whose_id_sorts_above_its_own(run: &DemoRun) {
     assert!(
         ORACLE_MEMBER_ABOVE_WZ > WZ_MEMBER,
         "this leg's premise is that {ORACLE_MEMBER_ABOVE_WZ:?} sorts above \
          {WZ_MEMBER:?}; with the constants as they stand it does not, so the leg \
          would grade the opposite of what it claims"
     );
-    let observed = wz_observes_foreign_member(ORACLE_MEMBER_ABOVE_WZ);
+    let observed = wz_observes_foreign_member(run, ORACLE_MEMBER_ABOVE_WZ);
     let seen = observed.seen;
 
     assert!(
@@ -633,13 +688,25 @@ fn wz_group_elects_the_zenoh_ext_member_whose_id_sorts_above_its_own() {
 #[test]
 #[ignore = "external binaries: zenohd + zenoh-ext z_view_size; run-ci Layer Z"]
 fn wz_group_keeps_the_leadership_over_a_zenoh_ext_member_that_sorts_below_it() {
+    keeps_the_leadership_over_a_member_that_sorts_below_it(&TOKIO_RUN);
+}
+
+/// The same leg with wz on the cooperative engine.
+// wz-proves: ext-pubsub-group-membership zenoh-ext->wz
+#[test]
+#[ignore = "external binaries: zenohd + zenoh-ext z_view_size; run-ci Layer Z"]
+fn wz_group_keeps_the_leadership_over_a_zenoh_ext_member_that_sorts_below_it_on_the_coop_engine() {
+    keeps_the_leadership_over_a_member_that_sorts_below_it(&COOP_RUN);
+}
+
+fn keeps_the_leadership_over_a_member_that_sorts_below_it(run: &DemoRun) {
     assert!(
         ORACLE_MEMBER_BELOW_WZ < WZ_MEMBER,
         "this leg's premise is that {ORACLE_MEMBER_BELOW_WZ:?} sorts below \
          {WZ_MEMBER:?}; with the constants as they stand it does not, so the leg \
          would grade the opposite of what it claims"
     );
-    let observed = wz_observes_foreign_member(ORACLE_MEMBER_BELOW_WZ);
+    let observed = wz_observes_foreign_member(run, ORACLE_MEMBER_BELOW_WZ);
     let seen = observed.seen;
 
     assert!(
@@ -674,7 +741,19 @@ fn wz_group_keeps_the_leadership_over_a_zenoh_ext_member_that_sorts_below_it() {
 #[test]
 #[ignore = "external binaries: zenohd + zenoh-ext z_view_size; run-ci Layer Z"]
 fn wz_group_evicts_a_departed_zenoh_ext_member_on_the_lease_it_advertised() {
-    let mut observed = wz_observes_foreign_member(ORACLE_MEMBER);
+    evicts_a_departed_member_on_the_lease_it_advertised(&TOKIO_RUN);
+}
+
+/// The same leg with wz on the cooperative engine.
+// wz-proves: ext-pubsub-group-membership zenoh-ext->wz
+#[test]
+#[ignore = "external binaries: zenohd + zenoh-ext z_view_size; run-ci Layer Z"]
+fn wz_group_evicts_a_departed_zenoh_ext_member_on_the_lease_it_advertised_on_the_coop_engine() {
+    evicts_a_departed_member_on_the_lease_it_advertised(&COOP_RUN);
+}
+
+fn evicts_a_departed_member_on_the_lease_it_advertised(run: &DemoRun) {
+    let mut observed = wz_observes_foreign_member(run, ORACLE_MEMBER);
     // Timed from the moment wz HAS the member, not from the spawn: the oracle's
     // own start-up is not part of the lease, and folding it in would make the
     // window a measurement of process launch cost.
