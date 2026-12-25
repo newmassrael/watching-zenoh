@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An image of the size verdict is a bx product, keyed by what the paths of the measured commit hold. The paths were whole directories, so a commit that moved a test, a crate no image links or a row of the size register was a product of its own, and the fleet built an image whose bytes it held.
+
+scripts/size-verdict.sh now names to bx a projection of the commit in its place (scripts/lib/size_inputs.py). It holds what a build of the packages an image asks cargo for compiles, by the package graph of that commit, with test sources left out as the forms' key leaves them out; every manifest, lock, configuration and data file; and the modules of scripts/lib the build imports. Any other Rust source is there and does not compile: cargo finds every target by its presence, and a build that reaches one ends with an error that names the file and gives no image. So a wrong projection is a red and never another image's bytes.
+
+A target directory shared by the measured trees was not made. Cargo judges the sources of a workspace by their times, so a tree laid with older times than the directory holds would be taken for fresh and give another commit's image, and one laid with newer times builds every crate of the workspace again.
+'''
+changes = '''
+- scripts/lib/size_inputs.py projects a commit on what an image is built from, and scripts/size-verdict.sh names the projection to bx
+- derive_inputs.write also writes what a projection holds in a file's place
+- run-ci.sh runs size_inputs.py --selftest in Layer C0
+'''
+verification = '''
+- The four images of one commit, built anew from its projection, gave receipts equal byte for byte to those built from the commit: nostd, pdef, api and ship
+- scripts/size-verdict.sh exits 0 with every delta 0
+- Two builds from a projection that left out what they read ended with the name of the file, before the packages and the data files were named
+- Of the last 150 landings, 114 distinct products by the old key and 74 by the new one
+- The selftests of size_inputs.py and derive_inputs.py exit 0
+'''
+carry = '''
+- A Rust source that a program of the build reads as text and no image compiles would be read as the text put in its place, which only the receipts of a commit show
+'''
