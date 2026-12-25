@@ -20394,6 +20394,32 @@ mod retraction_naming {
         }
     }
 
+    /// A pair sent on a session that holds its sends, whose wait closes the session, is two messages
+    /// lost, as one its link had no room for is. The CONTROL is the entity's message alone. Turned
+    /// red by a held pair counted as one message (`SessionLinkActions::answer_held_back`).
+    #[cfg(all(
+        wz_key_beside,
+        feature = "link-loss-count",
+        feature = "codec-linkstate"
+    ))]
+    #[test]
+    fn a_pair_a_session_holds_back_is_two_messages_lost() {
+        let named = crate::named_key::NamedKey::literal("lab/six").expect("a key");
+        for (beside, lost) in [(None, 1), (KeyBeside::declared(6, "lab/six", None), 2)] {
+            let (actions, link) =
+                session(RetractionNaming::Declared).expect("in the build's domain");
+            let before = actions.link_messages_lost_at(0).expect("one link");
+            let from = taken(&link);
+            actions.hold_sends(true);
+            let kind = DeclaredKind::Token;
+            let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            assert_eq!(sent, Ok(()), "answered as sent");
+            assert_eq!(taken(&link), from, "and on no wire");
+            let now = actions.link_messages_lost_at(0).expect("one link");
+            assert_eq!(now - before, lost, "lost");
+        }
+    }
+
     /// The key expression beside an interest the link does not carry is told all the same, in a
     /// frame of its own: the peer is named keys by it. The CONTROL is the interest alone, which
     /// writes nothing. Turned red by a send that drops the declaration with the interest
