@@ -1206,6 +1206,38 @@ mod searches {
     #[cfg(not(wz_send_lock))]
     #[test]
     fn a_read_that_owes_a_declaration_sleeps_behind_the_send_that_holds_its_face() {
+        a_declaration_owed_behind(|engine, held, let_go| {
+            engine
+                .holding_the_send_place_of(1, || {
+                    held.unpark();
+                    let_go.park();
+                })
+                .expect("the peer's face holds its link past the dial role's place");
+        });
+    }
+
+    /// The same of a hold the program keeps from one of its calls to the next
+    /// (`SessionDrive::hold_transmit`), whose let go is a call of its own: the declaration another
+    /// thread makes in between reaches the peer. Turned red by a let go that gives the place back
+    /// without paying what it was owed (`TransmitKept::let_go`).
+    #[cfg(wz_transmit_hold)]
+    #[test]
+    fn a_declaration_made_while_the_program_keeps_its_links_held_reaches_the_peer() {
+        a_declaration_owed_behind(|engine, held, let_go| {
+            let hold = |take| wz_capi_port::SessionDrive::hold_transmit(engine, take, 0);
+            assert_eq!(hold(true), Ok(()), "no send holds a link before it");
+            held.unpark();
+            let_go.park();
+            assert_eq!(hold(false), Ok(()));
+        });
+    }
+
+    /// The search of a declaration made while `hold` keeps the place of the peer's face, which it
+    /// says by its first parker and lets go of once its second is told.
+    #[cfg(not(wz_send_lock))]
+    fn a_declaration_owed_behind(
+        hold: impl Fn(&IpEngine, &Parker, &Parker) + Send + Sync + 'static,
+    ) {
         use std::sync::atomic::AtomicU64;
 
         let slept = Arc::new(AtomicUsize::new(0));
@@ -1220,14 +1252,7 @@ mod searches {
             let rested_us = Arc::new(AtomicU64::new(0));
             let engine: &IpEngine = &listener;
             scope(|threads| {
-                let holding = threads.spawn(|| {
-                    engine
-                        .holding_the_send_place_of(1, || {
-                            held.unpark();
-                            let_go.park();
-                        })
-                        .expect("the peer's face holds its link past the dial role's place");
-                });
+                let holding = threads.spawn(|| hold(engine, &held, &let_go));
                 held.park();
                 let declaring = threads.spawn(|| {
                     engine

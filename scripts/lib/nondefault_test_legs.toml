@@ -2896,6 +2896,7 @@
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f queryable" = ""
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f read-team" = ""
 "wz-capi-coop:tests::link_interest::searches:::ce660b0f reader-never-waits" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f transmit-hold" = ""
 
 # The same search of a read that answers its client's Interest, in the send-lock form.
 "wz-capi-coop:tests::link_interest::searches:::ec7f4203" = "wz-capi-coop|lane|tests::link_interest::searches::|"
