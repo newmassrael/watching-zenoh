@@ -664,6 +664,16 @@ def parts(table_text: str) -> list[str]:
     return out
 
 
+def weights_of(part: str | None, weights_file: Path, build_file: Path
+               ) -> tuple[dict[str, int], dict[str, tuple[int, str | None]]]:
+    """The run and build weights a plan deals by. A run of one part is one leg on no shard, so nothing
+    is dealt and neither table is opened: `lane_digest.LEG_WEIGHTS` leaves both out of its key."""
+    if part is not None:
+        return {}, {}
+    return (census_shard_plan.read_weights(weights_file.read_text(encoding="utf-8")),
+            read_build_weights(build_file.read_text(encoding="utf-8")))
+
+
 def planned(records: Path, weights_file: Path, build_file: Path, shards: int,
             notes: list[str], cache: Path | None, part: str | None = None
             ) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int], Weighing]:
@@ -673,9 +683,8 @@ def planned(records: Path, weights_file: Path, build_file: Path, shards: int,
     problems = check_plan(legs, keys, resolve)
     if problems:
         raise ValueError("the plan is refused: " + "; ".join(problems))
-    weights, weighing = key_weights(
-        keys, census_shard_plan.read_weights(weights_file.read_text(encoding="utf-8")),
-        read_build_weights(build_file.read_text(encoding="utf-8")), notes)
+    leg_rows, build_rows = weights_of(part, weights_file, build_file)
+    weights, weighing = key_weights(keys, leg_rows, build_rows, notes if part is None else [])
     return legs, keys, weights, deal(keys, weights, shards), weighing
 
 
@@ -1306,6 +1315,13 @@ def selftest() -> int:
     # Red if a part runs another leg than its own, every leg, or nothing without saying so.
     assert [leg.key for leg in only_part(legs, row_table.leg_part("a:m:::2"))] == ["a:m:::2"], legs
     assert only_part(legs, None) == legs
+    # Red if a run of one part opens a table of weights, which its key does not hold.
+    no_file = Path("no-such-table.tsv")
+    assert weights_of("a.1", no_file, no_file) == ({}, {})
+    try:
+        raise AssertionError(weights_of(None, no_file, no_file))
+    except FileNotFoundError:
+        pass
     try:
         only_part(legs, row_table.leg_part("c:*:9"))
         raise AssertionError("a part no leg is was planned")

@@ -5489,6 +5489,10 @@ PRESENT = "present"
 #: its blob: this prefix and the sha256 of its leg's name and row (`_leg_narrow`).
 LEG_ROWS = "leg-rows:"
 
+#: The tables a lane of `runci_plan.LEG_TABLE_PARTED` deals its legs to shards by. A part is one leg
+#: on no shard, which opens neither (`nondefault_legs.weights_of`), so no part's key holds them.
+LEG_WEIGHTS = ("scripts/lib/c1bnl_leg_weights.tsv", "scripts/lib/c1bnl_build_weights.tsv")
+
 
 class Analysis(NamedTuple):
     #: the spec's `runci`: the definitions the lane runs, or why the dispatch script is an input whole
@@ -5945,7 +5949,8 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     for that leg's rows alone: the table is listed with them (`LEG_ROWS` and their hash) in place
     of its blob, so a row another leg owns moves no other part. Of the files outside every local
     package it keeps those that build reads too and those something other than a build made an input
-    of the lane (`_not_built`): what another leg's package names is that leg's. Its scripts and its
+    of the lane (`_not_built`): what another leg's package names is that leg's. It holds no table of
+    weights (`LEG_WEIGHTS`). Its scripts and its
     definitions are the whole lane's.
     DigestError for a part no leg of the table is, or of a package that is no one member of
     `crates/`."""
@@ -5969,7 +5974,7 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     scripts = dict(whole.scripts)
     rows = "\0".join((leg.name, leg.row))
     scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
-    files.discard(table)
+    files -= {table, *LEG_WEIGHTS}
     views = {p: v for p, v in (*whole.views.items(), *reach.views.items()) if p in files}
     return (Analysis(whole.runci, scripts, files, {p: c for p, c in whole.links.items() if p in reach.links},
                      list(reach.lock), whole.opaque, views, whole.reads, whole.why, whole.via, whole.probes),
@@ -11545,6 +11550,10 @@ def selftest() -> int:
             row_table.parse = parse_rows
         # Red if each leg's part reads the table again: 1600 legs of a table of 1600 rows.
         expect("a table of legs is read once for all its parts", parses == [1], parses)
+        # Red if a table of weights moves a leg, which is dealt to no shard, or stops moving the lane.
+        weighed = leg_files[RUNCI].replace("layer_w_workspace() {\n", "layer_w_workspace() {\n    cat " + LEG_WEIGHTS[0] + "\n")
+        light, heavy = (fx6.commit({RUNCI: weighed, LEG_WEIGHTS[0]: f"core:*:0 {n}\n"}, None) for n in (1, 2))
+        expect("a table of weights moves the lane and no leg of it", moved(light, heavy) == [None], moved(light, heavy))
         # Red if a leg reads what another leg's package names outside the packages, or leaves out
         # what its own closure or the lane's text names there.
         legs6 = list(one_leg)
