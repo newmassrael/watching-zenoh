@@ -5479,13 +5479,11 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 // R3042 -- the counters the peer named are the peer's, whichever
                 // message a slice arrives in, so a reply's slice is acknowledged
                 // through the same handoff a push's is.
-                let shared: Option<std::sync::Arc<dyn wz_session_core::extshm::ShmHandoff>> =
-                    update.map(std::sync::Arc::from);
                 obs.face()
                     .subscribers
-                    .set_shm_handoff_shared(shared.clone());
-                obs.face().replies.set_shm_handoff_shared(shared.clone());
-                obs.face().queries.set_shm_handoff_shared(shared);
+                    .set_shm_handoff_shared(update.clone());
+                obs.face().replies.set_shm_handoff_shared(update.clone());
+                obs.face().queries.set_shm_handoff_shared(update);
             }
             // The observer may serve more than this session, so the session states its own
             // `query-unanswerable-final` value, from the snapshot it was handed, before each

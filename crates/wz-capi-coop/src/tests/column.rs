@@ -12,10 +12,10 @@
 #[cfg(feature = "ticker")]
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 
 use wz_capi_port::column::{Column, Entry, Side};
 use wz_capi_port::{EntityRow, SubscriberSink, WireKey};
+use wz_host_sync::Mutex;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
@@ -133,20 +133,16 @@ unsafe fn walk(at: *mut core::ffi::c_void, entry: Entry<'_>, _now_ms: u64) {
     match entry {
         Entry::Sample(sample) => {
             let payload = String::from_utf8(sample.payload.to_vec()).expect("text");
-            machine.handed.lock().unwrap().push(payload);
+            machine.handed.lock().push(payload);
         }
         Entry::Side(side, sample) => {
             let payload = String::from_utf8(sample.payload.to_vec()).expect("text");
-            machine
-                .sides
-                .lock()
-                .unwrap()
-                .push(format!("{side:?} {payload}"));
+            machine.sides.lock().push(format!("{side:?} {payload}"));
         }
         #[cfg(feature = "liveliness")]
         Entry::Token(token) => {
             let told = format!("token {:?} {}", token.kind, token.keyexpr);
-            machine.sides.lock().unwrap().push(told);
+            machine.sides.lock().push(told);
         }
         _ => {}
     }
@@ -235,7 +231,7 @@ unsafe fn no_reply(
 #[cfg(feature = "query")]
 unsafe fn end_reads(_owner: *mut core::ffi::c_void, _tag: u64) {
     let runs = GET_RUNS.get().expect("set before the get");
-    GET_SAW.lock().unwrap().push(runs.load(Ordering::SeqCst));
+    GET_SAW.lock().push(runs.load(Ordering::SeqCst));
 }
 
 /// A get the column owns holds its place: the subscriber's row undeclared first, as the host's
@@ -284,7 +280,7 @@ fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
     );
     engine.cancel_gets_of(wz_capi_port::GetsOwner::of_place(column.at()), true);
     assert_eq!(
-        *GET_SAW.lock().unwrap(),
+        *GET_SAW.lock(),
         [0],
         "the get's end found the place standing"
     );
@@ -320,7 +316,7 @@ unsafe fn job_stops_itself(owner: *mut core::ffi::c_void) -> bool {
     wz_capi_port::Tickers::stop_ticker(engine, JOB_ID.load(Ordering::SeqCst));
     machine.walks.fetch_add(1, Ordering::SeqCst);
     let runs = JOB_RUNS.get().expect("set before the job");
-    JOB_SAW.lock().unwrap().push(runs.load(Ordering::SeqCst));
+    JOB_SAW.lock().push(runs.load(Ordering::SeqCst));
     true
 }
 
@@ -357,14 +353,12 @@ fn a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place() {
         0,
         "the job that stands holds the place past its row"
     );
-    sim.steps_with_time(&engine, 1, "the job to run", || {
-        !JOB_SAW.lock().unwrap().is_empty()
-    });
+    sim.steps_with_time(&engine, 1, "the job to run", || !JOB_SAW.lock().is_empty());
     sim.steps_with_time(&engine, 1, "the job's row to go", || {
         runs.load(Ordering::SeqCst) == 1
     });
     assert_eq!(
-        JOB_SAW.lock().unwrap()[0],
+        JOB_SAW.lock()[0],
         0,
         "the run read the place standing after the teardown"
     );
@@ -398,11 +392,11 @@ fn a_side_rows_sample_is_walked_through_its_subscribers_column() {
 
     router.send(Command::Push("demo/s/hb/a", b"h"));
     sim.steps_until(&engine, 0, "the side's sample to be walked", || {
-        !machine.sides.lock().unwrap().is_empty()
+        !machine.sides.lock().is_empty()
     });
-    assert_eq!(*machine.sides.lock().unwrap(), ["Heartbeat h"]);
+    assert_eq!(*machine.sides.lock(), ["Heartbeat h"]);
     assert!(
-        machine.handed.lock().unwrap().is_empty(),
+        machine.handed.lock().is_empty(),
         "a side's sample is no entry of the subscriber's own"
     );
 }
@@ -549,10 +543,10 @@ fn a_side_liveliness_rows_changes_are_walked_through_its_subscribers_column() {
     router.send(Command::DeclareToken(1, "demo/l/pub/a"));
     router.send(Command::UndeclareToken(1));
     sim.steps_until(&engine, 0, "both changes to be walked", || {
-        machine.sides.lock().unwrap().len() >= 2
+        machine.sides.lock().len() >= 2
     });
     assert_eq!(
-        *machine.sides.lock().unwrap(),
+        *machine.sides.lock(),
         ["token Put demo/l/pub/a", "token Delete demo/l/pub/a"]
     );
 }
@@ -581,9 +575,8 @@ unsafe fn walk_seen(at: *mut core::ffi::c_void, _entry: Entry<'_>, _now_ms: u64)
     };
     seen.saw
         .lock()
-        .unwrap()
         .push((mine.delivers_here(), other.delivers_here()));
-    let nested = seen.nested.lock().unwrap().take();
+    let nested = seen.nested.lock().take();
     if let Some(row) = nested {
         other.walk_column(row, Entry::GetEnd { tag: 1 });
     }
@@ -627,6 +620,41 @@ fn a_panic_inside_a_columns_walk_ends_its_call_and_the_close_returns() {
     assert_eq!(running, 0, "the walk's call is ended");
     drop(core::mem::ManuallyDrop::into_inner(engine));
     assert_eq!(runs.load(Ordering::SeqCst), 1, "the close let the place go");
+}
+
+/// A walk of a column made from inside one of its own, on the thread in the column's turn, reaches
+/// the machine there and returns, as its session's delivery. The CONTROL is the walk around it.
+/// Turned red by a turn that waits for the thread that holds it (the test never returns), or a
+/// nested walk put off or dropped (`Session::walk_turn`).
+#[test]
+fn a_column_walked_from_inside_its_own_walk_is_walked_there() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let row = declared(&engine, "demo/d/nested");
+    let at = core::ptr::from_ref::<Engine>(&engine);
+    let seen: &'static Seen = Box::leak(Box::new(Seen {
+        mine: at,
+        other: at,
+        saw: Mutex::default(),
+        nested: Mutex::new(Some(row)),
+    }));
+    let (life, _) = counted_life();
+    // SAFETY: the `Seen` and the let-go are leaked, and the `Seen` is read through shared borrows.
+    unsafe {
+        let column = Column::new(
+            core::ptr::NonNull::from(seen).cast::<core::ffi::c_void>(),
+            walk_seen,
+        );
+        engine.attach_column(row, column, life)
+    }
+    .expect("a subscriber of the session holds a column");
+    engine.walk_column(row, Entry::GetEnd { tag: 1 });
+    assert_eq!(
+        *seen.saw.lock(),
+        [(true, true), (true, true)],
+        "the walk, and the one made from inside it"
+    );
 }
 
 /// A column's walk runs as a delivery of the session whose column it is, and of no other session,
@@ -683,12 +711,12 @@ fn a_columns_walk_is_a_delivery_of_its_session_alone() {
     );
     first.walk_column(first_row, Entry::GetEnd { tag: 1 });
     assert_eq!(
-        *outer.saw.lock().unwrap(),
+        *outer.saw.lock(),
         [(true, false)],
         "the walk delivers for its own session and not for another"
     );
     assert_eq!(
-        *inner.saw.lock().unwrap(),
+        *inner.saw.lock(),
         [(true, true)],
         "the other session's walk inside it delivers for both"
     );
@@ -696,4 +724,63 @@ fn a_columns_walk_is_a_delivery_of_its_session_alone() {
         !first.delivers_here() && !second.delivers_here(),
         "each delivery ended with its walk"
     );
+}
+
+/// Two threads that walk one column, in every schedule of the two.
+#[cfg(all(feature = "threads", feature = "model"))]
+mod searches {
+    use wz_host_sync::model::{scope, switch_point};
+
+    use super::super::sim::every_schedule;
+    use super::*;
+
+    /// What a column two threads walk counts: the walks inside it now, the most there were, and
+    /// how many were made.
+    #[derive(Default)]
+    struct Inside {
+        now: AtomicUsize,
+        most: AtomicUsize,
+        made: AtomicUsize,
+    }
+
+    /// The walk of an [`Inside`]: the other thread may run while it is inside.
+    unsafe fn walk_inside(at: *mut core::ffi::c_void, _entry: Entry<'_>, _now_ms: u64) {
+        // SAFETY: the column's place is an `Inside` the test leaked.
+        let inside = unsafe { &*at.cast::<Inside>() };
+        let now = inside.now.fetch_add(1, Ordering::SeqCst) + 1;
+        inside.most.fetch_max(now, Ordering::SeqCst);
+        inside.made.fetch_add(1, Ordering::SeqCst);
+        switch_point();
+        inside.now.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// One thread at a time walks a column, and each walk is made. The CONTROL is the count of the
+    /// walks made. Turned red by a walk that takes no turn (`Session::walk_turn`), whose machine is
+    /// then inside two walks at once.
+    #[test]
+    fn two_threads_walk_a_column_one_at_a_time() {
+        every_schedule(|sim| {
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config());
+            let row = declared(&engine, "demo/d/turns");
+            let inside: &'static Inside = Box::leak(Box::default());
+            let (life, _) = counted_life();
+            // SAFETY: the `Inside` and the let-go are leaked, and the `Inside` is read through
+            // shared borrows.
+            unsafe {
+                let column = Column::new(
+                    core::ptr::NonNull::from(inside).cast::<core::ffi::c_void>(),
+                    walk_inside,
+                );
+                engine.attach_column(row, column, life)
+            }
+            .expect("a subscriber of the session holds a column");
+            scope(|threads| {
+                let _other = threads.spawn(|| engine.walk_column(row, Entry::GetEnd { tag: 1 }));
+                engine.walk_column(row, Entry::GetEnd { tag: 2 });
+            });
+            assert_eq!(inside.made.load(Ordering::SeqCst), 2, "CONTROL: both made");
+            assert_eq!(inside.most.load(Ordering::SeqCst), 1, "one at a time");
+        });
+    }
 }

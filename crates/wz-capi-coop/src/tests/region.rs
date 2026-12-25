@@ -683,21 +683,25 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
     assert_eq!(total.bytes, Some(BLOCK.last.load(Ordering::SeqCst)));
     let keys = bytes_of(c"session keys");
     assert_eq!(keys, caps::KEY_ARENA_BYTES);
-    // The links of the tables of cells are a row of their own, the transmit slots' among them.
-    let transmit = rows
-        .iter()
-        .find(|row| row.part == c"link transmit slots")
-        .map_or(0, |row| row.count);
-    assert!(
-        transmit > 0,
-        "CONTROL: the session's links have transmit slots"
-    );
-    let links = bytes_of(c"table links");
-    assert!(
-        links >= wz_session_core::byte_cells::LentByteCells::links_bytes(transmit),
-        "{links} bytes of links, the transmit slots' {transmit} among them"
-    );
     let place = |part: &core::ffi::CStr| rows.iter().position(|row| row.part == part);
+    // The links of the tables of cells are a row of their own, the transmit slots' among them
+    // where the arena lends the links their buffers.
+    #[cfg(wz_links_lent)]
+    {
+        let transmit = rows
+            .iter()
+            .find(|row| row.part == c"link transmit slots")
+            .map_or(0, |row| row.count);
+        assert!(
+            transmit > 0,
+            "CONTROL: the session's links have transmit slots"
+        );
+        let links = bytes_of(c"table links");
+        assert!(
+            links >= wz_session_core::byte_cells::LentByteCells::links_bytes(transmit),
+            "{links} bytes of links, the transmit slots' {transmit} among them"
+        );
+    }
     assert_eq!(
         place(c"session keys"),
         rows.iter()
@@ -705,7 +709,7 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
         "the keys are the block's last: {rows:?}"
     );
     assert!(
-        place(c"link transmit slots") < place(c"declared key expressions"),
+        place(c"engine rows") < place(c"declared key expressions"),
         "and the application's rows lie past the arena: {rows:?}"
     );
     assert_eq!(
@@ -726,6 +730,77 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
         tables > aligned,
         "{tables} bytes of tables, {aligned} of slack"
     );
+}
+
+/// A session keeps none of the rows its open reserved by, so its report lays them out again: one
+/// opened by the walk of its config reports what the region of the same config does, and one under a
+/// limit of its own the rows a plan under that limit lays out, which are not the build's. Turned red
+/// by a report laid out under the build's limits instead of the session's, or from another shape than
+/// the open's.
+#[cfg(feature = "memory-rows")]
+#[test]
+fn a_walked_sessions_report_is_of_the_rows_its_open_laid_out() {
+    use super::CatchAll;
+    use crate::arena::RegionSet;
+    use wz_session_core::session_memory::MemoryRow;
+
+    // Each session is of a world of its own, whose stand-in answers one.
+    let reported = |open: &dyn Fn(&Sim) -> EngineHold<IpEngine>| {
+        let sim = Sim::new(0x5eed_9e63);
+        let _router = sim.stand_in(CatchAll::None);
+        let mut rows: Vec<MemoryRow> = Vec::new();
+        open(&sim).memory_rows(&mut |row| rows.push(row));
+        rows
+    };
+    let walked = |sim: &Sim, config| {
+        IpEngine::open_made_in(
+            sim.ip_links(SESSION_HOST),
+            sim.clock(),
+            sim.entropy(),
+            config,
+            wz_session_core::policy::SessionPolicy::defaults(),
+            crate::OpenKeyIds::none(),
+            OpenStorage {
+                memory: &AllocatorMemory,
+                plan: PlanFrom::config(),
+            },
+        )
+        .expect("the session opens by its config")
+    };
+    let build = reported(&|sim| walked(sim, sim.config()));
+    assert_eq!(build, reported(&|sim| opened_in(sim, &AllocatorMemory)));
+
+    // The first moves a row where the arena lends the links their buffers, the second one of the
+    // peers' pools in every build.
+    let limits = super::entity_tables::lowered(|limits| {
+        limits.select_rx_pool_buffers(1)?;
+        limits.select_max_remote_decls(wz_session_core::limit_binding::Quota::at_most(2))
+    });
+    let own = reported(&|sim| walked(sim, sim.config().under(limits)));
+    assert_ne!(own, build, "CONTROL: the limit moves a row");
+    let plan = region_of(&Sim::new(0x5eed_9e63).config().under(limits))
+        .region_at(0)
+        .expect("a region of the shape")
+        .plan();
+    // The queues that lie apart from the block are the report's last row and not the arena's.
+    let in_arena = |part: &str| part != "program link queues";
+    let laid: Vec<_> = plan
+        .rows()
+        .filter(|row| in_arena(row.part()))
+        .map(|row| (row.part(), row.count, row.entry_bytes))
+        .collect();
+    let told: Vec<_> = own
+        .iter()
+        .map(|row| {
+            let part = row.part.to_str().expect("a part's name");
+            (part, row.count, row.entry_bytes)
+        })
+        .filter(|(part, ..)| in_arena(part))
+        // The state's row is the report's own.
+        .skip(1)
+        .take(laid.len())
+        .collect();
+    assert_eq!(told, laid);
 }
 
 /// What the state owns and its tasks reach by handles that count nothing (the planes of its gets,

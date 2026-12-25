@@ -1547,6 +1547,17 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     owner: &'static Owner,
     tag: u64,
 ) -> Result<usize, Refusal> {
+    ask_of_under(engine, keyexpr, owner, tag, None)
+}
+
+/// [`ask_of`], under `token` too where there is one.
+fn ask_of_under<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    owner: &'static Owner,
+    tag: u64,
+    token: Option<TokenRef>,
+) -> Result<usize, Refusal> {
     let owner = core::ptr::from_ref(owner)
         .cast_mut()
         .cast::<core::ffi::c_void>();
@@ -1563,7 +1574,7 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             &WireKey::literal(),
             wz_capi_port::GetOf::Query(query),
         ),
-        None,
+        token,
         callback,
     )
 }
@@ -1609,6 +1620,43 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
             [3],
             "its own owner's walk ends it"
         );
+    });
+}
+
+/// An owner's get asked under a program's token too, as a querier's get with a token is, ends by
+/// whichever cancels first, once, and the other then finds nothing of it. The CONTROL is the get
+/// of the owner's the token does not hold, open after the token's cancel. Turned red by an owner's
+/// get under a token whose row names no owner (`GetsPicked::Owner` passes it over), or by one its
+/// token does not hold.
+#[test]
+fn an_owners_get_under_a_token_ends_by_either_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let owner: &'static Owner = Box::leak(Box::default());
+        let (first, second) = (
+            CancellationToken::new().expect("a token place is free"),
+            CancellationToken::new().expect("a token place is free"),
+        );
+        let ended = || owner.ended.lock().unwrap().clone();
+        for (key, tag, token) in [("demo/g/a", 1, &first), ("demo/g/b", 2, &second)] {
+            assert_eq!(ask_of_under(&engine, key, owner, tag, under(token)), Ok(1));
+        }
+        first.cancel();
+        assert_eq!(
+            ended(),
+            [1],
+            "the token ended its get, and CONTROL: no other"
+        );
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
+        assert_eq!(ended(), [1, 2], "the owner the other");
+        assert_eq!(second.active(), 0, "whose link left its token");
+        second.cancel();
+        assert_eq!(ended(), [1, 2], "each once");
     });
 }
 

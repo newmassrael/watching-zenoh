@@ -674,6 +674,24 @@ sources = [
 ]
 
 [[requirement]]
+id = "B-KA-3"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+A node that has more than one link sends, on each of them and in each lease it stated, a KeepAlive
+or another message: what it sends on one link does not stand for a KeepAlive on another.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/transport/keepalive.rs` @ `/// data has been transmitted on the same link during the last keep alive interval.`',
+]
+issue = '''
+The definition asks for the KeepAlive with a SHOULD. The rule is a MUST here because a peer that
+receives nothing on a link for the lease closes it (B-LEASE-1).
+'''
+
+[[requirement]]
 id = "B-LEASE-1"
 strength = "MUST"
 kind = "dynamic"
