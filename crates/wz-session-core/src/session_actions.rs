@@ -10152,9 +10152,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "session-extshm")]
     pub fn shm_take_handoff_update(
         &self,
-    ) -> Option<Option<alloc::boxed::Box<dyn crate::extshm::ShmHandoff>>> {
+    ) -> Option<Option<alloc::sync::Arc<dyn crate::extshm::ShmHandoff>>> {
         // R3123 -- this link's, whichever link of the session asks.
         R::with_mutex_mut(&self.link.shm_rx, |slot| slot.take_update())
+    }
+
+    /// The means of acknowledging the shared-memory slices THIS link's peer sends, shared and left
+    /// with the link ([`ShmRxSlot::handoff`](crate::extshm::ShmRxSlot::handoff)): what the tables
+    /// that read this link's records acknowledge their slices through, beside a forwarder that
+    /// acknowledges the ones it reads through the link ([`Self::acknowledge_shm_slice`]).
+    #[cfg(feature = "session-extshm")]
+    pub fn shm_rx_handoff(&self) -> Option<alloc::sync::Arc<dyn crate::extshm::ShmHandoff>> {
+        R::with_mutex_mut(&self.link.shm_rx, |slot| slot.handoff())
     }
 
     #[cfg(feature = "action-trace")]
@@ -14182,16 +14191,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "codec-push"))]
         let _ = push_priority;
-        // A Request's and a Response's descriptors are read off the message; a build with neither
-        // routes nothing else here.
-        #[cfg(any(feature = "codec-request", feature = "codec-response"))]
+        #[cfg(feature = "codec-response")]
+        if let NetworkMessage::Response(response) = msg {
+            return self.open_shm_tx_response(response, reliable);
+        }
+        // A Request's descriptors are read off the message; a build without it routes nothing
+        // else here.
+        #[cfg(feature = "codec-request")]
         {
             let (descriptors, extensions, route): (
                 alloc::vec::Vec<&[u8]>,
                 &[wz_codecs::ext_entry::ExtEntryOwned<crate::wire::WireStorage>],
                 Priority,
             ) = match msg {
-                #[cfg(feature = "codec-request")]
                 NetworkMessage::Request(request) => match &request.body {
                     #[cfg(feature = "request-query")]
                     crate::wire::RequestOwnedVariant::CodecZenohQuery(query) => (
@@ -14201,21 +14213,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     ),
                     _ => return None,
                 },
-                #[cfg(feature = "codec-response")]
-                NetworkMessage::Response(response) => (
-                    crate::response_build::response_shm_descriptors(response),
-                    crate::held_list::HeldList::entries(&response.extensions).unwrap_or(&[]),
-                    crate::declare_ext_qos::read_response_qos(response).priority(),
-                ),
                 _ => return None,
             };
             self.shm_tx_over(descriptors, extensions, route, reliable)
         }
-        #[cfg(not(any(feature = "codec-request", feature = "codec-response")))]
+        #[cfg(not(feature = "codec-request"))]
         {
             let _ = (msg, reliable);
             None
         }
+    }
+
+    /// [`Self::open_shm_tx`] of a Response, read off the Response itself: what a sender that
+    /// answers with the Response and never wraps it in a message asks for
+    /// ([`Self::send_response_admitted`]).
+    #[cfg(all(
+        feature = "session-extshm",
+        feature = "codec-response",
+        feature = "alloc"
+    ))]
+    fn open_shm_tx_response(
+        &self,
+        response: &ResponseOwned,
+        reliable: bool,
+    ) -> Option<alloc::boxed::Box<dyn crate::extshm::ShmTxTransaction>> {
+        self.shm_tx_over(
+            crate::response_build::response_shm_descriptors(response),
+            crate::held_list::HeldList::entries(&response.extensions).unwrap_or(&[]),
+            crate::declare_ext_qos::read_response_qos(response).priority(),
+            reliable,
+        )
     }
 
     /// [`Self::open_shm_tx`] of a Push, read off the Push itself: what a sender that holds the
@@ -19262,7 +19289,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let Some(ns) = self.egress_namespace() {
             let _ = crate::namespace::apply_egress_response(ns, &mut response);
         }
-        self.dispatch_response(response, /*reliable=*/ true)
+        // A reply that is a buffer of shared memory is counted against the link's handoff before it
+        // leaves, as every message that names one is, and given back when it did not leave.
+        #[cfg(feature = "session-extshm")]
+        let transaction = self.open_shm_tx_response(&response, /*reliable=*/ true);
+        let sent = self.dispatch_response(response, /*reliable=*/ true);
+        #[cfg(feature = "session-extshm")]
+        if let (Ok(()), Some(transaction)) = (&sent, transaction) {
+            transaction.commit();
+        }
+        sent
     }
 
     /// R284 — encode + dispatch a session-layer `Close` frame

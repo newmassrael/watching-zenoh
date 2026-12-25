@@ -5891,6 +5891,17 @@ def shipped_target(decl: Mapping, platform: str) -> str:
     return found[0]
 
 
+def cargo_checked(cmd: list[str], env: dict[str, str]) -> tuple[int, str]:
+    """The exit of `cmd`, a cargo command whose words go on to standard error as it says them, and the
+    compiler's first error of them."""
+    import first_error  # noqa: PLC0415 -- an ABI's filing imports this module, and is keyed by all it reads
+
+    with subprocess.Popen(cmd, cwd=CRATES, env={**os.environ, **env}, stderr=subprocess.PIPE, encoding="utf-8",
+                          errors="replace") as cargo:
+        error = first_error.heard(cargo.stderr, sys.stderr)
+    return cargo.returncode, error
+
+
 def type_check(profiles: list[str], arches: list[str], forms: list[str], shipped: str | None = None) -> int:
     """`--type-check`: every check `type_check_commands` composes of each registered profile of
     `profiles` for each width of `arches` in each form of `forms`, or for the platform `shipped` in the
@@ -5914,6 +5925,7 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str], shipped
     if shipped is not None:
         targets, target_root = {shipped: shipped_target(decl, shipped)}, target_root / shipped
     failed = 0
+    errors: list[str] = []
     for name in profiles:
         plan = resolve_build(decl, "--profile", name)
         features = library_features(plan["features"], table)
@@ -5922,9 +5934,16 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str], shipped
                 for what, cmd, env in type_check_commands(features, plan["env"], plan["ext_env"], declared,
                                                           target, form, target_root):
                     trace(cmd)
-                    code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
+                    code, error = cargo_checked(cmd, env)
                     failed += code != 0
+                    if code != 0 and error:
+                        errors.append(error)
                     say(f"pico-type-check: {name} {arch} {form}: {what}: {'OK' if code == 0 else 'FAIL'}")
+    if errors:
+        import first_error  # noqa: PLC0415 -- as in `cargo_checked`
+
+        # Last, since bx carries only the last lines of the form this is run as (leg_forms.error_of).
+        say(first_error.told(errors[0]))
     return 1 if failed else 0
 
 
@@ -11292,6 +11311,13 @@ def selftest() -> int:
         expect("the split form of a preset's package is refused", False)
     except Refusal:
         pass
+
+    # Red if a type check that fails is told by cargo's word that something did, or its words do not go on.
+    words = "error[E0080]: evaluation panicked: too wide\n  --> w/src/lib.rs:2:9\nerror: could not compile `w` (lib)\n"
+    with contextlib.redirect_stderr(io.StringIO()) as went_on:
+        told = cargo_checked([sys.executable, "-c", "import sys; sys.stderr.write(sys.argv[1]); sys.exit(101)", words], {})
+    expect("a failed type check is told by the compiler's first error and its place", told == (
+        101, "error[E0080]: evaluation panicked: too wide --> w/src/lib.rs:2:9") and went_on.getvalue() == words)
 
     # A profile's type checks: each build of each library of the form, composed as its link is.
     root = pathlib.Path("/t")

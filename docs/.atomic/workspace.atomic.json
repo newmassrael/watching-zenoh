@@ -8534,6 +8534,148 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 7682": {
+      "decision_summary": "The table of red forms told the shipped library's red by \"could not compile wz-session-core (lib) due to 1 previous error\". That is cargo's word that there was an error and not which one. The error itself, error[E0080] at a file and line, stood above it in the output, and was found by building the form again.\n\nA form that is one cargo command is run by shape_runner.py, which says the first error again as its last line, because bx carries only the last lines of a unit in its results. The shipped library's form runs pico_windows_package.py instead, which handed cargo's output on and said no such line, so the reader was left with the last lines, where cargo's summary is.\n\nThe packager now reads cargo's output as it hands it on, and ends a failed check with the same last line, the first error and its place. The reader and the packager take the first error by one function, in first_error.py, which takes cargo's and rustc's summary lines only where a build says no other error.",
+      "changes_bullets": [
+        "scripts/lib/first_error.py is the one reading of a build's first error and its place, taken out of leg_forms.py",
+        "pico_windows_package.py --type-check-shipped ends a failed check with the line leg_forms.py reads a form's red from",
+        "bx.toml names first_error.py and shape_runner.py among the inputs of wz-config-write, whose program imports them"
+      ],
+      "verification_bullets": [
+        "first_error.py --selftest passes 7 cases: a summary line before or after the error, an output with the summary alone, and one without an error",
+        "pico_windows_package.py --selftest has a check that fails with an error, its place and cargo's summary, and is told by the first",
+        "The selftests of leg_forms.py and queue_forms.py exit 0, and land_preflight.py --tip exits 0 with every gate judged",
+        "Not run: --type-check-shipped itself over a red tree, and Layer C0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The reds of the shipped library already in the record keep the words they were told in until the forms are judged again"
+      ]
+    },
+    "Round 7683": {
+      "decision_summary": "A policy stated in a config is judged by its own row, in place. The door that states one policy used to copy the policies the config held, compose every policy again with the profile and the build under them, and put the copy back on success. The set of policies now answers for the one row whether what the resolution selects would hold, and keeps the bytes only when it does, so a refusal leaves the config as it was with nothing to put back. A profile still composes, as it moves every row.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/policy_document.rs, policy_binding.rs: a set admits one policy by the bytes of its name and value",
+        "crates/wz-capi-pico/src/config_policy.rs: the policy door states through it; the copy of the document and its composition are gone from that door",
+        "docs/size/steps/reloc-free.md, deploy/size-steps: the design and the sizes of the step"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico in the rich form, the config_policy, device_requires and session tests: 170 passed, 3 ignored",
+        "wz-session-core, the policy_document and policy_binding tests: 107 passed",
+        "a refused policy leaves the config byte for byte as it was; without the check of a build-bound row, and without the profile put back, a test fails",
+        "clippy with warnings denied of the crates touched and of wz-capi-c: passes",
+        "the four judged images against their merge base: flash and static RAM unchanged",
+        "the instructions of the door are not measured yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "measure the policy door's instructions at the opening of a second session"
+      ]
+    },
+    "Round 7684": {
+      "decision_summary": "The pico library compiles for 32-bit targets again. What a link's row holds of a peer's reply is no larger than what it holds of a query, on 32 and on 64 bits. The build's assertion now measures the whole of what is left in the row, and not the reply's part of it alone.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/network_message.rs: a body holds its timestamp's time by halves and needs no word for an encoding it has not; its accessors answer both as before",
+        "crates/wz-session-core/src/driver_loop.rs: a left Request's being kept is its tag, and the assertion measures the left record whole",
+        "the row's room was 8 bytes larger on 64 bits since the step before, which section 9.14 denies; it is back to what it was"
+      ],
+      "verification_bullets": [
+        "the tip is 7056f5263f6 over main 510842cba9a",
+        "the coordinator ran the shipped type check of linux-x86-glibc and windows-x86-msvc at that commit, rc 0 for both",
+        "cargo check of the wz-session-core library in the lend-only form, rc 0 for i686-unknown-linux-gnu and i686-pc-windows-msvc",
+        "sizes read by the compiler, RequestAsk and ReplyAsk: 80 and 84 on 32-bit Linux before, 80 and 88 on 32-bit Windows; 80 and 80 on both after, 152 and 144 on 64 bits",
+        "the left record whole: 120 and 128 before on the two, 116 and 120 after, as a query alone takes; on 64 bits 208 after",
+        "wz-session-core tests by name filter: 604 passed with all features; the lend-only form passed, rc 0",
+        "not measured: the size of the images; not run: clippy, the tests of wz-capi-coop, the static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Section 9.14 of docs/size/steps/session2-stack.md says the row's room did not grow in the step before; the next commit there corrects it."
+      ]
+    },
+    "Round 7685": {
+      "decision_summary": "A slot added to a table is the row's as it is added, and a new key's number is searched for among the rows only once numbers are made again (replacement ODT, step 3 of 4). The slot was hung on the free list to be taken off it in the next call, and each declaration walked the key rows for a number no row could hold. A let go asks once what of the deadline moved: the third to twelve instructions 37 cells gained with steps 1 and 2 were a second compare of the same words.",
+      "changes_bullets": [
+        "slot_map::add_span_slot hands out the slot it adds, live at the table's floor; SessionTables keeps whether key numbers are made again, and searches the rows only then",
+        "CoreGuard::letting_go writes the deadline where it moved, and the verdicts alone where they alone moved, with neither compared twice",
+        "deleted: slot_map::add_free_span_slot, CoreGuard::let_go_unmoved; SlotMap::lend_for_insert is no longer public",
+        "the ODT-3 row of the size register holds what steps 1 and 2 read, and this step's four images"
+      ],
+      "verification_bullets": [
+        "on the merge with main: wz-session-core slot map, table, pubsub, query and chain tests 441 passed; wz-capi-coop with listen,group,liveliness,queryable: let go, filter, plain put, matching, declare and congestion tests 221 passed",
+        "before the merge: wz-capi-coop in the library's form, 123 passed",
+        "clippy exit 0: wz-session-core by default and with no allocator, wz-capi-coop with every feature and in two forms without defaults, wz-capi-pico by default",
+        "against 640dc3a1101: nostd -128, pdef -80, api -64, ship -128, RAM 0; land_preflight --tip: exit 0",
+        "the instructions of a declaration are an estimate, not measured on this change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "step 4 of ODT: the door's four layers as one body, with the facts of a key read once",
+        "several declarations written under one take, over the split of the open's place"
+      ]
+    },
+    "Round 7686": {
+      "decision_summary": "The last line of a red leg is all an after-landing set keeps of it. The nineteen legs red in the first turn said which leg and not which test, since that turn asked two minutes before the landing that made a leg's line give way to its cause. Read against what cargo prints, that reader still lost four: a panic of a thread the test started did not name the test, one a passing test let through was taken for the reason, a test program that died was said by how to run it again, and a remark before the legs stood for the leg that failed. The one reader now tells a failed test's own output by the harness's line over it.",
+      "changes_bullets": [
+        "scripts/lib/leg_words.py: RedReader names the failed test beside its first error, the signal a test program died by, and takes a leg said to fail before what was remarked earlier"
+      ],
+      "verification_bullets": [
+        "runci_plan.py --selftest: 113 cases, exit 0, seven texts added to the case that reads a run's last line; the static gates a branch runs before it lands: exit 0",
+        "the texts are in the form cargo prints; no red leg was run to make them"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The red legs of the turn at 3760d87aed0 are read for their tests' names, and what is still said without one is owed here"
+      ]
+    },
+    "Round 7687": {
+      "decision_summary": "A test of the cooperative engine waited for the reason this end's Close carries where a handshake it refused had ended, and the engine has told since e77f46e5b2a which answer it refused: a message out of the handshake's step, or an InitAck past the sizes offered. The engine's answer is the promise, since zenoh-pico's open tells the two apart by its code: _Z_ERR_MESSAGE_UNEXPECTED (-117) for the first and _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION (-101) for the second. The test was red on main under --all-features and is brought to that promise.",
+      "changes_bullets": [
+        "an_open_this_end_refused_the_handshake_of_is_over_at_once names the end of each of its cases: a Put is MessageRefused, a wider InitAck is SizesRefused, and the endpoint nobody listens at stays the link's refusal.",
+        "No library code changes."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib tests::receive_table::: 6 passed; clippy --all-features --all-targets -D warnings exits 0.",
+        "The codes were read in vendor/zenoh-pico/src/transport/unicast/transport.c at lines 117, 127 to 140 and 216.",
+        "Not run here: the other tests of the crate, whose change this is not."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7688": {
+      "decision_summary": "Acknowledge a buffer of shared memory to the link that brought it, and count a buffer sent as a reply",
+      "changes_bullets": [
+        "A node that routes acknowledges each buffer it reads to the face it came from, where it acknowledged none and the sender kept every buffer for the life of its link",
+        "A buffer that came in on a second link of one peer is acknowledged on that link's own counters, where the first link's were lowered",
+        "A reply that is a buffer is counted against its link's handoff before it leaves and given back where it does not leave, where the asker lowered a counter that never counted it",
+        "A leg of the session core runs the staged replies in a build without session slots, which no leg compiled"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features: the routed, the shared-memory and the joined-link tests pass, 10 on the merged tip and 36 before the merge; the joined-link and the routed tests failed before the fix",
+        "wz-session-core: the staged replies of the new leg 9 passed, the handoff's own tests 4 passed",
+        "clippy with warnings denied: wz-session-core and wz-capi-coop with all features and in their legs' forms, wz-runtime-tokio with all features"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
