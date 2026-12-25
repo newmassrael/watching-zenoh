@@ -91,8 +91,8 @@ fn a_connection_whose_handshake_fails_is_told_why_before_it_is_closed() {
 
 /// A session told to listen on a group whose locator names no interface is refused with the code
 /// zenoh-pico's listen answers a locator it has no link for. The CONTROL is the same group with an
-/// interface named, which is past that judgement: its open asks the program for the link, which
-/// these streams refuse. Turned red by a library whose sessions open at zenoh's value, which asks
+/// interface named, which is past that judgement: its open asks the program for the link, and the
+/// program refuses every group. Turned red by a library whose sessions open at zenoh's value, which asks
 /// for a link of the first group too.
 #[cfg(feature = "multicast-transport")]
 #[test]
@@ -103,11 +103,12 @@ fn a_group_to_listen_on_that_names_no_interface_is_no_link() {
     let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
+    streams.refuse_groups();
     let refused = |group| {
         // SAFETY: a fresh config, which the open consumes.
         unsafe { streams.open_with(&world, &mut peer(), &[(Z_CONFIG_LISTEN_KEY, group)]) }
             .err()
-            .expect("no session of these streams joins a group")
+            .expect("the program refuses every group")
     };
     assert_eq!(
         refused(c"udp/224.0.0.224:7447"),
