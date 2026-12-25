@@ -1288,12 +1288,37 @@ said of all the rest. `PolicySet::admit` asks the two questions of the one row b
 a refusal has nothing to put back and the config stays as it was byte for byte.
 
 A profile states limits as well, which the key ids of a document are counted against, so
-`zext_config_set_profile` still composes; it does so where the statements lie, and puts back the
-profile that was named, one word.
+`zext_config_set_profile` still composes, until 7.3.8; it does so where the statements lie, and
+puts back the profile that was named, one word.
 
 One answer moves: a policy that is no UTF-8 beside a null value is `Z_ERR_NULL`, where the policy
 was judged first and answered `Z_ERR_CONFIG_INVALID_VALUE`. The expected gain is 880 of the call (E),
 in the prepare of every session.
+
+#### 7.3.8 A document judged as it is read, a profile when it is built (OD-3)
+
+At `759a5e3106c` a session's prepare under a profile whose document states a dictionary spends
+3,307 in `compose_snapshots`, in three calls (M): the profile's door, the document's and the open.
+In the plain cell the document's door alone composes, 331 (M). The composition writes both
+snapshots whole, and a door reads one answer of it: whether anything was refused. What it can
+still refuse, once each statement was judged by its own row, is two things.
+
+| what a door asked the composition | who answers now |
+|---|---|
+| is each policy and each limit of the text one the open selects | the reader, by the row it found the name in: `PolicySet::admit_once`, `LimitSet::admit` |
+| does the build have each value the profile states, and only a session's limits | the build: `Profile::composes`, a constant of the profile's row |
+| are the document's key ids within `MAX_SHARED_KEY_IDS` | `PlacedLayers::max_shared_key_ids`: that limit of the document, else of the profile, else the base's |
+
+- The first document a config is handed is read where the config holds it, and a refusal empties
+  the rows. What the config held was taken out of it and put back, and there is nothing to take
+  out before the first. A second document still sets the first aside, in a frame of its own.
+- The bodies that go: `resolve_snapshots` in the two doors, `DocumentRows::check_key_ids` with its
+  second judgement at the open, `PolicySet::state_once`, and `LimitSet::state` from every image.
+
+One answer moves: a document with two faults, a statement the build refuses and a `zext/e2e` of a
+shape this form does not take, is `Z_ERR_CONFIG_INVALID_VALUE`, where the second was judged first
+and answered `ZEXT_ERR_UNSUPPORTED`. The expected gain is about 640 of the document's 3,245 in the
+plain cell and 2,200 under a profile (E). What is left of the composition is the open's.
 
 ### 7.4 The rest of the cell, by owner
 
