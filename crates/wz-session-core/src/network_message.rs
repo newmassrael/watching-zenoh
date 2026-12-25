@@ -1675,29 +1675,113 @@ pub(crate) enum PublicationBody<'a, 'f> {
 }
 
 /// The fields of a Put or a Del read where its frame lies, before its key is known: what the
-/// delivery of a Push, of a Request that carries one, and of a Reply hands of its body. The
-/// attachment and the source info are the entries the body's view kept as its read decoded the
-/// chain, so no chain is walked again; the source info is decoded by its delivery, under the
-/// feature that delivery reads it under.
+/// delivery of a Push, of a Request that carries one, and of a Reply hands of its body, and what a
+/// reply left past its read holds. Each is a value of its own or a range of the frame, so the view
+/// may go once this is read. The attachment and the source info are the entries the body's view
+/// kept as its read decoded the chain, so no chain is walked again; the source info is decoded by
+/// its delivery, under the feature that delivery reads it under.
 #[cfg(all(
     feature = "storage-profile",
     any(
         feature = "pubsub-put",
         feature = "pubsub-delete",
-        feature = "query-reply"
+        feature = "query-reply",
+        feature = "codec-response"
     )
 ))]
 #[cfg_attr(
     not(any(feature = "rx-push", feature = "rx-response")),
     allow(dead_code)
 )]
-pub(crate) struct LentBody<'s, 'f> {
-    pub(crate) kind: crate::sample_kind::SampleKind,
-    pub(crate) payload: &'f [u8],
-    pub(crate) timestamp: Option<&'s wz_codecs::timestamp::Timestamp<'f>>,
-    pub(crate) encoding: Option<&'s wz_codecs::encoding::Encoding<'f>>,
+#[derive(Debug)]
+pub(crate) struct LentBody<'f> {
+    /// The payload of a Put; `None` for a Del, which has none ([`Self::kind`]).
+    payload: Option<&'f [u8]>,
+    pub(crate) timestamp: Option<crate::reply_stage::TimestampParts<'f>>,
+    /// The encoding's id word and its schema's bytes.
+    pub(crate) encoding: Option<(u32, Option<&'f [u8]>)>,
     pub(crate) attachment: Option<&'f [u8]>,
-    pub(crate) source_info: Option<&'s wz_codecs::ext_entry::ExtEntryView<'f>>,
+    /// The body of the source-info entry.
+    pub(crate) source_info: Option<&'f [u8]>,
+}
+
+#[cfg(all(
+    feature = "storage-profile",
+    any(
+        feature = "pubsub-put",
+        feature = "pubsub-delete",
+        feature = "query-reply",
+        feature = "codec-response"
+    )
+))]
+#[cfg_attr(
+    not(any(feature = "rx-push", feature = "rx-response")),
+    allow(dead_code)
+)]
+impl<'f> LentBody<'f> {
+    /// A body of a payload and its encoding alone, as an error reply's is.
+    #[cfg(feature = "codec-response")]
+    pub(crate) const fn plain(
+        payload: &'f [u8],
+        encoding: Option<(u32, Option<&'f [u8]>)>,
+    ) -> Self {
+        Self {
+            payload: Some(payload),
+            timestamp: None,
+            encoding,
+            attachment: None,
+            source_info: None,
+        }
+    }
+
+    /// Whether it is a Put's or a Del's.
+    pub(crate) fn kind(&self) -> crate::sample_kind::SampleKind {
+        match self.payload {
+            Some(_) => crate::sample_kind::SampleKind::Put,
+            None => crate::sample_kind::SampleKind::Del,
+        }
+    }
+
+    /// The payload, empty for a Del.
+    pub(crate) fn payload(&self) -> &'f [u8] {
+        self.payload.unwrap_or_default()
+    }
+}
+
+/// An encoding read where its frame lies, as the id word and the schema bytes a lent body carries.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "pubsub-encoding", feature = "codec-response")
+))]
+#[cfg_attr(
+    not(any(feature = "rx-push", feature = "rx-response")),
+    allow(dead_code)
+)]
+pub(crate) fn encoding_parts<'f>(
+    encoding: &wz_codecs::encoding::Encoding<'f>,
+) -> (u32, Option<&'f [u8]>) {
+    (
+        encoding.packed_id,
+        encoding
+            .schema
+            .as_option()
+            .map(|schema| schema.into_inner().as_slice()),
+    )
+}
+
+/// A timestamp read where its frame lies, as its parts.
+#[cfg(all(feature = "storage-profile", feature = "pubsub-timestamp"))]
+#[cfg_attr(
+    not(any(feature = "rx-push", feature = "rx-response")),
+    allow(dead_code)
+)]
+fn timestamp_parts<'f>(
+    timestamp: &wz_codecs::timestamp::Timestamp<'f>,
+) -> crate::reply_stage::TimestampParts<'f> {
+    crate::reply_stage::TimestampParts {
+        time: timestamp.time,
+        zid: timestamp.zid.into_inner().as_slice(),
+    }
 }
 
 #[cfg(all(
@@ -1718,7 +1802,8 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
     // Out of line where a reply's delivery reads a body too, so both share one; with a
     // publication's alone the compiler places it, as it did that delivery's own reading.
     #[cfg_attr(feature = "codec-response", inline(never))]
-    pub(crate) fn lent(self) -> Result<Option<LentBody<'a, 'f>>, ()> {
+    pub(crate) fn lent(self) -> Result<Option<LentBody<'f>>, ()> {
+        use crate::ext_view::ExtEntryBytes;
         match self {
             #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
             Self::Put(put) => {
@@ -1728,14 +1813,13 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                     return Err(());
                 };
                 Ok(Some(LentBody {
-                    kind: crate::sample_kind::SampleKind::Put,
-                    payload: payload.into_inner().as_slice(),
+                    payload: Some(payload.into_inner().as_slice()),
                     #[cfg(feature = "pubsub-timestamp")]
-                    timestamp: put.timestamp.as_option(),
+                    timestamp: put.timestamp.as_option().map(timestamp_parts),
                     #[cfg(not(feature = "pubsub-timestamp"))]
                     timestamp: None,
                     #[cfg(feature = "pubsub-encoding")]
-                    encoding: put.encoding.as_option(),
+                    encoding: put.encoding.as_option().map(encoding_parts),
                     #[cfg(not(feature = "pubsub-encoding"))]
                     encoding: None,
                     #[cfg(feature = "pubsub-attachment")]
@@ -1747,15 +1831,17 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                     ),
                     #[cfg(not(feature = "pubsub-attachment"))]
                     attachment: None,
-                    source_info: put.source_info.as_option(),
+                    source_info: put
+                        .source_info
+                        .as_option()
+                        .and_then(ExtEntryBytes::plain_zbuf_in),
                 }))
             }
             #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
             Self::Del(del) => Ok(Some(LentBody {
-                kind: crate::sample_kind::SampleKind::Del,
-                payload: &[],
+                payload: None,
                 #[cfg(feature = "pubsub-timestamp")]
-                timestamp: del.timestamp.as_option(),
+                timestamp: del.timestamp.as_option().map(timestamp_parts),
                 #[cfg(not(feature = "pubsub-timestamp"))]
                 timestamp: None,
                 // Encoding is Put-only on the wire.
@@ -1767,7 +1853,10 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                 ),
                 #[cfg(not(feature = "pubsub-attachment"))]
                 attachment: None,
-                source_info: del.source_info.as_option(),
+                source_info: del
+                    .source_info
+                    .as_option()
+                    .and_then(ExtEntryBytes::plain_zbuf_in),
             })),
             Self::Other => Ok(None),
         }

@@ -46,9 +46,8 @@ use wz_codecs::reply::ReplyViewVariant;
 use super::{Reach, ReplyRegistry};
 use crate::bounded::Storage;
 use crate::driver_loop::{InPlaceRecord, OwedToProjection};
-use crate::network_message::ResponseRead;
+use crate::network_message::{encoding_parts, LentBody, ResponseRead};
 use crate::reply_sink::{ReplyKind, ReplyRef, ReplySink};
-use crate::reply_stage::TimestampParts;
 use crate::wireexpr_resolve::{
     resolve_viewed_parts_held_over, KeyexprBuf, KeyexprPastBound, MappingSpaces, OwnSpace,
     ViewedParts,
@@ -79,15 +78,9 @@ impl LentReply<'_> {
 pub(crate) struct ReplyAsk<'f> {
     rid: crate::wire_id::RequestId,
     key: ViewedParts<'f>,
-    kind: ReplyKind,
-    payload: &'f [u8],
-    /// The value's encoding for a Put, the error's for an Err, none for a Del.
-    encoding: Option<(u32, Option<&'f [u8]>)>,
-    attachment: Option<&'f [u8]>,
-    /// The source the body names, under the gate the owned path reads it under
-    /// (`reply-source-info`).
-    source_info: Option<crate::sample::SourceRef<'f>>,
-    timestamp: Option<TimestampParts<'f>>,
+    /// Whether it is an error, whose payload and encoding are the body's.
+    error: bool,
+    body: LentBody<'f>,
     /// The body of the responder entry, read as the reply is handed.
     responder: Option<&'f [u8]>,
     qos: Option<crate::sample::QosLevel>,
@@ -114,12 +107,8 @@ impl<'f> ReplyAsk<'f> {
         Self {
             rid: view.request_id,
             key: ViewedParts::of(&view.keyexpr.body),
-            kind: ReplyKind::Err,
-            payload: &[],
-            encoding: None,
-            attachment: None,
-            source_info: None,
-            timestamp: None,
+            error: true,
+            body: LentBody::plain(&[], None),
             responder: None,
             qos: None,
         }
@@ -154,8 +143,10 @@ impl<'f> ReplyAsk<'f> {
             )))]
             ResponseViewVariant::CodecZenohReply(_) => return Ok(false),
             ResponseViewVariant::CodecZenohErr(err) => {
-                self.payload = err.payload.into_inner().as_slice();
-                self.encoding = err.encoding.as_option().map(encoding_parts);
+                self.body = LentBody::plain(
+                    err.payload.into_inner().as_slice(),
+                    err.encoding.as_option().map(encoding_parts),
+                );
             }
             ResponseViewVariant::Default { .. } => return Ok(false),
         }
@@ -189,22 +180,8 @@ impl<'f> ReplyAsk<'f> {
         let Some(body) = body.lent().map_err(|()| OwedToProjection)? else {
             return Ok(false);
         };
-        self.kind = match body.kind {
-            crate::sample_kind::SampleKind::Del => ReplyKind::Del,
-            _ => ReplyKind::Put,
-        };
-        self.payload = body.payload;
-        self.encoding = body.encoding.map(encoding_parts);
-        self.attachment = body.attachment;
-        #[cfg(feature = "reply-source-info")]
-        {
-            // What it names is checked as it is read, and lies in the frame.
-            self.source_info = crate::sample::source_info_of_entry(body.source_info);
-        }
-        self.timestamp = body.timestamp.map(|ts| TimestampParts {
-            time: ts.time,
-            zid: ts.zid.into_inner().as_slice(),
-        });
+        self.error = false;
+        self.body = body;
         Ok(true)
     }
 
@@ -217,7 +194,7 @@ impl<'f> ReplyAsk<'f> {
     /// Whether it tells an error.
     #[cfg(wz_asked_replies)]
     pub(crate) fn tells_error(&self) -> bool {
-        self.kind == ReplyKind::Err
+        self.error
     }
 
     /// The reply as the record a get's sink is handed, under the key `spaces` names, composed in
@@ -243,29 +220,26 @@ impl<'f> ReplyAsk<'f> {
             // (upstream's routing does) sends its `Timeout` with no key expression at all, and
             // the error is what the asker is waiting on. It is delivered with none, as the owned
             // path delivers it.
-            Ok(None) if self.kind == ReplyKind::Err => ("", None),
+            Ok(None) if self.error => ("", None),
             Ok(None) => return Ok(None),
             Err(KeyexprPastBound) => return not_lent(),
         };
         Ok(Some(LentReply(self.named(keyexpr, held))))
     }
 
-    /// The reply with its key owned: what one whose key is past the bounded buffer is delivered as
+    /// The key `spaces` names, owned: of a reply whose key is past the bounded buffer
     /// ([`Self::lent`]). `None` for a key no space holds.
     #[cfg(all(wz_asked_replies, feature = "alloc", not(feature = "rx-lent-only")))]
-    fn project<PS: Storage, OS: Storage>(
+    fn key_owned<PS: Storage, OS: Storage>(
         &self,
         spaces: MappingSpaces<'_, PS, OS>,
-    ) -> Option<super::InboundReply> {
+    ) -> Option<alloc::string::String> {
         let ViewedParts {
             id,
             suffix,
             senders,
         } = self.key;
-        let keyexpr = crate::wireexpr_resolve::resolve_parts_in(senders, id, suffix, spaces)?;
-        Some(super::InboundReply::from_record(
-            &self.named(&keyexpr, None),
-        ))
+        crate::wireexpr_resolve::resolve_parts_in(senders, id, suffix, spaces)
     }
 
     /// The record of the reply under `keyexpr`. A Response is read in place only off a link, so it
@@ -279,19 +253,30 @@ impl<'f> ReplyAsk<'f> {
     where
         'f: 'r,
     {
+        let body = &self.body;
+        let kind = match body.kind() {
+            _ if self.error => ReplyKind::Err,
+            crate::sample_kind::SampleKind::Del => ReplyKind::Del,
+            _ => ReplyKind::Put,
+        };
+        // Read under the gate the owned path reads it under.
+        #[cfg(feature = "reply-source-info")]
+        let source_info = body.source_info.and_then(crate::sample::SourceRef::read);
+        #[cfg(not(feature = "reply-source-info"))]
+        let source_info = None;
         ReplyRef {
             held,
-            encoding: self
+            encoding: body
                 .encoding
                 .map(|(id, schema)| (id, schema.map(crate::byte_run::ReplyRun::of))),
-            attachment: self.attachment.map(crate::byte_run::ReplyRun::of),
-            source_info: self.source_info,
-            timestamp: self.timestamp,
+            attachment: body.attachment.map(crate::byte_run::ReplyRun::of),
+            source_info,
+            timestamp: body.timestamp,
             responder: self.responder.and_then(super::decode_responder_ext_body),
             qos: self.qos,
             #[cfg(feature = "pubsub-ts-stack")]
             routed: true,
-            ..ReplyRef::new(self.rid, keyexpr, self.kind, self.payload)
+            ..ReplyRef::new(self.rid, keyexpr, kind, body.payload())
         }
     }
 }
@@ -309,18 +294,6 @@ fn not_lent<'r>() -> LentResponse<'r> {
     {
         Ok(None)
     }
-}
-
-/// An encoding read where its frame lies, as the id word and the schema bytes a lent reply
-/// carries.
-fn encoding_parts<'r>(encoding: &wz_codecs::encoding::Encoding<'r>) -> (u32, Option<&'r [u8]>) {
-    (
-        encoding.packed_id,
-        encoding
-            .schema
-            .as_option()
-            .map(|schema| schema.into_inner().as_slice()),
-    )
 }
 
 impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
@@ -390,7 +363,8 @@ impl super::ReplyReceive {
     ) -> Option<super::InboundReply> {
         #[cfg(all(wz_asked_replies, not(feature = "rx-lent-only")))]
         if let Some(ask) = record.reply_ask() {
-            return ask.project(spaces);
+            let keyexpr = ask.key_owned(spaces)?;
+            return Some(super::InboundReply::from_record(&ask.named(&keyexpr, None)));
         }
         self.project_response(record.response()?, spaces)
     }
@@ -590,7 +564,7 @@ mod tests {
 
     /// What a caller that hands the reply to its get itself hands of `read` where the record holds
     /// what it says and no view of it: as the lent path does, its owned projection included. Turned
-    /// red by a part `ReplyAsk::of` leaves behind, or a key past the room that `ReplyAsk::project`
+    /// red by a part `ReplyAsk::of` leaves behind, or a key past the room that `ReplyAsk::key_owned`
     /// reads otherwise.
     #[cfg(wz_asked_replies)]
     fn handed_apart(read: &ResponseRead<'_>, peer: &HashMap<u64, String>) -> Vec<Seen> {
