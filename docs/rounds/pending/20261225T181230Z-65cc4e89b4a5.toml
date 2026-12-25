@@ -1,0 +1,30 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A step that was told only of a mark had a wait and a loop of its own, step_asks and turn_marked, beside
+the pump and the wait every other read uses. Every step now waits by the one wait and turns its rows in
+the pump's one loop, which passes the rows no mark names. The look a turning step was made by is left to
+the steps after it until the earliest due of what it turned. Beside it, zp_read asked for a single read
+handed out every message one read of the link had brought; it now takes one packet. zenoh-pico answers
+such a read with an error and hands nothing, so the two differ here on purpose.
+'''
+changes = '''
+- engine/direct.rs: step_asks, turn_marked and nine more bodies are gone, 198 product lines fewer
+- links_tell asks the links' stack which rows hold input where a step waits for nothing
+- zp_read with single_read hands out one packet; the rows after it keep their input for the next read
+- in a build with threads the flag of a single read is ignored, as the reader's thread reads
+- one-read.md 6.1 and the register row one-read-5b carry what went and what 5c and 5d still owe
+'''
+verification = '''
+- wz-capi-coop: step 91 pass with the step's features, app_step 22 pass with --all-features
+- wz-capi-coop --all-features listen, quiet_read, direct_receive, group, read_task, owners: 681 pass, 1 fails
+- The one that fails is an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write, attributed to a8f80274054
+- wz-capi-pico session_check: 9 pass in one thread; it failed with [3, 3, 3] for [1, 2, 3] before the fix
+- wz-session-core group_step: 23 pass
+- clippy -D warnings, rc 0: wz-capi-coop in four forms, wz-capi-pico in three, wz-capi-port, wz-session-core --all-features
+- size-verdict.sh rc 1: nostd +144 (the single read), pdef -16, api -16, ship +96, RAM 0
+- Not measured: instructions and L1 misses of a message
+'''
+carry = '''
+- 5c and 5d of one-read, which owe pdef 96 and api 144 and write the pump and its wait again
+- the instructions and L1 misses of a message on the measurement host
+'''
