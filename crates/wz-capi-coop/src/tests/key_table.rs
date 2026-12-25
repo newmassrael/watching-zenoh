@@ -15,12 +15,8 @@ use wz_session_core::named_key::NamedKey;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::wire_id::ExprId;
 
-#[cfg(wz_push_runs)]
-use super::push_runs::{hear, repeats, Heard};
 use super::sim::{Sim, SimEngine, StandIn};
 use super::CatchAll;
-#[cfg(wz_push_runs)]
-use super::Command;
 
 /// The world's seed: the test turns one world.
 const SEED: u64 = 0x6b74;
@@ -106,18 +102,11 @@ fn a_put_names_a_listed_key_by_the_tables_id_on_a_link_that_agreed_the_table() {
     assert_eq!(heard, key, "the router reads the key it was sent");
 }
 
-/// Pushes named by ids of the build's table that take turns have each key told once, and then are handed
-/// with none told again, as many as the names a link's read keeps, each heard on the key the table gives
-/// its id: a subscriber more on one of them has every key told anew and reaches both rows, and once it is
-/// gone the names stand as before. An id its peer declares another key is read by that one from there
-/// on. The CONTROL is that each was handed as a repeat. Red on an id of the table told at each message, on a name kept past a move of the rows or past a declaration, and on a
-/// row read at another's place.
+/// The ids of the build's table take turns with each key told once
+/// (`push_runs::listed_ids_take_turns`). The CONTROL is that a run that names a table was built with it.
 #[cfg(wz_push_runs)]
 #[test]
 fn the_tables_ids_take_turns_with_each_key_told_once() {
-    /// The row that heard each Push and the key it heard it on, in order.
-    type Told = Vec<(u8, String)>;
-    use std::sync::atomic::Ordering;
     const TURNS: usize = 14;
     let table = &wz_session_core::static_key_ids::BUILT;
     let given = std::env::var_os("WZ_STATIC_KEY_IDS").is_some();
@@ -138,68 +127,5 @@ fn the_tables_ids_take_turns_with_each_key_told_once() {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open_ip(sim.config());
-    let heard = Heard::default();
-    // The row each key reaches is not the first, so a place read wrong is another's.
-    hear(&engine, &heard, b'z', "demo/none");
-    hear(&engine, &heard, b'a', "built/**");
-    hear(&engine, &heard, b'd', "demo/d");
-    let kept = ids[0].1;
-    router.send(Command::PushBatch(kept, 2));
-    sim.reads_until(&engine, "the first two", || {
-        heard.lock().unwrap().len() == 2
-    });
-    let mut told = vec![(b'a', kept.to_owned()); 2];
-    let turn = |told: &mut Told, rows: &dyn Fn(ExprId, &str) -> Told| {
-        let named = engine.takes.keys_named.load(Ordering::SeqCst);
-        let before = repeats(&engine);
-        router.send(Command::PushNamed(
-            ids.iter().map(|(id, _)| (*id, None)).collect(),
-        ));
-        for (id, key) in &ids {
-            told.extend(rows(*id, key));
-        }
-        sim.reads_until(&engine, "the frame", || {
-            heard.lock().unwrap().len() >= told.len()
-        });
-        let each: Vec<_> = heard
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(row, key, _)| (*row, key.clone()))
-            .collect();
-        assert_eq!(each, *told);
-        assert_eq!(repeats(&engine) - before, ids.len(), "CONTROL: repeats");
-        engine.takes.keys_named.load(Ordering::SeqCst) - named
-    };
-    let alone = |_: ExprId, key: &str| vec![(b'a', key.to_owned())];
-    let (second, both) = (ids[1].0, ids[1].1);
-    assert_eq!(turn(&mut told, &alone), TURNS, "each is told");
-    assert_eq!(turn(&mut told, &alone), 0, "each is known");
-    let more = hear(&engine, &heard, b'b', both);
-    let two = |id: ExprId, key: &str| {
-        let rows: &[u8] = if id == second { b"ab" } else { b"a" };
-        rows.iter().map(|row| (*row, key.to_owned())).collect()
-    };
-    // A list of the rows is asked again for the first key's by its name kept, the session for none.
-    let moved = TURNS - usize::from(cfg!(wz_pushes_apart));
-    assert_eq!(turn(&mut told, &two), moved, "the rows moved");
-    let _ = engine.undeclare_entity(more);
-    assert_eq!(turn(&mut told, &alone), moved, "and moved again");
-    assert_eq!(turn(&mut told, &alone), 0, "each is known");
-    router.send(Command::DeclareKeyexpr(second, "demo/d"));
-    let other = |id: ExprId, key: &str| {
-        if id == second {
-            vec![(b'd', "demo/d".to_owned())]
-        } else {
-            alone(id, key)
-        }
-    };
-    let declared = turn(&mut told, &other);
-    assert_eq!(declared, TURNS, "a declaration may name any of them anew");
-    let again = if cfg!(wz_pushes_apart) { 0 } else { 1 };
-    assert_eq!(
-        turn(&mut told, &other),
-        again,
-        "a declared id is read by its plan"
-    );
+    super::push_runs::listed_ids_take_turns(&sim, &router, &engine, &ids, "built/**");
 }
