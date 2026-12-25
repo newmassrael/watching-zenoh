@@ -1749,10 +1749,11 @@ GRAPH_INVOCATION: dict[str, re.Pattern[str]] = {
     # Only `scripts/build-sce.sh` builds a package of SCE's workspace, and
     # `sce_codegen_ensure` and `sce_codegen_take` are the doors that run it. A CALL begins its line: the
     # library that defines the doors is sourced by lanes that never ask for the
-    # generator, and its definitions and its own call of the script do not.
+    # generator, and its definitions, its own call of the script and one door's
+    # call of the other, whose label is a variable, do not.
     "sce": re.compile(
         r"^\s*(?:(?:-\s+)?run:\s*)?"
-        r"(?:sce_codegen_(?:ensure\s+\"|take\s+[a-z])|bash\s+scripts/build-sce\.sh\b)", re.M),
+        r"(?:sce_codegen_(?:ensure\s+\"[A-Za-z]|take\s+[a-z])|bash\s+scripts/build-sce\.sh\b)", re.M),
 }
 
 
@@ -2333,6 +2334,7 @@ def selftest() -> int:
         ("sce_codegen_take regen-codegen || exit 1\n", True),
         ("sce_codegen_ensure() {\n", False),
         ("sce_codegen_take() {\n", False),
+        ('    sce_codegen_ensure "$label" || {\n', False),
         ("    if ! (set -o pipefail; bash scripts/build-sce.sh 2>&1); then\n", False),
         ('    echo "  run: bash scripts/build-sce.sh" >&2\n', False),
     ]:
