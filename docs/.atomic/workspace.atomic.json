@@ -5320,6 +5320,26 @@
         "Two quic listeners at one address on port 0, each with material of its own, both take the first's: they are told apart by address alone.",
         "That a link really closes when its peer's certificate expires is held by the wire test and the clock an endpoint gives its link, not over the public open."
       ]
+    },
+    "Round 7532": {
+      "decision_summary": "A group join waited for with no deadline is no longer given up by the open's listen retry",
+      "changes_bullets": [
+        "A group's join under way, opened with an endless open timeout, was given up where the listen retry's 60 s ended, and the session closed (Err(Closed)) with its stack still to answer. Since 04091acb2c3 the retry's end bounds each dial, and a group's face is a dial role whose retry is the listen persistence. The retry now paces a group's joins and starts none past its end, and each join under way has the open's timeout from its report (`UnicastLink::own_dial_time`, asked by `make_group_face`).",
+        "The late-host dial test opened with a retry of 1 ms, which ends before its second try. A connect retry bounds the whole dial since 04091acb2c3, as zenoh's connect timeout does, so the test's time was stale: it states 5 s now, and the product is as it was."
+      ],
+      "verification_bullets": [
+        "04091acb2c3: both tests fail; its parent, which holds 0ce54e706c3: both pass (5 of 5, features link-times,group,group-join-retry,listen,listen-host-names,app-transport,listen-in-background,query,queryable).",
+        "Mutant without `own_dial_time` in `make_group_face`: a_group_join_under_way_with_no_open_timeout_is_waited_on fails, the other 4 pass.",
+        "wz-session-core link_life:: 78 passed, a face with its own dial time among them. wz-capi-coop --all-features: tests::app_listen and tests::listen_names 37 passed; with tests::group, before the last merge of main, 186 passed, 2 ignored; the send-lock form with group-join-retry, tests::app_listen and tests::group, 125 passed.",
+        "clippy -D warnings rc 0: wz-capi-coop default, --all-features and the send-lock form with group-join-retry; wz-session-core default and --all-features.",
+        "Images: nostd, pdef, api and ship +0 in flash and RAM."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No carry."
+      ]
     }
   },
   "inventory_entries": {
