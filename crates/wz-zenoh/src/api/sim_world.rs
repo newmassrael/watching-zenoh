@@ -113,6 +113,12 @@ struct OpenInWorld {
     now_ns: &'static AtomicU64,
 }
 
+/// Whether this thread is opening a session of a world, whose shared memory is then the world's.
+#[cfg(all(feature = "shared-memory", feature = "unstable"))]
+pub(crate) fn is_opening() -> bool {
+    OPENING.get().is_some()
+}
+
 /// Run `open` with `lent` as what a session it opens draws from and stamps by. It is that open's
 /// alone, however it ends: any other open of the process, on this thread later or on another now,
 /// has the host's source and the host's clock.
@@ -543,6 +549,21 @@ impl World {
             .expect("a storage of its own"),
             now_ns,
         })
+    }
+
+    /// A provider of `size` bytes of shared memory for the buffers a test sends in a world. The
+    /// segments are the host's; the watchdog, which counts on the host's clock, gives up on no
+    /// buffer of it, as on none of the world's sessions'.
+    #[cfg(feature = "shared-memory")]
+    pub fn shm_provider(
+        size: usize,
+    ) -> zenoh_shm::api::provider::shm_provider::ShmProvider<
+        zenoh_shm::api::protocol_implementations::posix::posix_shm_provider_backend::PosixShmProviderBackend,
+    >{
+        zenoh_shm::api::provider::shm_provider::ShmProviderBuilder::default_backend(size)
+            .wait()
+            .expect("a provider")
+            .unwatched()
     }
 
     /// The `n`th locator of the world: a stream listener's, as a session states it to listen on

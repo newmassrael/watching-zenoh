@@ -232,7 +232,7 @@ mod rows {
         SampleRef {
             qos: Some(QosLevel::from_raw(5)),
             attachment: Some(&datagram[7..10]),
-            source_info: Some(source),
+            source_info: Some(source.view()),
             timestamp: Some((42, &datagram[14..17])),
             encoding: Some((7, Some(&datagram[10..14]))),
             ..SampleRef::new(
@@ -285,7 +285,7 @@ mod rows {
                     if view.timestamp != Some((42, &[1u8, 2, 3][..])) {
                         rest.push("timestamp".to_owned());
                     }
-                    if view.source_info != Some(&source) {
+                    if view.source_info != Some(source.view()) {
                         rest.push("source info".to_owned());
                     }
                 }),

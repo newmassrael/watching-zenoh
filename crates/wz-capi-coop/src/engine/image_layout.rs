@@ -436,6 +436,8 @@ fn print_the_parts_of_a_sessions_image() {
 #[test]
 fn the_engines_own_tables_keep_their_heads_alone() {
     let heads = [
+        #[cfg(wz_owes_answers)]
+        ("answers owed", size_of::<owed::OwedAnswers>()),
         #[cfg(feature = "ticker")]
         ("tickers", size_of::<Tickers>()),
         #[cfg(feature = "replay-cache")]
