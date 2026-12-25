@@ -251,28 +251,19 @@ impl fmt::Write for Cut<'_> {
 /// number (Vyukov's): place `i` is free for the writer of position `p` when its number is `p`,
 /// holds that writer's record once it is `p + 1`, and is free again for position `p + N` once
 /// the reader stored that. A place keeps its number less its index, so every place starts at 0.
-struct Place {
+pub(crate) struct Place {
     turn: AtomicUsize,
     body: UnsafeCell<Body>,
 }
 
-impl Place {
-    /// A place laid over zeroes, as a ring is laid ([`Log::lay`]).
-    #[cfg(test)]
-    const fn new() -> Self {
-        Self {
-            turn: AtomicUsize::new(0),
-            body: UnsafeCell::new(Body::new()),
-        }
-    }
-}
+/// The places of the records a ring holds, apart from it: a process that writes no record writes none
+/// of their pages, and what it does write of its log lies with the rest of the context's head.
+pub(crate) type Places = [Place; LOG_RECORDS_HELD];
 
-/// The records written and not yet handed on, `LOG_RECORDS_HELD` places of a record each. The places
-/// come first and in this order: they are the pages no process writes before its first record, and
-/// what the open writes lies past them ([`Log::UNWRITTEN`]).
-#[repr(C)]
+/// The records written and not yet handed on, `LOG_RECORDS_HELD` places of a record each.
 struct Ring {
-    places: [Place; LOG_RECORDS_HELD],
+    /// The ring's own from its laying on, and valid while it lives.
+    places: NonNull<Places>,
     /// The next position a writer claims.
     tail: AtomicUsize,
     /// The next position the reader hands on: written by the thread whose turn it is alone.
@@ -287,11 +278,10 @@ struct Ring {
 unsafe impl Sync for Ring {}
 
 impl Ring {
-    /// A ring laid over zeroes, as a log lays its own ([`Log::lay`]).
-    #[cfg(test)]
-    const fn new() -> Self {
+    /// A ring that holds no record, over `places`, each of which reads zero.
+    const fn over(places: NonNull<Places>) -> Self {
         Self {
-            places: [const { Place::new() }; LOG_RECORDS_HELD],
+            places,
             tail: AtomicUsize::new(0),
             head: AtomicUsize::new(0),
             dropped: AtomicU32::new(0),
@@ -301,7 +291,10 @@ impl Ring {
     /// The place of `position`, with its index.
     fn place(&self, position: usize) -> Option<(&Place, usize)> {
         let at = position.wrapping_rem(LOG_RECORDS_HELD);
-        self.places.get(at).map(|place| (place, at))
+        // SAFETY: the places are the ring's own and valid while it lives ([`Log::lay`]), and each is
+        // shared by the ring's rule.
+        let places = unsafe { self.places.as_ref() };
+        places.get(at).map(|place| (place, at))
     }
 
     /// Keep the record of `level` from `target`, its message `args`, formatted now; a full ring
@@ -404,8 +397,6 @@ fn hand_on_drops(sink: Held, dropped: u32) {
 /// that let one thread at a time deliver. Laid in place with the context (`crate::process_pool`),
 /// and reached by the threads that write and deliver records through [`ATTACHED`], never under
 /// the context's lock: a record is written under whatever its thread holds.
-// The ring first, as its places come first in it.
-#[repr(C)]
 pub(crate) struct Log {
     ring: Ring,
     /// The sink the program set, read and written by the thread whose turn it is alone ([`Turn`]).
@@ -422,28 +413,25 @@ pub(crate) struct Log {
 unsafe impl Sync for Log {}
 
 impl Log {
-    /// The bytes at the log's start that laying it over zeros leaves as they are, a process that
-    /// writes no record with them: its places.
-    #[cfg(test)]
-    pub(crate) const UNWRITTEN: usize = size_of::<[Place; LOG_RECORDS_HELD]>();
-
-    /// Lay at `at` a log that holds no record and no sink, over memory said `zeroed` or not.
+    /// Lay at `at` a log that holds no record and no sink, its records' places at `places`, over
+    /// memory said `zeroed` or not.
     ///
     /// # Safety
-    /// `at` is aligned for a log, its bytes writable, used by nothing else while it lives, and
-    /// zero where `zeroed` says so.
-    pub(crate) unsafe fn lay(at: NonNull<Self>, zeroed: bool) {
+    /// `at` is aligned for a log and `places` for the places, the bytes of both writable, used by
+    /// nothing else while the log lives, and those of the places zero where `zeroed` says so.
+    pub(crate) unsafe fn lay(at: NonNull<Self>, places: NonNull<Places>, zeroed: bool) {
         let at = at.as_ptr();
-        // The ring is laid by its bytes, as what it fills is too large to be made aside and copied
-        // in: each of its fields is an integer, an atomic integer, a bool or an array of bytes,
-        // whose zero is its value in a new ring (`Ring::new`, which the tests make). Memory said
-        // zero holds it already, and a host's fresh pages stay untouched until a record is written.
+        // The places are laid by their bytes, as they are too large to be made aside and copied in:
+        // each of their fields is an integer, an atomic integer, a bool or an array of bytes, whose
+        // zero is its value in an empty place. Memory said zero holds it already, and a host's fresh
+        // pages stay untouched until a record is written.
         if !zeroed {
-            // SAFETY: the caller's: the ring's bytes are writable.
-            unsafe { core::ptr::addr_of_mut!((*at).ring).write_bytes(0, 1) };
+            // SAFETY: the caller's: the places' bytes are writable.
+            unsafe { places.as_ptr().write_bytes(0, 1) };
         }
         // SAFETY: the caller's: the fields lie in the log's writable bytes.
         unsafe {
+            core::ptr::addr_of_mut!((*at).ring).write(Ring::over(places));
             core::ptr::addr_of_mut!((*at).sink).write(UnsafeCell::new(None));
             core::ptr::addr_of_mut!((*at).turn).write(AtomicBool::new(false));
             core::ptr::addr_of_mut!((*at).in_sink).write(AtomicUsize::new(0));
@@ -990,7 +978,7 @@ mod tests {
     /// an overwrite of a kept record, or a record handed on twice.
     #[test]
     fn a_full_ring_drops_the_newest_and_says_how_many_first() {
-        let ring = Box::new(Ring::new());
+        let ring = Box::new(Ring::over(places(0)));
         for at in 0..LOG_RECORDS_HELD + 2 {
             ring.push(Level::Warn, "wz::test", format_args!("record {at}"));
         }
@@ -1017,7 +1005,7 @@ mod tests {
     /// its own calls write, which a sink that logs would never leave.
     #[test]
     fn a_record_written_inside_the_sink_waits_for_the_next_delivery() {
-        let ring = Box::new(Ring::new());
+        let ring = Box::new(Ring::over(places(0)));
         let seen = Seen::default();
         seen.ring.set(Some(core::ptr::from_ref(&*ring)));
         ring.push(Level::Warn, "wz::test", format_args!("first"));
@@ -1062,11 +1050,19 @@ mod tests {
         assert!(matches!(unsafe { sink_of(core::ptr::null()) }, Ok(None)));
     }
 
-    /// A log laid at the head of a box's memory, and the log itself.
-    fn laid(memory: &mut Box<core::mem::MaybeUninit<Log>>, zeroed: bool) -> NonNull<Log> {
+    /// The memory of a ring's places, every byte of it `fill`, leaked so it outlives the ring.
+    fn places(fill: u8) -> NonNull<Places> {
+        let memory = Box::leak(Box::<Places>::new_uninit());
+        // SAFETY: the box's bytes, written whole.
+        unsafe { memory.as_mut_ptr().write_bytes(fill, 1) };
+        NonNull::from(memory).cast()
+    }
+
+    /// A log laid at the head of a box's memory over places of ones and zeros, and the log itself.
+    fn laid(memory: &mut Box<core::mem::MaybeUninit<Log>>) -> NonNull<Log> {
         let at = NonNull::new(memory.as_mut_ptr()).expect("a box");
-        // SAFETY: the box's memory, aligned for a log and no one else's, zero where said so.
-        unsafe { Log::lay(at, zeroed) };
+        // SAFETY: the box's memory and the places', aligned for each and no one else's.
+        unsafe { Log::lay(at, places(0xA5), false) };
         at
     }
 
@@ -1084,7 +1080,7 @@ mod tests {
             "unsetting no sink reaches no log"
         );
         let mut memory = Box::new_uninit();
-        let at = laid(&mut memory, false);
+        let at = laid(&mut memory);
         // SAFETY: laid just now.
         let log = unsafe { at.as_ref() };
         ATTACHED.publish(at);
@@ -1120,7 +1116,7 @@ mod tests {
                 .cast::<u8>()
                 .write_bytes(0xA5, size_of::<Log>())
         };
-        let at = laid(&mut memory, false);
+        let at = laid(&mut memory);
         // SAFETY: laid just now.
         let log = unsafe { at.as_ref() };
         let ring = &log.ring;
@@ -1132,8 +1128,8 @@ mod tests {
             ),
             (0, 0, 0)
         );
-        assert!(ring
-            .places
+        // SAFETY: the places laid just now, leaked.
+        assert!(unsafe { ring.places.as_ref() }
             .iter()
             .all(|place| place.turn.load(Ordering::Relaxed) == 0));
         assert!(!log.in_sink());
@@ -1156,7 +1152,7 @@ mod tests {
     #[test]
     fn a_log_held_still_is_refused_only_with_a_sink_or_from_inside_it() {
         let mut memory = Box::new_uninit();
-        let at = laid(&mut memory, false);
+        let at = laid(&mut memory);
         // SAFETY: laid just now.
         let log = unsafe { at.as_ref() };
         let attached = Attached::new();
@@ -1204,7 +1200,7 @@ mod tests {
 
         static HELD_STILL: Attached = Attached::waiting_with(step);
         let memory = Box::leak(Box::new(Box::new_uninit()));
-        let at = laid(memory, false);
+        let at = laid(memory);
         // SAFETY: laid just now, in memory leaked.
         let log: &'static Log = unsafe { at.as_ref() };
         HELD_STILL.publish(at);
