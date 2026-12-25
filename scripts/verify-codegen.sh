@@ -397,6 +397,9 @@ hold_document_digest() {
 #               (the C11 test-vector sidecar, which passes the line to
 #               its log seam as an argument instead of writing it into
 #               a message, so the `SCXML L<N>:` form never reaches it)
+#             - `report.differs(<N>U,` → `report.differs(<L>U,`, and
+#               `report.failed(` alike (the C++ test-vector sidecar,
+#               which hands the line to its caller's report)
 #           These differ between wz and SCE inputs because wz adds a
 #           5-line SPDX header block, shifting every subsequent line.
 #
@@ -469,6 +472,7 @@ normalize_tree() {
             -e 's/_l[0-9]\{1,\}(/_l<L>(/g'
             -e 's/__STEM__L[0-9]\{1,\}(/__STEM__L<L>(/g'
             -e 's/\(sce_forge_test_vector_line([^)]*, \)[0-9]\{1,\}u)/\1<L>u)/g'
+            -e 's/\(report\.\(differs\|failed\)(\)[0-9]\{1,\}U,/\1<L>U,/g'
         )
         sed -i "${sed_args[@]}" "$f"
 
