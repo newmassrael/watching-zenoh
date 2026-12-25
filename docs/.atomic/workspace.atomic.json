@@ -15868,6 +15868,64 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 7489": {
+      "decision_summary": "The eight wz-e2e binaries and their harness run on the host's cooperative engine, one session stepped by one thread, in place of the tokio session's acceptor and dialler loops. What a binary must see of its peer before it speaks is read off the session between steps, so no order of two tasks decides a leg. The facade's unicast accept, open, matching and declaration watch reach that engine, which they did not. Layer E2 builds each binary by a command of its own: built in one command the six shared one feature resolution, and each leg ran the union of their planes in place of the subset its binary pins.",
+      "changes_bullets": [
+        "crates/wz-e2e-harness/src/lib.rs: one run on wz::capi_coop; run_main, run_acceptor_e2e, run_initiator_e2e, run_silent_acceptor_e2e, AbortOnDrop, OpenedE2e, process_zid with its test, session_init_params and shutdown_signal are deleted",
+        "crates/wz-e2e-admin-probe/src/main.rs, crates/wz-e2e-declare-observer/src/main.rs, crates/wz-e2e-liveliness/src/main.rs, crates/wz-e2e-liveliness-token/src/main.rs, crates/wz-e2e-pubsub/src/main.rs, crates/wz-e2e-queryable/src/main.rs, crates/wz-e2e-silent-peer/src/main.rs, crates/wz-e2e-zget/src/main.rs: each states what it declares and what it does between steps",
+        "crates/wz/Cargo.toml: session-unicast-accept, session-unicast-open, session-matching and zenoh-declaration-watch reach wz-capi-coop, the answer to a peer's Interest among them; runtime-coop-host lays each session out from its document",
+        "crates/wz-capi-coop/src/engine/replay.rs: ExprId is imported where a row names it, so an engine that answers Interests with no put, get or group compiles",
+        "crates/wz-session-core: the express drain's condition is stated once (another lane's commit, picked with its Change-Id)",
+        "scripts/run-ci.sh: Layer E2 and the consolidation leg of Layer Z build each binary alone",
+        "deploy/mcu-session-acceptor/Cargo.lock, deploy/zephyr-app/rust/Cargo.lock: a line each for wz-capi-coop, which a lockfile lists for a weak dependency feature; cargo tree shows neither image compiles it",
+        "docs/design/tokio-engine-exit.md: the row tool-e2e-binaries is done, and waited on no other row"
+      ],
+      "verification_bullets": [
+        "Layer E2's six round trips against zenoh-pico pass; the silent peer's timeout test passes on both engines of a demo built with engine-coop, the admin probe's node registry test and the consolidation byte test against pico pass",
+        "red once each: the silent peer letting go of its query ends the get at 50 ms on both engines; a Put sent before the match reaches nobody; an accept that does not reach interest-answer leaves pico's liveliness get unanswered",
+        "clippy with warnings denied: the nine e2e crates, wz, wz-capi-coop in its default and all-features forms, wz-integration-tests",
+        "cargo check of the facade on the cooperative engine in the ten consumer-plane forms",
+        "the door's judgment of the tip alone (land_preflight --tip) answers 0",
+        "not run: whole suites, the lanes, the two timeout tests that read a config file, the other admin probe tests, wz-runtime-tokio (one comment)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "tool-footprint-probe is next; the probe's codecs whose floors its commit must read again on the cooperative engine: 12 (frame, fragment, init-body, open-body, close, push, declare, request, response, response-final, scout, hello)",
+        "codec-declare, request and response become the engine's features in tips of their own"
+      ]
+    },
+    "Round 7490": {
+      "decision_summary": "The eighteen unit modules of wz-session-core that made threads, read a clock or ran a program no longer do. Fourteen meet their threads under the model checker, which searches every schedule where the tests sampled some; the others name a second thread by its word, measure in a bench, or stand in tests/system because the host is what they ask.",
+      "changes_bullets": [
+        "wz-session-core unit tests: schedules modules under the model feature in byte_cells, counter, event_ring, handed, held_tick, interval_meter, reassembly_dispatch, row_link, send_gate, session_timers, sn and tx_ring, and searches in session_tables, multicast_rx and app_transport",
+        "app_transport: its bound and mark words are the model checker's in a build with model, core's in every other",
+        "byte_cells, session_tables and tx_ring: interpreted modules for Miri, which sees the bytes the model checker does not",
+        "linkstate_oam: the round trips run on a test's own stack; the carrier's guard page test is in tests/system",
+        "tests/system of wz-session-core, a new executable: linkstate_carrier_stack and session_slot_pool_deploy, moved from tests/it",
+        "tests/key_set_cost.rs asserts deliveries and allocations; benches/key_set_cost.rs reads the clock; tests/key_set_data/traffic.rs is what both drive",
+        "scripts/lib/nondefault_test_legs.toml: the held tick's leg names model, and its two weight rows its new name",
+        "deploy/test-sets/removed.toml: 159 rows, each test that went and what holds its fact",
+        "scripts/verify-codegen.sh: a row whose upstream fixture does not emit fails"
+      ],
+      "verification_bullets": [
+        "wz-session-core, model form, on the merge with main 50cb40bbcc9: lib 363 passed, wz_session_core_system 12, key_set_cost 1, 0 failed",
+        "One merge of main earlier: with every feature, lib 104 passed, system 12, key_set_cost 1; held-tick with model, 4 passed",
+        "clippy of wz-session-core, all targets: 0 in the default form and with every feature on the last merge, and in the model form on an earlier one",
+        "A reading of the app transport's binding made under its table's lock fails the new test with the search's deadlock",
+        "deterministic_test_layer_gate: exit 0",
+        "The app transport's tests hold their notes under wz-host-sync's mutex, and its bound and mark words are crate::atomic's, so the search takes the orders around them; the file names no lock of std::sync, which is what host_test_rule_gate counted (94 against 81)",
+        "scripts/lib/armed_oracle_census.py is as main has it; the census's port names the moved test, which is what retired_script_gate asked",
+        "Not run: those two gates; Miri over the interpreted modules, the bench, wz-verify's armed_oracle_census and silent_skip_gate, and scripts/verify-codegen.sh"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first Miri night after this lands runs the interpreted modules of byte_cells, session_tables and tx_ring for the first time; its report is read by this change's author"
+      ]
     }
   },
   "inventory_entries": {
