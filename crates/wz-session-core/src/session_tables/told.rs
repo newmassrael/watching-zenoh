@@ -223,7 +223,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
 
     /// The row at place `at` of the order a face is told the rows in
     /// ([`SessionTables::told_place`]) may be owed to a face: the span of the rows marked is
-    /// widened to it.
+    /// widened to it, and holds the rows between its ends once a third is marked.
     fn owe_row(&mut self, at: usize);
 
     /// The first place at or after `from`, in the order a face is told the rows, that may hold a
@@ -644,6 +644,10 @@ pub struct ToldRows<K, const WORDS: usize> {
     /// face: where a write of what a face is owed starts and ends, and not every slot of the
     /// tables. A span and not a set of the places: as few bytes of code as its two bounds.
     owed: Range<usize>,
+    /// Whether a row between the span's first and last may be owed too. A declaration marks two
+    /// rows at most, its key expression's and its own, which are the span's two ends: a write
+    /// steps from one to the other and past none of the rows between, until a third is marked.
+    owed_between: bool,
     owes: FaceBits<WORDS>,
     /// The faces whose link came up, each as it is forgotten: the faces a change of the
     /// declarations may be owed to, so that once each is told everything none may be owed.
@@ -668,6 +672,7 @@ impl<K, const WORDS: usize> Default for ToldRows<K, WORDS> {
             named: RowPlaces::default(),
             gone: RowPlaces::default(),
             owed: 0..0,
+            owed_between: false,
             owes: FaceBits::NONE,
             up: FaceBits::NONE,
             went: 0,
@@ -777,6 +782,7 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
                 start: usize::MAX,
                 end: 0,
             };
+            self.owed_between = false;
             #[cfg(feature = "entity-change")]
             {
                 self.withdrew = false;
@@ -860,12 +866,19 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
     }
 
     fn owe_row(&mut self, at: usize) {
+        let last = self.owed.end.saturating_sub(1);
+        self.owed_between |= self.owed.start < last && at != self.owed.start && at != last;
         self.owed.start = self.owed.start.min(at);
         self.owed.end = self.owed.end.max(at.saturating_add(1));
     }
 
     fn owed_from(&self, from: usize) -> Option<usize> {
-        let from = from.max(self.owed.start);
+        let next = if self.owed_between || from <= self.owed.start {
+            self.owed.start
+        } else {
+            self.owed.end.saturating_sub(1)
+        };
+        let from = from.max(next);
         (from < self.owed.end).then_some(from)
     }
 
@@ -909,6 +922,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         self.owes.set(at);
         self.up.set(at);
         self.owed = 0..usize::MAX;
+        self.owed_between = true;
     }
 
     fn generation(&self, table: ToldTable, place: usize) -> u16 {

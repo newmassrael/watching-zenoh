@@ -1284,6 +1284,54 @@ fn a_face_is_owed_the_rows_marked_owed_alone() {
     );
 }
 
+/// A write steps from the first row marked owed to the second and past none of the rows between:
+/// one that stands there with no mark is read by no walk, until a third row marked makes the span
+/// hold every row in it. The CONTROL is the second row, of a kind told after the row between.
+/// Turned red by `owed_from` answering the place it was asked from between the two, or by
+/// `owe_row` marking a third row with the span still read as its two ends.
+#[cfg(all(feature = "declare-subscriber", feature = "declare-token"))]
+#[test]
+fn a_write_steps_between_the_two_rows_a_declaration_marks() {
+    let mut tables = faces_up();
+    for at in 0..FACES {
+        tell_all(&mut tables, at);
+    }
+    let between = tables
+        .declare_subscriber("demo/step/between", Locality::Any, KeyForm::default(), 0)
+        .expect("a row");
+    let key = declare_key(&mut tables, "demo/step/key");
+    let key = DeclaredRow::of(key.handle);
+    owe(&mut tables, key);
+    let token = tables
+        .declare_token("demo/step/token", KeyForm::default())
+        .expect("a token");
+    let token = DeclaredRow::of(token.handle);
+    owe(&mut tables, token);
+    let [first, unmarked, last] =
+        [key, sub_row(&between), token].map(|row| Tables::told_place(row).expect("a told row"));
+    assert!(first < unmarked && unmarked < last, "CONTROL");
+    assert_eq!(tables.told.owed_from(0), Some(first));
+    assert_eq!(tables.told.owed_from(first + 1), Some(last));
+    assert_eq!(tables.told.owed_from(last + 1), None);
+    assert_eq!(
+        tell_all(&mut tables, 0),
+        [Owed::Declared(key), Owed::Declared(token)],
+        "the row between is walked by none"
+    );
+    let third = sub_row(&subscribe(&mut tables, "demo/step/third"));
+    assert_eq!(tables.told.owed_from(first + 1), Some(first + 1));
+    assert_eq!(
+        tell_all(&mut tables, 1),
+        [
+            Owed::Declared(key),
+            Owed::Declared(sub_row(&between)),
+            Owed::Declared(third),
+            Owed::Declared(token)
+        ],
+        "a third row marked opens the span"
+    );
+}
+
 /// The span of the rows marked owed is let go of at the first row marked while no face may be
 /// owed anything, and not while one may be: the span of a forget stands until then, and a row
 /// marked while a face may be owed widens it. The CONTROL is every place marked once each face
