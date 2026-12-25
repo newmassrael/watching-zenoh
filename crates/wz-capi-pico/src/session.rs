@@ -2388,18 +2388,18 @@ fn open_persistence(
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
         };
-        const RUN: core::ops::RangeInclusive<u8> =
-            Z_CONFIG_CONNECT_TIMEOUT_KEY..=Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
+        const FIRST: u8 = Z_CONFIG_CONNECT_TIMEOUT_KEY;
+        const LAST: u8 = Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
         let keys = [
             Z_CONFIG_LISTEN_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY,
             Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY,
         ];
-        debug_assert!(keys.iter().all(|key| RUN.contains(key)));
-        // Most configs state none of the four, which follow one another: one walk of the rows
-        // tells it.
-        if cfg.entries.holds_any(RUN) {
+        debug_assert!(keys.iter().all(|key| (FIRST..=LAST).contains(key)));
+        // Most configs state none of the four, which follow one another: one read of the keys'
+        // word tells it.
+        if cfg.entries.may_hold_any::<FIRST, LAST>() {
             keys.map(|key| cfg.get(key))
         } else {
             [None; 4]
@@ -8865,7 +8865,7 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
 /// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer that listens sends one to each
 /// node that dialled it, and has none to send while nobody did; zenoh-pico's writes it on its
 /// listening socket, which takes no write, and answers that send's failure: the cell
-/// `zp_send_keep_alive 0 scene-listener`. A null session answers
+/// `z_open 0 scene-listener-keep-alive`. A null session answers
 /// `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]

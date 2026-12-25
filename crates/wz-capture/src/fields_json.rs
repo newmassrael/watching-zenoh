@@ -414,8 +414,8 @@ pub fn fields_json_since_coordinated(
 /// The price is stated, not hidden: after a trim this memory is the history of the
 /// handle and the whole-document door is the capture it HOLDS, so they can read
 /// differently in the cells [`REVISABLE_ROW_CELLS`] names, and only for a row whose
-/// inputs a trim took (a reference to a declaration that was trimmed, a final whose
-/// request was). A window that ends inside a list leaves the walk where the window
+/// inputs a trim took (a final whose request was trimmed, a reference to an id
+/// whose base another link of the session declared in a row that was). A window that ends inside a list leaves the walk where the window
 /// ended, and the next window goes on from there, so reading a capture window by
 /// window visits each message once. An end-to-end profile rule does not end it
 /// either: a frame's verdict is the payload plane's, judged in capture order over

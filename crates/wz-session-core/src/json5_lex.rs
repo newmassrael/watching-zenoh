@@ -141,6 +141,11 @@ impl<'a> Json5Str<'a> {
         Some(room.as_str())
     }
 
+    /// Where the raw text begins, in bytes of the document.
+    pub fn at(&self) -> usize {
+        self.at
+    }
+
     /// Whether this came from a bare identifier rather than a quoted string.
     pub fn is_identifier(&self) -> bool {
         !self.quoted
@@ -277,6 +282,24 @@ impl<'a> Lexer<'a> {
             .checked_sub(self.rest.len())
             .and_then(|read| start.rest.get(..read))
             .unwrap_or_default()
+    }
+
+    /// The text not read yet.
+    pub fn ahead(&self) -> &'a str {
+        self.rest
+    }
+
+    /// Move past `value` where the text ahead begins with it, and say whether it did: a value a
+    /// reader has read before and kept the text of is stepped over by its bytes. Nothing is read
+    /// where it does not.
+    pub fn passes(&mut self, value: &str) -> bool {
+        match self.rest.strip_prefix(value) {
+            Some(rest) => {
+                self.rest = rest;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Whether the whole input has been consumed.

@@ -7549,7 +7549,9 @@ mod tests {
     }
 
     /// The first three nodes of upstream's second regions scenario: peers of one region on a
-    /// group of their own each, the second and third told where the earlier ones listen.
+    /// group of their own each, the second and third told where the earlier ones listen. Each
+    /// listens on two addresses named by the test, so what it says it listens on does not turn on
+    /// the interfaces of the host, whose loopback a wildcard's locators leave out.
     #[cfg(feature = "unstable")]
     // A partitioned south is a node's, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
@@ -7560,7 +7562,10 @@ mod tests {
             for (key, value) in [
                 ("mode", r#""peer""#.to_owned()),
                 ("id", format!("{id:?}")),
-                ("listen/endpoints", r#"["tcp/0.0.0.0:0"]"#.to_owned()),
+                (
+                    "listen/endpoints",
+                    r#"["tcp/127.0.0.1:0", "tcp/127.0.0.1:0"]"#.to_owned(),
+                ),
                 ("scouting/multicast/enabled", "true".to_owned()),
                 ("scouting/multicast/address", format!("{group:?}")),
                 ("adminspace/enabled", "true".to_owned()),
@@ -7580,26 +7585,21 @@ mod tests {
             }
             config
         };
-        let locator = |session: &Session| {
-            session
-                .info()
-                .locators()
-                .wait()
-                .into_iter()
-                .find(|locator| !locator.as_str().contains('['))
-                .expect("a listener")
-                .to_string()
+        let locators = |session: &Session| -> Vec<String> {
+            let said = session.info().locators().wait();
+            assert_eq!(said.len(), 2, "each address it listens on: {said:?}");
+            said.iter().map(|locator| locator.to_string()).collect()
         };
         let first = open(node("21aa9100", "224.2.1.1:9100", &[]))
             .wait()
             .expect("the first peer");
-        let second = open(node("21aa9200", "224.2.1.1:9200", &[locator(&first)]))
+        let second = open(node("21aa9200", "224.2.1.1:9200", &locators(&first)))
             .wait()
             .expect("the second peer, told where the first listens");
         let _third = open(node(
             "21aa9300",
             "224.2.1.1:9300",
-            &[locator(&first), locator(&second)],
+            &[locators(&first), locators(&second)].concat(),
         ))
         .wait()
         .expect("the third peer, told where the two listen");
@@ -7610,7 +7610,7 @@ mod tests {
             for (key, value) in [
                 ("mode", r#""peer""#.to_owned()),
                 ("id", format!("{id:?}")),
-                ("listen/endpoints", r#"["tcp/0.0.0.0:0"]"#.to_owned()),
+                ("listen/endpoints", r#"["tcp/127.0.0.1:0"]"#.to_owned()),
                 ("scouting/multicast/enabled", "true".to_owned()),
                 ("scouting/multicast/address", format!("{group:?}")),
                 ("adminspace/enabled", "true".to_owned()),
