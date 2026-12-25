@@ -3,8 +3,8 @@
 //! Who sent a message and which of theirs it is: a source info, as the bytes the wire writes one
 //! by.
 //!
-//! Both forms are the body of the source-info extension (zenoh-pico's `_z_source_info_decode`,
-//! `vendor/zenoh-pico/src/protocol/codec/message.c`), which says its own length:
+//! Both forms are the body of the source-info extension, which says its own length
+//! (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `z_result_t _z_source_info_decode(_z_source_info_t *info, _z_zbuf_t *zbf) {`):
 //!
 //! ```text
 //! (zid length - 1) << 4 | zid (1 to 16 bytes) | VLE(entity id) | VLE(sequence number)
@@ -19,16 +19,14 @@ use core::num::NonZeroU8;
 use wz_codecs::vle::{encode_zint_out, VLE_LEN};
 
 use crate::entity_global_id::EntityGlobalId;
+use crate::session_zid::ZID_MAX;
 use crate::vle::read_vle_u64;
-
-/// The longest zid.
-const ZID_BYTES: usize = 16;
 
 /// The most bytes a [`u32`] takes as a VLE.
 const NUMBER_BYTES: usize = 5;
 
 /// The most bytes a source info of this crate's own writing has.
-const WIRE_BYTES: usize = 1 + ZID_BYTES + 2 * NUMBER_BYTES;
+const WIRE_BYTES: usize = 1 + ZID_MAX + 2 * NUMBER_BYTES;
 
 /// The bytes a zid has under `head`, the first byte of a body: one to sixteen, the length being
 /// four bits, one less than it is.
@@ -57,7 +55,7 @@ impl SourceInfo {
     /// Panics where `zid` is not 1 to 16 bytes, the lengths the wire has a nibble for.
     pub fn new(zid: &[u8], eid: u32, sn: u32) -> Self {
         assert!(
-            (1..=ZID_BYTES).contains(&zid.len()),
+            (1..=ZID_MAX).contains(&zid.len()),
             "SourceInfo::new requires zid length 1..=16 \
              (zenoh-pico _Z_ID_LENGTH wire constraint)"
         );
