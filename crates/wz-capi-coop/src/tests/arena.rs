@@ -3511,7 +3511,9 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     #[cfg(feature = "app-transport")]
     {
         let queue = wz_session_core::limit_binding::Quota::at_most(64);
-        plan.lay_program_rows(crate::arena::ProgramLinks::of(2, 1, queue));
+        plan.lay_program_rows(crate::arena::ProgramLinks::of(
+            wz_session_core::app_link_table::QueueRows::of(2, 1, queue),
+        ));
     }
     #[cfg(wz_queues_parted)]
     plan.lay_program_queues();
