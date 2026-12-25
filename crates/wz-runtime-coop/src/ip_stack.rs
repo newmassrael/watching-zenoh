@@ -275,6 +275,26 @@ pub struct IpLinks<
     added: Added<X, P, E>,
 }
 
+/// What a stack of [`IpLinks`] is made of beside its secure channel where it is kept
+/// ([`IpLinks::make_in`]): what the builders of [`IpLinks`] set one by one.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct IpMaking<U: DatagramSocket, D, G> {
+    /// The network every datagram socket of the links is bound in ([`DatagramSocket::Net`]).
+    pub net: U::Net,
+    /// The node's own address the links are bound on ([`IpLinks::new`]).
+    pub local: IpAddr,
+    /// The dial of the `tcp/` links.
+    pub dial: D,
+    /// The joiner of the links' groups ([`IpLinks::with_groups`]).
+    pub groups: G,
+    /// Where a `udp/` socket whose endpoint names a NIC is bound ([`IpLinks::binding_interfaces`]).
+    pub interface_bind: UdpInterfaceBind,
+    /// The length of each datagram link's receive buffer ([`IpLinks::with_rx_capacity`]).
+    pub rx_capacity: usize,
+    /// Whether the links' owner waits for their input ([`IpLinks::waited_by_owner`]).
+    pub owner_waits: bool,
+}
+
 /// The longest a dial of [`IpLinks`] made in one call waits for its stream, in microseconds: ten
 /// seconds, zenoh's own time to open a link.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -616,6 +636,61 @@ where
     X: HeldKind,
     P: PlacedSockets,
 {
+    /// Make links where they lie, at `at`, set as `making` says, their secure channel moved there
+    /// from where `tls` lies: the links [`Self::in_net`] then the builders make, each field written
+    /// once where it stays, so the links are never a value on the stack of what makes them, however
+    /// long the channel is. A place that does not hold every socket of these links ([`IpSockets`])
+    /// does not compile.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self`, aligned for it and apart from where `tls` lies.
+    #[inline(always)]
+    pub unsafe fn make_in(
+        at: core::ptr::NonNull<Self>,
+        making: IpMaking<U, D, G>,
+        tls: wz_session_core::placed::ValueWritten<'_, L>,
+    ) {
+        const {
+            assert!(
+                ErasedSocket::<P>::fits::<IpSockets<U, D, L, N>>(),
+                "the place does not hold every socket of the links"
+            );
+        }
+        let IpMaking {
+            net,
+            local,
+            dial,
+            groups,
+            interface_bind,
+            rx_capacity,
+            owner_waits,
+        } = making;
+        wz_session_core::write_fields!(at.as_ptr(), IpLinks {
+            net: net,
+            local: local,
+            dial: dial,
+            groups: groups,
+            shape: LinkShape {
+                datagram_rx: rx_capacity.clamp(1, DEFAULT_LINK_MTU),
+                place: LinkPlace {
+                    owner_waits,
+                    ..LinkPlace::default()
+                },
+                interface_bind,
+                ..LinkShape::default()
+            },
+            #[cfg(feature = "udp-listen")]
+            ports: None,
+            group_rx: Default::default(),
+            datagrams: core::marker::PhantomData,
+            added: core::marker::PhantomData,
+        } in_place {
+            // SAFETY: the field's own place, which holds nothing yet; the caller answers that the
+            // channel lies apart from it.
+            tls => |field| unsafe { tls.move_to(field) },
+        });
+    }
+
     /// The same links, for sessions that count the handles on a link as `M` does
     /// ([`SessionLinks`]'s `N`): asked before a session is opened over them, which is when it
     /// lends them its cells. Their sockets are held in the place of the sockets they count so
@@ -4038,6 +4113,61 @@ mod tests {
     /// the datagram link binds the unspecified IPv6 address and names its ends in brackets, the
     /// stream link names its peer the same way. A stack without IPv6 refuses the datagram dial as
     /// unsupported, permanent for the locator, and not as a socket it has none of now.
+    /// Links made where they are kept are the ones the builders make: bound in the network and on
+    /// the address they were given, over their two dials, their datagram links' receive buffer held
+    /// to the largest batch and the binding and the waiting as stated, the channel moved to them
+    /// and let go of by nothing else. Turned red by a statement of the making left at the
+    /// builders' default, or a channel dropped where it lay.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn links_made_in_their_place_are_the_ones_the_builders_make() {
+        use wz_session_core::placed::ValuePlace;
+        type Links = IpLinks<Netted, Dial, ChannelDial>;
+        let binding = match UdpInterfaceBind::DEFAULT {
+            UdpInterfaceBind::Address => UdpInterfaceBind::Device,
+            UdpInterfaceBind::Device => UdpInterfaceBind::Address,
+        };
+        let mut place = core::mem::MaybeUninit::<Links>::uninit();
+        let mut channel = core::mem::MaybeUninit::uninit();
+        // SAFETY: the place is this frame's and apart from the channel's; the links are whole once
+        // made, and read out once.
+        let links = unsafe {
+            Links::make_in(
+                core::ptr::NonNull::from(&mut place).cast(),
+                IpMaking {
+                    net: 40_123,
+                    local: NODE,
+                    dial: Dial,
+                    groups: NoGroups,
+                    interface_bind: binding,
+                    rx_capacity: usize::MAX,
+                    owner_waits: true,
+                },
+                ValuePlace::new(&mut channel).write(ChannelDial),
+            );
+            place.assume_init()
+        };
+        assert_eq!((links.net, links.local), (40_123, NODE));
+        assert_eq!(links.datagram_rx_capacity(), DEFAULT_LINK_MTU);
+        assert_eq!(links.shape.interface_bind, binding);
+        assert!(links.shape.place.owner_waits);
+        assert!(
+            !LinkPlace::<OneTask>::default().owner_waits,
+            "CONTROL: the builders' links wait in their own loop"
+        );
+        #[cfg(feature = "udp-listen")]
+        assert!(links.ports.is_none(), "no port before a session gives one");
+        let udp = links
+            .open_initiator(Locator::udp(ROUTER))
+            .expect("a datagram link")
+            .into_sink();
+        assert_eq!(
+            udp.link_endpoints().as_ref().map(|ends| ends.src.as_str()),
+            Some("udp/10.0.0.2:40123"),
+            "bound in the network and on the address the making named"
+        );
+    }
+
     /// Links bind each datagram socket in the network they hold, through every change of their
     /// kind (a count, a secure channel). The CONTROL is links of another network, whose socket is
     /// that one's. Turned red by a bind handed any network but the links' own.

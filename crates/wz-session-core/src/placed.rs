@@ -310,6 +310,44 @@ impl<'r, D> ValueWritten<'r, D> {
     pub fn lies_at(&self) -> NonNull<D> {
         self.at
     }
+
+    /// The value moved out of its place, which holds nothing after.
+    #[inline(always)]
+    pub fn take(self) -> D {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: the value was written whole at its place and is owned by this one alone, which
+        // is not dropped, so it is read out once.
+        unsafe { this.at.as_ptr().read() }
+    }
+
+    /// The value moved to `to`, where it stays, in one copy that lies in no frame between: its
+    /// place holds nothing after.
+    ///
+    /// # Safety
+    /// `to` is valid for writes of a `D`, aligned for it and apart from the value's place.
+    #[inline(always)]
+    pub unsafe fn move_to(self, to: *mut D) {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: the value was written whole at its place and is owned by this one alone, which
+        // is not dropped; the caller answers for `to`.
+        unsafe { core::ptr::copy_nonoverlapping(this.at.as_ptr(), to, 1) }
+    }
+
+    /// The owner of the part of the value `part` addresses, for a value taken apart where it
+    /// lies: each part then goes, or is dropped, by itself.
+    ///
+    /// # Safety
+    /// `part` answers the address of a field of the value it is given, and reads nothing; no field
+    /// is asked twice; and the whole is kept ([`Self::keep`]) once its parts are taken, neither
+    /// read nor dropped.
+    #[inline(always)]
+    pub unsafe fn part<P>(&mut self, part: impl FnOnce(*mut D) -> *mut P) -> ValueWritten<'r, P> {
+        ValueWritten {
+            // SAFETY: a field of the value, whose place is not null.
+            at: unsafe { NonNull::new_unchecked(part(self.at.as_ptr())) },
+            _lent: PhantomData,
+        }
+    }
 }
 
 impl<D> Deref for ValueWritten<'_, D> {
@@ -670,5 +708,44 @@ mod tests {
         let place =
             unsafe { &mut *core::ptr::addr_of_mut!((*at).1).cast::<core::mem::MaybeUninit<u32>>() };
         assert_eq!(made_around(at, ValuePlace::new(place).write(6)), (7, 7));
+    }
+
+    /// A value written at its place leaves it once: taken, or moved to where it stays, it is
+    /// dropped by its new owner alone, and taken apart, each part goes or is dropped by itself.
+    /// Turned red by a taken or moved value dropped where it lay as well, or by a part whose owner
+    /// drops another's.
+    #[test]
+    fn a_value_written_leaves_its_place_whole_or_part_by_part_and_is_dropped_once() {
+        let (one, two) = (Cell::new(0), Cell::new(0));
+        let mut place = core::mem::MaybeUninit::uninit();
+        let taken = ValuePlace::new(&mut place).write(Counted(&one, 3)).take();
+        assert_eq!((taken.1, one.get()), (3, 0));
+        drop(taken);
+        assert_eq!(one.get(), 1, "by who took it");
+
+        let mut stays = core::mem::MaybeUninit::<Counted<'_>>::uninit();
+        let moved = ValuePlace::new(&mut place).write(Counted(&one, 4));
+        // SAFETY: a place of this frame's, aligned for the value and apart from the first.
+        unsafe { moved.move_to(stays.as_mut_ptr()) };
+        assert_eq!(one.get(), 1, "the place it left drops nothing");
+        // SAFETY: written whole above, and read out once.
+        assert_eq!(unsafe { stays.assume_init_read() }.1, 4);
+        assert_eq!(one.get(), 2, "where it stays");
+
+        let mut pair = core::mem::MaybeUninit::uninit();
+        let mut whole = ValuePlace::new(&mut pair).write((Counted(&one, 5), Counted(&two, 6)));
+        // SAFETY: the pair's two fields, each asked once, and the pair is kept after.
+        let (first, second) = unsafe {
+            (
+                whole.part(|at| core::ptr::addr_of_mut!((*at).0)),
+                whole.part(|at| core::ptr::addr_of_mut!((*at).1)),
+            )
+        };
+        whole.keep();
+        assert_eq!((first.1, second.1), (5, 6));
+        drop(second);
+        assert_eq!((one.get(), two.get()), (2, 1), "the second part alone");
+        drop(first);
+        assert_eq!((one.get(), two.get()), (3, 1));
     }
 }

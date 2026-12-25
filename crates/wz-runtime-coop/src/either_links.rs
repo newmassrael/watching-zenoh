@@ -21,6 +21,8 @@
 //! the links of both (`JoinedWaits`), the one body of every session's waits.
 
 use alloc::sync::Arc;
+use core::mem::MaybeUninit;
+use core::ptr::{addr_of_mut, NonNull};
 use core::task::Waker;
 
 use wz_session_core::group_locator::GroupLocator;
@@ -40,6 +42,9 @@ use wz_session_core::transport_refusal::LinkOpenError;
 
 /// One of two network stacks, the one a session opens over: every link it opens is that stack's;
 /// or, with `link-settings`, both, each link opened over the one its endpoint states.
+// Laid out as the tag and the side after it ([`Tagged`]), so a side is written where the links are
+// kept ([`EitherLinks::make_in`]) and never moved there with its tag.
+#[repr(u8)]
 pub enum EitherLinks<A, B> {
     /// The first stack.
     Left(A),
@@ -95,6 +100,66 @@ impl<A, B> EitherLinks<A, B> {
             #[cfg(feature = "link-settings")]
             Self::Both(both) => {
                 LinksShape::of::<_, N>(&both.system).beside(LinksShape::of::<_, N>(&both.program))
+            }
+        }
+    }
+}
+
+/// A side of [`EitherLinks`] as its `repr(u8)` lays it out: the variant's tag, its place in the
+/// enum's list, then the variant's value.
+#[repr(C)]
+struct Tagged<T> {
+    tag: u8,
+    side: T,
+}
+
+/// What makes each stack of [`EitherLinks`] a session's links are to be, each handed the place it
+/// writes its stack whole at ([`EitherLinks::make_in`]).
+pub enum EitherMaking<F, G> {
+    /// [`EitherLinks::Left`].
+    Left(F),
+    /// [`EitherLinks::Right`].
+    Right(G),
+    /// [`EitherLinks::Both`].
+    #[cfg(feature = "link-settings")]
+    Both(F, G),
+}
+
+impl<A, B> EitherLinks<A, B> {
+    /// The links of `making` made at `place`, each stack written where it stays: neither is a value
+    /// of the caller's frame on its way there.
+    ///
+    /// # Safety
+    /// Each maker writes a whole stack at the place it is handed, valid for its writes and aligned
+    /// for it.
+    #[inline(always)]
+    pub unsafe fn make_in(
+        place: &mut MaybeUninit<Self>,
+        making: EitherMaking<impl FnOnce(NonNull<A>), impl FnOnce(NonNull<B>)>,
+    ) {
+        let at = place.as_mut_ptr();
+        // SAFETY: `at` is the links' place, and a side's tag and value lie in it as [`Tagged`] lays
+        // them out (the enum's `repr(u8)`); each is written once, the value whole by the caller's
+        // contract.
+        unsafe {
+            match making {
+                EitherMaking::Left(system) => {
+                    let at = at.cast::<Tagged<A>>();
+                    system(NonNull::new_unchecked(addr_of_mut!((*at).side)));
+                    addr_of_mut!((*at).tag).write(0);
+                }
+                EitherMaking::Right(program) => {
+                    let at = at.cast::<Tagged<B>>();
+                    program(NonNull::new_unchecked(addr_of_mut!((*at).side)));
+                    addr_of_mut!((*at).tag).write(1);
+                }
+                #[cfg(feature = "link-settings")]
+                EitherMaking::Both(system, program) => {
+                    let at = at.cast::<Tagged<BothStacks<A, B>>>();
+                    system(NonNull::new_unchecked(addr_of_mut!((*at).side.system)));
+                    program(NonNull::new_unchecked(addr_of_mut!((*at).side.program)));
+                    addr_of_mut!((*at).tag).write(2);
+                }
             }
         }
     }
@@ -1770,6 +1835,45 @@ mod tests {
 
     fn right() -> Both {
         EitherLinks::Right(Second)
+    }
+
+    /// Links made where they are kept are the ones of the side they were made for, each stack whole
+    /// in its place and reached by a match as a value of the enum is, whatever the two stacks'
+    /// lengths and alignments. Turned red by a tag that names another side, or by a stack written
+    /// where the enum does not read it.
+    #[test]
+    fn links_made_in_their_place_are_the_side_they_were_made_for() {
+        type Uneven = EitherLinks<[u64; 3], [u8; 5]>;
+        const SYSTEM: [u64; 3] = [1, u64::MAX, 3];
+        const PROGRAM: [u8; 5] = [9, 8, 7, 6, 5];
+        // SAFETY: each is handed the place of its stack, valid for the write.
+        let system = |at: NonNull<[u64; 3]>| unsafe { at.as_ptr().write(SYSTEM) };
+        // SAFETY: as above.
+        let program = |at: NonNull<[u8; 5]>| unsafe { at.as_ptr().write(PROGRAM) };
+        let made = |making| {
+            let mut place = MaybeUninit::<Uneven>::uninit();
+            // SAFETY: each maker writes its stack whole, so the links are whole after.
+            unsafe {
+                Uneven::make_in(&mut place, making);
+                place.assume_init()
+            }
+        };
+        assert!(matches!(
+            made(EitherMaking::Left(system)),
+            EitherLinks::Left(SYSTEM)
+        ));
+        assert!(matches!(
+            made(EitherMaking::Right(program)),
+            EitherLinks::Right(PROGRAM)
+        ));
+        #[cfg(feature = "link-settings")]
+        assert!(matches!(
+            made(EitherMaking::Both(system, program)),
+            EitherLinks::Both(BothStacks {
+                system: SYSTEM,
+                program: PROGRAM
+            })
+        ));
     }
 
     /// Either of two stacks hands on the very link its own opened, the type the stack's session
