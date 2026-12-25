@@ -8042,8 +8042,8 @@ mod staged_replies {
     }
 
     /// A reply of a buffer of shared memory is counted once on the handoff of the link it leaves on,
-    /// in the band of its own QoS, since the peer lowers that counter for each slice it maps; one the
-    /// link refuses is given back. The CONTROL is a reply of bytes, which opens no transaction. Turned
+    /// in the band of its own QoS, since the peer lowers that counter for each slice it maps; one that
+    /// does not leave is given back. The CONTROL is a reply of bytes, which opens no transaction. Turned
     /// red by a `send_response_admitted` that opens none for the reply: the peer lowers a counter that
     /// never counted it, and the chunk is kept confirmed by nobody while it travels.
     #[cfg(all(
@@ -8099,12 +8099,15 @@ mod staged_replies {
             },
             ..staged("demo/asked", None)
         };
-        let (actions, link) = established_bundle();
-        actions.set_shm_offer(true);
-        actions.negotiate_shm_against_peer(true);
         let opened = Opened::default();
-        let counted: Arc<dyn ShmTxHandoff> = Arc::new(Counted(opened.clone()));
-        assert!(actions.link.tx.replace_shm_handoff(Some(counted)).is_none());
+        let (actions, _link) = established_bundle();
+        let (unopened, _unopened_link) = super::bundle();
+        for actions in [&actions, &unopened] {
+            actions.set_shm_offer(true);
+            actions.negotiate_shm_against_peer(true);
+            let counted: Arc<dyn ShmTxHandoff> = Arc::new(Counted(opened.clone()));
+            assert!(actions.link.tx.replace_shm_handoff(Some(counted)).is_none());
+        }
 
         actions.send_reply_parts(&staged("demo/asked", None));
         assert!(
@@ -8114,8 +8117,8 @@ mod staged_replies {
         let background = QosLevel::DEFAULT.with_priority(crate::qos::Priority::Background);
         actions.send_reply_parts(&shared(QosLevel::DEFAULT));
         actions.send_reply_parts(&shared(background));
-        link.refuses.store(true, Ordering::SeqCst);
-        actions.send_reply_parts(&shared(QosLevel::DEFAULT));
+        // A link that is not established sends no reply.
+        unopened.send_reply_parts(&shared(QosLevel::DEFAULT));
         let data = crate::qos::Priority::DEFAULT.wire_byte() as usize;
         let behind = crate::qos::Priority::Background.wire_byte() as usize;
         assert_eq!(
