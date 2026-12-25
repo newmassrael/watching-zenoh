@@ -9255,6 +9255,21 @@
         "ship's 48 bytes are one symbol's 46 and were not read line by line, as that library's listing names no function.",
         "stale-sn-chain keeps zenoh-pico's value, end, so a stale Frame still ends the message under way in the pico library."
       ]
+    },
+    "Round 7716": {
+      "decision_summary": "A build whose Responses are all delivered where they lie did not compile: response_responder, which picks the responder out of a held chain, had no reader there once the lent delivery took the entry its view keeps. It is now built with the owned projection that calls it. No allow was added.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/reply.rs: response_responder stands under codec-response, storage-profile and alloc, the condition of ReplyRegistry's inbound_reply, its one caller; its text says it reads the held chain alone."
+      ],
+      "verification_bullets": [
+        "Red first: clippy of wz-session-mcu with client-slot and no default feature refused the unused function; it passes. Clippy with -D warnings passes for wz-session-core's library without default features under the feature list the forms script names for this change, and for wz-session-core with all features and every target. No test was run: no behavior changed and none was added. Not run: the image sizes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz-capture's tests without its default features find three unused methods of its own, which its next change takes out."
+      ]
     }
   },
   "inventory_entries": {
