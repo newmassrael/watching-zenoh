@@ -1348,17 +1348,24 @@ impl QosLevels {
     /// The plain way a write of these levels that brings nothing of its own is sent: read off them
     /// as a put they are laid over ([`Self::apply`]) states it, with no put made to read it from.
     /// `None` in a build with no Push codec, as [`PlainPutParams::of_qos`] answers.
+    pub fn plain_params(self) -> Option<PlainPutParams> {
+        Self::plain_params_in(self.to_bits())
+    }
+
+    /// [`Self::plain_params`] of the levels the low bits of `bits` hold ([`Self::to_bits`]): what a
+    /// holder of the word asks, which then reads no level out of it.
     // Out of line: the declaration, a row's plain way and an engine's decision of a bare put read
     // it, and each copy inlined built the facts from the levels again.
     #[inline(never)]
-    pub fn plain_params(self) -> Option<PlainPutParams> {
+    pub fn plain_params_in(bits: u32) -> Option<PlainPutParams> {
+        let levels = Self::of_bits(bits);
         PlainPutParams::of_qos(
-            self.destination,
-            self.reliability == Reliability::Reliable,
+            levels.destination,
+            levels.reliability == Reliability::Reliable,
             Some(QosLevel::from_parts(
-                self.priority,
-                self.congestion_control,
-                self.is_express,
+                levels.priority,
+                levels.congestion_control,
+                levels.is_express,
             )),
         )
     }

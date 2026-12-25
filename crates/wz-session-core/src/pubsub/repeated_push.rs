@@ -23,8 +23,8 @@ use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::encoding::EncodingView;
 use wz_codecs::ext_entry::ExtEntryView;
 use wz_codecs::timestamp::TimestampView;
+use wz_codecs::vle::zint_len;
 use wz_codecs::wire_const::{FLAG_Z_PUT_E, FLAG_Z_PUT_T, FLAG_Z_PUT_Z};
-use wz_codecs::wireexpr::WireexprView;
 
 use crate::bounded::{BoundedVec, Static};
 use crate::driver_loop::InPlaceRecord;
@@ -53,6 +53,47 @@ const DEL: u8 = 0x02;
 const TIME: u8 = FLAG_Z_PUT_T;
 const CHAIN: u8 = FLAG_Z_PUT_Z;
 
+/// Where the key a Push names ends in its bytes, as the read of the whole Push left it: what tells
+/// where the front goes on with no second read of the key.
+#[derive(Clone, Copy)]
+enum KeyEnd {
+    /// A key that says text ends with it: the low byte of the address behind the text. The Push's
+    /// own address taken from it is the place, as a header, an id, a length and a text of
+    /// [`KEPT_BYTES`] are fewer bytes than a byte counts.
+    Text(u8),
+    /// A key that is an id alone ends with that: how many bytes the id is, written shortest, behind
+    /// the header's one.
+    Id(u8),
+}
+
+impl KeyEnd {
+    /// Where the key of `parts` ends. `None` for a text of no byte, which has no place, and for one
+    /// longer than is kept.
+    #[inline(always)]
+    fn of(parts: &ViewedParts<'_>) -> Option<Self> {
+        match parts.suffix {
+            None => Some(Self::Id(zint_len(u64::from(parts.id)) as u8)),
+            Some(text) if text.is_empty() || text.len() > KEPT_BYTES => None,
+            Some(text) => Some(Self::Text(
+                text.as_bytes().as_ptr_range().end as usize as u8,
+            )),
+        }
+    }
+
+    /// How many bytes of `wire`, the Push the key was read off, lie up to there. `None` where its id
+    /// is written longer than it may be, whose end is not told.
+    #[inline(always)]
+    fn within(self, wire: &[u8]) -> Option<usize> {
+        match self {
+            Self::Text(end) => Some(usize::from(end.wrapping_sub(wire.as_ptr() as usize as u8))),
+            Self::Id(len) => {
+                let last = usize::from(len);
+                (*wire.get(last)? < 0x80).then_some(last.saturating_add(1))
+            }
+        }
+    }
+}
+
 /// A Push one link's frame carried, kept to be known again by its bytes: those up to its body's
 /// header, and what the sample it was handed as said that every Push that begins with them says the
 /// same. Kept in two steps, as its sample is made before its reader knows where its bytes end:
@@ -67,8 +108,8 @@ pub struct RepeatedPush {
     front_len: u8,
     /// How long the key is: whole characters of one `str`, as it was noted.
     key_len: u8,
-    /// Whether a Push is noted, whose bytes are not kept yet.
-    noted: bool,
+    /// Where the key ends of the Push noted, whose bytes are not kept yet; none where none is.
+    noted: Option<KeyEnd>,
     /// The channel and the priority of the frame, which its sample says of it.
     reliable: bool,
     priority: Priority,
@@ -97,7 +138,7 @@ impl RepeatedPush {
             front_at: 0,
             front_len: 0,
             key_len: 0,
-            noted: false,
+            noted: None,
             reliable: false,
             priority: Priority::DEFAULT,
             reliability: Reliability::BestEffort,
@@ -112,7 +153,7 @@ impl RepeatedPush {
     /// Keep nothing.
     pub fn forget(&mut self) {
         self.front_len = 0;
-        self.noted = false;
+        self.noted = None;
     }
 
     /// The `len` bytes of the room from `at` on.
@@ -141,7 +182,7 @@ impl RepeatedPush {
     /// encoding, its source, its attachment and its payload is kept, a link's, on a key its peer
     /// names: one on an id of our own space is read against our own declarations.
     pub fn note(&mut self, record: &InPlaceRecord<'_, '_>, sample: &SampleRef<'_>) -> bool {
-        self.noted = false;
+        self.noted = None;
         // A Request's bytes are no Push's, whatever it publishes.
         let Some(push) = record
             .push_read()
@@ -154,6 +195,9 @@ impl RepeatedPush {
         if !peers || sample.keyexpr.len() > KEPT_BYTES || !says_no_more(sample, push) {
             return false;
         }
+        let Some(key_end) = KeyEnd::of(&key) else {
+            return false;
+        };
         self.forget();
         self.key_len = 0;
         self.room.clear();
@@ -182,20 +226,18 @@ impl RepeatedPush {
         }
         self.reliable = record.reliable();
         self.priority = record.priority();
-        self.noted = true;
+        self.noted = Some(key_end);
         true
     }
 
-    /// The Push noted ([`Self::note`]) is `wire`, whole: whether it is kept. One that is not read here
-    /// as a repeat of itself is not, nor one that begins with more bytes than are kept.
+    /// The Push noted ([`Self::note`]) is `wire`, whole and where its record was read: whether it is
+    /// kept. One that is not read here as a repeat of itself is not, nor one that begins with more
+    /// bytes than are kept.
     // Out of line: it reads the bytes again, and its caller is the walk of a frame's records, whose
     // frame lies under every callback a record reaches.
     #[inline(never)]
     pub fn keep(&mut self, wire: &[u8]) -> bool {
-        let Some(front) = core::mem::take(&mut self.noted)
-            .then(|| front_of(wire))
-            .flatten()
-        else {
+        let Some(front) = self.noted.take().and_then(|key| front_of(wire, key)) else {
             return false;
         };
         let holds_key = front
@@ -535,20 +577,17 @@ fn encoding_of<'f>(said: &EncodingView<'f>) -> (u32, Option<&'f [u8]>) {
     )
 }
 
-/// The bytes of the Push `wire` up to its body's header: its own header, the key it names and its
-/// extensions, read past by the readers of each.
-fn front_of(wire: &[u8]) -> Option<&[u8]> {
-    let mut cursor = SceCursor::new(wire);
+/// The bytes of the Push `wire` up to its body's header: its own header, the key it names, which ends
+/// at `key`, and its extensions, read past by the reader of each.
+fn front_of(wire: &[u8], key: KeyEnd) -> Option<&[u8]> {
+    let (named, behind) = wire.split_at_checked(key.within(wire)?)?;
+    if named.first()? & EXT_FLAG_Z == 0 {
+        return Some(named);
+    }
+    let mut cursor = SceCursor::new(behind);
     cursor
-        .read_frame(|reader| {
-            let &[header] = reader.take_array::<1>();
-            WireexprView::read(reader, (header >> 5) & 1, (header >> 6) & 1);
-            let mut more = header & EXT_FLAG_Z != 0;
-            // A failed read answers zeros, so the walk of a cut chain ends.
-            while more {
-                more = ExtEntryView::read(reader).header & EXT_FLAG_Z != 0;
-            }
-        })
+        // A failed read answers zeros, so the walk of a cut chain ends.
+        .read_frame(|reader| while ExtEntryView::read(reader).header & EXT_FLAG_Z != 0 {})
         .ok()?;
     wire.get(..wire.len().checked_sub(cursor.remaining())?)
 }
@@ -1610,6 +1649,67 @@ mod tests {
         assert!(!kept.keep(&wire), "the note is spent");
         assert!(note(&mut kept, &wire, &plain(b"v")));
         assert!(kept.keep(&wire));
+    }
+
+    /// A Push is known up to its body's header however its key is named: an id of one byte, one of two,
+    /// an id and a text, a text whose id is not written shortest, each with an extension behind it and
+    /// with none. Red on a key's end told by the id where a text follows it, or by the text where none
+    /// does, and on extensions left out of the front.
+    #[test]
+    fn a_push_is_kept_up_to_its_bodys_header_however_its_key_is_named() {
+        let named = |id, suffix| {
+            crate::push_build::build_push_aliased(id, suffix, b"v")
+                .expect("builds")
+                .try_as_borrowed()
+                .expect("a view")
+                .encode_to_vec()
+        };
+        let mut longer = named(5, Some("/a"));
+        assert_eq!(longer[1], 5, "the id");
+        longer.splice(1..2, [0x85, 0x00]);
+        for plain_push in [
+            named(5, None),
+            named(300, None),
+            named(5, Some("/a")),
+            named(300, Some("/a")),
+            longer,
+        ] {
+            let front = plain_push.len() - 3;
+            assert_eq!(plain_push[front..], [PUT, 1, b'v'], "the body");
+            let mut extended = plain_push.clone();
+            extended[0] |= EXT_FLAG_Z;
+            // The QoS of the network's messages, one byte long.
+            extended.splice(front..front, [0x21, 0x05]);
+            for (wire, front) in [(&plain_push, front), (&extended, front + 2)] {
+                let kept = kept_of(wire, SampleKind::Put).expect("kept");
+                assert_eq!(
+                    kept.bytes_at(kept.front_at, kept.front_len),
+                    &wire[..front],
+                    "{wire:x?}"
+                );
+                assert_repeats_as_read(&kept, wire);
+            }
+        }
+    }
+
+    /// A Push whose key's end is not told is not kept: an id alone written longer than it may be, a
+    /// text of no byte and one longer than is kept, whatever its sample's key. Red on an end taken for
+    /// the shortest id's where the wire's is another.
+    #[test]
+    fn a_push_whose_keys_end_is_not_told_is_not_kept() {
+        let mut longer = put(b"v");
+        assert_eq!(longer[1], 5, "the id");
+        longer.splice(1..2, [0x85, 0x00]);
+        assert!(kept_of(&longer, SampleKind::Put).is_none(), "a longer id");
+        for len in [0, KEPT_BYTES + 1, 300] {
+            let text = "k".repeat(len);
+            let parts = ViewedParts {
+                id: 5,
+                suffix: Some(&text),
+                senders: true,
+            };
+            assert!(KeyEnd::of(&parts).is_none(), "{len} bytes of text");
+        }
     }
 
     /// A Push on an id of our own space is not kept: our own declarations name it, which no record

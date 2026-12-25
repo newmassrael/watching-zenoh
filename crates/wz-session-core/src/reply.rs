@@ -1518,20 +1518,6 @@ impl<C: ReplySink> ReplyRegistry<C, Profile> {
     }
 }
 
-#[cfg(feature = "alloc")]
-impl<C: ReplySink> ReplyRegistry<C, crate::bounded::OnUse> {
-    /// An empty registry of at most `rows` pending queries, under `MAX_PENDING_QUERIES`, taken at
-    /// its first query, the keyexpr each was asked under counted against `keys`, the session's key
-    /// budget: the gets a session holds pending on one face, at its open.
-    pub fn counted(keys: crate::on_use::BudgetKeys, rows: usize) -> Self {
-        Self {
-            pending: BoundedVec::counted(rows),
-            keys,
-            ..Self::default()
-        }
-    }
-}
-
 /// The lines a description holds for one [`ReplyRegistry`]: its pending queries' rows (and its
 /// handle to the key arena, a line of the other kind).
 pub const REPLY_REGISTRY_LINES: usize = 1;

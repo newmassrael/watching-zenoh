@@ -1592,7 +1592,7 @@ inputs = [
 # (scripts/lib/capi_headers.py; docs/design/derived-values-in-derived-files.md).
 outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
            "docs/abi/capi-pico/*--*.json", "docs/abi/capi-c/register.toml",
-           "crates/wz-capi-core/include/zext/revision.h",
+           "crates/wz-capi-port/include/zext/revision.h",
            "crates/wz-capi-pico/src/revision_generated.rs",
            "crates/wz-capi-pico/src/capabilities_generated.rs",
            "crates/wz-capi-c/include/wz_capi_c_revision.h",
@@ -2112,6 +2112,105 @@ outputs = [
 ]
 cache = true
 
+# THE LOCKS THAT MANIFESTS OF ANOTHER WORKSPACE MOVE (scripts/lib/cargo_locks.py says which and why). An
+# item that takes a dependency out of a crate and one that brings a workspace building that crate share
+# no path, so they merged without a word and main held a lock that was not its manifests' (2026-12-25):
+# every branch that then merged main was refused at its next commit. The landing writes these locks on
+# each candidate that moves a manifest, with the packages they pin and no others: a manifest that asks
+# for one they do not pin returns its item by name.
+#
+# The inputs are the manifests, what cargo reads beside them, the locks and the scripts; no source, so
+# a candidate that moves none of them does not call it. `cargo_locks.py --check` judges in a copy that
+# holds them alone, and names one that a deeper manifest needs. A pattern has no `**`: it would meet the
+# outputs of `abi-file`, which reads `deploy/**` and so runs after this. The locks are read as well as written, so a merge still resolves one both sides
+# moved ([land.merge.derived]). `cache = true`: `xtask/Cargo.lock` is an input of `regen-codegen`, and bx
+# serves an action of a chain from its key alone (derive_outputs_gate.py, `chain_findings`).
+[actions.cargo-locks]
+run = "python3 -I scripts/lib/cargo_locks.py --write"
+inputs = [
+    ".cargo/config.toml",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+    "conformance/*/Cargo.toml",
+    "conformance/differential/probes/*/Cargo.toml",
+    "conformance/ut-zenoh/*/Cargo.toml",
+    "crates/*/Cargo.toml",
+    "crates/*/rust-toolchain.toml",
+    "crates/wz-fuzz/*/Cargo.toml",
+    "deploy/*/.cargo/config.toml",
+    "deploy/*/Cargo.toml",
+    "deploy/*/rust/Cargo.toml",
+    "examples/pinned-library/.cargo/config.toml",
+    "examples/pinned-library/Cargo.toml",
+    "examples/pinned-library/*/Cargo.toml",
+    "examples/pinned-library/rust-toolchain.toml",
+    "third-party/*/Cargo.toml",
+    "vendor/sce/.cargo/config.toml",
+    "vendor/sce/Cargo.toml",
+    "vendor/sce/*/Cargo.toml",
+    "vendor/sce/backends/rust/*/Cargo.toml",
+    "vendor/sce/rust-toolchain.toml",
+    "xtask/Cargo.toml",
+    "conformance/differential-coop/Cargo.lock",
+    "conformance/differential-shm/Cargo.lock",
+    "conformance/differential/Cargo.lock",
+    "conformance/patch-control/Cargo.lock",
+    "conformance/patch-scenario/Cargo.lock",
+    "conformance/ut-zenoh/Cargo.lock",
+    "crates/wz-fuzz/Cargo.lock",
+    "crates/wz-msvc-asan-probe/Cargo.lock",
+    "deploy/host-slot-node/Cargo.lock",
+    "deploy/mcu-admin-node/Cargo.lock",
+    "deploy/mcu-freertos-demo/Cargo.lock",
+    "deploy/mcu-link-noalloc-probe/Cargo.lock",
+    "deploy/mcu-multicast-e2e/Cargo.lock",
+    "deploy/mcu-noheap-probe/Cargo.lock",
+    "deploy/mcu-qemu-demo/Cargo.lock",
+    "deploy/mcu-session-acceptor/Cargo.lock",
+    "deploy/zephyr-admin-loopback/rust/Cargo.lock",
+    "deploy/zephyr-admin-node/rust/Cargo.lock",
+    "deploy/zephyr-app/rust/Cargo.lock",
+    "deploy/zephyr-capi-pico/rust/Cargo.lock",
+    "deploy/zephyr-pico-compare/rust/Cargo.lock",
+    "deploy/zephyr-tls-loopback/rust/Cargo.lock",
+    "examples/pinned-library/Cargo.lock",
+    "xtask/Cargo.lock",
+    "scripts/lib/cargo_locks.py",
+    "scripts/lib/derived_merge.py",
+    "scripts/lib/git_tree.py",
+    "scripts/lib/pinning_layout.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/wz_config.py",
+]
+outputs = [
+    "conformance/differential-coop/Cargo.lock",
+    "conformance/differential-shm/Cargo.lock",
+    "conformance/differential/Cargo.lock",
+    "conformance/patch-control/Cargo.lock",
+    "conformance/patch-scenario/Cargo.lock",
+    "conformance/ut-zenoh/Cargo.lock",
+    "crates/wz-fuzz/Cargo.lock",
+    "crates/wz-msvc-asan-probe/Cargo.lock",
+    "deploy/host-slot-node/Cargo.lock",
+    "deploy/mcu-admin-node/Cargo.lock",
+    "deploy/mcu-freertos-demo/Cargo.lock",
+    "deploy/mcu-link-noalloc-probe/Cargo.lock",
+    "deploy/mcu-multicast-e2e/Cargo.lock",
+    "deploy/mcu-noheap-probe/Cargo.lock",
+    "deploy/mcu-qemu-demo/Cargo.lock",
+    "deploy/mcu-session-acceptor/Cargo.lock",
+    "deploy/zephyr-admin-loopback/rust/Cargo.lock",
+    "deploy/zephyr-admin-node/rust/Cargo.lock",
+    "deploy/zephyr-app/rust/Cargo.lock",
+    "deploy/zephyr-capi-pico/rust/Cargo.lock",
+    "deploy/zephyr-pico-compare/rust/Cargo.lock",
+    "deploy/zephyr-tls-loopback/rust/Cargo.lock",
+    "examples/pinned-library/Cargo.lock",
+    "xtask/Cargo.lock",
+]
+cache = true
+
 # THE FOREIGN WITNESSES (scripts/lib/crossimpl_links.py): each claim of the cross-implementation
 # tests is a row of docs/crossimpl/links.toml, and a row no test gives is Layer A4's failure. The
 # filing adds the rows a candidate's tests bring, so no item writes one, and refuses a candidate that
@@ -2136,70 +2235,6 @@ inputs = [
 outputs = ["docs/crossimpl/links.toml"]
 when = ["crates/wz-integration-tests/tests/**"]
 cache = true
-
-# THE TESTS OWED A LEG (scripts/lib/leg_filter_gate.py, "Who answers for one"): docs/test-legs/owed.toml
-# names each test that no leg runs, read from the sources of the tree the
-# landing made, and no item writes it. It refuses no candidate: whether an item leaves a test without a
-# leg is asked of the item before it is submitted, and what two items make together is a row. The rows
-# another landing wrote merge by row where an item's branch holds an older table, and it is written whole.
-#
-# Nothing reads the table but this action, so it runs before none. It runs after the two that write a
-# generated source under crates/*/src: abi-file, which does nothing without a pending record, and
-# wz-config-write. This file is one for its commands, which a test may say runs it. The inputs are the workspace's manifests and those its path dependencies name, the
-# sources, the legs with the scripts that run some or excuse some, the tables of lane forms those
-# scripts name, and what the reader is made of, the lanes' own reader (lane_digest.py) with it.
-[actions.test-legs-owed]
-run = "python3 -I scripts/lib/leg_filter_gate.py --file"
-inputs = [
-    ".gitmodules",
-    "bx.toml",
-    "Cargo.toml",
-    "Cargo.lock",
-    "crates/*/*.rs",
-    "crates/*/Cargo.toml",
-    "crates/*/benches/**",
-    "crates/*/examples/**",
-    "crates/*/src/**",
-    "crates/*/tests/**",
-    "crates/wz-app-frame/catalog/**",
-    "crates/wz-fuzz/*/**",
-    "docs/test-legs/owed.toml",
-    "scripts/run-ci.sh",
-    "scripts/lib/armed_oracle_census.py",
-    "scripts/lib/artifact_root.py",
-    "scripts/lib/doc_part_sources.py",
-    "scripts/lib/ensure_zenohd_at_pin.py",
-    "scripts/lib/fixtures.py",
-    "scripts/lib/formal_units.py",
-    "scripts/lib/git_tree.py",
-    "scripts/lib/jobs.py",
-    "scripts/lib/lane_decl.py",
-    "scripts/lib/lane_digest.py",
-    "scripts/lib/lane_forms.toml",
-    "scripts/lib/lane_forms_derived.toml",
-    "scripts/lib/lane_graph.py",
-    "scripts/lib/leg_filter_gate.py",
-    "scripts/lib/leg_words.py",
-    "scripts/lib/nondefault-features-gate.sh",
-    "scripts/lib/nondefault-tests-gate.sh",
-    "scripts/lib/nondefault_test_legs.toml",
-    "scripts/lib/oracle_pin_gate.py",
-    "scripts/lib/oracle_store.py",
-    "scripts/lib/pinning_layout.py",
-    "scripts/lib/plan_store.py",
-    "scripts/lib/row_table.py",
-    "scripts/lib/runci_plan.py",
-    "scripts/lib/test_sources.py",
-    "scripts/lib/tool_budgets.toml",
-    "scripts/lib/tool_memory.py",
-    "scripts/lib/wz_config.py",
-    "scripts/lib/zenohd_recipe.py",
-    "tools/wz-verify/wz-verify/src/gates/nostd_workspace_members.rs",
-    "third-party/*/Cargo.toml",
-]
-outputs = ["docs/test-legs/owed.toml"]
-cache = true
-memory = { floor_mb = 1024, want_mb = 2048 }
 
 # THE WHOLE GATE AS A SET OF CHECKS the fleet judges unit by unit (bx RFC 0004): `bx --checks ci`.
 # A unit is one lane of `scripts/run-ci.sh`, run the way a hosted job runs it, or one part of a lane
@@ -2260,8 +2295,12 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h): the forms the landing asks for, the legs
-# built in them, the lanes no landing waits for, what is red or was not answered, and those that waited longest
+# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in three sets. A turn's answers are read
+# when it ends, so the lanes no landing waits for, the static gates first, are a set of some 340 units that ends by
+# itself, and no part of the one that compiles forms for hours; nor is what the landing costs in instructions.
+#
+# `postsubmit-lanes` judges each part of those lanes that main moved, one turn at a time. `postsubmit-forms` judges the
+# forms the landing asks for, the legs built in them, what is red or was not answered, and those that waited longest
 # (`scripts/lib/postsubmit_forms.py`, "The plan of a turn bx takes"). bx keeps the answers and hands them to the next plan, so
 # the plan reads no store of this repository. Unlike the other sets' it reads the history of the range it is given.
 #
@@ -2270,8 +2309,21 @@ local = "never"
 #
 # `cache` is each unit's to say: a form keeps its pass, a lane does not, for the reason `[checks.ci]` gives. `priority` is
 # the fleet's lowest band, so that no landing waits for a machine a turn holds.
+[checks.postsubmit-lanes]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-lanes"]
+local = "never"
+priority = "measurement"
+
 [checks.postsubmit-forms]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan"]
+local = "never"
+priority = "measurement"
+
+# `postsubmit-counts` reads what an operation of the pico C library executes beside the last landing that passed, in one
+# run of the two libraries (scripts/lib/perf_landings.py, "The counts"), and asks for nothing where the library is made from
+# the same files. A cell that rose with no row that says why is its red, with the landing it came in by.
+[checks.postsubmit-counts]
+plan = ["python3", "scripts/lib/perf_landings.py", "--count-plan"]
 local = "never"
 priority = "measurement"
 
@@ -2305,8 +2357,7 @@ priority = "measurement"
 # `formal-transport-models`, whose document is one of those machines.
 #
 # `crossimpl-links` writes the foreign witnesses' rows, which no other derive reads or writes.
-# `test-legs-owed` writes the tests no leg runs, which no other reads; it runs after the two that
-# write a source.
+# `cargo-locks` writes locks, one of them (xtask's) an input of `regen-codegen`, which runs after it.
 #
 # `window_max` is 2 (owner, 2026-12-24): a round judges the whole batch and the half of it at once, so
 # a batch red past its half still lands the half. With 1, three batches in a row were red or withdrawn
@@ -2361,7 +2412,7 @@ remote         = "origin"
 ref            = "main"
 derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
                   "opcount-file", "counts-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links",
-                  "test-legs-owed"]
+                  "cargo-locks"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
@@ -2371,7 +2422,7 @@ window_max     = 2
 # gate 0c of the hook refused every item judged so (2026-12-20).
 alone          = true
 # Judged at each landing once it is on main; a red of these returns nothing and holds nothing.
-after          = ["postsubmit-forms"]
+after          = ["postsubmit-lanes", "postsubmit-counts", "postsubmit-forms"]
 # Not "mark", which only writes down that an item conflicts with main as it is now: the item then cut a
 # round's candidate before the two ahead of it, and the round was lost (bx RFC 0103, 4.5).
 early          = "return"
@@ -2471,7 +2522,7 @@ paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_
           "scripts/lib/verdict_leg_killers.tsv", "scripts/lib/z8_row_weights.tsv",
           "docs/deterministic-tests/python-nondeterministic.tsv", "docs/deterministic-tests/python-system-layer.tsv",
           "tools/wz-verify/retired-scripts.tsv",
-          "deploy/test-sets/pending", "docs/test-legs/owed.toml"]
+          "deploy/test-sets/pending"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes

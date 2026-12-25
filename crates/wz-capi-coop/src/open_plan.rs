@@ -1436,12 +1436,15 @@ mod tests {
             PlannedOpen::of(plan, choices()).err()
         };
         assert_eq!(
-            refused(&["tcp/127.0.0.1:7447#iface=lo"]),
-            Some(PlanNotOpened::EndpointKey("iface"))
+            refused(&["quic/127.0.0.1:7447#initial_mtu=1300"]),
+            Some(PlanNotOpened::EndpointKey("initial_mtu"))
         );
         assert_eq!(
-            refused(&["tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448#dscp=4"]),
-            Some(PlanNotOpened::EndpointKey("dscp"))
+            refused(&[
+                "tcp/127.0.0.1:7447",
+                "quic/127.0.0.1:7448#segmentation_offload=false"
+            ]),
+            Some(PlanNotOpened::EndpointKey("segmentation_offload"))
         );
     }
 
@@ -1472,8 +1475,8 @@ mod tests {
             "CONTROL"
         );
         assert_eq!(
-            listened("tcp/127.0.0.1:0#bind=127.0.0.1:0"),
-            Err(PlanNotOpened::EndpointKey("bind"))
+            listened("quic/127.0.0.1:0#initial_mtu=1300"),
+            Err(PlanNotOpened::EndpointKey("initial_mtu"))
         );
     }
 
@@ -3026,6 +3029,25 @@ mod tests {
             plan(
                 r#"{ mode: "client",
                      access_control: { enabled: true, default_permission: "deny" } }"#,
+                Some("client"),
+                ROUTER,
+            )
+            .err(),
+            Some(OpenRefusal::Security)
+        );
+    }
+
+    /// A build without `interceptors` refuses a document that states a size limit, with the code
+    /// it refuses an access control with. Turned red by a build that states the size limits in
+    /// what it carries without carrying them.
+    #[cfg(not(feature = "interceptors"))]
+    #[test]
+    fn a_build_without_the_interceptors_refuses_a_document_that_states_a_size_limit() {
+        assert_eq!(
+            plan(
+                r#"{ mode: "client",
+                     low_pass_filter: [ { messages: ["put"], key_exprs: ["a/**"],
+                                          size_limit: 4 } ] }"#,
                 Some("client"),
                 ROUTER,
             )

@@ -3356,11 +3356,10 @@ mod kept_query_tests {
     /// the session is let go of, the test's own hold of the engine is the last, so the engine,
     /// with the arena it lies in, goes with it though the copy is still held; the copy still reads
     /// its key and its parameters, and a reply on it is refused as on a closed session. Cloning,
-    /// replying and letting the copy go allocate nothing in any form: where the tables take their
-    /// memory on use, the query's arrival took the cell of its kept answer with its row. The
-    /// CONTROL is the reply that reaches the asking session while the listener is open. Turned red by a copy that holds
-    /// its session strongly (a second holder stays), a close that leaves the session reached, a
-    /// copy that reads its texts where the session kept them, or a door that allocates.
+    /// replying and letting the copy go allocate nothing in any form. The CONTROL is the reply that
+    /// reaches the asking session while the listener is open. Turned red by a copy that holds its
+    /// session strongly (a second holder stays), a close that leaves the session reached, a copy
+    /// that reads its texts where the session kept them, or a door that allocates.
     #[test]
     fn a_kept_query_owns_its_texts_and_holds_none_of_its_session() {
         let seen = Seen::default();

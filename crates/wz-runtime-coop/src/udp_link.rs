@@ -30,18 +30,15 @@ use core::ffi::c_int;
 use core::fmt::Debug;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-// The heap profile's forms (a port's `Vec`s) exist only in the heap profile: under `session-slot`
-// the crate does not link `alloc` at all, which `lib.rs` keeps so that a use creeping back into the
-// slot profile is a compile error and not a silent allocation.
+// A port and its peers' shares are the heap profile's alone, whose cells name them by counted
+// handles.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use crate::link_cells::{CellRc, CountKind, OneTask};
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-use alloc::vec::Vec;
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use core::sync::atomic::Ordering;
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-use wz_session_core::bounded::{BoundedVec, Lent, OnUse, SeqsGrow, Storage};
+use wz_session_core::bounded::{BoundedVec, Lent};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use wz_session_core::byte_cells::ByteBuf;
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -66,6 +63,7 @@ use crate::session_drive::{
 };
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::{LinkWaits, NoWaits, WaitOn};
+use crate::socket_place::SocketPlace;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
 #[cfg(doc)]
 use crate::session_drive::SessionDatagramLink;
@@ -208,6 +206,18 @@ pub trait DatagramSocket: Sized {
     fn bind_to_device(&self, iface: &str) -> Result<(), Self::Error> {
         let _ = iface;
         Ok(())
+    }
+
+    /// Mark what this socket sends from now on with the traffic class `class`, as written: what
+    /// zenoh's links do to the socket of a dial and of a listener whose endpoint states a `dscp`
+    /// (`io/zenoh-link-commons/src/dscp.rs` @ `pub fn set_dscp<'a>(`). `Some(Ok(false))` where the
+    /// platform's sockets of its family have no option for it, and nothing is set. `None`, the
+    /// provided answer, for a stack that marks no socket: a link that states a mark there is
+    /// refused, where its packets would leave without the one asked for.
+    #[cfg(feature = "link-socket-place")]
+    fn mark_packets(&self, class: u32) -> Option<Result<bool, Self::Error>> {
+        let _ = class;
+        None
     }
 
     /// Whether a dial connects its socket to the peer it dials ([`Self::connect`]), as zenoh's
@@ -798,6 +808,10 @@ pub fn endpoint_interface(endpoint: &str) -> Option<&str> {
 /// bind is the stack's refusal ([`bind_refused`]). On a stack whose sockets connect
 /// ([`DatagramSocket::CONNECTS`]) the socket is connected to `peer` then, and a failed connect
 /// is refused as a failed bind is. Every `udp/` dial of a stack binds its socket here.
+///
+/// Where the endpoint names the address the socket is bound to (`link-socket-place`,
+/// [`SocketPlace::dialled`]) it is bound there in place of [`dial_bind`]'s, and where it states a
+/// mark the socket's packets carry it ([`DatagramSocket::mark_packets`]).
 pub fn dial_socket<S: DatagramSocket>(
     net: &S::Net,
     local: IpAddr,
@@ -805,7 +819,8 @@ pub fn dial_socket<S: DatagramSocket>(
     endpoint: &str,
     binding: UdpInterfaceBind,
 ) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
-    let at = dial_bind(local, peer);
+    let place = SocketPlace::dialled(endpoint, peer, S::resolve)?;
+    let at = place.local().unwrap_or_else(|| dial_bind(local, peer));
     let iface = endpoint_interface(endpoint);
     let by_device = matches!(binding.in_build(), UdpInterfaceBind::Device);
     let socket = match iface {
@@ -819,6 +834,7 @@ pub fn dial_socket<S: DatagramSocket>(
     if let (Some(iface), true) = (iface, by_device) {
         socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
     }
+    mark_socket(&socket, &place, peer)?;
     if S::CONNECTS {
         socket.connect(peer).map_err(bind_refused::<S>)?;
     }
@@ -832,20 +848,75 @@ pub fn dial_socket<S: DatagramSocket>(
 /// `address` the NIC is passed over, as zenoh-pico's listen reads none
 /// (`vendor/zenoh-pico/src/link/unicast/udp.c` @
 /// `return _z_udp_unicast_listen(&self->_socket._udp._sock, self->_socket._udp._rep, tout);`). A
-/// failed bind is the stack's refusal ([`bind_refused`]).
+/// failed bind is the stack's refusal ([`bind_refused`]). A mark the endpoint states
+/// (`link-socket-place`) is carried by every packet the port sends.
 pub fn listen_socket<S: DatagramSocket>(
     net: &S::Net,
     at: SocketAddr,
     endpoint: &str,
     binding: UdpInterfaceBind,
 ) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
+    let place = SocketPlace::listened(endpoint, S::resolve)?;
     let socket = S::bind(net, at).map_err(bind_refused::<S>)?;
     if let (Some(iface), UdpInterfaceBind::Device) =
         (endpoint_interface(endpoint), binding.in_build())
     {
         socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
     }
+    mark_socket(&socket, &place, at)?;
     Ok(socket)
+}
+
+/// The socket a connection protocol of the host's own runs over (QUIC): bound to `at`, then to the
+/// NIC `place` names and marked as it states, as zenoh's QUIC links place theirs
+/// (`io/zenoh-link-commons/src/quic/socket.rs` @
+/// `pub async fn new_listener(&self, addr: &SocketAddr) -> ZResult<UdpSocket> {`): by the device
+/// itself whatever `udp-interface-bind` says, which is a `udp/` link's. A failed bind is the
+/// stack's refusal ([`bind_refused`]).
+pub fn placed_socket<S: DatagramSocket>(
+    net: &S::Net,
+    at: SocketAddr,
+    place: &SocketPlace<'_>,
+) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
+    let socket = S::bind(net, at).map_err(bind_refused::<S>)?;
+    if let Some(iface) = place.iface() {
+        socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
+    }
+    mark_socket(&socket, place, at)?;
+    Ok(socket)
+}
+
+/// Mark the packets of `socket`, of `at`'s family, as `place` states: refused for good on a stack
+/// that marks no socket and for a mark the platform refuses, and told where the platform's sockets
+/// of the family have no option for one ([`crate::socket_place::tell_unmarked`]).
+#[cfg(feature = "link-socket-place")]
+fn mark_socket<S: DatagramSocket>(
+    socket: &S,
+    place: &SocketPlace<'_>,
+    at: SocketAddr,
+) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
+    let Some(class) = place.mark() else {
+        return Ok(());
+    };
+    match socket.mark_packets(class) {
+        Some(Ok(true)) => Ok(()),
+        Some(Ok(false)) => {
+            crate::socket_place::tell_unmarked(at.is_ipv4());
+            Ok(())
+        }
+        Some(Err(_)) | None => Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported),
+    }
+}
+
+/// See the form of this function with `link-socket-place`: a build that places no socket marks none.
+#[cfg(not(feature = "link-socket-place"))]
+#[inline(always)]
+fn mark_socket<S: DatagramSocket>(
+    _socket: &S,
+    _place: &SocketPlace<'_>,
+    _at: SocketAddr,
+) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
+    Ok(())
 }
 
 /// Whether a link of `proto` from `local` to `peer` names both its ends in the pair of locators a
@@ -1032,17 +1103,9 @@ pub fn hand_new_sources_to_links(port: u16, pause_ms: u32) -> u32 {
 /// handles (`N`): by one task, through cells; across threads, through handles counted atomically
 /// and the profile's lock around the book and the reads ([`CountKind::Local`]), so a link of the
 /// port moves to whichever thread holds it. The peers it took and the datagrams it sorted for
-/// them are kept in rows the stack's ports share ([`PortRows`]), in the memory the source `P`
-/// gives ([`PortSource`]): what the session lent, or the heap's, counted to what the session
-/// stated. `P` is the source of the links' kind ([`CountKind::Ports`]), named apart from `N`
-/// because a kind that takes its links' memory on use counts what they share as the kind it wraps
-/// does.
+/// them are kept in rows the stack's ports share ([`PortRows`]), which the session lent.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub struct UdpPort<
-    S: DatagramSocket,
-    N: CountKind = OneTask,
-    P: PortSource<N::Flag> = <N as CountKind>::Ports,
-> {
+pub struct UdpPort<S: DatagramSocket, N: CountKind = OneTask> {
     socket: S,
     /// The number this port's rows carry in the book its stack's ports share.
     id: u32,
@@ -1050,16 +1113,16 @@ pub struct UdpPort<
     /// ([`Self::holds_fresh`]): what the port and its peers' links answer of it, with nothing of
     /// the book held.
     fresh: N::Flag,
-    book: SharedBook<N, P>,
+    book: SharedBook<N>,
     /// What each datagram is read into, what the datagrams sorted for a peer are held in, and
     /// what the reads dropped: one reader at a time, whichever link reads.
-    reads: N::Local<PortReads<P::Rx>>,
+    reads: N::Local<PortReads<N::Flag>>,
 }
 
-/// What the reads of a [`UdpPort`] keep: `R` is where it reads and holds its datagrams.
+/// What the reads of a [`UdpPort`] keep.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-struct PortReads<R> {
-    rx: R,
+struct PortReads<F: CellFlag> {
+    rx: LentRx<F>,
     /// The right to read the port's socket: whoever sorts holds the reads, and so reads it alone.
     right: ReadRight<'static>,
     /// Datagrams from a source with no link that were not an `InitSyn`.
@@ -1097,19 +1160,18 @@ pub struct QueuedDatagram<H = LentHeld> {
 
 /// The rows a stack's udp ports keep their peers and the datagrams sorted for them in, which every
 /// port of the stack shares: rows a session lent from the memory it reserved when it opened
-/// (`P` [`Lent`], [`LentPorts`]), or rows the heap gives at the first peer and the first
-/// datagram, counted to what the session stated (`P` [`OnUse`], [`HeapPorts`]); each datagram
-/// held in `H`. A peer past the peers' rows is dropped and counted; a datagram past the queue's
-/// rows is left on its socket by its port (`UdpPort::pump`). A peer's datagrams are read in the
-/// order they were sorted, from the one queue of all the ports.
+/// ([`LentPorts`]), each datagram held in `H`. A peer past the peers' rows is dropped and
+/// counted; a datagram past the queue's rows is left on its socket by its port
+/// (`UdpPort::pump`). A peer's datagrams are read in the order they were sorted, from the one
+/// queue of all the ports.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub struct PortRows<P: Storage = Lent, H = LentHeld> {
-    peers: BoundedVec<PortPeerRow, { usize::MAX }, P>,
-    queue: BoundedVec<QueuedDatagram<H>, { usize::MAX }, P>,
+pub struct PortRows<H = LentHeld> {
+    peers: BoundedVec<PortPeerRow, { usize::MAX }, Lent>,
+    queue: BoundedVec<QueuedDatagram<H>, { usize::MAX }, Lent>,
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<H> PortRows<Lent, H> {
+impl<H> PortRows<H> {
     /// The rows a session lent: `peers` for the peers its ports take, `queue` for the datagrams
     /// they sort.
     pub fn over(
@@ -1118,22 +1180,7 @@ impl<H> PortRows<Lent, H> {
     ) -> Self {
         Self { peers, queue }
     }
-}
 
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<H> PortRows<OnUse, H> {
-    /// Rows for `peers` peers and `datagrams` datagrams waiting at once, which take their memory
-    /// at the first peer and the first datagram, all of each count at once.
-    fn counted(peers: usize, datagrams: usize) -> Self {
-        Self {
-            peers: BoundedVec::counted(peers),
-            queue: BoundedVec::counted(datagrams),
-        }
-    }
-}
-
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<P: SeqsGrow, H> PortRows<P, H> {
     fn row_mut(&mut self, port: u32, peer: SocketAddr) -> Option<&mut PortPeerRow> {
         self.peers
             .iter_mut()
@@ -1150,8 +1197,8 @@ impl<P: SeqsGrow, H> PortRows<P, H> {
 
     /// Queue for `peer` of `port` the datagram `keep` holds, while fewer than
     /// [`PORT_PEER_BACKLOG`] wait for the peer: `Some(false)`, the datagram let go of, past the
-    /// backlog (`keep` not called), when `keep` holds nothing, or when the queue is full or the
-    /// heap refuses its rows; `None`, `keep` not called, for a peer the port did not take. One
+    /// backlog (`keep` not called), when `keep` holds nothing, or when the queue is full;
+    /// `None`, `keep` not called, for a peer the port did not take. One
     /// look at the peer's row serves its backlog and its count.
     fn queue_for(
         &mut self,
@@ -1188,8 +1235,7 @@ impl<P: SeqsGrow, H> PortRows<P, H> {
     }
 
     /// Take `peer` of `port`, whose `InitSyn` opened a link, with `held` its first datagram;
-    /// `false`, nothing taken, when the peers' or the queue's rows are all held or the heap refuses
-    /// them. Both tables' room is made before either is written, so a peer is never taken without
+    /// `false`, nothing taken, when the peers' or the queue's rows are all held. Both tables' room is made before either is written, so a peer is never taken without
     /// its first datagram.
     fn take(&mut self, port: u32, peer: SocketAddr, held: H) -> bool {
         if !(self.peers.make_room() && self.queue.make_room()) {
@@ -1272,32 +1318,6 @@ impl<P: SeqsGrow, H> PortRows<P, H> {
     }
 }
 
-/// Where a [`UdpPort`] reads each datagram and holds those it sorted for a peer until the peer's
-/// link reads them: one store for each port, made by its stack's source ([`PortSource::rx`]).
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub trait PortStore {
-    /// A datagram sorted for a peer, held until its link reads it: its bytes, exactly as long as
-    /// the datagram the socket reported, cut to what it was read into.
-    type Held: AsRef<[u8]>;
-
-    /// What the next datagram is read into.
-    fn read_into(&mut self) -> &mut [u8];
-
-    /// The `len` bytes the last read reported, cut to what was read into.
-    fn read(&self, len: usize) -> &[u8];
-
-    /// The datagram of `len` bytes just read, held for a peer; `None` when there is no memory to
-    /// hold it in, and the datagram is dropped.
-    fn keep(&mut self, len: usize) -> Option<Self::Held>;
-
-    /// Whether [`Self::keep`] has memory to hold the next datagram in, taking nothing: a port
-    /// reads no datagram it has no room for.
-    fn has_room(&self) -> bool;
-
-    /// `held`, read by its link, back to the store.
-    fn give_back(&mut self, held: Self::Held);
-}
-
 /// The first `len` bytes of a slot a session lent: a datagram a port over lent slots holds
 /// ([`LentRx`]), which gives the slot back to its table as it is dropped.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -1310,29 +1330,31 @@ impl<F: CellFlag> AsRef<[u8]> for LentHeld<F> {
     }
 }
 
-/// A port's reads over a table of slots its session lent: a slot read into, which a datagram
-/// sorted for a peer keeps while the next read takes another. With none free the port reads no
-/// further (`UdpPort::pump`); a datagram read as another port took the last one is dropped and
-/// counted, and the slot is read into again.
+/// Where a [`UdpPort`] reads each datagram, over the table of slots its session lent: a slot read
+/// into, which a datagram sorted for a peer keeps while the next read takes another. With none
+/// free the port reads no further (`UdpPort::pump`); a datagram read as another port took the last
+/// one is dropped and counted, and the slot is read into again.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub struct LentRx<F: CellFlag = Cell<bool>> {
+struct LentRx<F: CellFlag = Cell<bool>> {
     table: LentByteCells<F>,
     read: ByteBuf<F>,
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<F: CellFlag> PortStore for LentRx<F> {
-    type Held = LentHeld<F>;
-
+impl<F: CellFlag> LentRx<F> {
+    /// What the next datagram is read into.
     fn read_into(&mut self) -> &mut [u8] {
         self.read.as_mut_slice()
     }
 
+    /// The `len` bytes the last read reported, cut to the slot.
     fn read(&self, len: usize) -> &[u8] {
         datagram_of(self.read.as_slice(), len)
     }
 
-    /// The datagram keeps the slot it was read into, and another is taken for the next read.
+    /// The datagram of `len` bytes just read, held for a peer: it keeps the slot it was read into,
+    /// and another is taken for the next read. `None` when no slot is free, and the datagram is
+    /// dropped.
     fn keep(&mut self, len: usize) -> Option<LentHeld<F>> {
         let next = self.table.claim()?;
         let slot = core::mem::replace(&mut self.read, next);
@@ -1340,110 +1362,26 @@ impl<F: CellFlag> PortStore for LentRx<F> {
         Some(LentHeld(slot, len))
     }
 
-    /// The slot goes back to its table as `_held` is dropped.
-    fn give_back(&mut self, _held: LentHeld<F>) {}
-
-    /// The slot the next datagram keeps: the one read into is the port's already.
+    /// Whether [`Self::keep`] finds a slot for the next datagram: a port reads no datagram it has
+    /// no room for.
     fn has_room(&self) -> bool {
         self.table.has_free()
     }
 }
 
-/// A port's reads in memory of its own: a read buffer, and the buffers a peer's link gave back
-/// once it read the datagram held in them, which the next datagram sorted is held in. A port whose
-/// peers keep sending holds each datagram in a buffer it already has, and asks the heap only while
-/// its backlog grows past any it held; a datagram the heap has no room for is dropped and counted.
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub struct OwnRx {
-    read: Vec<u8>,
-    spare: Vec<Vec<u8>>,
-}
-
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl PortStore for OwnRx {
-    type Held = Vec<u8>;
-
-    fn read_into(&mut self) -> &mut [u8] {
-        &mut self.read
-    }
-
-    fn read(&self, len: usize) -> &[u8] {
-        datagram_of(&self.read, len)
-    }
-
-    /// The datagram copied into a buffer a link gave back, or a new one, exactly as long.
-    fn keep(&mut self, len: usize) -> Option<Vec<u8>> {
-        let datagram = datagram_of(&self.read, len);
-        let mut held = self.spare.pop().unwrap_or_default();
-        held.clear();
-        held.try_reserve_exact(datagram.len()).ok()?;
-        held.extend_from_slice(datagram);
-        Some(held)
-    }
-
-    /// Kept for the next datagram sorted, up to as many as one peer's backlog, so a burst that is
-    /// over leaves no more buffers than a backlog holds.
-    fn give_back(&mut self, held: Vec<u8>) {
-        if self.spare.len() < PORT_PEER_BACKLOG && self.spare.try_reserve(1).is_ok() {
-            self.spare.push(held);
-        }
-    }
-
-    /// The heap is asked at the keep: how many datagrams wait is counted by the queue's rows
-    /// (`PortRows::has_room`), and a heap that refuses the keep has the datagram dropped.
-    fn has_room(&self) -> bool {
-        true
-    }
-}
-
-/// What a source gives the book of a stack's ports ([`PortSource::book`]): the rows the ports
-/// share, stored as `S`, each datagram held in what the reads `R` hold it in, and `Reads`, what
-/// makes each port's reads.
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub type BookParts<S, R, Reads> = (PortRows<S, <R as PortStore>::Held>, Reads);
-
-/// Where the udp ports of a stack whose links count their handles as a kind does keep their peers
-/// and the datagrams sorted for them ([`CountKind::Ports`]), which a session hands the stack
-/// once (`SessionLinks::lend_ports`): what it lent, or the heap, counted to what it stated. A
-/// type, not only a value, so a kind whose sessions lend nothing makes its ports over the heap's
-/// memory and names no lent table, and a kind whose sessions lend makes them over the lent one
-/// and names no row of the heap. A source that gives no book (a session that lent nothing, or
-/// sized nothing) refuses every port, so a port's memory is always bounded by its session's
-/// statement.
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub trait PortSource<F: CellFlag> {
-    /// The storage of the book's rows.
-    type Rows: SeqsGrow;
-
-    /// What each port reads into and holds its peers' datagrams in.
-    type Rx: PortStore;
-
-    /// What the book keeps to make each port's reads ([`Self::rx`]).
-    type Reads: Copy;
-
-    /// The rows of the book the stack's ports share, and what makes each port's reads; `None`
-    /// for a source that gives no port.
-    fn book(self) -> Option<BookParts<Self::Rows, Self::Rx, Self::Reads>>;
-
-    /// The reads of a port opened now; `None` when there is no memory for them, and the port is
-    /// not opened.
-    fn rx(reads: Self::Reads) -> Option<Self::Rx>;
-}
-
 /// The rows and the slots a session lent its udp ports from the memory it reserved when it opened:
 /// a row for each peer and for each datagram held at once, and a slot for each datagram read or
-/// held, which the ports share. What a kind whose sessions lend their links tables gives its
-/// ports, `None` while nothing was lent.
+/// held, which the ports share (`SessionLinks::lend_ports`).
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 pub struct LentPorts<F: CellFlag = Cell<bool>> {
-    rows: PortRows<Lent, LentHeld<F>>,
+    rows: PortRows<LentHeld<F>>,
     slots: LentByteCells<F>,
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 impl<F: CellFlag> LentPorts<F> {
     /// The ports' `rows` and the `slots` each datagram is read into and held in.
-    pub fn new(rows: PortRows<Lent, LentHeld<F>>, slots: LentByteCells<F>) -> Self {
+    pub fn new(rows: PortRows<LentHeld<F>>, slots: LentByteCells<F>) -> Self {
         Self { rows, slots }
     }
 
@@ -1453,136 +1391,67 @@ impl<F: CellFlag> LentPorts<F> {
     }
 }
 
-/// What a session lent, while it lent something: each port claims a slot to read into, and a port
-/// the table has no slot free for is not opened; nothing lent, no port.
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<F: CellFlag> PortSource<F> for Option<LentPorts<F>> {
-    type Rows = Lent;
-    type Rx = LentRx<F>;
-    type Reads = LentByteCells<F>;
-
-    fn book(self) -> Option<(PortRows<Lent, LentHeld<F>>, LentByteCells<F>)> {
-        self.map(|lent| (lent.rows, lent.slots))
-    }
-
-    fn rx(table: LentByteCells<F>) -> Option<LentRx<F>> {
-        let read = table.claim()?;
-        Some(LentRx { table, read })
-    }
-}
-
-/// The ports' memory taken from the heap as they use it, counted to what the session stated
-/// (`Self::sized`): the rows of the peers and of the datagrams waiting at once, taken at the
-/// first of each, and for each port a read buffer of the session's batch and the buffers its
-/// datagrams are held in. What a kind whose sessions take their links' memory on use gives its
-/// ports ([`OnHeap`](crate::link_cells::OnHeap)); unsized, as a stack holds it before a session
-/// sizes it, no port.
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HeapPorts {
-    /// The peers, the datagrams waiting at once, and the bytes of a port's read buffer.
-    sized: Option<(usize, usize, usize)>,
-}
-
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl HeapPorts {
-    /// Rows for `peers` peers and `datagrams` datagrams waiting at once, and each port a read
-    /// buffer of `bytes`, the largest datagram a link of the port receives whole: the counts a
-    /// session's lent ports would have.
-    pub const fn sized(peers: usize, datagrams: usize, bytes: usize) -> Self {
-        Self {
-            sized: Some((peers, datagrams, bytes)),
-        }
-    }
-}
-
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<F: CellFlag> PortSource<F> for HeapPorts {
-    type Rows = OnUse;
-    type Rx = OwnRx;
-    type Reads = usize;
-
-    fn book(self) -> Option<(PortRows<OnUse, Vec<u8>>, usize)> {
-        let (peers, datagrams, bytes) = self.sized?;
-        Some((PortRows::counted(peers, datagrams), bytes))
-    }
-
-    fn rx(bytes: usize) -> Option<OwnRx> {
-        Some(OwnRx {
-            read: crate::link_storage::zeroed_bytes(bytes)?,
-            spare: Vec::new(),
-        })
-    }
-}
-
-/// The rows a stack's udp ports share, what makes each port's reads, and the number the next port
+/// The rows a stack's udp ports share, the slots their reads claim, and the number the next port
 /// takes.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub(crate) struct PortBook<F: CellFlag, P: PortSource<F>> {
-    rows: PortRows<P::Rows, <P::Rx as PortStore>::Held>,
-    reads: P::Reads,
+pub(crate) struct PortBook<F: CellFlag> {
+    rows: PortRows<LentHeld<F>>,
+    slots: LentByteCells<F>,
     next: u32,
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<F: CellFlag, P: PortSource<F>> PortBook<F, P> {
-    /// The reads of a port opened now and the number it carries; `None`, no number taken, when
-    /// the source has no memory for them.
-    fn open_port(&mut self) -> Option<(u32, P::Rx)> {
-        let rx = P::rx(self.reads)?;
+impl<F: CellFlag> PortBook<F> {
+    /// The reads of a port opened now, over a slot of its own to read into, and the number it
+    /// carries; `None`, no number taken, when no slot is free.
+    fn open_port(&mut self) -> Option<(u32, LentRx<F>)> {
+        let table = self.slots;
+        let read = table.claim()?;
         let id = self.next;
         self.next = self.next.wrapping_add(1);
-        Some((id, rx))
+        Some((id, LentRx { table, read }))
     }
 }
 
-/// The book a stack's ports share, as the sessions of the stack count a link's handles (`N`),
-/// over the memory of the source `P`.
+/// The book a stack's ports share, as the sessions of the stack count a link's handles (`N`).
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub(crate) type SharedBook<N, P> =
-    CellRc<<N as CountKind>::Local<PortBook<<N as CountKind>::Flag, P>>, N>;
+pub(crate) type SharedBook<N> =
+    CellRc<<N as CountKind>::Local<PortBook<<N as CountKind>::Flag>>, N>;
 
 /// The book of the ports of a stack whose sessions count a link's handles as `N` does, over what
-/// `source` gives: `None` for a source that gives no port, and the bytes of the book's cell when
-/// the heap refuses it, what the source gave let go of.
+/// its session lent: the bytes of the book's cell when the heap refuses it, what was lent let go
+/// of.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub(crate) fn shared_book<N: CountKind, P: PortSource<N::Flag>>(
-    source: P,
-) -> Result<Option<SharedBook<N, P>>, usize> {
-    let Some((rows, reads)) = source.book() else {
-        return Ok(None);
-    };
-    <SharedBook<N, P>>::in_cells_of(
+pub(crate) fn shared_book<N: CountKind>(lent: LentPorts<N::Flag>) -> Result<SharedBook<N>, usize> {
+    let LentPorts { rows, slots } = lent;
+    <SharedBook<N>>::in_cells_of(
         &crate::link_cells::HeapCells,
         N::new_local(PortBook {
             rows,
-            reads,
+            slots,
             next: 0,
         }),
     )
-    .map(Some)
-    .map_err(|_| <SharedBook<N, P>>::cell_bytes_of())
+    .map_err(|_| <SharedBook<N>>::cell_bytes_of())
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<S: DatagramSocket, P: PortSource<Cell<bool>>> UdpPort<S, OneTask, P> {
-    /// The port of `socket` over a book of its own, made of what `source` gives: a program's one
-    /// port, outside a stack. `None` when the source gives no port, the heap has no room for the
-    /// book, or the source no memory for the port's reads.
-    pub fn new(socket: S, source: P) -> Option<Self> {
-        let book = shared_book::<OneTask, P>(source).ok().flatten()?;
+impl<S: DatagramSocket> UdpPort<S, OneTask> {
+    /// The port of `socket` over a book of its own, made of what `lent` holds: a program's one
+    /// port, outside a stack. `None` when the heap has no room for the book, or `lent` no slot free
+    /// for the port to read into.
+    pub fn new(socket: S, lent: LentPorts) -> Option<Self> {
+        let book = shared_book::<OneTask>(lent).ok()?;
         Self::in_book(socket, &book)
     }
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
+impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
     /// The port of `socket`, keeping its peers and their datagrams in `book`, which the stack's
-    /// ports share, and reading through what the book's source gives it: `None` when the source
-    /// has nothing for the port (a lent table with no slot free, a heap with no room for the read
-    /// buffer).
-    pub(crate) fn in_book(socket: S, book: &SharedBook<N, P>) -> Option<Self> {
-        let (id, rx) = N::with_local::<PortBook<N::Flag, P>, _>(book, PortBook::open_port)?;
+    /// ports share, and reading into a slot of the book's: `None` when no slot is free.
+    pub(crate) fn in_book(socket: S, book: &SharedBook<N>) -> Option<Self> {
+        let (id, rx) = N::with_local::<PortBook<N::Flag>, _>(book, PortBook::open_port)?;
         Some(Self {
             socket,
             id,
@@ -1600,23 +1469,23 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     }
 
     /// Run `f` on the book the stack's ports share.
-    fn with_book<U>(&self, f: impl FnOnce(&mut PortBook<N::Flag, P>) -> U) -> U {
-        N::with_local::<PortBook<N::Flag, P>, U>(&self.book, f)
+    fn with_book<U>(&self, f: impl FnOnce(&mut PortBook<N::Flag>) -> U) -> U {
+        N::with_local::<PortBook<N::Flag>, U>(&self.book, f)
     }
 
     /// [`Self::with_book`] unless a holder has the book now: `None` then, and `f` has not run.
-    fn try_with_book<U>(&self, f: impl FnOnce(&mut PortBook<N::Flag, P>) -> U) -> Option<U> {
-        N::try_with_local::<PortBook<N::Flag, P>, U>(&self.book, f)
+    fn try_with_book<U>(&self, f: impl FnOnce(&mut PortBook<N::Flag>) -> U) -> Option<U> {
+        N::try_with_local::<PortBook<N::Flag>, U>(&self.book, f)
     }
 
     /// Run `f` on what the port's reads keep.
-    fn with_reads<U>(&self, f: impl FnOnce(&mut PortReads<P::Rx>) -> U) -> U {
-        N::with_local::<PortReads<P::Rx>, U>(&self.reads, f)
+    fn with_reads<U>(&self, f: impl FnOnce(&mut PortReads<N::Flag>) -> U) -> U {
+        N::with_local::<PortReads<N::Flag>, U>(&self.reads, f)
     }
 
     /// [`Self::with_reads`] unless a holder has them now: `None` then, and `f` has not run.
-    fn try_with_reads<U>(&self, f: impl FnOnce(&mut PortReads<P::Rx>) -> U) -> Option<U> {
-        N::try_with_local::<PortReads<P::Rx>, U>(&self.reads, f)
+    fn try_with_reads<U>(&self, f: impl FnOnce(&mut PortReads<N::Flag>) -> U) -> Option<U> {
+        N::try_with_local::<PortReads<N::Flag>, U>(&self.reads, f)
     }
 
     /// The address and port the socket is bound to.
@@ -1672,7 +1541,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     /// The share of the port of the next source whose `InitSyn` opened a link, after the socket
     /// was read: what a listener takes. `Ok(None)` when no new source waits; the socket's error
     /// when the read failed and no new source waits either.
-    pub fn take_fresh(port: &CellRc<Self, N>) -> Result<Option<PortPeer<S, N, P>>, S::Error> {
+    pub fn take_fresh(port: &CellRc<Self, N>) -> Result<Option<PortPeer<S, N>>, S::Error> {
         #[cfg(all(feature = "model", any(unix, windows)))]
         let pumped = if port.handed_to_links() {
             Ok(())
@@ -1749,7 +1618,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     /// Whether the port can hold one more datagram: a slot for its bytes and a row of the queue.
     /// Another port of the book may take the last of either between this look and the sort, which
     /// then drops and counts the datagram (`Self::sort`).
-    fn has_room(&self, reads: &PortReads<P::Rx>) -> bool {
+    fn has_room(&self, reads: &PortReads<N::Flag>) -> bool {
         reads.rx.has_room() && self.with_book(|book| book.rows.has_room())
     }
 
@@ -1758,7 +1627,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     /// the read is counted as cut and reaches no link, nor opens one. The reader of a link other
     /// than `reader`'s, whose read this is, is woken for the first datagram that waits for it: its
     /// wait is on the socket, which the datagram is no longer on.
-    fn sort(&self, got: Received, reads: &mut PortReads<P::Rx>, reader: Option<SocketAddr>) {
+    fn sort(&self, got: Received, reads: &mut PortReads<N::Flag>, reader: Option<SocketAddr>) {
         let id = self.id;
         let PortReads {
             rx,
@@ -1816,24 +1685,16 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
         }
     }
 
-    /// `held`, read by its link, back to the port's reads ([`PortStore::give_back`]). A port that
-    /// is reading meanwhile lets it go instead, which gives a slot back to its table as well.
-    fn give_back(&self, held: <P::Rx as PortStore>::Held) {
-        self.try_with_reads(|reads| reads.rx.give_back(held));
-    }
-
     /// The next datagram taken for `peer`.
-    fn take_for(&self, peer: SocketAddr) -> Option<<P::Rx as PortStore>::Held> {
+    fn take_for(&self, peer: SocketAddr) -> Option<LentHeld<N::Flag>> {
         self.with_book(|book| book.rows.take_for(self.id, peer))
     }
 
     /// `held`, lent to `peer`'s link and kept by its session, back where that link reads first
-    /// ([`PortRows::put_back`]); back to the port's reads when the peer is gone or the queue has
-    /// no row for it.
-    fn put_back(&self, peer: SocketAddr, held: <P::Rx as PortStore>::Held) {
-        if let Err(held) = self.with_book(|book| book.rows.put_back(self.id, peer, held)) {
-            self.give_back(held);
-        }
+    /// ([`PortRows::put_back`]); its slot goes back to its table when the peer is gone or the queue
+    /// has no row for it.
+    fn put_back(&self, peer: SocketAddr, held: LentHeld<N::Flag>) {
+        drop(self.with_book(|book| book.rows.put_back(self.id, peer, held)));
     }
 
     /// Whether a datagram taken for `peer` waits to be read.
@@ -1865,7 +1726,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
 /// A port that goes takes its peers' rows and their datagrams with it, so the rows it held serve
 /// the stack's next port.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> Drop for UdpPort<S, N, P> {
+impl<S: DatagramSocket, N: CountKind> Drop for UdpPort<S, N> {
     fn drop(&mut self) {
         self.try_with_book(|book| book.rows.forget_port(self.id));
     }
@@ -1886,17 +1747,13 @@ pub enum PortPeerError<E> {
 /// reads the datagrams that peer sent, whoever took them off the socket, and sends through the
 /// port's socket; dropping it frees the peer's source on the port.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub struct PortPeer<
-    S: DatagramSocket,
-    N: CountKind = OneTask,
-    P: PortSource<N::Flag> = <N as CountKind>::Ports,
-> {
-    port: CellRc<UdpPort<S, N, P>, N>,
+pub struct PortPeer<S: DatagramSocket, N: CountKind = OneTask> {
+    port: CellRc<UdpPort<S, N>, N>,
     peer: SocketAddr,
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> PortPeer<S, N, P> {
+impl<S: DatagramSocket, N: CountKind> PortPeer<S, N> {
     /// The peer this share reads and sends for.
     pub fn peer(&self) -> SocketAddr {
         self.peer
@@ -1904,14 +1761,14 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> PortPeer<S, N, P> 
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> Drop for PortPeer<S, N, P> {
+impl<S: DatagramSocket, N: CountKind> Drop for PortPeer<S, N> {
     fn drop(&mut self) {
         self.port.forget(self.peer);
     }
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for PortPeer<S, N, P> {
+impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
     type Error = PortPeerError<S::Error>;
 
     type Waits = S::Waits;
@@ -2024,7 +1881,6 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
             if let (Some(to), Some(from)) = (buf.get_mut(..got.len), datagram.get(..got.len)) {
                 to.copy_from_slice(from);
             }
-            self.port.give_back(held);
             return Ok(Some(got));
         }
         pumped.map(|()| None).map_err(PortPeerError::Socket)
@@ -2035,9 +1891,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
     fn lend_recv(&self, mut f: OnDatagram<'_>) -> Result<bool, Self::Error> {
         let pumped = self.port.pump(Some(self.peer));
         if let Some(held) = self.port.take_for(self.peer) {
-            if f.call(held.as_ref(), self.peer) {
-                self.port.give_back(held);
-            } else {
+            if !f.call(held.as_ref(), self.peer) {
                 self.port.put_back(self.peer, held);
             }
             return Ok(true);
@@ -2064,8 +1918,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
 }
 
 /// The socket of a datagram link of a stack that listens on `udp/`: a socket of the link's own (a
-/// dial's, an acceptor's bound to its port) or its peer's share of a port ([`PortPeer`]), over
-/// the memory `P` the port's kind keeps ([`PortSource`]). Every
+/// dial's, an acceptor's bound to its port) or its peer's share of a port ([`PortPeer`]). Every
 /// datagram link of such a stack holds one, so a link of either kind holds one type of socket in
 /// its words (its link holds its socket erased, by the table of that type); each call is a
 /// match on the kind, and none adds a call.
@@ -2073,21 +1926,15 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
 /// The constants are the platform socket's: a share has no receive timeout of its own and says so
 /// when asked (`set_receive_timeout`), and the link then waits the tick as it would over the share.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub enum LinkSocket<
-    S: DatagramSocket,
-    N: CountKind = OneTask,
-    P: PortSource<N::Flag> = <N as CountKind>::Ports,
-> {
+pub enum LinkSocket<S: DatagramSocket, N: CountKind = OneTask> {
     /// A socket of the link's own.
     Own(S),
     /// The link's peer's share of a port.
-    Port(PortPeer<S, N, P>),
+    Port(PortPeer<S, N>),
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
-    for LinkSocket<S, N, P>
-{
+impl<S: DatagramSocket, N: CountKind> DatagramSocket for LinkSocket<S, N> {
     type Error = PortPeerError<S::Error>;
 
     type Waits = S::Waits;
@@ -2144,6 +1991,16 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         }
     }
 
+    #[cfg(feature = "link-socket-place")]
+    fn mark_packets(&self, class: u32) -> Option<Result<bool, Self::Error>> {
+        match self {
+            Self::Own(socket) => socket
+                .mark_packets(class)
+                .map(|marked| marked.map_err(PortPeerError::Socket)),
+            Self::Port(share) => share.mark_packets(class),
+        }
+    }
+
     fn refuses_address(error: &Self::Error) -> bool {
         match error {
             PortPeerError::Socket(error) => S::refuses_address(error),
@@ -2185,11 +2042,11 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
 
     // The error is the share's type for either kind, so the share's reading is both's.
     fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
-        PortPeer::<S, N, P>::lost_cause_of(error)
+        PortPeer::<S, N>::lost_cause_of(error)
     }
 
     fn lost_datagram(error: &Self::Error) -> Option<DatagramLoss> {
-        PortPeer::<S, N, P>::lost_datagram(error)
+        PortPeer::<S, N>::lost_datagram(error)
     }
 
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Self::Error> {
@@ -2427,48 +2284,6 @@ mod tests {
     /// The link the tests make, over the sockets of [`Tested`].
     type DatagramLink = crate::stream_link::StreamFlow<Tested>;
 
-    /// A datagram sorted for a peer's link is held in a buffer the port keeps once the link read
-    /// it, so a peer that keeps sending datagrams of one length is held in the same buffer each
-    /// time and costs no allocation after its first. The datagram the listener's look takes off
-    /// the socket waits there for the link, as it did before.
-    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-    #[test]
-    fn a_port_holds_each_datagram_in_a_buffer_a_read_gave_back() {
-        let port = shared(
-            HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
-        );
-        queued(&port.socket, SYN);
-        let mut peer = UdpPort::take_fresh(&port)
-            .expect("the socket reads")
-            .expect("the share of the peer whose InitSyn came");
-        let mut buf = [0u8; 64];
-        assert_eq!(
-            peer.try_recv(&mut buf),
-            Ok(Some(Received::whole(SYN.len(), PEER)))
-        );
-        assert_eq!(spare(&port).len(), 1, "the read gave its buffer back");
-        let mut held = None;
-        for round in 0..3 {
-            queued(&port.socket, b"put");
-            // The listener's look takes the datagram off the socket and holds it for the link.
-            assert!(UdpPort::take_fresh(&port)
-                .expect("the socket reads")
-                .is_none());
-            assert!(
-                spare(&port).is_empty(),
-                "round {round}: the datagram is held in the spare buffer"
-            );
-            assert_eq!(peer.try_recv(&mut buf), Ok(Some(Received::whole(3, PEER))));
-            assert_eq!(&buf[..3], b"put");
-            let at = spare(&port)[0];
-            assert_eq!(
-                *held.get_or_insert(at),
-                at,
-                "round {round}: the same buffer"
-            );
-        }
-    }
-
     /// An `InitSyn` longer than the port's read (64 bytes here) arrives cut: the port counts it as
     /// cut and opens no link for it, nor counts it a stray; the whole one after it opens the link.
     /// A share whose link reads into a buffer shorter than a datagram sorted for it says the
@@ -2477,9 +2292,7 @@ mod tests {
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_port_opens_no_link_for_a_cut_init_syn_and_a_share_tells_a_cut() {
-        let port = shared(
-            HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
-        );
+        let port = shared(lent_port(1, 5));
         let mut long = SYN.to_vec();
         long.resize(65, 0);
         queued(&port.socket, &long);
@@ -2519,9 +2332,7 @@ mod tests {
     fn a_port_gives_no_row_for_a_datagram_that_opens_no_session() {
         // A KeepAlive, an `InitAck`, which answers a dial and opens nothing, and no byte at all.
         const OPEN_NOTHING: [&[u8]; 3] = [&[0x04], &[0x21, 0x09], &[]];
-        let port = shared(
-            HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
-        );
+        let port = shared(lent_port(1, 4));
         for (before, bytes) in (0..).zip(OPEN_NOTHING) {
             assert_eq!(port.strays(), before);
             queued_from(&port.socket, bytes, Sender::Stranger);
@@ -2581,9 +2392,7 @@ mod tests {
         assert_eq!(&buf[..3], b"own");
         assert_eq!(own.posted_read(), PostedRead::None);
 
-        let port = shared(
-            HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
-        );
+        let port = shared(lent_port(1, 5));
         queued(&port.socket, SYN);
         let mut share = LinkSocket::Port(
             UdpPort::take_fresh(&port)
@@ -2599,25 +2408,34 @@ mod tests {
         assert_eq!(share.posted_read(), PostedRead::None);
     }
 
-    /// A port of the test's socket over a source the test lent.
+    /// A port of the test's socket over memory leaked for it: rows of `peers` peers, and `slots`
+    /// slots of 64 bytes, one of which it reads into.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-    type LentPort = UdpPort<Loop, OneTask, Option<LentPorts>>;
+    fn lent_port(peers: usize, slots: usize) -> UdpPort<Loop> {
+        let (ports, _slots) = leaked_ports(peers, slots, 64);
+        UdpPort::new(Loop::default(), ports).expect("a slot to read into")
+    }
 
-    /// A port of the test's socket over the heap's memory.
+    /// The rows of a stack's ports over memory leaked for a test: `peers` of peers and `datagrams`
+    /// of datagrams, each held in an `H`.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-    type HeapPort = UdpPort<Loop, OneTask, HeapPorts>;
+    fn lent_rows<H>(peers: usize, datagrams: usize) -> PortRows<H> {
+        use wz_session_core::bounded::Arena;
 
-    /// The buffers of its own a port keeps for the next datagram, by where each lies.
-    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-    fn spare(port: &HeapPort) -> Vec<*const u8> {
-        port.with_reads(|reads| {
-            reads
-                .rx
-                .spare
-                .iter()
-                .map(|buffer| buffer.as_ptr())
-                .collect()
-        })
+        let bytes = Arena::table_bytes::<PortPeerRow>(peers)
+            .and_then(|rows| {
+                Arena::table_bytes::<QueuedDatagram<H>>(datagrams).map(|queue| rows + queue)
+            })
+            .expect("within the address space");
+        let region = vec![0_u128; bytes.div_ceil(size_of::<u128>())].leak();
+        // SAFETY: the region is aligned as an arena's spans start, holds at least `bytes` bytes,
+        // and is leaked, so nothing else uses it and it outlives every row lent from it.
+        let mut arena =
+            unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+        PortRows::over(
+            arena.lend(peers).expect("the peers' rows"),
+            arena.lend(datagrams).expect("the queue's rows"),
+        )
     }
 
     /// A heap with no room for the book a port keeps its peers in is answered: the book is the
@@ -2627,56 +2445,29 @@ mod tests {
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_book_the_heap_has_no_room_for_is_refused_and_named() {
-        let source = HeapPorts::sized(1, 1, 64);
-        let refused =
-            crate::table_tests::refused(|| shared_book::<OneTask, HeapPorts>(source).err());
-        assert_eq!(
-            refused,
-            Some(<SharedBook<OneTask, HeapPorts>>::cell_bytes_of())
-        );
+        let (ports, table) = leaked_ports(1, 1, 64);
+        let refused = crate::table_tests::refused(|| shared_book::<OneTask>(ports).err());
+        assert_eq!(refused, Some(<SharedBook<OneTask>>::cell_bytes_of()));
+        assert_eq!(table.in_use(), 0, "a refused book holds no slot");
+        let (ports, _slots) = leaked_ports(1, 1, 64);
         let socket = Loop::default();
-        let port = crate::table_tests::refused(|| HeapPort::new(socket, source).is_none());
+        let port = crate::table_tests::refused(|| UdpPort::new(socket, ports).is_none());
         assert!(port, "a port with no book is no port");
+        let (ports, _slots) = leaked_ports(1, 1, 64);
         assert!(
-            matches!(shared_book::<OneTask, HeapPorts>(source), Ok(Some(_))),
+            shared_book::<OneTask>(ports).is_ok(),
             "CONTROL: a heap with room makes the book"
-        );
-    }
-
-    /// A source no session sized, and one a session lent nothing, give no book and no port, so a
-    /// port's memory is always what a session stated. Turned red by a book made for an unsized
-    /// source, which would hold rows and buffers no session counted. The CONTROL is the heap's
-    /// source sized, which gives a port.
-    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-    #[test]
-    fn a_source_no_session_sized_or_lent_gives_no_port() {
-        assert!(matches!(
-            shared_book::<OneTask, HeapPorts>(HeapPorts::default()),
-            Ok(None)
-        ));
-        assert!(HeapPort::new(Loop::default(), HeapPorts::default()).is_none());
-        assert!(matches!(
-            shared_book::<OneTask, Option<LentPorts>>(None),
-            Ok(None)
-        ));
-        assert!(LentPort::new(Loop::default(), None).is_none());
-        assert!(
-            HeapPort::new(Loop::default(), HeapPorts::sized(1, 1, 64)).is_some(),
-            "CONTROL: a sized source gives a port"
         );
     }
 
     /// `port` behind its first handle, as a listener holds it.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-    fn shared<S: DatagramSocket, P: PortSource<Cell<bool>>>(
-        port: UdpPort<S, OneTask, P>,
-    ) -> CellRc<UdpPort<S, OneTask, P>> {
+    fn shared<S: DatagramSocket>(port: UdpPort<S>) -> CellRc<UdpPort<S>> {
         CellRc::try_on_heap(port).expect("the heap has room")
     }
 
     /// A port whose stack counts a link's handles across threads is shared, with the links of its
-    /// peers, by handles another thread may hold, given a socket another thread may use, over
-    /// lent memory and the heap's alike. Turned red by a port whose book or reads are cells
+    /// peers, by handles another thread may hold, given a socket another thread may use. Turned red by a port whose book or reads are cells
     /// whatever its count (an `Rc<RefCell<..>>`), or whose slots are flagged as cells.
     #[cfg(all(
         feature = "udp-listen",
@@ -2689,18 +2480,14 @@ mod tests {
         fn crosses<T: Send + Sync>() {}
         crosses::<CellRc<UdpPort<NoDatagram, Atomic>, Atomic>>();
         crosses::<PortPeer<NoDatagram, Atomic>>();
-        crosses::<SharedBook<Atomic, <Atomic as CountKind>::Ports>>();
-        crosses::<CellRc<UdpPort<NoDatagram, Atomic, HeapPorts>, Atomic>>();
-        crosses::<PortPeer<NoDatagram, Atomic, HeapPorts>>();
-        crosses::<SharedBook<Atomic, HeapPorts>>();
+        crosses::<SharedBook<Atomic>>();
     }
 
     /// A port over slots its session lent reads each datagram into one and holds it there for its
     /// peer's link, the next read taking another slot. With none free it reads no further: the
     /// datagram stays on the socket, and the first read after the link gave a slot back takes it,
     /// so a datagram past the slots is late and not lost. A slot the link read goes back to the
-    /// table, and a port the table has no slot free for is not opened. The CONTROL is the same
-    /// datagrams over the heap's memory, which holds both. Turned red by a port that reads past
+    /// table, and a port the table has no slot free for is not opened. Turned red by a port that reads past
     /// its slots (`UdpPort::has_room` left out of `UdpPort::pump`), which drops the second
     /// datagram and counts it, so the link never reads it.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -2708,34 +2495,9 @@ mod tests {
     fn a_port_over_lent_slots_leaves_a_datagram_it_has_no_slot_for_on_the_socket() {
         let mut buf = [0u8; 64];
 
-        let own = shared(
-            HeapPort::new(Loop::default(), HeapPorts::sized(1, 2, 64)).expect("the heap has room"),
-        );
-        queued(&own.socket, SYN);
-        let mut peer = UdpPort::take_fresh(&own)
-            .expect("the socket reads")
-            .expect("the share of the peer");
-        assert_eq!(
-            peer.try_recv(&mut buf),
-            Ok(Some(Received::whole(SYN.len(), PEER)))
-        );
-        queued(&own.socket, b"one");
-        queued(&own.socket, b"two");
-        assert!(UdpPort::take_fresh(&own)
-            .expect("the socket reads")
-            .is_none());
-        assert!(own.socket.inbound.borrow().is_empty(), "CONTROL: both held");
-        assert_eq!(peer.try_recv(&mut buf), Ok(Some(Received::whole(3, PEER))));
-        assert_eq!(&buf[..3], b"one");
-        assert_eq!(peer.try_recv(&mut buf), Ok(Some(Received::whole(3, PEER))));
-        assert_eq!(&buf[..3], b"two", "CONTROL: held in buffers of the heap");
-        assert_eq!(own.overflows(), 0);
-
         let (ports, table) = leaked_ports(1, 2, 64);
-        let book = shared_book::<OneTask, Option<LentPorts>>(Some(ports))
-            .expect("the heap has room")
-            .expect("a book over what was lent");
-        let lent = shared(LentPort::in_book(Loop::default(), &book).expect("a slot to read into"));
+        let book = shared_book::<OneTask>(ports).expect("the heap has room");
+        let lent = shared(UdpPort::in_book(Loop::default(), &book).expect("a slot to read into"));
         assert_eq!(table.in_use(), 1, "the slot read into");
         queued(&lent.socket, SYN);
         let mut peer = UdpPort::take_fresh(&lent)
@@ -2776,7 +2538,7 @@ mod tests {
 
         let _last = table.claim().expect("the table's last slot");
         assert!(
-            LentPort::in_book(Loop::default(), &book).is_none(),
+            UdpPort::in_book(Loop::default(), &book).is_none(),
             "a table with no slot free gives no port"
         );
     }
@@ -2792,9 +2554,9 @@ mod tests {
     #[test]
     fn a_port_with_no_row_free_leaves_the_next_datagram_on_the_socket_until_a_read() {
         let mut buf = [0u8; 64];
-        let port = shared(
-            HeapPort::new(Loop::default(), HeapPorts::sized(2, 2, 64)).expect("the heap has room"),
-        );
+        let (_, table) = leaked_ports(2, 4, 64);
+        let ports = LentPorts::new(lent_rows(2, 2), table);
+        let port = shared(UdpPort::new(Loop::default(), ports).expect("a slot to read into"));
         queued(&port.socket, SYN);
         let mut first = UdpPort::take_fresh(&port)
             .expect("the socket reads")
@@ -2852,7 +2614,7 @@ mod tests {
     #[test]
     fn a_peers_row_counts_what_waits_for_it() {
         let other = SocketAddr::from(([192, 0, 2, 9], 7447));
-        let mut rows = PortRows::<OnUse, Vec<u8>>::counted(2, 4);
+        let mut rows = lent_rows(2, 4);
         assert_eq!(
             rows.queued_for(0, PEER),
             None,
@@ -2893,7 +2655,7 @@ mod tests {
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_datagram_is_kept_only_for_a_taken_peer_with_room_in_its_backlog() {
-        let mut rows = PortRows::<OnUse, Vec<u8>>::counted(1, PORT_PEER_BACKLOG + 1);
+        let mut rows = lent_rows(1, PORT_PEER_BACKLOG + 1);
         let kept = core::cell::Cell::new(0);
         let keep = || {
             kept.set(kept.get() + 1);
@@ -2922,23 +2684,17 @@ mod tests {
         assert_eq!(rows.queued_for(0, PEER), Some(PORT_PEER_BACKLOG));
     }
 
-    /// Rows counted for the heap take no memory until the first peer, then all of each count at
-    /// once, and refuse a peer or a datagram past it as lent rows past theirs do. Turned red by
-    /// rows that take their memory with the book, or that grow past what the session stated.
+    /// The rows of a stack's ports refuse a peer past those lent and a datagram past the queue's,
+    /// and keep what they held. Turned red by a take or a queue that writes past the rows lent.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
-    fn heap_rows_take_their_counts_at_the_first_peer_and_no_more() {
+    fn lent_rows_refuse_a_peer_and_a_datagram_past_them() {
         let other = SocketAddr::from(([192, 0, 2, 9], 7447));
-        let mut rows = PortRows::<OnUse, Vec<u8>>::counted(1, 2);
-        assert!(
-            !rows.peers.holds_rows() && !rows.queue.holds_rows(),
-            "no memory before a peer"
-        );
+        let mut rows = lent_rows(1, 2);
         assert!(rows.take(0, PEER, b"syn".to_vec()));
-        assert!(rows.peers.holds_rows() && rows.queue.holds_rows());
         assert!(
             !rows.take(0, other, b"theirs".to_vec()),
-            "a peer past the count"
+            "a peer past the rows"
         );
         assert_eq!(
             rows.queue_for(0, PEER, || Some(b"two".to_vec())),
@@ -2947,40 +2703,15 @@ mod tests {
         assert_eq!(
             rows.queue_for(0, PEER, || Some(b"three".to_vec())),
             Some(false),
-            "a datagram past the count"
+            "a datagram past the rows"
         );
         assert_eq!(rows.queued_for(0, PEER), Some(2));
-    }
-
-    /// A heap that refuses the memory to hold a datagram in has the port drop it and count it,
-    /// and the program goes on: the next `InitSyn`, with room, opens the link. Turned red by a
-    /// buffer the heap cannot refuse, which ends the process.
-    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-    #[test]
-    fn a_datagram_the_heap_has_no_room_for_is_dropped_and_counted() {
-        let port = shared(
-            HeapPort::new(Loop::default(), HeapPorts::sized(1, 2, 64)).expect("the heap has room"),
-        );
-        queued(&port.socket, SYN);
-        let taken =
-            crate::table_tests::refused(|| UdpPort::take_fresh(&port).map(|peer| peer.is_none()));
-        assert_eq!(taken, Ok(true), "no memory to hold the InitSyn in");
-        assert_eq!(port.overflows(), 1);
-        queued(&port.socket, SYN);
-        assert!(
-            UdpPort::take_fresh(&port)
-                .expect("the socket reads")
-                .is_some(),
-            "CONTROL: the heap has room again"
-        );
     }
 
     /// The allocations each of three rounds makes in which a peer sends two datagrams that its
     /// port sorts and its link reads, after the peer's `InitSyn` was taken and read.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-    fn rounds_made<P: PortSource<Cell<bool>>>(
-        port: &CellRc<UdpPort<Loop, OneTask, P>>,
-    ) -> [usize; 3] {
+    fn rounds_made(port: &CellRc<UdpPort<Loop>>) -> [usize; 3] {
         use crate::table_tests::allocations;
 
         let mut buf = [0u8; 64];
@@ -3014,45 +2745,33 @@ mod tests {
     /// A port over the slots and the rows its session lent reads, sorts and hands a peer's link its
     /// datagrams with no allocation, every round from the first after the peer's `InitSyn`: each
     /// datagram is read into a slot and held there, its row is a row of the lent queue, and the
-    /// slot goes back to the table as the link reads it. The CONTROL is the same rounds over the
-    /// heap's memory, whose first round allocates while the peer's backlog grows past the one
-    /// buffer the `InitSyn`'s read gave back, so the count sees what a port allocates.
+    /// slot goes back to the table as the link reads it. Turned red by a port that holds a datagram
+    /// in memory of the heap.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_port_over_lent_memory_sorts_a_peers_datagrams_without_the_heap() {
         let (ports, table) = leaked_ports(1, 3, 64);
-        let book = shared_book::<OneTask, Option<LentPorts>>(Some(ports))
-            .expect("the heap has room")
-            .expect("a book over what was lent");
-        let lent = shared(LentPort::in_book(Loop::default(), &book).expect("a slot to read into"));
+        let book = shared_book::<OneTask>(ports).expect("the heap has room");
+        let lent = shared(UdpPort::in_book(Loop::default(), &book).expect("a slot to read into"));
         assert_eq!(
             rounds_made(&lent),
             [0; 3],
             "a port over lent slots and rows costs the heap nothing"
         );
         assert_eq!(table.in_use(), 1, "only the slot the next read goes into");
-
-        let own = shared(
-            HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
-        );
-        assert!(
-            rounds_made(&own)[0] > 0,
-            "CONTROL: a backlog past the buffers a port of its own kept allocates"
-        );
     }
 
-    /// Two ports of one stack over `source`, which holds one peer: a peer of the second port is
-    /// not taken while the first port's peer holds the row, its `InitSyn` counted as an overflow,
-    /// and is taken once that peer's link goes.
+    /// The ports of one stack share the rows of its book and take no peer past them: a peer of the
+    /// second port is not taken while the first port's peer holds the one row, its `InitSyn`
+    /// counted as an overflow, and is taken once that peer's link goes. The CONTROL is a book of
+    /// two peers, which takes the second.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-    fn one_peer_row_serves_two_ports<P: PortSource<Cell<bool>>>(source: P) {
-        let book = shared_book::<OneTask, P>(source)
-            .expect("the heap has room")
-            .expect("a book");
-        let first =
-            shared(UdpPort::<Loop, OneTask, P>::in_book(Loop::default(), &book).expect("reads"));
-        let second =
-            shared(UdpPort::<Loop, OneTask, P>::in_book(Loop::default(), &book).expect("reads"));
+    #[test]
+    fn ports_share_their_rows_and_take_no_peer_past_them() {
+        let (ports, _slots) = leaked_ports(1, 4, 64);
+        let book = shared_book::<OneTask>(ports).expect("the heap has room");
+        let first = shared(UdpPort::in_book(Loop::default(), &book).expect("reads"));
+        let second = shared(UdpPort::in_book(Loop::default(), &book).expect("reads"));
         let mut buf = [0u8; 64];
 
         queued(&first.socket, SYN);
@@ -3079,21 +2798,8 @@ mod tests {
                 .is_some(),
             "the row the first peer held"
         );
-    }
 
-    /// The ports of one stack share the rows of its book, lent or counted on the heap, and take no
-    /// peer past them, the row a peer held serving the next once its link goes. The CONTROL is a
-    /// book of two peers, which takes the second.
-    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-    #[test]
-    fn ports_share_their_rows_and_take_no_peer_past_them() {
-        let (ports, _slots) = leaked_ports(1, 4, 64);
-        one_peer_row_serves_two_ports(Some(ports));
-        one_peer_row_serves_two_ports(HeapPorts::sized(1, 4, 64));
-
-        let own = shared(
-            HeapPort::new(Loop::default(), HeapPorts::sized(2, 4, 64)).expect("the heap has room"),
-        );
+        let own = shared(lent_port(2, 5));
         queued(&own.socket, SYN);
         let _first = UdpPort::take_fresh(&own)
             .expect("the socket reads")
@@ -3117,9 +2823,7 @@ mod tests {
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_source_a_peers_read_took_is_held_fresh_until_the_listener_takes_it() {
-        let port = shared(
-            HeapPort::new(Loop::default(), HeapPorts::sized(2, 4, 64)).expect("the heap has room"),
-        );
+        let port = shared(lent_port(2, 5));
         assert!(!port.holds_fresh(), "nothing sorted yet");
         queued(&port.socket, SYN);
         let mut peer = UdpPort::take_fresh(&port)
@@ -3192,9 +2896,7 @@ mod tests {
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_datagram_another_read_sorts_wakes_the_reader_of_its_link() {
-        let port = shared(
-            HeapPort::new(Loop::default(), HeapPorts::sized(2, 4, 64)).expect("the heap has room"),
-        );
+        let port = shared(lent_port(2, 5));
         let take = |from| {
             queued_at(&port.socket, SYN, from);
             UdpPort::take_fresh(&port)
@@ -3280,10 +2982,8 @@ mod tests {
         );
 
         let (ports, _slots) = leaked_ports(1, 4, 64);
-        let book = shared_book::<OneTask, Option<LentPorts>>(Some(ports))
-            .expect("the heap has room")
-            .expect("a book over what was lent");
-        let port = shared(LentPort::in_book(armable(), &book).expect("a slot to read into"));
+        let book = shared_book::<OneTask>(ports).expect("the heap has room");
+        let port = shared(UdpPort::in_book(armable(), &book).expect("a slot to read into"));
         queued(&port.socket, SYN);
         let share = UdpPort::take_fresh(&port)
             .expect("the socket reads")
@@ -3358,10 +3058,8 @@ mod tests {
         refused(&own, platform);
 
         let (ports, _slots) = leaked_ports(1, 4, 64);
-        let book = shared_book::<OneTask, Option<LentPorts>>(Some(ports))
-            .expect("the heap has room")
-            .expect("a book over what was lent");
-        let port = shared(LentPort::in_book(Loop::default(), &book).expect("a slot to read into"));
+        let book = shared_book::<OneTask>(ports).expect("the heap has room");
+        let port = shared(UdpPort::in_book(Loop::default(), &book).expect("a slot to read into"));
         queued(&port.socket, SYN);
         let share = UdpPort::take_fresh(&port)
             .expect("the socket reads")
@@ -3421,11 +3119,9 @@ mod tests {
         );
 
         let (ports, _slots) = leaked_ports(1, 4, 64);
-        let book = shared_book::<OneTask, Option<LentPorts>>(Some(ports))
-            .expect("the heap has room")
-            .expect("a book over what was lent");
+        let book = shared_book::<OneTask>(ports).expect("the heap has room");
         let port = shared(
-            UdpPort::<Lending, OneTask, Option<LentPorts>>::in_book(Lending::default(), &book)
+            UdpPort::<Lending, OneTask>::in_book(Lending::default(), &book)
                 .expect("a slot to read into"),
         );
         {
@@ -3983,6 +3679,110 @@ mod tests {
     /// The loop of a stack whose dial does not connect its socket.
     type Loop = LoopOf<false>;
 
+    /// A `udp/` dial binds its socket to the address its endpoint names in place of the node's own,
+    /// whatever `udp-interface-bind` says, and both ends mark their packets as theirs states; a
+    /// family with no option for the mark goes on unmarked, and a mark the stack refuses, a stack
+    /// that marks nothing, an address of the other family and a NIC beside an address refuse the
+    /// link for good. A listener binds where it listens whatever address its endpoint names. Turned
+    /// red by a dial bound at `dial_bind`'s address, a mark set at one end alone, or a refusal
+    /// dropped.
+    #[cfg(feature = "link-socket-place")]
+    #[test]
+    fn a_udp_link_is_placed_where_its_endpoint_says() {
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let node = IpAddr::from([10, 0, 0, 2]);
+        let peer = SocketAddr::from(([10, 0, 0, 1], 7447));
+        let dial = |config: &str| {
+            let endpoint = alloc::format!("udp/10.0.0.1:7447{config}");
+            dial_socket::<Loop>(&(), node, peer, &endpoint, UdpInterfaceBind::Device)
+        };
+        let plain = dial("").expect("CONTROL");
+        assert_eq!(plain.bound, Some(SocketAddr::new(node, 0)), "CONTROL");
+        assert_eq!(plain.marked.get(), None, "CONTROL");
+        let placed = dial("#bind=10.0.0.9:7000;dscp=0x10|8").expect("a dial");
+        assert_eq!(placed.bound, Some(SocketAddr::from(([10, 0, 0, 9], 7000))));
+        assert_eq!(placed.marked.get(), Some(0x18));
+        for config in [
+            "#iface=lo;bind=10.0.0.9:0",
+            "#bind=[::1]:0",
+            "#bind=10.0.0.9",
+            "#dscp=256",
+        ] {
+            assert_eq!(
+                dial(config).err(),
+                Some(LinkOpenError::Unsupported),
+                "{config}"
+            );
+        }
+        // The loop resolves no name.
+        assert_eq!(
+            dial("#bind=host.example:0").err(),
+            Some(LinkOpenError::Refused)
+        );
+        assert_eq!(
+            dial_socket::<Lending>(
+                &(),
+                node,
+                peer,
+                "udp/10.0.0.1:7447#dscp=8",
+                UdpInterfaceBind::Device
+            )
+            .err(),
+            Some(LinkOpenError::Unsupported),
+            "a stack that marks no socket"
+        );
+        let v6 = SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 7447));
+        let unmarked = dial_socket::<Loop>(
+            &(),
+            node,
+            v6,
+            "udp/[::1]:7447#dscp=8",
+            UdpInterfaceBind::Device,
+        )
+        .expect("a family that is not marked");
+        assert_eq!(unmarked.marked.get(), None);
+        let at = SocketAddr::from(([0, 0, 0, 0], 7447));
+        let port = listen_socket::<Loop>(
+            &(),
+            at,
+            "udp/0.0.0.0:7447#iface=lo;bind=10.0.0.9:1;dscp=8",
+            UdpInterfaceBind::Device,
+        )
+        .expect("a listener");
+        assert_eq!(port.bound, Some(at));
+        assert_eq!(port.marked.get(), Some(8));
+        assert!(port.on_device.get());
+    }
+
+    /// The socket of a connection protocol of the host's own is bound where it is asked, to the
+    /// device its place names and with its mark. Turned red by a key of the three passed over
+    /// (`placed_socket`).
+    #[cfg(feature = "link-socket-place")]
+    #[test]
+    fn a_placed_socket_is_on_its_device_with_its_mark() {
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let at = SocketAddr::from(([0, 0, 0, 0], 7447));
+        let none = placed_socket::<Loop>(&(), at, &SocketPlace::NONE).expect("CONTROL");
+        assert_eq!((none.bound, none.marked.get()), (Some(at), None), "CONTROL");
+        assert!(!none.on_device.get(), "CONTROL");
+        let resolve = <Loop as DatagramSocket>::resolve;
+        let placed = |endpoint| {
+            SocketPlace::listened(endpoint, resolve)
+                .and_then(|place| placed_socket::<Loop>(&(), at, &place))
+        };
+        let socket = placed("tcp/0.0.0.0:7447#iface=lo;dscp=8").expect("a socket");
+        assert_eq!((socket.bound, socket.marked.get()), (Some(at), Some(8)));
+        assert!(socket.on_device.get());
+        assert_eq!(
+            placed("tcp/0.0.0.0:7447#iface=eth9").err(),
+            Some(LinkOpenError::Exhausted)
+        );
+        assert_eq!(
+            placed("tcp/0.0.0.0:7447#dscp=256").err(),
+            Some(LinkOpenError::Unsupported)
+        );
+    }
+
     /// The loop of a stack whose dial connects its socket to the peer it dials.
     type ConnectingLoop = LoopOf<true>;
 
@@ -4001,6 +3801,11 @@ mod tests {
         local: Option<SocketAddr>,
         /// Whether the socket was bound to the loopback device (`bind_to_device`).
         on_device: Cell<bool>,
+        /// The address the socket was bound to, and the mark its packets carry (`mark_packets`).
+        #[cfg(feature = "link-socket-place")]
+        bound: Option<SocketAddr>,
+        #[cfg(feature = "link-socket-place")]
+        marked: Cell<Option<u32>>,
         /// The peer a dial connected the socket to (`ConnectingLoop`), and whether it refuses to.
         connected: Cell<Option<SocketAddr>>,
         refuses_connect: bool,
@@ -4076,8 +3881,26 @@ mod tests {
 
         const CONNECTS: bool = CONNECTS;
 
-        fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Refused> {
-            Ok(Self::default())
+        fn bind(_net: &(), at: SocketAddr) -> Result<Self, Refused> {
+            let _ = at;
+            Ok(Self::from(LoopState {
+                #[cfg(feature = "link-socket-place")]
+                bound: Some(at),
+                ..LoopState::default()
+            }))
+        }
+
+        // The test's host marks its IPv4 sockets, with a class of one octet, and no IPv6 one.
+        #[cfg(feature = "link-socket-place")]
+        fn mark_packets(&self, class: u32) -> Option<Result<bool, Refused>> {
+            if self.bound.is_some_and(|at| at.is_ipv6()) {
+                return Some(Ok(false));
+            }
+            if class > 0xff {
+                return Some(Err(Refused::Failed));
+            }
+            self.marked.set(Some(class));
+            Some(Ok(true))
         }
 
         fn connect(&self, peer: SocketAddr) -> Result<(), Refused> {

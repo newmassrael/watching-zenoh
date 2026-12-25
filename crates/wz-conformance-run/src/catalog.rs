@@ -518,13 +518,13 @@ fn links_of(needs: &CaseNeeds, lower: &[LowerComponent]) -> Result<Vec<LinkEntry
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use wz_conformance_suite::{answer, AnswerFile, Catalogue, Statement};
 
     use super::*;
 
     /// The answers of a default build of one ABI family.
-    fn pics(abi: &str) -> Pics {
+    pub(crate) fn pics(abi: &str) -> Pics {
         let suite = Suite::committed().unwrap();
         let statement = Statement::defaults(&Catalogue::committed().unwrap(), abi);
         answer(
@@ -543,8 +543,11 @@ mod tests {
     }
 
     /// An environment that answers what every case reads of a pico-family build.
-    fn environment() -> Pixit {
-        pixit(&[(LT_LOCATORS, "tcp/127.0.0.1:7447")])
+    pub(crate) fn environment() -> Pixit {
+        pixit(&[
+            (LT_LOCATORS, "tcp/127.0.0.1:7447"),
+            (IUT_LOCATORS, "tcp/127.0.0.1:7448"),
+        ])
     }
 
     fn invalid(item: &str, refused: &Refused) -> String {
@@ -565,23 +568,39 @@ mod tests {
                 "TP-INIT-2",
                 "TP-INIT-3",
                 "TP-OPEN-1",
+                "TP-OPEN-2",
                 "TP-EXT-1",
-                "TP-EXT-2"
+                "TP-EXT-2",
+                "TP-BATCH-2",
+                "TP-SN-1",
+                "TP-FRAG-1",
+                "TP-PUSH-1",
+                "TP-PUSH-2",
+                "TP-DECL-1",
+                "TP-DECL-2",
+                "TP-REQ-1",
+                "TP-REQ-2",
+                "TP-INT-1",
+                "TP-KE-1",
             ]
         );
         for case in &listed {
             assert_eq!(case.selected, Selected::Yes, "{case:?}");
-            assert_eq!(case.configuration, "CF-UC-IUT-DIALS");
+            let (configuration, end, locators) = match case.id.as_str() {
+                "TP-OPEN-2" | "TP-INT-1" => ("CF-UC-LT-DIALS", End::Dials, IUT_LOCATORS),
+                _ => ("CF-UC-IUT-DIALS", End::Accepts, LT_LOCATORS),
+            };
+            assert_eq!(case.configuration, configuration);
             assert_eq!(case.guard, Duration::from_secs(60));
             assert!(case.upper_tester);
             assert_eq!(
                 case.links,
                 [LinkEntry {
                     name: "link".to_string(),
-                    end: End::Accepts,
+                    end,
                 }]
             );
-            assert_eq!(case.needs, [LT_LOCATORS]);
+            assert_eq!(case.needs, [locators]);
         }
     }
 
@@ -600,10 +619,11 @@ mod tests {
     #[test]
     fn an_excluded_case_is_listed_with_the_answers_that_exclude_it() {
         let mut pics = pics("pico");
+        let every = cases(&pics).unwrap().len();
         pics.insert("T-INITIATOR".to_string(), PicsAnswer::Support(false));
         pics.remove("T-STREAM-LINK");
         let listed = cases(&pics).unwrap();
-        assert_eq!(listed.len(), 6);
+        assert_eq!(listed.len(), every, "an excluded case is listed too");
         let Selected::No(unmet) = &listed[0].selected else {
             panic!("selected");
         };
@@ -654,6 +674,28 @@ mod tests {
         );
         assert_eq!(link.place.lt_locator.as_deref(), Some("tcp/127.0.0.1:7447"));
         assert_eq!(link.place.interface, None);
+    }
+
+    #[test]
+    fn a_link_the_lower_tester_dials_is_placed_by_the_implementation_s_locator() {
+        let prepared = prepare("TP-OPEN-2", &pics("pico"), &environment()).unwrap();
+        let [link] = prepared.links() else {
+            panic!("one link");
+        };
+        assert_eq!(link.end, ComponentEnd::Dials);
+        assert_eq!(
+            link.place.iut_locator.as_deref(),
+            Some("tcp/127.0.0.1:7448")
+        );
+        assert_eq!(
+            prepared.parameters()["X_IUT_LOCATORS"],
+            "tcp/127.0.0.1:7448"
+        );
+        let of_the_lower_tester = pixit(&[(LT_LOCATORS, "tcp/127.0.0.1:7447")]);
+        assert!(matches!(
+            prepare("TP-OPEN-2", &pics("pico"), &of_the_lower_tester),
+            Err(Refused::Missing { item, .. }) if item == IUT_LOCATORS
+        ));
     }
 
     #[test]

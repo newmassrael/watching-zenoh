@@ -98,7 +98,7 @@ use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
-use wz_session_core::query_parts::{QueryAsk, QueryParts};
+use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sample::{EncodingRef, QosLevel};
 use wz_session_core::session_zid::SessionZid;
@@ -1212,17 +1212,6 @@ macro_rules! state_query {
 
 pub(crate) use state_query;
 
-/// Whether the composition of the session core's query writes each slot the options state: a
-/// build that composes no reading of `query-target`, `query-consolidation` or `query-timeout`
-/// leaves it at the query's default (`QueryParts::composed`), which this crate has no name for.
-const COMPOSED: QueryParts<'static> = QueryParts {
-    target: Some(QueryTarget::All),
-    consolidation: Some(ConsolidationMode::None),
-    timeout_ms: 1,
-    ..QueryParts::PLAIN
-}
-.composed();
-
 /// Complete the query a get stated in `query` ([`stated_by`], [`state_defaults`], or a querier's
 /// row) for its `parameters`, where the get's frame holds them: the parameters are the caller's, followed by pico's implicit `_anyke` where the
 /// get accepts any key and the caller did not write it, a bare one (pico's own guard, "extra
@@ -1243,21 +1232,11 @@ fn write_query<'a>(query: &mut QueryAsk<'a>, parameters: &'a [u8]) {
     // the acceptance it reads off the query in the session's dialect, zenoh-pico's for this ABI, so
     // the door judges none.
     parts.anyke = parts.anyke && !parameters_has_anyke(parameters);
-    // A slot the session core's composition does not write stays at the query's default.
-    parts.consolidation = if COMPOSED.consolidation.is_some() {
-        Some(ConsolidationMode::resolve_auto_on(
-            parts.consolidation,
-            parameters_has_time_selector(parameters),
-        ))
-    } else {
-        QueryParts::PLAIN.consolidation
-    };
-    if COMPOSED.target.is_none() {
-        parts.target = QueryParts::PLAIN.target;
-    }
-    if COMPOSED.timeout_ms == 0 {
-        parts.timeout_ms = QueryParts::PLAIN.timeout_ms;
-    }
+    parts.consolidation = Some(ConsolidationMode::resolve_auto_on(
+        parts.consolidation,
+        parameters_has_time_selector(parameters),
+    ));
+    parts.compose();
     query.deadline_told = wz_session_core::reply_sink::DeadlineTold::Silent;
 }
 
@@ -1635,12 +1614,14 @@ pub(crate) unsafe fn get_on_session(
         // Never taken: the order was written a query on the line above, which the compiler reads.
         return crate::result::Z_ERR_GENERIC;
     };
-    // What the get states of its query, written where the order holds it: a NULL options
-    // pointer's defaults until its options say otherwise, refused once the closure is adopted.
-    state_defaults(query);
+    // What the get states of its query, written where the order holds it, refused once the closure
+    // is adopted.
     let options_read = match options {
         Some(options) => state_query!(&mut *query, options),
-        None => Ok(()),
+        None => {
+            state_defaults(query);
+            Ok(())
+        }
     };
     // SAFETY: the caller's.
     let closure = or_answer!(unsafe { Moved::adopt(&moved, callback) });
@@ -1737,7 +1718,6 @@ pub(crate) unsafe fn get_on_querier(
         // Never taken: the order was written a query on the line above, which the compiler reads.
         return crate::result::Z_ERR_GENERIC;
     };
-    state_defaults(query);
     querier.ask_into(&engine, query);
     write_query(query, parameters);
     // A querier's get is asked for the querier, whose undeclaration ends it by its row.
@@ -3132,7 +3112,11 @@ mod tests {
         assert!(none.is_none());
         let mut query = QueryAsk::PLAIN;
         Moved::lend(&none, &mut query, None);
-        assert_eq!(query.parts, QueryParts::PLAIN, "a get of the session");
+        assert_eq!(
+            query.parts,
+            wz_session_core::query_parts::QueryParts::PLAIN,
+            "a get of the session"
+        );
         let declared = wz_session_core::sample::EncodingRef {
             packed_id: 4 << 1,
             schema: None,

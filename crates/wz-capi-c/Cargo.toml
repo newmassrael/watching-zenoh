@@ -240,6 +240,10 @@ os-host = [
     # document's `transport/link/{tcp,tls}/so_{sndbuf,rcvbuf}`, as zenoh-c's links size theirs.
     "wz-capi-coop/stream-socket-buffers",
     "wz-runtime-posix/stream-socket-buffers",
+    # Where the socket of a link is bound and how its packets are marked, from the `iface`, `bind`
+    # and `dscp` of the endpoint's `#config`, as zenoh-c's links place theirs.
+    "wz-capi-coop/link-socket-place",
+    "wz-runtime-posix/link-socket-place",
     # The engine on the host's `std`, its read task beside the program's calls.
     "wz-capi-coop/std",
     "wz-capi-coop/threads",
@@ -1101,6 +1105,8 @@ wz-shm-host = { path = "../wz-shm-host", optional = true }
 # library's: the library's `segment-sender` links `wz-app-frame` alone. Named as
 # the optional dependency above is, for the reason given there.
 wz-capture = { path = "../wz-capture", default-features = false, features = ["reassembly"] }
+# What the conformance suite's PICS answers this library with, which a test holds a session to.
+wz-conformance-suite = { path = "../wz-conformance-suite" }
 # The waits of a test that has another program or thread beside it (`stall`), and the stock
 # programs it starts (`dial_back`).
 # `tls-fixtures` for the self-signed `localhost` certificate the `tests/system` files hand a
@@ -1163,6 +1169,11 @@ path = "tests/it/main.rs"
 [[test]]
 name = "wz_capi_c_heap_over_links"
 path = "tests/system/heap_over_links.rs"
+
+# What two linked peers make resident, read over the whole process, so a process of its own too.
+[[test]]
+name = "wz_capi_c_peer_open_resident"
+path = "tests/system/peer_open_resident.rs"
 
 # The tests whose subject is the host itself (`docs/design/system-test-place.md`), a process of
 # their own.

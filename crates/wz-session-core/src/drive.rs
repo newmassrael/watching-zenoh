@@ -914,10 +914,31 @@ fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
 ) -> DriverLoopOutcome {
     use crate::link_step::{judge_refused, Verdict};
     if judge_refused(actions.params.policy.handshake_stray_message()) == Verdict::Reject {
+        note_refused(&outcome, actions);
         *to_engine = Some(event);
         return outcome;
     }
     DriverLoopOutcome::HandshakeStrayIgnored
+}
+
+/// Tell the session its handshake ended on an answer this end refused, where `outcome` names one
+/// the reason of its Close does not say apart: an InitAck past the sizes offered, and a message out
+/// of its step. Told before the machine is handed the end, whose own cause then finds it told; any
+/// other outcome tells nothing here.
+#[cfg(feature = "codec-frame")]
+fn note_refused<R: SessionRuntime, T: TimeSource>(
+    outcome: &DriverLoopOutcome,
+    actions: &SessionLinkActions<R, T>,
+) {
+    use crate::link::{LinkCause, LinkCauseKind};
+    use crate::transport_refusal::HandshakeLoss;
+    let how = match outcome {
+        #[cfg(feature = "codec-init-body")]
+        DriverLoopOutcome::InitAckCapsRejected => HandshakeLoss::SizesRefused,
+        DriverLoopOutcome::HandshakeStrayRejected => HandshakeLoss::MessageRefused,
+        _ => return,
+    };
+    actions.note_end(LinkCause::new(LinkCauseKind::Other, 0), how);
 }
 
 /// The verdict of the link's step on a unit that reaches a session that is not open, judged off
@@ -960,6 +981,7 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
     };
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(actions);
+    note_refused(&outcome, actions);
     Some((outcome, decided, unit.len()))
 }
 
@@ -3628,7 +3650,8 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
     // (`SessionLinkActions::send_owed_retractions`); one still without room stays owed.
     #[cfg(feature = "session-reconnect")]
     let _ = actions.send_owed_retractions();
-    // A KeepAlive owed since its link had no room is tried at each turn, not woken for.
+    // The KeepAlive the tick owes, or one owed since its link had no room, which is tried at each
+    // turn and not woken for.
     if actions.send_owed_keep_alive(&mut crate::driver_loop::Unread) == Some(Ok(())) {
         crate::lease::KeepAliveCheckOutcome::Emitted
     } else {
@@ -3637,11 +3660,12 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
 }
 
 /// Judge the keepalive of `actions`' link at `now_ms` by the deadlines a reader of its stamps
-/// found ([`keepalive_deadlines`]): what [`check_keepalive_deadline`] does once the worker runs,
-/// for a driver that read the deadlines to know whether to wake. The KeepAlive alone is sent under
-/// `sink`'s hold ([`crate::driver_loop::EventSink::sends`]), which a tick the line spoke in does
-/// not ask for, and which it waits for a bounded while in the hold's line: one that finds it held
-/// past that is owed, as one its link had no room for.
+/// found ([`keepalive_deadlines`]), for a driver that read the deadlines to know whether to wake: a
+/// tick that ended with the line silent owes a KeepAlive, which its caller sends in the same turn
+/// (`SessionLinkActions::send_owed_keep_alive`, the one send of a KeepAlive the timers make), and
+/// one the line spoke in owes none. `Emitted` for a KeepAlive of the companion's alone, whose line
+/// is told apart and which is sent here under `sink`'s hold
+/// ([`crate::driver_loop::EventSink::sends`]).
 #[cfg(feature = "transport-keepalive")]
 pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
@@ -3653,55 +3677,39 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     if !actions.link.tx.transport_available.is_open() || deadlines.earliest().is_none() {
         return K::Inactive;
     }
-    let mut emitted = false;
     // The tick ends once: only if it is still the tick the deadlines were read in, in one
     // compare-and-swap of its stamp, so the tokio pacer beside the loop cannot answer it twice.
     let tick_ended = deadlines
         .link
         .is_some_and(|due_ms| take_keepalive_due(actions, &deadlines, due_ms, now_ms));
     if tick_ended {
-        let mut refused = None;
-        let silent = actions
-            .link
-            .tx
-            .transmitted
-            .end_tick(|| refused = actions.send_keep_alive(sink).err());
-        // A KeepAlive its link had no room for, or found held, stays owed to a later turn
-        // (`SessionLinkActions::send_owed_keep_alive`); a tick that ends spoken or with one
-        // sent owes none.
         crate::runtime_cell::FlagCell::store(
             &actions.link.tx.keep_alive_owed,
-            silent
-                && matches!(
-                    refused,
-                    Some(
-                        crate::send_wire_error::SendWireError::NoRoom
-                            | crate::send_wire_error::SendWireError::HeldConduit
-                    )
-                ),
+            !actions.link.tx.transmitted.take(),
             core::sync::atomic::Ordering::Relaxed,
         );
-        emitted = silent && refused.is_none();
     }
     // Each line by its own clock: the companion's keepalive goes when its own
     // deadline passes, whether or not the link's did.
     #[cfg(feature = "link-wire-reports")]
     if deadlines.companion.is_some_and(|due_ms| now_ms >= due_ms) {
         // Tried, as the link's own is: a companion's that found the link held is due still.
+        let mut emitted = false;
         sink.sends(
             false,
             crate::thin_call::Step::new(&mut || {
-                emitted |= actions
+                emitted = actions
                     .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
                     .is_ok();
             }),
         );
+        if emitted {
+            return K::Emitted;
+        }
     }
-    if emitted {
-        K::Emitted
-    } else {
-        K::WithinInterval
-    }
+    #[cfg(not(feature = "link-wire-reports"))]
+    let _ = sink;
+    K::WithinInterval
 }
 
 /// Whether the session paces its keep-alives after the link's last send (`keep-alive-pace`), which
@@ -3800,8 +3808,8 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     sink.sends(
         true,
         crate::thin_call::Step::new(&mut || {
-            if let Some((cause, peer_close)) = end_cause_of(event) {
-                engine.policy().actions().note_end(cause, peer_close);
+            if let Some((cause, how)) = end_cause_of(event) {
+                engine.policy().actions().note_end(cause, how);
             }
             let before = engine.get_current_state();
             engine.process_event(event);
@@ -3825,21 +3833,25 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with
 /// a cause of their own: the peer's Close, and a message this side refused,
-/// which it closes the link for; and whether it is the peer's Close, which the session's record
-/// marks apart from a link its peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
+/// which it closes the link for; and how a handshake it ends ended, which tells the peer's Close
+/// apart from a link its peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
 /// link itself, and the lease's end, are told with their cause where they are read
 /// ([`dispatch_link_lost`], [`judge_lease`]).
 fn end_cause_of(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
-) -> Option<(crate::link::LinkCause, bool)> {
+) -> Option<(
+    crate::link::LinkCause,
+    crate::transport_refusal::HandshakeLoss,
+)> {
     use crate::link::{LinkCause, LinkCauseKind};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    let (kind, peer_close) = match event {
-        E::PeerClose => (LinkCauseKind::ClosedByPeer, true),
-        E::FramingError => (LinkCauseKind::Other, false),
+    use crate::transport_refusal::HandshakeLoss;
+    let (kind, how) = match event {
+        E::PeerClose => (LinkCauseKind::ClosedByPeer, HandshakeLoss::ClosedByPeer),
+        E::FramingError => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
         _ => return None,
     };
-    Some((LinkCause::new(kind, 0), peer_close))
+    Some((LinkCause::new(kind, 0), how))
 }
 
 /// Build a session machine ([`SessionFsmUnicastMachine`]) over the generated engine-free
@@ -4556,6 +4568,7 @@ mod end_cause_tests {
     use super::end_cause_of;
     use crate::link::{LinkCause, LinkCauseKind};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    use crate::transport_refusal::HandshakeLoss;
 
     /// The peer's Close ends the link as the peer's close, marked as its Close, and a message this
     /// side refused as another failure; an event that ends nothing of its own tells no cause, a
@@ -4565,11 +4578,17 @@ mod end_cause_tests {
     fn an_event_that_ends_the_link_names_its_cause() {
         assert_eq!(
             end_cause_of(E::PeerClose),
-            Some((LinkCause::new(LinkCauseKind::ClosedByPeer, 0), true))
+            Some((
+                LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+                HandshakeLoss::ClosedByPeer
+            ))
         );
         assert_eq!(
             end_cause_of(E::FramingError),
-            Some((LinkCause::new(LinkCauseKind::Other, 0), false))
+            Some((
+                LinkCause::new(LinkCauseKind::Other, 0),
+                HandshakeLoss::LinkLost
+            ))
         );
         assert_eq!(end_cause_of(E::LinkLost), None);
         assert_eq!(end_cause_of(E::SessionClose), None);

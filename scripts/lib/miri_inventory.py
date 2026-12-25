@@ -95,6 +95,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lane_graph import TomlError, read_toml  # noqa: E402
 from tree_counts import NO_BASE, Counts, Keep, anew, merged as counts_of_parts, tallied  # noqa: E402
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {"--check": ("Cargo.toml", "crates/**")}
+
 ROOT = Path(__file__).resolve().parents[2]
 
 #: The unit of a crate's tests that need no feature past its default ones, and the prefix of one
@@ -250,17 +253,17 @@ Pred = tuple
 #: under in the lane, which sets none of the script's own variables: (member, name) to the predicate. A
 #: name a build script sets from anything else stays unset.
 SET_BY_FEATURE: dict[tuple[str, str], Pred] = {
-    # `table_policy` in crates/wz-capi-coop/build.rs: the tables take their memory on use.
-    ("wz-capi-coop", "wz_on_use"): ("feature", "tables-on-use"),
-    # `owes_answers` there: not where each send waits in place, which `reader-never-waits` alone turns
+    # `owes_answers` in crates/wz-capi-coop/build.rs: not where each send waits in place, which `reader-never-waits` alone turns
     # off while the faces have locks of their own.
     ("wz-capi-coop", "wz_owes_answers"): ("all", [("feature", "queryable"), ("feature", "reader-never-waits")]),
+    # crates/wz-capi-coop/build.rs asks for a host of pages beside it, which the lane's host is.
+    ("wz-capi-coop", "wz_open_ahead"): ("feature", "host-pages"),
 }
 
 #: The members whose units run under permissive provenance, each with the library it links that
 #: strict provenance refuses: there a pointer made from an integer takes the provenance its address
 #: was exposed with, where strict provenance stops the run at the cast. A unit of one carries
-#: PERMISSIVE_ENV, which `scripts/verify.sh` reads as the flag.
+#: PERMISSIVE_ENV, which `scripts/lib/verify-units.sh` reads as the flag.
 PERMISSIVE: dict[str, str] = {
     # parking_lot_core's word lock keeps its queue's head in an integer (`word_lock.rs` @
     # `(self & QUEUE_MASK) as *const ThreadData`), read by a thread that parks on any lock of the
@@ -273,7 +276,7 @@ PERMISSIVE_ENV = "WZ_MIRI_PROVENANCE=permissive"
 
 #: The units run without the weak memory emulation, each named by its member and a filter it holds,
 #: with why: the data race check stays, and only the stores a load may read are narrowed to the
-#: latest. A unit of one carries NO_WEAK_MEMORY_ENV, which `scripts/verify.sh` reads as the flag.
+#: latest. A unit of one carries NO_WEAK_MEMORY_ENV, which `scripts/lib/verify-units.sh` reads as the flag.
 NO_WEAK_MEMORY: dict[tuple[str, str], str] = {
     ("wz-capi-pico", "drive_mode::world_tests::"):
         "Miri panics in its weak memory emulation (an empty store buffer after an atomic write) on "

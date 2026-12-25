@@ -16,6 +16,13 @@
 //! Only a memory of pages is asked so (`ArenaMemory::takes_ahead`). An open over any other, or
 //! handed no block, reads its config in its caller's frame ([`ReadPlaces::apart`]) and asks its
 //! memory once.
+//!
+//! What the open holds beside the two while it assembles the session, a value of its caller's (the
+//! room, `R`), lies in the block too, where the session's first link will read its handshake into,
+//! or its group write its Join: nothing reads or writes those bytes before the session opens a link
+//! or joins a group, which its assembly does not, and they are zero again before it does. So an
+//! open's frame holds none of it, and the block is no longer for it. A build whose links take their
+//! buffers elsewhere keeps it in a frame.
 
 use core::mem::MaybeUninit;
 
@@ -43,7 +50,7 @@ pub struct AheadRows {
 /// The session's block taken before its config is read (`Session::take_ahead`): it stands until the
 /// open is over, whether the session lies in it or not, so it is held by a frame under which the
 /// whole open runs.
-pub struct OpenAhead {
+pub struct OpenAhead<R> {
     #[cfg(wz_open_ahead)]
     pub(crate) block: AheadBlock,
     /// The places of the engine's limits and config in the block, each valid for writes of one and
@@ -52,23 +59,43 @@ pub struct OpenAhead {
     pub(crate) limits: core::ptr::NonNull<SessionLimits>,
     #[cfg(wz_open_ahead)]
     pub(crate) config: core::ptr::NonNull<CoopConfig>,
+    /// The room, in the session's first buffer (`ArenaPlan::first_buffer`), valid and lent as the
+    /// two above are.
+    #[cfg(all(wz_open_ahead, wz_links_lent))]
+    pub(crate) room: core::ptr::NonNull<R>,
+    #[cfg(not(all(wz_open_ahead, wz_links_lent)))]
+    pub(crate) room: core::marker::PhantomData<R>,
     /// A build that takes no block ahead has no value of this.
     #[cfg(not(wz_open_ahead))]
     _none: core::convert::Infallible,
 }
 
 #[cfg(wz_open_ahead)]
-impl OpenAhead {
-    /// Where the open reads its config to: in the block.
-    pub(crate) fn places(&mut self) -> ReadPlaces<'_> {
+impl<R> OpenAhead<R> {
+    /// What `place` answers of the places in the block.
+    #[inline(always)]
+    fn read_in<T>(&mut self, place: &mut impl FnMut(ReadPlaces<'_, R>) -> T) -> T {
         // SAFETY: the two places lie apart in the block, aligned for their types, and the borrow of
         // the block hands them out once for as long as they are used; the block stands past it.
-        unsafe {
-            ReadPlaces {
-                limits: self.limits.cast().as_mut(),
-                config: self.config.cast().as_mut(),
-                ahead: Some(AheadRef(&self.block)),
-            }
+        let (limits, config) =
+            unsafe { (self.limits.cast().as_mut(), self.config.cast().as_mut()) };
+        let ahead = Some(AheadRef(&self.block));
+        #[cfg(not(wz_links_lent))]
+        return read_beside(limits, config, ahead, place);
+        #[cfg(wz_links_lent)]
+        {
+            let placed = place(ReadPlaces {
+                limits,
+                config,
+                // SAFETY: as the two above, apart from both.
+                room: unsafe { self.room.cast().as_mut() },
+                ahead,
+            });
+            // The buffer's bytes are read as the zeros the block's memory gave them: nothing of
+            // what the open held stays in them.
+            // SAFETY: as above; what `place` wrote there it has let go of.
+            unsafe { self.room.as_ptr().write_bytes(0, 1) };
+            placed
         }
     }
 
@@ -89,25 +116,30 @@ pub struct AheadRef<'a>(
 );
 
 /// Where an open writes what it reads of its config, neither written yet.
-pub struct ReadPlaces<'a> {
+pub struct ReadPlaces<'a, R> {
     /// The limits the session runs under.
     pub limits: &'a mut MaybeUninit<SessionLimits>,
     /// The engine's config.
     pub config: &'a mut MaybeUninit<CoopConfig>,
+    /// What the caller holds beside them while it assembles the session, let go of by the time it
+    /// answers.
+    pub room: &'a mut MaybeUninit<R>,
     /// The block both lie in, which the open's input names; none where they lie apart from it.
     pub ahead: Option<AheadRef<'a>>,
 }
 
-impl<'a> ReadPlaces<'a> {
+impl<'a, R> ReadPlaces<'a, R> {
     /// Places of the caller's own, whose values the assembly moves into the session.
     #[inline(always)]
     pub fn apart(
         limits: &'a mut MaybeUninit<SessionLimits>,
         config: &'a mut MaybeUninit<CoopConfig>,
+        room: &'a mut MaybeUninit<R>,
     ) -> Self {
         Self {
             limits,
             config,
+            room,
             ahead: None,
         }
     }
@@ -119,13 +151,13 @@ impl<'a> ReadPlaces<'a> {
 /// `place` is called again with the places apart, so it may act on nothing an open refused for want of
 /// memory would leave.
 #[inline(always)]
-pub fn read_into<T>(
-    ahead: &mut Option<OpenAhead>,
-    mut place: impl FnMut(ReadPlaces<'_>) -> T,
+pub fn read_into<R, T>(
+    ahead: &mut Option<OpenAhead<R>>,
+    mut place: impl FnMut(ReadPlaces<'_, R>) -> T,
 ) -> T {
     #[cfg(wz_open_ahead)]
     if let Some(taken) = ahead {
-        let placed = place(taken.places());
+        let placed = taken.read_in(&mut place);
         if !taken.asked_another() {
             return placed;
         }
@@ -140,8 +172,69 @@ pub fn read_into<T>(
 /// whose caller's frame would hold them otherwise.
 #[cfg_attr(wz_open_ahead, inline(never))]
 #[cfg_attr(not(wz_open_ahead), inline(always))]
-fn read_apart<T>(place: &mut impl FnMut(ReadPlaces<'_>) -> T) -> T {
+fn read_apart<R, T>(place: &mut impl FnMut(ReadPlaces<'_, R>) -> T) -> T {
     let mut limits = MaybeUninit::uninit();
     let mut config = MaybeUninit::uninit();
-    place(ReadPlaces::apart(&mut limits, &mut config))
+    read_beside(&mut limits, &mut config, None, place)
+}
+
+/// What `place` answers with its room in this frame, beside places of no such room: a config read
+/// apart, or in a block that has none. Out of line where the block has none, whose reading's caller
+/// would hold the room otherwise.
+#[cfg_attr(all(wz_open_ahead, not(wz_links_lent)), inline(never))]
+#[cfg_attr(not(all(wz_open_ahead, not(wz_links_lent))), inline(always))]
+fn read_beside<R, T>(
+    limits: &mut MaybeUninit<SessionLimits>,
+    config: &mut MaybeUninit<CoopConfig>,
+    ahead: Option<AheadRef<'_>>,
+    place: &mut impl FnMut(ReadPlaces<'_, R>) -> T,
+) -> T {
+    let mut room = MaybeUninit::uninit();
+    place(ReadPlaces {
+        limits,
+        config,
+        room: &mut room,
+        ahead,
+    })
+}
+
+#[cfg(all(test, feature = "std", wz_open_ahead))]
+mod tests {
+    use super::*;
+    use crate::tests::client_config;
+    use crate::tests::region::{taken_ahead, Paged};
+
+    /// What is read into a block taken ahead stands there for the next that asks its places, and a
+    /// read with no block has places of its own, which name none. Turned red by places that are
+    /// another's at the second ask, or by a read of no block that names one.
+    #[test]
+    fn what_is_read_into_the_block_stands_there() {
+        static PAGES: Paged = Paged::new();
+        let mut ahead = Some(taken_ahead::<()>(&client_config(), &PAGES));
+        let written = read_into(&mut ahead, |places| {
+            assert!(places.ahead.is_some());
+            let at = (places.limits.as_ptr(), places.config.as_ptr());
+            client_config().open_read_to(places, |_| ());
+            at
+        });
+        let read = read_into(&mut ahead, |places| {
+            let at = (places.limits.as_ptr(), places.config.as_ptr());
+            // SAFETY: both were written by the read above, in a block that stands.
+            let (limits, config) = unsafe {
+                (
+                    places.limits.assume_init_ref(),
+                    places.config.assume_init_ref(),
+                )
+            };
+            assert!(*limits == client_config().limits);
+            assert_eq!((config.batch_size, config.lease_ms), (1024, 10_000));
+            at
+        });
+        assert_eq!(written, read);
+        drop(ahead);
+        assert_eq!(PAGES.counts(), (1, 1), "one block, given back once");
+        assert!(read_into(&mut None::<OpenAhead<()>>, |places| places
+            .ahead
+            .is_none()));
+    }
 }

@@ -557,7 +557,7 @@ impl SessionHandle {
     /// What the session applies itself above its links, as its open compiled it from the
     /// configuration.
     #[cfg(any(
-        all(test, feature = "peer"),
+        all(test, feature = "peer", feature = "listen-in-background"),
         all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
@@ -744,7 +744,12 @@ where
         Ok(())
     }
 
-    fn links(survey: Self, clock: &SessionClock, _place: &mut core::mem::MaybeUninit<()>) {
+    fn links(
+        survey: wz_session_core::placed::ValueWritten<'_, Self>,
+        clock: &SessionClock,
+        _place: &mut core::mem::MaybeUninit<()>,
+    ) {
+        let survey = survey.take();
         let mut buffer = vec![0u8; wz_capi_coop::scout::DATAGRAM_BYTES];
         wz_capi_coop::scout::survey::<host::Multicast, _>(
             clock,
@@ -1260,8 +1265,13 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_>
     type Links = Links;
     type Refused = NotOpened;
 
-    fn links(links: Links, _clock: &SessionClock, place: &mut core::mem::MaybeUninit<Links>) {
-        place.write(links);
+    fn links(
+        links: wz_session_core::placed::ValueWritten<'_, Links>,
+        _clock: &SessionClock,
+        place: &mut core::mem::MaybeUninit<Links>,
+    ) {
+        // SAFETY: the engine's place of its links, apart from where the open kept these.
+        unsafe { links.move_to(place.as_mut_ptr()) };
     }
 
     fn parts(
@@ -2772,6 +2782,8 @@ mod tests {
 
     /// A session of the cooperative engine opened by `z_open` from a config stating `entries`,
     /// with the batch this build's links hold, and the code the open answered.
+    // Its users are the refusals of what a build leaves off, and a build may leave none of it off.
+    #[allow(dead_code)]
     unsafe fn open_stating(entries: &[(&str, String)]) -> (ZResult, z_owned_session_t) {
         // SAFETY: the config is a local of this function's, handed on by move.
         unsafe { open_config_of(config_stating(entries)) }
@@ -2808,6 +2820,7 @@ mod tests {
     }
 
     /// The session `z_open` opens from `cfg`, and the code it answered.
+    #[allow(dead_code)] // As [`open_stating`]'s.
     unsafe fn open_config_of(cfg: z_owned_config_t) -> (ZResult, z_owned_session_t) {
         // SAFETY: the config is handed on by move.
         unsafe {
@@ -2818,6 +2831,7 @@ mod tests {
     }
 
     /// The session `open` opens from `cfg`, and the code it answered.
+    #[allow(dead_code)] // As [`open_stating`]'s.
     unsafe fn open_config_by(
         mut cfg: z_owned_config_t,
         open: impl FnOnce(*mut z_owned_session_t, *mut z_moved_config_t) -> ZResult,

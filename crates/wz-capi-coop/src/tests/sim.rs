@@ -532,9 +532,9 @@ struct NetState {
     /// (`Sim::fail_writes_of`), as a socket whose sending half the stack shut.
     failed_writes: BTreeSet<SocketAddr>,
     /// The host whose stream ends' writes are kept (`Sim::record_writes_from`), and what each of
-    /// its streams carried away from it, by the stream end's handle.
+    /// its streams carried away from it, by the stream end's handle, write by write.
     recorded_from: Option<IpAddr>,
-    recorded: BTreeMap<usize, Vec<u8>>,
+    recorded: Vec<(usize, Vec<u8>)>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -988,6 +988,17 @@ impl NetState {
         Some((id, end.local, end.peer))
     }
 
+    /// What each stream of the recorded host carried away from it, in the order the streams were
+    /// made.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    fn recorded_streams(&self) -> Vec<Vec<u8>> {
+        let mut streams = BTreeMap::<usize, Vec<u8>>::new();
+        for (id, bytes) in &self.recorded {
+            streams.entry(*id).or_default().extend_from_slice(bytes);
+        }
+        streams.into_values().collect()
+    }
+
     /// Write `bytes` from the stream end `id` to the other end: how many the stream took, as
     /// many as the other end's window holds (all of them where no window is set), no more than a
     /// cut of its peer allows (after which the peer's room is withheld), or none while the room of
@@ -1037,10 +1048,7 @@ impl NetState {
         let bytes = &bytes[..went];
         if let Some(end) = self.streams.get(&id) {
             if self.recorded_from == Some(end.local.ip()) {
-                self.recorded
-                    .entry(id)
-                    .or_default()
-                    .extend_from_slice(bytes);
+                self.recorded.push((id, bytes.to_vec()));
             }
         }
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
@@ -1765,13 +1773,7 @@ pub(super) fn room_again(peer: SocketAddr) {
     )
 ))]
 pub(super) fn recorded_beside() -> Vec<Vec<u8>> {
-    WORLD
-        .with(World::net)
-        .state()
-        .recorded
-        .values()
-        .cloned()
-        .collect()
+    WORLD.with(World::net).state().recorded_streams()
 }
 
 /// Lift the bound [`Sim::bound_streams`] put on this thread's world's streams, where no borrow of
@@ -2819,6 +2821,8 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         found: &mut [SocketAddr],
     ) -> usize {
         uncounted(|| {
+            // A host written as an address is read and looked up nowhere, as a host's resolver does.
+            let written = name.host().parse().ok();
             let net = WORLD.with(World::net);
             let mut state = net.state();
             let said: &[IpAddr] = match state.named.get_mut(name.host()) {
@@ -2827,7 +2831,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                     *unanswered -= 1;
                     &[]
                 }
-                None => &[],
+                None => written.as_slice(),
             };
             found
                 .iter_mut()
@@ -4099,23 +4103,6 @@ impl Sim {
         }
     }
 
-    /// [`Self::open`] in the memory and by the plan `storage` names (`Session::open_made_in`):
-    /// the open whose reservations a test counts.
-    #[cfg(wz_on_use)]
-    pub(super) fn open_made_in<S: crate::arena::RegionSet + ?Sized>(
-        &self,
-        config: crate::tests::Stated,
-        storage: crate::arena::OpenStorage<S>,
-    ) -> EngineHold<SimEngine> {
-        self.try_open_made_in(
-            self.entropy(),
-            config,
-            wz_session_core::policy::SessionPolicy::defaults(),
-            storage,
-        )
-        .expect("the session opens")
-    }
-
     /// The open of `Session::open_made_in` on the simulated network and the simulation's
     /// clock, its config read from `source`, its entropy `entropy` and its policy `policy`, in
     /// the memory and by the plan `storage` names: its answer handed back, so a test holds an open
@@ -4768,7 +4755,28 @@ impl Sim {
     /// in the order the streams were made.
     #[cfg(all(feature = "listen", feature = "push"))]
     pub(super) fn recorded_writes(&self) -> Vec<Vec<u8>> {
-        self.net.state().recorded.values().cloned().collect()
+        self.net.state().recorded_streams()
+    }
+
+    /// Each write the streams of the host [`Self::record_writes_from`] names carried away since, in
+    /// the order they were made across all of them: the stream's place in [`Self::recorded_writes`],
+    /// and the bytes. What tells which of two peers was sent something first.
+    #[cfg(all(
+        feature = "gossip",
+        feature = "listen",
+        feature = "push",
+        feature = "threads",
+        feature = "model",
+        not(wz_told_at_once)
+    ))]
+    pub(super) fn recorded_in_order(&self) -> Vec<(usize, Vec<u8>)> {
+        let state = self.net.state();
+        let streams: BTreeSet<usize> = state.recorded.iter().map(|(id, _)| *id).collect();
+        state
+            .recorded
+            .iter()
+            .map(|(id, bytes)| (streams.range(..*id).count(), bytes.clone()))
+            .collect()
     }
 
     /// From now on hold in flight what the peer sends to the stream end bound at `at`, as a

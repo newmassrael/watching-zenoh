@@ -123,6 +123,11 @@ static int configure(z_owned_config_t *config, const wzut_session_open *request,
             code = zc_config_insert_json5(into, Z_CONFIG_MULTICAST_SCOUTING_KEY, "false");
         }
     }
+    if (code >= 0 && request->max_message_size >= 0) {
+        char most[24];
+        snprintf(most, sizeof most, "%lld", (long long)request->max_message_size);
+        code = zc_config_insert_json5(into, "transport/link/rx/max_message_size", most);
+    }
     return code < 0 ? say(detail, UT_INVALID_ARGUMENT, "zc_config_insert_json5", code) : UT_OK;
 }
 #else
@@ -133,6 +138,9 @@ static int configure(z_owned_config_t *config, const wzut_session_open *request,
         case 0: mode = Z_CONFIG_MODE_CLIENT; break;
         case 1: mode = Z_CONFIG_MODE_PEER; break;
         default: return refuse(detail, UT_UNSUPPORTED, "the pico API opens no router");
+    }
+    if (request->max_message_size >= 0) {
+        return refuse(detail, UT_UNSUPPORTED, "max-message-size: the library is built with it");
     }
     z_result_t code = zp_config_insert(z_loan_mut(*config), Z_CONFIG_MODE_KEY, mode);
     if (code >= 0 && request->connect_to != NULL) {

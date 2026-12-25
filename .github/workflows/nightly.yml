@@ -467,7 +467,7 @@ jobs:
   # C1cn is the largest single entry and by a factor of two. It is also the
   # NEWEST: R2135 added it to this workflow (it had been in `run-ci.sh` and in
   # no job, so hosted had never run it), and R2156 then put a second half on it
-  # — `nondefault-tests-gate.sh --census`, which builds every crate twice to
+  # — `nondefault-tests-census.sh --census`, which builds every crate twice to
   # list its tests. So the lane roughly doubled in the two rounds before the
   # ceiling was hit, which is the shape the y865 note predicts: cost grows
   # monotonically in atom count, and the growth lands on whichever job holds the
@@ -664,7 +664,7 @@ jobs:
         # Measured cost: 19 of 20 crates with a non-default feature, ~126s;
         # `wz` is tier 3 because a vendored dep refuses an all-features build.
         #
-        # R2156 added its second half — `nondefault-tests-gate.sh --census`,
+        # R2156 added its second half — `nondefault-tests-census.sh --census`,
         # which asks whether anything RUNS the code the half above compiles.
         env:
           WZ_CENSUS_TIMES: ${{ runner.temp }}/c1cn-times
@@ -700,7 +700,7 @@ jobs:
   # The VERDICT of the census, joined from its shards. A shard lists units (a
   # member's population, a set of its legs) and judges nothing, because one
   # member's units may lie in two shards; this job gathers every shard's units
-  # and judges each member whole (`nondefault-tests-gate.sh --census-join`).
+  # and judges each member whole (`nondefault-tests-census.sh --census-join`).
   # `always()`: a shard that failed or was cancelled still hands on what it
   # finished, and the join names every unit that did not arrive and fails, so
   # a unit nobody listed is never read as a pass. It reads files and builds
@@ -754,6 +754,17 @@ jobs:
       - name: Layer C1cn — the census verdict over every shard's units
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'nondefault-census-join/C1cn') }}
         run: bash scripts/run-ci.sh --layer C1cn
+
+      # The census leaves each test no leg runs in the directory it joins. A lane that gives one its leg
+      # reads the newest artifact of this name (docs/agent-reference.md, "The tests owed a leg").
+      - name: Keep the tests owed a leg
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-owed-a-leg
+          path: census-units/owed.txt
+          retention-days: 30
+          if-no-files-found: ignore
 
       - name: Budget margin — this job's own clock
         if: always()

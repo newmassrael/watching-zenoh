@@ -68,7 +68,6 @@
 *	W	@caller	*c_heap::CHeap as core::alloc::global::GlobalAlloc>::*
 *	W	@caller	wz_heap::*
 *	W	@caller	wz_session_core::on_use::*
-*	W	@caller	<wz_runtime_coop::once_rows::OnceRows<*
 *	W	@caller	wz_session_core::face_table::*
 *	W	@caller	<wz_session_core::face_table::*
 *	W	@caller	* as wz_capi_coop::engine::replay::Replays<*
