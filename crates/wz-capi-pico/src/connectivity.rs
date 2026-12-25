@@ -2592,7 +2592,7 @@ pub(crate) unsafe fn declare_transport_listener_row(
     callback: *mut c_void,
     options: *const c_void,
     out: *mut c_void,
-    _stated: crate::door::Stated,
+    _stated: crate::door::Stated<'_>,
 ) -> Result<(), ZResult> {
     let closure = adopt(
         callback.cast::<z_moved_closure_transport_event_t>(),
@@ -2658,7 +2658,7 @@ pub(crate) unsafe fn declare_link_listener_row(
     callback: *mut c_void,
     options: *const c_void,
     out: *mut c_void,
-    _stated: crate::door::Stated,
+    _stated: crate::door::Stated<'_>,
 ) -> Result<(), ZResult> {
     let closure = adopt(
         callback.cast::<z_moved_closure_link_event_t>(),
@@ -2699,7 +2699,7 @@ pub(crate) unsafe fn declare_zext_link_listener_row(
     callback: *mut c_void,
     options: *const c_void,
     out: *mut c_void,
-    _stated: crate::door::Stated,
+    _stated: crate::door::Stated<'_>,
 ) -> Result<(), ZResult> {
     let closure = adopt(
         callback.cast::<crate::closures::zext_moved_closure_link_event_with_cause_t>(),

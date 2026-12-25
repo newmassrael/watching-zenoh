@@ -1361,7 +1361,7 @@ impl PlainQueryable {
     ) -> Result<Self, ZResult> {
         // Declared as pico declares its own (`z_declare_queryable` with NULL options):
         // the default origin.
-        let (row, _) = crate::door::declare_by(
+        let (row, _) = crate::door::declare_part(
             &QUERYABLE_FACTS,
             session.engine(),
             session.handle.ext.entity_keys(),
@@ -1377,7 +1377,6 @@ impl PlainQueryable {
             ))),
             links,
             core::ptr::null(),
-            false,
         )?;
         Ok(Self { row })
     }

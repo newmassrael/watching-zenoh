@@ -1329,7 +1329,7 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
         order: ListenerAsk<wz_capi_port::OrderCallback<crate::session::Callbacks>>,
     ) -> Result<EntityRow, HostError> {
         let facts = facts_of(role);
-        crate::door::declare_by(
+        crate::door::declare_part(
             &facts,
             engine,
             self.keys,
@@ -1340,7 +1340,6 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
             crate::session::RowAsk::Listener(&mut Some(order)),
             self.links,
             core::ptr::null(),
-            false,
         )
         .map(|(row, _)| row)
         .map_err(|code| {
