@@ -15,7 +15,10 @@ M is measured, D derived from machine code, E an estimate. Every figure of a for
 | B4-2 | the sample's marshal and its cell written by two bodies | 10 to 15 (E) | not begun |
 | B2 | the questions and the moves between a lent unit and its frame | 63 to 93 by the count of section 4 (E) | not begun |
 | B4-3 | the two locked counts of a call begun and ended | - | not to be built (section 5) |
-| R1 | a batch read in its stream's place, by the receive that reads a buffer | 8 to 12 lines of code (E) | built, not measured (section 6) |
+| R1 | a batch read in its stream's place, by the receive that reads a buffer | 64 in the lent form (`placed-reads`) alone (M) | built (section 6) |
+
+B2 and B4-2 are what this table still owes. R1 changes no body of a build without `placed-reads`, so none of the
+cells below moves by it.
 
 A receive of one batch by the threaded library whose build keeps repeated Pushes, which is this path's best case (M):
 
