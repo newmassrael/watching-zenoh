@@ -2,8 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! `workspace-exclude-lane`: every member Layer C1 excludes from `cargo test --workspace` is
-//! tested by another lane, and is a member, and no lane's selection of the whole workspace builds
-//! `zenoh` on both of its engines.
+//! tested by another lane, and is a member.
 //!
 //! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! workspace_exclude_lane_gate`. It is the port of the script of the same name, whose output it
@@ -21,19 +20,6 @@
 //! outside them), so the exclusion cannot satisfy itself. Feature-only-reachable tests are the
 //! non-default test census's, not this gate's.
 //!
-//! # One engine to a selection
-//!
-//! `zenoh`'s features `engine-tokio` and `engine-coop` name the engine its sessions run on, and a
-//! build of both runs the tokio one and has no `zenoh::test_support`. cargo resolves a selection's
-//! features once, so one member that names the tokio engine moves every crate above `zenoh` onto
-//! it, whichever its own manifest names. Each function of `scripts/run-ci.sh` that builds the
-//! whole workspace (`test`, `clippy`, `check` or `build` `--workspace`) is asked cargo's own
-//! resolution of what it selects, the members it leaves out by name left out, and one that turns
-//! both on is a finding. The members a function leaves out by `nostd_workspace_members` stay in
-//! the question: none reads `zenoh`, and one that came to would be refused here, never missed.
-//! The lane of `zenoh` itself builds both engines on purpose (Layer C1zen) and selects no other
-//! crate, so it is not asked. The rule ends with `engine-tokio`.
-//!
 //! # Differences from the script
 //!
 //! 1. The selftest builds its fixture trees in memory, where the script writes them to a
@@ -44,7 +30,7 @@
 //!    ended the body early and an `--exclude` or `-p` in a comment counted; this reads the
 //!    functions with the shell reader the planner uses.
 //! 4. The script read a member's name off its directory in the root manifest, which is not the
-//!    name of every package; this asks `cargo metadata`. The rule of one engine is this gate's.
+//!    name of every package; this asks `cargo metadata`.
 
 use std::sync::LazyLock;
 
@@ -53,9 +39,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::shell::parse_shell;
 use wz_corpus::{py, Corpus};
 
-use super::nostd_workspace_members::{
-    called_process_error, enables_node, workspace_graph, workspace_members,
-};
+use super::nostd_workspace_members::{workspace_graph, workspace_members};
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -76,19 +60,10 @@ pub const SELFTEST_READS: Reads = Reads {
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 const C1_FN: &str = "layer_c1_cargo_test";
-/// The package whose engine a selection may choose once, and the feature nodes that name one.
-const ENGINE_CRATE: &str = "zenoh";
-const ENGINES: [(&str, &str); 2] = [
-    ("engine-tokio", "zenoh feature \"engine-tokio\""),
-    ("engine-coop", "zenoh feature \"engine-coop\""),
-];
 
 static EXCLUDE_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"--exclude\s+([A-Za-z0-9_-]+)", pyre::NONE));
 static DASH_P_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"-p\s+([A-Za-z0-9_-]+)", pyre::NONE));
-/// A cargo call that builds the whole workspace; `cargo tree` and `cargo update` build nothing.
-static WHOLE_RE: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r"\b(?:test|clippy|check|build)\s+--workspace\b", pyre::NONE));
 
 /// The gate.
 pub struct WorkspaceExcludeLane;
@@ -97,12 +72,10 @@ pub struct WorkspaceExcludeLane;
 pub const GATE: &dyn Gate = &WorkspaceExcludeLane;
 
 /// What the gate reads: the script (`None`: not a file), and what cargo says of the workspace.
-struct Inputs<'a> {
+struct Inputs {
     run_ci: Option<String>,
     /// the members, by package name
     members: Vec<String>,
-    /// `cargo tree <args>` of the workspace
-    tree: &'a dyn Fn(&[&str]) -> Result<String, String>,
 }
 
 /// The script of `corpus`, as the script this gate replaces reads it.
@@ -116,23 +89,6 @@ fn run_ci_of(corpus: &Corpus) -> Result<Option<String>, String> {
     }
 }
 
-/// `cargo tree <args>` of the workspace; empty when what it inverts is not in the selection.
-fn tree_of(corpus: &Corpus, args: &[&str]) -> Result<String, String> {
-    // Locked, so an answer is one the machine keeps while no manifest moves.
-    let args = &[&["--locked"][..], args].concat();
-    let run = corpus.cargo_tree("", args).map_err(|e| e.to_string())?;
-    if run.code == Some(0) {
-        return Ok(run.stdout.clone());
-    }
-    if run.stderr.contains("did not match any packages") {
-        return Ok(String::new());
-    }
-    Err(called_process_error(
-        &[&["cargo", "tree"][..], args].concat(),
-        run.code,
-    ))
-}
-
 /// The packages `body` leaves out by name, each once, in the order it names them.
 fn excluded(body: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -142,24 +98,6 @@ fn excluded(body: &str) -> Vec<String> {
         }
     }
     out
-}
-
-/// The engines of `zenoh` a selection of the whole workspace without `left_out` turns on.
-fn engines_of(
-    left_out: &[String],
-    tree: &dyn Fn(&[&str]) -> Result<String, String>,
-) -> Result<Vec<&'static str>, String> {
-    let mut args = vec!["--workspace"];
-    for name in left_out {
-        args.extend(["--exclude", name.as_str()]);
-    }
-    args.extend(["-e", "features", "-i", ENGINE_CRATE, "--prefix", "depth"]);
-    let tree = tree(&args)?;
-    Ok(ENGINES
-        .into_iter()
-        .filter(|(_, node)| enables_node(&tree, node))
-        .map(|(engine, _)| engine)
-        .collect())
 }
 
 /// What `run` prints on stdout and returns, or the `SystemExit` message it raises.
@@ -239,35 +177,6 @@ fn run(inputs: &Inputs, report: &mut Report) -> Result<u8, String> {
          the set matches; comparing sets needs a build (nondefault-tests-census.sh --census is \
          that shape)",
     );
-    for (name, body) in &defs.funcs {
-        if WHOLE_RE.search(body).is_none() {
-            continue;
-        }
-        let left_out = excluded(body);
-        let engines = engines_of(&left_out, inputs.tree)
-            .map_err(|e| format!("workspace-exclude-lane: FAIL -- cargo could not answer: {e}"))?;
-        if engines.len() < ENGINES.len() {
-            let on = engines.first().copied().unwrap_or("no engine");
-            report.out(format!(
-                "  workspace-exclude-lane: ONE-ENGINE   {name} builds `{ENGINE_CRATE}` on {on}"
-            ));
-            continue;
-        }
-        let without: String = left_out
-            .iter()
-            .map(|pkg| format!(" --exclude {pkg}"))
-            .collect();
-        fail.push(format!(
-            "  workspace-exclude-lane: TWO-ENGINES  {name} \u{2014} what it selects turns \
-             `{ENGINE_CRATE}`'s {} on together.\n    Every crate above `{ENGINE_CRATE}` is then \
-             built on the tokio engine, whichever its manifest names, and without \
-             `zenoh::test_support`, which a test of theirs may use.\n    `cargo tree \
-             --workspace{without} -e features -i {ENGINE_CRATE}` names the member that turns \
-             the other engine on: leave it out here and test it in a lane of its own, as Layer \
-             C1zen does `zenoh`.",
-            engines.join(" and ")
-        ));
-    }
     if fail.is_empty() {
         return Ok(0);
     }
@@ -300,36 +209,18 @@ fn check_corpus(corpus: &Corpus) -> Result<Report, String> {
         .json()
         .and_then(workspace_members)
         .map_err(|e| format!("workspace-exclude-lane: cargo could not answer: {e}"))?;
-    let tree = |args: &[&str]| tree_of(corpus, args);
-    Ok(check_over(&Inputs {
-        run_ci,
-        members,
-        tree: &tree,
-    }))
+    Ok(check_over(&Inputs { run_ci, members }))
 }
 
 const COVERED: &str = "layer_c1_cargo_test() {\n    (cd crates && cargo test --workspace \\\n        --exclude a \\\n        --exclude b --quiet)\n}\nlayer_x() {\n    cargo test -p a --quiet || return 1\n    cargo test -p b --quiet || return 1\n}\n";
 
 const MEMBERS_ABC: [&str; 3] = ["a", "b", "c"];
 
-/// The workspace of the fixtures, whose member `b` alone turns the tokio engine on.
-fn fixture_tree(args: &[&str]) -> Result<String, String> {
-    let coop = "0zenoh v1.0.0\n1zenoh feature \"engine-coop\"\n2a v0.1.0\n";
-    let tokio = "1zenoh feature \"engine-tokio\"\n2zenoh feature \"default\"\n3b v0.1.0\n";
-    let without_b = args.windows(2).any(|w| w == ["--exclude", "b"]);
-    Ok(if without_b {
-        coop.to_string()
-    } else {
-        format!("{coop}{tokio}")
-    })
-}
-
 /// The inputs of a fixture whose script is `run_ci`.
-fn fixture(run_ci: Option<String>) -> Inputs<'static> {
+fn fixture(run_ci: Option<String>) -> Inputs {
     Inputs {
         run_ci,
         members: MEMBERS_ABC.map(str::to_string).to_vec(),
-        tree: &fixture_tree,
     }
 }
 
@@ -411,24 +302,6 @@ fn cases() -> Vec<(&'static str, String, u8, &'static str)> {
             "a `-p` only in a comment was accepted as an isolated lane",
         ),
         (
-            "two engines in C1",
-            COVERED.replace("        --exclude b --quiet", "        --quiet"),
-            1,
-            "a selection that turns both engines on was not caught",
-        ),
-        (
-            "two engines in another selection",
-            format!("{COVERED}layer_y() {{\n    cargo clippy --workspace --exclude a\n}}\n"),
-            1,
-            "a selection of another function was not asked, or was answered by C1's exclusions",
-        ),
-        (
-            "a tree of the workspace",
-            format!("{COVERED}layer_y() {{\n    cargo tree --workspace -i zenoh\n}}\n"),
-            0,
-            "a call that builds nothing was held to one engine",
-        ),
-        (
             "unreadable",
             format!("{COVERED}broken() {{\n    echo 'open\n}}\n"),
             2,
@@ -455,7 +328,7 @@ fn selftest() -> Report {
     }
     report.out(
         "  workspace-exclude-lane: selftest passed (unrun, self-satisfying, non-member, a -p \
-         only in a comment, 2 of two engines, 2 population-zero, 1 unreadable, 4 clean)",
+         only in a comment, 2 population-zero, 1 unreadable, 3 clean)",
     );
     report
 }
@@ -464,7 +337,7 @@ const CLI: Cli = Cli::new(&[
     Arg::flag(&["--check"], "check").help("read the real tree (default)"),
     Arg::flag(&["--selftest"], "selftest").help("drive the shapes against fixtures"),
 ])
-.description("Every member Layer C1 excludes from `cargo test --workspace` must be tested by another lane, and must actually be a member; and no selection of the whole workspace may build `zenoh` on both of its engines.");
+.description("Every member Layer C1 excludes from `cargo test --workspace` must be tested by another lane, and must actually be a member.");
 
 impl Gate for WorkspaceExcludeLane {
     fn origin(&self) -> Origin {
@@ -514,7 +387,7 @@ impl Gate for WorkspaceExcludeLane {
 
 #[cfg(test)]
 mod tests {
-    use super::{cases, check_over, drive, engines_of, fixture, fixture_tree, selftest, Inputs};
+    use super::{cases, check_over, drive, fixture, selftest};
     use crate::gate::Report;
 
     #[test]
@@ -599,63 +472,8 @@ mod tests {
         assert_eq!(report.code, 0);
         assert!(report.stdout.ends_with(
             "  workspace-exclude-lane: selftest passed (unrun, self-satisfying, non-member, a -p \
-             only in a comment, 2 of two engines, 2 population-zero, 1 unreadable, 4 clean)\n"
+             only in a comment, 2 population-zero, 1 unreadable, 3 clean)\n"
         ));
-    }
-
-    /// Red if a selection that turns both engines on passes, if a function is answered by another
-    /// function's exclusions, or if one engine, or none, is a finding.
-    #[test]
-    fn workspace_exclude_lane_gate_refuses_two_engines_in_one_selection() {
-        case("two engines in C1");
-        case("two engines in another selection");
-        case("a tree of the workspace");
-        let left =
-            |names: &[&str]| -> Vec<String> { names.iter().map(|s| s.to_string()).collect() };
-        assert_eq!(
-            engines_of(&left(&["a"]), &fixture_tree),
-            Ok(vec!["engine-tokio", "engine-coop"])
-        );
-        assert_eq!(
-            engines_of(&left(&["a", "b"]), &fixture_tree),
-            Ok(vec!["engine-coop"])
-        );
-        assert_eq!(engines_of(&[], &|_| Ok(String::new())), Ok(vec![]));
-        let mut report = Report::default();
-        let runci = format!(
-            "{}layer_y() {{\n    cargo clippy --workspace --exclude a\n}}\n",
-            super::COVERED
-        );
-        assert_eq!(drive(&runci, &mut report), 1);
-        assert!(
-            report.stdout.contains(
-                "TWO-ENGINES  layer_y \u{2014} what it selects turns `zenoh`'s engine-tokio and \
-                 engine-coop on together"
-            ) && report
-                .stdout
-                .contains("ONE-ENGINE   layer_c1_cargo_test builds `zenoh` on engine-coop\n")
-                && report
-                    .stdout
-                    .contains("`cargo tree --workspace --exclude a -e features -i zenoh`"),
-            "{}",
-            report.stdout
-        );
-    }
-
-    /// Red if a cargo that does not answer is read as a selection with one engine.
-    #[test]
-    fn workspace_exclude_lane_gate_hard_fails_when_cargo_does_not_answer() {
-        let report = check_over(&Inputs {
-            tree: &|_| Err("no answer".to_string()),
-            ..fixture(Some(super::COVERED.to_string()))
-        });
-        assert_eq!(
-            (report.code, report.stderr.as_str()),
-            (
-                1,
-                "workspace-exclude-lane: FAIL -- cargo could not answer: no answer\n"
-            )
-        );
     }
 
     #[test]

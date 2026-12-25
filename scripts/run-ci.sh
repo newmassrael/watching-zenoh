@@ -55,8 +55,6 @@
 #              (R235-hotfix; rejects new e2e tests that would panic
 #              Layer C1 on fresh CI checkouts)
 #   Layer C1 — cargo test --workspace
-#   Layer C1zen — zenoh and zenoh-ext, left out of Layer C1 with the tokio
-#              engine their default sets name, in the build C1 gave them
 #   Layer C1b — cargo test -p wz-runtime-core --features alloc
 #              (R269; the workspace lane uses default features so the
 #              alloc-gated panic_payload tests would otherwise never
@@ -162,8 +160,7 @@
 #              batching / lease) gate on transport-keepalive /
 #              transport-batching and so run only in the default lane,
 #              not in the consumer-plane subsets.)
-#   Layer C2 — cargo clippy --workspace --all-targets -- -D warnings, and
-#              zenoh and zenoh-ext in the build Layer C1zen tests
+#   Layer C2 — cargo clippy --workspace --all-targets -- -D warnings
 #   Layer C2m — the mcu-qemu deploy crate under clippy on thumbv7m (the
 #              cross toolchain's job; refuses a missing target or compiler)
 #   Layer C3 — per-package isolated `cargo clippy ... --all-targets`
@@ -9033,14 +9030,13 @@ layer_c1_cargo_test() {
     # array of their own on purpose: `excludes` holds members that CANNOT join
     # the workspace build, which a shard can.
     #
-    # `zenoh` and `zenoh-ext` are the second shard (Layer C1zen, whose header
-    # says why), and the features they turned on in other members are asked by
-    # name in their place (`c1-kept`).
+    # `c1-kept` is what the two crates of the tokio engine are tested with, which
+    # no other member turns on.
     #
     # `--no-fail-fast`: cargo otherwise stops at the first test binary that
     # fails, and every binary after it ends with no verdict.
     local nostd kept excludes=()
-    local -a sharded_out=(--exclude wz-capture --exclude zenoh --exclude zenoh-ext)
+    local -a sharded_out=(--exclude wz-capture)
     _runci_form_of kept c1-kept workspace || return 1
     nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
     for member in $nostd; do excludes+=(--exclude "$member"); done
@@ -9086,7 +9082,7 @@ layer_c1cap_capture_shard() {
     # exclusions and the features it asks by name. Its exclusion of wz-capture
     # is what this lane is about, so it is not in the selection.
     _runci_form_of kept c1-kept workspace || return 1
-    selection+=(--exclude zenoh --exclude zenoh-ext --features "$kept")
+    selection+=(--features "$kept")
 
     # One line per resolved package, `name version (source)|features`, as a
     # sorted set. ` (*)` marks a node cargo printed in full elsewhere; it depends
@@ -9152,33 +9148,6 @@ layer_c1cap_capture_shard() {
     # Each tracked capture's oracles by name (`capture_provenance_gate.sh`): every one must
     # report ok, which a count of passed tests does not say.
     _runci_leg capture_provenance -- bash scripts/lib/capture_provenance_gate.sh
-    _runci_legs_close
-}
-
-# ─── Layer C1zen — the zenoh shard of Layer C1 ──────────────────────
-#
-# cargo resolves a selection's features once. `zenoh` names the tokio engine in
-# its default set and `zenoh-ext` names that set, so with either in a workspace
-# selection every crate above `zenoh` ran its sessions on the tokio engine,
-# whichever engine its own manifest names, and had no `zenoh::test_support`: the
-# simulated world a test opens sessions in is the cooperative engine's, and a
-# build of both engines runs the tokio one. So Layers C1 and C2 leave the two
-# out, each crate above them runs on the engine it names, and this lane runs
-# their tests in the build C1 gave them (`c1-zenoh`): both engines, since what a
-# session refuses in such a build has tests no build of one engine compiles.
-# `workspace_exclude_lane_gate` refuses a workspace selection that turns both on.
-#
-# It ends with the tokio engine (docs/design/tokio-engine-exit.md, T7).
-layer_c1zen_zenoh_shard() {
-    local feats ext_feats
-    _runci_form_of feats c1-zenoh zenoh || return 1
-    _runci_form_of ext_feats c1-zenoh zenoh-ext || return 1
-
-    _runci_legs_open C1zen || return 1
-    _runci_leg zenoh -- _runci_guarded_test "C1zen zenoh" \
-        cargo test -p zenoh --no-fail-fast --features "$feats" --quiet
-    _runci_leg zenoh-ext -- _runci_guarded_test "C1zen zenoh-ext" \
-        cargo test -p zenoh-ext --no-fail-fast --features "$ext_feats" --quiet
     _runci_legs_close
 }
 
@@ -19167,13 +19136,8 @@ layer_c2_cargo_clippy() {
     # same reason (isolated clippy in C1n). R311mi — exclude
     # wz-mcu-multicast-e2e for the same reason (isolated clippy in C1r).
     # Same rationale as the C1 exclude, and since R2940 the same derived no_std set.
-    # `zenoh` and `zenoh-ext` are left out as C1 leaves them out (Layer C1zen's
-    # header), with the features they turned on elsewhere asked by name, and
-    # each is linted below in the build C1zen tests.
-    local nostd kept zenoh_feats ext_feats excludes=()
+    local nostd kept excludes=()
     _runci_form_of kept c1-kept workspace || return 1
-    _runci_form_of zenoh_feats c1-zenoh zenoh || return 1
-    _runci_form_of ext_feats c1-zenoh zenoh-ext || return 1
     _c2_cargo() {
         (cd crates && cargo "$@")
     }
@@ -19217,12 +19181,7 @@ layer_c2_cargo_clippy() {
     _runci_legs_open C2 || return 1
     _runci_leg nostd-members -- _c2_excludes
     _runci_leg clippy-workspace --after nostd-members -- \
-        _c2_cargo clippy --workspace --all-targets "${excludes[@]}" \
-        --exclude zenoh --exclude zenoh-ext --features "$kept" --quiet -- -D warnings
-    _runci_leg clippy-zenoh -- \
-        _c2_cargo clippy -p zenoh --all-targets --features "$zenoh_feats" --quiet -- -D warnings
-    _runci_leg clippy-zenoh-ext -- \
-        _c2_cargo clippy -p zenoh-ext --all-targets --features "$ext_feats" --quiet -- -D warnings
+        _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --features "$kept" --quiet -- -D warnings
     # The session core in three forms far narrower than the workspace's default set, which turns the
     # key expression wildcards and the link sets on for every member: the slot profile's group with
     # no heap, a QoS handshake alone, and a group whose one declaration plane is the token's. An item
@@ -30963,7 +30922,6 @@ run_layer C0s layer_c0s_test_lane_discipline || overall=1
 run_layer C0hb layer_c0hb_host_bench_gates || overall=1
 run_layer C1 layer_c1_cargo_test || overall=1
 run_layer C1cap layer_c1cap_capture_shard || overall=1
-run_layer C1zen layer_c1zen_zenoh_shard || overall=1
 run_layer C1b layer_c1b_cargo_test_alloc || overall=1
 run_layer C1c layer_c1c_cargo_test_codec_declare || overall=1
 run_layer C1t layer_c1t_cargo_test_serial || overall=1

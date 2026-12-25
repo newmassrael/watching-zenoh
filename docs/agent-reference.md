@@ -110,8 +110,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   C0s; C0wv, the tests of
   `tools/wz-verify` and each gate held to its reads; E, zenoh-pico's programs and the
   conformance suite's upper tester against wz's pico library; C1ut, the suite's upper testers
-  above every library; Z8c, upstream's own tests over the cooperative engine, whose report comes
-  back beside the answer; C1zen and C1cap, the shards Layer C1 leaves out), each by what it
+  above every library; Z8, upstream's own tests over the cooperative engine, whose report comes
+  back beside the answer; C1cap, the shard Layer C1 leaves out), each by what it
   reads, in the set
   `[checks.postsubmit-lanes]`, one turn at a time. `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last

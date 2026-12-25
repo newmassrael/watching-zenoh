@@ -906,9 +906,7 @@ jobs:
   # lane builds wz-capture and its dependencies only, all of them already in that
   # entry, and nothing it needs is a system package, so it installs none and saves
   # nothing. No disk prune either: one crate's tests are a fraction of the
-  # workspace build `ci` prunes for. Layer C1zen, the shard of `zenoh` and
-  # `zenoh-ext`, runs beside it on the same terms: their dependencies outside the
-  # workspace are in that entry.
+  # workspace build `ci` prunes for.
   #
   # NO BUDGET GATE YET, on the precedent of `pico-client-only`: a margin gate's floor
   # and alarm are derived from measured runs and this job has none. Expected from
@@ -916,7 +914,7 @@ jobs:
   # 45 s, the binary 330 s to 470 s, its compile on top): well under half of the 30
   # minutes. The first hosted run is the measurement.
   capture-shard:
-    name: workspace tests, the wz-capture and zenoh shards (Layers C1cap, C1zen)
+    name: workspace tests, the wz-capture shard (Layer C1cap)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'capture-shard')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
@@ -959,10 +957,6 @@ jobs:
       - name: Layer C1cap — wz-capture's tests at Layer C1's features
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capture-shard/C1cap') }}
         run: bash scripts/run-ci.sh --layer C1cap
-
-      - name: Layer C1zen — zenoh's and zenoh-ext's tests at Layer C1's features
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capture-shard/C1zen') }}
-        run: bash scripts/run-ci.sh --layer C1zen
 
       - name: Keep the run-ci logs of a failed lane
         if: failure()

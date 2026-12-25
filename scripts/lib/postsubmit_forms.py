@@ -53,8 +53,8 @@ no lane waits for a directory it does not use (`shares_findings`).
 The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved. A lane is one of them when a landing can break it and nothing else on the way of that
 landing runs it: zenoh on the cooperative engine (E19), C0s, the tests of the static gates with what each reads (C0wv), the
 programs of zenoh-pico and of the conformance suite's upper tester against wz's pico library (E), the suite's upper
-testers above every library, zenoh-c among them (C1ut), upstream's own tests and examples over that engine (Z8), and the two shards of Layer C1 that its run leaves out: the tests of `zenoh` and `zenoh-ext` (C1zen)
-and those of `wz-capture` (C1cap), which no push run judges.
+testers above every library, zenoh-c among them (C1ut), upstream's own tests and examples over that engine (Z8), and the shard of Layer C1 that its run leaves out: the tests of
+`wz-capture` (C1cap), which no push run judges.
 Every other lane that `nightly.yml` does not run goes round in a set of its own (`--plan-rest`, `rest_of`): `ci.yml` alone judged
 them, whose last 60 push runs ended without an answer on 2026-12-26 and whose night ended three times in the two weeks before. A turn takes the lanes that have
 waited longest, one never judged first, each whole, until `REST` of their units moved since their last answer, and by night as
@@ -172,7 +172,7 @@ SETS = (GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET, REST_SET)
 #: The option that prints the plan of each set planned here.
 PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates", REST_SET: "--plan-rest"}
 #: The lanes a set of their own judges.
-LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8", "C1zen", "C1cap")
+LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8", "C1cap")
 #: What a unit of such a lane leaves beside its answer, by the unit or its lane: a pass of Z8 says that no file of the suite did less than
 #: its row, and how many tests of each passed stands in the report alone.
 LEFT = {"Z8": ["target/z8-suite/report.tsv"], "Z8:examples": ["target/z8-examples/report.tsv"]}
@@ -206,9 +206,9 @@ SHARES: dict[str, tuple[str, ...]] = {
     "E19:upper-tester-wz": (preflight_shapes.target_key("conformance/ut-zenoh"),),
     # The upper testers of zenoh's Rust API are built where their own tests build them (scripts/lib/wz-builds.sh).
     "C1ut": (ROOT_TARGET, preflight_shapes.target_key("conformance/ut-zenoh")),
-    # Upstream's tests, the examples of zenoh's documentation and some of zenoh-pico's programs open a session of the default
-    # configuration, which scouts: one such peer connects to every other it hears.
-    "C1zen": (ROOT_TARGET, SCOUTING),
+    # The tests of `zenoh`, upstream's among them, the examples of its documentation and some of zenoh-pico's programs open a
+    # session of the default configuration, which scouts: one such peer connects to every other it hears.
+    "C1": (ROOT_TARGET, SCOUTING),
     "E": (ROOT_TARGET, SCOUTING),
     "Z": (ROOT_TARGET, SCOUTING),
     # Its parts write one report and build one package.
