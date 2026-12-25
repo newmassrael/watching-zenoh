@@ -20406,8 +20406,13 @@ mod retraction_naming {
     fn a_pair_a_session_holds_back_is_two_messages_lost() {
         let named = crate::named_key::NamedKey::literal("lab/six").expect("a key");
         for (beside, lost) in [(None, 1), (KeyBeside::declared(6, "lab/six", None), 2)] {
-            let (actions, link) =
-                session(RetractionNaming::Declared).expect("in the build's domain");
+            // An expiry that keeps the session tells the sender instead, and loses nothing.
+            let mut params = params();
+            params.tx_queue.expiry_keeps_session = false;
+            let link = Arc::new(KeptLink::default());
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = Actions::new_generic(sink, params, StillClock).expect("room");
+            actions.enter_established();
             let before = actions.link_messages_lost_at(0).expect("one link");
             let from = taken(&link);
             actions.hold_sends(true);
