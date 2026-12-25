@@ -888,7 +888,8 @@ mod tests {
 
     #[test]
     fn a_record_that_is_not_of_the_run_gives_no_verdict() {
-        let nobody = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+        // A replay opens nothing, so the addresses of its links are not read.
+        let nobody = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
         let replay = |record: &Record| {
             let cancel = Cancel::default();
             executed(case(nobody), Over::Recorded(record), &cancel).0

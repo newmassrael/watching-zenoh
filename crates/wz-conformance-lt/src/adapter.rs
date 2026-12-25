@@ -761,6 +761,7 @@ mod tests {
     use std::sync::Mutex;
 
     use sce_rust_runtime::json::Value;
+    use wz_host_test_support::stall::until;
 
     use super::*;
     use crate::clock::WallClock;
@@ -839,6 +840,18 @@ mod tests {
             first,
             last,
         })
+    }
+
+    /// Everything `peer` was sent, once the lower tester has shut the link.
+    fn sent_until_shut(mut peer: TcpStream) -> Vec<u8> {
+        peer.set_nonblocking(true).expect("a stream that is asked");
+        let mut sent = Vec::new();
+        until("the link's end", || match peer.read_to_end(&mut sent) {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
+            Err(error) => panic!("the link ended by {error}"),
+        });
+        sent
     }
 
     fn listener() -> TcpListener {
@@ -1420,12 +1433,10 @@ mod tests {
         adapter
             .dial_tmp("ut", to, "TmpUpper", 8)
             .expect("the channel");
-        let (mut peer, _) = channel.accept().expect("the dial");
-        peer.set_read_timeout(Some(WAIT)).unwrap();
+        let (peer, _) = channel.accept().expect("the dial");
         adapter.send("ut", &octets("TmpLower", &[0xa1]), 0);
-        let mut written = [0u8; 5];
-        peer.read_exact(&mut written).unwrap();
-        assert_eq!(written, [0, 0, 0, 1, 0xa1]);
+        drop(adapter);
+        assert_eq!(sent_until_shut(peer), [0, 0, 0, 1, 0xa1]);
     }
 
     /// The clock moves a second each time it is read, and the host's does not decide.
@@ -1486,8 +1497,7 @@ mod tests {
         };
         adapter.link("link", end, BATCH, None).expect("the link");
         adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
-        let (mut peer, _) = implementation.accept().expect("the dial");
-        peer.set_read_timeout(Some(WAIT)).unwrap();
+        let (peer, _) = implementation.accept().expect("the dial");
         let waiting = thread::spawn(move || (adapter.next_input(), adapter));
         cancel.cancel();
         let (answered, mut adapter) = waiting.join().expect("the run");
@@ -1495,9 +1505,11 @@ mod tests {
         assert!(adapter.take_inputs_due(Instant::MAX).is_empty());
         adapter.send("link", &octets(BATCH, &batch(&[2])), 0);
 
-        let mut read = Vec::new();
-        peer.read_to_end(&mut read).expect("the link is shut");
-        assert_eq!(read, batch(&[1]), "nothing is sent after the cancel");
+        assert_eq!(
+            sent_until_shut(peer),
+            batch(&[1]),
+            "nothing is sent after the cancel"
+        );
         assert_eq!(adapter.crossings().lock().unwrap().len(), 1);
         let faults = adapter.faults();
         drop(adapter);
