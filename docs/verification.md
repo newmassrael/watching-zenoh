@@ -23,6 +23,12 @@ and resolves the set when the lane runs:
 | `kit:<image>` | the features cargo enables for the crate in a kit image's build (`deploy/zephyr-admin-node/rust` as the fixed-memory client that asks, `deploy/zephyr-capi-pico/rust` with zenoh-pico's multi-threaded arm), from the image's lock file | the kit images are what a board runs |
 | `args` | a set written in the plan | a path a lane exists to look at (the cooperative engine's read task with `multi-thread`, the host lock), or a unit the interpreter can run |
 
+A crate whose tests are written behind a feature its build leaves out is tested with that feature
+added (`Unit.tests_with`): the library is built without `std`, which the tests of `wz-capi-coop` are
+written on, and built as the library is the crate compiled 264 of its tests and none of the
+engine's. What the added feature changes outside the tests there is the checks of the lock order and
+the task that keeps a lease beside the reads.
+
 A crate a build does not reach fails the lane; it is never measured as an empty set. Run
 `bash scripts/verify.sh units <lane>` to print a lane's units as they resolve.
 
@@ -86,7 +92,9 @@ whole build (features, limits and policies), under the lane's sanitizer:
 | leg `upstream` | zenoh-pico's own tests, the set `tests` (`verify_plan.py --upstream`): its API tests, its client test and its other test programs of public calls, each beside zenoh-pico's own build of its peers and zenoh-pico first as the control (`scripts/lib/pico_upstream_programs.py --sanitizer`) | the library without `std`, `capi-nostd` and its configuration, the sanitizer's flags joined with the configuration's own; a library that imports nothing of the sanitizer's runtime is refused |
 
 A part that runs nothing fails: a unit whose tests or whose named target passed none, a list of
-programs that names none, and a run of zenoh-pico's tests in which no scenario passed. The example
+programs that names none, and a run of zenoh-pico's tests in which no scenario passed. A whole unit
+that passes fewer tests than its `least` in `scripts/lib/verify_plan.py` fails too, as tests that left
+its build leave nothing else red; a change that takes tests out lowers it in its own commit. The example
 sets and the script set of zenoh-pico are left out of the leg `upstream`: the examples are played by
 the lanes without a sanitizer, and the script set's leak case runs its programs under valgrind.
 

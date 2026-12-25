@@ -25,6 +25,10 @@ its set comes from, and the set is resolved when the lane runs:
     its tests on a host (the read task of the cooperative engine's multi-threaded arm, the host
     lock), or a unit the interpreter can run at all.
 
+A crate whose tests are written behind a feature the build leaves out (the engine's behind `std`,
+which the library is built without) is tested with it added (`Unit.tests_with`): built as the
+library is, it compiles none of those tests and its unit passes on the few that are left.
+
 A resolved feature the crate does not declare (one cargo reports for an optional dependency the
 crate names with `dep:`) is dropped. A crate the build does not reach is a failure, never an empty
 set: a unit with no build to measure would pass by measuring nothing.
@@ -39,7 +43,9 @@ of a unit the interpreter runs, whose other tests open sockets or call the host'
 run naming tests replaces; the harness arguments are what the unit's tests are run with whatever is
 named (`--ignored` for tests no default sweep runs). A target a unit names by `--test` is held to
 run a test of its own (`--held`): a unit's count is the sum of its targets', which one target alone
-can fill.
+can fill. A run of the whole unit is held to the fewest tests that pass in it (`Unit.least`), so tests a
+feature or a `cfg` takes out of the build are said by the lane that lost them; no tree says how many
+a run passes, so the number is written, and moves only when it falls.
 
 ## The interpreter's units
 
@@ -53,7 +59,8 @@ passed under it (`--filtered`): a filter of tests the build left out reads nothi
 ## Modes
 
     --selftest           every reading and refusal driven through a fixture
-    --units LANE         one line a unit, `<unit>|<crate>|<cargo arguments>|<test arguments>`, resolved
+    --units LANE         one line a unit, resolved: `<unit>|<crate>|<cargo arguments>|<test
+                         arguments>|<environment>|<harness arguments>|<fewest tests>`
     --crates LANE        the crates the lane's units test, one a line (no resolution)
     --parts LANE         the parts the gate judges the lane in, one a line (no resolution; the
                          interpreter's lane reads the tree's sources for its made units): each unit
@@ -175,26 +182,35 @@ class Unit:
     env: tuple[str, ...] = ()
     # What its tests are run with past the filters, kept when a run names its own tests.
     harness: tuple[str, ...] = ()
+    # The features of its crate its tests are written behind and the build it is of leaves out: a crate
+    # built without `std` whose tests need it would compile none of them, and its unit would pass on
+    # what is left.
+    tests_with: tuple[str, ...] = ()
+    # The fewest tests that pass in any of its lanes: a run of the whole unit that passes fewer fails, as
+    # tests gone from its build are gone from the lane with nothing red. A change that takes tests
+    # out lowers it in its own commit; one that adds them need not raise it.
+    least: int = 1
 
 
 UNITS: tuple[Unit, ...] = (
-    Unit("library", "wz-capi-pico", "library", targets=LIB_TESTS),
-    Unit("library", "wz-capi-coop", "library"),
-    Unit("library", "wz-runtime-coop", "library"),
-    Unit("library", "wz-session-core", "library", lanes=SAFETY),
+    Unit("library", "wz-capi-pico", "library", targets=LIB_TESTS, least=2005),
+    # The library is built without `std`, which the engine's tests are written on.
+    Unit("library", "wz-capi-coop", "library", tests_with=("std",), least=1912),
+    Unit("library", "wz-runtime-coop", "library", least=886),
+    Unit("library", "wz-session-core", "library", lanes=SAFETY, least=5527),
     # The C library's memory instruments, `#[ignore]`d in every default sweep: an allocation failed at
     # every point of a call, each a process of its own, and the allocations of each operation family
     # after open, in the library's build. One test at a time, as each sweep runs its processes at once.
     Unit("library-memory", "wz-capi-pico", "library",
          targets=("--test", "allocation_faults", "--test", "no_heap_after_open"), lanes=SANITIZED,
-         harness=("--ignored", "--test-threads=1")),
+         harness=("--ignored", "--test-threads=1"), least=12),
     Unit("coop-threads", "wz-capi-pico", "args", ("--no-default-features", "--features", COOP_THREADS),
-         targets=LIB_TESTS),
-    Unit("kit-client", "wz-session-mcu", "kit:client-fixed-get", lanes=SAFETY),
-    Unit("kit-client", "wz-runtime-coop", "kit:client-fixed-get", lanes=SAFETY),
+         targets=LIB_TESTS, least=878),
+    Unit("kit-client", "wz-session-mcu", "kit:client-fixed-get", lanes=SAFETY, least=147),
+    Unit("kit-client", "wz-runtime-coop", "kit:client-fixed-get", lanes=SAFETY, least=295),
     Unit("kit-client", "wz-session-core", "kit:client-fixed-get", lanes=SAFETY),
-    Unit("kit-pico", "wz-runtime-coop", "kit:pico-abi", lanes=SAFETY),
-    Unit("kit-pico", "wz-session-core", "kit:pico-abi", lanes=SAFETY),
+    Unit("kit-pico", "wz-runtime-coop", "kit:pico-abi", lanes=SAFETY, least=680),
+    Unit("kit-pico", "wz-session-core", "kit:pico-abi", lanes=SAFETY, least=4592),
     # The interpreter's written units: forms miri_inventory.py does not make (a few tests named of
     # a module whose other tests open sockets, which it does not have; a build script's
     # environment; a module of the host's calls the interpreter has). It makes the rest.
@@ -446,13 +462,21 @@ def parse_tree(text: str) -> dict[str, list[str]]:
 
 
 def feature_args(crate: str, enabled: dict[str, list[str]], declared: dict[str, set[str]],
-                 where: str) -> tuple[str, ...]:
-    """The cargo arguments that build `crate` with exactly the features `where` gives it."""
+                 where: str, tests_with: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """The cargo arguments that build `crate` with exactly the features `where` gives it, and
+    those of `tests_with` its tests are written behind. One of these the crate does not declare, or
+    `where` gives it already, is refused: it would name a need the unit does not have."""
     if crate not in enabled:
         raise Refused(f"{where} does not reach {crate}, so it gives the crate no build to measure")
     if crate not in declared:
         raise Refused(f"{crate} is not a package of the crates workspace")
     kept = [f for f in enabled[crate] if f in declared[crate] and f != "default"]
+    for feature in tests_with:
+        if feature not in declared[crate]:
+            raise Refused(f"{crate} declares no feature {feature}, which its unit's tests are said to need")
+        if feature in kept:
+            raise Refused(f"{where} gives {crate} {feature} already, so its unit's tests need none added")
+        kept.append(feature)
     return ("--no-default-features", "--features", ",".join(kept)) if kept else ("--no-default-features",)
 
 
@@ -538,12 +562,13 @@ class Resolver:
             if unit.crate == LIBRARY_CRATE:
                 return self.profile()
             return feature_args(unit.crate, self.tree("library"), self.declared(),
-                                f"the C library ({LIBRARY_PROFILE})")
+                                f"the C library ({LIBRARY_PROFILE})", unit.tests_with)
         if unit.source.startswith("kit:"):
             kit = unit.source[len("kit:"):]
             if kit not in KITS:
                 raise Refused(f"unit {unit.unit} of {unit.crate} names no kit image {kit!r}")
-            return feature_args(unit.crate, self.tree(kit), self.declared(), f"the kit image {kit}")
+            return feature_args(unit.crate, self.tree(kit), self.declared(), f"the kit image {kit}",
+                                unit.tests_with)
         raise Refused(f"unit {unit.unit} of {unit.crate} has no source {unit.source!r}")
 
 
@@ -554,7 +579,7 @@ def resolution_env(environ: object) -> dict[str, str]:
 
 def unit_line(unit: Unit, cargo_args: tuple[str, ...], env: tuple[str, ...] | None = None) -> str:
     fields = (unit.unit, unit.crate, " ".join((*cargo_args, *unit.targets)), " ".join(unit.filters),
-              " ".join(unit.env if env is None else env), " ".join(unit.harness))
+              " ".join(unit.env if env is None else env), " ".join(unit.harness), str(unit.least))
     for value in fields:
         if "|" in value or "\n" in value:
             raise Refused(f"unit {unit.unit} of {unit.crate} carries a separator in {value!r}")
@@ -681,16 +706,40 @@ def selftest() -> int:
     else:
         raise AssertionError("a crate of no workspace was given a set")
 
-    # A unit's line: its targets after its features, its filters last, and a separator refused.
+    # What a crate's tests are written behind is added to the build's own features; one the crate has
+    # not, or the build gives already, is refused.
+    coop = ({"wz-capi-coop": ["host-sys", "listen"]}, {"wz-capi-coop": {"host-sys", "listen", "std"}})
+    assert feature_args("wz-capi-coop", *coop, "w", ("std",)) == (
+        "--no-default-features", "--features", "host-sys,listen,std")
+    for asked, needle in ((("nostd",), "declares no feature nostd"), (("listen",), "gives wz-capi-coop listen already")):
+        try:
+            feature_args("wz-capi-coop", *coop, "w", asked)
+        except Refused as error:
+            assert needle in str(error), str(error)
+            cases += 1
+        else:
+            raise AssertionError(f"{asked} was added")
+    # The engine's own tests, and not only those of its parts, are in the library's unit. Red where the
+    # unit runs the crate with no `std`, or passes on no test.
+    engine = [u for u in UNITS if u.unit == "library" and u.crate == "wz-capi-coop"]
+    assert len(engine) == 1 and engine[0].tests_with == ("std",), engine
+    assert all(u.least >= 1 for u in UNITS), [u for u in UNITS if u.least < 1]
+    assert not [u for u in UNITS if u.tests_with and (u.source == "args" or u.crate == LIBRARY_CRATE)], \
+        "a unit whose arguments are its own names features beside them"
+    cases += 1
+
+    # A unit's line: its targets after its features, its filters, what it is run with, and the fewest tests
+    # that pass; and a separator refused.
     line = unit_line(Unit("u", "wz-capi-coop", "args", filters=("tests::lane::", "os::")),
                      ("--features", "a,b"))
-    assert line == "u|wz-capi-coop|--features a,b --lib|tests::lane:: os::||", line
+    assert line == "u|wz-capi-coop|--features a,b --lib|tests::lane:: os::|||1", line
     line = unit_line(Unit("u", "c", "args", filters=("f",), env=("A=1", "B=2")), ())
-    assert line == "u|c|--lib|f|A=1 B=2|", line
+    assert line == "u|c|--lib|f|A=1 B=2||1", line
     # A resolved environment takes the unit's place, and the harness arguments come last.
-    line = unit_line(Unit("u", "c", "args", targets=("--test", "t"), env=("A=1",), harness=("--ignored",)),
+    line = unit_line(Unit("u", "c", "args", targets=("--test", "t"), env=("A=1",), harness=("--ignored",),
+                          least=7),
                      ("--no-default-features",), ("A=1", "WZ_LIMIT_X=3"))
-    assert line == "u|c|--no-default-features --test t||A=1 WZ_LIMIT_X=3|--ignored", line
+    assert line == "u|c|--no-default-features --test t||A=1 WZ_LIMIT_X=3|--ignored|7", line
     cases += 1
 
     # The memory instruments run under each sanitizer in the library's build, each target named, their
