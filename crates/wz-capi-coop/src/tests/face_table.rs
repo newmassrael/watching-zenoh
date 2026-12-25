@@ -13,9 +13,12 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "key-matching-listener")]
+use wz_capi_port::FilterPlane;
 #[cfg(feature = "push")]
 use wz_capi_port::SubscriberSink;
-use wz_capi_port::{FilterPlane, GetOutcome, Refusal, SessionDrive, WireKey};
+use wz_capi_port::{GetOutcome, Refusal, SessionDrive, WireKey};
+#[cfg(feature = "key-matching-listener")]
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
@@ -332,6 +335,7 @@ fn payloads(replies: &[(ReplyKind, String, Vec<u8>)]) -> Vec<Vec<u8>> {
 /// lets writes through and the listener says it matches while either router holds a queryable, and
 /// goes back only when the last one lets go. A listener that read the face whose declaration just
 /// changed alone would flip to "no match" when the first router retracted.
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_filter_and_a_listener_count_the_peers_of_every_face() {
     each_seed(|seed| {
