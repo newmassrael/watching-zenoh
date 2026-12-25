@@ -794,17 +794,14 @@ impl RoomPermit {
     /// has none.
     pub fn is_held(&self) -> bool {
         #[cfg(all(feature = "room-promises", target_has_atomic = "ptr"))]
-        if self.counted.is_some() {
-            return true;
-        }
+        let counted = self.counted.is_some();
+        #[cfg(not(all(feature = "room-promises", target_has_atomic = "ptr")))]
+        let counted = false;
         #[cfg(feature = "alloc")]
-        {
-            self.held.is_some()
-        }
+        let held = self.held.is_some();
         #[cfg(not(feature = "alloc"))]
-        {
-            false
-        }
+        let held = false;
+        counted || held
     }
 }
 
