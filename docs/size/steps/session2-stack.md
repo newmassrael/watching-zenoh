@@ -1200,3 +1200,39 @@ tells a change as it is made and keeps no account of what a peer was told, so th
 | S2R-1, tests | 37 | 26 |
 
 No body stands beside the ones it replaces, and nothing is held at run time that was not.
+
+### 9.13 S2R-2: a declared entity's row lies in one place
+
+Below every declaration stand the send and what it tells, so what `declare_row` holds is under the peak of session 1's
+declarations. At `30eff23f9d0` that chain is 3,544 B in the scene that watches declarations **M**, `declare_row` 544 of it
+and `tell_made` 608 **M**, against the 2,840 session 1 is to stay under. What lay there more than once, as the api image's
+instructions and the measuring lane's table of an earlier tip place it **M**:
+
+| value | bytes | how often it lay in `declare_row` |
+| --- | ---: | --- |
+| the row a refused declaration takes back | 88, 80 with one thread | four times: the answer of `undo`, two on its way, the place it is let go from |
+| what the tables' step answers | 40 | twice |
+| what the declaration asks (`RowAsk`) | 48 | twice, once with the step's closure |
+
+So `undo` writes the row to its caller's place, the tables' `declare` is lent the ask, and the step's answer is read where
+it lies. `undeclare_row_as` and the end of a set of rows are handed the row the same way. `tell_made` holds one whole
+`Change` (104 B): a key waits as its `KeyMessage` (24 B) while the change of the entity it is for is read, and a key whose
+entity is told nothing or goes apart is read again and told alone.
+
+| frame, the api image | before | after |
+| --- | ---: | ---: |
+| `declare_row` | 584 | 328 **M** |
+| `undeclare_row_as` | 536 | 264 **M** |
+
+The frames in the one-thread library, `tell_made`'s among them, and the peak of the scene are the measuring lane's to read.
+None of the three images has `tell_made`.
+
+**The images** over main `6f0bd337c4b` **M**: nostd -496, pdef -412, api -928, RAM 0.
+
+| | lines added, comments among them | deleted |
+| --- | ---: | ---: |
+| S2R-2, product | 102 | 75 |
+| S2R-2, tests | 23 | 7 |
+
+Nothing stands beside what it replaces. What the chain has yet to give is in the next steps: the admission's frame is still
+under the send (S2R-3), an Interest is made twice on its way (S2R-4) and the options read stay under the declaration (S2R-5).

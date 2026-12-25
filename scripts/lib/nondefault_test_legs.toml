@@ -1318,8 +1318,9 @@
 # The process's pool of the threads that own faces, and each session's record of which owner
 # holds its faces (`engine::owners`), in the form the team is built in: `read-team` on a listening
 # session that answers queries, with the owners a driver of the program's executor turns
-# (`driven-reader`).
+# (`driven-reader`) and the door by which a callback says it is about to wait (`callback-waits`).
 "wz-capi-coop:engine::owners:::0eda59a7" = "wz-capi-coop|hook|engine::owners::|"
+"wz-capi-coop:engine::owners:::0eda59a7 callback-waits" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 driven-reader" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 listen" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 query" = ""
@@ -1350,6 +1351,18 @@
 "wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 read-team" = ""
 "wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 wz-platform/tracing-instrument" = ""
 "wz-capi-coop:engine::owners::tests::an_owner_of_many_sessions_faces_turns_each_in_the_span_it_was_opened_in:6d08c411 wz-session-core/limits-zenoh" = ""
+
+# What the checker searches of the pool's marks (`engine::owners::tests::searched`), a callback's
+# mark beside another's among them: the pool's form with the checker (`model`), which its module's
+# legs build without.
+"wz-capi-coop:engine::owners::tests::searched:::60b760da" = "wz-capi-coop|hook|engine::owners::tests::searched::|"
+"wz-capi-coop:engine::owners::tests::searched:::60b760da driven-reader" = ""
+"wz-capi-coop:engine::owners::tests::searched:::60b760da listen" = ""
+"wz-capi-coop:engine::owners::tests::searched:::60b760da model" = ""
+"wz-capi-coop:engine::owners::tests::searched:::60b760da query" = ""
+"wz-capi-coop:engine::owners::tests::searched:::60b760da queryable" = ""
+"wz-capi-coop:engine::owners::tests::searched:::60b760da read-team" = ""
+"wz-capi-coop:engine::owners::tests::searched:::60b760da wz-session-core/limits-zenoh" = ""
 
 # What an open runs of the tasks a path asks (`engine::path_task_admission::`): in the form
 # that runs a receive task (`link-tasks`, beside the listening host's leg) and in one that does
@@ -1664,8 +1677,10 @@
 "wz-capi-coop:open_source::tests::a_dtls_endpoint_is_counted_as_a_datagram_port:0cdc68d1 link-dtls" = ""
 
 # The `quic/` link on a host (`quic`, which takes `tls-rustls`): a config's material makes a
-# dial and a listener that meet, and a role it gives no material for is refused.
+# dial and a listener that meet, a role it gives no material for is refused, and an endpoint that
+# closes its links at their peer's expiry (`link-expiry`) gives its own link the clock.
 "wz-capi-coop:quic::tests:::1ed0b3c0" = "wz-capi-coop|hook|quic::tests::|"
+"wz-capi-coop:quic::tests:::1ed0b3c0 link-expiry" = ""
 "wz-capi-coop:quic::tests:::1ed0b3c0 quic" = ""
 "wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5" = "wz-capi-coop|hook|quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state|"
 "wz-capi-coop:quic::tests::a_quic_links_sockets_are_placed_as_their_endpoints_state:1dcecea5 link-socket-place" = ""
@@ -2014,6 +2029,7 @@
 # The peer a query is asked of beside a group (`multicast-beside-unicast` with `group`, `push`,
 # `listen`, `query` and `queryable`), which no build of every test has on together.
 "wz-capi-coop:tests::best_matching:::757ebee7" = "wz-capi-coop|hook|tests::best_matching::|"
+"wz-capi-coop:tests::best_matching:::757ebee7 get-asks-answerers" = ""
 "wz-capi-coop:tests::best_matching:::757ebee7 group" = ""
 "wz-capi-coop:tests::best_matching:::757ebee7 listen" = ""
 "wz-capi-coop:tests::best_matching:::757ebee7 multicast-beside-unicast" = ""
@@ -2045,6 +2061,7 @@
 # a build of neither `listen` nor `group` holds that one face alone.
 "wz-capi-coop:tests::congestion:::21519900" = "wz-capi-coop|hook|tests::congestion::|"
 "wz-capi-coop:tests::congestion:::21519900 listen" = ""
+"wz-capi-coop:tests::congestion:::21519900 local-subscriber" = ""
 
 # The waits of a stalled link where every face shares the session's send lock (`wz_send_lock`:
 # `listen` and `threads` without `face-send-places`), with `tx-held-wait`, which the send-lock leg
@@ -2067,6 +2084,7 @@
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 -default" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 key-matching-listener" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 listen" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 local-subscriber" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 push" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 query" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 queryable" = ""

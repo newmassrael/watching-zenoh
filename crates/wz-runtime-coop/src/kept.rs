@@ -368,9 +368,26 @@ impl<T: RetiresFirst> Shared<T> {
         let value = unsafe { kept.cast::<u8>().add(Self::VALUE_AT) }.cast::<T>();
         // SAFETY: the value is whole; with no holder left nothing reaches it but its children's
         // `Under`s, which read it shared too, so no unique reference to it stands while they read.
-        unsafe { value.as_ref() }.retire_children();
+        let parent = unsafe { value.as_ref() };
+        parent.retire_children();
+        if parent.stands_on() {
+            return;
+        }
         // SAFETY: the caller's, as `Self::last_placed`'s; no child is left to read the value.
         unsafe { end_placed(kept, Self::VALUE_AT, Self::DROP) }
+    }
+
+    /// End the value at `value`, which stood on past its last holder ([`RetiresFirst::stands_on`]):
+    /// it is dropped where it lies and the count of the memory it held is given back, as its last
+    /// holder would have.
+    ///
+    /// # Safety
+    /// `value` is what [`Self::as_ptr`] answered of a holder of a value
+    /// [`SharedClaim::placed_retiring_first`] wrote, whose last holder let go and left it standing;
+    /// nothing reads it any more, and it is ended once.
+    pub unsafe fn end_stood(value: NonNull<T>) {
+        // SAFETY: the caller's: the value lies in a `Held<T>` which no holder is left of.
+        unsafe { end_placed(Self::held_of(value).cast(), Self::VALUE_AT, Self::DROP) }
     }
 }
 
@@ -1121,6 +1138,53 @@ mod tests {
             Some(false),
             "no reach holds a retiring parent"
         );
+        drop(hold);
+        // SAFETY: the count gave its place up; the box is taken back once, here.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
+    }
+
+    /// A value of its last holder's that says it stands on is left where it lies once its children
+    /// retired, its memory held and no reach of it taken, and is dropped once by the end asked of it
+    /// (`Shared::end_stood`), which gives the memory back. Turned red by a last run that drops the
+    /// value whatever it says, or by an end that keeps the count of the memory.
+    #[test]
+    fn a_value_that_stands_on_past_its_last_holder_is_ended_once_where_it_lies() {
+        struct Stands<'a>(&'a RefCell<Vec<&'static str>>);
+        impl RetiresFirst for Stands<'_> {
+            fn retire_children(&self) {
+                self.0.borrow_mut().push("retired");
+            }
+
+            fn stands_on(&self) -> bool {
+                true
+            }
+        }
+        impl Drop for Stands<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().push("dropped");
+            }
+        }
+
+        let ends = RefCell::new(Vec::new());
+        let mut room = MaybeUninit::<[u64; 16]>::uninit();
+        assert!(Shared::<Stands<'_>>::layout().size() <= core::mem::size_of_val(&room));
+        let (memory, hold) = memory_of(given_back_unseen);
+        // SAFETY: as in `a_placed_value_keeps_its_memory_until_its_last_holder`.
+        let held = unsafe {
+            Shared::placed_retiring_first(NonNull::from(&mut room).cast(), Stands(&ends), &hold)
+        };
+        let at = Shared::as_ptr(&held);
+        drop(held);
+        assert_eq!(*ends.borrow(), ["retired"], "left where it lies");
+        // SAFETY: the memory's count stands: the test's own hold of it is dropped last.
+        let holders = || unsafe { memory.as_ref() }.holders();
+        assert_eq!(holders(), 2, "its memory is held");
+        // SAFETY: the value's place stands, as above.
+        assert!(unsafe { Shared::retain_live(at) }.is_none(), "no reach");
+        // SAFETY: the value stood on past its last holder, and is ended once, here.
+        unsafe { Shared::end_stood(at) };
+        assert_eq!(*ends.borrow(), ["retired", "dropped"]);
+        assert_eq!(holders(), 1, "its memory given back");
         drop(hold);
         // SAFETY: the count gave its place up; the box is taken back once, here.
         drop(unsafe { Box::from_raw(memory.as_ptr()) });

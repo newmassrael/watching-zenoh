@@ -142,6 +142,8 @@ judges the same before it submits.
       `item <sha>` for each open item of the queue, in its order: what lands before an item submitted
       now; and `round <path>` for each round descriptor of the commit a landing with a round of its
       own leaves out
+  python3 scripts/lib/land_preflight.py --id-of <number> [--bx <path>]
+      the id of the queue's item of that number: a submission is told its id and not its number
   python3 scripts/lib/land_preflight.py --selftest
 
 Exit codes: 0 the queue would take the item as far as this says; 1 it would return it (a conflict
@@ -452,14 +454,17 @@ def still() -> float:
 
 @dataclass(frozen=True)
 class Queued:
-    """An open item of the queue: its number, its id (the name of its ref) and its commit."""
+    """An open item of the queue: its number, which it has none of until the integrator takes it in, its id
+    (the name of its ref) and its commit."""
 
-    seq: int
+    seq: int | None
     id: str
     commit: str
     branch: str = ""
 
     def name(self) -> str:
+        if self.seq is None:
+            return f"item {self.id} (received, no number yet)"
         return f"item {self.seq} ({self.id}{', ' + self.branch if self.branch else ''})"
 
 
@@ -1155,8 +1160,9 @@ def rounds_left(root: Path, base: str, head: str, queue: list[Queued]) -> tuple[
 
 
 def queue_ahead(doc: dict) -> list[Queued]:
-    """The open items of `bx --land-queue --json`'s document, in the queue's order (`order`);
-    ValueError where it does not read so."""
+    """The open items of `bx --land-queue --json`'s document, in the queue's order (`order`), then those sent
+    and not numbered yet (`received`), in the order the integrator takes them in, which the document of a bx
+    whose submissions wait for their number may not have; ValueError where it does not read so."""
     order = doc.get("order")
     items = doc.get("items")
     if not isinstance(order, list) or not isinstance(items, list):
@@ -1174,7 +1180,25 @@ def queue_ahead(doc: dict) -> list[Queued]:
             continue
         branch = item.get("branch")
         out.append(Queued(seq, item["id"], item["commit"], branch if isinstance(branch, str) else ""))
+    received = doc.get("received", [])
+    if not isinstance(received, list):
+        raise ValueError("what it received is no list")
+    numbered = {item.get("id") for item in by_seq.values()}
+    for item in received:
+        if not isinstance(item, dict) or not isinstance(item.get("commit"), str) or not isinstance(item.get("id"), str):
+            raise ValueError("a received item has no commit and id")
+        if item["id"] not in numbered:
+            out.append(Queued(None, item["id"], item["commit"]))
     return out
+
+
+def id_of(doc: dict, seq: str) -> str | None:
+    """The id of the item, open or ended, that `bx --land-queue --json`'s document gives the number `seq`."""
+    items = doc.get("items")
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and str(item.get("seq")) == seq and isinstance(item.get("id"), str):
+            return item["id"]
+    return None
 
 
 def find_bx(name: str = "bx") -> str | None:
@@ -1186,16 +1210,37 @@ def find_bx(name: str = "bx") -> str | None:
     return str(home) if os.access(home, os.X_OK) else None
 
 
-def read_queue(root: Path, bx: str) -> tuple[list[Queued] | None, str]:
-    """The queue's open items as `bx --land-queue --json` says them, or None and why not."""
+def queue_doc(root: Path, bx: str) -> tuple[dict | None, str]:
+    """What `bx --land-queue --json` says, or None and why it said nothing."""
     done = subprocess.run([bx, "--land-queue", "--json"], cwd=root, capture_output=True, check=False)
     if done.returncode != 0:
         said = done.stderr.decode("utf-8", "replace").strip().splitlines()
         return None, f"bx --land-queue --json ended {done.returncode}: {said[-1] if said else 'no word'}"
     try:
-        return queue_ahead(json.loads(done.stdout)), ""
-    except (ValueError, json.JSONDecodeError) as err:
+        doc = json.loads(done.stdout)
+    except ValueError as err:
         return None, f"bx --land-queue --json does not read as the queue: {err}"
+    return (doc, "") if isinstance(doc, dict) else (None, "bx --land-queue --json does not read as the queue: no object")
+
+
+def read_queue(root: Path, bx: str) -> tuple[list[Queued] | None, str]:
+    """The queue's open items as `bx --land-queue --json` says them, or None and why not."""
+    doc, why = queue_doc(root, bx)
+    try:
+        return (None, why) if doc is None else (queue_ahead(doc), "")
+    except ValueError as err:
+        return None, f"bx --land-queue --json does not read as the queue: {err}"
+
+
+def cmd_id_of(root: Path, bx: str | None, seq: str) -> int:
+    doc, why = queue_doc(root, bx) if bx else (None, "no bx on PATH or at ~/.local/bin/bx")
+    found = None if doc is None else id_of(doc, seq)
+    if found is None:
+        print(f"land preflight: the id of item {seq} is not known: {why or 'the queue has no item of that number'}",
+              file=sys.stderr)
+        return EXIT_USAGE
+    print(found)
+    return EXIT_OK
 
 
 def _fetched(root: Path, refs: list[str]) -> bool:
@@ -1591,8 +1636,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             '    ! grep -qs "^leaves = .*\\"${f##*/}\\"" docs/rounds/pending/*.toml || continue\n'
             '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
             encoding="utf-8")
-        # The compiles of the queue's tip and of main outlive the call and ask the fleet (the own arms of
-        # queue_forms.py and postsubmit_forms.py): here each says how it was called, and a wait is told of a red where the file `red` is.
+        # The compile of the queue's tip outlives the call and asks the fleet, and what is said of main asks the queue (the
+        # own arms of queue_forms.py and postsubmit_forms.py): here each says how it was called, and a wait is told of a red
+        # where the file `red` is.
         (root / "scripts/lib/postsubmit_forms.py").write_text(
             "import pathlib, sys\nwith open(pathlib.Path('.git/fx-bin') / 'main-forms', 'a') as f:\n"
             "    print(*sys.argv[1:], file=f)\n", encoding="utf-8")
@@ -1620,10 +1666,11 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         bx = tools / "bx"
         bx.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$1" in\n'
                       '--land-queue) cat "$here/queue.json"; [ ! -f "$here/aside" ] || sh "$here/aside" ;;\n'
-                      '--land) echo "$2" >>"$here/submitted" && echo "item 9 id9" ;;\n'
-                      '--land-wait) [ ! -f "$here/red" ] || exec sleep 600; exit "$(cat "$here/ended")" ;;\n'
+                      '--land) echo "$2" >>"$here/submitted" && cat "$here/item" ;;\n'
+                      '--land-wait) echo "waited for $2"; [ ! -f "$here/red" ] || exec sleep 600; exit "$(cat "$here/ended")" ;;\n'
                       "*) exit 2 ;;\nesac\n", encoding="utf-8")
         bx.chmod(0o755)
+        (tools / "item").write_text("item 9 id9\n", encoding="utf-8")
         told = []
         for name in ("decision", "changes", "verification", "carry"):
             (tools / name).write_text(f"{name}\n", encoding="utf-8")
@@ -1662,24 +1709,24 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a round alone is refused", rc == 1 and took == [] and after == start, (rc, said))
 
         # Red when a call that submitted nothing has the queue's tip compiled.
-        expect("land.sh: a call that submits nothing starts no compile", not (tools / "forms").exists() and not (tools / "main-forms").exists())
+        expect("land.sh: a call that submits nothing starts no compile and says nothing of main", not (tools / "forms").exists() and not (tools / "main-forms").exists())
         rc, said, took, after = land(own, "--commit", own)
         expect("land.sh: the commit named, with a change of its own, is submitted",
                rc == 0 and took == [own] and "LAND_ITEM=id9" in said.splitlines(), (rc, said))
         expect("land.sh: a submission starts the compile of the queue's tip once",
                (tools / "forms").read_text(encoding="utf-8").splitlines() == ["--start"])
-        # Red when a submission says nothing of main's forms, or starts none.
-        expect("land.sh: a submission says what is known of main's forms and starts their compile",
-               (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--start"])
-        # Red when what is known is asked of the folder, which a session may be moving, where the tier has its own copy.
-        for judge in ("postsubmit_forms", "queue_forms"):
-            copied = root.joinpath(".claude", "worktrees", judge.replace("_", "-"), "scripts", "lib", f"{judge}.py")
-            copied.parent.mkdir(parents=True)
-            copied.write_text(f"import sys\nprint('{judge} was asked', *sys.argv[1:])\nsys.exit(5 if '--watch' in sys.argv else 0)\n",
-                              encoding="utf-8")
+        # Red when a submission says nothing of main's forms.
+        expect("land.sh: a submission says what is known of main's forms",
+               (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show"])
+        # Red when what is known of the queue's forms is asked of the folder, which a session may be moving, where their
+        # judge has its own copy.
+        copied = root.joinpath(".claude", "worktrees", "queue-forms", "scripts", "lib", "queue_forms.py")
+        copied.parent.mkdir(parents=True)
+        copied.write_text("import sys\nprint('queue_forms was asked', *sys.argv[1:])\nsys.exit(5 if '--watch' in sys.argv else 0)\n",
+                          encoding="utf-8")
         rc, said, _, _ = land(own, "--status")
-        expect("land.sh: what is known of main's forms and of the queue's is asked of the judges' own copies",
-               rc == 0 and "postsubmit_forms was asked --show" in said and "queue_forms was asked --show" in said, (rc, said))
+        expect("land.sh: what is known of main's forms and the queue's is said in one place", rc == 0 and "queue_forms was asked" not in said
+               and (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--show"], (rc, said))
         (tools / "red").touch()
         rc, said, _, _ = land(own, "--wait", "id9")
         (tools / "red").unlink()
@@ -1713,6 +1760,35 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         (tools / "red").unlink()
         expect("land.sh: a wait ends as its item does, and at once in 5 where the item is red at the tip",
                waits == {"0": 0, "1": 1, "2": 3} and rc == 5 and "still in the queue" in said, (waits, rc, said))
+        # A submission that is told no number, and its wait by the number the queue gave it since.
+        kept = root / ".git" / "wz-land-submitted"
+        (tools / "item").write_text("item - id9\n", encoding="utf-8")
+        kept.unlink(missing_ok=True)
+        rc, said, took, _ = land(own, "--commit", own)
+        expect("land.sh: a submission with no number yet is submitted, and called by its id",
+               rc == 0 and took == [own] and "LAND_ITEM=id9" in said.splitlines() and "submitted as item id9" in said
+               and "item -" not in said and kept.read_text(encoding="utf-8") == f"id9 - {own}\n", (rc, said))
+        listed = (tools / "queue.json").read_text(encoding="utf-8")
+        (tools / "queue.json").write_text(json.dumps({"order": [], "items": [
+            {"seq": 9, "id": "id9", "commit": own, "state": "landed"}]}), encoding="utf-8")
+        (tools / "ended").write_text("1", encoding="utf-8")
+        rc, said, _, _ = land(own, "--wait", "9")
+        # Red when a wait by the number does not find what this worktree submitted: its branch would not move.
+        expect("land.sh: a wait by the number is a wait for the id the queue gives it, this worktree's own",
+               rc == 1 and "waited for id9" in said and not kept.exists(), (rc, said))
+        rc, said, _, _ = land(own, "--wait", "10")
+        expect("land.sh: a number the queue does not know is waited for as it was given",
+               rc == 1 and "waited for 10" in said and "the id of item 10 is not known" in said, (rc, said))
+        # Red when what was sent a moment ago is not asked: both of two that conflict are submitted.
+        git(root, "reset", "-q", "--hard", start)
+        rival = fx.commit({"b.txt": "a rival's\n"})
+        (tools / "queue.json").write_text(json.dumps({"order": [], "items": [], "received": [
+            {"id": "idr", "commit": rival, "machine": "m", "submitted": 1, "state": "received"}]}), encoding="utf-8")
+        rc, said, took, _ = land(own, "--commit", own)
+        expect("land.sh: an item that conflicts with one received and not numbered yet is refused, and that one named",
+               rc == 1 and took == [] and "item idr (received, no number yet)" in said, (rc, said))
+        (tools / "queue.json").write_text(listed, encoding="utf-8")
+        (tools / "item").write_text("item 9 id9\n", encoding="utf-8")
         rc, said, took, after = land(own, "--commit", own[:9], *told)
         expect("land.sh: its round is committed on it, and that commit submitted",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == own, (rc, said))
@@ -3115,13 +3191,21 @@ def selftest() -> int:
     got = queue_ahead(doc)
     expect("the queue's open items are read in its order",
            got == [Queued(4, "d", "c4", ""), Queued(2, "b", "c2", "x")], got)
-    for bad in ({"items": []}, {"order": [5], "items": []}):
+    # Red when an item sent and not numbered yet is left out: two that conflict are then both submitted.
+    sent = {"id": "e", "commit": "c5", "machine": "m", "submitted": 1, "with": [], "after": [], "state": "received"}
+    got = queue_ahead({**doc, "received": [sent, {**sent, "id": "f", "commit": "c6"}, {**sent, "id": "c", "commit": "c3"}]})
+    expect("an item received and not numbered yet is after those that are, by its id, and one that has its number is read once",
+           got == [Queued(4, "d", "c4", ""), Queued(2, "b", "c2", "x"), Queued(None, "e", "c5"), Queued(None, "f", "c6")]
+           and got[2].name() == "item e (received, no number yet)", got)
+    expect("the id of a number is the queue's, of an item that ended too, and none's where it has none",
+           [id_of(doc, n) for n in ("4", "3", "9", "None")] == ["d", "c", None, None])
+    for bad in ({**doc, "received": [{"id": "e"}]}, {**doc, "received": {}}, {"items": []}, {"order": [5], "items": []}):
         try:
             queue_ahead(bad)
             refused = False
         except ValueError:
             refused = True
-        expect(f"a queue document without {'order' if 'order' not in bad else 'its item'} is refused", refused)
+        expect(f"a queue document that does not say its items is refused: {sorted(bad)}", refused)
 
     print(f"land preflight selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
@@ -3158,11 +3242,13 @@ def main(argv: list[str]) -> int:
         if not rest:
             return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"),
                              clock=time.monotonic, left=tuple(left))
+    if argv[:1] == ["--id-of"] and len(argv) in (2, 4) and argv[2:3] in ([], ["--bx"]):
+        return cmd_id_of(Path.cwd(), argv[3] if len(argv) == 4 else find_bx(), argv[1])
     if argv[:1] == ["--declaration"] and len(argv) == 2:
         return check_declaration(Path.cwd(), argv[1], find_bx("bx-fleet"), os.environ.get("GIT_INDEX_FILE"))
     print("usage: land_preflight.py --declaration <rev>|: | --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
           "[--base <rev>] [--left <path>]... | --tip [--commit <sha>] [--base <rev>] | --ahead [--bx <path>] [--commit <sha>] [--base <rev>] | "
-          "--selftest", file=sys.stderr)
+          "--id-of <number> [--bx <path>] | --selftest", file=sys.stderr)
     return EXIT_USAGE
 
 

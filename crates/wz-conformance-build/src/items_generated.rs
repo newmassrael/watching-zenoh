@@ -988,7 +988,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "write-filter-scope",
         "WZ_POLICY_WRITE_FILTER_SCOPE",
-        &["session", "link", "off"],
+        &["session", "link", "off", "peer-told"],
         "session",
     ),
     (
@@ -1567,6 +1567,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ),
     ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-c", "held-faces"),
     ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh", "held-faces"),
+    ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh-c", "peer-told"),
+    ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh", "peer-told"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh", "on"),
     ("WZ_POLICY_AGGREGATE_FILTER_MATCH", "zenoh-c", "intersects"),

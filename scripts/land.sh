@@ -85,12 +85,12 @@
 # apart from this call (`scripts/lib/queue_forms.py`): items that merge without a conflict may not
 # compile together, and the integrator would say so only when the item's turn comes. A red takes no
 # item out of the queue. A wait for the item it is charged to ends with it, once, in 5; `--status` shows
-# what is known of every item. Most items land before their verdict: `queue_forms.py --watch` waits for
+# what is known of every open item. Most items land before their verdict: `queue_forms.py --watch` waits for
 # a red of any of them, landed or not, for who hands it to the lane it is of.
 #
-# The forms of main itself are compiled by the same call in the fleet's lowest band, also apart from it
-# (`scripts/lib/postsubmit_forms.py`). What it knows is printed here and in `--status`, and a main whose
-# forms got no answer is printed there as red.
+# The forms of main itself are compiled by bx after each landing (`[land] after` of bx.toml). What is red
+# there is printed here and in `--status`, as one table with a line for each cause, and a main that got no
+# answer is printed as red (`scripts/lib/postsubmit_forms.py --show`).
 #
 # It never pushes `main`, and it passes nothing that turns a hook off.
 #
@@ -217,21 +217,22 @@ if [[ -z "$bx_bin" ]]; then
     echo "land: no bx on PATH or at ~/.local/bin/bx; the landing queue is reached through it" >&2
     exit 2
 fi
-# judges_own <copy> <program>: the program in the worktree its judge runs in (`queue_forms.COPIES`), which wrote
-# what is known and which no session moves to another commit; this tree's before a judge made that worktree.
-judges_own() {
+# queue_judge: queue_forms.py in the worktree the judge of the queue's tip runs in (`queue_forms.COPIES`), which wrote
+# what a wait reads and which no session moves to another commit; this tree's before it made that worktree.
+queue_judge() {
     local copy
-    copy="$(git rev-parse --path-format=absolute --git-common-dir)/../.claude/worktrees/$1"
-    [[ -f "$copy/scripts/lib/$2" ]] || copy="$repo_root"
-    printf '%s\n' "$copy/scripts/lib/$2"
+    copy="$(git rev-parse --path-format=absolute --git-common-dir)/../.claude/worktrees/queue-forms"
+    [[ -f "$copy/scripts/lib/queue_forms.py" ]] || copy="$repo_root"
+    printf '%s\n' "$copy/scripts/lib/queue_forms.py"
 }
 say_main_forms() {
-    python3 -I -B "$(judges_own postsubmit-forms postsubmit_forms.py)" --show
+    python3 -I -B scripts/lib/postsubmit_forms.py --show
 }
 if [[ $status -eq 1 ]]; then
-    "$bx_bin" --land-queue
+    # bx says each red unit of main in a line of its own and names every unit and item of a turn; the table after it
+    # holds the reds by cause.
+    "$bx_bin" --land-queue | sed -E -e '/^  red after a landing: /d' -e 's/^(.{300}).+$/\1 .../'
     status_rc=0
-    python3 -I -B "$(judges_own queue-forms queue_forms.py)" --show || status_rc=$?
     say_main_forms || status_rc=$?
     exit "$status_rc"
 fi
@@ -240,8 +241,8 @@ if [[ -n "$wait_item" && ( ${#ledger_args[@]} -gt 0 || ${#after_args[@]} -gt 0 |
     exit 2
 fi
 
-# The items this worktree submitted, one line each: id, number, commit. Waiting moves the branch
-# only for one of them (the header).
+# The items this worktree submitted, one line each: id, number (`-` where bx gave none), commit.
+# Waiting moves the branch only for one of them (the header).
 submitted_file="$(git rev-parse --absolute-git-dir)/wz-land-submitted"
 
 # The record of this run's steps (the header). Microseconds are read as integers: EPOCHREALTIME
@@ -272,7 +273,7 @@ steps_took() {
 # settle <commit> <tip>: move this branch onto main's tip <tip> once the item of <commit> landed
 # (the header); the status is waiting's: 0 moved or not this branch's to move, 4 not moved.
 settle() {
-    local commit="$1" tip="$2" seq other
+    local commit="$1" tip="$2" id seq other
     if [[ -z "$commit" ]]; then
         echo "land: this worktree did not submit the item, so its branch was not moved"
         return 0
@@ -281,7 +282,8 @@ settle() {
         echo "land: this branch no longer carries the item's commit, so it was not moved"
         return 0
     fi
-    while read -r _ seq other; do
+    while read -r id seq other; do
+        [[ "$seq" != - ]] || seq="$id"
         [[ -n "$other" && "$other" != "$commit" ]] || continue
         if git merge-base --is-ancestor "$other" HEAD 2>/dev/null \
             && ! git merge-base --is-ancestor "$other" "$tip" 2>/dev/null; then
@@ -322,12 +324,20 @@ forget() {
 }
 
 if [[ -n "$wait_item" ]]; then
+    # An item is called by its id: bx ends a submission before the queue gives its number, so neither this
+    # worktree's line nor a verdict of the queue's tip need know it.
+    if [[ "$wait_item" =~ ^[0-9]{1,9}$ ]]; then
+        its_id=""
+        [[ ! -f "$submitted_file" ]] || its_id="$(awk -v it="$wait_item" '$2 == it { print $1; exit }' "$submitted_file")"
+        [[ -n "$its_id" ]] || its_id="$(python3 -I -B scripts/lib/land_preflight.py --id-of "$wait_item" --bx "$bx_bin")" || its_id=""
+        wait_item="${its_id:-$wait_item}"
+    fi
     rc=0
     ended=""
     step_begin
     "$bx_bin" --land-wait "$wait_item" &
     waited=$!
-    python3 -I -B "$(judges_own queue-forms queue_forms.py)" --watch "$wait_item" &
+    python3 -I -B "$(queue_judge)" --watch "$wait_item" &
     watched=$!
     # Neither is in the foreground, so an interrupt of this call would leave them.
     trap 'kill "$waited" "$watched" 2>/dev/null || true' EXIT
@@ -642,12 +652,12 @@ if [[ -f "$submitted_file" ]]; then
     fi
 fi
 printf '%s %s %s\n' "$id" "$seq" "$submitted" >>"$submitted_file" \
-    || echo "land: item $seq could not be kept in $submitted_file; --wait will not move this branch" >&2
+    || echo "land: item $id could not be kept in $submitted_file; --wait will not move this branch" >&2
 echo "LAND_ITEM=$id"
-echo "land: submitted as item $seq; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
+numbered="item $seq"
+[[ "$seq" != - ]] || numbered="item $id, which the queue numbers when it takes it in"
+echo "land: submitted as $numbered; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
 python3 -I -B scripts/lib/queue_forms.py --start \
     || echo "land: the compile of the queue's tip was not started (above); the item is submitted all the same" >&2
 say_main_forms \
     || echo "land: what is known of main's forms could not be read (above); the item is submitted all the same" >&2
-python3 -I -B scripts/lib/postsubmit_forms.py --start \
-    || echo "land: the compile of main's forms was not started (above); the item is submitted all the same" >&2

@@ -183,9 +183,9 @@ pub unsafe extern "C" fn zext_session_task_arm(
 /// run ended, also for a task stopped before its run began, which runs nothing; `Z_ERR_NULL` for
 /// a NULL session; `Z_EINVAL` for an index past the count, a task not armed, or one whose run
 /// began already; `ZEXT_ERR_SESSION_NOT_STARTED` for a session `zext_open` left prepared and
-/// not started, the task still armed; `Z_ERR_SESSION_CLOSED` for a session closed before the run began, or whose
-/// links, held back to this first run (`link-activation` `at-first-run`), the run could not open,
-/// which closes it;
+/// not started, the task still armed; `Z_ERR_SESSION_CLOSED` for a session closed before the run
+/// began, or one whose open returned before its links (`link-activation` `at-first-run`) and
+/// whose links did not come up, which closes it;
 /// `ZEXT_ERR_UNSUPPORTED` on the tokio engine. The library holds nothing of the thread once this
 /// returns.
 ///
