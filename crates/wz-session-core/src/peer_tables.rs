@@ -2499,6 +2499,7 @@ mod lent_tests {
         feature = "alloc",
         feature = "codec-declare",
         feature = "declare-subscriber",
+        feature = "declaration-repeats-once",
         feature = "peer-row-pools"
     ))]
     #[test]
@@ -3735,7 +3736,11 @@ mod on_use_tests {
     /// counted before its key is made, so no id stands that the application was not told of.
     /// Turned red by a repeat bound before its alias's rows are taken (it would stand, its alias
     /// lost), or by one whose key is made first (the budget would count a refused key).
-    #[cfg(all(feature = "codec-declare", feature = "declare-subscriber"))]
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declaration-repeats-once"
+    ))]
     #[test]
     fn an_on_use_subscriber_repeat_with_no_alias_row_is_refused_whole() {
         use crate::transport_profile::owned::DeclareOwnedVariant;
@@ -3782,7 +3787,7 @@ mod on_use_tests {
 
     /// The queryable side of the repeat above: a repeat whose alias finds no row is refused whole
     /// and counted before its key is made. Turned red as that test is.
-    #[cfg(feature = "codec-declare")]
+    #[cfg(all(feature = "codec-declare", feature = "declaration-repeats-once"))]
     #[test]
     fn an_on_use_queryable_repeat_with_no_alias_row_is_refused_whole() {
         use crate::transport_profile::owned::DeclareOwnedVariant;
