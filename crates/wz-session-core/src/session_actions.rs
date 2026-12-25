@@ -2784,6 +2784,20 @@ enum PutAsk {
     Promised(DispatchStage),
 }
 
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+impl PutAsk {
+    /// The stage the Push is first sent at.
+    #[inline(always)]
+    fn stage(self) -> DispatchStage {
+        match self {
+            Self::Asked(PushAsk::Send(_)) => DispatchStage::Fresh,
+            Self::Asked(PushAsk::Offer(_) | PushAsk::Pass | PushAsk::Try) => DispatchStage::Probe,
+            Self::Asked(PushAsk::Spent) => DispatchStage::Spent,
+            Self::Promised(stage) => stage,
+        }
+    }
+}
+
 /// The message of a key expression the session declared, sent in one frame with that of the entity
 /// made on it ([`SessionLinkActions::send_declare_entity_in`],
 /// [`SessionLinkActions::send_undeclare_entity_beside`], [`SessionLinkActions::send_interest`]): its
@@ -15404,70 +15418,95 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The one body below every Push, one its form was judged for ([`Self::put_by`]) and one a take
     /// kept ([`Self::send_kept`]): `message` handed by address to the transport's one send of a
     /// network message, at the stage `ask` names, as [`Self::put_by`] says, and flushed at once
-    /// when `express`.
+    /// when `express`. Laid in its caller, whose frame a message its link takes leaves by alone;
+    /// what any other answer asks is [`Self::push_unsent`]'s.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(always)]
     fn send_push_message(
         &self,
         message: &crate::transport_tx::OutboundMessage<'_>,
         express: bool,
         ask: PutAsk,
     ) -> Result<Probed, SendWireError> {
-        let mut stage = match ask {
-            PutAsk::Asked(PushAsk::Send(_)) => DispatchStage::Fresh,
-            PutAsk::Asked(PushAsk::Offer(_) | PushAsk::Pass | PushAsk::Try) => DispatchStage::Probe,
-            PutAsk::Asked(PushAsk::Spent) => DispatchStage::Spent,
-            PutAsk::Promised(stage) => stage,
-        };
         // The Push enters the chokepoint itself, asking for room as the session's owner named for
-        // a send of the caller's own (`Self::asked_pass`); a chain that a send asking once met
-        // goes round as one that waits.
-        let mut owner_asks = true;
+        // a send of the caller's own (`Self::asked_pass`).
+        let (pass, asked) = self.asked_pass(ask.stage(), true);
+        let sent = self.dispatch_network_message_in(pass, message);
+        // A send that ends in its call asked the one way there is, and is sent once.
+        if R::SENDS_END_IN_CALL || matches!(sent, Ok(Dispatched::Sent)) {
+            let left = sent?;
+            self.push_left(message, express)?;
+            return Ok(Probed::of(left));
+        }
+        self.push_unsent(message, express, ask, asked, sent)
+    }
+
+    /// What follows a Push its link answered, sent `express`: its conduit drained
+    /// ([`Self::flush_express`]), and nothing of any other.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(always)]
+    fn push_left(
+        &self,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        express: bool,
+    ) -> Result<(), SendWireError> {
+        #[cfg(feature = "transport-batching")]
+        if express {
+            return self.flush_express(message.outbound.conduit.priority);
+        }
+        #[cfg(not(feature = "transport-batching"))]
+        let _ = (message, express);
+        Ok(())
+    }
+
+    /// A Push asked as `ask` whose first send ([`Self::send_push_message`]), which asked for room
+    /// as `asked`, did not leave it with its link: answered `sent`, or sent again where `ask` has
+    /// the caller's own send follow. A chain that a send asking once met goes round as one that
+    /// waits.
+    // Out of line: no Push its link takes comes here.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(never)]
+    fn push_unsent(
+        &self,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        express: bool,
+        ask: PutAsk,
+        mut asked: RoomAsk,
+        mut sent: Result<Dispatched, SendWireError>,
+    ) -> Result<Probed, SendWireError> {
+        let mut stage = ask.stage();
         loop {
-            let (pass, asked) = self.asked_pass(stage, owner_asks);
-            let sent = match self.dispatch_network_message_in(pass, message) {
-                Ok(Dispatched::NoRoom) if asked != RoomAsk::Waits => Err(self.refused_for_room()),
-                #[cfg(feature = "transport-fragmentation")]
-                Ok(Dispatched::Chain) if asked != RoomAsk::Waits => {
-                    owner_asks = false;
-                    continue;
+            #[cfg(feature = "transport-fragmentation")]
+            let goes_round = asked != RoomAsk::Waits && sent == Ok(Dispatched::Chain);
+            #[cfg(not(feature = "transport-fragmentation"))]
+            let goes_round = false;
+            if !goes_round {
+                let left = match sent {
+                    Ok(Dispatched::NoRoom) if asked != RoomAsk::Waits => {
+                        Err(self.refused_for_room())
+                    }
+                    sent => sent.and_then(|left| self.push_left(message, express).map(|()| left)),
+                };
+                match (left, ask) {
+                    #[cfg(feature = "transport-fragmentation")]
+                    (Ok(Dispatched::Chain), PutAsk::Asked(PushAsk::Pass)) => {}
+                    // No room for a reason the link's own stack answers is the caller's own send,
+                    // which waits for that stack as the queue profile says; only a pool with no
+                    // slot is left the caller's.
+                    (Ok(Dispatched::NoRoom), PutAsk::Asked(PushAsk::Try))
+                        if stage == DispatchStage::Probe && self.tx_slot_claimable() => {}
+                    // A session whose owner asks its sends to try answers the second send's want of
+                    // room as a refusal, which is this call's `Probed::NoRoom`.
+                    (Err(SendWireError::NoRoom), PutAsk::Asked(PushAsk::Try)) => {
+                        return Ok(Probed::NoRoom);
+                    }
+                    (left, _) => return left.map(Probed::of),
                 }
-                sent => sent,
-            };
-            #[cfg(feature = "transport-batching")]
-            let sent = match sent {
-                Ok(sent) if express => self
-                    .flush_express(message.outbound.conduit.priority)
-                    .map(|()| sent),
-                sent => sent,
-            };
-            #[cfg(not(feature = "transport-batching"))]
-            let _ = express;
-            // A send that ends in its call asked the one way there is, and goes round once.
-            let how = match ask {
-                PutAsk::Asked(how) if !R::SENDS_END_IN_CALL => how,
-                _ => return sent.map(Probed::of),
-            };
-            let own = match sent {
-                #[cfg(feature = "transport-fragmentation")]
-                Ok(Dispatched::Chain) => how == PushAsk::Pass,
-                // No room for a reason the link's own stack answers is the caller's own send, which
-                // waits for that stack as the queue profile says; only a pool with no slot is left
-                // the caller's.
-                Ok(Dispatched::NoRoom) => {
-                    how == PushAsk::Try && stage == DispatchStage::Probe && self.tx_slot_claimable()
-                }
-                // A session whose owner asks its sends to try answers the second send's want of
-                // room as a refusal, which is this call's `Probed::NoRoom`.
-                Err(SendWireError::NoRoom) if how == PushAsk::Try => {
-                    return Ok(Probed::NoRoom);
-                }
-                _ => false,
-            };
-            if !own {
-                return sent.map(Probed::of);
+                stage = DispatchStage::Fresh;
             }
-            stage = DispatchStage::Fresh;
-            owner_asks = true;
+            let pass;
+            (pass, asked) = self.asked_pass(stage, !goes_round);
+            sent = self.dispatch_network_message_in(pass, message);
         }
     }
 
@@ -15498,18 +15537,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             };
             self.send_put(put.parts.key, parts, send, how)
         }
-        #[cfg(all(not(wz_egress_gate), feature = "transport-stats"))]
+        #[cfg(not(wz_egress_gate))]
         {
-            let (kind, meta) = put.parts.read(None);
-            let class = self.push_class(put.parts.key, kind, put.parts.put.value.len(), &meta);
-            let message = crate::transport_tx::OutboundMessage {
-                count: crate::transport_tx::TxCount::new(class),
-                ..put.message
+            let message = &put.message;
+            // Each link counts the Put by its own keys.
+            #[cfg(feature = "transport-stats")]
+            let message = &{
+                let (kind, meta) = put.parts.read(None);
+                let class = self.push_class(put.parts.key, kind, put.parts.put.value.len(), &meta);
+                crate::transport_tx::OutboundMessage {
+                    count: crate::transport_tx::TxCount::new(class),
+                    ..*message
+                }
             };
-            Some(self.send_push_message(&message, put.express, PutAsk::Asked(how)))
+            Some(self.send_push_message(message, put.express, PutAsk::Asked(how)))
         }
-        #[cfg(not(any(wz_egress_gate, feature = "transport-stats")))]
-        Some(self.send_push_message(&put.message, put.express, PutAsk::Asked(how)))
     }
 
     /// The caller's own send of the Put or the Del `parts` hold, on `key`, in the one form its

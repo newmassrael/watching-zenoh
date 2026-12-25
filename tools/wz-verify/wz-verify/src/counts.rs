@@ -8,51 +8,57 @@
 //! `answers`, why a holder is owed by nobody ([`Tally`](crate::gate::Tally)).
 //!
 //! A count is kept by the content of what its gate reads for it ([`Gate::count_reads`]) and by the
-//! sources of this binary, so main's tip, which was a landing's tree before, is not counted again, and a
-//! landing is counted by the gates whose files it moved. The standard error names each count made anew.
+//! sources of the gate (`code.rs`), so main's tip, which was a landing's tree before, is not counted
+//! again, a landing is counted by the gates whose files it moved, and one that changes a gate is
+//! counted anew by that gate. The standard error names each count made anew, and says what the
+//! run took.
 //!
 //! It judges nothing. `scripts/lib/held_counts.py` asks it of the tree a landing puts on main and of
 //! main's tip in one run, so both are counted by the rules of one build, and compares them. A tree a
 //! gate cannot count fails the run with nothing printed: a count left out would read as one that fell.
 
 use std::path::Path;
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
+use wz_corpus::readings::Readings;
 use wz_corpus::records::Records;
 use wz_corpus::{Corpus, ObjectId, Read, SourceFile, Tracer};
 
 use crate::change::read;
 use crate::gate::{Gate, Report};
-use crate::kept::content;
+use crate::kept::{Code, Listing};
 
 /// The counts' own directory in the planner's store, and that of what each file gave to one.
 const NAME: &str = "gate-counts";
 const FILES: &str = "gate-count-files";
 
-/// Where the counts are kept, and the digest of the sources of this binary.
+/// Where the counts are kept, and by which sources a gate's are named.
 pub struct Kept {
     records: Records,
     files: Records,
-    sources: String,
+    readings: Arc<Readings>,
+    code: Code,
 }
 
 impl Kept {
-    /// The machine's, for a binary built of `sources`; a binary that does not know them keeps none.
-    pub fn of_this_machine(sources: Option<&str>) -> Option<Kept> {
+    /// The machine's, named by `code`, with what the grammar reads of a file told by `readings`.
+    pub fn of_this_machine(code: Code, readings: Arc<Readings>) -> Option<Kept> {
         Some(Kept {
             records: Records::of_this_machine(NAME)?,
             files: Records::of_this_machine(FILES)?,
-            sources: sources?.to_string(),
+            readings,
+            code,
         })
     }
 
-    /// The name of everything that decides what `gate` counts in `tree`.
-    fn key(&self, gate: &dyn Gate, tree: &Corpus) -> Option<String> {
-        let content = content(tree, &gate.count_reads()?)?;
+    /// The name of everything that decides what `gate` counts in the tree `listing` lists.
+    fn key(&self, gate: &dyn Gate, listing: &Listing) -> Option<String> {
+        let content = listing.content(&gate.count_reads()?)?;
         let said = format!(
             "gate-counts 1\n{}\n{}\n{content}",
-            self.sources,
+            (self.code)(gate.name())?,
             gate.name()
         );
         Some(ObjectId::of_blob(said.as_bytes()).to_string())
@@ -146,7 +152,7 @@ impl Parts<'_> {
     /// The name of what decides what the files of `set` give, where they are to be kept.
     fn key(&self, set: &[&SourceFile]) -> Option<(&Kept, String)> {
         let (kept, gate) = self.kept?;
-        let mut said = format!("{FILES} 1\n{}\n{gate}\n", kept.sources);
+        let mut said = format!("{FILES} 1\n{}\n{gate}\n", (kept.code)(gate)?);
         for file in set {
             said.push_str(&format!("{} {}\n", file.blob_id().ok()?, file.path()));
         }
@@ -154,25 +160,41 @@ impl Parts<'_> {
     }
 }
 
+/// What the parts of a run took.
+#[derive(Default)]
+struct Took {
+    reading: Duration,
+    naming: Duration,
+    counting: Duration,
+    anew: usize,
+    asked: usize,
+}
+
 /// What `gate` counts in `tree`, which the call names `id`: None for a gate that holds no count, and
-/// a failure in `report`. Kept in `kept` where the count read the tree alone.
+/// a failure in `report`. Kept in `kept`, by what it lists the tree to hold, where the count read the
+/// tree alone.
 fn counted(
     gate: &dyn Gate,
     id: &str,
     tree: &Corpus,
     tracer: &Tracer,
-    kept: Option<&Kept>,
+    kept: Option<&(&Kept, Listing)>,
     report: &mut Report,
+    took: &mut Took,
 ) -> Option<Value> {
     let name = gate.name();
-    let key = kept.and_then(|kept| Some((kept, kept.key(gate, tree)?)));
-    if let Some(told) = key.as_ref().and_then(|(kept, key)| kept.told(key)) {
-        return Some(told);
+    let asked = Instant::now();
+    let key = kept.and_then(|(kept, listing)| Some((*kept, kept.key(gate, listing)?)));
+    let told = key.as_ref().and_then(|(kept, key)| kept.told(key));
+    took.naming += asked.elapsed();
+    if told.is_some() {
+        took.asked += 1;
+        return told;
     }
     let began = Instant::now();
     tracer.begin();
     let parts = Parts {
-        kept: kept.map(|kept| (kept, name)),
+        kept: kept.map(|(kept, _)| (*kept, name)),
     };
     let counted = gate.counts(tree, &parts);
     let reads = tracer.end();
@@ -204,6 +226,9 @@ fn counted(
         })
         .collect();
     let of_gate = Value::Object(of_gate);
+    took.asked += 1;
+    took.anew += 1;
+    took.counting += began.elapsed();
     if report.code == 0 {
         report.err(format!(
             "counts: {name}: counted {id} anew, {:.1} s",
@@ -229,24 +254,46 @@ pub fn command(
         report.code = 2;
         return report;
     }
+    let (began, mut took) = (Instant::now(), Took::default());
     let mut trees = Map::new();
     for id in args {
         let tracer = Tracer::default();
+        let asked = Instant::now();
         let tree = match read(root, id, &tracer) {
             Ok(tree) => tree,
             Err(why) => return Report::refused(format!("counts: FAIL -- {why}")),
         };
+        took.reading += asked.elapsed();
+        let asked = Instant::now();
+        let tree = tree.reading(kept.as_ref().map(|kept| Arc::clone(&kept.readings)));
+        let kept = kept.as_ref().map(|kept| (kept, Listing::of(&tree)));
+        took.naming += asked.elapsed();
         let of_tree: Map<String, Value> = gates
             .iter()
             .filter_map(|gate| {
-                let of = counted(*gate, id, &tree, &tracer, kept.as_ref(), &mut report)?;
+                let kept = kept.as_ref();
+                let of = counted(*gate, id, &tree, &tracer, kept, &mut report, &mut took)?;
                 Some((gate.name().to_string(), of))
             })
             .collect();
         trees.insert(id.clone(), Value::Object(of_tree));
     }
+    if let Some(kept) = &kept {
+        kept.readings.keep();
+    }
     if report.code == 0 {
         report.out(Value::Object(trees).to_string());
+        report.err(format!(
+            "counts: {} tree(s) read in {:.1} s, what each count reads named in {:.1} s, {} of {} count(s) \
+             made in {:.1} s, all {:.1} s",
+            args.len(),
+            took.reading.as_secs_f32(),
+            took.naming.as_secs_f32(),
+            took.anew,
+            took.asked,
+            took.counting.as_secs_f32(),
+            began.elapsed().as_secs_f32()
+        ));
     }
     report
 }
@@ -311,7 +358,7 @@ mod tests {
         kept(fx, trees, None)
     }
 
-    /// The same, by a binary built of the sources and with the records in the directory given.
+    /// The same, by a gate of the sources and with the records in the directory given.
     fn kept(fx: &Fixture, trees: &[&str], by: Option<(&str, &Path)>) -> Report {
         let args: Vec<String> = trees.iter().map(|tree| tree.to_string()).collect();
         let kept = by.map(|(sources, dir)| kept_in(sources, dir));
@@ -322,7 +369,11 @@ mod tests {
         Kept {
             records: Records::at(dir.join("counts")),
             files: Records::at(dir.join("files")),
-            sources: sources.to_string(),
+            readings: Arc::new(Readings::new(Records::at(dir.join("readings")), sources)),
+            code: match sources {
+                "s1" => |_| Some("s1"),
+                _ => |_| Some("s2"),
+            },
         }
     }
 
@@ -403,10 +454,16 @@ mod tests {
         // Red when a tree is counted that holds what a tree before it held, in one call or two.
         assert_eq!(anew(&[&one, &beside], "s1"), (1, Some(1)));
         assert_eq!(anew(&[&beside], "s1"), (0, Some(1)));
-        // Red when the file it reads, or the sources of the binary, are no part of a count's name.
+        // Red when the file it reads, or the sources of the gate, are no part of a count's name.
         assert_eq!(anew(&[&two], "s1"), (1, Some(2)));
         assert_eq!(anew(&[&two], "s2"), (1, Some(2)));
-        // Red when a binary that does not know its sources keeps a count.
+        // Red when what is told again is taken for made, or the run does not say what it made.
+        let said = kept(&fx, &[&one, &two], Some(("s1", &dir.path))).stderr;
+        assert!(
+            said.contains(" 0 of 2 count(s) made in 0.0 s, all "),
+            "{said}"
+        );
+        // Red when a binary that keeps nothing keeps a count.
         assert_eq!(
             counted(&fx, &[&one, &one])
                 .stderr

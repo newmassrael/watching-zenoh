@@ -811,6 +811,7 @@ fn main() {
     // steps each face under the face's locks (`src/engine/leader_seat.rs`): the one-lock form
     // steps every face under the session's lock, so its reads wait for the seat as one reader's do.
     let mut pushes_apart = false;
+    let mut owners = false;
     if set("CARGO_FEATURE_CONCURRENT_READS") && !one_lock {
         println!("cargo:rustc-cfg=wz_leaders");
         // The threads of a read team past its first own faces, each waiting on its own in a
@@ -826,6 +827,7 @@ fn main() {
                 .any(|family| family == "unix" || family == "windows");
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads && host {
             println!("cargo:rustc-cfg=wz_owners");
+            owners = true;
         }
         // A read team's threads hand a link's Pushes with nothing of the session held, over the
         // subscribers' rows the tables publish (`src/engine/push/published.rs`): the team steps faces
@@ -838,7 +840,8 @@ fn main() {
         }
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
-    // answers owed, the periodic jobs, the queries waited for, the lists published and the plans.
+    // answers owed, the periodic jobs, the queries waited for, the lists published, the plans and the
+    // marks of the faces' owners.
     // Their rows lie apart from the fields the open writes where the session's block is the system's
     // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
     println!("cargo:rustc-check-cfg=cfg(wz_engine_tables)");
@@ -846,6 +849,7 @@ fn main() {
     let engine_tables = plans
         || pushes_apart
         || owes_answers
+        || owners
         || set("CARGO_FEATURE_TICKER")
         || set("CARGO_FEATURE_REPLAY_CACHE");
     if engine_tables {

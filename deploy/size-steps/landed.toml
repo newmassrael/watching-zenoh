@@ -2586,3 +2586,23 @@ change = "I6c401332c70e3480ae949a3f6d1b004a7cc51802"
 [[landed]]
 step = "AO-told-head"
 change = "I412e758d84871e6bc005e9b6c511e64a90a19f29"
+
+[[landed]]
+step = "S2R-1"
+change = "I8b625c48c1ca57cce082101c29fbb93f87ef5551"
+
+[[landed]]
+step = "LC-9P2b"
+change = "I415b5ea751431ca0d4206d695cdce2039c9e2b0b"
+
+[[landed]]
+step = "ST-RX3-14"
+change = "I8270404bc23e2e6777073f1b9d09afe2fc2b742a"
+
+[[landed]]
+step = "AO-late-marks"
+change = "Ic3d5819fbb5263124a0e1b4aa98554d525441c8c"
+
+[[landed]]
+step = "LC-K8"
+change = "Icdcecc33e732761025e880ee36bcf228c8419e27"

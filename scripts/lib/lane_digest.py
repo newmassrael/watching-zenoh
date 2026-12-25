@@ -144,6 +144,10 @@ to HEAD and are anything `git rev-parse` reads.
   dependency manifest's string may name, followed until nothing new is named. This is how the
   generated sources an `include!` names under `out/`, and a build script a manifest names outside
   its package, are in the key of every lane whose builds read them.
+  The table of the tools' memory budgets (`TOOL_TABLE`) is read by every python tool for its own
+  rows: a unit whose scripts name it nowhere but in the module that holds a tool to them, and whose
+  build reads no source that names it, lists it with the rows of the tools it runs and imports
+  (`_table_view`), so another tool's row moves it nowhere.
 
 The time, the machine's identity, the commit id and the branch are not in the key.
 
@@ -5488,6 +5492,20 @@ PRESENT = "present"
 #: What a part of a lane of `runci_plan.LEG_TABLE_PARTED` lists its table of legs with in place of
 #: its blob: this prefix and the sha256 of its leg's name and row (`_leg_narrow`).
 LEG_ROWS = "leg-rows:"
+#: The budgets of the python tools and the module that holds a tool to its own, which every tool
+#: imports: a unit that reads the table through that module alone reads the rows of the tools it runs,
+#: and lists the table with this prefix and their sha256 in place of its blob (`_table_view`).
+TOOL_HOLDER = "scripts/lib/tool_memory.py"
+TOOL_TABLE = posixpath.join(posixpath.dirname(TOOL_HOLDER), tool_memory.TABLE)
+TOOL_ROWS = "tool-rows:"
+#: The key of `Analysis.why` that says the unit's scripts read it so (`_by_tools_alone`).
+BY_TOOLS = "tool rows"
+#: What a script that reads the table by itself says of it.
+_TABLE_READER = re.compile(r"tool_budgets|tool_memory\.(?:TABLE|read_table|parse)\b|from tool_memory import")
+
+#: The tables a lane of `runci_plan.LEG_TABLE_PARTED` deals its legs to shards by. A part is one leg
+#: on no shard, which opens neither (`nondefault_legs.weights_of`), so no part's key holds them.
+LEG_WEIGHTS = ("scripts/lib/c1bnl_leg_weights.tsv", "scripts/lib/c1bnl_build_weights.tsv")
 
 
 class Analysis(NamedTuple):
@@ -5757,7 +5775,7 @@ def _narrowed_stands(root: Path, at: _NarrowedAt, now: str) -> bool:
     d = delta(root, at.commit, now)
     if d is None or d.context or not d.paths.isdisjoint(at.texts) or not d.shifted.isdisjoint(at.reads):
         return False
-    if d.shifted and _shift(root, at.commit, now).moves(at.probes):
+    if d.shifted and _shift(root, at.commit, now).moves(at.probes) or not _rows_stand(root, now, d, at.narrowed):
         return False
     return all(p.endswith(".rs") and lane_graph.reads_alike(_tree(root, at.commit), _tree(root, now), p,
                                                            p in at.narrowed.views)
@@ -5771,9 +5789,8 @@ _CRATE_REACH: dict[tuple[str, str, bytes, str], tuple["_CrateReach", tuple]] = {
 
 class _CrateReach(NamedTuple):
     """What every part of one crate of an `INPUT_PARTED` lane reads alike: of the whole lane's
-    files, those of the crate's closure, those they name (`lane_graph.named_reach`) and those
-    outside every local package that something other than a build made an input (`_not_built`)
-    (`files`), with the closure's gitlinks and lock, the root of its workspace, the crate's own
+    files, those of the crate's closure, those they name (`lane_graph.named_reach`) and the lane's
+    own (`_lanes_own`) (`files`), with the closure's gitlinks and lock, the root of its workspace, the crate's own
     sources under `src/` and what each of them says (`doc_part_sources.facts`). A part then only
     leaves out the sources its feature does not select."""
     root: str
@@ -5784,6 +5801,8 @@ class _CrateReach(NamedTuple):
     facts: dict
     #: the sources whose names decided `files`
     reads: frozenset[str]
+    #: whether the crate's build reads the table of budgets (`_table_view`)
+    budgets: bool
 
 
 def _not_built(ctx: Ctx, a: Analysis) -> Callable[[str], bool]:
@@ -5819,6 +5838,18 @@ def _locally(ctx: Ctx) -> Callable[[str], bool]:
     return local
 
 
+def _lanes_own(ctx: Ctx, whole: Analysis) -> Callable[[str], bool]:
+    """Whether every part of a lane keeps an input of the lane's analysis `whole`, whatever its own
+    package reads: a file outside every local package that something other than a build made an input
+    (`_not_built`), or the port of a gate the lane's scripts run (`_reach_gate`). The port is a local
+    package's source and no part builds that package, but a run of the gate is judged by it. The rest
+    of the gates' binary, which every gate shares, is in no part's key: a change of it is judged by
+    the lanes of the gates and by the night's whole run of the lane."""
+    local, other = _locally(ctx), _not_built(ctx, whole)
+    run = {k[len("named:"):] for k in whole.why if k.startswith(f"named:{GATE_PORTS}/")}
+    return lambda path: path in run or (not local(path) and other(path))
+
+
 def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> tuple[_CrateReach, str]:
     """The crate's `_CrateReach` and the part's feature, none for a lane of
     `runci_plan.CRATE_PARTED`, whose part is a member alone; DigestError for a part that is no
@@ -5837,7 +5868,7 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
 
     def made() -> _CrateReach:
         reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
-        local, other = _locally(ctx), _not_built(ctx, whole)
+        own = _lanes_own(ctx, whole)
         kept = whole.files & reach
         # What a dependency's test code names no build of the part's crate opens.
         dropped, views = lane_graph.test_free(tree, ctx.spaces, {root: {key}}, set(kept))
@@ -5847,10 +5878,11 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
         # A member's part keeps every source, so what each says is never asked.
         read = {} if by_member else doc_part_sources.facts({p: tree.text(p) or "" for p in sorted(sources)})
         return _CrateReach(root, frozenset(p for p in whole.files
-                                           if p in kept or p in named or (not local(p) and other(p))),
+                                           if p in kept or p in named or own(p)),
                            {p: c for p, c in whole.links.items() if p in reach_links or p in named_links},
                            sorted({f"{root}: {e}" for e in reach_lock}), sources, read,
-                           frozenset(p for p in kept | named if p.endswith((".rs", ".py"))))
+                           frozenset(p for p in kept | named if p.endswith((".rs", ".py"))),
+                           TOOL_TABLE in kept or TOOL_TABLE in named)
 
     return git_tree.kept(_CRATE_REACH, memo, made), feature
 
@@ -5943,8 +5975,11 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     what that build reads (`_leg_reach`: no module a `cfg` of a feature the form leaves off
     gates, which is a selection the night's whole run of the lane holds), and it reads the table
     for that leg's rows alone: the table is listed with them (`LEG_ROWS` and their hash) in place
-    of its blob, so a row another leg owns moves no other part. Everything else of the lane's key
-    (its scripts, its definitions, the files outside every local package) is the whole lane's.
+    of its blob, so a row another leg owns moves no other part. It keeps what
+    that build names outside the packages and what is the lane's own (`_lanes_own`): what another
+    leg's package names is that leg's. It holds no table of
+    weights (`LEG_WEIGHTS`). Its scripts and its
+    definitions are the whole lane's.
     DigestError for a part no leg of the table is, or of a package that is no one member of
     `crates/`."""
     entry = ctx.decls.get(lane)
@@ -5962,13 +5997,14 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is a leg of {leg.package}, "
                           "which is no one member of crates/")
     reach, left_out = _leg_reach(ctx, *found[0], _leg_ask(leg))
-    local = _locally(ctx)
-    files = {p for p in whole.files if (p in reach.files and p not in left_out) or not local(p)}
+    own = _lanes_own(ctx, whole)
+    files = {p for p in whole.files if (p in reach.files and p not in left_out) or own(p)}
     scripts = dict(whole.scripts)
     rows = "\0".join((leg.name, leg.row))
     scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
-    files.discard(table)
+    files -= {table, *LEG_WEIGHTS}
     views = {p: v for p, v in (*whole.views.items(), *reach.views.items()) if p in files}
+    views.update(_table_view(ctx.tree, whole.why, whole.scripts, files, TOOL_TABLE in reach.files))
     return (Analysis(whole.runci, scripts, files, {p: c for p, c in whole.links.items() if p in reach.links},
                      list(reach.lock), whole.opaque, views, whole.reads, whole.why, whole.via, whole.probes),
             reach.reads, frozenset({table}))
@@ -6036,8 +6072,8 @@ def _verify_narrow(ctx: Ctx, lane: str, part: str,
     builds, whichever the whole lane lists, since a part names its crate and the lane's reading of
     its scripts does not. No source a feature gates is left out: a unit's features are resolved
     when the lane runs (`verify_plan.py`), from the profile and the manifests, so every file cargo
-    reads a package graph from stays in every part, whatever package it is in. Everything else of
-    the lane's key is the whole lane's. DigestError for a part whose crate is no one member of
+    reads a package graph from stays in every part, whatever package it is in. What is the
+    lane's own stays (`_lanes_own`); everything else of the lane's key is the whole lane's. DigestError for a part whose crate is no one member of
     `crates/`, or a leg of a lane that declares no package."""
     unit, plus, crate = part.partition(runci_plan.FEATURE_PART_SEP)
     if plus:
@@ -6053,8 +6089,8 @@ def _verify_narrow(ctx: Ctx, lane: str, part: str,
             raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} reads the packages the lane's "
                               "entry declares, and it declares none")
     reaches = [_leg_reach(ctx, root, key, lane_graph.EVERY_FEATURE)[0] for root, key in found]
-    local = _locally(ctx)
-    files = {p for p in whole.files if lane_graph.graph_file(p) or not local(p)}
+    own = _lanes_own(ctx, whole)
+    files = {p for p in whole.files if lane_graph.graph_file(p) or own(p)}
     views = {p: v for p, v in whole.views.items() if p in files}
     links = dict(whole.links)
     commits = ctx.tree.gitlinks()
@@ -6066,6 +6102,7 @@ def _verify_narrow(ctx: Ctx, lane: str, part: str,
         held = [reach.views.get(p) for reach in reaches if p in reach.files]
         if held and None not in held:
             views[p] = held[0]
+    views.update(_table_view(ctx.tree, whole.why, whole.scripts, files, any(TOOL_TABLE in reach.files for reach in reaches)))
     return (Analysis(whole.runci, whole.scripts, files, links, sorted({e for reach in reaches for e in reach.lock}),
                      whole.opaque, views, whole.reads, whole.why, whole.via, whole.probes),
             frozenset().union(*(reach.reads for reach in reaches)), frozenset())
@@ -6091,8 +6128,10 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str,
     left_out = (frozenset() if lane in runci_plan.CRATE_PARTED
                 else crate.sources - doc_part_sources.selected(crate.facts, feature))
     files = set(crate.files - left_out)
+    views = {p: v for p, v in whole.views.items() if p in files}
+    views.update(_table_view(ctx.tree, whole.why, whole.scripts, files, crate.budgets))
     return (Analysis(whole.runci, whole.scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
-                     {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via,
+                     views, whole.reads, whole.why, whole.via,
                      whole.probes),
             crate.reads, frozenset(crate.facts))
 
@@ -6402,6 +6441,8 @@ def _carried(root: Path, then: str | None, now: str, a: Analysis) -> bool:
         return False
     # A Rust source of a package the lane builds is read through its scan alone (`test_free`):
     # one whose scan reads alike leaves the analysis as it was, as a line of a test body does.
+    if not _rows_stand(root, now, d, a):
+        return False
     return all(p.endswith(".rs") and p not in a.scripts
                and lane_graph.reads_alike(_tree(root, then), _tree(root, now), p, p in a.views)
                for p in d.paths & a.reads)
@@ -7595,6 +7636,48 @@ def _built(ctx: Ctx, builds: dict[str, set[str]], asks: dict[str, dict[str, lane
     return _Built(paths, links, lock, kept, views, named, named_links)
 
 
+@functools.lru_cache(maxsize=8)
+def _budget_rows(text: str) -> tuple[tuple[str, tuple], ...] | None:
+    """(script, row) of each row of a table of budgets; None for a text that is none, at which every
+    tool stops."""
+    try:
+        return tuple((b.script, (b.name, b.mem_mb, b.where)) for b in tool_memory.parse(text)[1])
+    except tool_memory.Malformed:
+        return None
+
+
+def _tool_rows(tree, scripts: Iterable[str]) -> str:
+    """What `TOOL_TABLE` is listed with for a unit that runs or imports `scripts`: the rows of those of
+    its directory, or the whole text where it holds no rows."""
+    text = tree.text(TOOL_TABLE) or ""
+    rows = _budget_rows(text)
+    place = posixpath.dirname(TOOL_TABLE)
+    names = {posixpath.basename(p) for p in scripts if posixpath.dirname(p) == place}
+    return TOOL_ROWS + _sha(text if rows is None else _canon([row for script, row in rows if script in names]))
+
+
+def _by_tools_alone(tree, r: _Reach, globs: Iterable[str] = ()) -> bool:
+    """Whether the scripts of a unit read `TOOL_TABLE` through `TOOL_HOLDER` alone: no directory or
+    glob of the unit holds it, and no other script it runs names it or its reader."""
+    return ({text for text, _ in r.named_by.get(TOOL_TABLE, ())} == {TOOL_HOLDER}
+            and not any(d == "" or TOOL_TABLE.startswith(d + "/") for d in r.named_dirs)
+            and not any(glob_regex(g).fullmatch(TOOL_TABLE) for g in globs)
+            and not any(p != TOOL_HOLDER and _TABLE_READER.search(tree.text(p) or "") for p in r.scripts))
+
+
+def _table_view(tree, why: dict[str, list], scripts: Iterable[str], files: set[str], built: bool) -> dict[str, str]:
+    """The view of `TOOL_TABLE` for a unit whose scripts read it as `why` says (`BY_TOOLS`); none for
+    one whose build reads it (`built`): a Rust source that names it may read every row. A part asks it
+    of its own build, since the lane's builds packages the part does not."""
+    return {TOOL_TABLE: _tool_rows(tree, scripts)} if BY_TOOLS in why and TOOL_TABLE in files and not built else {}
+
+
+def _rows_stand(root: Path, now: str, d: "Delta", a: Analysis) -> bool:
+    """Whether the rows an analysis lists `TOOL_TABLE` with are the ones at `now`, a change `d` away."""
+    rows = a.views.get(TOOL_TABLE)
+    return rows is None or TOOL_TABLE not in d.paths or _tool_rows(_tree(root, now), a.scripts) == rows
+
+
 def _frozen(reached: tuple[set[str], dict[str, str]]) -> tuple[frozenset[str], dict[str, str]]:
     return frozenset(reached[0]), reached[1]
 
@@ -7754,6 +7837,9 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         why["forms"] = sorted(([root, sub, list(keys), None if feats is None else sorted(feats), default, dev]
                                for root, sub, keys, feats, default, dev in r.forms),
                               key=lambda f: json.dumps(f, sort_keys=True))
+    if _by_tools_alone(tree, r, entry.decl):
+        why[BY_TOOLS] = []
+    views.update(_table_view(tree, why, scripts, files, TOOL_TABLE in built or TOOL_TABLE in named))
     return Analysis(runci, scripts, files, links, sorted(lock), sorted(set(opaque)), views,
                     frozenset(scripts) | frozenset(built) | {p for p in named if p.endswith((".rs", ".py"))},
                     why, dict(r.via))
@@ -8764,6 +8850,9 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
                               key=lambda f: json.dumps(f, sort_keys=True))
     if r.unnamed:
         why["unnamed"] = sorted([root, sub, key] for root, sub, key in r.unnamed)
+    if _by_tools_alone(tree, r):
+        why[BY_TOOLS] = []
+    views.update(_table_view(tree, why, r.scripts, files, TOOL_TABLE in made.paths or TOOL_TABLE in made.named))
     return Analysis({"unit": "job", "declared": list(entry.packages) if entry else []}, dict(r.scripts), files, links, sorted(made.lock), sorted(set(opaque)), views,
                     frozenset(r.scripts) | frozenset(made.paths), why, dict(r.via)), definition
 
@@ -11165,6 +11254,50 @@ def selftest() -> int:
             except DigestError:
                 refused = True
             expect(f"a part that is no <crate>.<feature> of a member has no digest ({bad})", refused)
+    # The table of budgets is read by every tool, each for its own rows. The rows a unit's tools do not
+    # have move it nowhere; its own, a module's it imports and a text that is no table do.
+    holder8 = ("import pathlib\nTABLE = \"tool_budgets.toml\"\n\n\ndef read_table(path):\n    return path.read_text()\n\n\n"
+               "def hold(script):\n    read_table(pathlib.Path(script).with_name(TABLE))\n")
+    tool8 = "import pathlib, sys\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))\nimport aid\nimport tool_memory\n\ntool_memory.hold(__file__)\naid.go()\n"
+
+    def budget8(**mb: int) -> str:
+        return tool_memory.render(("# budgets",), [tool_memory.Budget(f"{name}.py", held, "local")
+                                                   for name, held in sorted(mb.items())])
+
+    with Fixture() as fx8:
+        tooled = {**parted_files, TOOL_HOLDER: holder8, "scripts/lib/a_tool.py": tool8, "scripts/lib/aid.py": "def go():\n    pass\n",
+                  "scripts/lib/zz_tool.py": tool8, TOOL_TABLE: budget8(a_tool=8, aid=8, zz_tool=8),
+                  RUNCI: parted_files[RUNCI].replace("layer_w_workspace() {\n",
+                                                     "layer_w_workspace() {\n    python3 scripts/lib/a_tool.py\n")}
+        at8 = fx8.commit(tooled, lane_graph.FIXTURE_LINKS)
+        changes8 = {"another tool's row": budget8(a_tool=8, aid=8, zz_tool=9),
+                    "a new tool's row": budget8(a_tool=8, aid=8, bb=8, zz_tool=8),
+                    "its tool's row": budget8(a_tool=9, aid=8, zz_tool=8),
+                    "its module's row": budget8(a_tool=8, aid=9, zz_tool=8),
+                    "no table": budget8(a_tool=8, aid=8, zz_tool=8) + "x\n"}
+
+        def moved8(base: str) -> dict[str, tuple]:
+            """{the change: (whether each unit's digest moves, whether what `told` says of any is not that)}."""
+            said = {}
+            for what, text in changes8.items():
+                head = fx8.commit({TOOL_TABLE: text}, None)
+                differ = [digest(fx8.root, base, u, env_reader=reader) != digest(fx8.root, head, u, env_reader=reader)
+                          for u in ("C1bzr", "C1bzr:core.f")]
+                wrong = [u for u, d in zip(("C1bzr", "C1bzr:core.f"), differ) if told(fx8.root, base, head, u) not in (None, d)]
+                said[what] = (differ, wrong)
+                fx8.commit({TOOL_TABLE: tooled[TOOL_TABLE]}, None)
+            return said
+
+        still, moves = ([False, False], []), ([True, True], [])
+        rows8 = moved8(at8)
+        expect("a unit reads of the table of budgets the rows of the tools it runs and imports",
+               rows8 == {"another tool's row": still, "a new tool's row": still, "its tool's row": moves,
+                         "its module's row": moves, "no table": moves}, rows8)
+        # Red if a unit is listed by its tools' rows where a script of it reads the others' too.
+        reads_all = fx8.commit({"scripts/lib/a_tool.py": tool8 + "tool_memory.read_table(tool_memory.TABLE)\n"}, None)
+        whole8 = moved8(reads_all)
+        expect("a unit whose tool reads the table by itself reads it whole",
+               all(said == moves for said in whole8.values()), whole8)
     # Red if a part of a lane parted by member (`runci_plan.CRATE_PARTED`) stops reading a source of
     # its crate (a link written there would land unjudged), or reads a package outside the crate's
     # closure (every member would run on any change). The fixture's lane W becomes C1bz.
@@ -11185,19 +11318,43 @@ def selftest() -> int:
 
         # What a source names outside every package, by who names it: the lane's build of every
         # member reads all three, a part of one member its own and what the lane's text names.
-        texts = {"captures/app.txt": "a\n", "captures/core.txt": "c\n", "captures/lane.txt": "l\n",
-                 "crates/app/src/main.rs": 'const A: &str = include_str!("../../../captures/app.txt");\nfn main() {}\n',
-                 "crates/core/src/b.rs": 'pub const C: &str = include_str!("../../../captures/core.txt");\n',
-                 RUNCI: member_files[RUNCI].replace("layer_w_workspace() {\n",
-                                                    "layer_w_workspace() {\n    cat captures/lane.txt\n")}
-        named = fx5.commit(texts, None)
-        after = {who: fx5.commit({**texts, f"captures/{who}.txt": "moved\n"}, None) for who in ("app", "core", "lane")}
-        moved = {who: sorted(m for m in ("app", "core") if dm(named, f"C1bz:{m}") != dm(rev, f"C1bz:{m}"))
-                 for who, rev in after.items()}
+        def outside_moves(fx: Fixture, runci: str, units: list[str], key: Callable[[str, str], str]) -> dict[str, list[str]]:
+            """{who names it: the units a change of a file outside every package moves}, and of a gate
+            the lane runs (`g`) and one it does not (`h`), whose ports are sources of a package; and of
+            the rows of budgets of a tool the lane runs (`tool`) and one it does not (`other`), whose
+            table `app`'s source names as well."""
+            gates = GATE_PORTS.removesuffix("/src/gates")
+            read = ('pub const READS: Reads = Reads {\n    graph: false,\n    paths: &[],\n    env: &[],\n'
+                    '    outside: &[],\n};\n')
+            texts = {"captures/app.txt": "a\n", "captures/core.txt": "c\n", "captures/lane.txt": "l\n",
+                     "crates/app/src/main.rs": 'const A: &str = include_str!("../../../captures/app.txt");\n'
+                                               f'const T: &str = include_str!("../../../{TOOL_TABLE}");\n'
+                                               'fn main() {}\n',
+                     "crates/core/src/b.rs": 'pub const C: &str = include_str!("../../../captures/core.txt");\n',
+                     f"{gates}/Cargo.toml": '[package]\nname = "gates"\nversion = "0.1.0"\n\n[workspace]\n',
+                     f"{gates}/Cargo.lock": 'version = 3\n\n[[package]]\nname = "gates"\nversion = "0.1.0"\n',
+                     f"{gates}/src/main.rs": "fn main() {}\n", WZ_VERIFY: "true\n",
+                     gate_port("g"): read, gate_port("h"): read,
+                     TOOL_HOLDER: holder8, "scripts/lib/a_tool.py": tool8, "scripts/lib/aid.py": "def go():\n    pass\n",
+                     TOOL_TABLE: budget8(a_tool=8, zz_tool=8),
+                     RUNCI: runci.replace("layer_w_workspace() {\n", "layer_w_workspace() {\n    cat captures/lane.txt\n"
+                                                                     "    bash scripts/wz-verify.sh g --check\n"
+                                                                     "    python3 scripts/lib/a_tool.py\n")}
+            named = fx.commit(texts, None)
+            after = {who: fx.commit({**texts, path: text}, None) for who, path, text in (
+                ("app", "captures/app.txt", "moved\n"), ("core", "captures/core.txt", "moved\n"),
+                ("lane", "captures/lane.txt", "moved\n"), ("g", gate_port("g"), read + "// moved\n"),
+                ("h", gate_port("h"), read + "// moved\n"), ("tool", TOOL_TABLE, budget8(a_tool=9, zz_tool=8)),
+                ("other", TOOL_TABLE, budget8(a_tool=8, zz_tool=9)))}
+            return {who: [u for u in units if key(named, u) != key(rev, u)] for who, rev in after.items()}
+
+        moved = outside_moves(fx5, member_files[RUNCI], ["app", "core"], lambda rev, m: dm(rev, f"C1bz:{m}"))
         # Red if a part of one member reads what another member's source names (every part would run
-        # on a change of it), or leaves out what its own closure or the lane's text names.
+        # on a change of it), or leaves out what its own closure or the lane's text names, or a gate
+        # the lane runs.
         expect("a member's part reads what its closure or the lane names outside the packages, and no other member's",
-               moved == {"app": ["app"], "core": ["app", "core"], "lane": ["app", "core"]}, moved)
+               moved == {"app": ["app"], "core": ["app", "core"], "lane": ["app", "core"], "g": ["app", "core"], "h": [],
+                         "tool": ["app", "core"], "other": ["app"]}, moved)
         got = {
             "a source of the crate that gates nothing moves the member's part":
                 dm(start, "C1bz:core") != dm(plain_b, "C1bz:core"),
@@ -11252,6 +11409,13 @@ def selftest() -> int:
         }
         expect("a unit reads a test build of its crate and the manifests, a leg the declared packages",
                all(got.values()), [name for name, held in got.items() if not held])
+        # Red if a unit reads what another unit's crate names outside the packages, or leaves out
+        # what its own closure or the lane's text names there.
+        units5 = ["u.app", "u.core", "programs"]
+        held5 = outside_moves(fx5b, verify_files[RUNCI], units5, dv)
+        expect("a unit reads what its build or the lane names outside the packages, and no other unit's",
+               held5 == {"app": ["u.app"], "core": units5, "lane": units5, "g": units5, "h": [], "tool": units5,
+                         "other": ["u.app"]}, held5)
         for bad in ("u.nope", ".core", "u."):
             try:
                 dv(start, bad)
@@ -11534,6 +11698,17 @@ def selftest() -> int:
             row_table.parse = parse_rows
         # Red if each leg's part reads the table again: 1600 legs of a table of 1600 rows.
         expect("a table of legs is read once for all its parts", parses == [1], parses)
+        # Red if a table of weights moves a leg, which is dealt to no shard, or stops moving the lane.
+        weighed = leg_files[RUNCI].replace("layer_w_workspace() {\n", "layer_w_workspace() {\n    cat " + LEG_WEIGHTS[0] + "\n")
+        light, heavy = (fx6.commit({RUNCI: weighed, LEG_WEIGHTS[0]: f"core:*:0 {n}\n"}, None) for n in (1, 2))
+        expect("a table of weights moves the lane and no leg of it", moved(light, heavy) == [None], moved(light, heavy))
+        # Red if a leg reads what another leg's package names outside the packages, or leaves out
+        # what its own closure or the lane's text names there.
+        legs6 = list(one_leg)
+        held6 = outside_moves(fx6, leg_files[RUNCI], legs6, dl)
+        expect("a leg reads what its build or the lane names outside the packages, and no other leg's",
+               held6 == {"app": ["app:*:2", "app:*:3"], "core": legs6, "lane": legs6, "g": legs6, "h": [], "tool": legs6,
+                         "other": ["app:*:2", "app:*:3"]}, held6)
         was, mosts = [dl(opened, leg) for leg in one_leg], (_LEG_REACH.most, _GATED_OFF.most)
         try:
             for cache in (_LEG_REACH, _GATED_OFF):

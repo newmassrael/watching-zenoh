@@ -38,9 +38,12 @@ use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::Once;
 
 use wz_capi_pico::{
-    z_bytes_copy_from_buf, z_bytes_move, z_owned_bytes_t, z_owned_publisher_t, z_publisher_loan,
-    z_publisher_put, z_session_loan, zp_batch_start, zp_batch_stop, Z_OK,
+    z_bytes_copy_from_buf, z_bytes_move, z_loaned_session_t, z_owned_bytes_t, z_owned_publisher_t,
+    z_publisher_loan, z_publisher_put, z_publisher_put_options_default, z_session_loan,
+    z_timestamp_new, zp_batch_start, zp_batch_stop, Z_OK,
 };
+
+use wz_capi_pico::platform::z_bytes_from_static_buf;
 
 use crate::heard_publisher::{on_a_heard_publisher, put, without_arguments, Heard, PAYLOAD, PUTS};
 use crate::streams::delivering;
@@ -58,6 +61,10 @@ const MOST_SENT_ALONE: usize = 8 * PUTS;
 /// the copy lies in, its count and the pools it comes from are the library's calls' alone, whatever
 /// handle several threads may call the library has.
 const MOST_COPIED: usize = 0;
+
+/// The most `PUTS` puts of one open window may run, each with a time of the session's asked for it:
+/// none. The clock's last stamp is the library's calls' alone.
+const MOST_TIMED: usize = 0;
 
 /// The most a run keeps the places of.
 const MOST_KEPT: usize = 1024;
@@ -337,16 +344,40 @@ unsafe fn put_copied(publisher: &z_owned_publisher_t) {
     );
 }
 
+/// A put of the publisher's that carries a time of `session`'s, asked for it.
+///
+/// # Safety
+/// `session` and `publisher` are live, and the publisher is the session's.
+unsafe fn put_timed(session: *const z_loaned_session_t, publisher: &z_owned_publisher_t) {
+    let mut time = std::mem::zeroed();
+    assert_eq!(z_timestamp_new(&mut time, session), Z_OK, "a time is given");
+    let mut options = std::mem::zeroed();
+    z_publisher_put_options_default(&mut options);
+    options.timestamp = &mut time;
+    let mut payload: z_owned_bytes_t = std::mem::zeroed();
+    z_bytes_from_static_buf(&mut payload, PAYLOAD.as_ptr(), PAYLOAD.len());
+    assert_eq!(
+        z_publisher_put(
+            z_publisher_loan(publisher),
+            z_bytes_move(&mut payload),
+            &options
+        ),
+        Z_OK,
+        "the put is taken"
+    );
+}
+
 /// What a put costs the thread that makes it in locked instructions, in an open batch window
-/// ([`MOST_IN_A_BATCH`], and [`MOST_COPIED`] when the library copies its bytes) and alone, sent to
-/// its transport with the pass that follows it ([`MOST_SENT_ALONE`]). CONTROL: every put is heard once, and the windows' instructions are
+/// ([`MOST_IN_A_BATCH`], [`MOST_COPIED`] when the library copies its bytes, and [`MOST_TIMED`] when
+/// the program asks a time for each) and alone, sent to its transport with the pass that follows it
+/// ([`MOST_SENT_ALONE`]). CONTROL: every put is heard once, and the windows' instructions are
 /// counted. Turned red by a lock of threads, a read-modify-write or a full fence on the path of a
 /// put; the message names each place.
 #[test]
 fn a_put_locks_no_word_but_those_the_programs_threads_reach() {
     let _program = crate::programs::admit();
-    let (batched, copied, alone) = on_a_heard_publisher(|pair| {
-        let in_a_window = |put: unsafe fn(&z_owned_publisher_t)| {
+    let (batched, copied, timed, alone) = on_a_heard_publisher(|pair| {
+        let in_a_window = |put: &dyn Fn(&z_owned_publisher_t)| {
             let mut locks = (0, Vec::new());
             let puts = || {
                 // SAFETY: the pair's session and publisher are live, on this thread.
@@ -363,8 +394,12 @@ fn a_put_locks_no_word_but_those_the_programs_threads_reach() {
             pair.until_heard(PUTS, puts, Heard::sender_pass);
             locks
         };
-        let batched = in_a_window(put);
-        let copied = in_a_window(put_copied);
+        // SAFETY: as above, of each.
+        let batched = in_a_window(&|publisher| unsafe { put(publisher) });
+        let copied = in_a_window(&|publisher| unsafe { put_copied(publisher) });
+        let timed = in_a_window(&|publisher| unsafe {
+            put_timed(z_session_loan(&**pair.sender), publisher)
+        });
         let alone = sender_locks(|| {
             for _ in 0..PUTS {
                 // SAFETY: as above.
@@ -373,10 +408,15 @@ fn a_put_locks_no_word_but_those_the_programs_threads_reach() {
             }
         });
         pair.until_heard(PUTS, || (), Heard::sender_pass);
-        (batched, copied, alone)
+        (batched, copied, timed, alone)
     });
     at_most("in an open window", MOST_IN_A_BATCH, &batched);
     at_most("in an open window, its bytes copied", MOST_COPIED, &copied);
+    at_most(
+        "in an open window, a time asked for each",
+        MOST_TIMED,
+        &timed,
+    );
     at_most("sent alone", MOST_SENT_ALONE, &alone);
 }
 

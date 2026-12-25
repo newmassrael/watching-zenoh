@@ -1422,13 +1422,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The retraction of the key expression that went right after `row`, the row whose retraction
     /// the face at `at` is owed first, where the face is owed it too: next in the order of
-    /// [`Self::next_owed`], so both may leave in one frame. What it says is written into `said`.
-    pub fn key_retraction_after<'t, X: OwedAs<'t>>(
-        &'t self,
+    /// [`Self::next_owed`], so both may leave in one frame: its row, and the id it was declared as.
+    pub fn key_retraction_after(
+        &self,
         at: usize,
         row: DeclaredRow,
-        said: &mut Option<X>,
-    ) -> Option<DeclaredRow> {
+    ) -> Option<(DeclaredRow, ExprId)> {
         let (table, place, _) = told_slot(row)?;
         let (key, generation) = self.told.key_gone_after(table, place, at)?;
         let gone = self.told.gone(ToldTable::Keyexprs, key, generation)?;
@@ -1436,8 +1435,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             table: gone.table,
             row: RawHandle::at(key, generation)?.to_bits(),
         };
-        *said = Self::gone_as(gone);
-        Some(row)
+        Some((row, ExprId::try_from(gone.id).ok()?))
     }
 
     /// The first row at or after `from` the face at `at` is owed the declaration of
