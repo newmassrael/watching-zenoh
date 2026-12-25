@@ -9,9 +9,9 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "s2stack-1222"
 # For the open of session 2 with one thread, 4,168 B at 04cb09da9b4 against 4,152. Frames there:
 # Replays::tell_owing 416 and write_owed 496, by about 70 to 110 and 80, an estimate: that form is the
-# measuring lane's to build. The images are read over 04cb09da9b4, static RAM 0 in each; none of the
+# measuring lane's to build. The images are read over 50cb40bbcc9, static RAM 0 in each; none of the
 # three keeps an account of what a peer was told, so none has the two frames.
-# Lines of product code: 128 added, 110 deleted.
+# Lines of product code: 110 added, 95 deleted.
 measured = ["nostd=-4", "pdef=-32", "api=-48"]
 estimate = [-50, 0]
 deletes = [
