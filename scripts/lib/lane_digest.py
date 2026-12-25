@@ -1001,6 +1001,8 @@ _GLOB_WORD = re.compile(r"(?<![A-Za-z0-9_./*?${}-])((?:\$\{?[A-Za-z_]\w*\}?/)?[A
 _ROOT_NAME = re.compile(r"\$\{?(?:ROOT|REPO|repo|root|PWD|REPO_ROOT|repo_root)\}?/([A-Za-z0-9_.-]+)(?![A-Za-z0-9_./-])")
 #: The pathspecs of a git command: the words after its `--` (`git diff --name-only -- out`).
 _GIT_PATHSPEC = re.compile(r"\bgit\b(?:[ \t]+(?!--[ \t])[^\s;&|)<>]+)*?[ \t]+--[ \t]+([^\n;&|)<>]*)")
+#: The variable a `git -C` moves to, whose directory its pathspecs are read from.
+_GIT_AT = re.compile(r"[ \t]-C[ \t]+[\"']?\$\{?([A-Za-z_]\w*)")
 #: A word a `cd` or `pushd` moves to: where a command runs, which names what it reads itself.
 _MOVES_TO = re.compile(r"\b(?:cd|pushd)[ \t]+[\"']?$")
 
@@ -4196,7 +4198,8 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     reaches (`python_runs_refs`).
     A shell text names a directory as a name and a slash too (`out/`, `_DIR_WORD`), as one name
     under a root variable (`"$ROOT/deploy"`, `_ROOT_NAME`) and as a git pathspec, a glob of one the
-    files git matches (`_GIT_PATHSPEC`, `pathspec_regex`), which git reads and does not run; the
+    files git matches (`_GIT_PATHSPEC`, `pathspec_regex`), which git reads and does not run, where a
+    `.` under `git -C "$X"` is the directory X holds, named by the text that gives it; the
     directory a `cd` moves to is where a command runs, not a name of what it reads (`_MOVES_TO`).
     A path with a wildcard names the files it matches (`glob_paths`), in any kind of text. In a
     script read `whole`, a variable only it can read names its path where it is used
@@ -4249,12 +4252,16 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
         for m in (*_DIR_WORD.finditer(body), *_ROOT_NAME.finditer(body), *_globs(body)):
             if named(m.start(1)) and not moves_to(m.start()):
                 take(m.group(1), True)
+        located = _located(body, base)
         for m in _GIT_PATHSPEC.finditer(body):
             if not named(m.start()):
                 continue
+            moved = _GIT_AT.search(body, m.start(), m.start(1))
             for word in m.group(1).split():
                 spec = word.strip("\"'")
                 if not spec or "$" in spec or "`" in spec or spec.startswith(":"):
+                    continue
+                if spec in (".", "./") and moved is not None and moved.group(1) not in located:
                     continue
                 if any(c in spec for c in "*?["):
                     rx = pathspec_regex(posixpath.normpath(spec) if not spec.endswith("/") else spec)
@@ -8736,19 +8743,26 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
                     frozenset(r.scripts) | frozenset(made.paths), why, dict(r.via)), definition
 
 
-def directories_read(root: Path, rev: str, unit: str) -> dict[str, dict]:
-    """The directories a unit reads whole at `rev`, widest first ("" is the tree): of each, how many
-    of the tree's files it holds and the texts that name it, each with the text whose reading led
-    there. A unit that names the tree is moved by every change of it, though nothing of it is
-    unread; what to narrow is what names it. A directory under another listed is left out."""
+def named_reads(root: Path, rev: str, unit: str) -> dict[str, dict]:
+    """What texts name of the tree for a unit at `rev`. `directories`: those it reads whole, widest
+    first ("" is the tree): of each, how many of the tree's files it holds and the texts that name
+    it, each with the text whose reading led there. A unit that names the tree is moved by every
+    change of it, though nothing of it is unread; what to narrow is what names it. A directory under
+    another listed is left out. `files`: the files named one by one, by the text that names them."""
     ctx = context(root, rev)
     a = _job_analysis(ctx, unit)[0] if unit.startswith(JOB_UNIT) else analyse(ctx, *_split_id(unit))
     named = {k[len("named:"):]: v for k, v in a.why.items() if k.startswith("named:")}
     dirs = [d for d in named if d == "" or d in ctx.dirs]
     held = {d: len(list(ctx.tree.under(d))) for d in dirs}
-    return {d: {"files": held[d], "named by": sorted(named[d])}
-            for d in sorted(dirs, key=lambda d: (-held[d], d))
-            if not any(o != "" and d.startswith(o + "/") for o in dirs)}
+    files: dict[str, set[str]] = {}
+    for path, readings in named.items():
+        if path not in held:
+            for text, _parent in readings:
+                files.setdefault(text, set()).add(path)
+    return {"directories": {d: {"files": held[d], "named by": sorted(named[d])}
+                            for d in sorted(dirs, key=lambda d: (-held[d], d))
+                            if not any(o != "" and d.startswith(o + "/") for o in dirs)},
+            "files": {text: sorted(paths) for text, paths in sorted(files.items())}}
 
 
 #: What a job builds that its steps do not say where this reader cannot read them, one entry a job.
@@ -10065,9 +10079,14 @@ def selftest() -> int:
             expect("the way does not change with the order the importers are read in", why_back == why_two, why_back)
             fxj.commit({"scripts/job.sh": "cat docs/notes/a.md\n", "scripts/far.sh": None, "scripts/word.py": None,
                         "scripts/build.py": None, "scripts/tool.py": None})
-            # Red if a directory read whole is not said with its reader, or one under it is said again.
-            wide = fxj.commit({"scripts/job.sh": "bash scripts/far.sh\ncat docs/notes/*\n", "scripts/far.sh": "ls docs/\n"})
-            got_w = directories_read(fxj.root, wide, job_unit("w.yml", "plain"))
+            # Red if a directory read whole is not said with its reader, one under it is said again, or
+            # a file named alone is not said under the text that names it.
+            wide = fxj.commit({"scripts/job.sh": "bash scripts/far.sh\ncat docs/notes/* deploy/table.json\n",
+                               "scripts/far.sh": "ls docs/\n"})
+            named_w = named_reads(fxj.root, wide, job_unit("w.yml", "plain"))
+            got_w = named_w["directories"]
+            expect("a file a unit's text names is said under that text",
+                   "deploy/table.json" in named_w["files"].get("scripts/job.sh", []), named_w["files"])
             expect("a directory a unit reads whole is said with its files and the text that names it",
                    got_w["docs"] == {"files": sum(p.startswith("docs/") for p in FIXTURE),
                                      "named by": [["scripts/far.sh", "scripts/job.sh"]]}
@@ -13117,6 +13136,14 @@ def selftest() -> int:
         # Red if the directory a `cd` moves to, or a variable's `$docs/`, is read as one the lane reads.
         expect("a directory a cd moves to or a variable holds is no path read",
                not any(p.startswith(("tool/", "docs/")) for p in pfiles["Dn"]), sorted(pfiles["Dn"]))
+    # Red if a `.` given to a git of another directory is read as the directory of the script: a
+    # library's check of a checkout its caller names would put all of scripts/lib in the key.
+    dot_tree = git_tree.MemoryTree({"scripts/lib/a.sh": "", "docs/x.md": ""})
+    dots = {text: names_in(text + "\n", "scripts/lib", dot_tree, frozenset({"scripts", "scripts/lib", "docs"}), "shell").dirs
+            for text in ('git -C "$dir" status --porcelain -- . \':(exclude)target\'', "git -C ${dir} diff HEAD -- .",
+                         "git diff HEAD -- .", "git -C docs diff HEAD -- .", 'git -C "$dir" diff HEAD -- docs')}
+    expect("a dot pathspec under a directory the caller gives names nothing, every other what it named",
+           list(dots.values()) == [set(), set(), {"scripts/lib"}, {"scripts/lib"}, {"docs"}], dots)
     expect("a pathspec glob is matched as git matches it",
            bool(pathspec_regex("*.md").fullmatch("docs/notes/a.md"))
            and bool(pathspec_regex("a[!b]c").fullmatch("axc")) and not pathspec_regex("a[!b]c").fullmatch("abc")
@@ -13748,7 +13775,7 @@ def main() -> int:
                 print(lane_id, value)
         elif args.record:
             print(json.dumps({**record(args.root, args.rev, args.record),
-                              "directories": directories_read(args.root, args.rev, args.record)}, sort_keys=True, indent=1))
+                              "named": named_reads(args.root, args.rev, args.record)}, sort_keys=True, indent=1))
         elif args.range:
             start, sep, end = args.range.partition("..")
             if not sep or not start or not end:
