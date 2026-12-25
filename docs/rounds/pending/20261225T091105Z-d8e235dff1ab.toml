@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A filing of a landing's rounds took 39 s for 4, 206 s for 11 and 262 s for 18, and the parts append-round.sh names came to 2.5 s for one, so nothing said where the rest went. The filing says its own parts now.
+'''
+changes = '''
+- file-round.sh ends with what the last round's reading, the rounds and the gates' landings took, and the whole; one that was refused still ends with what was refused.
+- append-round.sh says its whole too, and both read the clock through scripts/lib/ledger-round.sh.
+'''
+verification = '''
+- The selftest of round_descriptor.py passes, 68 arms, and three of them fail when the filing keeps the line to itself.
+- Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify.
+'''
+carry = '''
+- What the time of a filing of many rounds goes to is read from the first landing that says it, and made less then.
+'''
