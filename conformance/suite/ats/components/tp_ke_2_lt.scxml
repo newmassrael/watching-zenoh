@@ -16,7 +16,7 @@
   <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
   <sce:import kind="test-port-type" src="../ports/wire_port.scxml" as="WirePort"/>
   <sce:import kind="test-template" src="../templates/send_hello.scxml" as="SendHello"/>
-  <sce:import kind="test-template" src="../templates/hello_bccepted.scxml" as="HelloAccepted"/>
+  <sce:import kind="test-template" src="../templates/hello_accepted.scxml" as="HelloAccepted"/>
   <sce:import kind="test-template" src="../templates/confirm_of.scxml" as="ConfirmOf"/>
   <sce:import kind="test-template" src="../templates/confirm_made_of.scxml" as="ConfirmMadeOf"/>
   <sce:import kind="test-template" src="../templates/observations_lost.scxml" as="ObservationsLost"/>
@@ -24,9 +24,9 @@
   <sce:import kind="test-template" src="../templates/send_close.scxml" as="SendClose"/>
   <sce:import kind="test-template" src="../templates/send_open_client.scxml" as="SendOpenClient"/>
   <sce:import kind="test-template" src="../templates/init_syn.scxml" as="InitSyn"/>
-  <sce:import kind="test-template" src="../templates/send_init_bck.scxml" as="SendInitAck"/>
+  <sce:import kind="test-template" src="../templates/send_init_ack.scxml" as="SendInitAck"/>
   <sce:import kind="test-template" src="../templates/open_syn_any.scxml" as="OpenSynAny"/>
-  <sce:import kind="test-template" src="../templates/send_open_bck.scxml" as="SendOpenAck"/>
+  <sce:import kind="test-template" src="../templates/send_open_ack.scxml" as="SendOpenAck"/>
   <sce:import kind="test-template" src="../templates/send_subscriber_declare.scxml" as="SendSubscriberDeclare"/>
   <sce:import kind="test-template" src="../templates/send_push.scxml" as="SendPush"/>
   <sce:import kind="test-template" src="../templates/sample_of.scxml" as="SampleOf"/>
