@@ -143,9 +143,9 @@ catches the case where the reader stops matching the tree altogether.
 
 Nor does it check every PATH through a body: an arm that called the primitive
 and another that called `TcpStream::connect` would satisfy it. That hole is why
-the two e2e assertions exist next to it (`ws_e2e.rs` /
-`tls_e2e.rs::a_*_link_disables_nagle_on_both_the_dial_and_the_accept_half`),
-which read `nodelay()` back off the real socket on both halves. The scan
+the e2e assertion exists next to it
+(`tls_e2e.rs::a_tls_link_disables_nagle_on_both_the_dial_and_the_accept_half`),
+which reads `nodelay()` back off the real socket on both halves. The scan
 answers "does this producer reach the tuning at all"; the tests answer "does
 the shipped door actually deliver it". Neither subsumes the other, and closing
 the defect needed both: the tests prove the two broken schemes are fixed, the
