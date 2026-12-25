@@ -1,0 +1,14 @@
+title = "a message that lays out two says so in the byte its place reads already"
+design = "docs/design/put-link-choice.md"
+section = "12.7"
+status = "branch"
+branch = "rxs-pair-1225"
+change = "I7b0e4d2c95fa1863de47c0b5a92f6d3801e7c54b"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# LC-K5 MEASURED at 8a26868e688: sixteen bare puts in one thread 20,395 against 20,358, 37 left, and 21,366 with
+# threads (26,831). The pair counted as two of 348c2467a89 is 95 of them, six a put in TxRoute::push, and every put
+# pays it. Not measured yet.
+deletes = ["OutboundMessage::pair", "PushOn::pair", "PlaceMessage::pair", "BatchLoss::pair and BatchLoss::adds", "the saturated count of a batch's messages, which no batch reaches"]
+after = ["LC-K5"]

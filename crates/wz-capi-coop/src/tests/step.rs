@@ -528,6 +528,36 @@ fn a_step_report_is_due_at_once_while_a_link_holds_input() {
     }
 }
 
+/// A row turned with no look answers until when it rests on its link's input alone: the earlier of
+/// its life's due and its link's, and an instant that came, 0, while its link holds input, so the
+/// turn leaves the next step nothing to end by. The CONTROL is the rest told again once that input
+/// was read. Turned red by an answer that leaves the link's due out, or its life's, and by one that
+/// takes a row owing a step for one at rest (`Session::rests_until`). A build whose stacks keep a
+/// timer of their own has no row at rest.
+#[cfg(all(feature = "listen", not(feature = "quic")))]
+#[test]
+fn a_row_answers_until_when_it_rests_and_0_while_its_link_holds_input() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open(sim.config());
+    sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
+    sim.rest(&engine);
+    let of_link = engine.up_row_rests_until(u64::MAX).expect("one link up");
+    assert!(
+        of_link > 1 && of_link != u64::MAX,
+        "the link's own due: {of_link}"
+    );
+    assert_eq!(engine.up_row_rests_until(1), Some(1), "its life's, sooner");
+    for (holds_input, until_us) in [(true, 0), (false, of_link)] {
+        engine.tell_input_held(holds_input);
+        assert_eq!(
+            engine.up_row_rests_until(u64::MAX),
+            Some(until_us),
+            "holds input: {holds_input}"
+        );
+    }
+}
+
 /// A step made inside a callback reads nothing and says that a read is under way, or reports
 /// the session as a step does where a report is asked, while the step that ran the callback reads on and hands out every sample. The
 /// CONTROL is that step's own answer. Turned red by a refused step that answers as one that

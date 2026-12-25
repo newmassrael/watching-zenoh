@@ -18,15 +18,30 @@
 // sessions whose subject is the host itself;
 // upstream has no file of them, and none of them is upstream's.
 
-#[cfg(all(feature = "program-driver", unix))]
+#[cfg(all(feature = "program-driver", unix, not(feature = "engine-tokio")))]
 mod driver;
-#[cfg(feature = "transport_udp")]
+#[cfg(all(feature = "transport_udp", not(feature = "engine-tokio")))]
 mod group;
+#[cfg(not(feature = "engine-tokio"))]
+mod links;
+#[cfg(not(feature = "engine-tokio"))]
 mod listeners;
+#[cfg(not(feature = "engine-tokio"))]
 mod read_team;
+#[cfg(not(feature = "engine-tokio"))]
 mod router_rules;
-
-use std::net::{IpAddr, Ipv4Addr};
+#[cfg(feature = "transport_udp")]
+mod scouting;
+#[cfg(all(
+    any(feature = "transport_tls", feature = "transport_quic"),
+    not(feature = "engine-tokio")
+))]
+mod secure_links;
+#[cfg(all(target_os = "linux", not(feature = "engine-tokio")))]
+mod serial_wire;
+mod spans;
+#[cfg(feature = "engine-tokio")]
+mod stamps;
 
 use wz_host_test_support::stall::until;
 use zenoh::{pubsub::Publisher, Config, Session, Wait};
@@ -72,9 +87,26 @@ fn matched(publisher: &Publisher<'_>) {
     });
 }
 
+/// What a put of `payload` from `from` reaches a subscriber of `to` with, once `from` knows the
+/// subscriber, whose declaration crosses the link first.
+#[cfg(not(feature = "engine-tokio"))]
+fn put_reaches(from: &Session, to: &Session, payload: &str) -> String {
+    let key = "lab/links/put";
+    let publisher = from.declare_publisher(key).wait().expect("declares");
+    let subscriber = to.declare_subscriber(key).wait().expect("declares");
+    matched(&publisher);
+    publisher.put(payload).wait().expect("puts");
+    let heard = subscriber.recv().expect("the subscriber stands");
+    let payload = heard.payload().try_to_string().expect("a text");
+    payload.into_owned()
+}
+
 /// The NICs the host names for its loopback address, as its stack answers a socket bound there:
 /// what a link over loopback keeps from its making.
+#[cfg(not(feature = "engine-tokio"))]
 fn loopback_nics() -> Vec<String> {
+    use std::net::{IpAddr, Ipv4Addr};
+
     let mut names = Vec::new();
     assert!(
         wz_runtime_posix::interfaces::interface_names_of_address(

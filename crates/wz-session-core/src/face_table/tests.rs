@@ -120,6 +120,9 @@ fn every_held_place_is_walked_to_write_in_place_order() {
         .map(|(at, place)| (at, place.row.tag))
         .collect();
     assert_eq!(read, [(0, 10), (1, 11), (3, 13)], "the walk to read");
+    let mut each = std::vec::Vec::new();
+    table.each_held(|at, place| each.push((at, place.row.tag)));
+    assert_eq!(each, read, "the walk read whole");
     let (split, beside) = table.split_mut(1).expect("place 1 is held");
     assert_eq!(split.row.tag, 11);
     let beside: std::vec::Vec<u32> = beside.map(|place| place.row.tag).collect();
@@ -140,6 +143,7 @@ fn the_kinds_end_at_the_last_place_held() {
     let mut table = FaceTable::<Place, _, 64>::over(store);
     assert_eq!((table.kinds.len(), table.places()), (0, 64));
     assert_eq!(table.held_places().count(), 0);
+    table.each_held(|at, _| panic!("no place is held, {at} read"));
     for (at, kind, ends) in [
         (0, FaceKind::Dial, 1),
         (5, FaceKind::Taken, 6),
