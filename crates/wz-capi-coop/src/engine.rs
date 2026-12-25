@@ -17611,7 +17611,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: a session ends once, and more than one walk may end it.
     #[cold]
     #[inline(never)]
-    fn end_with_links(&self) {
+    pub(crate) fn end_with_links(&self) {
         #[cfg(any(feature = "engine-rows", test))]
         self.reach.end();
         self.closed.mark();
