@@ -26203,7 +26203,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The paths' dispatch lanes, read past the engine's lock as every task of a path is.
         #[cfg(feature = "link-dispatch")]
         let counts = wz_capi_port::SessionLinkCounts {
-            dispatch_lost: Some(self.dispatch_lost()),
+            dispatch_lost: self.dispatch_lost(),
             ..counts
         };
         counts
