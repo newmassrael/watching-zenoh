@@ -44,7 +44,7 @@ The bar is 2,987, so about 200 is to spare (E), which is thin: it is judged by a
 |---|---|---|
 | ODT-1 | the take that asks for a lost link before the declaration, and the take that lends the handle its key after it | `write_row_owner`, `EntityHandle::keyless`, `EntityFacts::lends_key` |
 | ODT-2 | a declaration announced while no face is up and no group is joined; the deadline written again by a hold that moved the verdicts alone | `let_go_at`, `publish_verdicts_at` |
-| ODT-3 | a free slot hung on the free list to be taken off it; the walk of the key rows a number is made by | `add_free_span_slot`'s use by a declaration |
+| ODT-3 | a free slot hung on the free list to be taken off it; the walk of the key rows a number is made by | `add_free_span_slot` |
 | ODT-4 | four layers of the door, each with a copy of what is asked | `declare_stated`, `declare_entity`, `declare_read`, `declare_by` |
 
 **ODT-1.** Whether the session's link is lost is asked at the start of the take that writes the row, and
@@ -57,4 +57,6 @@ alone; the other four have a face up. The verdicts and the deadline each keep wh
 written at, and a let go writes the one whose own inputs moved.
 
 **ODT-3.** No two keys share a number before the counter has gone round, so the rows are walked for one in
-use only after it has.
+use only after it has. A slot is added to a table only when none is free, so the slot added is the
+row's as it is added, at the generation it would have been taken at. A listener's row keeps what its
+key's text says of itself, and a key that holds no wildcard is declared whole with no search for one.

@@ -1,11 +1,16 @@
 title = "an entity's row and its columns seated in one walk, a key's number made without one"
 design = "docs/size/steps/one-declaration-take.md"
 section = "3"
-status = "not-started"
+status = "branch"
+branch = "declare-seat-1226"
+change = "I8e256822e33efb239390e39d195ec830df4816e9"
 families = ["declare", "keyexpr"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-declaration-1225"
-# Step 3 of 4 of the replacement ODT. No whole body goes, so none is named.
+# Step 3 of 4 of the replacement ODT. A slot added for a row is the row's at once, a new key's number is
+# searched for among the rows only once numbers are made again, and a listener's key is read once for
+# its row and for where it is cut: about 250 instructions of a declaration (an estimate, not a
+# reading).
 estimate = [-200, 100]
-deletes = []
+deletes = ["slot_map::add_free_span_slot"]
 after = ["ODT-2"]
