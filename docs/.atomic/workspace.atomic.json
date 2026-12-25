@@ -10455,6 +10455,73 @@
       "carry_forward_bullets": [
         "Whether another wz door still leaves a refused closure with its caller under a null handle was not swept."
       ]
+    },
+    "Round 7772": {
+      "decision_summary": "Defect fix: on a closed session the zenoh-c C ABI answers a liveliness get, a liveliness token and a liveliness subscriber with Z_EGENERIC, which is what libzenohc answers. Two earlier changes had set the three to zenoh-pico's closed-session code, read from zenoh-pico's source and never compared with libzenohc, and the comparison that does so runs only in a nightly lane.",
+      "changes_bullets": [
+        "wz-capi-c liveliness.rs: a closed session's get, token and subscriber answer Z_EGENERIC; its three unit tests ask that code",
+        "wz-integration-tests: the return-code comparison with libzenohc asks a token and a subscriber on the open and on the closed session too",
+        "wz-integration-tests: the return-code comparison with libzenohpico asks the same three calls on a closed session, where wz-capi-pico is unchanged"
+      ],
+      "verification_bullets": [
+        "before the fix, against libzenohc: get, token and subscriber -8 on wz and -128 on libzenohc, the comparison red",
+        "before the fix, against libzenohpico: the three calls agree, the comparison green",
+        "after the fix: both comparisons pass, 2 of 2",
+        "wz-capi-c: the closed-session tests pass in the default form, 2 of 2, in the form of the cooperative lane, 2 of 2, and with the simulated world's features, 9 of 9",
+        "clippy of wz-capi-c and wz-integration-tests, all targets, warnings denied: exit 0",
+        "the door's judgement of the tip: exit 0",
+        "not run: the whole of Layers E and C1cc, and the image sizes, which do not link this library"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7773": {
+      "decision_summary": "A peer's declaration that met a write filter also wrote the faces' tables, and that write alone owed the session a pass of its own entry: the session taken again, its ledger settled, its due computed and each matching listener's filter walked once more. The hold that judges a filter now reads its listeners' status beside the verdict, and the thread that let go of the session tells the listener, where zenoh-pico calls it. A hold whose thread tells no one, as that of a lost link, leaves the telling owed to the session's entry. The walk that read each listener's status there, in its two forms, and the count of the tables' writes it stood on are gone.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs, engine/ledger.rs: the hold that judges a filter reads its listeners, the step that read the declaration tells them as it lets go, and the ledger keeps no count of the tables' writes",
+        "crates/wz-session-core/src/session_state.rs, session_tables.rs: a telling owed is one mark, taken once",
+        "crates/wz-capi-coop/src/tests, crates/wz-session-core/src/session_tables/tests.rs: when a listener is told, read off the world's clock",
+        "deploy/test-sets/removed.toml: two tests of the count, replaced by the tests of the mark",
+        "docs/size/steps/session-declares.md, deploy/size-steps: section 6 and the row of the step"
+      ],
+      "verification_bullets": [
+        "On 790f087e5fa: cargo test --lib of the areas changed, wz-session-core ran 383 with every feature and 362 in the declaring form with lent sending alone, wz-capi-coop ran 396 with every feature and 125 in the default; none failed",
+        "On 790f087e5fa: clippy --all-targets with warnings denied, wz-session-core and wz-capi-coop each in the default and with every feature, exit 0",
+        "On 790f087e5fa: the static gates and the landing preflight, exit 0",
+        "Not run: the size of the images and the instruction counts"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions of the step are an estimate, 800 of a subscriber declared to a session that writes the key and 1,258 with a matching listener on it; the measurement follows the landing",
+        "The size of the images is not read yet"
+      ]
+    },
+    "Round 7774": {
+      "decision_summary": "Four cases ask that extensions the base does not define are read past where they are not mandatory. Each message a case sends carries them in one of the three encodings: an OpenAck, a Frame, its Push and Put (TP-EXT-3), a Request and its Query (TP-EXT-4), a Response, its Reply and Put, and a ResponseFinal (TP-EXT-5), a Declare and the declaration of a key expression (TP-EXT-6). TP-EXT-3 also sends chains of two. Every library passes TP-EXT-3, 4 and 6. zenoh-pico fails TP-EXT-5: it refuses a Reply for any extension on it and closes the session. wz's pico library does the same by the default of the policy reply-ext-chain, which is to change.",
+      "changes_bullets": [
+        "TP-EXT-3 to 6: cases, components, configurations, expected verdicts, and the records of wz's zenoh-c library and zenoh-pico.",
+        "Six templates send a message with extensions of ids the base does not define.",
+        "unasked.toml: six rows go, and those of a Put, a Query, a Reply, a Response and a Declare name only what is still not asked.",
+        "The made implementation reads past extensions on what it takes; the faults that refuse the message or drop it fail."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 73 passed; the records: 4 passed.",
+        "The live run of every case on six libraries: 2 passed.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The expected verdict of wz's pico library in TP-EXT-5 turns to a pass with the policy's default.",
+        "No case sends an extension the base does define where its meaning is optional, but the QoS of a Push."
+      ]
     }
   },
   "inventory_entries": {
