@@ -1115,6 +1115,7 @@ zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 0
 zenoh:api::loader:::8fa37c02 1  # zenoh --features <3> api::loader::
 zenoh:api::plugins:::5b69e0e8 0  # zenoh --features <6> api::plugins::
 zenoh:api::plugins:::93a970d0 0  # zenoh --features <4> api::plugins::
+zenoh:api::receive_watch:::d3b899f3 0  # zenoh --features <3> api::receive_watch::
 zenoh:api::session::advanced_host:::949961f5 1  # zenoh --features <1> api::session::advanced_host::
 zenoh:api::session::coop_engine:::72f83dc3 9  # zenoh --features <11> api::session::coop_engine::
 zenoh:api::session::coop_engine:::c7d90385 7  # WZ_POLICY_ENTITY_LINK_RESTRICTION=on WZ_POLICY_MULTI_ROUTE_ATOMIC_TX=on WZ_POLICY_PUBLISHER_ADMISSION_RETRY=on WZ_POLICY_TARGETED_QUERY=on zenoh --features <12> api::session::coop_engine::
