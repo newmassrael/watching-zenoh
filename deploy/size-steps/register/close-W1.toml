@@ -1,0 +1,18 @@
+title = "one body closes a link with a Close, after one walk of its open batches"
+design = "docs/size/steps/close-drain.md"
+section = "6"
+status = "branch"
+branch = "close-one-write-1226"
+change = "I8983a8693c62cd1e9ed6355508d2e1e0096dfe57"
+families = ["open-close"]
+cases = ["*"]
+owner = "fix-c-answers-1223"
+# A Close told at a session's end (5cdf11f3b32) costs a close 781 instructions a session with threads and 762
+# without, counted by a simulator against 47054ba41a8: send_once 188, hand_over 120, hand_close 45,
+# write_close_on_this_link 29, close_here 27, the second walk (drain_conduits, flush_conduit, send_batch, the walk's
+# closure) 44. This step takes the second walk and two of the three bodies away: at most some 120 of
+# the 781, read off that table and not counted. The rest is the Close's own write, which stays.
+estimate = [0, 200]
+# At f7419f6b5b against its merge base f8d94491a5, static RAM 0 in each.
+measured = ["nostd=-164", "api=-68", "pdef=-52", "ship=-20"]
+deletes = ["the second walk of the open batches at a link's end", "SessionLinkActions::hand_close", "SessionLinkActions::write_close_on_this_link", "SessionLinkActions::note_closed_here", "close_and_take_down's own copy of the close"]

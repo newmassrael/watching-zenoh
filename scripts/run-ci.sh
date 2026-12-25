@@ -5530,6 +5530,7 @@ layer_c0_test_discipline() {
     # of a landing with its first parent, the walk of main and the record, on synthetic input.
     _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
     _runci_leg size_image.selftest -- python3 scripts/lib/size_image.py --selftest
+    _runci_leg size_inputs.selftest -- python3 scripts/lib/size_inputs.py --selftest
     _runci_leg ship_image.selftest -- python3 scripts/lib/ship_image.py --selftest
     _runci_leg landing_size.selftest -- python3 scripts/lib/landing_size.py --selftest
     # Two installs of the pinned host C compiler, whose bytes a size reading's fingerprint holds, are
@@ -28721,10 +28722,10 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}another_cookie_opens_a_session_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
-    _runci_leg a-first-after-a-gap-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a First after a gap is kept or lost as its original does" \
+    _runci_leg a-first-after-a-gap-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a First after a gap is lost on zenoh-pico alone" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_first_after_a_gap_is_kept_or_lost_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_first_after_a_gap_is_lost_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
     _runci_leg a-message-at-and-past-the-rejoin-bound --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a message past the rejoin bound is kept as its original does" \
         cargo test -p wz-integration-tests \

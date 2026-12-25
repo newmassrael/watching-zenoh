@@ -241,42 +241,6 @@ impl SlotWord {
     }
 }
 
-/// A link a reader that answers link by link is handed, beside the link a set names it by
-/// ([`face_link`]): what the one walk of the numbering hands each such reader
-/// (`Session::each_link_in`). A part only one reader reads is in the builds of that reader
-/// alone: the token reader's (`liveliness`) and the write filter reader's (`filter-links`).
-#[cfg(any(
-    feature = "filter-links",
-    all(feature = "link-sets", feature = "liveliness")
-))]
-pub(super) enum LinkUp<'a, F> {
-    /// A face that is up: its place in the table of faces and its row.
-    Face {
-        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
-        at: usize,
-        face: &'a F,
-    },
-    /// A group the session joined: its row in the list of groups, what its declarations
-    /// announce, whether it ended, and its face's row while a face holds its place.
-    #[cfg(feature = "group")]
-    Group {
-        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
-        row: usize,
-        declarations: wz_capi_port::group::GroupDeclarations,
-        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
-        ended: bool,
-        #[cfg(feature = "filter-links")]
-        face: Option<&'a FaceRow>,
-    },
-}
-
-/// What the one walk of the numbering hands each link to, with the link a set names it by.
-#[cfg(any(
-    feature = "filter-links",
-    all(feature = "link-sets", feature = "liveliness")
-))]
-pub(super) type LinkVisit<'v, F> = dyn FnMut(LinkUp<'_, F>, FaceLink) + 'v;
-
 /// Say the link of the face whose row is `row`: what its peer's messages are heard through and
 /// what it is told by. Nothing in a build that keeps no slot.
 pub(super) fn set_face_link(row: &mut FaceRow, link: FaceLink) {

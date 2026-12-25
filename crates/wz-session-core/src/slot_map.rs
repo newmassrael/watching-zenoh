@@ -1482,6 +1482,24 @@ fn find_in_slots<L: RowLayout>(
     named.then(|| unsafe { rows.row(marks.at, place, stride) })
 }
 
+/// The place of the row the slot at `place` of `at` holds live, taken at the whole `generation`.
+#[inline(always)]
+fn standing_in_slots<L: RowLayout>(
+    at: SlotsAt<L>,
+    stride: usize,
+    place: usize,
+    generation: u32,
+) -> Option<NonNull<u8>> {
+    #[cfg(test)]
+    finds::one();
+    // SAFETY: the metadata of the slots made, which the borrow of the columns `at` was read off
+    // keeps from change while this reads it.
+    let slot = unsafe { Marks::over(at.marks) }.get(place)?;
+    let stands = slot.state == State::Live && slot.generation == generation;
+    // SAFETY: `place` is a slot made, which has a row.
+    stands.then(|| unsafe { at.rows.row(at.marks, place, stride) })
+}
+
 /// How many times a row was looked for on this thread, which a test of how often a path looks for
 /// one reads: by its handle at [`find_row`] and `Core::find`, and by what it keeps where its table
 /// searches for it.
@@ -2091,6 +2109,19 @@ pub trait SlotColumns<C> {
         find_row(marks, at.rows, stride, handle, retired_too)
     }
 
+    /// The place of the row the slot at `place` holds live, taken at the whole `generation`, of
+    /// which a handle names the low half alone; the rest as [`Self::find`].
+    #[inline(always)]
+    fn standing(
+        &self,
+        lend: Self::Lend,
+        stride: usize,
+        place: usize,
+        generation: u32,
+    ) -> Option<NonNull<u8>> {
+        standing_in_slots(self.at(lend), stride, place, generation)
+    }
+
     /// [`Self::find`], the row reached to change, through the columns' mutable borrow.
     fn find_mut(
         &mut self,
@@ -2415,6 +2446,26 @@ impl<C, const N: usize> SlotColumns<C> for SpanSlots<C, N> {
         retired_too: bool,
     ) -> Option<NonNull<u8>> {
         self.cols.find(lend, handle, retired_too)
+    }
+
+    #[inline(always)]
+    fn standing(
+        &self,
+        lend: SetHandle,
+        _stride: usize,
+        place: usize,
+        generation: u32,
+    ) -> Option<NonNull<u8>> {
+        let marks = self.cols.marks(lend)?;
+        standing_in_slots(
+            SlotsAt {
+                marks,
+                rows: InSlot,
+            },
+            0,
+            place,
+            generation,
+        )
     }
 
     fn find_mut(
@@ -2888,6 +2939,21 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
                 kind: PhantomData,
             },
         }
+    }
+
+    /// The live row of the slot at `place`, taken at the whole `generation`, `lend` what the
+    /// table's set lends it: for a word that names a row by its place and its whole generation, one
+    /// lookup for all a row says.
+    #[inline(always)]
+    pub fn standing_in(
+        &self,
+        lend: SlotsLend<T, N, P, H>,
+        place: usize,
+        generation: u32,
+    ) -> Option<&T> {
+        let cell = self.cols.standing(lend, Self::STRIDE, place, generation)?;
+        // SAFETY: the cell of a live row of this table, whose row the table's borrow keeps from change.
+        unsafe { RowCell::<H, T>::row_at(cell).as_ref() }.as_ref()
     }
 
     /// [`Self::lend`], with a slot added first, free, when none is free and the table may still

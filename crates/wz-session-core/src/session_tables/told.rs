@@ -961,6 +961,17 @@ pub(super) fn owe_if_told<J, T, H, S: ToldState>(
     }
 }
 
+/// What a token's slot says of a token that stands ([`SessionTables::standing_token`]).
+#[derive(Debug, Clone, Copy)]
+pub struct StandingToken<Faces> {
+    /// The id its declaration names it by.
+    pub id: EntityId,
+    /// The links it is limited to.
+    pub links: RowLinks,
+    /// The faces it is told to: none in a build that keeps no told sets ([`Untold`]).
+    pub told: Faces,
+}
+
 /// The told table and the handle of the row `row` names: `None` for a table no row of which is told.
 fn told_slot(row: DeclaredRow) -> Option<(ToldTable, RawHandle)> {
     Some((ToldTable::of(row.table)?, RawHandle::from_bits(row.row)?))
@@ -1118,6 +1129,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         told_slot(row)
             .and_then(|(table, handle)| self.told_row(table, handle))
             .map_or_else(Default::default, F::Told::told)
+    }
+
+    /// The session's own token whose word is `word` ([`Self::entity_word`]) and what its slot says of
+    /// it, found by one lookup: `None` for a word of another table, and for one of a token that
+    /// stands no more.
+    // In its reader's own frame: a program asks where its token stands as often as it sends.
+    #[inline(always)]
+    pub fn standing_token(&self, word: u64) -> Option<StandingToken<FacesOf<F, P>>> {
+        if word >> super::ENTITY_WORD_TABLE_SHIFT != DeclaredTable::Tokens as u64 {
+            return None;
+        }
+        // The word holds the index of the row's place, counted from one.
+        let place = usize::from(word as u16).checked_sub(1)?;
+        let generation = super::word_generation(word);
+        let (row, slot) =
+            self.subscribers
+                .standing_in(self.subscribers_lend(), place, generation)?;
+        debug_assert!(
+            row.callback.kind() == ListenerKind::Token,
+            "a word is made of the table its row's kind names"
+        );
+        Some(StandingToken {
+            id: row.id,
+            links: row.links,
+            told: <F::Told<P::Key> as ToldState<P::Key>>::told_in(slot, generation as u16),
+        })
     }
 
     /// The links a face is told the declaration `row` names on, `None` for a row no face is told: a

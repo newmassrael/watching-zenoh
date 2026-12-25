@@ -2012,3 +2012,57 @@ fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
         "the first entity's to tell"
     );
 }
+
+/// A token's word finds, in one look, its id, the links it is limited to and the faces it is told to,
+/// as the lookups of its row find them one by one; a token's word names none once the token went, and
+/// a word of another table's row, of another generation or of no index names none while its row
+/// stands. Turned red by `SessionTables::standing_token` reading a slot whatever its table or its
+/// generation, or by a told set read of another row of the slot (`Told::at`).
+#[test]
+fn a_tokens_word_finds_all_its_slot_says_in_one_look() {
+    use crate::slot_map::finds;
+
+    let mut tables = faces_up();
+    let token = tables
+        .declare_token("demo/t", KeyForm::default())
+        .expect("a row");
+    let row = DeclaredRow::of(token.handle);
+    let word = tables.entity_word(row).expect("a standing token's word");
+    let mut told = FaceBits::<1>::NONE;
+    for at in [0, 2] {
+        assert!(told.set(at));
+    }
+    tables.tell_faces(row, told);
+    let (looks, found) = finds::of(|| tables.standing_token(word));
+    let found = found.expect("the token stands");
+    assert_eq!(looks, 1);
+    assert_eq!(Some(found.id), tables.entity_of(row).map(|(id, _)| id));
+    assert_eq!(found.links, tables.links_of(row));
+    assert_eq!(found.told, told);
+    assert_eq!(found.told, tables.told_to(row), "CONTROL");
+    for (refused, why) in [
+        (word + (1 << 32), "another generation"),
+        (word & !0xFFFF, "no index"),
+    ] {
+        assert!(tables.standing_token(refused).is_none(), "{why}");
+    }
+    let sub = tables
+        .declare_subscriber("demo/t", Locality::Any, KeyForm::default(), 0)
+        .expect("a row");
+    let subs = tables
+        .entity_word(DeclaredRow::of(sub.handle))
+        .expect("a standing subscriber's word");
+    assert!(tables.standing_token(subs).is_none(), "a subscriber's");
+    assert!(tables.undeclare_token(token.handle).is_some());
+    assert!(tables.standing_token(word).is_none(), "a token gone");
+
+    let mut none: SessionTables<NotKept, Built> = of_build();
+    let token = none
+        .declare_token("demo/t", KeyForm::default())
+        .expect("a row");
+    let word = none
+        .entity_word(DeclaredRow::of(token.handle))
+        .expect("a standing token's word");
+    let found = none.standing_token(word).expect("the token stands");
+    assert!(found.told.is_empty(), "tables that keep no told sets");
+}

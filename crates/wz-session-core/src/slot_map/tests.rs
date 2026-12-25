@@ -2114,6 +2114,41 @@ fn a_change_finds_its_slot_once_and_an_empty_walk_none() {
     assert!(map.remove(row).is_none(), "nor is it there again");
 }
 
+/// A live row is found by its place and its whole generation in one look, in a table whose set lends
+/// it its rows as in one that keeps them: a generation that differs above the half a handle names, a
+/// place past the slots made and a row that went name none. The CONTROL is the row's own generation.
+/// Turned red by `standing_in_slots` comparing the low half alone or reading a slot's state as any.
+#[test]
+fn a_row_is_found_by_its_place_and_its_whole_generation() {
+    const SEED: u32 = 0xABCD_0007;
+    let mut lent: RegionMap<u32, 2> = placed();
+    assert!(lent.table_mut().seed_generations(SEED));
+    let row = lent.insert(7).expect("room");
+    let place = row.place();
+    let at = |map: &RegionMap<u32, 2>, place, generation| {
+        map.table()
+            .standing_in(map.lend(), place, generation)
+            .map(|(row, ())| *row)
+    };
+    let (looks, found) = finds::of(|| at(&lent, place, SEED));
+    assert_eq!((looks, found), (1, Some(7)), "CONTROL");
+    assert_eq!(at(&lent, place, SEED & 0xFFFF), None, "the low half alone");
+    assert_eq!(at(&lent, 1, SEED), None, "a slot not made");
+    assert!(lent.remove(row).is_some());
+    assert_eq!(at(&lent, place, SEED), None, "a row gone");
+
+    let mut kept: Map<2> = Map::new();
+    assert!(kept.seed_generations(SEED));
+    let row = kept.insert(9).expect("room");
+    let place = row.place();
+    let found = |generation| {
+        kept.standing_in((), place, generation)
+            .map(|(row, ())| *row)
+    };
+    assert_eq!(found(SEED), Some(9), "CONTROL");
+    assert_eq!(found(SEED & 0xFFFF), None, "the low half alone");
+}
+
 /// A chain table whose slots lie down from its first finds each at its place, a stride wider than its
 /// slot apart, and writes nothing between them. Turned red by a chain table that steps by its own
 /// slot, or up from the first.
