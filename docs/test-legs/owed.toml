@@ -128,8 +128,6 @@
 "wz-capi-pico session::open_step_tests::an_open_ended_short_undoes_the_declarations_only_where_they_stand" = "listed: asks app-transport, config-drive, connectivity, multi-thread, open-declared, peer, session-step, time-base"
 "wz-capi-pico the_pools_are_kept_while_a_sink_is_set_on_the_log_they_hold" = "listed: asks log-sink, object-pool"
 "wz-capi-pico tls_config::tests::a_socket_buffer_of_a_tls_locator_ends_no_reading_of_its_material" = "listed: asks link-settings, link-tls, tls-mbedtls"
-"wz-host-sync tests::a_thread_of_a_role_keeps_its_makers_name_without_thread_names" = "filed by the landing: asks !one-thread, !thread-names"
-"wz-open-plan declaration_aggregation::tests::a_build_without_the_inclusion_test_refuses_an_aggregate" = "filed by the landing: asks !keyexpr-includes"
 "wz-runtime-posix vsock::tests::a_dial_reaches_a_listener_over_the_local_context" = "unlisted: asks !session-slot, vsock"
 "wz-runtime-posix vsock::tests::one_listener_holds_a_port_and_a_dial_to_none_is_refused" = "unlisted: asks !session-slot, vsock"
 "wz-runtime-tokio config::tests::to_admin_json_acl_and_downsampling_alphabetical" = "filed by the landing: asks !access-quota, !adminspace-core, !transport-multilink, !transport-qos, access-acl, access-downsampling, routing-peer"

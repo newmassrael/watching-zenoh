@@ -71,6 +71,10 @@ pub const SELFTEST_READS: Reads = Reads {
 /// The file of the one function a test waits on the host through, and the name of that function.
 pub const GUARD: (&str, &str) = ("crates/wz-host-test-support/src/stall.rs", "until");
 
+/// The function of the same file that runs a wait whose length is the subject, once, and refuses one
+/// that ended too soon: the one end of a wait's length a loaded host cannot move.
+const LEAST: &str = "lasted_at_least";
+
 /// The end of the name of a crate that holds test support alone, whose sources are test code.
 const SUPPORT: &str = "-test-support";
 
@@ -301,6 +305,8 @@ enum Act {
     /// Gives the processor away, or spins, for another thread to get on.
     Yield,
     Guard,
+    /// Runs the wait that is the subject ([`LEAST`]).
+    Lasts,
 }
 
 /// What a call of `path`, with its first name replaced by what a `use` binds it to, does.
@@ -325,6 +331,7 @@ fn act_of(path: &[String]) -> Option<Act> {
         (_, "free_port" | "unbound_unautoselected") => Some(Act::FreePort),
         (Some("thread"), "yield_now") | (Some("hint"), "spin_loop") => Some(Act::Yield),
         (Some("stall"), name) if name == GUARD.1 => Some(Act::Guard),
+        (Some("stall"), LEAST) => Some(Act::Lasts),
         _ => None,
     }
 }
@@ -470,6 +477,8 @@ struct Reader<'r> {
     /// How many calls of the guard and loops hold the node.
     guarded: usize,
     loops: usize,
+    /// How many calls of [`LEAST`] hold the node.
+    lasting: usize,
     /// Set in a condition whose verdict is one site already.
     absorbed: usize,
     /// The bounded waits whose answer is thrown away, by where each is written.
@@ -525,8 +534,11 @@ impl Reader<'_> {
 
     fn act_at(&self, path: &[String]) -> Option<Act> {
         let path = self.resolved(path);
+        // This workspace's own sleep, held to its least length, is what the test is about.
+        let subject = self.lasting > 0 && path.first().is_some_and(|head| head == "wz_host_sync");
         act_of(&path).filter(|act| {
-            !matches!(act, Act::Clock | Act::Sleep | Act::Bounded) || !self.virtual_clock(&path)
+            let read = matches!(act, Act::Clock | Act::Sleep | Act::Bounded);
+            !(read && self.virtual_clock(&path) || *act == Act::Sleep && subject)
         })
     }
 
@@ -662,11 +674,11 @@ impl Reader<'_> {
             ..Frame::default()
         });
         // What a function a loop or an assertion declares does, it does where it is called.
-        let held = (self.guarded, self.loops, self.absorbed);
-        (self.guarded, self.loops, self.absorbed) = (0, 0, 0);
+        let held = (self.guarded, self.loops, self.absorbed, self.lasting);
+        (self.guarded, self.loops, self.absorbed, self.lasting) = (0, 0, 0, 0);
         visit(self);
         self.gave_port_back(block);
-        (self.guarded, self.loops, self.absorbed) = held;
+        (self.guarded, self.loops, self.absorbed, self.lasting) = held;
         let frame = self.frames.pop().expect("pushed above");
         let timed = |sites: &[Site]| sites.iter().any(|s| TIMED.contains(&s.rule));
         let own = timed(&self.sites[frame.first..]);
@@ -967,7 +979,9 @@ impl<'ast> Visit<'ast> for Reader<'_> {
             }
         }
         let guard = act == Some(Act::Guard);
+        let lasts = act == Some(Act::Lasts);
         self.guarded += usize::from(guard);
+        self.lasting += usize::from(lasts);
         // A path that is called is the call's, read above; one that is not is read as a value.
         if !matches!(&*node.func, syn::Expr::Path(_)) {
             self.visit_expr(&node.func);
@@ -976,6 +990,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
             self.visit_expr(arg);
         }
         self.guarded -= usize::from(guard);
+        self.lasting -= usize::from(lasts);
     }
 
     fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
@@ -1277,6 +1292,7 @@ fn read_file(
             frames: Vec::new(),
             owners: Vec::new(),
             guarded: 0,
+            lasting: 0,
             loops: 0,
             absorbed: 0,
             dropped: HashSet::new(),
@@ -1866,7 +1882,8 @@ fn check(cx: &Context, base: Option<&str>) -> Report {
         }
         report.err(format!(
             "  A test waits on the host through `{}` of {} alone, for an event the code under test \
-             says; the rule is docs/design/flake-zero.md section 5.4.",
+             says, and holds a wait that is its subject to its least length alone (`{LEAST}`); the \
+             rule is docs/design/flake-zero.md section 5.4.",
             GUARD.1, GUARD.0
         ));
         return report;
@@ -2056,7 +2073,7 @@ use std::process::{Child, Command};
 use std::sync::mpsc;
 use std::thread::sleep as nap;
 use std::time::{Duration, Instant as Clock, SystemTime};
-use wz_host_test_support::stall::until;
+use wz_host_test_support::stall::{lasted_at_least, until};
 
 const D: Duration = Duration::from_secs(1);
 
@@ -2106,6 +2123,17 @@ fn guarded() {
     until("the sender's end", || sender.is_finished());
     until("nothing", || rx.try_recv().is_err());
     until("a late look", || { nap(D); true }); // sleep
+}
+
+#[test]
+fn lasted() {
+    lasted_at_least("a sleep", D, || wz_host_sync::sleep_ms(1000));
+    lasted_at_least("a park", D, || assert!(!parker.park_timeout_ns(1)));
+    lasted_at_least("another's sleep", D, || std::thread::sleep(D)); // sleep
+    lasted_at_least("a bounded wait", D, || assert!(rx.recv_timeout(D).is_err())); // verdict
+    lasted_at_least("an order", D, || std::thread::yield_now()); // order
+    lasted_at_least("a clock", D, || { wz_host_sync::monotonic_ns(); }); // clock
+    wz_host_sync::sleep_ms(1); // sleep
 }
 
 #[test]

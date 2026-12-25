@@ -15,15 +15,20 @@ pub(crate) use pairs::{wait, wake_all, wake_one};
 #[cfg(target_vendor = "apple")]
 pub(crate) use ulock::{wait, wake_all, wake_one};
 
-/// `ns` nanoseconds as the `timespec` the system's calls take, its seconds held to the largest
-/// a `time_t` holds. Apple's own wait takes nanoseconds, so there only the pairs a test builds
-/// call it.
+// Apple's own wait takes microseconds, so there only the tests read it.
 #[cfg(any(test, not(target_vendor = "apple")))]
-fn timespec_of(ns: u64) -> libc::timespec {
-    libc::timespec {
-        tv_sec: libc::time_t::try_from(ns / 1_000_000_000).unwrap_or(libc::time_t::MAX),
-        tv_nsec: (ns % 1_000_000_000) as libc::c_long,
-    }
+mod timespec;
+#[cfg(any(test, not(target_vendor = "apple")))]
+use timespec::timespec_of;
+
+/// The microseconds Apple's wait on an address is given for `left_ns` nanoseconds to its deadline:
+/// rounded up and at least 1, as 0 is no deadline at all, and at most what the count holds, whose
+/// caller waits a longer time in parts.
+#[cfg(any(test, target_vendor = "apple"))]
+fn timeout_us_of(left_ns: u64) -> u32 {
+    u32::try_from(left_ns.div_ceil(1_000))
+        .unwrap_or(u32::MAX)
+        .max(1)
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -192,16 +197,12 @@ mod ulock {
     /// Answer an error as the return value and leave `errno` alone.
     const ULF_NO_ERRNO: u32 = 0x0100_0000;
 
-    /// As Linux's (`futex::wait`). The wait takes microseconds left, 0 for no timeout: the
-    /// time left is rounded up and is at least 1, so a deadline never reads as none, and a
-    /// longer one than the count holds is waited in parts by the caller's loop.
+    /// As Linux's (`futex::wait`). The wait takes microseconds left, 0 for no timeout
+    /// (`timeout_us_of`).
     #[inline(never)]
     pub(crate) fn wait(word: &AtomicU32, expected: u32, deadline_ns: Option<u64>) {
         let timeout_us = deadline_ns.map_or(0, |deadline| {
-            let left = deadline
-                .saturating_sub(crate::monotonic_ns())
-                .div_ceil(1_000);
-            u32::try_from(left).unwrap_or(u32::MAX).max(1)
+            super::timeout_us_of(deadline.saturating_sub(crate::monotonic_ns()))
         });
         // SAFETY: the system reads the word as the 32-bit integer an `AtomicU32` is.
         unsafe {
@@ -237,193 +238,9 @@ mod ulock {
     }
 }
 
-/// A POSIX host with no wait on an address: a word sleeps on one of a few pthread mutex and
-/// condition variable pairs, the one its address picks, and a wake wakes every thread asleep on
-/// that pair, each of which reads its own word again. Built in a test of every host, so a host
-/// that has a wait of its own still runs it.
-#[cfg(any(
-    test,
-    not(any(target_os = "linux", target_os = "android", target_vendor = "apple"))
-))]
-mod pairs {
-    use core::cell::UnsafeCell;
-    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-
-    /// How many pairs the words share: words that pick one pair wake each other's threads, which
-    /// read their words again and sleep again.
-    const PAIRS: usize = 64;
-
-    /// One mutex and condition variable, in a `static` that never moves, which a pthread object
-    /// needs.
-    struct Pair {
-        lock: UnsafeCell<libc::pthread_mutex_t>,
-        cond: UnsafeCell<libc::pthread_cond_t>,
-        /// Whether `cond` was made again on the monotonic clock (`Self::cond`).
-        monotonic: AtomicBool,
-    }
-
-    // SAFETY: a pthread mutex and condition variable are made to be shared between threads; they
-    // are reached only through the calls below, and `cond` with `lock` held.
-    unsafe impl Sync for Pair {}
-
-    static PAIRED: [Pair; PAIRS] = [const { Pair::new() }; PAIRS];
-
-    impl Pair {
-        const fn new() -> Self {
-            Self {
-                lock: UnsafeCell::new(libc::PTHREAD_MUTEX_INITIALIZER),
-                cond: UnsafeCell::new(libc::PTHREAD_COND_INITIALIZER),
-                monotonic: AtomicBool::new(false),
-            }
-        }
-
-        /// The pair `word` sleeps on. A word is four bytes aligned, so the bits below that are
-        /// the same for every word and pick nothing.
-        fn of(word: &AtomicU32) -> &'static Self {
-            &PAIRED[((word.as_ptr() as usize) >> 2) % PAIRS]
-        }
-
-        /// The condition variable, its timed waits on the monotonic clock, which a static
-        /// initialiser cannot ask for: made again with that clock on its first use, under the
-        /// lock as every use is, so it is made once.
-        ///
-        /// # Safety
-        /// The calling thread holds `lock`.
-        unsafe fn cond(&self) -> *mut libc::pthread_cond_t {
-            // The lock orders the first use before every other, so the flag needs no ordering of
-            // its own.
-            if !self.monotonic.load(Ordering::Relaxed) {
-                on_the_monotonic_clock(self.cond.get());
-                self.monotonic.store(true, Ordering::Relaxed);
-            }
-            self.cond.get()
-        }
-    }
-
-    /// As Linux's (`futex::wait`): the word is read with its pair's lock held, and a waker
-    /// changes the word before it takes that lock to wake, so either this thread reads the
-    /// change and does not sleep, or it sleeps before the wake and the wake reaches it.
-    #[inline(never)]
-    pub(crate) fn wait(word: &AtomicU32, expected: u32, deadline_ns: Option<u64>) {
-        let pair = Pair::of(word);
-        // SAFETY: the pair's objects are initialised and never move; `cond` is reached with
-        // `lock` held, which the waits let go and take back.
-        unsafe {
-            libc::pthread_mutex_lock(pair.lock.get());
-            if word.load(Ordering::Relaxed) == expected {
-                let cond = pair.cond();
-                match deadline_ns {
-                    None => {
-                        libc::pthread_cond_wait(cond, pair.lock.get());
-                    }
-                    Some(deadline) => wait_until(cond, pair.lock.get(), deadline),
-                }
-            }
-            libc::pthread_mutex_unlock(pair.lock.get());
-        }
-    }
-
-    /// Wake the threads asleep on `word`'s pair: a pair is shared, so one thread asleep on it
-    /// may be another word's, and every one is woken.
-    pub(crate) fn wake_one(word: &AtomicU32) {
-        wake_all(word);
-    }
-
-    /// Wake every thread asleep on `word`'s pair.
-    #[inline(never)]
-    pub(crate) fn wake_all(word: &AtomicU32) {
-        let pair = Pair::of(word);
-        // SAFETY: as in `wait`.
-        unsafe {
-            libc::pthread_mutex_lock(pair.lock.get());
-            libc::pthread_cond_broadcast(pair.cond());
-            libc::pthread_mutex_unlock(pair.lock.get());
-        }
-    }
-
-    /// Wait on `cond` until notified or until the monotonic clock reads `deadline_ns`.
-    ///
-    /// # Safety
-    /// The calling thread holds `lock`, and `cond` is on the monotonic clock.
-    #[cfg(not(target_vendor = "apple"))]
-    unsafe fn wait_until(
-        cond: *mut libc::pthread_cond_t,
-        lock: *mut libc::pthread_mutex_t,
-        deadline_ns: u64,
-    ) {
-        libc::pthread_cond_timedwait(cond, lock, &super::timespec_of(deadline_ns));
-    }
-
-    /// Apple's systems time a wait by an interval, as they have no clock to set on a condition
-    /// variable.
-    ///
-    /// # Safety
-    /// The calling thread holds `lock`.
-    #[cfg(target_vendor = "apple")]
-    unsafe fn wait_until(
-        cond: *mut libc::pthread_cond_t,
-        lock: *mut libc::pthread_mutex_t,
-        deadline_ns: u64,
-    ) {
-        let left = deadline_ns.saturating_sub(crate::monotonic_ns());
-        libc::pthread_cond_timedwait_relative_np(cond, lock, &super::timespec_of(left));
-    }
-
-    /// Make `cond` again, its timed waits on `CLOCK_MONOTONIC`, the clock `monotonic_ns` reads.
-    #[cfg(not(target_vendor = "apple"))]
-    unsafe fn on_the_monotonic_clock(cond: *mut libc::pthread_cond_t) {
-        let mut attr: libc::pthread_condattr_t = core::mem::zeroed();
-        libc::pthread_condattr_init(&mut attr);
-        libc::pthread_condattr_setclock(&mut attr, libc::CLOCK_MONOTONIC);
-        libc::pthread_cond_init(cond, &attr);
-        libc::pthread_condattr_destroy(&mut attr);
-    }
-
-    /// Apple's systems keep the statically made condition variable: their timed wait takes an
-    /// interval.
-    #[cfg(target_vendor = "apple")]
-    unsafe fn on_the_monotonic_clock(_cond: *mut libc::pthread_cond_t) {}
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        /// A word that no longer reads the value is not waited on, and one another thread changes
-        /// and wakes ends the wait: two threads hand one word to and fro, each asleep on it until
-        /// the other's turn ends, with no deadline. A word nothing changes is waited on until its
-        /// deadline. Turned red by a wait that does not read the word under the pair's lock, or a
-        /// wake that misses a thread asleep on the pair (either way a thread that never wakes).
-        #[test]
-        fn a_word_sleeps_on_its_pair_until_it_changes_and_is_woken() {
-            const TURNS: u32 = 100;
-            let word = &AtomicU32::new(0);
-            wait(word, 1, None);
-            let take_turns = move |first: u32| {
-                for turn in (first..TURNS).step_by(2) {
-                    loop {
-                        let now = word.load(Ordering::SeqCst);
-                        if now == turn {
-                            break;
-                        }
-                        wait(word, now, None);
-                    }
-                    word.store(turn + 1, Ordering::SeqCst);
-                    wake_one(word);
-                }
-            };
-            std::thread::scope(|threads| {
-                threads.spawn(move || take_turns(1));
-                take_turns(0);
-            });
-            assert_eq!(word.load(Ordering::SeqCst), TURNS, "every turn was taken");
-
-            let deadline = super::super::monotonic_ns() + 10_000_000;
-            while super::super::monotonic_ns() < deadline {
-                wait(word, TURNS, Some(deadline));
-            }
-        }
-    }
-}
+// Also a test's of every other host (`tests/system/files/pairs.rs`).
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+mod pairs;
 
 /// `CLOCK_REALTIME`: the seconds and nanoseconds since the Unix epoch, `None` before it.
 #[cfg(not(miri))]
@@ -685,14 +502,20 @@ mod cpus_tests {
     }
 }
 
+/// `us` microseconds as the `timespec` a sleep is asked for with, its seconds held to the largest a
+/// `time_t` holds.
+fn timespec_of_us(us: u64) -> libc::timespec {
+    libc::timespec {
+        tv_sec: libc::time_t::try_from(us / 1_000_000).unwrap_or(libc::time_t::MAX),
+        tv_nsec: (us % 1_000_000 * 1_000) as libc::c_long,
+    }
+}
+
 /// `nanosleep`, slept again for what is left when a signal cuts it short, as the standard
 /// library's sleep does. Out of line: the millisecond sleep is this body too.
 #[inline(never)]
 pub(crate) fn sleep_us(us: u64) {
-    let mut ask = libc::timespec {
-        tv_sec: libc::time_t::try_from(us / 1_000_000).unwrap_or(libc::time_t::MAX),
-        tv_nsec: (us % 1_000_000 * 1_000) as libc::c_long,
-    };
+    let mut ask = timespec_of_us(us);
     let mut left = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -874,4 +697,57 @@ pub(crate) fn resident_bytes(base: core::ptr::NonNull<u8>, bytes: usize) -> Opti
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub(crate) fn resident_bytes(_base: core::ptr::NonNull<u8>, _bytes: usize) -> Option<usize> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The seconds and the nanoseconds of a time.
+    fn parts(time: libc::timespec) -> (i128, i128) {
+        (time.tv_sec.into(), time.tv_nsec.into())
+    }
+
+    /// A wait's deadline and a sleep's length are handed to the system to the nanosecond, below a
+    /// second and past one. Turned red by a count read in a coarser unit, or one that drops the part
+    /// below a second or the whole seconds.
+    #[test]
+    fn a_time_is_handed_to_the_system_whole() {
+        for (ns, as_parts) in [
+            (0, (0, 0)),
+            (999, (0, 999)),
+            (300_000, (0, 300_000)),
+            (999_999_999, (0, 999_999_999)),
+            (1_300_000_007, (1, 300_000_007)),
+        ] {
+            assert_eq!(parts(timespec_of(ns)), as_parts, "{ns} ns");
+        }
+        for (us, as_parts) in [
+            (0, (0, 0)),
+            (1, (0, 1_000)),
+            (700, (0, 700_000)),
+            (999_999, (0, 999_999_000)),
+            (1_300_000, (1, 300_000_000)),
+        ] {
+            assert_eq!(parts(timespec_of_us(us)), as_parts, "{us} us");
+        }
+    }
+
+    /// Apple's wait is given the first microsecond not before its deadline, never the zero that
+    /// means no deadline, and a time past its count in parts. Turned red by a count rounded down or
+    /// to a millisecond, or one that lets a deadline already here read as none.
+    #[test]
+    fn a_wait_in_microseconds_ends_at_the_first_not_before_its_deadline() {
+        for (left_ns, us) in [
+            (0, 1),
+            (1, 1),
+            (1_000, 1),
+            (1_001, 2),
+            (300_000, 300),
+            (2_000_000, 2_000),
+            (u64::MAX, u32::MAX),
+        ] {
+            assert_eq!(timeout_us_of(left_ns), us, "{left_ns} ns left");
+        }
+    }
 }
