@@ -10606,6 +10606,9 @@ zenoh-session-rules capability has only restart.
 # (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`).
 zenoh-pico = "drop"
 
+[policy.basis]
+restart = "upstream: zenoh clears what it was rejoining when a fragment carries the First marker, before it asks whether the fragment follows it (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`)."
+
 [[policy]]
 id = "stale-sn-chain"
 kind = "choice"

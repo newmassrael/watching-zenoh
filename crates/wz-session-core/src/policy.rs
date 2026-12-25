@@ -1275,10 +1275,9 @@ mod tests {
         // drops it with the open message, a defect no session opens at unless it states it.
         for original in [Original::ZenohPico, Original::Zenoh, Original::ZenohC] {
             assert_eq!(original_default("fragment-first-after-gap", original), None);
-            assert!(
-                option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP").is_some()
-                    || SessionPolicy::of_original(original).fragment_first_after_gap()
-                        == FragmentFirstAfterGap::Restart,
+            assert_eq!(
+                SessionPolicy::of_original(original).fragment_first_after_gap(),
+                FragmentFirstAfterGap::DEFAULT,
                 "{}",
                 original.id()
             );
