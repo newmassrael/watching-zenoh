@@ -111,6 +111,15 @@ The kinds between them are `message-sent`, `message-detected` and `message-recei
 message, and those of the timers and the components. `octets` beside a line says which reads or writes
 of the link held the message, as the tap counts them.
 
+The lines after the first wait for the end because the pinned runtime gives its records with the
+result of a run (`crates/wz-conformance-run/src/execute.rs` @ `let result = TestCaseRun::new(`). A
+runtime that hands each record as it is written is given our sink there, and `lines`
+(`crates/wz-conformance-run/src/log.rs` @ `pub(crate) fn lines(`) becomes what the sink calls for one
+record, its counts kept between calls. One thing it must hold to: the runtime writes a
+`message-sent` before it gives the message to the adapter
+(`vendor/sce/backends/rust/runtime/src/test/run.rs` @ `self.trace(TestLogEvent::MessageSent {`), so the
+line waits for the adapter's `send` to return, or it has no `octets`.
+
 The **record** is what crossed the lower tester's ports, one line of canonical JSON of the schema
 `sce-test-trace.v1` (`Record::text`, `Record::parse`):
 

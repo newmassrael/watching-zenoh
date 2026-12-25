@@ -106,6 +106,51 @@ when = "The link stays idle for three of the implementation's leases."
 then = "The implementation sends KeepAlives, each no later than the lease divided by the PICS's T-KA-PER-LEASE after its last message, within the PIXIT's X-TIMER-TOLERANCE-MS."
 
 [[purpose]]
+id = "TP-KA-2"
+requirements = ["B-KA-1"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated a lease longer than the test case, and the UT requests nothing more."
+when = "The LT sends nothing more."
+then = "The LT reads a KeepAlive: a header byte of id 0x04 whose bits 6 and 5 are clear, with extensions only when Z is set. When it comes is what TP-KA-1 judges."
+
+[[purpose]]
+id = "TP-KA-3"
+requirements = ["B-KA-1", "B-EXT-3"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a KeepAlive, one with Z set and an extension of an id the base does not define, M clear, and then a Frame of the next sequence number with a Push on a/b."
+then = "The UT indicates the sample: the implementation read both KeepAlives, and neither took a sequence number."
+
+[[purpose]]
+id = "TP-CLOSE-1"
+requirements = ["B-CLOSE-3", "B-CLOSE-1", "B-CLOSE-2"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SESSION-CLOSE"]
+with = "A session of one link is established."
+when = "The UT closes the session."
+then = "The LT reads a Close of reason generic (0x00) whose bit 6 is clear, with S set or clear, and nothing after it on the link."
+
+[[purpose]]
+id = "TP-CLOSE-2"
+requirements = ["B-CLOSE-4", "B-CLOSE-3"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT", "SESSION-CLOSE"]
+with = "A session is established, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts three payloads on a/b with congestion control block, and closes the session as its next request."
+then = "The LT reads the three Pushes in the order of the puts, the last of them before the Close."
+
+[[purpose]]
+id = "TP-CLOSE-3"
+requirements = ["B-CLOSE-5"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session of one link is established."
+when = "The LT sends a Close of reason unresponsive (0x06) with S set, and keeps its end of the link open."
+then = "The implementation ends the link, and sends no Frame, Fragment or KeepAlive on it after the Close it read: a Close at most."
+
+[[purpose]]
 id = "TP-LEASE-1"
 requirements = ["B-LEASE-1"]
 configuration = "CF-UC-IUT-DIALS"

@@ -51,7 +51,7 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/crossimpl_links.py --file
       the record of the foreign witnesses (crossimpl_links.RECORD), in place: it adds the rows the
       tests give and an item takes out those of a test it retires.
-  python3 -I scripts/lib/cargo_locks.py --write
+  python3 -I scripts/lib/cargo_locks.py --write [LOCK ...] [--but LOCK ...]
       each lock that a manifest outside its workspace's directory moves (cargo_locks.locks), in place:
       an item that chooses a version writes it there.
   bash scripts/regen-codegen.sh, which runs the xtask's `regen`
@@ -372,10 +372,11 @@ def writes_of(run: str, read: Read, generated: Generated | None = None, locks: L
         return transport_models_writes(read(Path(TRANSPORT_MODELS)))
     if run.strip() == REGEN_RUN:
         return regen_writes(read(Path("scripts/regen-codegen.sh")), read(Path("xtask/src/main.rs")))
-    if run.strip() == LOCKS_RUN:
+    asked = cargo_locks.parts(run)
+    if asked is not None:
         if locks is None:
             raise Unreadable("the locks of the tree were not read, so which of them the landing writes cannot be")
-        return writes([(path, IN_PLACE) for path in locks()])
+        return writes([(path, IN_PLACE) for path in cargo_locks.chosen(locks(), *asked)])
     if run.strip() == GENERATE_RUN:
         if generated is None:
             raise Unreadable("the generated files of the tree were not read, so what the generator writes cannot be")
@@ -776,6 +777,10 @@ def selftest() -> int:
     found = check(lock_bx, read, [], locks=lambda: ["a/Cargo.lock", "b/Cargo.lock"])
     expect("a lock the landing writes and no output names is a finding",
            found == ["[actions.l] outputs: its code writes 'b/Cargo.lock' and no output names it"], found)
+    # Red if an action that writes one lock is held to all of them: xtask's is an action's of its own.
+    found = check(lock_bx.replace(LOCKS_RUN, LOCKS_RUN + " a/Cargo.lock"), read, [],
+                  locks=lambda: ["a/Cargo.lock", "b/Cargo.lock"])
+    expect("an action that names the lock it writes is held to that one", found == [], found)
     # Red if a lock is read as the landing's whole: an item writes the version it chooses in it.
     found = check(lock_bx.partition("[land.merge.d]")[0], read, [], locks=lambda: ["a/Cargo.lock"])
     expect("a lock no merge driver takes is refused", len(found) == 1 and "in place" in found[0], found)
