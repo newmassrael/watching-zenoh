@@ -25,7 +25,7 @@ use wz_integration_tests::common::{
     wz_ap_demo_binary, zenoh_core_example_binary, RelayFault,
 };
 use wz_integration_tests::fragment_ext::{fragment_ext_present, EXT_ID_FIRST, EXT_MID_MASK};
-use wz_integration_tests::wire_tap::{synthesise_packets, Side};
+use wz_integration_tests::wire_tap::{recorded_capture, Side};
 use zenoh::{Config, Wait};
 
 /// Upstream's budget for a droppable message of several fragments,
@@ -52,15 +52,6 @@ const PAYLOAD_LEN: usize = 56 * 1024;
 
 /// How long a run waits for the wire it is named for before it gives up.
 const STALL: Duration = Duration::from_secs(20);
-
-/// The second an anonymised capture starts at (`scripts/lib/capture_anonymise.py`,
-/// `REBASE_EPOCH`): the addresses here are loopback's and the payload the publisher's own, so with
-/// this the capture is written as the anonymiser leaves it.
-const CAPTURE_EPOCH: u32 = 1_767_225_600;
-
-/// The endpoints written into the captures: the real ones are ephemeral.
-const DIALER_PORT: u16 = 40000;
-const ROUTER_PORT: u16 = 7447;
 
 /// What one side wrote at once: a batch behind its two length bytes.
 type Segment = (Side, Vec<u8>);
@@ -175,22 +166,13 @@ fn record(arm: &Arm) -> Result<Vec<Segment>, String> {
     }
 }
 
-fn pcap(wire: &[Segment]) -> Vec<u8> {
-    let packets = synthesise_packets(wire, DIALER_PORT, ROUTER_PORT);
-    let rows: Vec<(u32, u32, &[u8])> = packets
-        .iter()
-        .map(|(_, at, frame)| (CAPTURE_EPOCH, *at, frame.as_slice()))
-        .collect();
-    wz_capture::pcap::write(wz_capture::link::LINKTYPE_ETHERNET, &rows)
-}
-
 fn main() -> ExitCode {
     let mut code = ExitCode::SUCCESS;
     for arm in &ARMS {
         let path = wz_codegen_build::data_dir("captures/upstream").join(arm.file);
         match record(arm) {
             Ok(wire) => {
-                std::fs::write(&path, pcap(&wire)).expect("the capture is written");
+                std::fs::write(&path, recorded_capture(&wire)).expect("the capture is written");
                 println!("{}: {} packets", path.display(), wire.len());
             }
             Err(why) => {
