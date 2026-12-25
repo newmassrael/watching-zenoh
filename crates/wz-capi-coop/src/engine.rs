@@ -116,7 +116,7 @@ use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
     kind, DeclaredEntity, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, Going,
     InterestKind, KeyGoes, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle,
-    MatchingOn, Plane, Retracting, RowCallbacks, SessionTables, StaleWord, Undone,
+    MatchingOn, OwnIds, Plane, Retracting, RowCallbacks, SessionTables, StaleWord, Undone,
     WriteFilterHandle, RETIRES, WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
@@ -6850,32 +6850,6 @@ fn hosted_as<C>(ask: &ListenerAsk<C>) -> Option<(Locality, router_role::HostAs)>
     }
 }
 
-/// The ids a key expression declaration of the session's own may take: none a dictionary of shared
-/// key ids names, whose id names its key in this session's space too. One type for every door that
-/// declares, so the tables' key step is one body whichever asks it.
-#[derive(Clone, Copy)]
-struct OwnIds<'a> {
-    #[cfg(feature = "shared-key-ids")]
-    shared: Option<&'a SharedKeyIds>,
-    #[cfg(not(feature = "shared-key-ids"))]
-    shared: core::marker::PhantomData<&'a ()>,
-}
-
-impl wz_session_core::session_tables::KeyIdRule for OwnIds<'_> {
-    fn admits(&self, id: ExprId) -> bool {
-        #[cfg(feature = "shared-key-ids")]
-        {
-            self.shared
-                .is_none_or(|ids| ids.next_free_id(id) == Some(id))
-        }
-        #[cfg(not(feature = "shared-key-ids"))]
-        {
-            let _ = id;
-            true
-        }
-    }
-}
-
 /// Run `decide`, a declaration's decision, in a frame of its own, which has returned before any
 /// face is told what it decided: the telling, the deepest of a declaration's calls, then stands on
 /// the few words the decision answers and not on what it was worked out in. Where each change is
@@ -6898,12 +6872,10 @@ fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     core: &mut EngineState<L, C, Abi>,
     step: impl FnOnce(&mut CoopTables<Abi>, OwnIds<'_>, TakeSide<'_, C, L, Abi>) -> R,
 ) -> R {
-    let ids = OwnIds {
-        #[cfg(feature = "shared-key-ids")]
-        shared: core.key_ids.as_ref(),
-        #[cfg(not(feature = "shared-key-ids"))]
-        shared: core::marker::PhantomData,
-    };
+    #[cfg(feature = "shared-key-ids")]
+    let ids = OwnIds::beside(core.key_ids.as_deref());
+    #[cfg(not(feature = "shared-key-ids"))]
+    let ids = OwnIds::any();
     let side = TakeSide {
         faces: &core.faces,
         #[cfg(feature = "open-plan")]

@@ -5227,12 +5227,15 @@ cite = ["`zenoh/src/api/session.rs` @ `pub(crate) queries: HashMap<RequestId, Qu
 id = "LINK_NOTED_REQUESTS"
 kconfig = "WZ_LIMIT_LINK_NOTED_REQUESTS"
 kind = "parameter"
-range = [1, 4294967295]
+range = [1, 1024]
+on_heap = "capacity"
 default = 16
-storage = "quota"
+storage = "both"
 scope = "link"
 binding_heap = "open"
 binding_fixed = "open"
+# Each link holds the build's number of rows in place, eight bytes a query, so a query is noted and
+# a link is taken with no memory of the heap; a session's value is how many of them its links use.
 read = "snapshot"
 # `wire` is none: a reply whose request's key form was let go names its key in the link's own form,
 # which the peer reads as it reads any reply.
@@ -5242,7 +5245,8 @@ How many queries a peer sent over one link the node remembers the key form of
 at once, so that its replies name the key as the query did, when the link names
 keys by the shared key ids. A query never ended gives way to the newest, so a
 peer cannot grow the table. It sizes a memory, not a bound: a query past it is
-still answered.
+still answered. A link holds the memory from its making, eight bytes a query; a
+run-time document may only lower the build's value.
 '''
 
 [limit.pico]

@@ -17,9 +17,9 @@
 //!
 //! # The rules it states once
 //!
-//! * An id the dictionary holds is reserved in this node's own space: the node declares no key
-//!   expression under it (`KeyIds::next_free_id`), so an `M=0` id the dictionary holds cannot
-//!   name anything else.
+//! * An id the dictionary holds names its key in this node's own space too: the node declares
+//!   that key under it and no other (`session_tables::OwnIds`), so an `M=0` id the dictionary
+//!   holds cannot name anything else.
 //! * A receiver reads an id in the space its `M` bit names first, as it does without the
 //!   dictionary, and in the dictionary only when that space does not hold it
 //!   (`MappingSpaces::with_shared` in `wireexpr_resolve`). A peer's own declaration of an id is
@@ -71,6 +71,8 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt;
 
+#[cfg(feature = "shared-key-ids")]
+use crate::caps;
 #[cfg(feature = "shared-key-ids")]
 use crate::json5::number_as_u64;
 use crate::json5::Json5Value;
@@ -478,26 +480,20 @@ impl KeyIds {
             .map(|entry| entry.id)
     }
 
-    /// Whether `id` is one of the dictionary's, and so not one this node may declare a key
+    /// Whether `id` is one of the dictionary's, and so not one this node may declare another key
     /// expression under.
     pub fn reserves(&self, id: ExprId) -> bool {
         self.key_of(id).is_some()
     }
 
-    /// The first id from `from` on that the dictionary does not hold: the id a node that holds
-    /// the dictionary declares its next key expression under. `None` when `from` is 0 (a spent
-    /// counter) or every id from it on is the dictionary's.
-    pub fn next_free_id(&self, from: ExprId) -> Option<ExprId> {
-        let mut id = from;
-        loop {
-            if id == 0 {
-                return None;
-            }
-            if !self.reserves(id) {
-                return Some(id);
-            }
-            id = id.checked_add(1)?;
-        }
+    /// `next`, or the id after the dictionary's largest where `next` is not past it: every id from
+    /// there on is no entry's. `next` itself where the dictionary holds the last id there is.
+    pub(crate) fn past(&self, next: ExprId) -> ExprId {
+        let after = self
+            .entries
+            .last()
+            .and_then(|entry| entry.id.checked_add(1));
+        after.map_or(next, |after| after.max(next))
     }
 
     /// The longest entry that covers a prefix of `key` up to one of its `/`, and the rest of the
@@ -1204,13 +1200,39 @@ pub fn form_in_domain(form: KeyWireForm) -> bool {
         && (form != KeyWireForm::OnUse || cfg!(feature = "keyexpr-declare-on-use"))
 }
 
-/// The key form a request arrived under, kept until its `Final` for the replies that mirror it.
+/// The key form a request arrived under, kept until its `Final` for the replies that mirror it, in
+/// eight bytes and no memory of the heap.
 #[cfg(feature = "shared-key-ids")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 struct NotedRequest {
+    rid: crate::wire_id::RequestId,
     id: ExprId,
-    suffix: Option<String>,
-    sender_mapping: bool,
+    /// The request's mapping bit in bit 0, and [`Self::mark`] of the rest of its key above it. A
+    /// reply names its key by the id and the reply's own rest, so a rest of another text under
+    /// the same mark is still named whole, and only in the shorter form.
+    form: u16,
+}
+
+#[cfg(feature = "shared-key-ids")]
+const _: () = assert!(core::mem::size_of::<NotedRequest>() == 8);
+
+#[cfg(feature = "shared-key-ids")]
+impl NotedRequest {
+    /// A row no query is noted in, read by nothing.
+    const NONE: Self = Self {
+        rid: 0,
+        id: 0,
+        form: 0,
+    };
+
+    /// Fifteen bits of FNV-1a over `rest`, in the place [`Self::form`] keeps them.
+    fn mark(rest: &str) -> u16 {
+        let hash = rest.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+        let [a, b, c, d] = hash.to_le_bytes();
+        u16::from_le_bytes([a ^ c, b ^ d]) & !1
+    }
 }
 
 /// What one link knows of the key ids: the link's key-wire form, and, in a build with the
@@ -1221,17 +1243,16 @@ pub struct LinkKeys {
     #[cfg(feature = "shared-key-ids")]
     ids: Option<SharedKeyIds>,
     form: KeyWireForm,
+    /// The queries kept, the oldest first: the first `noted` rows.
     #[cfg(feature = "shared-key-ids")]
-    requests: Vec<(crate::wire_id::RequestId, NotedRequest)>,
+    requests: [NotedRequest; caps::LINK_NOTED_REQUESTS],
+    #[cfg(feature = "shared-key-ids")]
+    noted: u16,
     /// How many queries the link remembers the key form of at once: a query that is never ended
     /// gives way to the newest, so a peer cannot grow the table. The peer's queries, not this
     /// node's, so a limit of its own and not `MAX_PENDING_QUERIES`.
     #[cfg(feature = "shared-key-ids")]
-    noted_requests: usize,
-    /// The ids of this node's declarations the link was not sent
-    /// ([`Self::withholds_declaration`]), whose retractions it is not sent either.
-    #[cfg(feature = "shared-key-ids")]
-    withheld: Vec<ExprId>,
+    noted_requests: u16,
     /// Under the `south-on-interest` value of `key-declaration-demand`, on a link of the
     /// `declared` form ([`Self::on_interest`]): the Interests in key expressions its peer holds.
     #[cfg(feature = "keyexpr-declare-on-interest")]
@@ -1275,11 +1296,11 @@ impl LinkKeys {
             ids: None,
             form,
             #[cfg(feature = "shared-key-ids")]
-            requests: Vec::new(),
+            requests: [NotedRequest::NONE; caps::LINK_NOTED_REQUESTS],
+            #[cfg(feature = "shared-key-ids")]
+            noted: 0,
             #[cfg(feature = "shared-key-ids")]
             noted_requests: 1,
-            #[cfg(feature = "shared-key-ids")]
-            withheld: Vec::new(),
             #[cfg(feature = "keyexpr-declare-on-interest")]
             asked: None,
         }
@@ -1287,18 +1308,15 @@ impl LinkKeys {
 
     /// A link that holds `ids`, names keys as `form` says, and remembers the key form of at most
     /// `noted_requests` queries, the session's `LINK_NOTED_REQUESTS`
-    /// ([`crate::limits::SessionLimits::link_noted_requests`]). `0` is read as 1, the least the
-    /// declaration's range allows.
+    /// ([`crate::limits::SessionLimits::link_noted_requests`]), which its domain holds to the
+    /// rows of the build. A count outside the domain is read as the nearest inside it.
     #[cfg(feature = "shared-key-ids")]
     pub fn new(ids: Option<SharedKeyIds>, form: KeyWireForm, noted_requests: usize) -> Self {
+        let kept = noted_requests.clamp(1, caps::LINK_NOTED_REQUESTS);
         Self {
             ids,
-            form,
-            requests: Vec::new(),
-            noted_requests: noted_requests.max(1),
-            withheld: Vec::new(),
-            #[cfg(feature = "keyexpr-declare-on-interest")]
-            asked: None,
+            noted_requests: u16::try_from(kept).unwrap_or(u16::MAX),
+            ..Self::of_form(form)
         }
     }
 
@@ -1369,42 +1387,32 @@ impl LinkKeys {
 
     /// Whether this node's declaration of `key` as `id` is withheld from the link, to a peer
     /// that `peer_is_router` says it announced itself as: under `shared`, to a peer that is no
-    /// router, a key the dictionary holds is named by the dictionary alone, which both ends hold,
-    /// so a declaration of it would name nothing the link sends. Kept when withheld, so its
-    /// retraction is withheld too ([`Self::withholds_retraction`]); an id declared again is judged
-    /// by that declaration, as a retraction the link never sent leaves the id behind. A key the
-    /// dictionary does not hold, another form and a router are declared as upstream declares.
+    /// router, a key declared under the dictionary's own id for it, which both ends hold, so the
+    /// declaration would tell the peer nothing. A key the dictionary does not hold, a second
+    /// declaration of one it holds, which stands under an id of the node's, another form and a
+    /// router are declared as upstream declares.
     #[cfg(feature = "shared-key-ids")]
-    pub fn withholds_declaration(&mut self, id: ExprId, key: &str, peer_is_router: bool) -> bool {
-        let by_dictionary = self.form() == KeyWireForm::Shared
-            && !peer_is_router
-            && self
-                .ids
-                .as_deref()
-                .is_some_and(|ids| ids.id_of(key).is_some());
-        let held = self.withheld.iter().position(|withheld| *withheld == id);
-        match (by_dictionary, held) {
-            (true, None) => self.withheld.push(id),
-            (false, Some(at)) => {
-                self.withheld.swap_remove(at);
-            }
-            _ => {}
-        }
-        by_dictionary
+    pub fn withholds_declaration(&self, id: ExprId, key: &str, peer_is_router: bool) -> bool {
+        self.names_by_ids(peer_is_router)
+            .is_some_and(|ids| ids.key_of(id) == Some(key))
     }
 
     /// Whether the retraction of this node's declaration `id` is withheld from the link: its
-    /// declaration was ([`Self::withholds_declaration`]). Forgotten as it is answered, so an id
-    /// a later declaration takes again is judged by that declaration.
+    /// declaration was ([`Self::withholds_declaration`]), which the id alone says, as a node
+    /// declares no key but the dictionary's under an id of the dictionary
+    /// ([`crate::session_tables::OwnIds`]).
     #[cfg(feature = "shared-key-ids")]
-    pub fn withholds_retraction(&mut self, id: ExprId) -> bool {
-        match self.withheld.iter().position(|held| *held == id) {
-            Some(at) => {
-                self.withheld.swap_remove(at);
-                true
-            }
-            None => false,
-        }
+    pub fn withholds_retraction(&self, id: ExprId, peer_is_router: bool) -> bool {
+        self.names_by_ids(peer_is_router)
+            .is_some_and(|ids| ids.reserves(id))
+    }
+
+    /// The dictionary, where the link names keys by its ids to a peer that `peer_is_router` says
+    /// it announced itself as: under `shared`, to a peer that is no router.
+    #[cfg(feature = "shared-key-ids")]
+    fn names_by_ids(&self, peer_is_router: bool) -> Option<&KeyIds> {
+        let names = self.form() == KeyWireForm::Shared && !peer_is_router;
+        self.ids.as_deref().filter(|_| names)
     }
 
     /// The dictionary, when the link holds one.
@@ -1472,24 +1480,42 @@ impl LinkKeys {
         sender_mapping: bool,
         peer_is_router: bool,
     ) {
-        if self.form() != KeyWireForm::Shared || peer_is_router || id == 0 {
+        let named = self.names_by_ids(peer_is_router);
+        if !named.is_some_and(|ids| ids.reserves(id)) {
             return;
         }
-        if !self.ids.as_deref().is_some_and(|ids| ids.reserves(id)) {
-            return;
+        self.forget_request(rid);
+        if self.noted >= self.noted_requests {
+            self.let_go_of(0);
         }
-        self.requests.retain(|(noted, _)| *noted != rid);
-        if self.requests.len() >= self.noted_requests {
-            self.requests.remove(0);
-        }
-        self.requests.push((
-            rid,
-            NotedRequest {
+        if let Some(row) = self.requests.get_mut(usize::from(self.noted)) {
+            *row = NotedRequest {
+                rid,
                 id,
-                suffix: suffix.map(String::from),
-                sender_mapping,
-            },
-        ));
+                form: NotedRequest::mark(suffix.unwrap_or("")) | u16::from(sender_mapping),
+            };
+            self.noted = self.noted.saturating_add(1);
+        }
+    }
+
+    /// The queries kept, the oldest first.
+    #[cfg(feature = "shared-key-ids")]
+    fn kept(&self) -> &[NotedRequest] {
+        self.requests.get(..usize::from(self.noted)).unwrap_or(&[])
+    }
+
+    /// Let go of the query kept at `at`: those kept after it move up, so the oldest stays first.
+    #[cfg(feature = "shared-key-ids")]
+    fn let_go_of(&mut self, at: usize) {
+        let kept = usize::from(self.noted);
+        if let Some(from) = self
+            .requests
+            .get_mut(at..kept)
+            .filter(|from| !from.is_empty())
+        {
+            from.rotate_left(1);
+            self.noted = self.noted.saturating_sub(1);
+        }
     }
 
     /// How a reply on `reply` to the request `rid` names its key: mirrored ([`reply_key`]) when
@@ -1500,23 +1526,20 @@ impl LinkKeys {
         let Some(ids) = self.ids.as_deref() else {
             return ReplyKey::Literal;
         };
-        let Some((_, noted)) = self.requests.iter().find(|(kept, _)| *kept == rid) else {
+        let Some(noted) = self.kept().iter().find(|kept| kept.rid == rid) else {
             return ReplyKey::Literal;
         };
-        let Some(base) = ids.key_of(noted.id) else {
+        let rest = ids
+            .key_of(noted.id)
+            .and_then(|base| reply.strip_prefix(base))
+            .filter(|rest| NotedRequest::mark(rest) == noted.form & !1);
+        let Some(rest) = rest else {
             return ReplyKey::Literal;
         };
-        let rest = noted.suffix.as_deref().unwrap_or("");
-        let named = reply.len() == base.len().saturating_add(rest.len())
-            && reply.starts_with(base)
-            && reply.ends_with(rest);
-        if !named {
-            return ReplyKey::Literal;
-        }
         let request = RequestKey {
             id: noted.id,
-            suffix: noted.suffix.as_deref(),
-            sender_mapping: noted.sender_mapping,
+            suffix: Some(rest),
+            sender_mapping: noted.form & 1 != 0,
         };
         reply_key(self.form, request, reply, reply)
     }
@@ -1524,7 +1547,9 @@ impl LinkKeys {
     /// The request `rid` is ended: its key form is not kept any more.
     #[cfg(feature = "shared-key-ids")]
     pub fn forget_request(&mut self, rid: crate::wire_id::RequestId) {
-        self.requests.retain(|(noted, _)| *noted != rid);
+        if let Some(at) = self.kept().iter().position(|kept| kept.rid == rid) {
+            self.let_go_of(at);
+        }
     }
 }
 
@@ -1720,19 +1745,12 @@ mod tests {
     }
 
     #[test]
-    fn a_node_declares_under_no_id_of_the_dictionary() {
-        let ids = KeyIds::new([(1, "lab/a"), (2, "lab/b"), (4, "lab/c")]).expect("valid");
-        assert_eq!(ids.next_free_id(1), Some(3));
-        assert_eq!(ids.next_free_id(3), Some(3));
-        assert_eq!(ids.next_free_id(4), Some(5));
-        assert_eq!(ids.next_free_id(0), None, "a spent counter stays spent");
-        let top = KeyIds::new([(u16::MAX, "lab/top")]).expect("valid");
-        assert_eq!(
-            top.next_free_id(u16::MAX),
-            None,
-            "no id is left past the last"
-        );
-        assert_eq!(top.next_free_id(u16::MAX - 1), Some(u16::MAX - 1));
+    fn the_first_id_past_the_dictionary_is_the_one_after_its_largest() {
+        let ids = KeyIds::new([(4, "lab/c"), (1, "lab/a"), (2, "lab/b")]).expect("valid");
+        assert_eq!([1, 3, 4].map(|next| ids.past(next)), [5; 3]);
+        assert_eq!([5, 9].map(|next| ids.past(next)), [5, 9], "past it already");
+        let top = KeyIds::new([(ExprId::MAX, "lab/top")]).expect("valid");
+        assert_eq!(top.past(7), 7, "no id is past the last there is");
     }
 
     #[test]
@@ -2264,50 +2282,39 @@ mod link_keys_tests {
     }
 
     /// Under `shared`, to a peer that is no router, the declaration of a key the dictionary holds
-    /// is withheld, and so is its retraction, once; a key outside the dictionary, a router, and the
-    /// declared and literal forms are declared. Turned red by a key outside the dictionary
-    /// withheld, by a router or another form withheld, or by a retraction withheld that was
-    /// declared.
+    /// is withheld under the dictionary's own id, and so is its retraction, which the id alone
+    /// says; a key outside the dictionary, one it holds declared under another id, a router, and
+    /// the declared and literal forms are declared and retracted. Turned red by a declaration
+    /// withheld whose retraction is not, or the other way round, or by a router or another form
+    /// withheld.
     #[test]
     fn only_a_dictionary_keys_declaration_on_a_shared_link_to_no_router_is_withheld() {
-        let mut shared = LinkKeys::new(Some(dictionary()), KeyWireForm::Shared, NOTED);
-        assert!(shared.withholds_declaration(3, "lab/rig/alpha", false));
-        assert!(
-            !shared.withholds_declaration(4, "lab/mark", false),
-            "a key outside the dictionary is declared"
-        );
-        assert!(
-            !shared.withholds_declaration(5, "lab/rig/alpha/x", false),
-            "a key the dictionary covers a prefix of is declared"
-        );
-        assert!(
-            !shared.withholds_declaration(6, "lab/rig", true),
-            "a router is declared every key"
-        );
-        assert!(
-            shared.withholds_retraction(3),
-            "the withheld one's retraction"
-        );
-        assert!(
-            !shared.withholds_retraction(3),
-            "answered once: the id is judged anew by its next declaration"
-        );
-        for declared in [4, 5, 6, 9] {
-            assert!(!shared.withholds_retraction(declared), "id {declared}");
+        let shared = LinkKeys::new(Some(dictionary()), KeyWireForm::Shared, NOTED);
+        for (id, key) in [(40, "lab/rig"), (41, "lab/rig/alpha")] {
+            assert!(shared.withholds_declaration(id, key, false), "{key}");
+            assert!(shared.withholds_retraction(id, false), "{key}");
+            assert!(
+                !shared.withholds_declaration(id, key, true),
+                "a router is declared every key"
+            );
+            assert!(!shared.withholds_retraction(id, true), "and told it went");
+        }
+        for (id, key, why) in [
+            (42, "lab/mark", "a key outside the dictionary"),
+            (43, "lab/rig/alpha/x", "a key it covers a prefix of"),
+            (44, "lab/rig", "a second declaration of its key"),
+        ] {
+            assert!(!shared.withholds_declaration(id, key, false), "{why}");
+            assert!(!shared.withholds_retraction(id, false), "{why}");
         }
         for form in [KeyWireForm::Declared, KeyWireForm::Literal] {
-            let mut other = LinkKeys::new(Some(dictionary()), form, NOTED);
-            assert!(!other.withholds_declaration(3, "lab/rig/alpha", false));
-            assert!(!other.withholds_retraction(3));
+            let other = LinkKeys::new(Some(dictionary()), form, NOTED);
+            assert!(!other.withholds_declaration(41, "lab/rig/alpha", false));
+            assert!(!other.withholds_retraction(41, false));
         }
-        let mut without = LinkKeys::new(None, KeyWireForm::Declared, NOTED);
-        assert!(!without.withholds_declaration(3, "lab/rig/alpha", false));
-
-        // An id whose retraction the link never sent, declared again for a key outside the
-        // dictionary, is retracted.
-        assert!(shared.withholds_declaration(7, "lab/rig", false));
-        assert!(!shared.withholds_declaration(7, "lab/mark", false));
-        assert!(!shared.withholds_retraction(7), "declared, so retracted");
+        let without = LinkKeys::new(None, KeyWireForm::Declared, NOTED);
+        assert!(!without.withholds_declaration(41, "lab/rig/alpha", false));
+        assert!(!without.withholds_retraction(41, false));
     }
 
     #[test]
@@ -2326,6 +2333,16 @@ mod link_keys_tests {
             keys.reply_key(7, "lab/rig/delta"),
             ReplyKey::Literal,
             "a reply on another key"
+        );
+        assert_eq!(
+            keys.reply_key(7, "lab/rig"),
+            ReplyKey::Literal,
+            "a reply on the entry alone"
+        );
+        assert_eq!(
+            keys.reply_key(7, "lab"),
+            ReplyKey::Literal,
+            "a reply on a key the entry is no prefix of"
         );
         assert_eq!(
             keys.reply_key(8, "lab/rig/gamma"),
@@ -2374,6 +2391,41 @@ mod link_keys_tests {
         for rid in 1..=3 {
             assert_ne!(keys.reply_key(rid, "lab/rig/alpha"), ReplyKey::Literal);
         }
+    }
+
+    /// A query that ends leaves the others kept in the order they came, and one noted again is the
+    /// newest and named by its last form. Turned red by a row let go of that takes a kept one with
+    /// it, or by a query kept twice.
+    #[test]
+    fn an_ended_query_leaves_the_others_kept_oldest_first() {
+        let mut keys = LinkKeys::new(Some(dictionary()), KeyWireForm::Shared, 3);
+        let kept = |keys: &LinkKeys| {
+            (1..=6)
+                .filter(|rid| keys.reply_key(*rid, "lab/rig/alpha") != ReplyKey::Literal)
+                .collect::<Vec<_>>()
+        };
+        for rid in 1..=3 {
+            keys.note_request(rid, 41, None, true, false);
+        }
+        keys.forget_request(2);
+        keys.forget_request(9);
+        assert_eq!(kept(&keys), [1, 3]);
+        keys.note_request(4, 41, None, true, false);
+        assert_eq!(kept(&keys), [1, 3, 4], "in the place left");
+        keys.note_request(1, 40, Some("/alpha"), true, false);
+        assert_eq!(
+            keys.reply_key(1, "lab/rig/alpha"),
+            ReplyKey::Mirrored {
+                id: 40,
+                suffix: Some("/alpha"),
+                sender_mapping: false
+            },
+            "noted again, in its last form"
+        );
+        keys.note_request(5, 41, None, true, false);
+        assert_eq!(kept(&keys), [1, 4, 5], "3 was the oldest");
+        keys.note_request(6, 41, None, true, false);
+        assert_eq!(kept(&keys), [1, 5, 6]);
     }
 
     #[test]

@@ -1415,6 +1415,58 @@ fn a_key_expression_ids_rows_are_searched_only_once_ids_are_minted_again() {
     assert_eq!(declares("e"), (first + 1, 4), "every id from here on");
 }
 
+/// Beside a dictionary of shared key ids a key it holds is declared under its own id there, once,
+/// and any other key under none of its: from past its largest, with no look at each id below, and
+/// under the ids it leaves out only once the count went round. Turned red by a key of the
+/// dictionary under another id, by another key under an id of it, or by an id below its largest
+/// never handed out.
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_key_of_the_dictionary_is_declared_under_its_id_and_others_past_them() {
+    let ids = crate::shared_key_ids::KeyIds::new([(1, "lab/a"), (3, "lab/b")]).expect("valid");
+    let mut tables = of_build::<Calls>();
+    let mut declare = |key: &str, apart: bool| {
+        tables
+            .declare_keyexpr_where(key, apart, OwnIds::beside(Some(&ids)))
+            .map(|declared| (declared.id, declared.new))
+    };
+    assert_eq!(declare("lab/b", false), Ok((3, true)));
+    assert_eq!(declare("lab/b", false), Ok((3, false)), "held once more");
+    assert_eq!(
+        declare("lab/b", true),
+        Ok((4, true)),
+        "a declaration apart is not the dictionary's: its id is held"
+    );
+    assert_eq!(declare("lab/x", false), Ok((5, true)));
+    tables.expr_ids_from(ExprId::MAX);
+    let mut declare = |key: &str| {
+        tables
+            .declare_keyexpr_where(key, false, OwnIds::beside(Some(&ids)))
+            .map(|declared| declared.id)
+    };
+    assert_eq!(declare("lab/y"), Ok(ExprId::MAX));
+    assert_eq!(declare("lab/z"), Ok(2), "the id the dictionary leaves out");
+    assert_eq!(
+        declare("lab/w"),
+        Ok(6),
+        "past the dictionary's and the held"
+    );
+    assert_eq!(declare("lab/a"), Ok(1), "its own id, still free");
+
+    let top = crate::shared_key_ids::KeyIds::new([(ExprId::MAX, "lab/top")]).expect("valid");
+    let mut tables = of_build::<Calls>();
+    let mut declare = |key: &str| {
+        tables
+            .declare_keyexpr_where(key, false, OwnIds::beside(Some(&top)))
+            .map(|declared| declared.id)
+    };
+    assert_eq!(declare("lab/x"), Ok(1), "no id is past the last there is");
+    assert_eq!(declare("lab/top"), Ok(ExprId::MAX));
+    let mut tables = of_build::<Calls>();
+    let none = tables.declare_keyexpr_where("lab/top", false, OwnIds::any());
+    assert_eq!(none.map(|declared| declared.id), Ok(1), "CONTROL");
+}
+
 #[test]
 fn a_key_expression_id_skips_one_still_declared() {
     let mut tables = of_build::<Calls>();
