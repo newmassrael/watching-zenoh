@@ -37,8 +37,6 @@ keyed by, so a manual kept elsewhere reads them at the commit it pins.
   it runs on itself, a tool of its own, the landing that took a change in, its own record of the ABI,
   or the library's own tests and their files: a program's author has the package, not the runs
   that judged it;
-- no comment of a package header names, in the text a package of one threading arm holds, the other
-  arm (capi_headers.arm_findings): a sentence of one arm stands between that arm's marks;
 - the register reads;
 - the export holds to its committed schema, and the schema to its version: its digest is the one
   'deploy/capi-reference-versions.json' recorded for that version, and every version recorded at
@@ -2161,7 +2159,6 @@ def reference_check(root: Path, base_versions: str | None) -> tuple[dict, list[s
     """What '--check' judges with no manual: the export and its findings, the export held to its
     schema, and the schema's version."""
     doc, findings = export_document(root)
-    findings += capi_headers.arm_findings(root)
     findings += bundle_vocabulary_findings(root)
     findings += schema_version_findings(root, base_versions)
     try:
@@ -2436,9 +2433,6 @@ FIXTURE_DECL = ("[[limit]]\nid = \"MAX_A\"\nkconfig = \"WZ_LIMIT_MAX_A\"\nkind =
 FIXTURE_BUNDLE_CRATE = CRATES / "wz-x"
 FIXTURE_BUNDLE_HEADER = ("/* x.h -- the functions of library x. */\n"
                          "int x_door_count(void); /* How many, on a link of the L2 kind. */\n")
-# The sources of the ABI: a function the builds of each threading arm alone have.
-FIXTURE_ABI = ('#[cfg(feature = "multi-thread")]\n#[no_mangle]\npub unsafe extern "C" fn zp_start(a: u8) {}\n'
-               '#[cfg(not(feature = "multi-thread"))]\n#[no_mangle]\npub unsafe extern "C" fn zp_spin(a: u8) {}\n')
 # A header of the zenoh-c ABI's library.
 FIXTURE_C_HEADER = "/* c.h -- the functions of the zenoh-c ABI's library. */\nint zc_count(void);\n"
 FIXTURE_KO_USE = "# 사용하기\n\n시험용 라이브러리를 사용할 때 읽습니다.\n\n## 단계\n\n- 하나\n- 둘\n"
@@ -2463,7 +2457,6 @@ def lay_fixture(root: Path) -> None:
     put(root / FIXTURE_BUNDLE_CRATE / "Cargo.toml", '[package]\nversion = "1.0.0"\nname = "wz-x"\n\n[lib]\nname = "x"\n')
     put(root / FIXTURE_BUNDLE_CRATE / "include" / "x.h", FIXTURE_BUNDLE_HEADER)
     put(root / abi_register.CAPI_C.headers / "c.h", FIXTURE_C_HEADER)
-    put(root / capi_headers.ABI_SOURCES / "session.rs", FIXTURE_ABI)
     put(root / WORKSPACE_MANIFEST, '[workspace.package]\nversion = "9.8.7"\n')
     schema_text = (ROOT / REFERENCE_SCHEMA).read_text(encoding="utf-8")
     put(root / REFERENCE_SCHEMA, schema_text)
@@ -2847,14 +2840,8 @@ def selftest() -> int:
                    handle.doc.startswith("A handle, opaque.\nMulti-threaded: m.\nSingle-threaded: s, by zp_spin.\n"),
                    handle.doc)
             expect("a line past a mark is the header's own", handle.line == under, (handle.line, under))
-            expect("a sentence of each arm in its block is no finding", reference_check(root, None)[1] == [],
+            expect("a header with a block of each arm is no finding", reference_check(root, None)[1] == [],
                    reference_check(root, None)[1])
-            put(a_path, FIXTURE_A)
-            found = reference_with(a_path, armed.replace("/* How a thing is driven. */",
-                                                         "/* How a thing is driven: by zp_spin. */"))
-            expect("a comment in no block that names a function of one arm is a finding at its line",
-                   has(found, f"zext/a.h:{armed.split(chr(10)).index('/* How a thing is driven. */') + 1}: ", "'zp_spin'")
-                   and len(found) == 1, found)
             put(a_path, armed.replace(" * @arm-end\n", "", 1))
             found = reference_check(root, None)[1]
             expect("a mark that is refused is one finding, and --check exits 1",

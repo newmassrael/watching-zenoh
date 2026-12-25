@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- the C headers as a package holds them, each note's revision
-written in and the text of its threading arm alone.
+"""R<landing> (no register item) -- the C headers, and the texts beside them, as a package holds
+them: each note's revision written in and the text of its threading arm alone.
 
 A note of a header that says since which revision a declaration is there names the pending record
 that brought it, `@abi-revision(<record>)` (abi_register.token_of), and holds no number: the
@@ -14,7 +14,8 @@ one rule; every program that packages a header or makes a text of one reads it t
 
   scripts/pico-additional-forms.sh   stage: the include tree of the two library forms
   capi_library_build.py              stage: the headers of the pico library it builds
-  pico_windows_package.py            shipped_text: each header of a package
+  pico_windows_package.py            shipped_text: each header, example and configuration document
+                                     of a package
   capi_manual.py                     numbered_text and arm_text: the headers the reference facts are
                                      read from, of no one package
 
@@ -40,12 +41,18 @@ is opened inside another, that is left open where its comment ends, or whose mar
 of a comment is refused by its file and line, so no copy holds a mark and no declaration is ever of
 one arm: which functions a library has, the preprocessor says.
 
-arm_findings holds the headers to it, asked by capi_manual.py --check: the text shipped for one arm
-that names the other. What names an arm is its word, the switch at its value, and a function its
-builds alone have, which the sources of the ABI say (arm_functions). Read in the comments alone: a
-preprocessor line that asks Z_FEATURE_MULTI_THREAD is code, and so is a declaration under it, so a
-comment that names the switch, as the "Requires" of a declaration under it does, may name the
-functions of the arm that has it.
+The rule and the marks are those of every text a package copies from this tree, the headers, the
+examples and the configuration documents alike. A text that only one arm's packages have a use for,
+an example of that arm, is left out of the other's whole, not emptied by marks.
+
+arm_findings holds the texts to it, asked by pico_windows_package.py --check, which knows the texts a
+package carries and of which arm: a text as a package of one arm holds it that names the other.
+What names an arm is its word, the switch at its value, a function its builds alone have, which the
+sources of the ABI say (arm_functions), and a text its packages alone carry. Read in the words of a
+text, its comments and its literals: a preprocessor line that asks Z_FEATURE_MULTI_THREAD is code,
+and so is a declaration under it, so a comment that names the switch, as the "Requires" of a
+declaration under it does, may name the functions of the arm that has it. A text the packages of one
+arm alone carry is read whole, code and all: a branch of the other arm in it runs in no package.
 
   python3 scripts/lib/capi_headers.py stage DST CONFIG_H   the pico headers (PICO_INCLUDE) under
                                                            DST, as a package of the build whose
@@ -86,7 +93,7 @@ THREAD_DEFINE = re.compile(rf"^[ \t]*#[ \t]*define[ \t]+{THREAD_MACRO}[ \t]+([0-
 #: The word of a mark wherever it stands, and a mark as it is written: a whole line of a comment.
 MARK = re.compile(r"(?<![\w.])@arm\b")
 MARK_LINE = re.compile(r"[ \t]*\*?[ \t]*@arm(?:\((?P<arm>[^()\s]*)\)|(?P<end>-end))[ \t]*\r?")
-#: The block comments of a C text, told from what a line comment or a literal of it holds.
+#: The words of a C or a JSON5 text, its comments and its literals; the block comments by name.
 C_TEXT = re.compile(r"""(?P<comment>/\*.*?\*/)|//[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'""", re.S)
 #: A function of the pico ABI that the builds of one arm alone have, as its source defines it.
 ARM_FUNCTION = re.compile(r'^#\[cfg\((?P<single>not\()?feature = "multi-thread"\)?\)\]\n#\[no_mangle\]\n'
@@ -229,6 +236,12 @@ def shipped_text(path: Path, arm: str | None, root: Path = ROOT, numbers: Number
     return arm_text(numbered_text(path, root, numbers), arm, shown.as_posix())[0]
 
 
+def carried_headers(root: Path = ROOT) -> dict[Path, tuple[str, ...]]:
+    """The headers of PICO_INCLUDE at 'root', as arm_findings is given the texts packages carry: the
+    packages of both threading arms hold every one."""
+    return {path.relative_to(root): ARMS for path in sorted((root / PICO_INCLUDE).rglob("*.h"))}
+
+
 def arm_functions(root: Path = ROOT) -> dict[str, set[str]]:
     """The functions of the pico ABI the builds of one threading arm alone have, by arm, as the
     sources of the ABI at 'root' define them."""
@@ -239,34 +252,42 @@ def arm_functions(root: Path = ROOT) -> dict[str, set[str]]:
     return out
 
 
-def arm_findings(root: Path = ROOT) -> list[str]:
-    """Each name of a threading arm in a comment of a header of PICO_INCLUDE as a package of the
-    other arm holds it, by the line of the header, and each mark that is refused."""
+def arm_findings(root: Path, carried: dict[Path, tuple[str, ...]]) -> list[str]:
+    """Each name of a threading arm in the words of a text as a package of the other arm holds it, by
+    the line of the text, and each mark that is refused; in the code too of a text one arm's packages
+    alone carry. 'carried' is each text of the tree at 'root' a package copies, by its path there,
+    with the arms whose packages carry it."""
     functions = arm_functions(root)
     out = [f"{ABI_SOURCES.as_posix()}: defines no function the {arm} arm alone has, as they are read "
-           "(arm_functions), so a comment that names one is not found" for arm in ARMS if not functions[arm]]
-    for path in sorted((root / PICO_INCLUDE).rglob("*.h")):
-        shown = path.relative_to(root).as_posix()
-        source = path.read_text(encoding="utf-8")
-        for arm, other in (ARMS, ARMS[::-1]):
+           "(arm_functions), so a text that names one is not found" for arm in ARMS if not functions[arm]]
+    alone = {arm: sorted(functions[arm]) + sorted(path.name for path, arms in carried.items() if arms == (arm,))
+             for arm in ARMS}
+    for path, arms in sorted(carried.items()):
+        shown = path.as_posix()
+        source = (root / path).read_text(encoding="utf-8")
+        for arm in arms:
+            other = SINGLE_THREADED if arm == MULTI_THREADED else MULTI_THREADED
             try:
                 text, lines = arm_text(source, arm, shown)
             except Unshippable as err:
                 out.append(str(err))
                 break
             words = re.compile(ARM_WORDS[other], re.I)
-            named = re.compile("|".join([ARM_WORDS[other], *(rf"\b{name}\b" for name in sorted(functions[other]))]),
+            named = re.compile("|".join([ARM_WORDS[other], *(rf"\b{re.escape(name)}\b" for name in alone[other])]),
                                re.I)
-            for comment in C_TEXT.finditer(text):
-                if not comment["comment"]:
-                    continue
-                stated = other == MULTI_THREADED and THREAD_MACRO in comment.group()
-                for found in (words if stated else named).finditer(comment.group()):
-                    line = lines[text.count("\n", 0, comment.start() + found.start())]
+            # A text of this arm's packages alone has no use for the other's code or for a block.
+            alone_here = arms == (arm,)
+            asked = ("no package that carries the text has a use for it, so leave it out" if alone_here else
+                     f"give the lines that speak of it a block (` * @arm({other})` ... ` * @arm-end`), "
+                     "or say what is true of both and names neither")
+            spoken = [(0, text)] if alone_here else [(said.start(), said.group()) for said in C_TEXT.finditer(text)]
+            for start, said in spoken:
+                stated = other == MULTI_THREADED and not alone_here and THREAD_MACRO in said
+                for found in (words if stated else named).finditer(said):
+                    line = lines[text.count("\n", 0, start + found.start())]
                     out.append(f"{shown}:{line}: a package of the {arm} library holds "
                                f"{' '.join(found.group().replace('*', ' ').split())!r} here, which names the "
-                               f"{other} one: give the lines that speak of it a block (` * @arm({other})` ... "
-                               "` * @arm-end`), or say what is true of both and names neither")
+                               f"{other} one: {asked}")
     return out
 
 
@@ -420,7 +441,10 @@ def selftest() -> int:
 
         # What a package of one arm holds of the other. Red where a name of the other arm is not found,
         # or a line that may name it is a finding.
-        why = arm_findings(root)
+        def findings() -> list[str]:
+            return arm_findings(root, carried_headers(root))
+
+        why = findings()
         expect("sources that define no function of one arm alone are a finding for each arm",
                len(why) == len(ARMS) and all(ABI_SOURCES.as_posix() in finding for finding in why), why)
         put(ABI_SOURCES / "session.rs",
@@ -429,8 +453,8 @@ def selftest() -> int:
             '#[no_mangle]\npub unsafe extern "C" fn z_open(a: u8) {}\n')
         expect("the functions of one arm alone are read from the sources of the ABI",
                arm_functions(root) == {MULTI_THREADED: {"zp_start"}, SINGLE_THREADED: {"zp_spin"}}, arm_functions(root))
-        expect("a header whose lines of one arm stand in its block names no other arm", arm_findings(root) == [],
-               arm_findings(root))
+        expect("a header whose lines of one arm stand in its block names no other arm", findings() == [],
+               findings())
         for name, text, line, of in (
                 ("the word of the single-threaded arm", "/*\n * x\n * In the single-threaded arm. */\n", 3, SINGLE_THREADED),
                 ("the word of the multi-threaded arm", "/* Multi-threaded: x */\n", 1, MULTI_THREADED),
@@ -443,22 +467,47 @@ def selftest() -> int:
                 ("a name past a block, by its line of the header",
                  "/*\n * @arm(multi-threaded)\n * m\n * @arm-end\n * zp_spin. */\n", 5, SINGLE_THREADED)):
             put(PICO_INCLUDE / "zext" / "b.h", text)
-            why = arm_findings(root)
+            why = findings()
             expect(f"{name} in a comment is a finding, at its line",
                    len(why) == 1 and why[0].startswith(f"{PICO_INCLUDE.as_posix()}/zext/b.h:{line}: ")
                    and f"which names the {of} one" in why[0], why)
         put(PICO_INCLUDE / "zext" / "b.h", "/* In either\n * threading arm. */\n")
         expect("a comment that speaks of the choice of an arm is a finding in a package of each",
-               len(arm_findings(root)) == len(ARMS), arm_findings(root))
+               len(findings()) == len(ARMS), findings())
         put(PICO_INCLUDE / "zext" / "b.h",
             f"/* zp_start and zp_starts. Requires: {THREAD_MACRO}. */\n#if {THREAD_MACRO} == 0\nint zp_spin(void);\n"
             f"#endif /* {THREAD_MACRO} */\n/* zp_spin_twice */\n")
         expect("code is no text, a comment that names the switch may name its functions, and a longer name is another",
-               arm_findings(root) == [], arm_findings(root))
+               findings() == [], findings())
         put(PICO_INCLUDE / "zext" / "b.h", "/*\n * @arm(multi-threaded)\n * x */\n")
-        why = arm_findings(root)
+        why = findings()
         expect("a mark that is refused is one finding",
                len(why) == 1 and why[0].startswith(f"{PICO_INCLUDE.as_posix()}/zext/b.h:2: "), why)
+
+        # A text the packages of one arm alone carry. Red where it is read as a text of both, or its
+        # own name is not found in a text of the other arm's.
+        example, beside = Path("examples") / "m.c", Path("examples") / "s.json5"
+        both = PICO_INCLUDE / "zext" / "b.h"
+
+        def beside_header(header: str, of_multi_text: str, of_single_text: str) -> list[str]:
+            for path, text in ((both, header), (example, of_multi_text), (beside, of_single_text)):
+                put(path, text)
+            return arm_findings(root, {both: ARMS, example: (MULTI_THREADED,), beside: (SINGLE_THREADED,)})
+
+        why = beside_header("/* x */\n", "/* Multi-threaded: zp_start(). */\n", "// single-threaded: zp_spin\n{}\n")
+        expect("a text the packages of one arm alone carry may name that arm", why == [], why)
+        why = beside_header("/* x */\n", 'puts("a");\nputs("the single-threaded arm");\n', "{}\n// zp_start reads.\n")
+        expect("it may not name the other, in a literal or a line comment, and is found at its line",
+               len(why) == 2 and why[0].startswith(f"{example.as_posix()}:2: ")
+               and why[1].startswith(f"{beside.as_posix()}:2: ") and "'zp_start'" in why[1], why)
+        why = beside_header("/* x */\n", "/* m */\n#if Z_FEATURE_MULTI_THREAD == 1\nzp_start();\n#else\nzp_spin();\n#endif\n",
+                            "{}\n")
+        expect("nor in its code, which its own arm's names may stand in",
+               len(why) == 1 and why[0].startswith(f"{example.as_posix()}:5: ") and "'zp_spin'" in why[0], why)
+        why = beside_header("/* See m.c. */\n", "/* m */\n", "{}\n")
+        expect("a text a package of the other arm holds may not name it",
+               len(why) == 1 and why[0].startswith(f"{both.as_posix()}:1: ") and "holds 'm.c' here" in why[0]
+               and f"a package of the {SINGLE_THREADED} library" in why[0], why)
 
         # The command, over a tree of its own. Red where the arm is not the one CONFIG_H states, or a
         # refusal leaves a header behind.
