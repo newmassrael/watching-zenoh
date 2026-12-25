@@ -26,7 +26,7 @@ use serde_json::json;
 use wz_corpus::cargo_answers;
 use wz_corpus::records::Records;
 use wz_corpus::trace::LOCATION;
-use wz_corpus::{Corpus, Entry, ObjectId, Read};
+use wz_corpus::{glob_regex, Corpus, Entry, ObjectId, Read};
 
 use crate::gate::{declared_reads, held_main, held_run, Context, Gate, Reads, Report};
 
@@ -184,7 +184,13 @@ impl<'c> KeptReports<'c> {
                     }
                     None => said.push_str(&format!("none {path}\n")),
                 },
-                Read::Listing(dir) => said.push_str(&self.names(corpus, dir, reads)),
+                Read::Listing(_) | Read::Matching(_) => {
+                    said.push_str(&self.names(corpus, read, reads)?);
+                }
+                Read::Below(dir) => {
+                    let holds = corpus.holds_under(dir);
+                    said.push_str(&format!("under {dir} {holds}\n"));
+                }
                 Read::Graph(_) => graph = true,
                 Read::Env(name) => {
                     let value = self.cx.tracer().var_os(name);
@@ -200,9 +206,9 @@ impl<'c> KeptReports<'c> {
         Some(ObjectId::of_blob(said.as_bytes()).to_string())
     }
 
-    /// The names under `dir` of the tree, as one line. Of a folder of [`ALIKE`] none of whose files `reads`
-    /// holds, only whether there is one.
-    fn names(&self, corpus: &Corpus, dir: &str, reads: &Set) -> String {
+    /// The names of the tree the listing `read` is of, as one line. Of a folder of [`ALIKE`] none of whose files
+    /// `reads` holds, only whether there is one.
+    fn names(&self, corpus: &Corpus, read: &Read, reads: &Set) -> Option<String> {
         let under = |path: &str, dir: &str| {
             dir.is_empty()
                 || path
@@ -217,12 +223,20 @@ impl<'c> KeptReports<'c> {
                     .any(|read| matches!(read, Read::Path(path) if under(path, folder)))
             })
             .collect();
-        let asked = format!("{dir} but {alike:?}");
+        let glob = match read {
+            Read::Matching(glob) => Some(glob_regex(glob).ok()?),
+            _ => None,
+        };
+        let listed = |path: &str| match &glob {
+            Some(glob) => glob.fullmatch(path).is_some(),
+            None => under(path, read.place().unwrap_or("")),
+        };
+        let asked = format!("{:?} but {alike:?}", read.named());
         let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         let line = names.entry(asked).or_insert_with_key(|asked| {
             let mut said = String::new();
             let mut some = BTreeSet::new();
-            for (path, entry) in corpus.entries().iter().filter(|(path, _)| under(path, dir)) {
+            for (path, entry) in corpus.entries().iter().filter(|(path, _)| listed(path)) {
                 if let Some(folder) = alike.iter().find(|folder| under(path, folder)) {
                     some.insert(*folder);
                     continue;
@@ -235,9 +249,9 @@ impl<'c> KeptReports<'c> {
             }
             said.push_str(&format!("{some:?}\n"));
             let id = ObjectId::of_blob(said.as_bytes());
-            format!("names under {asked} {id}\n")
+            format!("names of {asked} {id}\n")
         });
-        line.clone()
+        Some(line.clone())
     }
 
     /// What decides what cargo answers of the tree, as it was when first asked.
@@ -602,6 +616,28 @@ mod tests {
         // Red when any other name is taken for one of theirs.
         fx.commit(&[("docs/rounds/c.txt", Some(""))], &[]);
         assert!(ran(lists, "lists"));
+    }
+
+    #[test]
+    fn a_name_that_comes_moves_only_a_run_whose_globs_match_it() {
+        let (fx, dir) = (tree(), TempDir::new("wz-kept-").unwrap());
+        let gate = saying(WHOLE, 0, |cx| {
+            let corpus = cx.corpus().unwrap();
+            let named = corpus.files_in(&["d/**/*.txt"]).count();
+            format!("{named} {}", corpus.holds_under("e"))
+        });
+        let ran = |paths: &[(&str, Option<&str>)]| {
+            fx.commit(paths, &[]);
+            asked(fx.root(), &dir.path, "s1", gate).0
+        };
+        assert!(ran(&[("d/a.txt", Some(""))]));
+        // Red when a name they do not match is one the run read.
+        assert!(!ran(&[("d/a.rs", Some("")), ("c.txt", Some(""))]));
+        assert!(ran(&[("d/e/b.txt", Some(""))]));
+        assert!(ran(&[("d/a.txt", None)]));
+        // Red when the first path under a folder moves nothing, or the second does.
+        assert!(ran(&[("e/1", Some(""))]));
+        assert!(!ran(&[("e/2", Some(""))]));
     }
 
     #[test]

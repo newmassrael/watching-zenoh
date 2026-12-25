@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A kept pass of a gate of tools/wz-verify is named by what its run read, and the names a run listed are a part of that. Most gates took the list of every file of the tree and picked theirs from it, so a file that came or went asked them all again, whatever kind of file it was. One size-ledger file taken away made each of the 85 gates of a landing that changed only scripts run again; six of nine landings of that day added or removed a file.
+
+A listing is now recorded as the glob it is of. A gate names the files it is about (files_in, entries_in), and a file of another kind is none of what it read. Whether the tree holds one path, or any path under a folder, is a read of its own.
+
+A glob too narrow would hide files from a gate and leave it green. So each gate keeps the filter it had, and every gate but one was asked over one tree by the code before and after: each gave the same exit code and the same words, apart from the one that says which upstream binaries the machine has.
+'''
+changes = '''
+- wz-corpus records Read::Matching and Read::Below, and a declaration covers them by the directory they are of
+- Some seventy gates and the reader of the test sources list by globs
+- Gates that list the whole tree went from 87 to 17; those 17 read every kind of file or follow a name anywhere
+'''
+verification = '''
+- The tests of kept (11), of the test sources (7), of the declaration (1), of the tracer (8) and the two traced runs of the corpus pass
+- Clippy of wz-verify and wz-corpus with --all-targets passes
+- 174 gates asked over one tree before and after: 173 say the same, and oracle_pin_gate names a binary one machine had
+- Ten landings judged in order, gates run in place of those run before this: 44 of 85 for 85, 72 of 100 for 95, 75 of 100 for 100, 93 of 108 for 107, 87 of 107 for 106; the six others, none of which brought such a file, are within one
+- land_preflight.py --tip exits 0 with every gate judged
+- Not run: python_selftest_determinism before and after, Layer C0, and the hold of every gate over the repository (C0wv)
+'''
+carry = '''
+- A landing that changes a Rust source still takes 60 to 83 s of CPU and 3.0 to 3.4 GB over the gates it asks: eager_drop_gate, nostd_workspace_members and silent_skip_gate are the longest
+'''
