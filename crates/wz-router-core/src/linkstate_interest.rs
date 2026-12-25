@@ -65,7 +65,7 @@ use wz_routing_graph::{Versioned, Zid};
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 
 use crate::hash::{LocalKeySet, RemoteKeySet};
-use crate::key_tree::{HeldKey, KeyTree};
+use crate::key_tree::{AskedKey, HeldKey, KeyTree};
 use crate::member_rows::MemberRows;
 use crate::rows::Place;
 
@@ -139,7 +139,12 @@ impl<V: Clone> LinkstatepeerInterest<V> {
     /// interested (a real change the caller re-propagates onward), `false`
     /// otherwise. Value-agnostic — a withdraw drops
     /// the peer regardless of `V`. Mirrors zenoh `unregister_peer_subscription`.
-    pub fn withdraw(&mut self, keys: &mut KeyTree, keyexpr: &str, peer: &Zid) -> bool {
+    pub fn withdraw(
+        &mut self,
+        keys: &mut KeyTree,
+        keyexpr: &(impl AskedKey + ?Sized),
+        peer: &Zid,
+    ) -> bool {
         self.on(keys).holds(keyexpr, peer) && self.rows.remove(keys, keyexpr, peer)
     }
 
@@ -310,7 +315,7 @@ impl<'s, V> PeerInterest<'s, V> {
     /// exact ke it learned, not a wildcard cover. Self is never a source here
     /// (derive-not-store: self is not inserted into a tier table), so no
     /// self-exclusion is needed.
-    pub fn source_count(self, keyexpr: &str) -> usize {
+    pub fn source_count(self, keyexpr: &(impl AskedKey + ?Sized)) -> usize {
         self.rows.count_on(self.keys, keyexpr)
     }
 
@@ -322,7 +327,7 @@ impl<'s, V> PeerInterest<'s, V> {
 
     /// Whether `peer` is registered under the EXACT `keyexpr`: a registration of the pair would
     /// add no row to the table ([`count`](LinkstatepeerInterest::count)), whatever value it carries.
-    pub fn holds(self, keyexpr: &str, peer: &Zid) -> bool {
+    pub fn holds(self, keyexpr: &(impl AskedKey + ?Sized), peer: &Zid) -> bool {
         self.rows.get(self.keys, keyexpr, peer).is_some()
     }
 
@@ -330,7 +335,7 @@ impl<'s, V> PeerInterest<'s, V> {
     /// [`source_count`](Self::source_count), for a caller that decides per
     /// source rather than counting them (R2881: the router's token plane asks
     /// the inter-region filter once per origin). Order is unspecified.
-    pub fn sources_of(self, keyexpr: &str) -> impl Iterator<Item = &'s Zid> {
+    pub fn sources_of(self, keyexpr: &(impl AskedKey + ?Sized)) -> impl Iterator<Item = &'s Zid> {
         self.rows.on_key(self.keys, keyexpr).map(|(peer, _)| peer)
     }
 
@@ -341,7 +346,7 @@ impl<'s, V> PeerInterest<'s, V> {
     /// `local_*_qabl_info` fold over the opposite-tier table (`queries.rs:67-133`).
     /// Exact (per-`Resource`), self-excluding by construction (self is never a
     /// source — derive-not-store).
-    pub fn values_for(self, keyexpr: &str) -> impl Iterator<Item = &'s V> {
+    pub fn values_for(self, keyexpr: &(impl AskedKey + ?Sized)) -> impl Iterator<Item = &'s V> {
         self.rows.on_key(self.keys, keyexpr).map(|(_, value)| value)
     }
 }
@@ -359,7 +364,13 @@ impl<V: Clone + PartialEq> LinkstatepeerInterest<V> {
     /// re-propagates. For `V = ()` the value never differs, so this is the prior
     /// "new peer only" subscription gate exactly. The caller re-floods only on
     /// `true` (the loop-bounding change-gate).
-    pub fn register(&mut self, keys: &mut KeyTree, keyexpr: &str, peer: Zid, value: V) -> bool {
+    pub fn register(
+        &mut self,
+        keys: &mut KeyTree,
+        keyexpr: &(impl AskedKey + ?Sized),
+        peer: Zid,
+        value: V,
+    ) -> bool {
         // Read first, so that a re-declare of what stands leaves the routes computed from the table.
         if self.rows.get(keys, keyexpr, &peer) == Some(&value) {
             return false;
