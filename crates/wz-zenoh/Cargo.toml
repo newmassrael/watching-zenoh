@@ -303,7 +303,14 @@ time-base = [
 # (scripts/lib/crate_layer_gate.py, TEST-ONLY). A session opened outside a world draws from the
 # host's random source with it on as with it off. The world is the cooperative engine's, so a build
 # that names the tokio engine too has no `test_support`.
-test-support = ["app-transport", "program-driver", "time-base", "dep:wz-workload"]
+test-support = [
+    "app-transport",
+    "program-driver",
+    "time-base",
+    "dep:wz-workload",
+    # The watchdog of the process's shared memory watches no buffer of a world.
+    "zenoh-shm?/test-support",
+]
 # The key ids every node of a deployment shares, stated in the configuration's `zext/key-ids` member:
 # the dictionary and the key-wire form of one endpoint apart from the session's, which the open
 # hands its session. No item of the surface; off by default because a stock peer cannot read a key
@@ -593,7 +600,7 @@ tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt
 # The numbers the scouting tests give to sockets of their own (a group's port, a TCP listener's):
 # a number the kernel never autoselects, taken without a socket bound for the moment of the pick.
 wz-host-test-support = { path = "../wz-host-test-support" }
-# The shared-memory tests stop the watchdog of the segments, which counts on the host's clock.
+# The watchdog of the segments, which counts on the host's clock, watches no buffer of a world.
 zenoh-shm = { path = "../wz-zenoh-shm", features = ["test-support"] }
 # The simulated world of this crate's own tests, whose generator it is.
 wz-workload = { path = "../wz-workload", default-features = false }

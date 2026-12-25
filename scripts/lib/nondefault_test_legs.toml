@@ -11042,7 +11042,7 @@
 "zenoh-protocol:core::endpoint::empty_:a4c83025" = "zenoh-protocol|hook|core::endpoint::empty_|"
 "zenoh-protocol:core::endpoint::empty_:a4c83025 internal" = ""
 
-# The watchdog a test of a crate above stands still (`zenoh_shm::watchdog::stand_still`,
+# A provider the watchdog does not watch, for a test of a crate above (`ShmProvider::unwatched`,
 # `test-support`), a door upstream's crate does not have (`WZ_EXTENSION` in
 # `feature_public_surface_census.py`): the crate's own tests in the build that has it.
 "zenoh-shm:*:0b7f5cf9" = "zenoh-shm|hook||"

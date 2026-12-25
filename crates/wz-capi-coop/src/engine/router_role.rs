@@ -966,6 +966,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> CoopRouter<L, C, Abi> {
         let clock = router_clock(engine.clock.clone());
         let Some(node) = engine.config.node.as_ref() else {
+            crate::wall::none_is_told_to(
+                &engine.clock,
+                "a router of a session that states no node",
+            );
             return Self::reading_shared_memory(
                 engine,
                 CoopRouter::with_clock_keyed(zid, clock, engine.router_keys),

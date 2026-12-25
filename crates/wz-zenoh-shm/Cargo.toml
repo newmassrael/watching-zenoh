@@ -43,7 +43,7 @@ path = "src/lib.rs"
 # the crate (and the differential tests that drive both crates alike) can reach them.
 [features]
 test = []
-# `watchdog::stand_still`, for a test of a crate above that turns its sessions in a simulated world.
+# `ShmProvider::unwatched`, for a test of a crate above that turns its sessions in a simulated world.
 test-support = []
 
 [dependencies]
@@ -73,6 +73,16 @@ rlimit = "0.10.2"
 [target.'cfg(windows)'.dependencies]
 win-sys = "0.3"
 winapi = { version = "0.3.9", features = ["iphlpapi", "memoryapi", "winerror"] }
+
+[dev-dependencies]
+wz-host-test-support = { path = "../wz-host-test-support" }
+
+# The tests whose subject is the host itself, here the thread of the watchdog, as one executable
+# named after the crate: a run of several packages prints a test by its executable's name alone
+# (`scripts/lib/test_sets.py`).
+[[test]]
+name = "zenoh_shm_system"
+path = "tests/system/main.rs"
 
 [lints]
 workspace = true
