@@ -26,6 +26,7 @@
 "class admission-retry" = "wire"
 "class advanced" = "none"
 "class app-transport" = "wire"
+"class app-transport-lend" = "memory"
 "class atomic-tx" = "wire"
 "class auth-pubkey" = "wire"
 "class auth-usrpwd" = "wire"
