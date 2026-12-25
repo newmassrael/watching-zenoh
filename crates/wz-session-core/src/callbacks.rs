@@ -178,7 +178,7 @@ pub trait PeriodicJob {
 
 #[cfg(test)]
 mod tests {
-    use super::SampleCallback;
+    use super::{SampleCallback, SampleStretch};
     use crate::sample_kind::SampleKind;
     use crate::sink::SampleRef;
     use std::sync::Mutex;

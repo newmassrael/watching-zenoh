@@ -433,11 +433,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Between two Pushes one count is asked, which whatever changes those moves
     /// ([`Self::runs_cut`]).
     #[inline(always)]
-    fn hand_stretch<'f>(
+    fn hand_stretch(
         &self,
         repeats: &mut PushRepeats<Abi>,
         run: &mut PushRun<'_, L, C, Abi>,
-        left: &mut &'f [u8],
+        left: &mut &[u8],
         (reliable, priority): (bool, Priority),
         stops: &impl Fn() -> bool,
     ) -> Option<()> {
