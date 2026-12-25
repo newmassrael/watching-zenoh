@@ -8638,6 +8638,24 @@
       "carry_forward_bullets": [
         "The red legs of the turn at 3760d87aed0 are read for their tests' names, and what is still said without one is owed here"
       ]
+    },
+    "Round 7687": {
+      "decision_summary": "A test of the cooperative engine waited for the reason this end's Close carries where a handshake it refused had ended, and the engine has told since e77f46e5b2a which answer it refused: a message out of the handshake's step, or an InitAck past the sizes offered. The engine's answer is the promise, since zenoh-pico's open tells the two apart by its code: _Z_ERR_MESSAGE_UNEXPECTED (-117) for the first and _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION (-101) for the second. The test was red on main under --all-features and is brought to that promise.",
+      "changes_bullets": [
+        "an_open_this_end_refused_the_handshake_of_is_over_at_once names the end of each of its cases: a Put is MessageRefused, a wider InitAck is SizesRefused, and the endpoint nobody listens at stays the link's refusal.",
+        "No library code changes."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib tests::receive_table::: 6 passed; clippy --all-features --all-targets -D warnings exits 0.",
+        "The codes were read in vendor/zenoh-pico/src/transport/unicast/transport.c at lines 117, 127 to 140 and 216.",
+        "Not run here: the other tests of the crate, whose change this is not."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
