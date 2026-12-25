@@ -98,6 +98,8 @@ LONGEST = 10
 IDLE_SECS, IDLE_SHARE, LOOK_SECS = 300.0, 0.02, 5.0
 #: How many of the commands a hung run waits in are said, and how much of each.
 ENDS_SAID, WORDS_OF_ONE = 3, 90
+#: The commands that wait for the run itself, so say nothing of why it stands still: its log's tee and a leg's reader.
+_WAITS_FOR_THE_RUN = re.compile(r"^tee |\bleg_output\.py --follow\b")
 _SAID = re.compile(r"^gates: (\d+) of \d+ red(?: in \d+ s[^:]*)?: (.*)$")
 _MORE = re.compile(r"^\+(\d+) more$")
 _CODED = re.compile(rf"^\+(\d+): ((?:[0-9a-z]{{{CODE_LENGTH}}} ?)+?)(?: \+(\d+) more)?$")
@@ -233,7 +235,7 @@ class Times:
 #: A file a finding names, with its line; and one named with none, which has a directory.
 _PLACE = re.compile(r"(?<![\w./-])(?:[\w.@+-]+/)*[\w.@+-]+\.[a-z]{1,6}:\d+|(?<![\w./-])(?:[\w.@+-]+/)+[\w.@+-]+\.[a-z]{1,6}\b")
 #: The line a selftest says its own failure in. What its arms make fail prints marks too.
-_SELFTEST_RED = re.compile(r"selftest\b.*\bFAIL|\bFAIL\w*\b.*\bselftest", re.I)
+_SELFTEST_RED = re.compile(r"(?i:selftest)\b.*\b(FAIL|(?i:[1-9]\d* fail))|\bFAIL\w*\b.*\b(?i:selftest)")
 _SAID_OK = re.compile(r"^\s*(ok|PASS)\b|: ok$")
 
 
@@ -384,6 +386,8 @@ class LegLines:
         if match is not None:
             self.kept.setdefault(match.group(1), self._lines)
             self._lines = []
+        elif (wrote := leg_words.LEG_WROTE.search(line)) is not None and wrote.group(1) == LANE:
+            self._lines = []
         elif said is None:
             self._lines.append(line.rstrip())
         elif said.group(1) != leg_words.FAILED:
@@ -425,9 +429,11 @@ def processes_of(root: int, proc: Path = Path("/proc")) -> dict[int, Process]:
 
 
 def waiting(run: dict[int, Process]) -> str:
-    """What the processes of a run that stands still wait in: the commands of those that started none that still runs."""
+    """What the processes of a run that stands still wait in: the commands of those that started none that still runs, and
+    those that wait for the run itself only where there is no other."""
     parents = {one.parent for one in run.values()}
-    ends = list(dict.fromkeys(run[pid].words[:WORDS_OF_ONE] for pid in sorted(run) if pid not in parents))
+    every = [run[pid].words for pid in sorted(run) if pid not in parents]
+    ends = list(dict.fromkeys(words[:WORDS_OF_ONE] for words in [w for w in every if not _WAITS_FOR_THE_RUN.search(w)] or every))
     return "; ".join(ends[:ENDS_SAID]) + (f"; {len(ends) - ENDS_SAID} more" if len(ends) > ENDS_SAID else "")
 
 
@@ -671,6 +677,7 @@ def selftest() -> int:
             ("x_gate", ["x: FAIL -- no place", "read more"], "x: FAIL -- no place"),
             ("x_gate", ["nothing marked", "scripts/z.py:1"], "told"),
             ("x.selftest", ["merge gate FAIL: 1 of 1 merge(s)", "  ok: x selftest FAIL is read", "  x selftest FAIL: an arm got 3", "x selftest: 1 FAILED"], "x selftest FAIL: an arm got 3"),
+            ("x.selftest", ["y selftest: ok (0 failing)", "z selftest: 33 passed, 0 failed", "x selftest: 9 passed, 10 failed"], "x selftest: 9 passed, 10 failed"),
             ("x.selftest", ["merge gate FAIL: a tree of its own"], "told")):
         expect(f"what {leg} found is said first: {want}", finding(leg, printed_by, "told") == want, finding(leg, printed_by, "told"))
     kept = {}
@@ -679,6 +686,17 @@ def selftest() -> int:
                  "of c", f"runci legs passed: {LANE} c", "FAIL: b's row", "more", f"  {LANE} FAIL: leg b.selftest exited 2", f"runci legs failed: {LANE} a"):
         lines_of_legs.feed(said)
     expect("the lines of a leg that failed are its own", kept == {"a": ["a: FAIL"], "b.selftest": ["FAIL: b's row", "more"]}, kept)
+
+    # Red if what a green leg wrote is told for the red one shown after it, one that wrote nothing among them.
+    kept = {}
+    lines_of_legs, wide = LegLines(kept), leg_words.RedLegs(LANE)
+    for said in (f"runci legs passed: {LANE} a.selftest", f"runci legs failed: {LANE} b.selftest", f"runci legs failed: {LANE} c", f"  {LANE} leg a.selftest wrote:",
+                 "FAIL: a tree a.selftest made", f"  {LANE} leg b.selftest wrote:", "b selftest FAIL: two", f"  {LANE} FAIL: leg b.selftest exited 1",
+                 f"  {LANE} leg d wrote:", f"no newline  {LANE} leg c wrote:", f"  {LANE} FAIL: leg c exited 1"):
+        lines_of_legs.feed(said)
+        wide.feed(said)
+    expect("a leg shown at a width has its own words alone", kept == {"b.selftest": ["b selftest FAIL: two"], "c": []}, kept)
+    expect("and its own reason", wide.ended(1) == {"b.selftest": "b selftest FAIL: two", "c": "exited 1, and printed nothing"}, wide.reds)
 
     red = leg_words.RedLegs(LANE)
     for said in ("first", "error: no such file", f"  {LANE} FAIL: leg a exited 1", f"runci legs failed: {LANE} a", "FAIL: b's row",
@@ -713,6 +731,9 @@ def selftest() -> int:
         tree = processes_of(7, Path(made))
     expect("a run's processes are those it started", sorted(tree) == [7, 8, 9, 10] and tree[8].cpu == 5 / os.sysconf("SC_CLK_TCK"), tree)
     expect("it waits in those that started none", waiting(tree) == "sleep 60; gone", waiting(tree))
+    log, reader = Process(0, 0.0, "tee run-ci-1.log"), Process(0, 0.0, "python3 -I leg_output.py --follow --lane C0")
+    expect("what waits for the run is not what it waits in", waiting({1: log, 2: reader, 3: Process(0, 0.0, "sleep 9")}) == "sleep 9")
+    expect("but where nothing else runs", waiting({1: log, 2: reader}) == f"{log.words}; {reader.words}")
     expect("the commands past the room are counted", waiting({n: Process(0, 0.0, f"c{n}") for n in range(1, 6)}) == "c1; c2; c3; 2 more")
 
     heard: list[str] = []
