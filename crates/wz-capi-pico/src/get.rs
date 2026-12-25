@@ -1781,18 +1781,15 @@ pub(crate) unsafe fn snapshot_on_session(
     // SAFETY: the caller's.
     let asked = or_answer!(unsafe { on.asked() });
     let wire = WireKey::literal();
+    let tokens = wz_capi_port::GetOf::tokens(
+        saturated_ms(standing_ms),
+        wz_session_core::reply_sink::DeadlineTold::Silent,
+    );
+    #[cfg(feature = "get-to-peer")]
+    let tokens = tokens.tokens_asked_of(asked.target_peer);
     let order = wz_capi_port::GetOrder {
         links: asked.links.set(),
-        ..wz_capi_port::GetOrder::plain(
-            asked.keyexpr,
-            &wire,
-            wz_capi_port::GetOf::Tokens {
-                timeout_ms: saturated_ms(standing_ms),
-                told: wz_session_core::reply_sink::DeadlineTold::Silent,
-                #[cfg(feature = "get-to-peer")]
-                target_peer: asked.target_peer,
-            },
-        )
+        ..wz_capi_port::GetOrder::plain(asked.keyexpr, &wire, tokens)
     };
     let then = Some(EngineHold::into_let_go(asked.engine.clone()));
     issue(

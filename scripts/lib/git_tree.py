@@ -1258,6 +1258,8 @@ SCOPE_ALLOWED: dict[tuple[str, str, str], str] = {
         "GitHost._keep_objects has this driver's git write in the merge's kept entry first",
     ("scripts/lib/derived_merge.py", "_rustfmt_case", "write-tree"):
         "the selftest's own repository (GIT_DIR in its scratch directory)",
+    ("scripts/lib/land_preflight.py", "_ancestor", "commit-tree"):
+        "called by _touched alone, which _stack asks inside preflight's scratch_objects scope",
     ("scripts/lib/land_preflight.py", "_judge_size", "commit-tree"):
         "called by preflight alone, inside its scratch_objects scope",
     ("scripts/lib/land_preflight.py", "_stack", "commit-tree"):

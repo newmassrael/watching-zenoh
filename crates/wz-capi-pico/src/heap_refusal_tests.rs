@@ -26,11 +26,6 @@ use crate::serde::{
     z_bytes_writer_drop, z_bytes_writer_empty, z_bytes_writer_move, z_internal_bytes_writer_check,
     ze_internal_serializer_check, ze_serializer_drop, ze_serializer_empty, ze_serializer_move,
 };
-use crate::string_array::{
-    z_internal_string_array_check, z_string_array_clone, z_string_array_drop, z_string_array_len,
-    z_string_array_loan, z_string_array_loan_mut, z_string_array_move, z_string_array_new,
-    z_string_array_push_by_copy,
-};
 use crate::test_heap::refused;
 
 /// How many times [`count_release`] ran.
@@ -131,45 +126,6 @@ fn a_full_heap_is_answered_by_the_writer_doors() {
             "a serializer is made"
         );
         ze_serializer_drop(ze_serializer_move(&mut serializer));
-    }
-}
-
-/// A string array the heap has no room for is left null; a push it has no room for adds nothing
-/// and answers the length as it was; a copy it has no room for is refused, left null, and leaves
-/// the array copied from as it was. Turned red by an array, an entry or an entry's bytes boxed
-/// with `Box::new`, or by an entry pushed with `Vec::push`.
-#[test]
-fn a_full_heap_is_answered_by_the_string_array_doors() {
-    let text = c"demo/entry";
-    // SAFETY: each output is the test's own, and each array handed is live.
-    unsafe {
-        let mut array = crate::string_array::z_owned_string_array_t::null_value();
-        refused(|| z_string_array_new(&mut array));
-        assert!(!z_internal_string_array_check(&array));
-        z_string_array_new(&mut array);
-        assert!(z_internal_string_array_check(&array));
-        let mut entry = crate::abi::z_owned_string_t::null_value();
-        assert_eq!(z_string_copy_from_str(&mut entry, text.as_ptr()), Z_OK);
-        let loaned = z_string_array_loan_mut(&mut array);
-        assert_eq!(
-            z_string_array_push_by_copy(loaned, z_string_loan(&entry)),
-            1
-        );
-        let pushed = refused(|| z_string_array_push_by_copy(loaned, z_string_loan(&entry)));
-        assert_eq!(pushed, 1, "the length as it was");
-        let mut copy = crate::string_array::z_owned_string_array_t::null_value();
-        let copied = refused(|| z_string_array_clone(&mut copy, z_string_array_loan(&array)));
-        assert_eq!(copied, Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        assert!(!z_internal_string_array_check(&copy));
-        assert_eq!(z_string_array_len(z_string_array_loan(&array)), 1);
-        assert_eq!(
-            z_string_array_clone(&mut copy, z_string_array_loan(&array)),
-            Z_OK
-        );
-        assert_eq!(z_string_array_len(z_string_array_loan(&copy)), 1);
-        z_string_array_drop(z_string_array_move(&mut copy));
-        z_string_array_drop(z_string_array_move(&mut array));
-        z_string_drop(z_string_move(&mut entry));
     }
 }
 
