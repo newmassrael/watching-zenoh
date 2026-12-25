@@ -38,7 +38,7 @@
 //! What each upper tester answers to each request is `upper-testers.toml`, and [`upper`] counts
 //! from it which test case can run above which library.
 //!
-//! An implementation that carries no statement, upstream zenoh and zenoh-pico among them, answers
+//! An implementation that carries no statement, the upstream libraries among them, answers
 //! the PICS in a [`CitedAnswers`] file instead: each answer cites, by anchor, the upstream source
 //! that shows it, and [`check_cited_answers()`] holds the file to the proforma.
 
@@ -100,6 +100,10 @@ pub const CITED_ANSWER_FILES: &[(&str, &str)] = &[
     (
         "answers/zenoh-pico.toml",
         include_str!("../../../conformance/suite/answers/zenoh-pico.toml"),
+    ),
+    (
+        "answers/zenoh-c.toml",
+        include_str!("../../../conformance/suite/answers/zenoh-c.toml"),
     ),
 ];
 
@@ -409,8 +413,8 @@ pub struct CitedAnswer {
     pub answer: Option<String>,
     pub pixit: Option<String>,
     pub default: Option<String>,
-    /// Each an anchor, `` `<path>` @ `<needle>` ``, of the pinned upstream or of the zenoh-pico
-    /// submodule; the upstream citation gate resolves it.
+    /// Each an anchor, `` `<path>` @ `<needle>` ``, of the pinned upstream, of the zenoh-pico
+    /// submodule or of the pinned zenoh-c; the upstream citation gate resolves it.
     pub cites: Vec<String>,
     /// Why the cited sources show the answer.
     pub why: String,

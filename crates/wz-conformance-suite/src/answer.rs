@@ -819,6 +819,21 @@ mod tests {
         assert_eq!(rust, answer_cited(&pics, upstream).unwrap());
     }
 
+    /// zenoh-c opens the sessions of the crate, built with the features its default build has too, so
+    /// it answers as the crate does, and wz's C library, a drop-in for it, answers alike.
+    #[test]
+    fn a_zenoh_c_build_answers_as_upstream_s_does() {
+        let (pics, answers, catalogue) = committed();
+        let cited = CitedAnswers::committed().unwrap();
+        let upstream = |name| {
+            let of = cited.iter().find(|(_, cited)| cited.implementation == name);
+            answer_cited(&pics, &of.expect("upstream's answers").1).unwrap()
+        };
+        let wz = answer(&pics, &answers, &Statement::defaults(&catalogue, "c")).unwrap();
+        assert_eq!(wz, upstream("zenoh-c"));
+        assert_eq!(upstream("zenoh-c"), upstream("zenoh"));
+    }
+
     #[test]
     fn the_upper_tester_s_build_of_the_rust_api_has_the_links_of_the_configurations() {
         let (pics, answers, catalogue) = committed();
