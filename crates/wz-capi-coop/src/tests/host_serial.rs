@@ -204,11 +204,11 @@ fn write_all(fd: RawFd, mut bytes: &[u8], stop: &AtomicBool) {
 }
 
 /// A session that dials the listener's tty over the wire reaches it, and a put it makes, several
-/// serial frames long, arrives whole at the listener's subscriber. Turned red by links that are not placed beside a line (the
-/// serial links' `SessionLinks` does not hold, and this does not compile), by a stack without the
-/// serial links (the `serial/` listener is refused and the listener's open fails), by a link that
-/// loses or alters what it carries, or by one that tells its session no bound of its frame, whose
-/// put is cut into no parts and is dropped.
+/// serial frames long, arrives whole at the listener's subscriber. Turned red by links that are
+/// not placed beside a line (the serial links' `SessionLinks` does not hold, and this does not
+/// compile), by a stack without the serial links (the `serial/` listener is refused and the
+/// listener's open fails), by a link that loses or alters what it carries, or by one that tells
+/// its session no bound of its frame, whose put is cut into no parts and is dropped.
 #[test]
 fn a_put_crosses_a_serial_wire_between_two_sessions() {
     const KEY: &str = "demo/serial/x";
