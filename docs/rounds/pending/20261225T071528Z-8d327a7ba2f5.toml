@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a landing derives: it wrote docs/test-legs/owed.toml, the tests no leg runs, from every source of the workspace, for nearly every candidate. The table is a function of the tree, refused nothing and had one reader, the census of the night, and its unit was 53 to 204 s of a round's derive on 2026-12-25.
+'''
+changes = '''
+- No landing writes the tests owed a leg: the action, the table, its merge and what wrote and compared it are gone.
+- The census reads the list from the sources once a night, leaves it beside its units, and the night keeps it as the artifact tests-owed-a-leg; docs/agent-reference.md says how a lane reads it.
+- The gate of an item reads the commit it left main at in place of the table: only the packages the item leaves a test of without a leg, and only the sources it moved.
+'''
+verification = '''
+- leg_filter_gate.py --selftest passes 37 cases, with a test main owes in a source the item moves, a feature its test did not ask for before, and the list of a workspace that is not read; derive_outputs_gate.py --selftest and --check pass over the 14 derives left.
+- On the last twenty merges of main the gate of an item says what it said. The list it reads is the table each tree held, but for two merges whose table the landing's next commit wrote anew, and there the two agree.
+- Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify.
+'''
+carry = '''
+- The night's first list is made by the first census after this lands; until then the last table of the history is the list.
+'''
