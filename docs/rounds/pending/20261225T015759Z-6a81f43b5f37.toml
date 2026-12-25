@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test of a watched session's lease, and the two helpers only it asks, are built with the unstable surface alone, where a session's transport events are; without it the crate's tests did not compile.
+'''
+changes = '''
+- crates/wz-zenoh/src/api/session/coop_engine/tests/two_peers.rs, crates/wz-zenoh/src/api/sim_world.rs: the watch of a session's transports, the test that reads it and the driver it takes are behind unstable
+'''
+verification = '''
+- clippy of all targets with warnings denied: zenoh with test-support and transport_tcp, and the coop_engine leg's form with unstable, exit 0; in that leg's form 87 tests of coop_engine passed, the two that read the watch among them
+'''
+carry = '''
+- none
+'''
