@@ -73,11 +73,13 @@ pub(crate) mod quiet_peer;
 mod coop_engine;
 #[cfg(feature = "os-host")]
 use coop_engine as engine;
+#[cfg(all(feature = "os-host", any(feature = "liveliness", feature = "query")))]
+pub(crate) use coop_engine::shut_or;
 #[cfg(all(feature = "os-host", feature = "scout"))]
 pub(crate) use coop_engine::survey;
 #[cfg(feature = "os-host")]
 pub(crate) use coop_engine::{
-    own_publication, shut_or, stamps_publications, Engine, EngineHold, SessionHandle,
+    own_publication, stamps_publications, Engine, EngineHold, SessionHandle,
 };
 /// Where a session's listeners can be dialled, the one path either engine answers it on.
 pub use engine::info_locators;

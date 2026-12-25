@@ -416,6 +416,7 @@ pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 /// `code`, what the engine's refusal of a door reads as, or `Z_EGENERIC` where the engine refused
 /// the door as closed because its thread is inside a call of the session's own transport
 /// ([`wz_capi_coop::Shut`]): that session is not closed, and zenoh-c names no call of that kind.
+#[cfg(any(feature = "liveliness", feature = "query"))]
 #[inline(always)]
 pub(crate) fn shut_or(engine: &Engine, code: ZResult) -> ZResult {
     if engine.is_in_program_call() && code == crate::result::Z_ESESSION_CLOSED {
