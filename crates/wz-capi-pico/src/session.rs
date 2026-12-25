@@ -656,14 +656,12 @@ const _: () = assert!(
         || opening_policy().tx_expiry_keeps_session(),
     "a session of the pico ABI opens at zenoh-pico's own tx-expiry-keeps-session, `on`"
 );
+// zenoh-pico's own value here is a defect: cell `z_open 0 scene-foreign-cookie`.
 const _: () = assert!(
     HandshakeCookie::STATED
         || HandshakeCookie::own_allowance_stated(STANDS_IN_FOR)
-        || matches!(
-            opening_policy().handshake_cookie(),
-            HandshakeCookie::Unchecked
-        ),
-    "a session of the pico ABI opens at zenoh-pico's own handshake-cookie, `unchecked`"
+        || matches!(opening_policy().handshake_cookie(), HandshakeCookie::Drawn),
+    "a session of the pico ABI compares the cookie it drew for the link, `drawn`"
 );
 const _: () = assert!(
     AggregateFilterMatch::STATED

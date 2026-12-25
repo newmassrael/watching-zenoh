@@ -1369,6 +1369,115 @@ fn a_lost_joined_link_goes_only_once_its_faces_place_is_let_go_of() {
     });
 }
 
+/// A session's close writes the end of a link that joined a face under that face's send place, the
+/// one a put on the face holds as it writes on the link: here a put another thread made on a face
+/// that goes on over its joined link, its own link lost. The CONTROL is that put, heard. Turned red
+/// by a close that holds the joined row's own place alone (`PeerSite::face_site`): the link's
+/// conduits are then taken by a second thread under no lock the put held, which the lockset check
+/// fails.
+#[cfg(all(wz_joins_apart, debug_assertions))]
+#[test]
+fn a_close_ends_a_joined_link_under_the_place_its_faces_sends_hold() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _) = lose_the_first_of_two(&sim);
+        let heard = hear(&listener, "lab/**");
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"over-the-joined");
+        let engine: &IpEngine = &client;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let remote = PublishOptions::put().with_locality(Locality::Remote);
+                engine
+                    .publish_on_wire_all("lab/rig", &WireKey::literal(), b"beside", &remote)
+                    .expect("the face takes the put");
+            });
+        });
+        sim.turns_until("CONTROL: the other thread's put to be heard", || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, got)| got == b"beside")
+        });
+        wz_capi_port::SessionDrive::close(engine);
+        sim.turns_until("the listener to lose the face", || listener.faces_up() == 0);
+    });
+}
+
+/// How many Close messages, each a batch of its own on its stream, `bytes` holds.
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+fn closes_in(mut bytes: &[u8]) -> usize {
+    let mut closes = 0;
+    while let [low, high, rest @ ..] = bytes {
+        let (batch, after) = rest.split_at(usize::from(u16::from_le_bytes([*low, *high])));
+        closes += usize::from(matches!(batch, [head, _] if head & 0x1f == 0x03));
+        bytes = after;
+    }
+    closes
+}
+
+/// A session closed while another thread holds the send place of a face a second link joined tells
+/// neither link its end until the place is let go of, and then tells each once: the face's own by
+/// the place's holder as it lets go, the joined one by the look that loses it, which waits for the
+/// place. The CONTROL is the count before the close, none. Turned red by a joined link's Close
+/// written while the place is held (`SiteWire::close`), and by one never written, its link gone
+/// with no Close (`PeerSite::leave_close`).
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+#[test]
+fn a_close_beside_a_held_face_place_tells_a_joined_link_once_it_is_let_go_of() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a stream endpoint");
+        sim.tap_streams_at(at);
+        let face = client
+            .joined_face_at()
+            .expect("CONTROL: the client's face holds a joined link");
+        assert_eq!(closes_in(&sim.tapped().towards), 0, "CONTROL");
+        let engine: &IpEngine = &client;
+        let told_held = Arc::new(Mutex::new(None));
+        std::thread::scope(|scope| {
+            let (held, holds) = std::sync::mpsc::channel();
+            let (go, gone) = std::sync::mpsc::channel::<()>();
+            let holder = scope.spawn(move || {
+                engine.holding_the_send_place_of(face, || {
+                    let _ = held.send(());
+                    gone.recv().is_ok()
+                })
+            });
+            holds.recv().expect("the place is held");
+            let into = told_held.clone();
+            client.takes.close_window.set(Box::new(move |_| {
+                *into.lock().unwrap() = Some(closes_in(&super::sim::tapped_beside().towards));
+                let _ = go.send(());
+            }));
+            wz_capi_port::SessionDrive::close(engine);
+            assert_eq!(holder.join().expect("the holder"), Some(true));
+        });
+        assert_eq!(
+            *told_held.lock().unwrap(),
+            Some(0),
+            "seed {seed:#x}: neither link is told while the place is held"
+        );
+        assert_eq!(
+            closes_in(&sim.tapped().towards),
+            2,
+            "seed {seed:#x}: each link is told once"
+        );
+        sim.turns_until("the listener to lose the face", || listener.faces_up() == 0);
+    });
+}
+
 /// How long a thread waits to be told to take the place, of the host's time.
 #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
 const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);

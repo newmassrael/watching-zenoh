@@ -234,10 +234,6 @@ UNREAD_WITH_REASON = {
     "z_query_reply_del_options_t.priority": (
         "documented ignored by pico itself: a reply's priority is the query's"
     ),
-    "ze_advanced_publisher_delete_options_t.timestamp": (
-        "pico overwrites it with the publisher's own sequencing before it sends "
-        "(ze_advanced_publisher_delete sets opt.delete_options.timestamp)"
-    ),
     "ze_advanced_publisher_delete_options_t.source_info": (
         "pico overwrites it with the publisher's own sequencing before it sends "
         "(ze_advanced_publisher_delete sets opt.delete_options.source_info)"

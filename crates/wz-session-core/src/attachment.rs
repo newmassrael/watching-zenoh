@@ -153,7 +153,7 @@ pub fn decode_attachment_ext_in<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
 /// `pub type Attachment = zextzbuf!(0x3, false);`), and tells a received
 /// extension apart by its identity, so an extension of the same id that is
 /// mandatory is not the attachment.
-const fn attachment_eid(ext_id: u8) -> u8 {
+pub(crate) const fn attachment_eid(ext_id: u8) -> u8 {
     crate::ext_header::ext_identity(ext_id, false, crate::ext_header::EXT_ENC_ZBUF)
 }
 
