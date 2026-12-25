@@ -940,7 +940,7 @@ mod tests {
 
     #[test]
     fn a_purpose_runs_when_the_pics_the_upper_tester_and_a_test_case_all_say_so() {
-        let mut count = Count::committed().unwrap();
+        let mut count = count_of(&with_one_unwritten());
         count.ats.parts.clear();
         count.ats.purposes = ["TP-OPEN-1", "TP-ROUTE-1", "TP-JOIN-1"]
             .map(String::from)
