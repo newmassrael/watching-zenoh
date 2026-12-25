@@ -1,0 +1,13 @@
+title = "a caller's ASCII text is told a word at a time"
+design = "docs/size/steps/open-engine-driven.md"
+section = "7.4"
+status = "branch"
+branch = "open-insert-once-1226"
+change = "Ie43024ab8210e8f6b57134e3ee7f8a92a16019eb"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-drive-1220"
+# About 340 instructions of a second session's prepare, estimated of the five readings of UTF-8 its inserts make.
+estimate = [-80, 0]
+deletes = []
+adds = []
