@@ -420,12 +420,12 @@ first client, as memory is taken at the open alone.
    not left to the span of step 4. By `crates/wz-router-core/tests/declaration_cost.rs`, on its
    short key, the others apart by the same:
 
-   | Instructions of one | before 2a | 2a to 2c | 2d |
-   |---|---:|---:|---:|
-   | key found | 321.7 | 341.0 | 380.5 |
-   | key missed | 261.3 | 284.7 | 300.8 |
-   | value a face holds on a key | 602.9 | 561.0 | 583.5 |
-   | declaration made and withdrawn | 12,435 | 5,978 | 6,201 |
+   | Instructions of one | before 2a | 2a to 2c | 2d | 3c |
+   |---|---:|---:|---:|---:|
+   | key found | 321.7 | 341.0 | 380.5 | 298.0 |
+   | key missed | 261.3 | 284.7 | 300.8 | 255.2 |
+   | value a face holds on a key | 602.9 | 561.0 | 583.5 | 511.9 |
+   | declaration made and withdrawn | 12,435 | 5,978 | 6,201 | 5,851 |
 
    What part d added is the reading of whose heads a node has: 23 where a node is read for its head,
    and 16 in a lookup by text before any head is read. The number of a store is not what costs, and
@@ -435,8 +435,13 @@ first client, as memory is taken at the open alone.
    no store's once it heads nothing; a lookup compares that one number, and the several are read out
    of line. With it, a key's text is compared as bytes, and the chains keep the mask every lookup
    took from their count. It left 332.0 found, 289.2 missed, 533.0 a value and 5,995 a
-   declaration on the short key: 10.3 and 27.9 are owed, and a lookup that misses is its hash and one
-   head read.
+   declaration on the short key, and a lookup that misses is its hash and one head read.
+
+   So part c takes the hash. A whole key is hashed in one shot, SipHash-1-3 under the router's keys as
+   before, with no state kept for text to come (`hash.rs`). A declaration hashes its key once: the
+   key keeps its hash beside its text for every table the turn asks (`HashedKey`), a withdrawal by
+   id reads the one the key's node keeps, and a key whose hash is at hand is looked for before its
+   path is walked. Found and missed are under what they were before part 2a.
 
    What a face is at run time (`FaceRuntime`) lies in a seat (`router_forward/face_seats.rs`), and the
    face's row of a version, a kept route and an alias's leg name the seat by where it is, 8 bytes, so

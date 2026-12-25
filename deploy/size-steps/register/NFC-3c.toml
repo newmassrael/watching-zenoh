@@ -1,0 +1,21 @@
+title = "a key is hashed in one shot, and once a declaration"
+design = "docs/design/node-on-first-client.md"
+section = "10"
+status = "branch"
+branch = "key-hash-2-1225"
+change = "I22ab4536a0ccbfe8e3beb6a17844d43b538743bb"
+families = ["declare", "peers"]
+cases = ["*"]
+owner = "router-swap-1223"
+after = ["NFC-3b"]
+# Step 3 of 4 of the replacement node-on-first-client, its part c, judged with the replacement
+# finished. It meets the condition step 3 ends on: a key found or missed by its text at no more
+# instructions than the map before part 2a. The hash is the one the router had, SipHash-1-3 under
+# keys of its own, as a key comes from outside. No image of the verdict carries a router.
+# Instructions of declaration_cost at 5ef27602a16 and at 622e2d1d46e, the step before it was carried
+# over part b: found 331.9 and 298.0, missed 289.6 and 255.2, a value 532.9 and 511.9, made and
+# withdrawn 5,995 and 5,851 on the short key; 733.6 and 699.3, 662.3 and 628.4 on the long one.
+deletes = [
+  "The hash of a declaration's key taken again for each table its turn asks",
+  "The second lookup of a withdrawn key, for whether its face names it still",
+]
