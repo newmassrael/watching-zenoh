@@ -548,7 +548,8 @@ pub unsafe extern "C" fn zext_get(
                     links,
                 },
                 options,
-                crate::get::parameters_in(parameters, len),
+                parameters,
+                len,
                 callback,
                 door,
             )

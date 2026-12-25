@@ -181,7 +181,7 @@ fn all_answer(answers: &[(&'static str, ZResult)], code: ZResult, when: &str) {
 /// Every write through an undeclared publisher and through a dropped one is refused as closed,
 /// `Z_ERR_SESSION_CLOSED`, its payload spent and nothing sent; one through a null pointer is
 /// `Z_ERR_NULL`. The CONTROL is the same doors while the publisher stands, each write heard.
-/// Turned red by a write that answers a null block as a null pointer (`send_on_publisher`).
+/// Turned red by a write that answers a null block as a null pointer (`publisher_write`).
 #[test]
 fn a_write_through_a_publisher_let_go_of_is_refused_as_closed() {
     let world = World::new();

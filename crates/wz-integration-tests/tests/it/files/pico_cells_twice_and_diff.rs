@@ -43,7 +43,7 @@ use wz_integration_tests::common::{
 
 /// The functions whose cells run here. One leaves not-compared.toml when every cell of it has a
 /// row in cells.toml that names this file's test.
-const FUNCTIONS: [&str; 53] = [
+const FUNCTIONS: [&str; 91] = [
     "z_keyexpr_is_canon",
     "z_reply_err_clone",
     "z_reply_err_loan",
@@ -97,6 +97,44 @@ const FUNCTIONS: [&str; 53] = [
     "z_internal_config_null",
     "zp_config_get",
     "zp_config_insert",
+    "z_close",
+    "z_declare_background_link_events_listener",
+    "z_declare_background_queryable",
+    "z_declare_background_subscriber",
+    "z_declare_background_transport_events_listener",
+    "z_declare_link_events_listener",
+    "z_declare_publisher",
+    "z_declare_querier",
+    "z_declare_queryable",
+    "z_declare_subscriber",
+    "z_declare_transport_events_listener",
+    "z_delete",
+    "z_get",
+    "z_get_with_parameters_substr",
+    "z_info_links",
+    "z_liveliness_declare_background_subscriber",
+    "z_liveliness_declare_subscriber",
+    "z_liveliness_declare_token",
+    "z_liveliness_get",
+    "z_open",
+    "z_publisher_delete",
+    "z_publisher_put",
+    "z_put",
+    "z_querier_get",
+    "z_querier_get_with_parameters_substr",
+    "z_query_reply",
+    "z_query_reply_del",
+    "z_query_reply_err",
+    "z_scout",
+    "ze_advanced_publisher_delete",
+    "ze_advanced_publisher_put",
+    "ze_advanced_subscriber_detect_publishers",
+    "ze_advanced_subscriber_detect_publishers_background",
+    "ze_declare_advanced_publisher",
+    "ze_declare_advanced_subscriber",
+    "ze_declare_background_advanced_subscriber",
+    "zp_start_lease_task",
+    "zp_start_read_task",
 ];
 
 /// `capi_pico_differential.py` with `args`, run to its end.

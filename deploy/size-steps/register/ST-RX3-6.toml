@@ -1,0 +1,16 @@
+title = "a unit's answer goes back to its link by the call's return"
+design = "docs/size/steps/turn-work.md"
+section = "9.2"
+status = "branch"
+branch = "st-rx-opts-1225"
+change = "Ie0bdbb4eff3ca42f86240d84289d7dbbe8902aa3"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Judged on the L1 misses of a received message, 2 to 3 lines estimated, with the two steps after it.
+estimate = [-300, 0]
+deletes = [
+    "SessionDatagramLink::keep, read_on and keeps_input, with every body that forwards them",
+    "the loads of what the session asked between its call and the link's loop",
+]
+after = ["ST-RX3-3"]

@@ -644,16 +644,16 @@ impl Lists {
         to: Vec<String>,
         dials: &Dials,
     ) -> Result<crate::EngineHold<super::sim::DialEngine>, OpenError> {
-        self.open_within(sim, to, dials, sim.config().max_faces)
+        self.open_as(sim, to, dials, |config| config)
     }
 
-    /// [`Self::open`] by a session that admits `max_faces` faces beside its dial role's.
-    fn open_within(
+    /// [`Self::open`] by the session `stated` makes of its config.
+    fn open_as(
         self,
         sim: &Sim,
         to: Vec<String>,
         dials: &Dials,
-        max_faces: usize,
+        stated: impl FnOnce(CoopConfig) -> CoopConfig,
     ) -> Result<crate::EngineHold<super::sim::DialEngine>, OpenError> {
         let (dial_set, whatami) = match self {
             Self::Peer => (DialSet::Every, WhatAmI::Peer),
@@ -664,7 +664,6 @@ impl Lists {
             .with(|config| CoopConfig {
                 dial_set,
                 whatami,
-                max_faces,
                 open_timeout_ms: 50,
                 persistence: OpenPersistence {
                     connect: OpenRetry::Behind,
@@ -672,6 +671,7 @@ impl Lists {
                 },
                 ..config
             })
+            .with(stated)
             .dial(to);
         #[cfg_attr(not(feature = "connect-holds-endpoint"), allow(unused_mut))]
         let mut policy = crate::engine::resolve_policy(&config);
@@ -832,6 +832,44 @@ fn a_list_of_endpoints_that_state_no_first_wait_is_dialled_once_and_its_open_fai
     }
 }
 
+/// An open of an endpoint whose connection comes late and whose peer never answers the handshake
+/// is given up at the open's one timeout from the dial, as zenoh's is, by a peer and by a client.
+/// The CONTROLs are an endpoint that never connects, given up then too, and a session of
+/// zenoh-pico's, whose handshake has the whole timeout from the link. Turned red by a session of
+/// zenoh's dialect whose handshake is timed from the link, or by one of zenoh-pico's whose is not
+/// (`link_times`).
+#[cfg(feature = "link-times")]
+#[test]
+fn an_open_whose_link_comes_late_is_given_up_at_its_one_timeout() {
+    use wz_session_core::wire_dialect::WireDialect;
+
+    for lists in Lists::EACH.iter().copied() {
+        for (wire_dialect, met, over_ms) in [
+            (WireDialect::Zenoh, DialPlan::MadeAfter(30), 50),
+            (WireDialect::Zenoh, DialPlan::Unanswered, 50),
+            (WireDialect::Pico, DialPlan::MadeAfter(30), 80),
+        ] {
+            let sim = Sim::new(0x5eed_d1ae);
+            let dials = Dials::new();
+            dials.plan(met);
+            let began = sim.clock().now_us();
+            let to = vec![format!("udp/{SECOND_AT}{NO_WAIT}")];
+            let opened = lists.open_as(&sim, to, &dials, |config| CoopConfig {
+                wire_dialect,
+                persistence: OpenPersistence {
+                    connect: OpenRetry::Endless,
+                    ..config.persistence
+                },
+                ..config
+            });
+            assert!(opened.is_err(), "{lists:?}, {wire_dialect:?}, {met:?}");
+            let ms = (sim.clock().now_us() - began) / 1_000;
+            assert_eq!(ms, over_ms, "{lists:?}, {wire_dialect:?}, {met:?}");
+            assert_eq!(dials.count(), 1, "{lists:?}, {met:?}");
+        }
+    }
+}
+
 /// A port that states no first wait is listened on once whatever the ports beside it wait, as
 /// zenoh binds it: refused, it has no next try under a retry without end. The CONTROL waits. Turned
 /// red by a retry the ports of a list share (`OpenPersistence::listen_next`).
@@ -941,7 +979,10 @@ fn an_endpoint_beside_the_dial_role_is_tried_once_its_face_is_settled() {
         format!("udp/{SECOND_AT}{NO_WAIT}"),
     ];
     let engine = Lists::Peer
-        .open_within(&sim, to, &dials, 0)
+        .open_as(&sim, to, &dials, |config| CoopConfig {
+            max_faces: 0,
+            ..config
+        })
         .expect("an open that waits for no link");
     sim.steps_with_time(&engine, 1, "the first link to be up", || {
         engine.endpoint_up(0)
