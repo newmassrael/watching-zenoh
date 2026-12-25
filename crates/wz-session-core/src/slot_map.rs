@@ -2527,14 +2527,15 @@ unsafe fn add_span_slot<'a>(
     handle: SetHandle,
     write_none: unsafe fn(NonNull<u8>),
 ) -> Option<RawVacant<'a>> {
-    let at = usize::from(cols.slots);
-    // Compared as the index is, so the build sees that a slot under the room has a handle.
-    if core.held >= core.limit() || at >= usize::from(cols.room) {
+    if core.held >= core.limit() || cols.slots >= cols.room {
         return None;
     }
     let mut marks = cols.marks(handle)?;
-    // The generation as a handle names it, its low half ([`Meta::named`]). The room is at most
-    // `MAX_SLOTS`, so the slot has a handle.
+    // The slot by its link, as a free one is taken by: the room is at most `MAX_SLOTS`, so it has
+    // one, and with it a handle.
+    let added = cols.slots.checked_add(1)?;
+    let at = linked(added)?;
+    // The generation as a handle names it, its low half ([`Meta::named`]).
     let named = RawHandle::at(at, core.floor as u16)?;
     // SAFETY: the span's first slot and the slots' stride (the caller's contract), the slot below
     // their room.
@@ -2542,9 +2543,8 @@ unsafe fn add_span_slot<'a>(
     if !unsafe { cols.row_committed(marks.first, at) } {
         return None;
     }
-    // Below the room, a `u16`.
-    cols.slots = cols.slots.wrapping_add(1);
-    marks.slots = cols.slots;
+    cols.slots = added;
+    marks.slots = added;
     core.held = core.held.saturating_add(1);
     // SAFETY: the slot at `at`, now counted, lies below the table's room: its place is the table's and
     // held nothing, its metadata and then its cell, of which `write_none` writes a whole one (the
