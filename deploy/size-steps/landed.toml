@@ -2386,3 +2386,23 @@ change = "I121a9f2e323301d1815e2a3cbbab1736471aa515"
 [[landed]]
 step = "rxs-V1"
 change = "I87ec3e049fb006027764726278b5da564cec62c8"
+
+[[landed]]
+step = "LC-9P1c"
+change = "I20f4d151dec168cde48fe22eb0a093d56c9947c4"
+
+[[landed]]
+step = "LC-K5"
+change = "I2fa60c8d17b4e93c5a01f7d6e8b2943c70d51ea4"
+
+[[landed]]
+step = "ST-8j3"
+change = "Idd7fd86c8aae115b69646d1391cc9efb8603c716"
+
+[[landed]]
+step = "app-transport-lend-7"
+change = "I402593b6d1eca5ee238f810acbe0b13fe159cd11"
+
+[[landed]]
+step = "rxs-B4-1"
+change = "I2a1234a963f39984ab1870272031bc3c4b82f9e8"
