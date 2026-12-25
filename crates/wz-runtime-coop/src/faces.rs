@@ -9900,7 +9900,7 @@ mod tests {
         );
         let inside = face.lend(|_| {
             at.close();
-            at.end();
+            FaceSession::end(&at);
             let turn = at.close_turn(0);
             let sent = at.try_session(|_| ());
             (told(&ended), turn, matches!(sent, Lend::Held))
