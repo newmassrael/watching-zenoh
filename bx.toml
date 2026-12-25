@@ -2330,11 +2330,11 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in three sets. A turn's answers are read
-# when it ends, so the lanes no landing waits for, the static gates first, are a set of some 340 units that ends by
-# itself, and no part of the one that compiles forms for hours; nor is what the landing costs in instructions.
+# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in three sets. One turn of a set runs
+# at a time, so the lanes no landing waits for, the static gates first, are a set of some 340 units of their own, as is what
+# the landing costs in instructions, and none waits for the turn that compiles forms for hours.
 #
-# `postsubmit-lanes` judges each part of those lanes that main moved, one turn at a time. `postsubmit-forms` judges the
+# `postsubmit-lanes` judges each part of those lanes that main moved. `postsubmit-forms` judges the
 # forms the landing asks for, the legs built in them, what is red or was not answered, and those that waited longest
 # (`scripts/lib/postsubmit_forms.py`, "The plan of a turn bx takes"). bx keeps the answers and hands them to the next plan, so
 # the plan reads no store of this repository. Unlike the other sets' it reads the history of the range it is given.

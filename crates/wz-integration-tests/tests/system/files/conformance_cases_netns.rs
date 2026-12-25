@@ -214,6 +214,11 @@ fn hold(ids: &[&str], table: &[&str]) {
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
 ///
+/// TP-CLOSE-1 fails on both. zenoh-pico's `z_close` ends the link with no Close: the function that
+/// would send it has no caller (`vendor/zenoh-pico/src/transport/transport.c` @
+/// `z_result_t _z_transport_close(_z_transport_t *zt, uint8_t reason) { return _z_send_close(zt, reason, false); }`),
+/// and wz's library does as it does.
+///
 /// TP-OPEN-2 and TP-INT-1 fail on both. A listening zenoh-pico states an empty cookie and reads none
 /// back (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `_z_slice_t cookie = _z_slice_null();`), and it takes an Interest over a unicast link without an
@@ -241,6 +246,8 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
             "TP-EXT-2 pass pass",
             "TP-BATCH-1 pass pass",
             "TP-BATCH-2 pass pass",
+            "TP-CLOSE-1 fail fail",
+            "TP-CLOSE-2 pass pass",
             "TP-SN-1 pass pass",
             "TP-FRAG-1 pass pass",
             "TP-PUSH-1 pass pass",
@@ -284,6 +291,8 @@ fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
             "TP-EXT-2 pass pass pass pass",
             "TP-BATCH-1 pass pass pass pass",
             "TP-BATCH-2 pass pass pass pass",
+            "TP-CLOSE-1 pass pass pass pass",
+            "TP-CLOSE-2 pass pass pass pass",
             "TP-SN-1 pass pass pass pass",
             "TP-FRAG-1 pass pass pass pass",
             "TP-PUSH-1 pass pass pass pass",

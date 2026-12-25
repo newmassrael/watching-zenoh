@@ -30004,8 +30004,8 @@ layer_e18_zenoh_family_conformance() {
 # The top crate built on the engine the router, the peers and the C libraries run on, its sessions
 # held to what upstream's hand each other. A lane of its own and not legs of Layer E18: each leg
 # runs in seconds, and beside the interop oracles they were judged once a night, so a landing that
-# broke the engine's outbound side stood on main until then. The postsubmit tier runs this one at
-# main's newest tip after each submission (`scripts/lib/postsubmit_forms.py`). It needs the registry
+# broke the engine's outbound side stood on main until then. bx judges this one after each landing that
+# moves what it reads (`scripts/lib/postsubmit_forms.py`, `LANES`). It needs the registry
 # and the host's loopback, which carries the group of `zenoh_group`.
 layer_e19_zenoh_on_the_cooperative_engine() {
     # Each leg is a part of its own (`runci_plan.LEG_PARTED`).

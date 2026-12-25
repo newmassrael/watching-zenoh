@@ -70,10 +70,10 @@ use wz_session_core::filter_verdicts::FilterWays;
 /// kept by a take, under the session's lock, and read by a put with nothing of the session taken.
 #[cfg(wz_prepared_puts)]
 type PreparedPuts = wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }>;
+use wz_session_core::filter_verdicts::FilterVerdicts;
 /// One of them, as the take that sent it kept it.
 #[cfg(wz_prepared_puts)]
-type Kept = wz_session_core::filter_verdicts::Kept<{ crate::arena::FACE_SLOT_WORDS }>;
-use wz_session_core::filter_verdicts::FilterVerdicts;
+use wz_session_core::filter_verdicts::Kept;
 use wz_session_core::key_arena::{KeySpace, KeysLocked};
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_catalogue::KeyCatalogue;
@@ -3764,6 +3764,11 @@ pub(crate) struct Takes {
     /// between two of the issue's holds.
     #[cfg(all(feature = "query", feature = "std"))]
     pub(crate) mid_issue: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
+    /// Set by a test: what a send whose first pass found no room runs once before it looks for what
+    /// held it back (`Session::passes_until_room`), with nothing held, as another thread may write
+    /// a face the list it is owed then.
+    #[cfg(all(feature = "std", wz_send_waits, not(wz_one_link)))]
+    pub(crate) found_no_room: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// Set by a test: what the first pass of a droppable put judged on every face
     /// (`held-publish-drop = every-face`), every face past the first found to take the put
     /// (`Session::legs_unheld`), or a put to a set every face of which promised it room
@@ -7868,6 +7873,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owners_now_us()
     }
 
+    #[cfg(any(test, feature = "callback-waits"))]
+    fn shared_buffers(&self) -> Option<usize> {
+        self.shared_receive_buffers()
+    }
+
     fn own_pass(
         &self,
         member: usize,
@@ -8005,33 +8015,66 @@ pub fn read_team_width() -> usize {
     }
 }
 
-/// A callback's mark that it is about to wait for what another thread brings
-/// ([`Session::blocking_in_callback`]), held for as long as it waits. Where the faces go to the
-/// pool's owners (`owners`) and the callback runs in an owner's turn of the session, the owner's
-/// other faces go to another owner at once, one made past the pool's width where every other is
-/// in a turn, as upstream's `block_in_place` hands a worker's other tasks on
-/// (`tokio::task::block_in_place`); a wait for one of those faces then finds it read. On any
-/// other thread, and in a build whose faces go to no owner, the mark holds nothing.
+/// Mark the calling thread, about to wait in a callback for what another thread brings, so what
+/// its other faces read is read by another while it waits (`callback-waits`): what a receive that
+/// blocks inside a callback asks before it waits. Where the faces go to the pool's owners
+/// (`owners`) and the callback runs in an owner's turn, the owner's other faces go at once to
+/// another owner; no owner is made for the wait, so the mark is refused where the wait would leave
+/// none to read, or no receive buffer to read into ([`CallbackWaitRefused`]). The pool is the
+/// process's, so the thread alone names the owner, whichever session's turn it is in.
+#[cfg(any(test, feature = "callback-waits"))]
+pub fn mark_wait_in_callback() -> CallbackWait {
+    #[cfg(wz_owners)]
+    {
+        owners::PROCESS.block_here()
+    }
+    #[cfg(not(wz_owners))]
+    CallbackWait::NoOwner
+}
+
+/// What the calling thread is to a wait it is about to make ([`mark_wait_in_callback`]).
+#[cfg(any(test, feature = "callback-waits"))]
+#[must_use = "the owner is marked blocked only while the mark is held"]
+pub enum CallbackWait {
+    /// An owner in a turn, marked for as long as the mark is held, which is as long as it waits.
+    Marked(BlockedOwner),
+    /// An owner a wait further up the thread's stack marked already, whose mark stands for this
+    /// one too.
+    MarkedAlready,
+    /// No owner in a turn: a thread of the program's, a session's reader in its seat, or any thread
+    /// of a build whose faces go to no owner.
+    NoOwner,
+    /// An owner that may not wait.
+    Refused(CallbackWaitRefused),
+}
+
+/// Why an owner may not wait in a callback ([`CallbackWait::Refused`]): what the wait would leave
+/// the sessions without, and how many may wait at once.
+#[cfg(any(test, feature = "callback-waits"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallbackWaitRefused {
+    /// It is the last of the process's owners not waiting, which must read what the others wait
+    /// for.
+    Owners {
+        /// The callbacks that may wait at once, whatever their sessions.
+        waits: usize,
+    },
+    /// It would hold the last of the receive buffers the links of its session share.
+    ReceiveBuffers {
+        /// The callbacks of the session that may wait at once.
+        waits: usize,
+    },
+}
+
+/// The mark of an owner that waits in a callback ([`mark_wait_in_callback`]), let go of with this.
+#[cfg(any(test, feature = "callback-waits"))]
 #[must_use = "the owner is marked blocked only while the mark is held"]
 pub struct BlockedOwner {
     #[cfg(wz_owners)]
-    _held: Option<owners::Blocked>,
-}
-
-impl BlockedOwner {
-    /// Whether the mark holds an owner blocked.
-    // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_owners,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    pub(crate) fn holds(&self) -> bool {
-        self._held.is_some()
-    }
+    _held: owners::Blocked,
+    // A build whose faces go to no owner marks none.
+    #[cfg(not(wz_owners))]
+    _none: core::convert::Infallible,
 }
 
 /// What the write filters' verdicts are read off, as one hold leaves it (`Declarations::publish_verdicts`):
@@ -8542,6 +8585,12 @@ impl RxShares {
     fn cell(&self) -> Option<wz_session_core::byte_cells::PayloadCell<'_>> {
         self.0.payload_cell()
     }
+
+    /// How many buffers the pool holds.
+    #[cfg(all(wz_owners, any(test, feature = "callback-waits")))]
+    fn buffers(&self) -> usize {
+        self.0.capacity()
+    }
 }
 
 /// The parts of the coop engine's session state, each `()` where the build leaves it out, the
@@ -8726,6 +8775,20 @@ struct SaidApart<'a> {
 }
 
 impl UpFacts {
+    /// Whether the link's peer and this session meet as the peer hat's two north-bound peers: no
+    /// peer's does in a build that ends no initial declarations and so knows none ended.
+    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    fn meets_as_peers(&self) -> bool {
+        #[cfg(any(wz_initial_final, feature = "link-facts"))]
+        {
+            self.peer_hat == Some(true)
+        }
+        #[cfg(not(any(wz_initial_final, feature = "link-facts")))]
+        {
+            false
+        }
+    }
+
     /// What `actions`, a link's whose handshake completed and whose queries are answered under
     /// `generation`, say of its peer, through whichever handle on them the caller holds. What the
     /// link said of itself beside them is written in `apart`, the face's, which keeps nothing of
@@ -9048,7 +9111,8 @@ fn link_times(config: &CoopConfig) -> LinkTimes {
 /// from the unicast redial and whatever the session's own reconnect; and its stack's answer read
 /// at each step, so no look is made for it. With `group-join-retry` a join and its first JOIN are
 /// bounded by the open's timeout, as a dial and its handshake are; without it they are waited for
-/// with no deadline, as zenoh-pico's open of a group waits on its socket's join.
+/// with no deadline, as zenoh-pico's open of a group waits on its socket's join. The listen
+/// persistence paces the joins and bounds none (`FaceLife::own_dial_time`).
 #[cfg(feature = "group")]
 fn group_link_times(config: &CoopConfig, redial_ms: Option<NonZeroU64>) -> LinkTimes {
     LinkTimes {
@@ -10727,6 +10791,33 @@ fn narrow_to_target<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
             }
         })
     })
+}
+
+/// Leave out of `asked`, the faces a query on `keyexpr` is asked of, those whose peers are known to
+/// have declared no queryable its key meets (`get-asks-answerers`), as upstream's route holds the
+/// faces with a matching queryable and those whose declarations it does not hold whole
+/// (`zenoh/src/net/routing/hat/peer/queries.rs` @ `fn compute_query_route(`): what a peer that
+/// answers nothing owes the query is its Final alone, which one whose link is not read, as while a
+/// callback of it waits for the query's replies, keeps the query pending for until its deadline.
+#[cfg(all(
+    feature = "get-asks-answerers",
+    any(feature = "listen", feature = "group")
+))]
+#[inline(never)]
+fn leave_out_the_silent<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    keyexpr: &str,
+    asked: &mut AskedFaces,
+) {
+    let _ = asked.narrow(false, |at| {
+        core.faces.face(at).is_some_and(|face| {
+            face.row
+                .peer
+                .remote_queryables()
+                .answers_query(keyexpr, false)
+                || !told_whole(face)
+        })
+    });
 }
 
 /// Whether the peer of `face`, whose link is up, told all it declares, so what it did not name it
@@ -12630,6 +12721,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         }
         if let Some(place) = self.faces.get_mut(at_place) {
             place.life.rest_when_lost();
+            place.life.own_dial_time();
         }
         self.link_tables(face, TablesOf::Group(at));
         self.engine.transport.links.advance_face_id();
@@ -12945,7 +13037,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(wz_reaches, all(test, feature = "std")))]
     #[inline(always)]
     fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool {
-        let goes = reach.face(&face.row);
+        let goes = reach.face(&face.row, || {
+            FaceRec::facts(face).is_some_and(UpFacts::meets_as_peers)
+        });
         #[cfg(wz_reach_asks_peer)]
         let goes = goes && (!reach.asks_peer() || self.reaches_node(reach, face));
         goes
@@ -19349,9 +19443,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// What the faces a write of `row`'s entity goes to must have declared on `keyexpr`, the row's
-    /// key: what the filter counts under `write-filter-scope = link`, nothing under the other
-    /// scopes and for a filter its entity lifted
+    /// What a write on `keyexpr` that `plane` receives asks the faces' peers
+    /// ([`FilterMatch::under`]), `holds` whether a write filter of its entity's holds it back. A
+    /// node that is no peer meets none as the peer hat does, so `peer-told` asks nothing of its
+    /// faces, which its writes go to as under `session`.
+    #[inline(always)]
+    #[cfg(wz_filter_matches)]
+    fn match_on<'k>(
+        core: &EngineState<L, C, Abi>,
+        plane: Plane,
+        keyexpr: &'k str,
+        holds: bool,
+    ) -> Option<FilterMatch<'k>> {
+        let scope = core.engine.policy.write_filter_scope();
+        FilterMatch::under(scope, plane, keyexpr, holds).filter(|matching| {
+            !matching.asks_peer_hat() || core.engine.config.whatami == WhatAmI::Peer
+        })
+    }
+
+    /// What a write of `row`'s entity on `keyexpr`, the row's key, asks the faces' peers
+    /// (`Self::match_on`): under `link` nothing for a filter its entity lifted
     /// (`wz_capi_port::SessionApi::lift_write_filter`).
     #[inline(always)]
     #[cfg(wz_filter_matches)]
@@ -19362,12 +19473,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         >,
         keyexpr: &'k str,
     ) -> Option<FilterMatch<'k>> {
-        FilterMatch::under(
-            core.engine.policy.write_filter_scope(),
-            row.plane(),
-            keyexpr,
-        )
-        .filter(|_| row.holds_writes())
+        Self::match_on(core, row.plane(), keyexpr, row.holds_writes())
     }
 
     /// The one node write filter `filter`'s row is addressed to
@@ -21427,6 +21533,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         self.takes.get_choices.fetch_add(1, Ordering::Relaxed);
                         chosen = narrow_to_target(core, keyexpr, stated, asked);
                     }
+                    #[cfg(feature = "get-asks-answerers")]
+                    if !chosen {
+                        leave_out_the_silent(core, keyexpr, asked);
+                    }
                 }
                 #[cfg(all(feature = "listen", not(feature = "group")))]
                 let _ = chosen;
@@ -22747,11 +22857,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut links = wz_capi_port::FilterLinks::default();
         Self::each_link_in(core, &mut |up, link| match up {
             link_sets::LinkUp::Face { face, .. } => {
-                let row = &face.row;
-                let goes_on = goes && reach.face(row);
-                #[cfg(wz_reach_asks_peer)]
-                let goes_on = goes_on && (!reach.asks_peer() || core.reaches_node(&reach, face));
-                links.note(link.slot(), counted && declared.declared_on(row), goes_on);
+                let goes_on = goes && core.reaches_face(&reach, face);
+                links.note(
+                    link.slot(),
+                    counted && declared.declared_on(&face.row),
+                    goes_on,
+                );
             }
             #[cfg(feature = "group")]
             link_sets::LinkUp::Group {
@@ -25653,14 +25764,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
-    /// Mark the calling thread, about to wait in a callback of this session for what another
-    /// thread brings, blocked for as long as the mark is held ([`BlockedOwner`]): what a wait
-    /// that blocks inside a callback asks before it waits.
-    pub fn blocking_in_callback(&self) -> BlockedOwner {
-        BlockedOwner {
-            #[cfg(wz_owners)]
-            _held: self.block_owner_here(),
-        }
+    /// [`mark_wait_in_callback`] in the pool a test gave the session (`Self::use_pool`).
+    // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_owners,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(crate) fn mark_wait_in_callback(&self) -> CallbackWait {
+        self.pool().block_here()
     }
 
     /// Whether the session has one reader: its `concurrent-reads` policy is off, or the build's
