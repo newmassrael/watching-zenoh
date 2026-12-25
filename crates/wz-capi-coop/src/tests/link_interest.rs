@@ -1039,6 +1039,7 @@ mod searches {
     use wz_session_core::driver_loop::RecordKind;
 
     /// More than a tick of the KeepAlives of a listener whose lease is 3 s, within its peer's lease.
+    #[cfg(wz_send_lock)]
     const TICK_MS: u64 = 1_100;
 
     /// More reads than the listener needs to answer the Interest.
@@ -1419,8 +1420,9 @@ mod searches {
     }
 
     /// The program declares a subscriber while the read sends the KeepAlive the link is due: the
-    /// peer hears the declaration. Turned red, where the faces share the session's send lock, by a
-    /// read's step that takes the face's place without that lock (`DirectSink::sends`).
+    /// peer hears the declaration. Turned red by a read's step that takes the face's place without
+    /// the session's send lock (`DirectSink::sends`), so of the form whose faces share that lock.
+    #[cfg(wz_send_lock)]
     #[test]
     fn a_declaration_made_while_the_read_sends_a_keep_alive_reaches_the_peer() {
         let at_once = Arc::new(AtomicUsize::new(0));
