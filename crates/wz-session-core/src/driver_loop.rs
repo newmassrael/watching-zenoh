@@ -2433,56 +2433,91 @@ impl AskPlace {
         under_read
     }
 
+    /// Whether what lies here is an answer, a reply or the end of a request's replies.
+    #[inline(always)]
+    pub fn holds_answer(&self) -> bool {
+        #[cfg(wz_asked_replies)]
+        {
+            // SAFETY: a record lies in the room where `left` says so, which this place alone reaches.
+            self.left
+                && !matches!(
+                    unsafe { &(*self.room.as_ptr()).left.assume_init_ref().ask },
+                    Asked::Request(_) | Asked::Kept(_)
+                )
+        }
+        #[cfg(not(wz_asked_replies))]
+        {
+            false
+        }
+    }
+
     /// Hand `sink` the record left here, if one was, as its walk would have handed it
     /// ([`EventSink::record`]), and let go of it.
     #[inline(always)]
     pub fn hand<S: EventSink + ?Sized>(&mut self, sink: &mut S) {
+        if self.holds_answer() {
+            self.hand_answer(sink);
+        } else {
+            self.hand_request(sink);
+        }
+    }
+
+    /// [`Self::hand`] of a Request, and of nothing where an answer lies here: a host that calls its
+    /// program under each kind's own frame asks which lies here first ([`Self::holds_answer`]).
+    #[inline(always)]
+    pub fn hand_request<S: EventSink + ?Sized>(&mut self, sink: &mut S) {
         #[cfg(wz_asked_requests)]
         if self.left {
             // SAFETY: a record lies in the room, which this place alone reaches.
             let left = unsafe { (*self.room.as_ptr()).left.assume_init_ref() };
-            // A Request is handed by a call of its own, whose record is of that kind alone, so the
-            // host's hand of it asks no kind; what answers one by another.
-            match &left.ask {
-                Asked::Request(ask) | Asked::Kept(ask) => {
-                    let record = InPlaceRecord {
-                        record: RecordView::Asked(ask, left.record.request_read()),
-                        ..left.record
-                    };
-                    #[cfg(feature = "session-unicast")]
-                    if sink.keeps_requests() && matches!(left.ask, Asked::Kept(_)) {
-                        sink.kept_request(record);
-                    } else {
-                        sink.record(record);
-                    }
-                    #[cfg(not(feature = "session-unicast"))]
+            // The record is of that kind alone, so the host's hand of it asks no kind.
+            if let Asked::Request(ask) | Asked::Kept(ask) = &left.ask {
+                let record = InPlaceRecord {
+                    record: RecordView::Asked(ask, left.record.request_read()),
+                    ..left.record
+                };
+                #[cfg(feature = "session-unicast")]
+                if sink.keeps_requests() && matches!(left.ask, Asked::Kept(_)) {
+                    sink.kept_request(record);
+                } else {
                     sink.record(record);
                 }
-                #[cfg(wz_asked_replies)]
-                answer => {
-                    let said = match answer {
-                        Asked::Reply(ask) => Some(RecordView::Replied(Ok(ask))),
-                        Asked::End(view) => Some(RecordView::ResponseFinal(view)),
-                        // No view is kept where no owned projection is made of one (`Self::leave`).
-                        _ if !OwedToProjection::BUILT => None,
-                        _ => left
-                            .record
-                            .response_read()
-                            .map(|view| RecordView::Replied(Err(view))),
-                    };
-                    if let Some(record) = said {
-                        sink.record(InPlaceRecord {
-                            record,
-                            ..left.record
-                        });
-                    }
-                }
-                #[cfg(not(wz_asked_replies))]
-                Asked::Viewed => debug_assert!(false, "a Request alone is left"),
+                #[cfg(not(feature = "session-unicast"))]
+                sink.record(record);
+                self.let_go();
+            }
+        }
+        #[cfg(not(wz_asked_requests))]
+        let _ = sink;
+    }
+
+    /// [`Self::hand`] of an answer, and of nothing where a Request lies here.
+    #[inline(always)]
+    pub fn hand_answer<S: EventSink + ?Sized>(&mut self, sink: &mut S) {
+        #[cfg(wz_asked_replies)]
+        if self.left {
+            // SAFETY: a record lies in the room, which this place alone reaches.
+            let left = unsafe { (*self.room.as_ptr()).left.assume_init_ref() };
+            let said = match &left.ask {
+                Asked::Request(_) | Asked::Kept(_) => return,
+                Asked::Reply(ask) => Some(RecordView::Replied(Ok(ask))),
+                Asked::End(view) => Some(RecordView::ResponseFinal(view)),
+                // No view is kept where no owned projection is made of one (`Self::leave`).
+                Asked::Viewed if !OwedToProjection::BUILT => None,
+                Asked::Viewed => left
+                    .record
+                    .response_read()
+                    .map(|view| RecordView::Replied(Err(view))),
+            };
+            if let Some(record) = said {
+                sink.record(InPlaceRecord {
+                    record,
+                    ..left.record
+                });
             }
             self.let_go();
         }
-        #[cfg(not(wz_asked_requests))]
+        #[cfg(not(wz_asked_replies))]
         let _ = sink;
     }
 

@@ -2367,6 +2367,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         });
     }
 
+    /// The answer `asked` holds, a reply or the end of a request's replies, handed on (`Self::hand_asked`).
+    // Out of line: what an answer's arms keep would stand under every queryable's callback.
+    #[cfg(feature = "queryable")]
+    #[inline(never)]
+    fn hand_answer(&mut self, asked: &mut AskPlace) {
+        asked.hand_answer(self);
+    }
+
     /// A Request, under `held`: its query read under the session's lock and handed to each
     /// queryable it reaches with the lock let go of, its Final owed after (`queries`). A Request no
     /// queryable is handed sends what its dispatch owes; one the lent
@@ -2760,7 +2768,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn hand_asked(&mut self) {
         if let Some(asked) = self.asked.take() {
-            asked.hand(self);
+            if asked.holds_answer() {
+                self.hand_answer(asked);
+            } else {
+                asked.hand_request(self);
+            }
             self.asked = Some(asked);
         }
     }
