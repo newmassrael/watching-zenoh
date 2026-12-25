@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Acknowledge a buffer of shared memory to the link that brought it, and count a buffer sent as a reply
+'''
+changes = '''
+- A node that routes acknowledges each buffer it reads to the face it came from, where it acknowledged none and the sender kept every buffer for the life of its link
+- A buffer that came in on a second link of one peer is acknowledged on that link's own counters, where the first link's were lowered
+- A reply that is a buffer is counted against its link's handoff before it leaves and given back where it does not leave, where the asker lowered a counter that never counted it
+- A leg of the session core runs the staged replies in a build without session slots, which no leg compiled
+'''
+verification = '''
+- wz-capi-coop --all-features: the routed, the shared-memory and the joined-link tests pass, 10 on the merged tip and 36 before the merge; the joined-link and the routed tests failed before the fix
+- wz-session-core: the staged replies of the new leg 9 passed, the handoff's own tests 4 passed
+- clippy with warnings denied: wz-session-core and wz-capi-coop with all features and in their legs' forms, wz-runtime-tokio with all features
+'''
+carry = '''
+- none
+'''
