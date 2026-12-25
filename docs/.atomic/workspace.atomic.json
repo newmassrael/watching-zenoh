@@ -9861,6 +9861,21 @@
       "carry_forward_bullets": [
         "none; the size was not measured, the flag is of transport-multilink"
       ]
+    },
+    "Round 7745": {
+      "decision_summary": "A key id declared again in a row a ceiling took before any door read it left the id under its older name, so the messages after it were read under a wrong key. What a row says of the key ids is now kept beside its list when the row goes, and every reader takes it in at the packet it was said, whether it goes on or begins: a kept fold, a whole-capture walk and the listings. An id bound to an alias that does not resolve names no key from there on, where it kept the key it had. The hand-over of ids from one fold to the next is deleted, since a fold that begins reads the same log.",
+      "changes_bullets": [
+        "crates/wz-capture/src/taken_ids.rs is new: TakenIds, the log of one list, cut to what held rows read once it has doubled past 256. lib.rs: every discard and release of a row goes through discard_oldest, which fills it; DissectionMemory counts it under packets. agg.rs: KeyexprSpaces::take_in, and binding_of and declared_name as the one rule of what a declaration binds. ordered_fold.rs: Saved::step_over takes the logs in; Known, Resumable::following and OrderedFold::key_ids are deleted. bounded_slots.rs, selection_json.rs and field_values.rs lose the hand-over. passive_messages.rs: Discarded::message. wz_dissect.h: one paragraph on what a trim keeps."
+      ],
+      "verification_bullets": [
+        "Red first: with the id declared demo/a, read, declared demo/b unread and six poses sent as demo/b, the census that went on counted seven messages under demo/a and called nothing unresolved. The test now runs that order for datagrams and a stream, under a flow's ceiling and the capture's, for the values, the selection and both censuses. New tests hold an alias of a gone id, an alias of an unknown id, a withdrawal, a reader left behind what the log keeps, a release by container, and the log's bound; they were not run on the old code. wz-capture 928 named tests passed and one test that asserted the old loss was corrected and passed with 179 others; wz-capi-dissect 217 lib tests, value_copies 2 and the memory gate's 13 passed. These ran before the last merge of main. After it, clippy is clean for wz-capture (default, all features, dissect with transfer-endpoint), wz-capi-dissect and wz-session-core (all features), and wz-capture checks with no default feature. Not run: the C consumer, the time of a call, the image sizes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A row that cannot be read again without its bodies and is emptied by the byte ceiling loses its declarations too, so an id declared again there can still be read under its older name; that is the next step. An alias whose base only another link of the session declared reads as unresolved in a reader that begins after both rows went. A census of what is held and the selection of a new selector now name keys they called unresolved after a trim: no key of a document moves, and no revision was added. Each fold still holds its own history, four in a census."
+      ]
     }
   },
   "inventory_entries": {
