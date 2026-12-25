@@ -471,9 +471,10 @@ impl Count {
         )?;
         self.head(f, "PICS value | held to")?;
         for item in &self.values {
-            let held = match item.stated_in.as_slice() {
-                [] => "nothing sent: read from the source".to_owned(),
-                messages => messages.join(", "),
+            let held = match (item.stated_in.as_slice(), &item.shown_by) {
+                ([], Some(shown_by)) => shown_by.clone(),
+                ([], None) => "nothing sent: read from the source".to_owned(),
+                (messages, _) => messages.join(", "),
             };
             write!(f, "| {} | {held} |", item.id)?;
             for at in 0..self.file.testers.len() {
@@ -1159,6 +1160,12 @@ mod tests {
             row("T-KA-PER-LEASE").any(|rest| rest.starts_with(read)),
             "{printed}"
         );
+        let shown = |rest: &str| {
+            rest.starts_with("a message of that length delivered")
+                && rest.contains(" | 1073741824 (X-IUT-FRAG-MAX) | ")
+                && rest.contains(" | 4096 | ")
+        };
+        assert!(row("T-FRAG-MAX").any(shown), "{printed}");
         let why = "zenoh-pico-integration has no PICS answers: ";
         assert!(printed.lines().any(|line| line.starts_with(why)));
         count.ats.purposes.clear();

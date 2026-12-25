@@ -13,9 +13,9 @@
 # status when it holds and when it does not (n/a, not applicable, among them). `reference` names
 # the requirements whose selection or whose value the item decides. `stated_in` names the messages
 # of a session's opening that carry the value of a value item, by which an answer to it is held to
-# what the implementation sends; the answer to a value item without it is read from a source and
-# held by nothing sent. A profile adds selections and values to this proforma; it never removes an
-# item.
+# what the implementation sends; `shown_by` says what the implementation does that shows the value
+# where no message states it; the answer to a value item with neither is read from a source and held
+# by nothing sent. A profile adds selections and values to this proforma; it never removes an item.
 
 format = "wz-conformance-pics-proforma"
 format_version = 1
@@ -219,4 +219,5 @@ status = "m"
 answer = "value"
 min = 1
 unit = "byte"
+shown_by = "a message of that length delivered and one a byte longer lost, at the limit the session is opened with where the implementation takes one"
 reference = ["B-FRAG-4"]
