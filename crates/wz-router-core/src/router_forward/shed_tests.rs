@@ -7,6 +7,7 @@ use super::egress_tests::{client_over, zid, RoomLink};
 use super::test_session::SessionLinkActions;
 use super::test_session::TestRouter as RouterForwarder;
 use super::*;
+use crate::router_inbound::RouterInbound;
 
 /// A router holding `faces` sessions, ids 0 to `faces - 1`, and the actions of each.
 fn router_holding(faces: u8) -> (RouterForwarder, Vec<Arc<SessionLinkActions>>) {
