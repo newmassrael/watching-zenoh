@@ -549,7 +549,9 @@ impl MulticastTransportStats {
         self.with_group(|state, link| {
             let mut copy = state.metrics.clone();
             if let Some(link) = link {
-                copy.return_transport(link.partition(|partition| partition.clone()));
+                if let Some(partition) = link.partition(|partition| partition.cloned()) {
+                    copy.return_transport(partition);
+                }
             }
             copy
         })
@@ -578,10 +580,11 @@ fn group_cells<T>(
     match link {
         Some(link) => {
             let slot = state.metrics.slot();
-            link.partition(|partition| {
-                count(&mut wz_session_core::stats_registry::GroupCells::new(
+            link.partition(|partition| match partition {
+                Some(partition) => count(&mut wz_session_core::stats_registry::GroupCells::new(
                     partition, slot,
-                ))
+                )),
+                None => count(&mut state.metrics.cells()),
             })
         }
         None => count(&mut state.metrics.cells()),
