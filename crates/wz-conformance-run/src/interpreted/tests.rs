@@ -121,6 +121,10 @@ enum Fault {
     LosesLastPut,
     /// It closes the session and sends no Close.
     ClosesUnsaid,
+    /// Its Close is of another reason than generic.
+    ClosesOtherReason,
+    /// It sends a message after its Close.
+    SpeaksClosed,
     /// The upper tester could not hold what it observed.
     LosesObservations,
     /// The upper tester does not answer.
@@ -453,10 +457,14 @@ impl Implementation {
                 self.pushes(now, &keyexpr, &[], &payload);
             }
         } else if holds("SESSION_CLOSE") {
-            self.confirms(now, number, 0);
             if self.fault != Fault::ClosesUnsaid {
-                self.puts(now, &[0x23, 0x00]);
+                let reason = u8::from(self.fault == Fault::ClosesOtherReason);
+                self.puts(now, &[0x23, reason]);
             }
+            if self.fault == Fault::SpeaksClosed {
+                self.puts(now, &[0x04]);
+            }
+            self.confirms(now, number, 0);
             if let (Fault::ClosesFirst, Some((keyexpr, payload))) = (self.fault, self.staged.take())
             {
                 self.pushes(now, &keyexpr, &[], &payload);
@@ -919,13 +927,24 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
         ],
     ),
     (
+        "TP-CLOSE-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::ClosesUnsaid, Verdict::Fail),
+            (Fault::ClosesOtherReason, Verdict::Fail),
+            (Fault::SpeaksClosed, Verdict::Fail),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
         "TP-CLOSE-2",
         &[
             (Fault::None, Verdict::Pass),
             (Fault::NamesWhole, Verdict::Pass),
             (Fault::ClosesFirst, Verdict::Fail),
             (Fault::LosesLastPut, Verdict::Fail),
-            (Fault::ClosesUnsaid, Verdict::Fail),
+            (Fault::ClosesUnsaid, Verdict::Pass),
             (Fault::SendsNothing, Verdict::Fail),
             (Fault::SendsOther, Verdict::Fail),
             (Fault::GivesNoSample, Verdict::Inconclusive),

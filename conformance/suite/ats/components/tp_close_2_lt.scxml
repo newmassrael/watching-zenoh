@@ -8,7 +8,8 @@
   declares a subscriber on a/b, whose reading the sample of a Push on fence shows, as in TP-PUSH-1.
   It then asks the upper tester for three puts on a/b and for the close of the session, and waits
   for no confirm between them, so the client is asked to close while the last put may still be on
-  its way. The Pushes the client sends before its Close must be the three puts in their order.
+  its way. The client must send the three puts in their order, with no Close before the last of
+  them; that a Close follows is TP-CLOSE-1's to judge.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -64,8 +65,7 @@
     <data id="pushes" sce:type="uint32" expr="0"/>
     <data id="intact" sce:type="bool" expr="false"/>
     <data id="ordered" sce:type="bool" expr="true"/>
-    <data id="closed" sce:type="bool" expr="false"/>
-    <data id="late" sce:type="bool" expr="false"/>
+    <data id="early" sce:type="bool" expr="false"/>
   </datamodel>
   <state id="greeting">
     <onentry>
@@ -208,53 +208,43 @@
             sce:template-args="seq session"/>
       <sce:start-timer timer="t_answer"/>
     </onentry>
-    <transition cond="closed &amp;&amp; late" target="resetting">
+    <transition cond="early" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="fail"
-                      reason="'a Push came after the Close'"/>
+                      reason="'the Close came before the last of the puts'"/>
     </transition>
-    <transition cond="closed &amp;&amp; pushes &lt; 3" target="resetting">
+    <transition cond="!ordered" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="fail"
-                      reason="'the Close came with a put before it not sent'"/>
+                      reason="'the Pushes are not the three puts in their order'"/>
     </transition>
-    <transition cond="closed &amp;&amp; ordered" target="resetting">
+    <transition cond="pushes === 3 &amp;&amp; confirming &gt; seq" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="pass"/>
     </transition>
-    <transition cond="closed" target="resetting">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="fail"
-                      reason="'the Pushes before the Close are not the three puts in their order'"/>
-    </transition>
     <transition sce:receive="link" sce:test-template="BatchAny">
       <foreach array="_event.data.batch.messages" item="transport">
-        <if cond="transport.arm.arm === transport_message_arm_tag.close">
-          <assign location="closed" expr="true"/>
+        <if cond="transport.arm.arm === transport_message_arm_tag.close &amp;&amp; pushes &lt; 3">
+          <assign location="early" expr="true"/>
         </if>
         <if cond="transport.arm.arm === transport_message_arm_tag.frame">
           <foreach array="transport.arm.messages" item="network">
             <if cond="network.arm.arm === network_message_arm_tag.push">
-              <if cond="closed">
-                <assign location="late" expr="true"/>
+              <assign location="pushes" expr="pushes + 1"/>
+              <assign location="intact" expr="false"/>
+              <if cond="network.arm.body.arm.arm === data_body_arm_tag.put">
+                <if cond="pushes === 1">
+                  <assign location="intact" expr="network.arm.body.arm.payload === first"/>
+                </if>
+                <if cond="pushes === 2">
+                  <assign location="intact" expr="network.arm.body.arm.payload === second"/>
+                </if>
+                <if cond="pushes === 3">
+                  <assign location="intact" expr="network.arm.body.arm.payload === third"/>
+                </if>
               </if>
-              <if cond="!closed">
-                <assign location="pushes" expr="pushes + 1"/>
-                <assign location="intact" expr="false"/>
-                <if cond="network.arm.body.arm.arm === data_body_arm_tag.put">
-                  <if cond="pushes === 1">
-                    <assign location="intact" expr="network.arm.body.arm.payload === first"/>
-                  </if>
-                  <if cond="pushes === 2">
-                    <assign location="intact" expr="network.arm.body.arm.payload === second"/>
-                  </if>
-                  <if cond="pushes === 3">
-                    <assign location="intact" expr="network.arm.body.arm.payload === third"/>
-                  </if>
-                </if>
-                <if cond="!intact">
-                  <assign location="ordered" expr="false"/>
-                </if>
+              <if cond="!intact">
+                <assign location="ordered" expr="false"/>
               </if>
             </if>
           </foreach>
@@ -269,9 +259,16 @@
       <sce:setverdict value="inconclusive"
                       reason="'the upper tester did not do the puts and the close'"/>
     </transition>
-    <transition sce:timeout="t_answer" target="resetting">
+    <transition sce:timeout="t_answer" target="missing"/>
+  </state>
+  <state id="missing">
+    <transition cond="pushes === 3" target="resetting">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the puts and the close'"/>
+    </transition>
+    <transition target="resetting">
       <sce:setverdict value="fail"
-                      reason="'no Close of the session the user closed'"/>
+                      reason="'a put before the close was not sent'"/>
     </transition>
   </state>
   <state id="closing">
