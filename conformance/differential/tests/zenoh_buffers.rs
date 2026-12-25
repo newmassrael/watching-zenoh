@@ -153,6 +153,33 @@ macro_rules! buffers {
                 if r.is_ok() { "ok" } else { "err" }.to_string()
             }
 
+            /// The operation `op` on any writer, said in `line`; one that needs a mark does nothing.
+            fn write_op<W: Writer>(w: &mut W, op: &WOp, line: &mut String) {
+                match op {
+                    WOp::Write(b) => write!(line, "write {} ", n(w.write(b))).unwrap(),
+                    WOp::WriteExact(b) => {
+                        write!(line, "exact {} ", unit(w.write_exact(b))).unwrap()
+                    }
+                    WOp::WriteU8(b) => write!(line, "u8 {} ", unit(w.write_u8(*b))).unwrap(),
+                    WOp::WriteZSlice(b) => {
+                        let z: ZSlice = b.clone().into();
+                        write!(line, "zslice {} ", unit(w.write_zslice(&z))).unwrap();
+                    }
+                    WOp::Slot(len, written, fill) => {
+                        let written = written.min(len);
+                        // SAFETY: the closure reports no more than the slot holds.
+                        let r = unsafe {
+                            w.with_slot(*len, |slot| {
+                                slot[..*written].fill(*fill);
+                                *written
+                            })
+                        };
+                        write!(line, "slot {} ", n(r)).unwrap();
+                    }
+                    WOp::Mark | WOp::Rewind(_) | WOp::IoWrite(_) => {}
+                }
+            }
+
             /// The same operations on any backtrackable writer; `bytes` reads what it holds.
             fn drive<W: Writer + BacktrackableWriter>(
                 w: &mut W,
@@ -164,26 +191,6 @@ macro_rules! buffers {
                 for op in ops {
                     let mut line = String::new();
                     match op {
-                        WOp::Write(b) => write!(line, "write {} ", n(w.write(b))).unwrap(),
-                        WOp::WriteExact(b) => {
-                            write!(line, "exact {} ", unit(w.write_exact(b))).unwrap()
-                        }
-                        WOp::WriteU8(b) => write!(line, "u8 {} ", unit(w.write_u8(*b))).unwrap(),
-                        WOp::WriteZSlice(b) => {
-                            let z: ZSlice = b.clone().into();
-                            write!(line, "zslice {} ", unit(w.write_zslice(&z))).unwrap();
-                        }
-                        WOp::Slot(len, written, fill) => {
-                            let written = written.min(len);
-                            // SAFETY: the closure reports no more than the slot holds.
-                            let r = unsafe {
-                                w.with_slot(*len, |slot| {
-                                    slot[..*written].fill(*fill);
-                                    *written
-                                })
-                            };
-                            write!(line, "slot {} ", n(r)).unwrap();
-                        }
                         WOp::Mark => marks.push(w.mark()),
                         WOp::Rewind(i) => {
                             if !marks.is_empty() {
@@ -193,7 +200,7 @@ macro_rules! buffers {
                                 marks.clear();
                             }
                         }
-                        WOp::IoWrite(_) => {}
+                        _ => write_op(w, op, &mut line),
                     }
                     write!(line, "{:?} rem={}", bytes(w), w.remaining()).unwrap();
                     out.push(line);
@@ -206,12 +213,18 @@ macro_rules! buffers {
                 drive(&mut v, ops, |v| v.clone())
             }
 
+            /// Without marks: a slice of wz's is no `BacktrackableWriter`, as its module says.
             pub fn slice_writer(ops: &[WOp]) -> Vec<String> {
                 let mut storage = [0u8; 24];
                 let mut out = Vec::new();
                 {
                     let mut w: &mut [u8] = &mut storage;
-                    out.extend(drive(&mut w, ops, |w| w.to_vec()));
+                    for op in ops {
+                        let mut line = String::new();
+                        write_op(&mut w, op, &mut line);
+                        write!(line, "{:?} rem={}", w.to_vec(), w.remaining()).unwrap();
+                        out.push(line);
+                    }
                 }
                 out.push(format!("storage {storage:?}"));
                 out
