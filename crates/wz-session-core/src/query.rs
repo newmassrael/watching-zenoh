@@ -104,7 +104,7 @@ use alloc::vec::Vec;
 use crate::bounded::{BoundedString, BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 use crate::caps;
 use crate::entity_ids::{EntityIdSource, OwnEntityIds};
-use crate::keyexpr_match::AskedKey;
+use crate::keyexpr_match::{keyexpr_intersects_asked, AskedKey};
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::pubsub::HeardFrom;
 use crate::query_mode::QueryTarget;
@@ -622,30 +622,19 @@ pub(crate) struct QueryableRef<'a> {
 }
 
 impl QueryableRef<'_> {
-    /// R311gb (Track 2) — the shared match SSOT for every fire of a queryable table (the wire
-    /// fan-out, the no-heap borrowed fire): does this queryable's pattern match `keyexpr` under
-    /// the locality predicate of `heard` (and, of a peer's query, the links of its face) AND the
-    /// query `target`? A pattern and a keyexpr with no
-    /// wildcard are compared as text; otherwise the bounded pattern is split into a stack chunk
-    /// view (no heap), and a pattern whose canonical form exceeds
-    /// [`MAX_KEYEXPR_CHUNKS`](crate::keyexpr_match::MAX_KEYEXPR_CHUNKS) chunks (cannot happen for
-    /// a pattern admitted at register time) is treated as a non-match rather than a truncated
-    /// match.
+    /// Whether the row takes a query of `heard` under `target` by what the row alone decides, for
+    /// every fire of a queryable table: its locality and, of a peer's query, its links; and, of a
+    /// query for all the complete queryables, whether it declared itself complete.
     ///
-    /// The three conjuncts mirror zenoh's local `handle_query` filter
+    /// The conjuncts mirror zenoh's local `handle_query` filter
     /// (`zenoh/src/api/session.rs:2427-2431`): locality
-    /// (`origin == Any || local == (origin == SessionLocal)`), completeness /
-    /// target (`self.complete || target != AllComplete`), and keyexpr
-    /// intersection. `target` is `None` for the never-transmitted BestMatching
-    /// default (and for `All`); only a `Some(AllComplete)` query is filtered
-    /// down to the complete queryables — matching zenoh, where BestMatching /
-    /// All reach every locally-matching queryable regardless of completeness.
-    fn reaches(
-        &self,
-        key: &mut AskedKey<'_>,
-        heard: HeardFrom,
-        target: Option<QueryTarget>,
-    ) -> bool {
+    /// (`origin == Any || local == (origin == SessionLocal)`) and completeness / target
+    /// (`self.complete || target != AllComplete`). `target` is `None` for the never-transmitted
+    /// BestMatching default (and for `All`); only a `Some(AllComplete)` query is filtered down to
+    /// the complete queryables. The third, whether the keys intersect, is asked where the rows are
+    /// walked (`keyexpr_intersects_asked`): the query's selector may carry wildcards itself, so
+    /// it is no literal key.
+    pub(crate) fn hears(&self, heard: HeardFrom, target: Option<QueryTarget>) -> bool {
         let allowed = match heard {
             HeardFrom::Peer(face) => self.origin.allows_remote() && self.links.admits(face),
             HeardFrom::Session => self.origin.allows_local(),
@@ -654,12 +643,7 @@ impl QueryableRef<'_> {
             return false;
         }
         // zenoh session.rs:2430 — `queryable.complete || target != AllComplete`.
-        if !self.complete && target == Some(QueryTarget::AllComplete) {
-            return false;
-        }
-        // A query reaches a queryable iff their keyexprs INTERSECT (zenoh query routing): the
-        // query selector may carry wildcards itself, so it cannot be read as a literal key.
-        crate::keyexpr_match::keyexpr_intersects_asked(self.pattern, self.facts, key)
+        self.complete || target != Some(QueryTarget::AllComplete)
     }
 }
 
@@ -738,7 +722,7 @@ impl<C, P: Storage> QueryableRows for BoundedVec<Queryable<C, P>, { caps::MAX_QU
 }
 
 /// Hand `deliver` the id and the sink of each row of `rows` a query on `keyexpr` reaches
-/// ([`QueryableRef::reaches`]), in the table's order: how many.
+/// ([`QueryableRef::hears`], and their keys intersect), in the table's order: how many.
 pub(crate) fn fire_queryables<
     R: QueryableRows,
     D: FnMut(R::RowId, crate::sink::RowAccess<'_, R::Sink>),
@@ -752,7 +736,7 @@ pub(crate) fn fire_queryables<
     let mut key = AskedKey::new(keyexpr);
     let mut fired: usize = 0;
     rows.each_row_mut(|row, id, sink| {
-        if row.reaches(&mut key, heard, target) {
+        if row.hears(heard, target) && keyexpr_intersects_asked(row.pattern, row.facts, &mut key) {
             deliver(id, sink);
             fired = fired.saturating_add(1);
         }

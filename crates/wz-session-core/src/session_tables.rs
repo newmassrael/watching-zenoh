@@ -9879,7 +9879,12 @@ fn pattern_meets<Key: KeyBacking, S, L, T, Q, M, Lt>(
     matches!(
         row.callback.kind().facts().record,
         KindRecord::Sample | KindRecord::Token | KindRecord::Query
-    ) && keyexpr_intersects_asked(text(&row.key.key), row.facts, key)
+    ) && meets(row, key)
+}
+
+/// Whether the pattern of `row`, whatever its kind, meets `key`.
+fn meets<Key: KeyBacking, Cb>(row: &SubscriberRow<Key, Cb>, key: &mut AskedKey<'_>) -> bool {
+    keyexpr_intersects_asked(text(&row.key.key), row.facts, key)
 }
 
 /// The kind of row a [`PinnedFanOut`] reaches: the subscribers, for a message, or the liveliness
@@ -9949,19 +9954,12 @@ fn handed<Key: KeyBacking, S, L, T, Q, M, Lt>(
 }
 
 /// Whether `fan` reaches `row`: a row that takes its record by what the row alone decides
-/// ([`FanReach::hears`]) and whose pattern meets its key: a message's
-/// by the facts of the key a row's answer needs ([`AskedKey`]), a token's by the two texts.
+/// ([`FanReach::hears`]) and whose pattern meets its key ([`meets`]).
 fn fan_reaches<Key: KeyBacking, S, L, T, Q, M, Lt>(
     fan: &mut PinnedFanOut<'_>,
     row: &KindsRow<Key, S, L, T, Q, M, Lt>,
 ) -> bool {
-    fan.reach.hears(fan.face, row)
-        && match fan.reach {
-            FanReach::Samples { .. } => {
-                keyexpr_intersects_asked(text(&row.key.key), row.facts, &mut fan.key)
-            }
-            FanReach::Tokens { .. } => keyexpr_intersects(text(&row.key.key), fan.key.text()),
-        }
+    fan.reach.hears(fan.face, row) && meets(row, &mut fan.key)
 }
 
 /// What one pin of the one table of entities walks for ([`SessionTables::pin`]): a message's or
@@ -10021,17 +10019,25 @@ impl PinReach<'_, '_> {
         row: &Subscriber<F, P>,
         rows: &WalkRows<P::PlanPresence>,
     ) -> bool {
-        match self {
-            Self::Fan(fan) => match rows {
-                WalkRows::Named(rows) => {
+        // The rows' one match is asked after the kinds' own rules, once for all of them: an arm of
+        // its own in each kind is the match compiled again.
+        let key = match self {
+            Self::Fan(fan) => {
+                if let WalkRows::Named(rows) = rows {
                     <P::PlanPresence as Presence>::read(rows).go_on(next);
-                    fan.reach.hears(fan.face, row)
+                    return fan.reach.hears(fan.face, row);
                 }
-                WalkRows::Matched => fan_reaches(fan, row),
-            },
+                if !fan.reach.hears(fan.face, row) {
+                    return false;
+                }
+                &mut fan.key
+            }
             #[cfg(all(feature = "request-query", feature = "storage-profile"))]
             Self::Query(query) => {
-                handed(row, KindRecord::Query) && query.reaches(queryable_ref(row))
+                if !handed(row, KindRecord::Query) || !query.heard_by(queryable_ref(row)) {
+                    return false;
+                }
+                query.key()
             }
             Self::Verdict { now, taken } => {
                 if *taken {
@@ -10043,9 +10049,10 @@ impl PinReach<'_, '_> {
                 listener.told.set(owed);
                 **now = owed;
                 *taken = true;
-                true
+                return true;
             }
-        }
+        };
+        meets(row, key)
     }
 }
 

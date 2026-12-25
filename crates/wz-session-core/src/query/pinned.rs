@@ -106,7 +106,7 @@ pub struct AskedQuery<'f> {
     pub(super) ts_stack: Option<crate::ts_stack::TsStack>,
 }
 
-impl PinnedQuery<'_> {
+impl<'q> PinnedQuery<'q> {
     /// The query's request id.
     pub fn rid(&self) -> RequestId {
         self.rid
@@ -131,11 +131,16 @@ impl PinnedQuery<'_> {
         }
     }
 
-    /// Whether the query reaches `row`, by the rule of every fan-out of a query, through the face
-    /// it came over or as the session's own.
-    pub(crate) fn reaches(&mut self, row: QueryableRef<'_>) -> bool {
+    /// Whether `row` takes the query by what the row alone decides, as in every fan-out of a query,
+    /// through the face it came over or as the session's own.
+    pub(crate) fn heard_by(&self, row: QueryableRef<'_>) -> bool {
         let heard = crate::pubsub::HeardFrom::remote_through(!self.is_own(), self.face);
-        row.reaches(&mut self.key, heard, self.target)
+        row.hears(heard, self.target)
+    }
+
+    /// The query's key, asked of the rows that take the query.
+    pub(crate) fn key(&mut self) -> &mut AskedKey<'q> {
+        &mut self.key
     }
 
     /// Where the walk of the queryables stands.
