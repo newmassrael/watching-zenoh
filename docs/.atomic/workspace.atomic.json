@@ -7509,6 +7509,31 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 7633": {
+      "decision_summary": "A package of the pico C library is built for one threading arm, and its headers, examples and notes spoke of both. A program of the multi-threaded package read rules of the single-threaded arm that never held for it, and a package could not be delivered alone.\n\nThe headers stay one source. A block of a comment between a mark of an arm and its end is of that arm, and the packager writes a package with its own arm's blocks alone. A sentence that named both arms is now one sentence for each, with the same promise. The examples and the configuration documents pass through the same text, and an example that is a program of one arm is carried by that arm's package.\n\nThe packager's check holds every text of a package to it: the other arm's name, the switch at the other arm's value, and a function the other arm alone has are findings, in the comments and in the strings. The rule is H9 of docs/design/zext-conventions.md.",
+      "changes_bullets": [
+        "capi_headers.py: marks of an arm, whole lines of one comment; an unknown arm, a nested, an unclosed or a stray mark is refused with its file and line; stage takes the config.h that states the arm",
+        "pico_windows_package.py: headers, examples, configuration documents and the notes it writes are staged by arm, and --check judges all of them",
+        "the zext headers: 12 files, comments alone; periodic.c is a program of the multi-threaded arm alone, and periodic_step.c asks for the capabilities it needs",
+        "the packager's selftest parses its own source first, and its peak falls from 186 MB to 149 MB",
+        "the pre-commit hook asks the packager's check for a change of an example too"
+      ],
+      "verification_bullets": [
+        "on the merged tree: the selftests of pico_windows_package and capi_headers, and the checks of pico_windows_package, capi_manual, abi_register and reason_citation_gate, each rc 0",
+        "before the merge, each rc 0: the selftests of capi_manual, capi_library_build and wz_package, and facade_forward, prose_feature, deterministic_test_layer and fact_owner by wz-verify",
+        "the code of the 12 headers with comments taken out is the base's; the code of periodic.c with comments taken out is the branch the multi-threaded arm compiled before",
+        "the check names the old periodic.c and the old session.h as findings",
+        "not run: a compile of the two examples and a package made whole, which the platform workflow and the Windows package test do; the drop-in forms script"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "README.md and the written part of RELEASE-NOTES.md are the package maker's, in another repository, filtered by marks of their own; no check there reads them for the other arm's name",
+        "build-statement.json lists every capability, so the single-threaded package's names multi-thread with supported false",
+        "comments of zenoh-pico's own headers that name threads are upstream's and are carried as they are"
+      ]
     }
   },
   "inventory_entries": {
