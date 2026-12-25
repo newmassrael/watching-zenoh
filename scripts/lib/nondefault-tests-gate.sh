@@ -377,6 +377,22 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_round_trip_comes_back_without_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_peers_round_trip_comes_back_without_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_round_trip_over_pools_of_two_comes_back_without_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_batched_round_trip_comes_back_without_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::round_trips_after_an_answer_held_past_its_timeout_come_back|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::batched_round_trips_after_an_answer_held_past_its_timeout_come_back|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::round_trips_after_a_ping_held_past_its_timeout_come_back|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::batched_round_trips_after_a_ping_held_past_its_timeout_come_back|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::an_open_its_peer_never_answers_fails_as_its_time_passes|\
