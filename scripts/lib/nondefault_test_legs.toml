@@ -5638,21 +5638,37 @@
 "wz-capi-pico:files::local_delivery::closing:::80880267 session-step" = ""
 "wz-capi-pico:files::local_delivery::closing:::80880267 time-base" = ""
 
-# What a put and a call of a handle threads share cost in locked instructions in a build of one thread
-# (`single-thread`), read from the processor a trap an instruction (`files::locked_instructions::`);
-# one test reads the counter itself. The build is that of the leg of the shared handles (above) with
-# the doors a put is driven through. Loopback only.
+# The same in a library with the handles threads share (`files::ext_handles_across_threads`): what a
+# call of one costs, and a put of copied bytes, whose block the pools' lock of threads guards there.
+"wz-capi-pico:files::locked_instructions:::677870c2" = "wz-capi-pico|lane|files::locked_instructions::|"
+"wz-capi-pico:files::locked_instructions:::677870c2 -default" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 app-transport" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 config-drive" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 e2e-receiver" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 e2e-sender" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 instance-key" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 link-tcp" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 link-udp" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 message-catalog" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 message-payload" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 object-pool" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 os-host" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 peer" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 query" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 queryable" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 session-step" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 single-thread" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 time-base" = ""
+
+# What a put costs in locked instructions in a build of one thread (`single-thread`), read from the
+# processor a trap an instruction (`files::locked_instructions::`): one test enters the library, the
+# other reads the counter itself. Shares the build of the leg of the hand-in (above). Loopback only.
 "wz-capi-pico:files::locked_instructions:::731e5270" = "wz-capi-pico|lane|files::locked_instructions::|"
 "wz-capi-pico:files::locked_instructions:::731e5270 -default" = ""
 "wz-capi-pico:files::locked_instructions:::731e5270 app-transport" = ""
 "wz-capi-pico:files::locked_instructions:::731e5270 config-drive" = ""
-"wz-capi-pico:files::locked_instructions:::731e5270 e2e-receiver" = ""
-"wz-capi-pico:files::locked_instructions:::731e5270 e2e-sender" = ""
-"wz-capi-pico:files::locked_instructions:::731e5270 instance-key" = ""
 "wz-capi-pico:files::locked_instructions:::731e5270 link-tcp" = ""
 "wz-capi-pico:files::locked_instructions:::731e5270 link-udp" = ""
-"wz-capi-pico:files::locked_instructions:::731e5270 message-catalog" = ""
-"wz-capi-pico:files::locked_instructions:::731e5270 message-payload" = ""
 "wz-capi-pico:files::locked_instructions:::731e5270 object-pool" = ""
 "wz-capi-pico:files::locked_instructions:::731e5270 os-host" = ""
 "wz-capi-pico:files::locked_instructions:::731e5270 peer" = ""

@@ -54,11 +54,21 @@ const MOST_IN_A_BATCH: usize = 0;
 /// takes and two let-goes), its links' wakes (two) and its time base (two).
 const MOST_SENT_ALONE: usize = 8 * PUTS;
 
-/// The most `PUTS` puts of one open window may run whose bytes the library copies: the block the copy
-/// lies in is taken from the process's pools and given back, each under the pools' lock, which keeps
-/// the program's threads out of them in every build (a take and a let-go, twice), and its one count
-/// ends.
-const MOST_COPIED: usize = 5 * PUTS;
+/// The most `PUTS` puts of one open window may run whose bytes the library copies: the end of the one
+/// count of the block the copy lies in, and in a library with a handle several of the program's
+/// threads may call the pools' lock, a take and a let-go for the block taken and for it given back.
+const MOST_COPIED: usize = PUTS * if SHARES_A_HANDLE { 5 } else { 1 };
+
+/// Whether the library has a handle several threads may call whose refusal lies in the pools.
+const SHARES_A_HANDLE: bool = cfg!(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "message-payload",
+    feature = "segment-sender",
+    feature = "transfer-endpoint"
+));
 
 /// The most a run keeps the places of.
 const MOST_KEPT: usize = 1024;

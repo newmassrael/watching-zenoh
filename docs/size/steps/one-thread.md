@@ -18,7 +18,7 @@ to one of two sets.
 | the library's calls alone | a session's state, a conduit, a place, a send half, a sender's name, the counts of a session's memory | a flag, a load and a store |
 | a hand-in of the program's thread too | the transport's table, its links' wakes | locked, as in any build |
 | a last commit of a lent place too | the counts, and the memory of the sessions | locked, in a build with `app-transport-lend` |
-| a call of a shared handle too | the handle's state, and the process's pools | locked, as in any build |
+| a call of a shared handle too | the handle's state, and the process's pools | locked, in a build with such a handle |
 
 A hand-in reaches a session's memory: it wakes the links' wake by a counted waker, and the end of the last count gives
 the memory back through the lock of the area it came from. A count kept with a load and a store would lose an update
@@ -33,12 +33,13 @@ place kept, on the thread that makes it. A build with it keeps its counts locked
 
 A second door is older than this build: a handle of the additional features (an end-to-end sender or receiver, a
 payload, a segment sender, a transfer's sender, receiver and endpoint, a supervisor, a replay cache) may be called from
-several threads, and a catalog read by several (`crates/wz-capi-core/include/zext`). The promise stands in both arms, so
-each handle's lock is one of threads whatever the build (`ThreadsMutex` of `wz-host-sync`). The process's pools are
-behind one too (`process_pool`'s `RESERVED`): the reason a call is refused with lies in a block of theirs, which the call
-takes and the thread that read it gives back. A payload's values lie in the program's own storage and reach no pool. A
-session's own functions called on another thread meanwhile are two calls at once, which `session.h` leaves to the
-program; each handle's clause says so.
+several threads, and a catalog read by several (`crates/wz-capi-core/include/zext`). The promise stands in both arms,
+so each handle's lock is one of threads whatever the build (`ThreadsMutex` of `wz-host-sync`). The process's pools are
+behind one too (`process_pool`'s `RESERVED`), in a library with such a handle alone: the reason a call is refused with
+lies in a block of theirs, which the call takes and the thread that read it gives back. A library with none keeps the
+build's flag there, so what zenoh-pico's own doors do pays nothing for the promise. A payload's values lie in the
+program's own storage and reach no pool. A session's own functions called on another thread meanwhile are two calls at
+once, which `session.h` leaves to the program; each handle's clause says so.
 
 ## 2. What a put runs
 
@@ -48,12 +49,13 @@ one thread over the program's transport, on x86-64. Zenoh-pico's are 0.
 | locked instructions a put | OT-1 | OT-2 | OT-3 |
 |---|---:|---:|---:|
 | in an open batch | 4, each a count | 0 | 0 |
-| in an open batch, its bytes copied by the library | not read | not read | 5: the pools' lock for the block, taken and given back, and the block's count |
+| in an open batch, its bytes copied by the library | not read | not read | 1: the block's count |
+| the same, in a library with a shared handle | not read | not read | 5: the pools' lock too, for the block taken and given back |
 | sent alone, with the pass that follows it | 16: 8 counts, 4 of the table's lock, 2 wakes, 2 of the time base | 8 | 8 |
 
 The sent-alone put keeps the table's lock and the wakes: the program's thread may hand in bytes during it. The copied
-put is the one that pays for the shared handles' promise, 4 of its 5: a program that puts bytes of its own
-(`z_bytes_from_buf` with no deleter, `z_bytes_from_static_buf`) takes no block.
+put of a library with a shared handle is the one that pays for their promise, 4 of its 5: a program that puts bytes of
+its own (`z_bytes_from_buf` with no deleter, `z_bytes_from_static_buf`) takes no block.
 
 | locked instructions a call of a shared handle | OT-3 |
 |---|---:|
