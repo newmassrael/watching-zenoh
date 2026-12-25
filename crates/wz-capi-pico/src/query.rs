@@ -1705,10 +1705,10 @@ unsafe fn send_reply(
             return Z_ERR_SESSION_CLOSED;
         }
         // Whether the key is one the query accepts is the session's responder's to say, in the
-        // dialect the pico ABI opens its sessions in ([`reply_code`]). pico dereferences the key
-        // unconditionally, so a null one is a caller bug that crashes pico; it is refused here
-        // rather than replaced by the query's own key, which would hide the bug. A key of no text
-        // is one no query accepts, as pico answers it.
+        // dialect the pico ABI opens its sessions in ([`reply_code`]). A null key is refused (cell
+        // `z_query_reply 2 null`) and not replaced by the query's own, which would hide the
+        // caller's bug. A key of no text is one no query accepts (cell
+        // `z_query_reply 2 loan-of-gravestone`).
         let key = if kind == ReplyKind::Err {
             None
         } else {

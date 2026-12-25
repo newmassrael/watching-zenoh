@@ -1431,8 +1431,8 @@ unsafe fn taken_token(at: MovedAt) -> Option<TokenRef> {
 }
 
 /// The selector parameters `parameters` points at, `len` bytes; none for a null pointer of no
-/// length, and `Z_EINVAL` for one with a length, which each get answers where zenoh-pico does
-/// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (parameters == NULL && parameters_len > 0) {`).
+/// length, and `Z_EINVAL` for one with a length, which each get answers once its session and its
+/// key are read (cell `z_get_with_parameters_substr 3 null`).
 ///
 /// # Safety
 /// `parameters` must be null or readable for `len` bytes, for as long as the slice is used.
