@@ -5174,6 +5174,29 @@
         "The selftest still reads the Kconfig files once a resolve, 78 times; wz_config's own reads them 215 times",
         "gate scopes took 23.2 s in this item's door; what it asks is not narrowed here"
       ]
+    },
+    "Round 7526": {
+      "decision_summary": "A listener's open wrote two tables for faces no link had taken: the place of every face in the table of rooms, eight pages at 1,000 faces, and the mark of every face's owner, a page that lay between the engine's written fields and parted them. The open writes neither now. The table of rooms grows to the place a face takes, so its walks end at the last place ever taken. A row's mark names one past its owner, so zero is nobody and zeroed memory is a table of rows nobody owns; the first eight marks stay among the engine's fields, where a session of a few faces writes nothing further, and the rest lie last in the engine's row of the arena. A walk of the marks ends past the last row given. It is a step of AO-one-place.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: RoomTable::over writes no place and place_to_take writes the free ones before a face's; the fill at the open is deleted",
+        "crates/wz-capi-coop/src/engine/owners.rs: Owners keeps the first marks and LaterMarks the rest; of_row, the mark of all ones and five walks to the build's bound are deleted",
+        "crates/wz-capi-coop/src/engine/table_rows.rs: the engine's late rows end with the owners' marks",
+        "crates/wz-capi-coop/build.rs: a build of owners keeps engine tables",
+        "crates/wz-session-core/src/bounded.rs: the model checker's word is empty at zero, as its flag is",
+        "docs/size/steps/listener-face-at-open.md, deploy/size-steps: AO-late-marks"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop library tests of the owners, the engine's rows, the congestion and the open's unwritten rows, in the form listen, group, replay-cache, host-pages, ticker, read-team, runtime-plan, app-transport, lookup-walk, udp-listen, auth-usrpwd, at 57e88e4770a: 91 passed",
+        "The owners' tests with the marks held by the record (read-team, udp-listen, driven-reader, no host-pages) at 6b044c0d93: 38 passed",
+        "clippy with warnings denied, exit 0: wz-capi-coop all features at 57e88e4770a; its default form, the form above, the form of read-team without host-pages and the form of push-runs with no default feature at 6b044c0d93; wz-session-core default and all features at 6b044c0d93",
+        "Images at 57e88e4770a against main a56fa1f4c4: nostd -64, pdef -32, api -48 bytes, RAM +0; ship not measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The pages of the library's own form are not read again; the marks of the paths' tasks (link-tasks) are still written at the open."
+      ]
     }
   },
   "inventory_entries": {
