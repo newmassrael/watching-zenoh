@@ -15248,6 +15248,67 @@
       "carry_forward_bullets": [
         "a landing of several items is not asked whether the locks of the workspaces outside the root still resolve, so two items that are right apart can leave one stale"
       ]
+    },
+    "Round 7460": {
+      "decision_summary": "An upper tester was compiled inside the test that asks it, so a test system that wants to start one had to build it itself and guess where it was. Each of the eight upper testers now has a test fixture that builds its program, and conformance/suite/upper-testers.toml names it. One call, the example build_upper_testers of wz-conformance-suite, builds them all and prints a line for each: its id, a tab, and the absolute path of its program. One that was not built has its line too, with the reason in the place of the path, and the call then ends with 1, so nothing is left out of what a reader sees. The tests that hold the programs to their answers ask the same fixtures and compile none of their own. The package that is above wz's crate of zenoh's Rust API moved under the root of its workspace. Layer E19 did build it, and the reader of the lanes' cargo calls, which finds a package's workspace by the root above its directory, read that call as one of no package.",
+      "changes_bullets": [
+        "wz-conformance-suite: programs (Program, build) and the example build_upper_testers; check_upper_testers holds each written tester to a fixture of its own.",
+        "fixtures.toml, wz-builds.sh, build-wz-fixture.sh: the fixtures upper-tester-<id>, and the recipe word upper-tester. The C program is compiled with -Wall -Werror.",
+        "Deleted: upper_tester_in_c.rs and the linking code of the pico and zenoh-c tests; holds takes a tester's id alone.",
+        "conformance/ut-zenoh-wz is conformance/ut-zenoh/ut-zenoh-wz.",
+        "conformance/ut-zenoh/Cargo.toml: upstream's crate is without debug assertions in every dev build, as it was in the tests.",
+        "run-ci.sh: Layer C1cc runs the call and holds each line of it to a program."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-integration-tests, upper_tester, with --ignored: 5 passed, the one that builds all eight programs among them.",
+        "cargo test -p wz-conformance-suite, upper, programs and the answers: 40 passed.",
+        "cargo test of wz-conformance-ut-zenoh and of wz-conformance-ut-zenoh-wz, each_primitive: 1 passed in each.",
+        "cargo clippy --all-targets of wz-conformance-suite, wz-integration-tests and the two Rust testers: clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No upper tester is asked to open a session on a multicast group, and the one above wz's Rust API is built without the datagram transport.",
+        "A line says where the program is and not how it is started: the name it gives in its hello is the implementation of upper-testers.toml, passed as an argument.",
+        "The fixture of a Rust tester and the test of its package each compile upstream's crates where their features differ."
+      ]
+    },
+    "Round 7461": {
+      "decision_summary": "A send's leg reads the row of its face by the count the open fixed. The commit that ended the walks of the face rows at the last row made also held a read of a row by its number to that word, which a maker moves, so every leg of a send and every read of a face's row loaded one more word. A reader that names a row was told of it; only a walk has to end at the last one made. The open's look at its first row, which a session that dials nothing has not made, is a walk now, so its page stays untouched. The instructions of a leg are not counted here.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/once_rows.rs: BlockRows::get holds a named row to the table's count; the walks end at the last row made, and a whole walk asks no count",
+        "crates/wz-capi-coop/src/engine/direct.rs: open_links_seated takes the first row by a walk"
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop library tests once_rows and pump_rows, with alloc, fragment-pacing, link-pipeline and multicast-send-hold, at 410cff1e5f: 14 passed; no_walk_looks_past_the_last_row_made is the changed one",
+        "wz-capi-coop library tests region, late_rows, open_walk and listen_host, in the form of several threads over a program's transport, at 147d2f3de27: 73 passed, 2 ignored",
+        "clippy with warnings denied, exit 0: wz-runtime-coop all features at 147d2f3de27; wz-capi-coop default at 94b51a768da",
+        "Images at 410cff1e5f against main 24aba89a32a: nostd +0, pdef -48, api -64 bytes, RAM +0; ship not measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The count of instructions of a leg, 195 before and 193 before the walks' change, is not read of this build."
+      ]
+    },
+    "Round 7462": {
+      "decision_summary": "A filing of a landing's rounds took 39 s for 4, 206 s for 11 and 262 s for 18, and the parts append-round.sh names came to 2.5 s for one, so nothing said where the rest went. The filing says its own parts now.",
+      "changes_bullets": [
+        "file-round.sh ends with what the last round's reading, the rounds and the gates' landings took, and the whole; one that was refused still ends with what was refused.",
+        "append-round.sh says its whole too, and both read the clock through scripts/lib/ledger-round.sh."
+      ],
+      "verification_bullets": [
+        "The selftest of round_descriptor.py passes, 68 arms, and three of them fail when the filing keeps the line to itself.",
+        "Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "What the time of a filing of many rounds goes to is read from the first landing that says it, and made less then."
+      ]
     }
   },
   "inventory_entries": {
