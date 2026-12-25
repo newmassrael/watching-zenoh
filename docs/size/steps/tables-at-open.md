@@ -945,9 +945,9 @@ at the open and refuses the next by the limit: at 262,144 B a queue, 1 MiB of ad
 ### 6.12 Every head the open writes, then the first rows, then the arrays
 
 The memory reading of two sessions that open and join, at 705ac2c67ac in the form of several threads,
-is 49 pages, where the reference holds 17; in the form of one thread 43 and 14. The two blocks are 40
-of the 49 and hold 7,303 B that are not zero, 3,931 and 3,372. So nearly all of it is rounding, and
-each page is one part's head that lies beside its own array:
+is 49 pages; in the form of one thread 43. Neither wins. The two blocks are 40 of the 49 and hold
+7,303 B that are not zero, 3,931 and 3,372. So nearly all of it is rounding, and each page is one
+part's head that lies beside its own array:
 
 | pages of a block | the head written there | what stands between it and the next |
 |---|---|---|
@@ -967,11 +967,11 @@ its array apart, and the layout puts the one in the first run and the other in t
 answers for a part of one of the two. The state and the engine are parts like the rest, so their
 fields come before every array of theirs.
 
-**The target.** 17 pages or fewer for the two sessions in the measure above, where 6.11 leaves 45 by
-the four pages read there: four pages a block, which 3,931 B of heads allow with the first rows and
-the fronts of the buffers, the queue and the keys, and the rest of the process as it stands, its pool
-and its small mappings. The four is an estimate, and the step's design is to give each byte its place
-before any row moves.
+**The target.** 14 pages for the two sessions in the measure above and 13 in the form of one thread,
+both of which win, where 6.11 leaves 45 by the four pages read there. An order alone does not reach
+it, as a table grows from one end and a run has two: the first face's row lies in the run, apart from
+the rows past it, so the run's two ends each take a table, and the run is three pages. The step's
+design is to give each byte its place before any row moves.
 
 ## 7. The steps
 
