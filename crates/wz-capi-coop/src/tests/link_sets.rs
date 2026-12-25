@@ -2213,6 +2213,243 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
     });
 }
 
+/// A liveliness token on a set is told to the dial role's face only when the set names slot 0, and so
+/// is it in the replay to the face that comes up again; its retraction is told only where the token
+/// was, and where it stands is read by the slot of each link its peer was told it on: none while no
+/// face is up, and none of a token the set keeps off every face. A session that tells itself its own
+/// tokens tells its subscriber each, whatever its set. The CONTROL is the token on every link, told,
+/// replayed and retracted on the face. Turned red by a declaration, a replay or a retraction told to
+/// a face its set does not admit (`write_owed`'s link), or a state that reads the face past the set
+/// (`Session::token_state_in`).
+#[cfg(all(feature = "link-sets", feature = "liveliness"))]
+#[test]
+fn a_token_on_a_set_is_told_replayed_and_retracted_on_the_faces_of_its_set() {
+    use wz_capi_port::TokenState;
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip_under(
+            sim.config().with(|config| crate::CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(50),
+                open_timeout_ms: 300,
+                #[cfg(feature = "liveliness-to-self")]
+                liveliness_to_self: Some(crate::LivelinessToSelf),
+                ..config
+            }),
+            sets_policy(),
+        );
+        let own = std::sync::Arc::new(wz_host_sync::Mutex::new(Vec::new()));
+        let into = own.clone();
+        engine
+            .declare_entity_on_link_set(
+                "demo/sets/**",
+                WireKey::literal(),
+                slots([AWAY]),
+                None,
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
+                    false,
+                    wz_capi_port::LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        into.lock().push(sample.keyexpr.to_owned());
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber on its set");
+        let token = |key: &str, links| {
+            let row = engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("the session declares the token on its set")
+                .id;
+            let id = engine
+                .entity_id_of(row)
+                .expect("a declared token has an id");
+            (row, (u64::from(id), key.to_owned()))
+        };
+        let (away, _) = token("demo/sets/away", slots([AWAY]));
+        let (dialled_row, dialled) = token("demo/sets/dialled", slots([DIALLED]));
+        let (every_row, every) = token("demo/sets/every", LinkRestriction::Any);
+        let told = vec![dialled.clone(), every.clone()];
+        sim.reads_until(
+            &engine,
+            "the router to hold the token on every link",
+            || router.seen(|s| s.tokens.contains(&every)),
+        );
+        assert_eq!(
+            router.seen(|s| s.tokens.clone()),
+            told,
+            "the token on a port's slot is not told to the dial role's face"
+        );
+        let on_the_face = Some(TokenState {
+            told: 1 << DIALLED,
+            ..TokenState::default()
+        });
+        let state = |row| engine.token_state(row);
+        assert_eq!(state(dialled_row), on_the_face);
+        assert_eq!(state(every_row), on_the_face);
+        assert_eq!(state(away), Some(TokenState::default()), "told on no link");
+        let own_told: &[&str] = if cfg!(feature = "liveliness-to-self") {
+            &["demo/sets/away", "demo/sets/dialled", "demo/sets/every"]
+        } else {
+            &[]
+        };
+        assert_eq!(*own.lock(), own_told, "whatever the set of the token");
+
+        router.send(super::Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        assert_eq!(
+            state(every_row),
+            Some(TokenState::default()),
+            "no face is up"
+        );
+        let router = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(
+            &engine,
+            10,
+            "the replay to tell the token on every link",
+            || router.seen(|s| s.tokens.contains(&every)),
+        );
+        assert_eq!(
+            router.seen(|s| s.tokens.clone()),
+            told,
+            "the replay to the face that came up again tells the tokens of its slot alone"
+        );
+
+        engine.undeclare_entity(away);
+        engine.undeclare_entity(every_row);
+        sim.reads_until(
+            &engine,
+            "the router to see the retraction of every link's",
+            || router.seen(|s| s.tokens == [dialled.clone()]),
+        );
+        assert_eq!(state(every_row), None, "a retracted token stands nowhere");
+        #[cfg(all(feature = "listen", feature = "interest-answer"))]
+        assert_eq!(
+            router.seen(|s| s.undeclared_tokens.clone()),
+            [every.0],
+            "the token the face was never told of is not retracted on it"
+        );
+    });
+}
+
+/// A liveliness subscriber on a set asks the dial role's face for its tokens only when the set names
+/// slot 0, and so does its replay to the face that comes up again. The CONTROL is the subscriber on
+/// every link, which asks after the others and is asked for again. Turned red by an Interest told to
+/// a face its set does not admit (`write_owed`'s link), whose Interest the router is sent first.
+#[cfg(all(feature = "link-sets", feature = "liveliness"))]
+#[test]
+fn a_liveliness_subscriber_on_a_set_asks_the_faces_of_its_set_alone() {
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        sim.rest(&engine);
+        let before = router.seen(|s| s.interest_ids.clone());
+        for (key, links) in [
+            ("demo/live/away", slots([AWAY])),
+            ("demo/live/dialled", slots([DIALLED])),
+            ("demo/live/every", LinkRestriction::Any),
+        ] {
+            engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(
+                        false,
+                        wz_capi_port::LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
+                    ),
+                )
+                .expect("the session declares the subscriber on its set");
+        }
+        sim.rest(&engine);
+        let asked = router.seen(|s| s.interest_ids.clone());
+        assert_eq!(
+            asked.len(),
+            before.len() + 2,
+            "the subscriber on a port's slot asks the dial role's face nothing"
+        );
+
+        router.send(super::Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        let router = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(&engine, 10, "the replay to ask for every link's", || {
+            router.seen(|s| s.interest_ids.len() >= asked.len())
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.interest_ids.clone()),
+            asked,
+            "the face that came up again is asked for the subscribers of its slot alone"
+        );
+    });
+}
+
+/// A liveliness get on a set asks the dial role's face only when the set names slot 0. The CONTROL
+/// is the get on slot 0 and the one on every link, each asked of the router. Turned red by a walk
+/// of the faces that reads no set (`FaceWires::up_wires_on`), or an order whose set is dropped.
+#[cfg(all(feature = "link-sets", feature = "liveliness-get"))]
+#[test]
+fn a_liveliness_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        sim.rest(&engine);
+        let before = router.seen(|s| s.interests);
+        let ask = |links: LinkRestriction| {
+            engine.issue_get(
+                &wz_capi_port::GetOrder {
+                    links,
+                    ..wz_capi_port::GetOrder::plain(
+                        "demo/sets/**",
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::tokens(
+                            0,
+                            wz_session_core::reply_sink::DeadlineTold::Reply,
+                        ),
+                    )
+                },
+                None,
+                wz_capi_port::ReplyCallback::shared(
+                    |_: &wz_session_core::reply_sink::ReplyRef<'_>| {},
+                ),
+            )
+        };
+        assert_eq!(
+            ask(slots([AWAY])),
+            Ok(0),
+            "no face of a port's slot is asked"
+        );
+        assert_eq!(
+            ask(slots([DIALLED])),
+            Ok(1),
+            "CONTROL: the dial role's face"
+        );
+        assert_eq!(ask(LinkRestriction::Any), Ok(1), "CONTROL: every link");
+        sim.reads_until(&engine, "the router to be asked by the two gets", || {
+            router.seen(|s| s.interests >= before + 2)
+        });
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.interests), before + 2);
+    });
+}
+
 /// A liveliness token limited to a link on a session whose policy is off is refused by name; the
 /// token stating no set is declared.
 #[cfg(feature = "liveliness")]

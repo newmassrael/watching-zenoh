@@ -2734,3 +2734,15 @@ change = "I8fa014551c3c25b28c59c34c312bfedb96ed3ebf"
 [[landed]]
 step = "ODT-3"
 change = "I8e256822e33efb239390e39d195ec830df4816e9"
+
+[[landed]]
+step = "DRX-14-detach"
+change = "I106471e8b49505381d52d78223a36c70d6b384c3"
+
+[[landed]]
+step = "DRX-15-listeners"
+change = "If674f6da80a751bd1e29679985cd202248815522"
+
+[[landed]]
+step = "ST-RX3-15b"
+change = "Ib7f9a703cecaf001dcb1ed931c09a908507879e4"

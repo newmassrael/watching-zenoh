@@ -1631,6 +1631,31 @@ pub fn resolve_viewed_parts_copied<'f, P: Storage, O: Storage, T: Storage>(
     Ok(found.map(|_| KeyAt::Out))
 }
 
+/// The key `parts` name by an id of the sender's alone, where it lies in the sender's table, and the
+/// delivery plan kept for it in its row, in the one lookup that finds the row. `None` for any other
+/// form, an id the table does not hold, and a build that keeps no plan, whose lookup is the one the
+/// general resolve makes.
+#[cfg(any(
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-push"
+))]
+#[inline(always)]
+pub(crate) fn planned_row_of<'s, P: Storage, O: Storage>(
+    parts: &ViewedParts<'_>,
+    spaces: &MappingSpaces<'s, P, O>,
+) -> Option<(&'s str, Option<&'s crate::session_tables::KeyPlan>)> {
+    if !<P::PlanPresence as crate::session_tables::Presence>::KEPT
+        || !parts.senders
+        || parts.id == 0
+        || parts.suffix.is_some()
+    {
+        return None;
+    }
+    let (text, _, plan) = spaces.0.half.peer.declared_row(parts.id)?;
+    Some((text, plan))
+}
+
 /// [`resolve_viewed_parts_copied`], and the delivery plan kept for the key where the parts name a
 /// key the sender declared by its id alone ([`crate::session_tables::KeyPlan`]): the plan is read
 /// off the row the key is, in the one lookup of the sender's table that finds the key. No plan for
@@ -1647,17 +1672,10 @@ pub fn resolve_viewed_parts_planned<'f, 's, P: Storage, O: Storage, T: Storage>(
     own: Option<&OwnSpace<'_, T>>,
     mut out: KeyexprOut<'_>,
 ) -> Result<Option<KeyAtPlanned<'f, 's>>, KeyexprPastBound> {
-    // A build that keeps no plan finds none: its lookup is the one the general resolve makes.
-    if <P::PlanPresence as crate::session_tables::Presence>::KEPT
-        && parts.senders
-        && parts.id != 0
-        && parts.suffix.is_none()
-    {
-        if let Some((text, _, plan)) = spaces.0.half.peer.declared_row(parts.id) {
-            out.clear();
-            out.push_str(text).map_err(|_| KeyexprPastBound)?;
-            return Ok(Some((KeyAt::Out, plan)));
-        }
+    if let Some((text, plan)) = planned_row_of(parts, &spaces) {
+        out.clear();
+        out.push_str(text).map_err(|_| KeyexprPastBound)?;
+        return Ok(Some((KeyAt::Out, plan)));
     }
     resolve_viewed_parts_copied(parts, spaces, own, out).map(|at| at.map(|at| (at, None)))
 }

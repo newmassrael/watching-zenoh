@@ -74,6 +74,13 @@ impl<const W: usize> PlaceSet<W> {
         )
     }
 
+    /// The one place the set holds, `None` where it holds none or several.
+    pub fn only(&self) -> Option<usize> {
+        let mut places = self.places();
+        let one = places.next()?;
+        places.next().is_none().then_some(one)
+    }
+
     /// How many places the set holds.
     pub fn len(&self) -> usize {
         self.words
@@ -155,6 +162,23 @@ mod tests {
         assert!(set.contains(3));
         assert!(!set.contains(1));
         assert!(!set.contains(TwoWords::WIDTH));
+    }
+
+    /// The one place of a set is told in whichever word it lies, and none of an empty set or of one of
+    /// two places, in one word or across them. Turned red by a set asked of its first word alone.
+    #[test]
+    fn a_set_tells_its_place_where_it_holds_no_other() {
+        assert_eq!(TwoWords::EMPTY.only(), None);
+        for one in [0, 63, 64, TwoWords::WIDTH - 1] {
+            let mut set = TwoWords::EMPTY;
+            assert!(set.insert(one));
+            assert_eq!(set.only(), Some(one));
+            for other in [1, 65] {
+                let mut two = set;
+                assert!(two.insert(other));
+                assert_eq!(two.only(), None, "{one} and {other}");
+            }
+        }
     }
 
     /// From any place on, the set's next is the first it holds at or after it, across its words, and
