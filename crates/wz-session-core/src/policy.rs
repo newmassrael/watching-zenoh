@@ -940,7 +940,7 @@ mod tests {
         zenoh_rule!(OpenInitialSn, Zero, ZidHash);
         zenoh_rule!(LinkLease, DiallerAdopts, Peers);
         zenoh_rule!(Droppable, CongestionControl, BestEffortOrDrop);
-        zenoh_rule!(FragmentFirstAfterGap, Drop, Restart);
+        zenoh_rule!(FragmentFirstAfterGap, Restart, Drop);
         zenoh_rule!(StaleSnChain, End, Keep);
         zenoh_rule!(ReplyExtChain, Refuse, ReadPast);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
@@ -1271,20 +1271,17 @@ mod tests {
             original_default("initial-push-remote", Original::ZenohC),
             Some("north-bound-peer")
         );
-        // zenoh-pico drops a First after a gap with the open message; zenoh restarts on it, and
-        // zenoh-c opens zenoh's.
-        assert_eq!(
-            original_default("fragment-first-after-gap", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("fragment-first-after-gap", Original::Zenoh),
-            Some("restart")
-        );
-        assert_eq!(
-            original_default("fragment-first-after-gap", Original::ZenohC),
-            Some("restart")
-        );
+        // A First after a gap restarts, zenoh's rule, in every original's sessions: what zenoh-pico
+        // does is judged by the cell `z_declare_subscriber 0 scene-first-fragment-after-a-gap`.
+        for original in [Original::ZenohPico, Original::Zenoh, Original::ZenohC] {
+            assert_eq!(original_default("fragment-first-after-gap", original), None);
+            assert_eq!(
+                SessionPolicy::of_original(original).fragment_first_after_gap(),
+                FragmentFirstAfterGap::DEFAULT,
+                "{}",
+                original.id()
+            );
+        }
         // zenoh-pico ends the message being rejoined on a stale Frame or Fragment; zenoh keeps it,
         // and zenoh-c opens zenoh's.
         assert_eq!(
@@ -1640,14 +1637,6 @@ mod tests {
                     LinkRefusal::Fin
                 );
             }
-            if !FragmentFirstAfterGap::STATED && !FragmentFirstAfterGap::own_allowance_stated(pico)
-            {
-                assert!(FragmentFirstAfterGap::DOMAIN.contains(FragmentFirstAfterGap::Drop));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).fragment_first_after_gap(),
-                    FragmentFirstAfterGap::Drop
-                );
-            }
             if !TcpKeepalive::STATED && !TcpKeepalive::own_allowance_stated(pico) {
                 assert!(TcpKeepalive::DOMAIN.contains(TcpKeepalive::On));
                 assert_eq!(
@@ -1974,7 +1963,6 @@ mod tests {
         pico!(LinkLease, LinkLease::DiallerAdopts);
         pico!(Droppable, Droppable::CongestionControl);
         pico!(InitialPushRemote, InitialPushRemote::AnyRole);
-        pico!(FragmentFirstAfterGap, FragmentFirstAfterGap::Drop);
         pico!(StaleSnChain, StaleSnChain::End);
         pico!(ReplyExtChain, ReplyExtChain::Refuse);
         pico!(TcpKeepalive, TcpKeepalive::On);
