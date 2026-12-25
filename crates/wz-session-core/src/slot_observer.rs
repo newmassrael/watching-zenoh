@@ -2634,7 +2634,7 @@ mod tests {
         };
         // The region policy's watchers' lists are lent their rows as its tables are, in memory the
         // test process leaks: the observer holds their handles and moves with them.
-        #[cfg(feature = "heap-tables-refused")]
+        #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
         let observer = {
             let mut observer = observer;
             let lines = super::SlotObserverOf::<K, crate::built_tables::Built>::places(0);
