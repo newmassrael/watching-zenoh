@@ -2004,7 +2004,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
         remote: bool,
     ) -> (Answer<'p>, Result<usize, FanoutError>) {
-        let on_dial = self.on_dial(|tx: LinkTxOf<'_, C, L>| {
+        let Ok(held) = self.place_for_door(self.direct.dial()) else {
+            return (self.closed_answer(put), Ok(0));
+        };
+        let ((answer, sent), refused) = self.on_dial(held, |tx: LinkTxOf<'_, C, L>| {
             let Some(fresh) = Fresh::live(self) else {
                 return (self.closed_answer(put), Ok(0));
             };
@@ -2098,9 +2101,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             (answer, sent.failed.map_or(Ok(0), Err))
         });
-        let Ok(((answer, sent), refused)) = on_dial else {
-            return (self.closed_answer(put), Ok(0));
-        };
         // A face with no room for a sender that waits for none (`Self::waits_for_no_room`) drops
         // the put, or refuses one that may not be dropped.
         let sent = if !refused {
