@@ -3764,6 +3764,12 @@
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f gossip" = ""
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f router" = ""
 
+# A node's port bound after its open (`listen-in-background`), named in the lists it sends since.
+"wz-capi-coop:tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open:284b3db7" = "wz-capi-coop|hook|tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open|"
+"wz-capi-coop:tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open:284b3db7 gossip" = ""
+"wz-capi-coop:tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open:284b3db7 listen-in-background" = ""
+"wz-capi-coop:tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open:284b3db7 router" = ""
+
 # A node that holds the dictionary (`shared-key-ids`) reads a peer's put named by its ids, on a
 # face it took and on one it dialled, and one without the dictionary routes none of them; a node
 # under `shared` routes puts, gets and their replies (`query`, `queryable`) and tokens
