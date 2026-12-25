@@ -19,8 +19,10 @@ use crate::{At, Cancel, Clock, ComponentEnd, Outcome, Over, Pics, PicsAnswer, Re
 
 use super::*;
 
+mod member;
 mod router;
 
+use member::Member;
 use router::Router;
 
 /// What a made implementation, or its upper tester, does otherwise than the protocol says.
@@ -160,6 +162,18 @@ enum Fault {
     KeepsUndeclared,
     /// It takes no undeclaration without a key expression.
     NeedsUndeclaredKey,
+    /// Its Join states no sizes, which is as good as the default ones.
+    StatesNoSizes,
+    /// Its Join states the next sequence numbers of its priorities, too.
+    StatesPriorities,
+    /// A next sequence number of its Join is past the resolution.
+    PassesResolution,
+    /// The next sequence number of a priority of its Join is past the resolution.
+    PriorityPassesResolution,
+    /// It sends a KeepAlive before its Join.
+    KeepsFirst,
+    /// It takes the sender of any Join as a member.
+    TakesAnyMember,
     /// The upper tester could not hold what it observed.
     LosesObservations,
     /// The upper tester does not answer.
@@ -1014,6 +1028,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
         "CF-ROUTER-TWO" => Box::new(Router::above(implementation)),
+        "CF-MC-GROUP" => Box::new(Member::above(implementation)),
         _ => Box::new(implementation),
     };
     let recorder = RecordingAdapter::wrapping(adapter, codecs);
@@ -1217,6 +1232,35 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
             (Fault::CutsFragments, Verdict::Fail),
             (Fault::DropsFragments, Verdict::Fail),
             (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-JOIN-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::LeaseInSeconds, Verdict::Pass),
+            (Fault::StatesPriorities, Verdict::Pass),
+            (Fault::KeepsFirst, Verdict::Pass),
+            (Fault::OtherSizes, Verdict::Fail),
+            (Fault::StatesNoSizes, Verdict::Fail),
+            (Fault::OtherLease, Verdict::Fail),
+            (Fault::PassesResolution, Verdict::Fail),
+            (Fault::PriorityPassesResolution, Verdict::Fail),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-JOIN-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::TakesAnyMember, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Inconclusive),
             (Fault::MakesNoEntity, Verdict::Inconclusive),
             (Fault::LosesObservations, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
@@ -1538,6 +1582,24 @@ fn a_control_port_that_does_not_say_its_link_is_refused() {
         assert!(refused.contains("not one link"), "{of}: {refused}");
     }
     assert!(beside("TmpPort").unwrap().is_some());
+}
+
+/// The sizes a Join states by leaving them out are 32 bits, 32 bits and 8192.
+#[test]
+fn a_join_without_sizes_states_the_default_ones() {
+    let mut pics = pics("pico");
+    let mut verdict = |item: &str, value: &str| {
+        pics.insert(item.to_string(), PicsAnswer::Value(value.to_string()));
+        let prepared = prepare("TP-JOIN-1", &pics, &environment()).unwrap();
+        recorded_of(&prepared, Fault::StatesNoSizes).0
+    };
+    for (item, value, expected) in [
+        ("T-BATCH-MCAST", "8192", Verdict::Pass),
+        ("T-RID-RES", "16", Verdict::Fail),
+    ] {
+        let result = verdict(item, value);
+        assert_eq!(result.verdict, expected, "{item}: {:#?}", result.log);
+    }
 }
 
 #[test]
