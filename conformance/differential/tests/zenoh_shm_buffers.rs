@@ -705,6 +705,6 @@ fn the_comparison_sees_a_buffer_that_differs() {
     b.pop();
     assert_ne!(a, b);
     assert_ne!(wz::layouts(), wz::storage());
-    let r = catch_unwind(AssertUnwindSafe(|| wz::invalid()));
+    let r = catch_unwind(AssertUnwindSafe(wz::invalid));
     assert!(r.is_ok());
 }

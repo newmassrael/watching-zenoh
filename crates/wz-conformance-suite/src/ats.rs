@@ -1037,7 +1037,15 @@ guard = "60s"
         assert!(
             doc.contains(r#"<sce:execute test-case="TpJoin1" guard="60s" requires="t-mcast"/>"#)
         );
-        assert_eq!(doc.matches("<sce:execute ").count(), 15);
+        let (_, transport) = structure
+            .purposes
+            .iter()
+            .find(|(_, file)| file.part == "transport")
+            .unwrap();
+        assert_eq!(
+            doc.matches("<sce:execute ").count(),
+            transport.purposes.len()
+        );
         assert!(!doc.contains("TpPush1"), "a part not realised has no case");
     }
 

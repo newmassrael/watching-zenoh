@@ -233,13 +233,26 @@ impl SessionPublisher {
         }
     }
 
+    /// `options` of one of the publisher's own samples, made through its plain publisher: a link
+    /// its gate is closed on is sent none (`link-history-gate`).
+    fn through<'o>(&self, options: PublishOptions<'o>) -> PublishOptions<'o> {
+        #[cfg(feature = "link-history-gate")]
+        if let Some(filter) = self.publisher.as_ref().and_then(|publisher| publisher.id) {
+            return options.with_publisher(filter);
+        }
+        options
+    }
+
     /// Publish `payload`; what the session answered.
     pub(crate) fn put(&self, payload: &[u8]) -> Result<usize, PublishError> {
         self.block.put_with(
             self.plane.clock(),
             payload,
             AdvancedPutOptions::default(),
-            |payload, options| self.plane.publish(self.block.keyexpr(), payload, &options),
+            |payload, options| {
+                self.plane
+                    .publish(self.block.keyexpr(), payload, &self.through(options))
+            },
         )
     }
 
@@ -253,14 +266,15 @@ impl SessionPublisher {
         self.block
             .put_shm_with(self.plane.clock(), chunk, options, |publish| {
                 self.plane
-                    .publish_shm(self.block.keyexpr(), chunk, &publish)
+                    .publish_shm(self.block.keyexpr(), chunk, &self.through(publish))
             })
     }
 
     /// Publish a Del on the publisher's key.
     pub(crate) fn delete(&self) -> Result<usize, PublishError> {
         self.block.delete(self.plane.clock(), |payload, options| {
-            self.plane.publish(self.block.keyexpr(), payload, &options)
+            self.plane
+                .publish(self.block.keyexpr(), payload, &self.through(options))
         })
     }
 

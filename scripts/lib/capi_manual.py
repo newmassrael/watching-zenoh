@@ -103,7 +103,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from wz_config import read_decl_toml  # noqa: E402
+from wz_config import ZEXT_INCLUDE, read_decl_toml  # noqa: E402
 import abi_register  # noqa: E402  (the register's reader, and what a revision says to a reader)
 import capi_abi_baseline_gate  # noqa: E402  (the header rules of a guard and an error name, one each)
 import capi_headers  # noqa: E402  (a header as a package holds it, each note's revision written in)
@@ -119,7 +119,7 @@ EXPORT_SCHEMA = "wz-capi-reference/2"
 CATALOG_SCHEMA = Path("deploy/message-catalog.schema.json")
 WORKSPACE_MANIFEST = Path("Cargo.toml")
 ERRORS_HEADER = "zext/errors.h"
-INCLUDE = Path("crates/wz-capi-core/include")
+INCLUDE = Path(ZEXT_INCLUDE)
 EXT_HEADER = "zext.h"
 EXT_DIR = "zext"
 SPI_HEADER = "zext_spi.h"

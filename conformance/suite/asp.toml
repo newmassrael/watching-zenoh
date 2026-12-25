@@ -30,6 +30,11 @@ format_version = 2
 
 # A `listen-on` whose port is 0 is answered `invalid-argument`: it names no port the lower tester
 # could dial.
+#
+# `max-message-size` is the length, in bytes, of the longest message the session rejoins from
+# fragments: a longer one is lost and the session goes on. The zenoh family's configuration names it
+# `transport/link/rx/max_message_size`. A library whose build fixes the limit takes none and the
+# request is `unsupported`; the limit it has is its answer to T-FRAG-MAX (pics.toml).
 [[primitive]]
 id = "SESSION-OPEN"
 code = 1
@@ -39,6 +44,7 @@ parameters = [
     { name = "session-mode", type = "enum", values = ["client", "peer", "router"] },
     { name = "connect-to", type = "text", optional = true },
     { name = "listen-on", type = "text", optional = true },
+    { name = "max-message-size", type = "uint", optional = true },
 ]
 
 [[primitive]]

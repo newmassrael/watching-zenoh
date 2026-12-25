@@ -34,7 +34,7 @@ place kept, on the thread that makes it. A build with it keeps its counts locked
 
 A second door is older than this build: a handle of the additional features (an end-to-end sender or receiver, a
 payload, a segment sender, a transfer's sender, receiver and endpoint, a supervisor, a replay cache) may be called from
-several threads, and a catalog read by several (`crates/wz-capi-core/include/zext`). The promise stands in both arms,
+several threads, and a catalog read by several (`crates/wz-capi-port/include/zext`). The promise stands in both arms,
 so each handle's lock is one of threads whatever the build (`ThreadsMutex` of `wz-host-sync`). Such a call takes
 nothing from the process's pools: the reason it is refused with is a sentence of the image (`tell_refusal`), and a
 payload's values lie in the program's own storage. So their lock is the build's flag, and what zenoh-pico's own doors do

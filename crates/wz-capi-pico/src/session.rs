@@ -7783,7 +7783,7 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
     }
 }
 
-/// What pico's open answers for a handshake that ended with no Close of this end's, by how. The
+/// What pico's open answers for a handshake that ended in a way its own reads tell apart. The
 /// link lost before the far end answered is pico's read of the answer that finds the link gone
 /// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_RX_FAILED;`).
 /// The far end's Close where its answer should come is the Close pico's open reads where it waits
@@ -7791,13 +7791,19 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
 /// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`). A far end that held the link and did not answer
 /// by the open's deadline is pico's read that runs out of its time
 /// (`vendor/zenoh-pico/src/transport/common/rx.c` @
-/// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`).
+/// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`). A message this end's step does not wait for is
+/// pico's unexpected one too, and an answer past the sizes offered is pico's own code for it
+/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
 const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) -> ZResult {
     use wz_session_core::transport_refusal::HandshakeLoss;
     match how {
         HandshakeLoss::LinkLost => crate::result::Z_ERR_TRANSPORT_RX_FAILED,
-        HandshakeLoss::ClosedByPeer => crate::result::Z_ERR_MESSAGE_UNEXPECTED,
+        HandshakeLoss::ClosedByPeer | HandshakeLoss::MessageRefused => {
+            crate::result::Z_ERR_MESSAGE_UNEXPECTED
+        }
         HandshakeLoss::Unanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
+        HandshakeLoss::SizesRefused => crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION,
     }
 }
 
@@ -7825,7 +7831,7 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
         Refusal::Link(LinkOpenError::GroupPortShared) => {
             crate::result::ZEXT_ERR_GROUP_DESTINATION_UNKNOWN
         }
-        // A handshake this end did not close, by how it ended. A dial nothing answered in time
+        // A handshake that ended in a way pico's open tells apart. A dial nothing answered in time
         // stays a failed open, as pico's open answers a link it could not open.
         Refusal::HandshakeEnded(how) => handshake_code(how),
         // A lookup that found no node in its window, as pico's open that scouted nobody
@@ -7979,9 +7985,13 @@ mod coop_open_refusal_tests {
     /// pico's failed read (`vendor/zenoh-pico/src/transport/common/rx.c` @
     /// `return _Z_ERR_TRANSPORT_RX_FAILED;`), and one unanswered by its deadline pico's read past
     /// its time (`vendor/zenoh-pico/src/transport/common/rx.c` @
-    /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`); a dial nothing answered in time stays a
-    /// failed open (the CONTROL). Turned red by any of the three left to the failed open's arm, or
-    /// a dial unanswered read as a handshake unanswered.
+    /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`); a message out of its step is pico's
+    /// unexpected one, and an answer past the sizes offered pico's own
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`). A dial nothing answered in time, and a
+    /// handshake this end closed for another reason, stay a failed open (the CONTROL). Turned red
+    /// by any of the five left to the failed open's arm, or a dial unanswered read as a handshake
+    /// unanswered.
     #[test]
     fn a_handshakes_end_answers_as_picos_open_answers_it() {
         use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
@@ -8005,10 +8015,19 @@ mod coop_open_refusal_tests {
             crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED
         );
         assert_eq!(
-            first(Refusal::NoAnswerInTime),
-            Z_ERR_TRANSPORT_OPEN_FAILED,
-            "CONTROL"
+            first(Refusal::HandshakeEnded(HandshakeLoss::MessageRefused)),
+            crate::result::Z_ERR_MESSAGE_UNEXPECTED
         );
+        assert_eq!(
+            first(Refusal::HandshakeEnded(HandshakeLoss::SizesRefused)),
+            crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION
+        );
+        for control in [
+            Refusal::NoAnswerInTime,
+            Refusal::HandshakeClosed(wz_session_core::close_reason::CloseReason::Invalid),
+        ] {
+            assert_eq!(first(control), Z_ERR_TRANSPORT_OPEN_FAILED, "CONTROL");
+        }
     }
 
     /// An open whose arena the memory cannot give, or that is past the address space, answers

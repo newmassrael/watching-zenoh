@@ -4676,6 +4676,7 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-conformance-build",
+ "wz-conformance-suite",
  "wz-ext-pubsub",
  "wz-host-file",
  "wz-host-sync",
@@ -4788,6 +4789,7 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-conformance-build",
+ "wz-conformance-suite",
  "wz-ext-pubsub",
  "wz-heap",
  "wz-host-sync",
@@ -4995,7 +4997,6 @@ name = "wz-e2e-admin-probe"
 version = "0.1.0"
 dependencies = [
  "log",
- "tokio",
  "wz",
  "wz-e2e-harness",
 ]
@@ -5015,9 +5016,11 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "log",
- "tokio",
  "wz",
- "wz-runtime-tokio-test-support",
+ "wz-capi-port",
+ "wz-open-plan",
+ "wz-runtime-posix",
+ "wz-session-core",
 ]
 
 [[package]]
@@ -5043,7 +5046,6 @@ name = "wz-e2e-pubsub"
 version = "0.1.0"
 dependencies = [
  "log",
- "tokio",
  "wz",
  "wz-e2e-harness",
 ]
@@ -5061,6 +5063,7 @@ dependencies = [
 name = "wz-e2e-silent-peer"
 version = "0.1.0"
 dependencies = [
+ "log",
  "wz",
  "wz-e2e-harness",
 ]
@@ -5070,7 +5073,6 @@ name = "wz-e2e-zget"
 version = "0.1.0"
 dependencies = [
  "log",
- "tokio",
  "wz",
  "wz-e2e-harness",
 ]
@@ -5203,6 +5205,7 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-command-seal",
+ "wz-conformance-run",
  "wz-conformance-suite",
  "wz-conformance-ut",
  "wz-conformance-ut-c",
@@ -6002,6 +6005,7 @@ dependencies = [
  "wz-capi-core",
  "wz-capi-port",
  "wz-codegen-build",
+ "wz-conformance-suite",
  "wz-driver-tokio",
  "wz-host-sync",
  "wz-host-test-support",

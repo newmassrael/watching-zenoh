@@ -16,7 +16,7 @@ use sce_forge_runtime::codec::{CodecError, SceCursor, SceSink, VecSink};
 use super::source::{
     attribute, bound, elements, is, number, numbered, only, required, Node, Source,
 };
-use super::value::{greatest, Datum, Field, Record, Type, Union};
+use super::value::{greatest, Datum, Enum, Field, Record, Type, Union};
 
 /// The field of a record that holds the codec's variant.
 const ARM: &str = "arm";
@@ -478,7 +478,18 @@ impl Wire {
             }
             fields.push(Field {
                 id: ARM.to_string(),
-                of: Type::Union(Arc::new(Union { cases })),
+                of: Type::Union(Arc::new(Union {
+                    tag: ARM.to_string(),
+                    tags: Arc::new(Enum {
+                        name: format!("{}_{ARM}_tag", self.name),
+                        is_derived: true,
+                        variants: (0u64..)
+                            .zip(&cases)
+                            .map(|(at, (case, _))| (case.clone(), at))
+                            .collect(),
+                    }),
+                    cases,
+                })),
                 optional: false,
             });
         }

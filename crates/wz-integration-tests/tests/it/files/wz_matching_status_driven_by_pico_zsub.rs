@@ -73,7 +73,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard, PortReservation,
+    wait_for_substring, wz_ap_demo_binary_with, zenoh_pico_cli_binary, ChildGuard, PortReservation,
     Z_SUB_INIT_TIMEOUT,
 };
 
@@ -92,7 +92,7 @@ const MATCHING_TIMEOUT: Duration = Duration::from_secs(20);
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo + zenoh-pico CLI); Layer E runs via --ignored"]
 fn pico_declare_and_undeclare_drive_wz_matching_status_both_ways() {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     let z_sub = zenoh_pico_cli_binary("z_sub");
     let port_res = PortReservation::pick();
     let listen_addr = format!("127.0.0.1:{}", port_res.port());
