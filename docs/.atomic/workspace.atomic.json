@@ -13130,6 +13130,33 @@
       "carry_forward_bullets": [
         "The compile of the queue's open items (queue_forms.py) still runs from the tree that submitted."
       ]
+    },
+    "Round 7363": {
+      "decision_summary": "Two things land together, for the second needs the first's texts. The tokio engine's end to end tests of its serial, ws, udp, unixsock and unixpipe links held promises the cooperative engine's tests already hold, and held them over the host's own devices and sockets. Each promise was compared with its test by body; what no test of the cooperative engine held was written there, and the rest is deleted. One session test for each link, two for serial, stays. The macOS and Windows legs then ran those kept targets, so nothing on those hosts witnessed the engine the C libraries run on. The platform matrix now names a test of any package, in a test target or in the library, reads the features of its build off the gates over that test, and holds what one host alone can run in a table of its own. Every link the cooperative engine has is witnessed by it. Reliable udp stays with the tokio engine, which alone has it, and so do the multicast and interface planes.",
+      "changes_bullets": [
+        "wz-runtime-tokio tests: serial_link_e2e, ws_e2e, udp_seam_e2e, unixsock_e2e and unixpipe_e2e keep one session test each, serial two; unixpipe_file_mask goes",
+        "wz-runtime-coop tests: a serial listener among stale frames, a udp port and datagrams that open nothing, a name to listen on for udp",
+        "wz-capi-coop tests: the serial put is several frames long, and a stray datagram is followed by a put of the client held before it",
+        "wz-capi-c tests: a client reaches a peer over a line between two terminals, on Linux and macOS",
+        "platform_surface_matrix, its port and its running mode: quic, quic datagram, serial, unixpipe, unixsock and tcp are witnessed on the cooperative engine; HOST_EVIDENCE holds the serial tests one host alone compiles; the vsock row, which no leg reads, goes",
+        "platform.yml: the serial and unixpipe step asked the library for tests that lie in the system target, so it selected none; nightly.yml: its tcp session is the C ABI's",
+        "run-ci.sh: the leg that ran the serial target again with fragments goes, with its clippy"
+      ],
+      "verification_bullets": [
+        "each deleted test's twin was red once under a defect put in the cooperative or the posix code; the new serial session waits on its put for ever under a link that states no bound of its frame",
+        "the leg's tests run on Linux by the matrix's names: the C library's ten and the serial link's two pass; the repaired workflow step's filters select and pass four",
+        "the matrix's port, 10 tests passed, and it and retired_script_gate pass over this repository; --check and --selftest of its running mode exit 0",
+        "the cooperative engine's link tests, 57, 3 and 1 passed; clippy of all targets with warnings denied, exit 0: wz-capi-c, wz-capi-coop, wz-runtime-coop, wz-runtime-tokio in two forms, wz-verify",
+        "not run: the legs on macOS and Windows, where no one has seen these targets build or pass; the first hosted run answers",
+        "no image was measured: no code that ships changed but one help text of the demo"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "reliable udp needs an implementation on the cooperative engine, and the multicast and interface planes a target of it, before the tokio engine goes",
+        "the tls, quic, vsock and multicast targets of wz-runtime-tokio, and its modules that reach the host, are taken in later items"
+      ]
     }
   },
   "inventory_entries": {
