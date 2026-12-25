@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The gate over the face a package implements now reads the names Cargo.lock gives the face beside the face's own manifest. The lock lists a dev-dependency among the dependencies with no mark, so the hook that every crate's tests link since dff9dc387c3 read as a dependency of the face, though the gate's first rule permits one. A name the manifest gives to the tests alone is left out, and a name it gives to a dependency or a build dependency too is still refused, so the face brings nothing of another crate into a package.
+'''
+changes = '''
+- scripts/lib/package_face_gate.py: rule 4 counts a lock entry of the face unless its manifest names it for its tests alone
+'''
+verification = '''
+- package_face_gate.py --selftest and --check pass on this tip; --check was red on main from the landing of dff9dc387c3 on
+- the selftest turns red where a name in two tables is left out: once for dependencies and once for build-dependencies
+'''
+carry = '''
+- None
+'''
