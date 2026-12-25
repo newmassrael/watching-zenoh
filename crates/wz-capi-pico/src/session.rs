@@ -2427,9 +2427,9 @@ fn open_persistence(
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY,
         ];
         debug_assert!(keys.iter().all(|key| (FIRST..=LAST).contains(key)));
-        // Most configs state none of the four, which follow one another: one read of the keys'
-        // word tells it.
-        if cfg.entries.may_hold_any::<FIRST, LAST>() {
+        // Most configs state none of the four, which follow one another: one walk of the rows held
+        // tells it.
+        if cfg.entries.holds_any::<FIRST, LAST>() {
             keys.map(|key| cfg.get(key))
         } else {
             [None; 4]
