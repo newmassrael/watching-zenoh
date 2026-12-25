@@ -229,7 +229,7 @@ some cells. Each growth is a debt here, with what it stands in for and the step 
 | `Session::pump` | +116 | the marks of the wait before it, kept and let go of | with one-read step 5, which writes the pump and the turn as one body |
 | `Session::assemble_unpublished` | +92 | the kept look's words, made with the session | stays: the words are the replacement's own. Counted against it |
 | `poll_on`, `Session::wait_rows` | +60, +53 | the entry a wait woke on, answered to its caller | with rxs-W |
-| `Session::step_due`, `step_owed`, `rows_due_us` | 0 | the turn's second reading of the words the look read, which the step after rxs-K owes | with one-read step 5 |
+| `Session::step_owed`, `rows_due_us` | 0 | the turn's second reading of the words the look read, which the step after rxs-K owes | with one-read step 5 |
 
 ST-RX3-1 to ST-RX3-3 take part of it back. At `9ed9ef4d6d0` against main `fa6266b094f` **M**: pdef -688, api -640,
 ship -768, nostd +80, RAM +0. The table is of `9e1b333940e` and is not counted anew by body. By the sums, pdef owes 624,

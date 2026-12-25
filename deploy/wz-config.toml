@@ -1350,15 +1350,16 @@ os_needs = []
 # one. A build without it has zenoh-pico's side alone, so each is a constant of the build and no
 # rule of zenoh's is linked. The pico ABI has it off: no session of zenoh-pico's follows one, so
 # a build that names nothing is zenoh-pico's, and a package profile that turns it on states the
-# values its sessions run (a link held for the lease its peer advertised, `link-lease`). The one
-# policy of it that is no such rule is `request-target`: every original's sessions run its first
-# value, and what a build without the capability leaves out is the other.
+# values its sessions run (a link held for the lease its peer advertised, `link-lease`). Two
+# policies of it leave out the other side: `request-target`, whose first value every original's
+# sessions run, and `fragment-first-after-gap`, whose first value is zenoh's, zenoh-pico's being
+# judged a defect, so a build without the capability has no code of the defect.
 upstream_on = ["zenoh", "zenoh-c"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, unwritable-reply, initial-push-remote, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, unwritable-reply, initial-push-remote, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -5227,12 +5228,15 @@ cite = ["`zenoh/src/api/session.rs` @ `pub(crate) queries: HashMap<RequestId, Qu
 id = "LINK_NOTED_REQUESTS"
 kconfig = "WZ_LIMIT_LINK_NOTED_REQUESTS"
 kind = "parameter"
-range = [1, 4294967295]
+range = [1, 1024]
+on_heap = "capacity"
 default = 16
-storage = "quota"
+storage = "both"
 scope = "link"
 binding_heap = "open"
 binding_fixed = "open"
+# Each link holds the build's number of rows in place, eight bytes a query, so a query is noted and
+# a link is taken with no memory of the heap; a session's value is how many of them its links use.
 read = "snapshot"
 # `wire` is none: a reply whose request's key form was let go names its key in the link's own form,
 # which the peer reads as it reads any reply.
@@ -5242,7 +5246,8 @@ How many queries a peer sent over one link the node remembers the key form of
 at once, so that its replies name the key as the query did, when the link names
 keys by the shared key ids. A query never ended gives way to the newest, so a
 peer cannot grow the table. It sizes a memory, not a bound: a query past it is
-still answered.
+still answered. A link holds the memory from its making, eight bytes a query; a
+run-time document may only lower the build's value.
 '''
 
 [limit.pico]
@@ -10571,8 +10576,9 @@ zenoh-pico = "reject"
 id = "fragment-first-after-gap"
 kind = "choice"
 kconfig = "WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP"
-choices = ["drop", "restart"]
-default = "drop"
+choices = ["restart", "drop"]
+default = "restart"
+defect = "z_declare_subscriber 0 scene-first-fragment-after-a-gap"
 capability = "zenoh-session-rules"
 upstream = "Starts a new message with a fragment that carries the First marker while a message is open on its channel, the open message dropped, whatever sequence number the fragment carries after the open message's last."
 scope = "session"
@@ -10585,25 +10591,27 @@ What a node does with a fragment that carries the First marker when a message
 is still open on the fragment's channel and the fragment's sequence number does
 not follow the last fragment of that message: the message after a lost final
 fragment, say. Read only where the peers negotiated the fragment markers.
-`drop` drops the open message and the fragment with it, so the message the
-fragment starts is lost too and the next message is read from its own First,
-as zenoh-pico judges a fragment's sequence number before its markers.
 `restart` drops the open message and starts a new one with the fragment, as
-zenoh judges the markers first. A First that does follow the open message's
-last fragment starts a new message under either value, and a fragment that
-carries no marker after a gap is dropped with the open message under both.
-A build without the zenoh-session-rules capability has only drop.
+zenoh judges the markers first. `drop` drops the open message and the fragment
+with it, so the message the fragment starts is lost too and the next message is
+read from its own First, as zenoh-pico judges a fragment's sequence number
+before its markers. A First that does follow the open message's last fragment
+starts a new message under either value, and a fragment that carries no marker
+after a gap is dropped with the open message under both. A build without the
+zenoh-session-rules capability has only restart.
 '''
 
 [policy.original_default]
 # zenoh-pico drops the open message and the fragment on a sequence number that does not follow
 # the last, before it reads the fragment's markers (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 # `_Z_INFO("Defragmentation buffer dropped because non-consecutive fragments received");`).
-zenoh-pico = "drop"
-# zenoh reads the markers first and clears its buffer on a First
+# A message received whole is lost with the one before it, so the default is what zenoh runs: it
+# reads the markers first and clears its buffer on a First
 # (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`).
-zenoh-c = "restart"
-zenoh = "restart"
+zenoh-pico = "drop"
+
+[policy.basis]
+restart = "upstream: zenoh clears what it was rejoining when a fragment carries the First marker, before it asks whether the fragment follows it (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`)."
 
 [[policy]]
 id = "stale-sn-chain"
@@ -13515,7 +13523,7 @@ routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 router-declared-key = "as-given"
 reassembly-pool-overflow = "reject"
-fragment-first-after-gap = "drop"
+fragment-first-after-gap = "restart"
 stale-sn-chain = "end"
 reply-ext-chain = "refuse"
 link-tie-order = "zid-number"
@@ -13643,7 +13651,7 @@ routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 router-declared-key = "as-given"
 reassembly-pool-overflow = "reject"
-fragment-first-after-gap = "drop"
+fragment-first-after-gap = "restart"
 stale-sn-chain = "end"
 reply-ext-chain = "refuse"
 link-tie-order = "zid-number"

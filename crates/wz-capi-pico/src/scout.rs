@@ -169,12 +169,13 @@ mod window {
     }
 
     /// A window over the clock the scout's call runs it on
-    /// (`wz_capi_coop::session_time::TimedLinks::within_call`): its ask, what it leaves by, and
-    /// the table it records the peers that answered in.
+    /// (`wz_capi_coop::session_time::TimedLinks::within_call`): its ask, what it leaves by,
+    /// the table it records the peers that answered in, and whether it had a socket to ask from.
     pub(super) struct Window<'a, 't> {
         pub(super) ask: ScoutAsk,
         pub(super) leaving: Leaving<'a>,
         pub(super) table: &'a mut HelloTable<'t>,
+        pub(super) asked: &'a mut bool,
     }
 
     // SAFETY: the window reads the clock within `links` alone and answers nothing that holds it.
@@ -201,9 +202,10 @@ mod window {
             // A test that stands up a scouting group of its own scouts there.
             #[cfg(test)]
             if crate::scout_world::stands() {
-                return crate::scout_world::window(clock, window.ask, window.table);
+                *window.asked = crate::scout_world::window(clock, window.ask, window.table);
+                return;
             }
-            host_window(clock, window.ask, window.leaving, window.table);
+            *window.asked = host_window(clock, window.ask, window.leaving, window.table);
         }
     }
 
@@ -237,17 +239,17 @@ mod window {
 
     /// One window of the host's for the whole budget of `ask`, recording the peers that answered in
     /// `table` ([`storage::lay`]): over a socket for each interface the window `leaving` asks by
-    /// with `scout`.
+    /// with `scout`. Whether one opened.
     #[cfg(feature = "scout")]
     pub(super) fn host_window(
         clock: &Clock,
         ask: ScoutAsk,
         leaving: Leaving<'_>,
         table: &mut HelloTable<'_>,
-    ) {
+    ) -> bool {
         wz_capi_coop::scout::scout_window::<crate::coop_host::Multicast, _>(
             clock, ask, leaving, table,
-        );
+        )
     }
 
     /// Over one datagram socket of the stack the links run on with `scout-mcu` alone ([`Leaving`]).
@@ -257,8 +259,8 @@ mod window {
         ask: ScoutAsk,
         _leaving: Leaving<'_>,
         table: &mut HelloTable<'_>,
-    ) {
-        crate::coop_host::scout_window(clock, ask, table);
+    ) -> bool {
+        crate::coop_host::scout_window(clock, ask, table)
     }
 }
 
@@ -822,10 +824,10 @@ pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
 /// The address and the interface a scout's `locator` names, read by the one reader of a `udp/`
 /// endpoint under the build's `endpoint-pair-rule`, as the session's links and groups are read
 /// (`wz_session_core::group_locator::read_udp_endpoint`), or `None` for one the reader refuses,
-/// the refusal named in the log. A refused locator is a scout that finds nobody, as zenoh-pico's scout that cannot open a link on its
-/// locator sends nothing and returns no Hello (`vendor/zenoh-pico/src/session/scout.c` @
-/// `if (_z_scout_init(&scout, locator) != _Z_RES_OK) {`): its callers answer what zenoh-pico's
-/// answer for no Hello, never a code of their own.
+/// the refusal named in the log. `z_scout` answers it with `Z_ERR_CONFIG_LOCATOR_INVALID`; an
+/// open's lookup answers as zenoh-pico's, whose scout that cannot open a link on its locator
+/// returns no Hello (`vendor/zenoh-pico/src/session/scout.c` @
+/// `if (_z_scout_init(&scout, locator) != _Z_RES_OK) {`).
 fn scouting_locator(locator: &str) -> Option<UdpEndpoint<'_>> {
     read_udp_endpoint(locator, PairRule::OF_THE_BUILD)
         .map_err(|refused| {
@@ -912,7 +914,10 @@ pub(crate) fn look_ask<'p>(
 /// The Scout names the id `Z_CONFIG_SESSION_ZID_KEY` states, and no asker when
 /// it states none, as upstream's starts from `_z_id_empty()`; an id `z_open`
 /// would refuse is refused here with the same `Z_EINVAL`, and so is a config key read for the
-/// `what` or the `timeout_ms` whose text is no number (`config_number`).
+/// `what` or the `timeout_ms` whose text is no number (`config_number`). A group locator no scout
+/// can ask on, one that is no `udp/` address or names an interface that opens no socket, is
+/// refused with `Z_ERR_CONFIG_LOCATOR_INVALID`, nothing sent, and a scout of every interface of a
+/// host that has none to ask by with `Z_ERR_TRANSPORT_OPEN_FAILED`.
 ///
 /// The window's table of Hellos, which it reads each datagram into, lies in
 /// this call's frame (`WindowFrame`), where zenoh-pico keeps its Hellos on the
@@ -1092,11 +1097,10 @@ unsafe fn scout_for(
         Err(Unfit::Misaligned) => return crate::result::Z_EINVAL,
         Err(Unfit::Short) => return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
     }
-    // zenoh-pico's `z_scout` answers `Z_OK` whatever its scout found, a scout whose locator opens
-    // no link included (`vendor/zenoh-pico/src/api/api.c` @ `return _Z_RES_OK;`), and returns at
-    // once, its window never opened.
+    // A scout that asks nobody was not triggered, which is what the header has the code say;
+    // zenoh-pico's answers `Z_OK` for it: the cell `z_scout 0 scene-locator-it-cannot-ask-on`.
     let Some(scouting) = scouting_locator(locator) else {
-        return crate::result::Z_OK;
+        return crate::result::Z_ERR_CONFIG_LOCATOR_INVALID;
     };
     let ask = ScoutAsk::under(scouted_address(&scouting), what, zid, budget_ms, &policy);
     let leaving = window::leaving(scouting.iface(), &policy);
@@ -1106,6 +1110,7 @@ unsafe fn scout_for(
     let Some(mut table) = HelloTable::over(bytes) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
+    let mut asked = false;
     // The window runs on the clock of the time base the config names, which `cfg` holds and the
     // caller keeps for this call, or on the system's.
     match (wz_capi_coop::session_time::TimedLinks {
@@ -1115,12 +1120,24 @@ unsafe fn scout_for(
             ask,
             leaving,
             table: &mut table,
+            asked: &mut asked,
         },
     })
     .within_call()
     {
         Ok(()) => {}
         Err(never) => match never {},
+    }
+    // A window with no socket asked nobody either. The interface the program named is its locator's
+    // fault; a host with none to ask by is the code zenoh-pico's scout has for it and drops
+    // (`vendor/zenoh-pico/src/session/scout.c` @
+    // `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`):
+    // the cell `z_scout 0 scene-no-interface-to-ask-by`.
+    if !asked {
+        return match scouting.iface() {
+            Some(_) => crate::result::Z_ERR_CONFIG_LOCATOR_INVALID,
+            None => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
+        };
     }
     // SAFETY: the caller's.
     unsafe { deliver(&table, closure) };
@@ -1674,13 +1691,12 @@ mod tests {
         assert!(config._this.handle.is_null(), "the config was consumed");
     }
 
-    /// `z_scout` with a group no UDP window can scout on finds nobody and answers `Z_OK`, as
-    /// zenoh-pico's `z_scout` answers whatever its scout found, one whose locator opens no link
-    /// included (`vendor/zenoh-pico/src/api/api.c` @ `return _Z_RES_OK;`): the closure is never
-    /// called and its drop runs once. Turned red by a code zenoh-pico's `z_scout` never answers, a
-    /// refusal that skips the closure's drop, or one that scouts the default group instead.
+    /// `z_scout` with a group no UDP window can scout on answers `Z_ERR_CONFIG_LOCATOR_INVALID`:
+    /// the closure is never called and its drop runs once. Turned red by an answer of `Z_OK` for a
+    /// scout that asked nobody, a refusal that skips the closure's drop, or one that scouts the
+    /// default group instead.
     #[test]
-    fn a_scout_of_a_group_it_cannot_scout_on_finds_nobody() {
+    fn a_scout_of_a_group_it_cannot_scout_on_is_refused() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
         struct Seen {
@@ -1721,7 +1737,7 @@ mod tests {
         };
         // SAFETY: both values are live locals, and `z_scout` consumes them.
         let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_OK);
+        assert_eq!(rc, crate::result::Z_ERR_CONFIG_LOCATOR_INVALID);
         assert_eq!(
             seen.calls.load(Ordering::SeqCst),
             0,

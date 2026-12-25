@@ -556,6 +556,10 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(
 /// `z_owned_closure_reply_t` and the same `crate::get::reply_callback` marshal that
 /// `z_get` uses, rather than a parallel one.
 ///
+/// A node that is no router tells its tokens only where its own session's `interest-answer`
+/// policy is on; off, as by default and as zenoh-pico's, it answers nothing and the get ends at its
+/// timeout with no reply of it.
+///
 /// Consumes the moved closure on EVERY path (pico's contract), and because the
 /// C `drop(context)` IS the completion signal, an early error correctly reports
 /// "this snapshot is over".
