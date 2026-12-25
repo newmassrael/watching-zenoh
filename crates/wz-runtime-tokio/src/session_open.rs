@@ -1445,8 +1445,8 @@ impl BoundListener {
     /// FOREIGN peer has to be able to dial, given the bound address rendered by
     /// [`Self::local_addr_display`].
     ///
-    /// Distinct from [`Self::transport_name`] on purpose. That is a LOG word and
-    /// is pinned as one (`unixsock_e2e.rs` asserts `"unixsock"`), and reusing it
+    /// Distinct from [`Self::transport_name`] on purpose. That is a LOG word
+    /// (`"unixsock"` for a Unix-domain stream), and reusing it
     /// as the locator SCHEME — which the advertise sites did — diverged on two of
     /// the nine variants:
     ///
@@ -7515,8 +7515,7 @@ mod tests {
         // port), exactly like the `ws` acceptor below. With the backend OFF a
         // `udp/…` listen is still an unwired extension point (`bind_locator`'s
         // cfg-off arm -> `Unsupported`), so it stays in the list there. This
-        // mirrors the R311y374 ws exclusion; the udp accept path is proven e2e by
-        // `udp_seam_e2e` instead.
+        // mirrors the R311y374 ws exclusion.
         #[cfg(not(feature = "transport-link-udp"))]
         unwired.push("udp/127.0.0.1:7447");
         #[cfg(not(feature = "transport-link-ws"))]
@@ -7669,8 +7668,7 @@ mod tests {
 
     // ── R311y470 — the ADVERTISED locator must be one a FOREIGN peer can dial.
     //
-    // `transport_name()` is a LOG word and is pinned as such (`unixsock_e2e.rs`
-    // asserts `"unixsock"`). Reusing it as the locator SCHEME diverged twice:
+    // `transport_name()` is a LOG word (`"unixsock"`). Reusing it as the locator SCHEME diverged twice:
     // wz emitted `unixsock/<path>`, which is not even its OWN scheme
     // (`UNIXSOCK_SCHEME = "unixsock-stream"`, matching zenoh's
     // `UNIXSOCKSTREAM_LOCATOR_PREFIX`), and `quic-datagram/<addr>`, a spelling

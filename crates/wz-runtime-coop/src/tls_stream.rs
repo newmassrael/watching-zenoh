@@ -1200,14 +1200,14 @@ mod tests {
     }
 
     /// A channel whose records are the bytes themselves: a write sends them through the stream
-    /// below as they are, and a read reads them so.
-    struct Passing;
+    /// below as they are, and a read reads them so. Each step of its handshake answers `.0`.
+    struct Passing(Step<()>);
 
     impl SealedChannel for Passing {
         type Error = Fault;
 
         fn handshake(&self, _io: &dyn Transport) -> Result<Step<()>, Fault> {
-            Ok(Step::Done(()))
+            Ok(self.0)
         }
 
         fn write(&self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, Fault> {
@@ -1274,9 +1274,9 @@ mod tests {
         fn shutdown(&self) {}
     }
 
-    /// A policy that opens a [`Passing`] channel for every session.
+    /// A policy that opens a [`Passing`] channel of its answer for every session.
     #[derive(Clone)]
-    struct Opens;
+    struct Opens(Step<()>);
 
     impl ChannelPolicy for Opens {
         type Channel = Passing;
@@ -1286,7 +1286,7 @@ mod tests {
             _role: Role,
             _name: Option<DialName<'_>>,
         ) -> Result<Passing, Refused<Fault>> {
-            Ok(Passing)
+            Ok(Passing(self.0))
         }
 
         fn pinned(&self) -> bool {
@@ -1324,7 +1324,7 @@ mod tests {
     #[test]
     fn the_stream_under_a_channel_is_dialled_for_its_endpoint() {
         let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
-        let dial = TlsDial::new(Below(Cell::new(Some(9))), Opens);
+        let dial = TlsDial::new(Below(Cell::new(Some(9))), Opens(Step::Done(())));
         assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Exhausted));
         assert_eq!(dial.inner.0.get(), None, "CONTROL: a dial of no endpoint");
         assert_eq!(
@@ -1544,7 +1544,12 @@ mod tests {
     #[test]
     fn a_length_past_the_buffer_is_refused_by_name() {
         fn stream(past: usize) -> TlsStream<OverlongBelow, Passing> {
-            TlsStream::over(OverlongBelow(past), Passing, false, Opening::Open)
+            TlsStream::over(
+                OverlongBelow(past),
+                Passing(Step::Done(())),
+                false,
+                Opening::Open,
+            )
         }
         let mut buf = [0u8; 8];
         assert_eq!(stream(1).write(b"sealed"), Err(TlsStreamError::Overlong));
@@ -1616,13 +1621,11 @@ mod tests {
 
     /// A connected stream below that takes every write and has nothing to read, and notes that
     /// it was shut.
-    #[cfg(feature = "link-expiry")]
     #[derive(Default)]
     struct Quiet {
         shut: Cell<bool>,
     }
 
-    #[cfg(feature = "link-expiry")]
     impl StreamSocket for Quiet {
         type Error = Fault;
         type Carried = crate::erased_socket::Present;
@@ -1676,10 +1679,8 @@ mod tests {
     }
 
     /// A dial below the channel that meets a [`Quiet`] stream at every address.
-    #[cfg(feature = "link-expiry")]
     struct Meets;
 
-    #[cfg(feature = "link-expiry")]
     impl StreamDial for Meets {
         type Stream = Quiet;
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1691,10 +1692,8 @@ mod tests {
     }
 
     /// A listener below the channel with a [`Quiet`] connection waiting at every accept.
-    #[cfg(feature = "link-expiry")]
     struct Taking;
 
-    #[cfg(feature = "link-expiry")]
     impl StreamListen for Taking {
         type Stream = Quiet;
 
@@ -1706,6 +1705,63 @@ mod tests {
             *into = Some(Quiet::default());
             Taken::Link
         }
+    }
+
+    /// A listener's bound of 300 ms on the clock the test moves.
+    #[derive(Clone, Copy)]
+    struct Moved<'a>(&'a Cell<u64>);
+
+    impl AcceptTimer for Moved<'_> {
+        fn now_ms(&self) -> u64 {
+            self.0.get()
+        }
+
+        fn timeout_ms(&self) -> u64 {
+            300
+        }
+    }
+
+    /// A connection whose peer never says what the handshake waits for is kept for the listener's
+    /// bound and dropped past it, counted with no error of the channel's, and the one behind it is
+    /// timed from its own start. CONTROL: a connection whose handshake is done is handed on under
+    /// the same bound. Turned red by an accept that keeps the connection for good, one that drops
+    /// it at the bound itself, or one that times the next by the first.
+    #[test]
+    fn a_connection_whose_handshake_goes_nowhere_is_dropped_past_the_listeners_bound() {
+        let now = Cell::new(1_000);
+        let listener = |step| {
+            TlsDial::new(Meets, Opens(step))
+                .with_accept(Moved(&now))
+                .listener(Taking)
+                .expect("a dial given a bound listens")
+        };
+        assert!(
+            listener(Step::Done(()))
+                .accepted()
+                .expect("CONTROL: the accept")
+                .is_some(),
+            "CONTROL: a handshake that is done"
+        );
+
+        let silent = listener(Step::Wait(Want::Read));
+        for (at, dropped) in [
+            (1_000, 0),
+            (1_300, 0),
+            (1_301, 1),
+            (1_301, 1),
+            (1_601, 1),
+            (1_602, 2),
+        ] {
+            now.set(at);
+            let taken = silent.accepted().expect("a silent peer is no failure");
+            assert!(taken.is_none(), "no stream of a silent peer at {at} ms");
+            assert_eq!(silent.dropped(), dropped, "at {at} ms");
+        }
+        assert_eq!(
+            silent.last_drop(),
+            None,
+            "a stall is no error of the channel's"
+        );
     }
 
     /// A begun dial of a channel whose peer's chain expires as `expiry` says, told to close at

@@ -14692,6 +14692,410 @@
         "the 4 cells of a length past the buffer of z_bytes_from_buf and z_slice_from_buf are exempt though they can be made: neither call reads the buffer",
         "28 values of the options' enums have no scene"
       ]
+    },
+    "Round 7435": {
+      "decision_summary": "The replacement of the get path is closed and its rows in the size register say so. The bytes the item before it added to the images are given back: a put that rides by its entity's levels was judged at two sites, each unpacking the row's word to pack it again, and is now judged once from the word itself. A get is named on the wire in two bytes until its row's 64th generation, and no bit of the generation is given up for it. The count of holds a get costs was red in the widest form alone: that form keeps the statistics door, which no form the legs build has, and every send and receipt took the statistics lock whether or not anything was kept. Nothing takes it now where nothing is kept, and the bounds of the test are lowered to what is counted. A correction to the entry before this one: its line that the three gates over this repository passed is wrong, as ssot_second_form_gate exited 1 on the commits it names, and the test read there holds what a gate reads and not what it finds.",
+      "changes_bullets": [
+        "A request id is the get's word with its index bytes swapped and turned by one byte, a bijection on 32 bits, and a get's row is read by the handle held where the id was made of it and read back",
+        "WriteFilterRow::plain_params_by judges the levels a put states or its row's own, and QosLevels::plain_params_in takes them as the bits of the row's word. The second judging in decide_put is deleted",
+        "COMPOSED and the defaults a get's options overwrote are deleted, and a querier's get writes no defaults",
+        "A session or a group whose runtime keeps no statistics takes no lock for them",
+        "The hold count names the caller of a take past the lock kinds, and its bounds go from 46 to 43 a get and from 8 to 4 a put",
+        "docs/design/program-step-locks.md says which forms were counted"
+      ],
+      "verification_bullets": [
+        "Size of 0cb57c9220e against ce8863c26c7, flash: nostd -80, pdef -208, api -192, ship -264; RAM 0 on all four",
+        "Holds on the merged tree in the widest form: 2 passed, 43 a get and 4 a put. In the two forms the legs build, on a commit below it: 29 and 3, 34 and 4",
+        "Tests: the get, listener, plain put and push tests of wz-capi-coop 172 on the merged tree; the session table, publish option and wire id tests of wz-session-core 396 on a commit below it, one of them reading back every generation of a row's id",
+        "Clippy with warnings denied on the merged tree, rc 0: wz-session-core with every feature, wz-capi-coop in a wide form and as a router alone, wz-capi-pico in a wide form",
+        "The three gates over this repository by their exit codes on the merged tree: ssot_type_twin_gate 0, ssot_value_table_gate 0, ssot_second_form_gate 1 for two overlaps that stand on main and are not of this item"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ssot_second_form_gate is red on main for ProgramLinks with LentQueues and for zext_session_links_t with SessionLinkCounts, each held by another item",
+        "The first touch lines of the four query cells are not measured on this tip"
+      ]
+    },
+    "Round 7436": {
+      "decision_summary": "The conformance suite's test cases are documents, and nothing of this tree ran them: SCE's generator does not take them at our pin. The runner now carries the documents itself. It reads the wire codecs, the codecs of the test management protocol, the templates, the components and the configurations as they are committed, refuses what it does not read, and gives a prepared test case's machine to the runner that was there. A test case is written once, so the units SCE generates of the same documents take the place of one module and change no text. The table of the purposes says apart what a purpose lacks to run: the PICS, the upper tester, or a test case.",
+      "changes_bullets": [
+        "crates/wz-conformance-run: run() runs a prepared case to its verdict over the implementation or a record; src/interpreted holds the machine of the documents (codecs, templates, expressions, components)",
+        "crates/wz-conformance-suite: documents.rs carries every SCE document of the suite and replaces the table of the case documents; the table of purposes answers in three (PICS, upper tester, test case)",
+        "crates/wz-conformance-run: tests hold that listing and preparing open nothing, that a run stays on the thread that called it, and that a cancel comes from another"
+      ],
+      "verification_bullets": [
+        "wz-conformance-run lib tests interpreted: 40 passed; catalog: 12 passed; system tests 10 and it tests 3 passed before the merge of main; wz-conformance-suite lib tests upper 13, documents 6, ats 23 passed; clippy of both crates clean",
+        "each of the six test cases is judged in memory over an implementation whose octets are written by hand: pass where it conforms, and fail for a wrong role, version, sizes, lease, cookie, a wider InitAck taken, an optional extension refused, a mandatory one taken",
+        "each of those runs, replayed from its record through run(), ends with its verdict",
+        "not run: the six cases over wz and zenoh-pico over a real link, a build on Windows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The runner's own machine is to be deleted when SCE's generation of the documents is at our pin; it is one module, crates/wz-conformance-run/src/interpreted",
+        "The six cases are to be run once each over wz's library and zenoh-pico over a real link, and their records kept for a replay with no implementation",
+        "SCE's record sink is Send and 'static, while the runner hands its log to a borrowed closure of the calling thread; handing the log as the run goes needs a borrowed sink",
+        "19 purposes have no test case yet"
+      ]
+    },
+    "Round 7437": {
+      "decision_summary": "A session's tables had two ways to their memory, at the open and as they were used, and the second was a policy of the build that no shipped image took. It is deleted with its feature, its configuration axis, its storage policies, its link buffers and rows on the heap, its cases, its lanes, its readings and its tests, so a session's tables take their memory at its open and in no other way. What a session lends a program's links counts its rows in one record, which the plan and the lend both hold. It is step 2 of 2 of the replacement that has a session take its memory at its open.",
+      "changes_bullets": [
+        "crates/wz-session-core, wz-runtime-coop, wz-capi-coop and wz-capi-pico: the feature tables-on-use, its cfg and every body behind them are gone, bounded::OnUse stays for the tokio engine's query finals and the build that grows with its peers",
+        "crates/wz-session-core/src/app_link_table.rs: QueueRows counts the rows a session lends its program links, held by ProgramLinks and LentQueues",
+        "deploy/Kconfig.axes and what is generated of it: the axis table-memory is gone, and a profile that states it is refused as unknown",
+        "deploy/size_ledger.json, deploy/test-sets/removed.toml, scripts/lib and tools/wz-verify: the form's case, legs, weights and tests are gone, each removed test named with why",
+        "docs/size/steps/tables-at-open.md section 4 and deploy/size-steps/register/ALLOC-2.toml state what is kept and why, and heap-native.md is a record"
+      ],
+      "verification_bullets": [
+        "The preflight of the tip acf9540270d onto main d7609b62e75 exits 0; main has moved since, and the merge onto 24aba89a32a has no conflict and was not compiled in this lane",
+        "Named tests at the merges before the tip, 0 failed: wz-session-core 238, 163 and 1085, wz-runtime-coop 681, wz-capi-coop 119 and 84, wz-capi-pico 85 and more, wz-verify 26",
+        "One named test of wz-capi-coop, the cut of a group's chain with no room, fails in the forms without listen, and fails the same on main bcbaf7bc17c",
+        "clippy with all targets, exit 0: the default form of five crates, every feature of three, and three forms nondefault_legs.py lists for the change",
+        "Sizes of acf9540270d against main d7609b62e75: nostd 0, pdef +64, api +16, ship +80, and no byte of RAM",
+        "Not run: a whole test suite, wz-capi-c and wz-capi-core after the last merges, and the forms of the list not named here"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The register row of the step estimated 0 for each image and three grew; in the one read by symbol, pdef, the growth lies in next_group_member, whose source the step does not change. The row takes the measured numbers in the next tip.",
+        "bounded::OnUse, GrowingTable's ChainGrowth, HeapChains and OwnSessionChains stay until it is decided whether a bundle with no size limit may take memory after the open."
+      ]
+    },
+    "Round 7438": {
+      "decision_summary": "Tests of zenoh-pico's C ABI that judged an order of threads or an end of a session by the host's clock are judged by the call. The churn of a listener's sessions, a session in two groups, and a log handed on in sessions the application drives run in the simulated world. A teardown beside a peer, a close behind a peer that stopped reading, a queryable dropped or a session closed under its own call, a close with a deadline asked beside a running callback, and a step beside another thread's read run under the model checker, which searches the orders of the two threads and holds a call that must not wait to a clock that stands. One teardown stays on the host's sockets, in the place for tests of the host. No defect of the library was found.\n\nThe step beside a read answered from two places, the step that reports and the door, and the test asked only the first: it asks both now.\n\nTwo builds the form gate could not read are named. The heap lane builds a profile's row of the lane forms, which the resolver writes and the lane holds to its own answer, and the registry's tests of the C ABI core are built without a session's own queryables, the arm whose one build went when its tests did.",
+      "changes_bullets": [
+        "wz-capi-pico tests/it: churned_sessions, session_groups; local_delivery/{threads,closing} and session_step_beside_a_read under model::check_with (tests/support/model_runs.rs); coop_accept_backlog, coop_tcp_teardown, session_groups_sockets and teardown_drain removed for them",
+        "wz-capi-pico tests/model_sessions.rs: three teardown and drain searches; tests/system/files/teardown_after_the_peer.rs: the one on the host's sockets",
+        "wz-capi-pico tests/log_sink.rs, src/drive_mode.rs, src/process_pool.rs, replay_subscriber_ended_session: five waits of the host's clock gone",
+        "scripts/lib/wz_config.py, lane_forms_derived.toml, scripts/run-ci.sh: the lane form pico-profiles, built by layer C1nh",
+        "scripts/lib/nondefault_test_legs.toml: two legs for the searches, the model on the close's leg, no local-queryable on the leg of wz-capi-core faces::"
+      ],
+      "verification_bullets": [
+        "the ten tests of local delivery and the step beside a read: 10 passed; log_sink's two, the lib's five, the replay subscriber, churn, the two groups' four, the three teardown searches and the host's teardown: passed",
+        "mutations, each seen red: a join that waits for nothing (two tests), a later close that sets a deadline of its own, a second close that joins the wait, a step beside a read refused at the door and in the report, a log that hands nothing on (two), a stepped put that waits, and those of the churn, the teardown, the drain and the two groups",
+        "not seen red, as each would hang: a number read that takes the lock, a replay subscriber's drop that waits for the close",
+        "wz-capi-core faces:: without local-queryable: 45 passed; wz_config.py --selftest: 1093 of 1093",
+        "clippy, all targets, warnings denied: wz-capi-pico in four forms and wz-integration-tests, exit 0; land_preflight.py --tip: exit 0",
+        "the record of the round trips moved to the world cited a test over this repository as the host test rule's verdict; it is none. The verdict is the door's, whose gate 1n passed on the tip that landed after it",
+        "not run: the layers, C1nh with the named form among them, the whole suites and the form gate; no size, since only tests and scripts changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the census of the three C ABI crates falls from 63 to 55 test modules that touch the host's clock, sockets, threads or processes, counted by hand: 15 ask the host itself, 16 only start and join a thread or match by name, 24 are not moved yet."
+      ]
+    },
+    "Round 7439": {
+      "decision_summary": "- The tokio engine's group session had a crate of its own and a lane for four tests, apart from the workspace because the workspace's features would have taken its session away. The cooperative engine's group tests already hold what a put writes; what they did not hold, that a put reaches the session's own subscriber and the group's once each, is now theirs, and the crate goes.",
+      "changes_bullets": [
+        "wz-capi-coop: one test more over two members of a group, a_put_on_a_group_reaches_the_sessions_own_subscriber_and_the_groups_once_each",
+        "gone: the crate wz-runtime-tokio-multicast-tests with its four tests, Layer C1s, its step of the hosted transport job, its record of tests and the exclusions of two lanes that existed for it",
+        "row multicast-tests of the tokio exit's section 3.11 is done; wz-runtime-tokio has one consumer less"
+      ],
+      "verification_bullets": [
+        "by name, ran and passed: wz-capi-coop with all features, 6 of 6 of a_put_on_a_group",
+        "one mutant turned red by the new test: a put for the peers alone handed to the session's own subscriber",
+        "clippy with warnings denied: wz-capi-coop in its default form and with all features, wz-runtime-tokio in its default form",
+        "the static gates and the landing preflight pass on the tip",
+        "net lines: 90 in, 458 out"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz-runtime-tokio keeps its group session until the Rust API leaves it; no body of the engine went with this crate, as others still use each."
+      ]
+    },
+    "Round 7440": {
+      "decision_summary": "Seventeen Python checks of Layer C0 that were red on main within a week were asked by nothing before a landing, so a change that turned one red was told of it by a lane after it, and by then the next item stood on it. The gate of the preflight that runs a module's arms where what they read moves already had the place for them: a module says what its --check reads.\n\nWhat kept it from being used was that such a gate may be red on main already, and would then refuse every item that moves its input. An arm that fails is now run again in a checkout of main, by main's own copy of it, and what main says too is main's: it is said, with its reason, and refuses nothing. A line main does not say is the item's.\n\nThe seconds were the other limit. A selftest that declares what it reads and passed today over the same content is not run again, so an author's own run serves the submission. A gate that takes long and reads the crates or the scripts is left to Layer C0.\n\nA gate that refuses was shown by its last lines, which are often not the ones that say why. Its lines that say FAIL, and what stands under them, come first now, by one rule for every gate.",
+      "changes_bullets": [
+        "changed_gate_selftests.py: an arm that fails is judged beside main's run of it; the pass of a declared selftest is kept for a day under the content it read; --check audits the arms side by side",
+        "Ten modules declare what --check reads: binary_freshness_lint, derived_merge, engine_swap_perf_gate, fetch_ref_gate, layer_e_oracle_scope_gate, miri_inventory, nondefault_legs, offline_build, pico_option_field_reader_gate, row_table",
+        "git_tree.py holds checkout_apart, which land_preflight.py had",
+        "land_preflight.py: why_shown, the lines a red gate is told by",
+        "offline_build.py finds a package in a submodule whose place is a link"
+      ],
+      "verification_bullets": [
+        "The selftests of the thirteen modules changed pass, each by gate arms of the preflight",
+        "changed_gate_selftests.py --check: 20 declared arms read what they declare",
+        "land_preflight --tip exits 0, every gate judged; three gates are told as main's red, each with its reason",
+        "The second run of the preflight took the pass of pico_windows_package.py --selftest from the store in place of 79 s",
+        "The static gates run by hand exit 0",
+        "Not run: Layer C0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The checks of tools/wz-verify the preflight does not ask, by what each declares it reads",
+        "lock_form_gate, policy_fold_gate, lane_verdicts, bump_sweep, crate_layer_gate, verdict_ledger, apt_package_census and form_coverage_gate take 20 s to over 500 s, and stay in Layer C0"
+      ]
+    },
+    "Round 7441": {
+      "decision_summary": "A liveliness subscriber is told each token once. A history reads the tokens that stood when its subscriber was declared, and what is bound since is news alone: a token's row keeps the last entity id handed out when it was bound, and the walk passes over a row bound after its subscriber. The fan of the session's own token ends at the entities declared before the token. A moved build of an engine swap is failed by a cell it loses alone; a cell it ties is named, and is neither a win nor a failure.",
+      "changes_bullets": [
+        "RemoteTokens::next_known_token, the token rows and PinnedFanOut in wz-session-core hold the fence; the coop registry's history walk begins again at no place and is given the subscriber's id.",
+        "Two test legs run the searches of a history and the fan of an own token. What the liveliness tests hear stands under the lock the model checker sees.",
+        "engine_swap_perf_gate.py knows a tied cell from a lost one and reports TIED.",
+        "docs/size/steps/session-declares.md and deploy/size-steps/register/SD-1.toml record the messages of a publisher's matching and what the walk of places moved."
+      ],
+      "verification_bullets": [
+        "wz-session-core session tables, liveliness subscribers and remote declarations: 351 passed. wz-capi-coop liveliness, registry and link sets under the model checker: 58 passed, 1 ignored; the liveliness module on the tip: 26 passed; the own token's fan in its leg: 1 passed.",
+        "On the code before the fix two model tests fail, told twice. Five mutants (the walk, the bind, the fence, the own token, the lost link) each fail a test.",
+        "Sizes against the merge base: nostd -80, pdef +16, api +16, ship +24, static memory 0 in all four.",
+        "engine_swap_perf_gate.py --selftest: 117 cases pass; four mutants of the tie rule each fail it. land_preflight --tip: 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pdef and api take 16 bytes and ship 24 for the correction; the row of the declaration step holds them",
+        "The instructions of a declaration were not read on this tip"
+      ]
+    },
+    "Round 7442": {
+      "decision_summary": "Every upper tester can now be asked to open a session on a multicast group and over a datagram link, the two openings no test had asked of them, and conformance/suite/upper-testers.toml holds all eight to Ok for both. The test joins the group on the host's loopback with a socket of its own and waits for a datagram that carries the identifier the program gave for its session, so an answer of Ok that joined nothing does not pass. The session over a datagram is shown by a query a node of the test answers. The upper tester above wz's crate of zenoh's Rust API is built with transport_udp, so the answers read from its manifest have the datagram link and the multicast transport. With both, every one of the 25 purposes can run above that tester, TP-JOIN-1 and TP-JOIN-2 among them, as far as the upper tester decides it. The line the one call prints for a program has a third column between the two it had: the implementation under test, which is the argument that starts the program. The form of the line is stated as a contract, to which columns are only added.",
+      "changes_bullets": [
+        "upper-testers.toml: the rows SESSION-OPEN peer listen-on group and SESSION-OPEN client connect-to datagram, Ok for every tester.",
+        "upper_tester.rs: the two openings, a socket that is a member of the group on the loopback, and a node over either link.",
+        "ut-zenoh-wz is built with transport_udp; its workspace's lock file follows.",
+        "programs.rs and build_upper_testers: a line is the id, the implementation and the absolute path or the reason, with a tab between."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-integration-tests, upper_tester, with --ignored, before the merge of the case runner: 5 passed, all six C programs and the build of all eight among them.",
+        "cargo test of wz-conformance-ut-zenoh and of wz-conformance-ut-zenoh-wz, each_primitive, before that merge: 1 passed in each.",
+        "cargo test -p wz-conformance-suite on the tip, upper, programs, documents and the answers: 43 passed.",
+        "cargo clippy --all-targets of wz-conformance-suite on the tip: clean; of wz-integration-tests and wz-conformance-ut-zenoh-wz before that merge: clean.",
+        "cargo check -p wz-conformance-run --all-targets on the tip: clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lower tester opens no link on a group and none over a datagram yet, so no test case of the join purposes runs.",
+        "The group is IPv4 and on the loopback alone; no upper tester is asked for one on another interface.",
+        "zenoh-pico-reference, zenoh-pico-integration and zenoh-c have no PICS answers, so which purposes they are selected for is not said."
+      ]
+    },
+    "Round 7443": {
+      "decision_summary": "A publisher's write keeps its body in one place. It is the seventh tip of LC-9's step after O-0. The body lay in three: what the door brings, that with the publisher's own laid under it, and, for a write sent with options, the same made again. It lies in one now, filled there, and either way of sending reads it there. The frames of the write fall below what they were before LC-9P1f, which had raised two of them. The four images shrink and no RAM moves.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/pubsub.rs: WriteFilter::filled lays the publisher's own under the body where the write holds it, and Filled keeps none; publish_by_options takes that place and makes no second body",
+        "deploy/size-steps/register/LC-9P1g.toml: the step, its frames and its images"
+      ],
+      "verification_bullets": [
+        "On e372558b8ae, named tests, all passed: wz-capi-pico 195 of its publications, publishers, link reports and advanced publishers, in a form that names nodes",
+        "Clippy of wz-capi-pico in that form, all targets, warnings denied, exit 0 on e372558b8ae",
+        "Size of e372558b8ae against main 24aba89a32a, LC-9P1f's change among it, flash: -960, -912, -1232, and the DLL -1268; RAM +0 in each",
+        "Frames read off the code of pico-api-coop-nostd, main 24aba89a32a against e372558b8ae: 672 to 560, 480 to 272, 208 to 64 bytes",
+        "The door's own judgement of the tip (land_preflight.py --tip) and the static gates exit 0 on 7d95f843b11",
+        "Not run: the whole suites; the peaks of a session's stack; a mutation, as no judgement of the code changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The peaks of a session's stack are to be read on this commit",
+        "TxRoute::push goes into the dispatch next, then send_kept_on and send_kept, then the doors into put_prepared"
+      ]
+    },
+    "Round 7444": {
+      "decision_summary": "Three upper testers had no PICS answers, so no test purpose could be judged above their libraries, upstream's zenoh-c among them, which is what wz's library of that API is compared with. conformance/suite/answers/zenoh-c.toml now answers all 22 items for zenoh-c, each from the source of zenoh-c that takes the zenoh crate in and the source of the crate that gives the answer. A test holds these answers equal to zenoh's and to those of wz's C library. The reference build of zenoh-pico answers as its default build does: it sets no CMake variable that an answer cites, and a test reads that from the options the build is made with. The build of zenoh-pico's own tests sets three of them, the two batch sizes and the largest message, and nothing of wz is compared with it, so it stays without answers. A tester now has PICS answers or a written reason to have none, and the count prints the reason.",
+      "changes_bullets": [
+        "answers/zenoh-c.toml: the answers of zenoh-c 1.10.2 in its default features.",
+        "upper-testers.toml: zenoh-c and zenoh-pico-reference have answers, and zenoh-pico-integration says why it has none, in the new field unanswered.",
+        "check.rs: an answer may cite a source of the pinned zenoh-c, in the kinds of file the upstream citation gate resolves.",
+        "upper.rs: a tester with neither answers nor a reason is refused, and so is one with both."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite, upper, programs, cite and the answers: 45 passed.",
+        "cargo clippy -p wz-conformance-suite --all-targets: clean; cargo check -p wz-conformance-run --all-targets: clean.",
+        "The count over the 25 purposes, selected and done: 25 for zenoh, wz-zenoh, zenoh-c and wz-zenoh-c, 23 for zenoh-pico, its reference build and wz-pico.",
+        "Each anchor of answers/zenoh-c.toml was found in the zenoh-c 1.10.2 source and in the zenoh commit its lock file names."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Six of the 25 purposes have a test case, so six at most run above any library.",
+        "The answers are read from sources; no Init, Open or Join of zenoh-c was decoded to confirm its values.",
+        "The published zenoh-c adds the unstable API and shared memory to the default features; that neither moves an answer is a reading of the feature list, not a run."
+      ]
+    },
+    "Round 7445": {
+      "decision_summary": "A region laid out when the build is compiled keeps its numbers in the width an offset has. Every count of a region, of its plan and of its shape was a word of the address size, though the walk that lays a region out refuses what 32 bits do not hold; and each region of a set held again what the set has once: the links it was laid out over, the lookup's place and the mark that its limits are the build's. A region is 240 B where it was 496 in the form of several threads over a program's transport, and the plan an open walks for itself 240 where it was 384. The pico library's extended form names fourteen of them in two tables.\n\nThe counts are taken 32 bits wide once, where the plan is walked, and a shape past them is refused there; the refusal of a shape past its limit comes first, as before. The types stay one each: the shape, a session's pools and the gossip rows are generic over what they count in, and a program's links are the shared record QueueRows, made of the plan's counts. What a region says of the order an open walks is unchanged: it reads a number where it read a wider one. The open's instructions are not measured.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/arena.rs: Count, LaidPlan apart from the plan being laid out, one LaidOver a set, PlanShape and GossipRowCounts over their count's type; ArenaRegion, Session::open_region and RegionPlan deleted",
+        "crates/wz-session-core/src/peer_tables.rs: PeerPoolRows over its count's type",
+        "crates/wz-capi-coop/src/engine.rs, engine/open.rs, engine/open/region.rs, crates/wz-capi-pico/src/session.rs: the opens read the set's part once",
+        "docs/size/steps/tables-at-open.md section 6.13; docs/design/region-open.md",
+        "deploy/size-steps: the row AO-region-words with its pending record; AO-one-place's completion condition names the 40 B of a host-pages build"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop library tests of the regions, the plan, the late rows, the lookup walk, a program's links and the block taken ahead, in the form listen, group, replay-cache, host-pages, ticker, read-team, runtime-plan, app-transport, lookup-walk, udp-listen, auth-usrpwd, at 78719aba575: 177 passed, 8 ignored; new: a_region_keeps_its_numbers_in_the_width_of_an_offset, a_region_keeps_its_shape_whole_or_refuses_it, a_sets_lookup_place_is_asked_of_the_sessions_that_look_up_alone",
+        "wz-capi-pico library tests preset_, region and open_ahead in the extended form at 78719aba575: 34 passed, 3 ignored",
+        "clippy with warnings denied, exit 0: wz-capi-coop all features at 78719aba575; its default form, the listed form of no default feature with key-matching-listener, and wz-capi-pico default and extended at 9da912e37e39; wz-session-core default at 5cfe371274e",
+        "Images at 5cfe371274e against main 4a2f91890ec, with the on-use form's deletion under it and before the open's room joined: nostd +0, pdef -960, api -864 bytes, RAM +0; PRESET_REGIONS is 816 and 864 of them; ship not measured",
+        "19 static gates exit 0 at c71cfd02bd8"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The open's instructions with the narrower counts are not measured, nor the two tables of the pico library's extended form in its DLL.",
+        "The faces' rows and the first queue still lie past the run of pages; AO-one-place keeps them."
+      ]
+    },
+    "Round 7446": {
+      "decision_summary": "A call on a handle of the additional features that is refused tells why by a sentence of the library's image, held by a string no deleter releases, so it takes no pool block and cannot be refused its own reason. The sentence names the rule; the numbers of the call stay in its code and its result, and the path, the field and the message's name are no longer told. What a handle is made of is still told with its names and places. In a build of one thread the pools' lock is therefore the build's flag again, but in a library with the segment sender: its split joins each piece in a block of the pools under its own lock, which another sender's split does not hold. session.h states the arm's rule: one call at a time, from any thread in turn, the making of a handle and the drop of its refusal under it.",
+      "changes_bullets": [
+        "wz-app-frame: sentence() on the seven refusal types of the frame builder, the senders, the receiver, the catalog's handles and the payload",
+        "wz-capi-pico refusal_slot: tell_refusal, which describes the sentence where it lies; fifteen refusals of handle calls and of fixed texts use it, and the payload's say is gone",
+        "wz-capi-c: tell_refusal for the shared transfer endpoint body, a copy as its strings are",
+        "an encoding refused for a required field left out says that a get of the field answers ZEXT_ERR_PAYLOAD_ABSENT",
+        "wz-capi-pico process_pool: the lock of threads by segment-sender alone, seven features before",
+        "session.h: one call at a time is not one thread always",
+        "tests hold the rule told and not its text; two segment senders at once and calls made in turn have a test each, and the first a leg"
+      ],
+      "verification_bullets": [
+        "on ea2ca8e97a87fcc22a9020b726ba1dbc2bb912a5 land_preflight.py --tip rc 0; 14 static gates and 4 wz-verify gates rc 0, each by its exit code",
+        "size nostd, api and pdef 0 bytes of flash and RAM on 5285fac294c, from which the tip differs in tests and the leg table; ship was not measured",
+        "locked instructions in one thread, on 5285fac294c: a refused call read and dropped 2, 7 before; a copied put 1 with the shared handles, 5 before, and 5 with the segment sender",
+        "unit tests: wz-app-frame 2, wz-capi-pico 134 with every handle and 25 of the bound endpoint, wz-capi-c 16; door tests 37 threaded (on b4c7d5cdd80); in one thread with the model checker 5, and 8 with the segment sender",
+        "control: the split's lock made the build's flag fails the two senders' test; a refusal put back in the pools fails the test of two threads refused at once (both on 5285fac294c)",
+        "clippy rc 0, all targets, in twelve forms of the four crates, eleven of them on 5285fac294c"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The segment sender's split still takes a pool block on the calling thread, so the package's one-thread libraries, which have it, keep four locked instructions a copied put.",
+        "The refusals of the additional library dropped by the core are in additional_split_scenario.c, which was not run here."
+      ]
+    },
+    "Round 7447": {
+      "decision_summary": "z_scout reads both fields of its options: since the two numbers are read in one place, the read stands in a closure handed the value of options.as_ref(), a binding the gate of the options' readers did not follow, so it called timeout_ms and what unread. The gate now follows it. No option was dropped and no product code changed.",
+      "changes_bullets": [
+        "pico_option_field_reader_gate.py: the parameter of a closure a method of an Option hands the value of as_ref() to is the struct, over the closure's own body alone, whether the Option is written in place, in an unsafe block or held in a local",
+        "its selftest: four forms that are read, and four that are not (a field read outside the closure, a closure that ignores its value, a closure of another value, a default beside the closure)"
+      ],
+      "verification_bullets": [
+        "pico_option_field_reader_gate.py --check exits 0: 325 fields, 11 unread, 11 listed with their reason; its --selftest exits 0",
+        "the fourteen static gates exit 0; the preflight of the tip exits 0 with nothing left not judged",
+        "not run here: any build or test, since no compiled source changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7448": {
+      "decision_summary": "The zenoh crate on the cooperative engine carries a quic link on datagrams, as upstream's default build does, before that engine becomes its default. The table of what the move of the default waits on is read again by opening a session on every endpoint it names: each row that stays is refused by its key, and two rows written from reading alone named no lack and are gone. Five features stop naming engine features that the tokio engine's own defaults already turn on.",
+      "changes_bullets": [
+        "wz-zenoh: the feature transport_quic_datagram turns on the cooperative engine's quic/ ?rel=0 link; the facade and the demo's quic-datagram forward to it",
+        "wz-zenoh: transport_udp, transport_tls, transport_quic and transport_ws no longer forward to the tokio engine, nor advanced-host to its query plane; the ratchet's list of forwards goes from 13 to 9",
+        "docs/design/tokio-engine-exit.md, 3.8: rows for a quic endpoint's material and tuning, the socket place of an endpoint, reliable udp and a wait inside a callback, each with its owner; the lane that pays a row closes it",
+        "the test leg of the secure links takes the new feature and is renamed by it"
+      ],
+      "verification_bullets": [
+        "zenoh: the datagram test was red with the feature's edge cut, the routing/peer test red with the section written into the document the plan reads; at the tip 1 unit and 7 system tests passed",
+        "a probe opened each endpoint of the rows that stay: every one was refused by the key the row names, and a udp endpoint's iface opened, as the row says",
+        "clippy of all targets with warnings denied, exit 0: zenoh by default and on the secure links' leg, wz with the new feature, wz-ap-demo on the cooperative engine with quic-datagram",
+        "the door's verdict on the tip against main, exit 0",
+        "not run: the other forms the change reaches; no image was measured, the change being in the zenoh crate, its facade forward and the demo"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the default stays on the tokio engine: its move waits on the open rows at the end of 3.8, on the liveliness and regions defects and on the four measured cells"
+      ]
+    },
+    "Round 7449": {
+      "decision_summary": "What an engine counts of a session's links is what the program reads.\n\nThe port counted the links of a session into a struct of its own, and the pico ABI copied the ten counts one by one into the struct its header lays out; the counts a session keeps since its open were copied the same way, nine of them. Each pair said the same facts twice, and a count added to one side reached a program only once somebody added it to the other and to the copy between.\n\nThe port's structs now lie as the header lays them out, and the ABI's struct is its size word and that body, so the counts are written once, where they are read. A count an engine does not keep is the mark the program is told rather than an absence the ABI translated. The answer about a loss's detail stays the ABI's own to write, since its number is the ABI's. The layout a C program compiles against is unchanged: its offsets are held at compile time, as before.",
+      "changes_bullets": [
+        "crates/wz-capi-port link_facts.rs: SessionLinkCounts and SessionCounts are repr(C) in the header's order; SessionLinkCounts::UNREAD is the count not kept",
+        "crates/wz-capi-pico link_facts.rs, session_counts.rs: zext_session_links_t and zext_session_counts_t hold those bodies; the two copies field by field and one row of deploy/ssot_census.toml are gone",
+        "tests: the_engines_counts_reach_the_program_as_they_are in both modules, the_detail_of_a_loss_is_read_or_refused, links_lost_an_engine_does_not_count_are_the_unread_mark; the needless struct update that three forms of clippy refused went with the copy"
+      ],
+      "verification_bullets": [
+        "the three forms red on main 4a2f91890ec at link_facts.rs:506 (link-facts with connectivity; link-facts, and session-counts, with app-transport, config-drive, session-step and time-base): clippy exit 101 there, exit 0 here",
+        "tests by name: wz-capi-pico link_facts 11, session_counts 3, the integration test of the doors 1; wz-capi-coop link_facts 6, the group member's losses 1, a joined face's links lost 1; wz-capi-port link_facts 6: all passed",
+        "clippy, all targets, warnings denied, exit 0: wz-capi-coop and wz-capi-port with every feature, wz-capi-pico in the host form of Layer C1bf, wz-fuzz-pico-ext in the plain form",
+        "size against the merge base d7609b62e75: nostd, api and pdef +0 flash, +0 RAM",
+        "18 static and ported gates: exit 0; the door's preflight on the tip merged onto main 319120f0588: exit 0",
+        "not run: a 32-bit target's build, whose offsets are asserted at compile time; the second-form gate itself; whole suites; anything on Windows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7450": {
+      "decision_summary": "The Windows C ABI tests of the tokio exit's last step were read name by name from the newest Platform run, 51463411527. Fourteen of them failed in one observed step, which ran the C library's shared memory on the cooperative engine in a build without listen-in-background. Thirteen fail the same way on Linux: they open a peer with nothing to open, which only that policy starts, and named only peer. They name both now. The step itself is gone. The library's default runs on the cooperative engine, so the gated step beside it already asks the same question of the build that ships, and that run passed it with 392 tests.",
+      "changes_bullets": [
+        "crates/wz-capi-c: the tests over the lone peer (session::quiet_peer) and their helpers are compiled where listen-in-background is",
+        ".github/workflows/platform.yml, deploy/soft_jobs.json: the observed Windows shared-memory step of capi-coop and its row are removed",
+        "docs/design/tokio-engine-exit.md: A7, step 10 and 5.2 say what the newest Platform run read"
+      ],
+      "verification_bullets": [
+        "Before, on main 4a2f91890ec on Linux, os-host with peer and zenoh-c-shared-memory: 13 failed of the 28 tests the filter took, each z_open answering Z_ENETWORK",
+        "After, the whole library in that form: 263 passed, 0 failed, 2 ignored; the default with shared memory, the touched modules: 47 passed, 0 failed, run before the last commit was amended with one cfg line",
+        "clippy of wz-capi-c, all targets, 0: the default, that form, and three forms with the supplied transport",
+        "land_preflight.py --tip: rc 0 onto main 319120f0588",
+        "Not run: anything on Windows. The other tests that run failed are gone from main or changed there since, and no Platform run has read them"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A Platform run on main reads the Windows C ABI job (A7 of the tokio exit)"
+      ]
+    },
+    "Round 7451": {
+      "decision_summary": "The FreeRTOS demo's worst chain of direct calls is committed at 4,920 B, the figure the hosted Layer Q read, in place of 5,572. The chain fell by 652 B; no frame is paid back and no code changes.",
+      "changes_bullets": [
+        "scripts/lib/stack_frame_gate.py: the figure of the image frt and the frames of its new worst chain, the read of an OAM's extensions; the check of the accept cookie is off it"
+      ],
+      "verification_bullets": [
+        "the tip is c0cd591cb04 on ce8863c26c7",
+        "the figure is the reading of hosted run 51561790474 at 404df62b5f2; no image was built for this change, so what main reads now is not known here",
+        "stack_frame_gate.py --selftest rc 0, the static gates rc 0, land_preflight.py --tip rc 0",
+        "frt2 read 6,184 there against 6,080 committed, inside the tolerance of 128"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7452": {
+      "decision_summary": "The package build of the pico C ABI's tests did not compile on Windows: a test helper that reads the calling thread's name declared its buffer mut, and only the Linux arm writes it. So the observed step of Platform run 51463411527 listed no test at all. The buffer is written in the Linux arm alone now.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/tests/support/pipe_pair.rs: own_name makes its buffer in each host's arm"
+      ],
+      "verification_bullets": [
+        "no_heap_after_open with app-transport on Linux: 3 passed, and the ignored count of allocations by name, 1 passed",
+        "clippy of wz-capi-pico with app-transport, all targets: 0",
+        "Not run: the Windows build. Its test targets do not type-check from Linux, where ring's build script wants lib.exe, so whether another error stands behind this one is not known"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A Platform run on main reads the package build's step of capi-coop on Windows"
+      ]
     }
   },
   "inventory_entries": {
@@ -17154,7 +17558,7 @@
       "status": "active",
       "section_ref": "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
       "source": "zenoh-link-vsock crate",
-      "reason": "COMPLETE: R311xj: vsock_pipeline backend (dial_vsock/bind_vsock/accept_vsock_on + VsockReadDriver reusing the TCP stream_link StreamEnvelope SSOT over tokio_vsock::VsockStream, split via tokio::io::split) lands; transport-link-vsock now a real cfg gate (forwards transport-link-tcp), Linux-only via the optional tokio-vsock 0.5 dep (module #[cfg(all(feature,target_os=linux))]), facade forwards wz-runtime-tokio/transport-link-vsock. vsock/<CID>:<PORT> locator leaf ungated/platform-independent foundational like serial/unixsock. wz<->wz e2e + pipeline round-trip are #[ignore] (need AF_VSOCK loopback, absent in sandbox; run --ignored on a vsock host).. R311y305 impl-axis read vs zenoh-link-commons unicast.rs + the pico link adapters: the backend is genuinely built (dial/read/write/close bodies read, faithful framing + feature-gating), but the bind/accept/dial round-trip is #[ignore]d (needs the vsock_loopback kernel module) and its lane C1ab runs WITHOUT --ignored, so the vsock path has ZERO executing test coverage -- compile+clippy only (vsock_pipeline.rs:137, vsock_e2e.rs:63). dial_vsock/bind_vsock/accept_vsock_on + reused stream_link are written + off-Linux compile-out asserted, but behaviour is never run automated. LOCAL-ONLY (C1ab compile/clippy). R311y346 makes TWO corrections to this reason, both found by sweeping the SIBLINGS rather than by re-reading vsock. (1) THE OMITTED ACCEPT RESIDUAL. This reason names only LANE facts and no code residual, which reads as a pure proof gap. It is not: bind_locator returns io::Result<TcpListener> BY SIGNATURE and wires only Proto::Tcp, and the AnyLocator::Vsock arm returns Unsupported (session_open.rs:826-829) -- a VsockListener cannot fit the seam's return type. bind_vsock / accept_vsock_on have ZERO production callers; the only callers are the #[ignore]d tests/vsock_e2e.rs. Six of the nine non-TCP transport-link siblings NAME this residual (quic, quic-datagram, serial, tls, udp, ws); vsock, unixsock and unixpipe were silent. R311y305 audited vsock/quic/quic-datagram in ONE round, named the accept gap for two, and left it out of the third -- the reason never rotted in its CITES, every line was exact; it rotted by OMISSION, which only a sibling sweep catches. (2) \"off-Linux compile-out asserted\" is FALSE: nothing asserts it -- there is no compile-out test anywhere in wz-runtime-tokio. Off-Linux the module does not exist (#[cfg(all(feature = \"transport-link-vsock\", target_os = \"linux\"))] pub mod vsock_pipeline, lib.rs:929) and neither does its dep ([target.'cfg(target_os = \"linux\")'.dependencies] tokio-vsock, Cargo.toml:1547). That is UNREPRESENTABLE BY CONSTRUCTION -- STRICTLY STRONGER than asserted, and the sibling check supports it: transport-link-unixpipe is Linux-gated by the identical construction and claims nothing. A claim that understates its own guarantee is still a false claim, and \"asserted\" invites someone to go looking for the assertion. THE TAG DOES NOT MOVE: PARTIAL was and remains correct -- what changes is that the residual is now NAMED rather than implied to be lane-only. R311y805 -- THE \"NOT wired into accept_locator\" CLAUSE ABOVE IS STALE, and it was accurate when written: R311y379 wired this scheme's acceptor (`AnyLocator::Vsock` -> `BoundListener::Vsock(bind_vsock(..))`; the seam stopped returning `io::Result<TcpListener>` at R311y378), so `bind_locator` dispatches it and `BoundListener::accept_raw` accepts from it, and the `session_open.rs` line numbers this reason cites no longer name that arm. It is recorded here rather than left to be re-discovered because EIGHT atoms shared this one clause (quic, quic-datagram, tls, ws, unixsock, vsock, unixpipe, serial) and by R311y805 only SERIAL still held it -- the other seven had each been paid off by their own wiring round without the registry hearing about it, which is the debt-47 shape (a registry reason outliving the code it describes). Found by the round that wired the last one, so the population is closed by a read of `bind_locator`'s whole match rather than by this entry's own text. The tag does NOT move: this reason's OTHER residuals are untouched. R2547 — THE COVERAGE RESIDUAL THIS REASON HAS CARRIED SINCE R311y305 IS STALE, AND THE TAG STILL DOES NOT MOVE. The clause reads \"the vsock path has ZERO executing test coverage -- compile+clippy only\". MEASURED FALSE, twice over, and neither half needed a code change to disprove. (1) HOSTED, SINCE R311y422: `.github/workflows/ci.yml` loads `vsock_loopback` as a HARD step, asserts an AF_VSOCK bind+listen on `VMADDR_CID_LOCAL` succeeds, builds a vsock-enabled zenohd, and Layer Z runs `wz_vsock_acceptor_zenohd_interop` with `--ignored`, count-guarded at `1 passed`, NO LONGER `WZ_Z_REQUIRE`-exempt. That is a required, executing, CROSS-IMPL leg in which a real zenohd dials wz over AF_VSOCK -- strictly stronger evidence than the wz<->wz e2e whose absence the clause was written about. The clause outlived its subject by the same route the `bind_locator` clause above did: the round that provisioned the runner did not come back to the registry. (2) LOCALLY, FROM THIS ROUND: the `#[ignore]`d legs were never run by ANY lane because Layer C1ab did not pass `--ignored`, and the lane's own comment asserted the reason -- AF_VSOCK is \"ABSENT in this sandbox (bind = EPERM, no /dev/vsock)\". That was machine-state prose, and on 2026-09-11 it is false on the development host: `lsmod` lists `vsock_loopback`, `/dev/vsock` is present, and both e2e tests pass in 0.33s. A capability a machine HAS is a fact to establish, not to inherit from the sentence that was true when someone wrote it -- the rule this workspace already carries for the storage checkout, applied to a kernel module. WHAT LANDED: C1ab now PROBES `/dev/vsock` and runs `--lib vsock_pipeline -- --ignored` and `--test vsock_e2e -- --ignored` where it is present, each behind `_runci_guarded_test` at its measured count (1 and 2), SKIPping with an explicit notice where it is absent. The guards are not decoration: a `cargo test -- --ignored` that selects nothing prints `0 passed` and EXITS 0, so an unguarded leg would report green for precisely the defect this round closed -- control-probed by dropping `--ignored`, which reds the lane with \"selected NO tests (which still exits 0)\". NO ARMING FLAG WAS ADDED, and that is a decision rather than an omission: `armed_skip_guard.py` refuses a handle no job can turn, and the feature-gates job C1ab runs on does not provision the module. The guaranteed coverage is Layer Z's, already armed on the job that earns it. THE TAG STAYS PARTIAL ON WHAT THIS ATOM HAS NEVER HAD: an adversarial re-audit against the pin. Every earlier entry here graded the BACKEND against its own intent; none compared the SURFACE against `io/zenoh-links/zenoh-link-vsock` (406 lines at 1.10.1), and this reason declares no pin. FOUR AXES ARE NAMED HERE AS THE NEXT ROUND'S WORK, each a probe this round ran far enough to see it is a question and not far enough to answer it: (a) upstream's `get_interface_names` returns the CONSTANT `vec![\"vsock\".to_string()]` where wz derives interface names from an IP address (`crates/wz-runtime-tokio/src/link_interfaces.rs` @ `interfaces: local.and_then(|addr| interface_names_for(addr.ip())),`), and a vsock link has no IP; (b) upstream's `get_auth_id` returns `LinkAuthId::Vsock`, and whether wz's link auth identifier surface carries a vsock arm is unchecked; (c) upstream's `VsockLocatorInspector::is_reliable` honours a `Metadata::RELIABILITY` override ON THE LOCATOR, where wz's `rel` key (`crates/wz-session-core/src/locator.rs` @ `const LOCATOR_RELIABILITY_KEY: &str = \"rel\";`) is applied through `reliability_adjusted_proto` on the IP leaf and the vsock leaf parses to a bare `(cid, port)`; (d) upstream throttles its accept loop by `VSOCK_ACCEPT_THROTTLE_TIME` on error, where wz's accept throttle is scheme-independent and lives in the session's accept loop. ⚠ NONE of the four is asserted as a divergence here -- three of them have a wz counterpart at SOME layer, and the whole point of the audit is that \"wz has something similar elsewhere\" is not the same finding as \"wz does what upstream does on this link\". Recording them as questions is what stops the next round from re-deriving the same list. PIN DECLARED AND THE ATOM IS COMPLETE (R2548) — and this is the FIRST pin declaration this reason has ever carried. Every earlier entry graded the BACKEND against its own intent; none compared the SURFACE against `io/zenoh-links/zenoh-link-vsock` at the tree's pin, 1.10.1. The four axes R2547 named as questions are now answered, one by a BUILD and three by finding they are not this atom's: (1) THE INTERFACE NAME WAS A REAL DIVERGENCE AND IS BUILT. Upstream's vsock link is the ONLY one of the four ADDRESSLESS links that names an interface at all -- `io/zenoh-links/zenoh-link-vsock/src/unicast.rs` @ `vec![\"vsock\".to_string()]`, against serial's tty device names, and unixsock's and unixpipe's explicit \"not supported\" empties. wz reported a definite-empty set for ALL FOUR, which is true of the wire and wrong about upstream: an ACL narrowed by `interfaces` -- the spelling a zenoh-authored config uses to target a vsock link -- matched nothing here while matching there. THE REPAIR WAS AT THE HELPER, NOT AT THE CALL SITE: `crates/wz-runtime-tokio/src/link_interfaces.rs` @ `pub fn addressless_link_subject(` took only the protocol and hard-coded the empty set, so three of upstream's four answers were UNEXPRESSIBLE and the vsock one could not be fixed without fixing the signature. It now takes the names and every caller states its own, each readable against the upstream link it mirrors. WITNESSED by `crates/wz-runtime-tokio/src/vsock_pipeline.rs` @ `fn wired_link_subject_names_the_vsock_pseudo_interface`, which wires a REAL AF_VSOCK pair and reads the subject off the driver; the expectation is the LITERAL `\"vsock\"` rather than `InterceptorLink::Vsock`'s scheme string, because comparing an emitted name against the constant the producer reads is the tautology R2470 repaired on the attachment ext's Del id. CONTROL PROBE, by value: restoring the empty set reds that test ALONE at left `Some([])` / right `Some([\"vsock\"])`, with its sibling green. (2) THE AUTH ID IS NOT THIS ATOM'S. Upstream returns `LinkAuthId::Vsock`; wz's `crates/wz-capi-c/src/events.rs` @ `pub unsafe extern \"C\" fn z_link_auth_identifier(` writes an EMPTY string for EVERY link type, by a blanket decision its own doc states -- wz's auth extension authenticates the handshake and records no per-link identity. A divergence that is identical on ten schemes is the C-ABI surface's, and grading it here would book one defect ten times. (3) THE LOCATOR RELIABILITY OVERRIDE IS NOT THIS ATOM'S EITHER, and the sweep that settles it is the one R2547 did not do: ALL TEN upstream link inspectors honour `Metadata::RELIABILITY`, and wz honours it on NO scheme. `crates/wz-session-core/src/locator.rs` @ `fn reliability_adjusted_proto(` is not a general mechanism -- it maps `quic` + `rel=best_effort` to the distinct `quic-datagram` scheme and nothing else -- and that same function's doc already SCOPES the rest out in writing: \"`rel` on the non-`quic` schemes to the reliability axis; neither is claimed here\". So the vsock leaf discarding metadata is one instance of a tree-wide DISCLOSED non-claim, not a vsock residual. ⚠ R2547's own text called this \"wz has the mechanism on the IP leaf only\"; that was wrong about the mechanism and is corrected here. (4) THE ACCEPT THROTTLE IS COVERED. Upstream sleeps `VSOCK_ACCEPT_THROTTLE_TIME` inside its own accept task; wz's vsock listener is an arm of the shared accept loop (`crates/wz-runtime-tokio/src/session_open.rs` @ `BoundListener::Vsock(VsockListener)`) whose `Step::Accepted(Err)` throttle is scheme-independent. Different placement, same protection. THE LISTENER LIFECYCLE IS SHARED-SEAM AND COMPLETE, checked rather than assumed: the Vsock arm is present at scheme, `interceptor_link`, `local_addr_display`, `accept_raw` and at `bind_locator`, and `local_addr` returns a TYPED error because a vsock listener has no IP `SocketAddr` -- so upstream's `del_listener` / `get_listeners` / `get_locators_noloopback` have no vsock-specific counterpart to diverge in; a gap there would belong to every link atom equally. THE COVERAGE CLAUSE R2547 REFUTED STAYS REFUTED and is now stronger: Layer C1ab runs both `#[ignore]`d legs wherever `/dev/vsock` exists, count-guarded, alongside the hosted zenohd->wz interop that has been required since R311y422. ⚠ ONE SIBLING RESIDUAL WAS FOUND HERE AND REGISTERED ON ITS OWN ATOM RATHER THAN REPAIRED IN PASSING: `transport-link-serial` reports an empty interface set where upstream reports the tty device names. Enumerating ports is that atom's work; the call site now says so in place."
+      "reason": "COMPLETE: R311xj: vsock_pipeline backend (dial_vsock/bind_vsock/accept_vsock_on + VsockReadDriver reusing the TCP stream_link StreamEnvelope SSOT over tokio_vsock::VsockStream, split via tokio::io::split) lands; transport-link-vsock now a real cfg gate (forwards transport-link-tcp), Linux-only via the optional tokio-vsock 0.5 dep (module #[cfg(all(feature,target_os=linux))]), facade forwards wz-runtime-tokio/transport-link-vsock. vsock/<CID>:<PORT> locator leaf ungated/platform-independent foundational like serial/unixsock. wz<->wz e2e + pipeline round-trip are #[ignore] (need AF_VSOCK loopback, absent in sandbox; run --ignored on a vsock host).. R311y305 impl-axis read vs zenoh-link-commons unicast.rs + the pico link adapters: the backend is genuinely built (dial/read/write/close bodies read, faithful framing + feature-gating), but the bind/accept/dial round-trip is #[ignore]d (needs the vsock_loopback kernel module) and its lane C1ab runs WITHOUT --ignored, so the vsock path had ZERO executing test coverage in that lane -- compile+clippy only. (The session tests this clause cited went with the runtime they opened: a session over `vsock/` is held by `a_client_reaches_a_peer_over_vsock` of wz-capi-c over the cooperative engine, which bx.toml's `vsock-loopback` command runs on a machine with the module, and by no lane.). dial_vsock/bind_vsock/accept_vsock_on + reused stream_link are written + off-Linux compile-out asserted, but behaviour is never run automated. LOCAL-ONLY (C1ab compile/clippy). R311y346 makes TWO corrections to this reason, both found by sweeping the SIBLINGS rather than by re-reading vsock. (1) THE OMITTED ACCEPT RESIDUAL. This reason names only LANE facts and no code residual, which reads as a pure proof gap. It is not: bind_locator returns io::Result<TcpListener> BY SIGNATURE and wires only Proto::Tcp, and the AnyLocator::Vsock arm returns Unsupported (session_open.rs:826-829) -- a VsockListener cannot fit the seam's return type. bind_vsock / accept_vsock_on have ZERO production callers; the only callers are the #[ignore]d tests/vsock_e2e.rs. Six of the nine non-TCP transport-link siblings NAME this residual (quic, quic-datagram, serial, tls, udp, ws); vsock, unixsock and unixpipe were silent. R311y305 audited vsock/quic/quic-datagram in ONE round, named the accept gap for two, and left it out of the third -- the reason never rotted in its CITES, every line was exact; it rotted by OMISSION, which only a sibling sweep catches. (2) \"off-Linux compile-out asserted\" is FALSE: nothing asserts it -- there is no compile-out test anywhere in wz-runtime-tokio. Off-Linux the module does not exist (#[cfg(all(feature = \"transport-link-vsock\", target_os = \"linux\"))] pub mod vsock_pipeline, lib.rs:929) and neither does its dep ([target.'cfg(target_os = \"linux\")'.dependencies] tokio-vsock, Cargo.toml:1547). That is UNREPRESENTABLE BY CONSTRUCTION -- STRICTLY STRONGER than asserted, and the sibling check supports it: transport-link-unixpipe is Linux-gated by the identical construction and claims nothing. A claim that understates its own guarantee is still a false claim, and \"asserted\" invites someone to go looking for the assertion. THE TAG DOES NOT MOVE: PARTIAL was and remains correct -- what changes is that the residual is now NAMED rather than implied to be lane-only. R311y805 -- THE \"NOT wired into accept_locator\" CLAUSE ABOVE IS STALE, and it was accurate when written: R311y379 wired this scheme's acceptor (`AnyLocator::Vsock` -> `BoundListener::Vsock(bind_vsock(..))`; the seam stopped returning `io::Result<TcpListener>` at R311y378), so `bind_locator` dispatches it and `BoundListener::accept_raw` accepts from it, and the `session_open.rs` line numbers this reason cites no longer name that arm. It is recorded here rather than left to be re-discovered because EIGHT atoms shared this one clause (quic, quic-datagram, tls, ws, unixsock, vsock, unixpipe, serial) and by R311y805 only SERIAL still held it -- the other seven had each been paid off by their own wiring round without the registry hearing about it, which is the debt-47 shape (a registry reason outliving the code it describes). Found by the round that wired the last one, so the population is closed by a read of `bind_locator`'s whole match rather than by this entry's own text. The tag does NOT move: this reason's OTHER residuals are untouched. R2547 — THE COVERAGE RESIDUAL THIS REASON HAS CARRIED SINCE R311y305 IS STALE, AND THE TAG STILL DOES NOT MOVE. The clause reads \"the vsock path has ZERO executing test coverage -- compile+clippy only\". MEASURED FALSE, twice over, and neither half needed a code change to disprove. (1) HOSTED, SINCE R311y422: `.github/workflows/ci.yml` loads `vsock_loopback` as a HARD step, asserts an AF_VSOCK bind+listen on `VMADDR_CID_LOCAL` succeeds, builds a vsock-enabled zenohd, and Layer Z runs `wz_vsock_acceptor_zenohd_interop` with `--ignored`, count-guarded at `1 passed`, NO LONGER `WZ_Z_REQUIRE`-exempt. That is a required, executing, CROSS-IMPL leg in which a real zenohd dials wz over AF_VSOCK -- strictly stronger evidence than the wz<->wz e2e whose absence the clause was written about. The clause outlived its subject by the same route the `bind_locator` clause above did: the round that provisioned the runner did not come back to the registry. (2) LOCALLY, FROM THIS ROUND: the `#[ignore]`d legs were never run by ANY lane because Layer C1ab did not pass `--ignored`, and the lane's own comment asserted the reason -- AF_VSOCK is \"ABSENT in this sandbox (bind = EPERM, no /dev/vsock)\". That was machine-state prose, and on 2026-09-11 it is false on the development host: `lsmod` lists `vsock_loopback`, `/dev/vsock` is present, and both e2e tests pass in 0.33s. A capability a machine HAS is a fact to establish, not to inherit from the sentence that was true when someone wrote it -- the rule this workspace already carries for the storage checkout, applied to a kernel module. WHAT LANDED: C1ab now PROBES `/dev/vsock` and runs `--lib vsock_pipeline -- --ignored` and `--test vsock_e2e -- --ignored` where it is present, each behind `_runci_guarded_test` at its measured count (1 and 2), SKIPping with an explicit notice where it is absent. The guards are not decoration: a `cargo test -- --ignored` that selects nothing prints `0 passed` and EXITS 0, so an unguarded leg would report green for precisely the defect this round closed -- control-probed by dropping `--ignored`, which reds the lane with \"selected NO tests (which still exits 0)\". NO ARMING FLAG WAS ADDED, and that is a decision rather than an omission: `armed_skip_guard.py` refuses a handle no job can turn, and the feature-gates job C1ab runs on does not provision the module. The guaranteed coverage is Layer Z's, already armed on the job that earns it. THE TAG STAYS PARTIAL ON WHAT THIS ATOM HAS NEVER HAD: an adversarial re-audit against the pin. Every earlier entry here graded the BACKEND against its own intent; none compared the SURFACE against `io/zenoh-links/zenoh-link-vsock` (406 lines at 1.10.1), and this reason declares no pin. FOUR AXES ARE NAMED HERE AS THE NEXT ROUND'S WORK, each a probe this round ran far enough to see it is a question and not far enough to answer it: (a) upstream's `get_interface_names` returns the CONSTANT `vec![\"vsock\".to_string()]` where wz derives interface names from an IP address (`crates/wz-runtime-tokio/src/link_interfaces.rs` @ `interfaces: local.and_then(|addr| interface_names_for(addr.ip())),`), and a vsock link has no IP; (b) upstream's `get_auth_id` returns `LinkAuthId::Vsock`, and whether wz's link auth identifier surface carries a vsock arm is unchecked; (c) upstream's `VsockLocatorInspector::is_reliable` honours a `Metadata::RELIABILITY` override ON THE LOCATOR, where wz's `rel` key (`crates/wz-session-core/src/locator.rs` @ `const LOCATOR_RELIABILITY_KEY: &str = \"rel\";`) is applied through `reliability_adjusted_proto` on the IP leaf and the vsock leaf parses to a bare `(cid, port)`; (d) upstream throttles its accept loop by `VSOCK_ACCEPT_THROTTLE_TIME` on error, where wz's accept throttle is scheme-independent and lives in the session's accept loop. ⚠ NONE of the four is asserted as a divergence here -- three of them have a wz counterpart at SOME layer, and the whole point of the audit is that \"wz has something similar elsewhere\" is not the same finding as \"wz does what upstream does on this link\". Recording them as questions is what stops the next round from re-deriving the same list. PIN DECLARED AND THE ATOM IS COMPLETE (R2548) — and this is the FIRST pin declaration this reason has ever carried. Every earlier entry graded the BACKEND against its own intent; none compared the SURFACE against `io/zenoh-links/zenoh-link-vsock` at the tree's pin, 1.10.1. The four axes R2547 named as questions are now answered, one by a BUILD and three by finding they are not this atom's: (1) THE INTERFACE NAME WAS A REAL DIVERGENCE AND IS BUILT. Upstream's vsock link is the ONLY one of the four ADDRESSLESS links that names an interface at all -- `io/zenoh-links/zenoh-link-vsock/src/unicast.rs` @ `vec![\"vsock\".to_string()]`, against serial's tty device names, and unixsock's and unixpipe's explicit \"not supported\" empties. wz reported a definite-empty set for ALL FOUR, which is true of the wire and wrong about upstream: an ACL narrowed by `interfaces` -- the spelling a zenoh-authored config uses to target a vsock link -- matched nothing here while matching there. THE REPAIR WAS AT THE HELPER, NOT AT THE CALL SITE: `crates/wz-runtime-tokio/src/link_interfaces.rs` @ `pub fn addressless_link_subject(` took only the protocol and hard-coded the empty set, so three of upstream's four answers were UNEXPRESSIBLE and the vsock one could not be fixed without fixing the signature. It now takes the names and every caller states its own, each readable against the upstream link it mirrors. WITNESSED by `crates/wz-runtime-tokio/src/vsock_pipeline.rs` @ `fn wired_link_subject_names_the_vsock_pseudo_interface`, which wires a REAL AF_VSOCK pair and reads the subject off the driver; the expectation is the LITERAL `\"vsock\"` rather than `InterceptorLink::Vsock`'s scheme string, because comparing an emitted name against the constant the producer reads is the tautology R2470 repaired on the attachment ext's Del id. CONTROL PROBE, by value: restoring the empty set reds that test ALONE at left `Some([])` / right `Some([\"vsock\"])`, with its sibling green. (2) THE AUTH ID IS NOT THIS ATOM'S. Upstream returns `LinkAuthId::Vsock`; wz's `crates/wz-capi-c/src/events.rs` @ `pub unsafe extern \"C\" fn z_link_auth_identifier(` writes an EMPTY string for EVERY link type, by a blanket decision its own doc states -- wz's auth extension authenticates the handshake and records no per-link identity. A divergence that is identical on ten schemes is the C-ABI surface's, and grading it here would book one defect ten times. (3) THE LOCATOR RELIABILITY OVERRIDE IS NOT THIS ATOM'S EITHER, and the sweep that settles it is the one R2547 did not do: ALL TEN upstream link inspectors honour `Metadata::RELIABILITY`, and wz honours it on NO scheme. `crates/wz-session-core/src/locator.rs` @ `fn reliability_adjusted_proto(` is not a general mechanism -- it maps `quic` + `rel=best_effort` to the distinct `quic-datagram` scheme and nothing else -- and that same function's doc already SCOPES the rest out in writing: \"`rel` on the non-`quic` schemes to the reliability axis; neither is claimed here\". So the vsock leaf discarding metadata is one instance of a tree-wide DISCLOSED non-claim, not a vsock residual. ⚠ R2547's own text called this \"wz has the mechanism on the IP leaf only\"; that was wrong about the mechanism and is corrected here. (4) THE ACCEPT THROTTLE IS COVERED. Upstream sleeps `VSOCK_ACCEPT_THROTTLE_TIME` inside its own accept task; wz's vsock listener is an arm of the shared accept loop (`crates/wz-runtime-tokio/src/session_open.rs` @ `BoundListener::Vsock(VsockListener)`) whose `Step::Accepted(Err)` throttle is scheme-independent. Different placement, same protection. THE LISTENER LIFECYCLE IS SHARED-SEAM AND COMPLETE, checked rather than assumed: the Vsock arm is present at scheme, `interceptor_link`, `local_addr_display`, `accept_raw` and at `bind_locator`, and `local_addr` returns a TYPED error because a vsock listener has no IP `SocketAddr` -- so upstream's `del_listener` / `get_listeners` / `get_locators_noloopback` have no vsock-specific counterpart to diverge in; a gap there would belong to every link atom equally. THE COVERAGE CLAUSE R2547 REFUTED STAYS REFUTED and is now stronger: Layer C1ab runs the `#[ignore]`d `vsock_pipeline` leg wherever `/dev/vsock` exists, count-guarded, alongside the hosted zenohd->wz interop that has been required since R311y422. ⚠ ONE SIBLING RESIDUAL WAS FOUND HERE AND REGISTERED ON ITS OWN ATOM RATHER THAN REPAIRED IN PASSING: `transport-link-serial` reports an empty interface set where upstream reports the tty device names. Enumerating ports is that atom's work; the call site now says so in place."
     },
     "transport-link-ws": {
       "status": "active",
