@@ -571,7 +571,7 @@ def _helper_chunks(src: str | None = None) -> dict[str, str]:
     return chunks
 
 
-def helper_idents() -> dict[str, frozenset[str]]:
+def helper_idents(src: str | None = None) -> dict[str, frozenset[str]]:
     """Every `common::*` helper, mapped to the identifiers it can REACH.
 
     R2325 (open-debt item 9). [`helper_classes`] answers "which foreign class /
@@ -587,9 +587,9 @@ def helper_idents() -> dict[str, frozenset[str]]:
     consumer asking a different question of the same helper does not need a
     second traversal here. The same guard as `helper_classes` — an empty parse
     is a FAILURE, not an empty answer, because every derived number would
-    silently shrink with the corpus.
+    silently shrink with the corpus. `src` is as [`_helper_chunks`] takes it.
     """
-    chunks = _helper_chunks()
+    chunks = _helper_chunks(src)
     if not chunks:
         raise RuntimeError(
             "crossimpl_corpus: resolved NO harness helpers from %s. The `pub mod common`"
@@ -625,7 +625,7 @@ def helper_idents() -> dict[str, frozenset[str]]:
     return {name: resolve(name, frozenset()) for name in chunks}
 
 
-def helper_classes() -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+def helper_classes(src: str | None = None) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     """Resolve every `common::*` helper transitively to what it can reach.
 
     Returns (foreign_classes_by_helper, wz_packages_by_helper). Both are resolved
@@ -633,10 +633,11 @@ def helper_classes() -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     zenohd proofs reach zenohd through `spawn_zenohd`, never naming `zenohd_binary(`.
     The same is true of the wz side -- a future spawn_wz_ap_demo() wrapper would make
     every caller look like an in-process test, and A4-5 would then check the WRONG
-    binary's feature closure (the two closures are not nested).
+    binary's feature closure (the two closures are not nested). `src` is as [`_helper_chunks`]
+    takes it.
     """
     # Every helper is a fn at one indent level inside `pub mod common { ... }`.
-    chunks = _helper_chunks()
+    chunks = _helper_chunks(src)
 
     def resolve(name: str, seen: frozenset[str]) -> tuple[set[str], set[str]]:
         if name in seen:

@@ -1,0 +1,7 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"E6j cooperative permit-write-refused-on-one-session :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_admin_permit_is_read_per_get_on_one_session::wz_storage_host_serves_a_session_whose_write_of_the_read_permit_it_refused_coop_engine" = ""
+"E6j permit-read-per-get-on-one-session :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_admin_permit_is_read_per_get_on_one_session::wz_storage_host_admin_read_permit_is_resolved_per_get_not_per_connection" = ""

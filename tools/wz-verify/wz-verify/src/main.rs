@@ -8,6 +8,7 @@
 //!     wz-verify [--root DIR] parity <gate> [-- ARGS...] | --all
 //!     wz-verify [--root DIR] trace <gate> [ARGS...]
 //!     wz-verify [--root DIR] change <tree> <parent>...
+//!     wz-verify [--root DIR] counts <tree>...
 //!     wz-verify list
 //!
 //! `<gate>` is the Python module's name (`policy_read_gate`). It takes the script's own
@@ -19,7 +20,8 @@
 //! (`gate::held_main`), and a pass is kept by the content it read (`kept.rs`), so the same content
 //! is not judged twice. `trace` runs a gate and prints what the run read, one read a line, and
 //! exits with the gate's exit code. `change` asks the gates that answer one what a change puts
-//! into the tree that no parent of it had (`change.rs`). `list` names every gate and the script it ports, and what a
+//! into the tree that no parent of it had (`change.rs`). `counts` prints what each gate that holds a
+//! count to main's counts in each tree named (`counts.rs`). `list` names every gate and the script it ports, and what a
 //! run of it reads where its port declares that (`gate::Reads`). The tree is the git
 //! top level of the current directory unless `--root` names one, which may be any directory: one
 //! that is no checkout's top level, such as an unpacked archive of a commit, is read from the disk
@@ -29,6 +31,7 @@
 mod apart;
 mod base_tree;
 mod change;
+mod counts;
 mod decl;
 mod gate;
 mod gates;
@@ -52,6 +55,7 @@ const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
        wz-verify [--root DIR] parity <gate> [-- ARGS...] | --all
        wz-verify [--root DIR] trace <gate> [ARGS...]
        wz-verify [--root DIR] change <tree> <parent>...
+       wz-verify [--root DIR] counts <tree>...
        wz-verify list
        wz-verify sources
 a gate is named by its Python module; `wz-verify list` names them all";
@@ -84,7 +88,7 @@ fn cli(args: Vec<String>) -> u8 {
     let Some(command) = args.next() else {
         return usage_error(
             "wz-verify",
-            "name a gate, run, parity, trace, change, list or sources",
+            "name a gate, run, parity, trace, change, counts, list or sources",
         );
     };
     if command == "-h" || command == "--help" {
@@ -105,6 +109,9 @@ fn cli(args: Vec<String>) -> u8 {
     };
     if command == "change" {
         return emit(change::command(&root, gates::ALL, &rest));
+    }
+    if command == "counts" {
+        return emit(counts::command(&root, gates::ALL, &rest));
     }
     let cx = Context::new(root).keeping();
     if command == "run" {
