@@ -241,6 +241,10 @@ faults! {
     StatesNoSizes,
     /// Its puts carry the default priority.
     StatesOtherQos,
+    /// Its InitAck states its own request id resolution, whatever the InitSyn did.
+    StatesOwnIds,
+    /// Its InitAck states its own resolutions, whatever the InitSyn did.
+    StatesOwnSizes,
     /// Its Join states the next sequence numbers of its priorities, too.
     StatesPriorities,
     /// It takes the sender of any Join as a member.
@@ -261,10 +265,14 @@ faults! {
     TakesMandatory,
     /// It takes an OpenSyn of another cookie than its InitAck's.
     TakesOtherCookie,
+    /// It answers an InitSyn of another version as one of its own.
+    TakesOtherVersion,
     /// It takes no Frame more than a quarter of the sequence numbers on from the last one.
     TakesQuarterOn,
     /// It takes a Frame of a sequence number it had.
     TakesRepeated,
+    /// It answers an InitSyn of the reserved role.
+    TakesReservedRole,
     /// It opens over an InitAck wider than its InitSyn.
     TakesWider,
     /// It tells what follows an Interest under the Interest's id.
@@ -1291,12 +1299,29 @@ impl Implementation {
         match message[0] {
             INIT_SYN if self.fault == Fault::Silent => {}
             INIT_SYN => {
-                assert_eq!(message[1..3], [9, 0x72], "a client's");
+                let (version, of) = (message[1], message[2]);
+                if version != 9 && self.fault != Fault::TakesOtherVersion {
+                    return self.puts(now, &[0x23, 0x02]);
+                }
+                assert_eq!(of & 0xfc, 0x70, "a zenoh id of 8 bytes");
+                match of & 0x03 {
+                    0b10 => {}
+                    0b11 if self.fault == Fault::TakesReservedRole => {}
+                    0b11 => return,
+                    other => panic!("{other} is no client's role"),
+                }
                 let (sizes, extensions) = message[11..].split_at(SIZES.len());
-                assert_eq!(sizes, SIZES);
+                assert_eq!(sizes[1..], SIZES[1..], "the batch size of the PICS");
                 assert_eq!(extensions, [0x27, 1], "the patch 1");
                 self.peer_takes = usize::from(u16::from_le_bytes([sizes[1], sizes[2]]));
-                let ack: [&[u8]; 5] = [&[0x61, 9, 0x31], &ZID, &SIZES, &[COOKIE as u8], cookie];
+                let least = |of: u8| (sizes[0] & of).min(SIZES[0] & of);
+                let stated = match self.fault {
+                    Fault::StatesOwnIds => SIZES[0] & 0x0c | least(0x03),
+                    Fault::StatesOwnSizes => SIZES[0],
+                    _ => least(0x0c) | least(0x03),
+                };
+                let sizes = [stated, sizes[1], sizes[2]];
+                let ack: [&[u8]; 5] = [&[0x61, 9, 0x31], &ZID, &sizes, &[COOKIE as u8], cookie];
                 self.puts(now, &ack.concat());
             }
             OPEN_SYN => {

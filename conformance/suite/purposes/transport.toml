@@ -59,6 +59,52 @@ when = "The UT opens a client session, and the LT answers its InitSyn with an In
 then = "The implementation sends a Close of reason invalid (0x02) and no OpenSyn, and the UT's open is confirmed with a result other than ok."
 
 [[purpose]]
+id = "TP-INIT-4"
+asks = [
+    { of = "B-INIT-7", words = ["A node ... (0x02)."] },
+    { of = "B-CLOSE-2", words = ["invalid 0x02"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn of the version 0x08."
+then = "The implementation answers with a Close of reason invalid (0x02), and with no InitAck."
+
+[[purpose]]
+id = "TP-INIT-5"
+asks = [
+    { of = "B-INIT-8", words = ["For each ... than the InitSyn did"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn whose two resolutions are 8 bits."
+then = "The InitAck states 8 bits for both."
+
+[[purpose]]
+id = "TP-INIT-6"
+asks = [
+    { of = "B-INIT-8", words = ["For each of the two resolutions", "The node that opened the link ... (0x02)."] },
+    { of = "B-CLOSE-2", words = ["invalid 0x02"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle, and the LT is made to answer with resolutions larger than the implementation states."
+when = "The UT opens a client session, and the LT answers its InitSyn with an InitAck whose request id resolution is one step wider than the InitSyn's."
+then = "The implementation sends a Close of reason invalid (0x02) and no OpenSyn, and the UT's open is confirmed with a result other than ok."
+
+[[purpose]]
+id = "TP-INIT-7"
+asks = [
+    { of = "B-ENC-5", words = ["The role field of an Init", "0b11 is reserved, and a receiver refuses the message that holds it."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn whose role field is 0b11."
+then = "The implementation sends no InitAck, and no message of a session follows on the link: a Close at most."
+
+[[purpose]]
 id = "TP-OPEN-1"
 asks = [
     { of = "B-OPEN-4", words = ["The cookie ... byte for byte."] },

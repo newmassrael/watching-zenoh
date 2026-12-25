@@ -65,12 +65,6 @@ because = "unwritten"
 why = "The one role a case judges is that of a client."
 
 [[unasked]]
-requirement = "B-ENC-5"
-text = "0b11 is reserved, and a receiver refuses the message that holds it."
-because = "unwritten"
-why = "No case sends an Init or a Join of the reserved role."
-
-[[unasked]]
 requirement = "B-ENC-7"
 text = "OAM 0x00"
 because = "unwritten"
@@ -199,36 +193,12 @@ them judges that it does.
 '''
 
 [[unasked]]
-requirement = "B-INIT-7"
-because = "unwritten"
-why = "Every Init the cases send is of the version 0x09."
-
-[[unasked]]
-requirement = "B-INIT-8"
-text = "For each ... than the InitSyn did"
-because = "unwritten"
-why = '''
-It is asked of the node that opens the link: no case sends an implementation that accepts it an
-InitSyn of less than it could state.
-'''
-
-[[unasked]]
 requirement = "B-INIT-8"
 text = "and the session runs at the value the InitAck states."
 beside = ["TP-SN-2"]
 because = "unwritten"
 why = '''
 It is asked of the sequence numbers: no InitAck a case sends states less for the request ids
-than the implementation did.
-'''
-
-[[unasked]]
-requirement = "B-INIT-8"
-text = "refuses an InitAck that states more"
-beside = ["TP-INIT-3"]
-because = "unwritten"
-why = '''
-It is asked of the sequence numbers: no InitAck a case sends states more for the request ids
 than the implementation did.
 '''
 
