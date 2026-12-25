@@ -14552,6 +14552,53 @@
         "api owes 816 bytes and ship 452 over the three steps; the bodies are named in the row rxs-S4, which is to repay them.",
         "Sixteen Pushes with a source take 57 instructions more with threads and sixteen deletions with one 62, in `read_body`; why is not read yet."
       ]
+    },
+    "Round 7429": {
+      "decision_summary": "What nothing calls in the two crates of the tokio engine leaves before their last users do.\n\nwz-capi-core and wz-runtime-tokio are deleted whole once the Rust API and the demo run on the cooperative engine. Until then each kept doors whose callers had already moved: openers of a session that offer one extension, the registry's plane of groups, the core's own scouting drive, the delivery lane of an offloaded subscriber. They were built, linted, listed in ledgers and read by whoever changed a rule beside them.\n\nA body was taken out where no product, tool or example names it, and only its own tests did. Each promise such a test held was looked for on the cooperative engine first. All but one had a test there already; the one that did not, how a scouting window judges the extension chain of an answer, has one now. A body the Rust API or the demo still calls stays, with the step of the exit it waits for.",
+      "changes_bullets": [
+        "wz-capi-core: group.rs, group/node.rs and scouting.rs deleted; the group plane of faces.rs, the core drive trait and its conversions, the router node's extension doors and held copy removed; wz-ext-pubsub is no longer a dependency",
+        "wz-runtime-tokio: session/offload.rs and its cost reading deleted; the openers of one extension, the overload options of a subscriber, the non-local declarations and the helpers nothing called removed",
+        "tests: a_window_judges_a_hellos_chain_by_the_rules_its_host_asks, a_build_without_the_interceptors_refuses_a_document_that_states_a_size_limit and the_config_reports_what_the_document_states_and_nothing_else in wz-capi-coop",
+        "the logic census, the feature tables and the ledgers of owned facts and second forms name what is left"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop tests by name: the chain rules, with the other window tests: 10 passed; the refused size limit: 2 passed; the reported config: 1 passed",
+        "wz-runtime-tokio with transport-multicast and codec-push, a_multicast_session_holds_the_snapshot_it_is_given: 1 passed",
+        "clippy with all targets and warnings denied, exit 0: wz-runtime-tokio in the default form, with declare-subscriber, tracing-spans and transport-multicast, and with every feature; wz-capi-core in the default form, with local-queryable and local-subscriber alone, and with every feature; wz-capi-coop in the default form and with every feature; wz-ap-demo and wz-integration-tests in the default form",
+        "18 static and ported gates: exit 0; the door's preflight on the tip merged onto main 4a2f91890ec: exit 0",
+        "not run: whole suites; anything on Windows; a size verdict, since no image that ships links either crate"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7430": {
+      "decision_summary": "A read of a session with several rows turned them by a call of its own that was not told in the read's\nloop: turn_rows walked the rows named, walk_rows every row, and each row's step answered in one enum\nthat its caller turned into another. A session of one face had two reads beside each other, one where\nreads lead or a driver drives and one where neither does. The rows a turn came to now lie in the walk\nthe loop hands on (RowWalk), and a session of one face has one read whoever makes it.",
+      "changes_bullets": [
+        "Session::pump turns the rows its wait named in its own loop, and turn_rows, walk_rows and RowsWalked are gone",
+        "row_turn and group_turn answer whether the session stands; RowWalk::looked_us says whether a row was looked at, and when",
+        "FaceStep, RowStepped and Looked are gone",
+        "one pump, one wait and one gather for a session of one face; wz_one_face_read is gone"
+      ],
+      "verification_bullets": [
+        "On 8f297db4bbb (main bcbaf7bc17c), whose code is f6e806d062c's:",
+        "wz-capi-coop clippy -D warnings: default, query alone, --all-features and the long pipeline form",
+        "wz-capi-coop app_step, quiet_read and listen tests: 10 pass with app-transport, listen and push; 98 pass with --all-features",
+        "with --all-features one fails, a_declaration_the_link_left_is_counted_and_one_it_took_is_not, and it fails on main 025412f6bbc alike",
+        "the whole library's tests with query, push, std and app-transport: 632 pass, 11 fail, and the same 11 fail on main 025412f6bbc",
+        "wz-runtime-coop, app-link-lend: the test added here passes",
+        "images over bcbaf7bc17c: nostd -16, pdef +112, api +160, ship -132 bytes, RAM 0",
+        "land_preflight.py --tip onto d7609b62e75: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "one-read step 5b: turn_marked's loop and step_asks beside pump and seat_wait, which do the same work"
+      ]
     }
   },
   "inventory_entries": {

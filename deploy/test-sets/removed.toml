@@ -106,6 +106,7 @@
 "C1bi :: wz-runtime-tokio|src/lib.rs|session::offload::detached_tests::a_detached_lane_under_reject_refuses_past_its_events_and_delivers_off_the_caller" = "its twin over the cooperative engine proves it"
 "C1bi :: wz-runtime-tokio|src/lib.rs|session::offload::detached_tests::a_feed_that_outlives_its_lane_is_refused_as_stopping" = "its twin over the cooperative engine proves it"
 "C1bi :: wz-runtime-tokio|src/lib.rs|session::tests::a_build_without_transport_stats_refuses_a_stats_filter" = "replaced by session::tests::a_stats_filter_is_refused_by_a_build_that_counts_nothing"
+"C1bi :: wz-runtime-tokio|src/lib.rs|session::tests::a_subscription_takes_the_overload_answer_of_the_session_unless_it_says_its_own" = "the offload lane runs on the zenoh-c ABI's own engine, whose subscriber_offload tests hold what a declaration states and what one that states nothing takes"
 "C1bi :: wz-runtime-tokio|src/lib.rs|session_glue::tx_order_tests::concurrent_sends_keep_mint_order_on_the_wire" = "its twin over the cooperative engine proves it"
 "C1bi :: wz-runtime-tokio|src/lib.rs|sync::tests::a_read_through_the_family_shares_the_lock_with_another_thread_s_read" = "each hold is asked of the lock, in wz-router-core host_router::schedule_tests::each_hold_of_the_family_is_of_its_kind"
 "C1bi :: wz-runtime-tokio|src/lib.rs|sync::tests::a_writer_gets_in_past_readers_that_never_leave_the_lock_unread" = "shown under every schedule, in wz-router-core host_router::schedule_tests::a_read_is_taken_again_beside_a_waiting_writer_and_a_queued_one_after_it"
