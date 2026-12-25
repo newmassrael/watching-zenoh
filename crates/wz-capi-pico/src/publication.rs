@@ -1671,12 +1671,6 @@ impl WriteStatements {
         }
     }
 
-    /// Whether the write names nodes of its own.
-    #[cfg(feature = "publication-targets")]
-    pub(crate) fn names_nodes(&self) -> bool {
-        (self.stated.as_ref()).is_ok_and(|stated| stated.targets.is_some())
-    }
-
     /// The levels the write rides by where it states any, laid over `levels`, those its entity
     /// sends every write with; none for a write that states none, which rides by those.
     pub(crate) fn own_levels(
@@ -1868,11 +1862,7 @@ unsafe fn retry_on(
 
 /// The retry `retry` states, shaped and not yet admitted: a publisher's write admits it by the
 /// policy its publisher kept from its session.
-#[cfg(any(
-    feature = "publication-options",
-    feature = "publish-retry",
-    feature = "switch-doors"
-))]
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 fn retry_shaped(retry: zext_retry_t) -> DoorRetry {
     #[cfg(feature = "publish-retry")]
     {
@@ -1885,11 +1875,11 @@ fn retry_shaped(retry: zext_retry_t) -> DoorRetry {
     }
 }
 
-/// The write of every door of this module, `read` what the door read of its options: its upstream
-/// twin's body (`crate::pubsub::write_family`) on the set of links and with the retry the options
-/// state, each admitted on the session a session's write is made on and a publisher's retry by the
-/// policy the publisher kept, then the report. A refusal is answered once the payload and the
-/// upstream options' moved values are spent, as that body spends them on every path.
+/// The write of a session's door of this module, `read` what the door read of its options: its
+/// upstream twin's body (`crate::pubsub::write_family`) on the set of links and with the retry the
+/// options state, each admitted on the session `zs` names, then the report. A refusal is answered
+/// once the payload and the upstream options' moved values are spent, as that body spends them on
+/// every path.
 ///
 /// # Safety
 /// As `crate::pubsub::write_family`'s; what `read` points at stands as `WriteStatements::of` requires.
@@ -1901,30 +1891,47 @@ fn retry_shaped(retry: zext_retry_t) -> DoorRetry {
 ))]
 #[inline(never)]
 unsafe fn write_stated(
-    mut source: WriteSource,
+    (zs, keyexpr): (
+        *const crate::session::z_loaned_session_t,
+        *const crate::abi::z_loaned_keyexpr_t,
+    ),
     payload: *mut z_moved_bytes_t,
     write: WriteOf,
     read: (Option<WriteMembers>, WriteStatements),
 ) -> ZResult {
     let (members, stated) = &read;
-    let retry = match (members, &mut source) {
-        (None, _) => DoorRetry::NONE,
-        (Some(members), WriteSource::Session { zs, links, .. }) => {
-            // SAFETY: the caller's.
-            unsafe {
-                *links = links_on(*zs, members.links);
-                retry_on(*zs, members.retry)
-            }
-        }
-        (Some(members), WriteSource::Publisher(_)) => retry_shaped(members.retry),
-        // An advanced publisher writes through its publisher, whose retry is shaped as a plain
-        // one's. No door here hands one in (its doors call `write_family` themselves), but the
-        // source is one type for every write.
-        #[cfg(feature = "advanced")]
-        (Some(members), WriteSource::Advanced(_)) => retry_shaped(members.retry),
+    // SAFETY: the caller's.
+    let (links, retry) = unsafe {
+        members.map_or(
+            (crate::door_links::DoorLinks::NONE, DoorRetry::NONE),
+            |members| (links_on(zs, members.links), retry_on(zs, members.retry)),
+        )
     };
+    let source = WriteSource::Session { zs, keyexpr, links };
     // SAFETY: the caller's.
     let code = unsafe { crate::pubsub::write_family(source, payload, write, retry, Some(stated)) };
+    stated.finish(code)
+}
+
+/// [`write_stated`] for a publisher's door (`crate::pubsub::publisher_write`), whose retry is
+/// admitted by the policy the publisher kept.
+///
+/// # Safety
+/// As `crate::pubsub::publisher_write`'s; what `read` points at stands as `WriteStatements::of`
+/// requires.
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+#[inline(never)]
+unsafe fn publisher_stated(
+    publisher: *const crate::pubsub::z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+    write: WriteOf,
+    read: (Option<WriteMembers>, WriteStatements),
+) -> ZResult {
+    let (members, stated) = &read;
+    let retry = members.map_or(DoorRetry::NONE, |members| retry_shaped(members.retry));
+    // SAFETY: the caller's.
+    let code =
+        unsafe { crate::pubsub::publisher_write(publisher, payload, write, retry, Some(stated)) };
     stated.finish(code)
 }
 
@@ -2033,7 +2040,7 @@ pub unsafe extern "C" fn zext_put(
         // SAFETY: the caller's.
         unsafe {
             write_stated(
-                WriteSource::session(zs, keyexpr),
+                (zs, keyexpr),
                 payload,
                 WriteOf::put(options),
                 WriteStatements::of(ext),
@@ -2059,7 +2066,7 @@ pub unsafe extern "C" fn zext_delete(
         // SAFETY: the caller's.
         unsafe {
             write_stated(
-                WriteSource::session(zs, keyexpr),
+                (zs, keyexpr),
                 core::ptr::null_mut(),
                 WriteOf::delete(options),
                 WriteStatements::of(ext),
@@ -2087,8 +2094,8 @@ pub unsafe extern "C" fn zext_publisher_put(
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
         unsafe {
-            write_stated(
-                WriteSource::Publisher(publisher),
+            publisher_stated(
+                publisher,
                 payload,
                 WriteOf::publisher_put(options),
                 WriteStatements::of(ext),
@@ -2112,8 +2119,8 @@ pub unsafe extern "C" fn zext_publisher_delete(
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
         unsafe {
-            write_stated(
-                WriteSource::Publisher(publisher),
+            publisher_stated(
+                publisher,
                 core::ptr::null_mut(),
                 WriteOf::publisher_delete(options),
                 WriteStatements::of(ext),
@@ -3315,7 +3322,7 @@ mod tests {
         let policy = policy.as_ref();
         assert_eq!(answer(&addressed_to(core::ptr::null(), 0), policy), Z_OK);
         let unaddressed = read(&addressed_to(core::ptr::null(), 0));
-        assert!(unaddressed.goes_by_plan() && !unaddressed.names_nodes());
+        assert!(unaddressed.goes_by_plan());
         assert_eq!(
             answer(&addressed_to(core::ptr::null(), 2), policy),
             Z_ERR_NULL
@@ -3347,7 +3354,7 @@ mod tests {
         );
 
         let stated = read(&addressed_to(set.as_ptr(), set.len()));
-        assert!(!stated.goes_by_plan() && stated.names_nodes());
+        assert!(!stated.goes_by_plan());
         assert_eq!(stated.admitted(false, policy), Ok(()));
         let mut opts = PublishOptions::default();
         stated.apply(&mut opts);
@@ -3380,7 +3387,7 @@ mod tests {
         let laid = |options: &zext_put_options_t| {
             // SAFETY: a live struct of its size whose list is null or live ids of its count.
             let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(options)) };
-            assert!(stated.goes_by_plan() && stated.names_nodes());
+            assert!(stated.goes_by_plan());
             let asks = stated.asks().expect("a list is asked of the plan's faces");
             assert!(asks.states_link_report(), "its sends are counted");
             let asked = asks.nodes().map(|nodes| nodes.nodes().len());
@@ -3557,10 +3564,7 @@ mod tests {
         };
         // SAFETY: a live struct, readable past the size it declares.
         let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
-        assert!(
-            stated.goes_by_plan() && !stated.names_nodes(),
-            "members past its size are not read"
-        );
+        assert!(stated.goes_by_plan(), "members past its size are not read");
     }
 
     /// The stated members are laid over the write's own, and the others are left as they were.
@@ -5871,7 +5875,7 @@ mod sessions {
     /// second write to a list, and its delete that asks what became of it on each link, are sent
     /// from the plan its first made, each put with the attachment it brings. Turned red by a list
     /// judged as a set, by an empty one sent to every node, by a list past the policy, by a plan
-    /// that sends what the door refuses (`kept_write`), or by an attachment that turns the write
+    /// that sends what the door refuses (`publisher_write`), or by an attachment that turns the write
     /// from the plan (`WriteStatements::goes_by_plan`).
     #[cfg(feature = "publication-reached-targets")]
     #[test]
