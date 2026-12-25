@@ -240,11 +240,10 @@
 # does from its first client: a policy nobody reads there would be a value stated and not run.
 # `session`: the session itself, as before it, since the policy is of its links, its handshakes,
 # its entities or its program's doors. `router`: the router's crates, the node's clock and event
-# log among them, which read the value. `any`: the router in a way of its own, which no value asks
-# to be otherwise; the line above says why, or says `Owed` of a value the router has yet to read.
-# A list: the router does as those values say and as no other, so a peer that runs another one
-# stays without a router. Every policy states it, so one that is added is judged for a node as it
-# is added.
+# log among them, which read the value. `any`: the router in one way of its own whatever the value,
+# which the line above gives the reason for. A list: the router does as those values say and as no
+# other, so a peer that runs another one stays without a router. Every policy states it, so one
+# that is added is judged for a node as it is added.
 #
 # ## Images and their axes
 #
@@ -12726,8 +12725,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: an Err carries the query's key or none.
 wire = "visible"
-# Owed: the router does not read the value. The Err it writes always carries the query's key.
-on_node = "any"
+on_node = "router"
 since = 2
 help = '''
 Which key the Response that carries an Err names. `query-key` is zenoh's: the
@@ -12758,8 +12756,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Response that carries an Err states the QoS it goes at.
 wire = "visible"
-# Owed: the router does not read the value. The Err it writes always goes at the query's QoS.
-on_node = "any"
+on_node = "router"
 since = 2
 help = '''
 The QoS a session sends an Err at, in the Response that carries it and on the
@@ -12792,8 +12789,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the querier is sent an Err in the reply's place, or nothing.
 wire = "visible"
-# Owed: the router does not read the value. It drops the reply and answers its queryable as sent.
-on_node = "any"
+on_node = "router"
 since = 2
 help = '''
 What a session does with a reply whose own bytes its codec cannot write: a
@@ -12899,8 +12895,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Interest carries the QoS extension or does not.
 wire = "visible"
-# Owed: the router does not read the value in the interest it sends for the node's own subscriber.
-on_node = "any"
+on_node = "router"
 since = 2
 help = '''
 Whether the Interest of a liveliness subscriber carries the QoS extension.
@@ -12965,8 +12960,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Interest asks for key expressions or not, and the peer answers so.
 wire = "visible"
-# Owed: the router does not read the value in the interest it sends for the node's own subscriber.
-on_node = "any"
+on_node = "router"
 since = 2
 help = '''
 What the Interest of a liveliness subscriber and of a liveliness get asks the
