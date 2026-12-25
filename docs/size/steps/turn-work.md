@@ -170,12 +170,19 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-2 | `ENDED`, `ASKED`, `ANSWER` and `WAITS` in the work word; a walk serves them behind one test | `EndFlags`; the asks of 6 to 8 and 10; the look after a row that was stepped | 40 to 55 instructions | made |
 | ST-RX3-3 | a request from outside and a move of the link's session told by the due word; the facts told only where a mark says so; a quiet step reads one word a row | the asks of 12, 13's second, 14 where nothing moved, 22, 24's of the facts | 80 to 110 instructions | made |
 | ST-RX3-4 | `GATED` and `PLACING` in the work word. Neither fact is in the build of one thread | the words of 9 and 11 | 5 instructions, with a router or with threads | open |
-| ST-RX3-5 | the walk of a build of one face reads its link's own due word and asks the session nothing | `ASKS_OUT_OF_BAND` in that build | the 80 B of section 8.1 | open |
+| ST-RX3-5 | the walk of a build of one face reads its link's own due word and asks the session nothing | `ASKS_OUT_OF_BAND` in that build | none: the question is three loads, about 24 B, and reading the word is no less (section 8.1) | refused |
+| ST-RX3-6 | the session's answer about a unit goes back to the link by the call's return, and whether the link keeps its input goes with the unit (section 9.2, A) | `SessionDatagramLink::keep`, `read_on` and `keeps_input` for a link of one peer; the asks of `Asked` between them | 2 to 3 lines **E** | made |
+| ST-RX3-7 | the receive answers what it leaves in the link (section 9.2, B) | the two calls of `input_held` and the one of `waits_for_buffer` in a turn | 5 to 6 lines **E** | open |
+| ST-RX3-8 | the marked turn folds one instant a row, until when it rests, with 0 where it owes (section 9.2, C) | `SiteFacts::turned_to_rest`; the flag of what is left and the row's facts read apart from its dues in `turn_marked` | 4 lines **E** | made |
+| ST-RX3-9 | the arms no common turn takes are said cold, so they lie behind the bodies (section 9.3) | the arms between the turn's lines | not estimated: the count of the full lines is in 9.3 | made |
+| ST-RX3-10 | the marked turn is a pass of the pump over the rows the marks name, in the one walk of the rows (section 8.2) | `turn_marked` as a body of its own; the second loop over the rows | not estimated; the frames of 8.2 are its measure | open |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | open: made only if a count in the build of threads shows it pays |
 
-The instructions, the misses and the stack of ST-RX3-1 to ST-RX3-3 are not measured yet: the figures above are the
-design's estimates, and the 80 B is the frame of `read_direct` as painted at `69c8dff1743`. Their images are in
-section 8.1.
+The figures above are the design's estimates, and the 80 B is the frame of `read_direct` as painted at `69c8dff1743`.
+What the measuring lane read of ST-RX3-1 to ST-RX3-3 together, at `aafb05f6a10` **M**: every receive takes about 105
+instructions less with threads (1,024 B 3,743 to 3,638, with a time 4,056 to 3,951); in the build of one thread a gathered
+receive misses 182.5 lines, 198.3 before, against the target's 188.1, which its judge calls undecided. The stack is in
+section 8.2 and the images in section 8.1.
 
 Together 130 to 180 of the message's 5,037, 530 to 730 B of code **E**. At 38 B a line, the fullness of `row_turn` **M**, that is 14
 to 19 lines if the branches left are taken out of the turn's lines (rxs), and about half of it if they stay between them.
@@ -222,9 +229,17 @@ ST-RX3-1 to ST-RX3-3 take part of it back. At `9ed9ef4d6d0` against main `fa6266
 ship -768, nostd +80, RAM +0. The table is of `9e1b333940e` and is not counted anew by body. By the sums, pdef owes 624,
 api 656, ship 340 and nostd 64.
 
-nostd's 80 is owed by ST-RX3-5. Its walk asks the session itself whether a request stands, and it carries the re-arm and the
-hold of the due word that make the question needless elsewhere: `read_due` +83, `settle_blocking_expiry` +28 and
-`close` +16 **M**.
+At `9bcc1bda5d0`, those steps joined with the held-place read and with the repeats read by their bytes, nostd is +80
+against main `4023e06d37b`, RAM +0 **M**. The other three images are not measured there. The held-place read is a defect fix
+that landed before it: nostd +16, pdef +144, api +144, ship +64, RAM +0 against main `1c4cd2d0555` **M**. It is not of
+this replacement, and it is owed where `seat_wait` shrinks (`rx-session.md` 2.20).
+
+nostd's 80 has no step that repays it whole. It was laid to ST-RX3-5: the walk of that build asks the session itself whether
+a request stands, and it carries the re-arm and the hold of the due word that make the question needless elsewhere,
+`read_due` +83, `settle_blocking_expiry` +28 and `close` +16 **M**. Read again at `2fc1eb59808`, the question is three loads
+and a jump in `row_turn`, about 24 B **M**, and a read of the word in its place is as long **R**. The re-arm and the hold stay
+whatever the walk asks: the link's timers skip the reading of their deadlines by the word held (`read_due`) **R**. What is
+left to take from is ST-RX3-7, which takes two asks of the link out of that `row_turn`.
 
 The replacement is complete where `seat_wait`, `SiteFacts::wait`, `placed_wait`, `poll_on` and `wait_rows` are together at
 or below what main had before rxs-K, and pdef, api and ship are no larger than at `cbb475cae40`.
@@ -250,10 +265,21 @@ At `69c8dff1743`, the branch as it landed, the peak is 7,416 against 7,272 of it
 query took 192 off the peak of a later main without the door, 7,128 at `a7f89afbc80` **M**; the two together are not
 measured.
 
+With ST-RX3-1 to ST-RX3-3, at `aafb05f6a10`, the frames of a put received in the second session go from 3,720 to 3,640 B
+and with an attachment from 3,752 to 3,672 **M**: the 80 of the first row below. The deepest path, a query answered, read
+32 more than its main; the measuring lane lays that to the older base's `TxRoute::push`, 400 B against 288, and it is not
+measured on the joined tip.
+
 | what repays it | whose |
 |---|---|
 | the door's frame is gone before the read is called: 80 **M** as painted | ST-RX3-1 |
-| the marked turn and the pump stand in one frame, not on each other | the one body of the rows, `rx-session.md` |
+| the marked turn and the pump stand in one frame, not on each other | ST-RX3-10, the one body of the rows, `rx-session.md` |
+| `receive`'s frame grew 32 B with the unit's answer returned (ST-RX3-6): 552 to 584 in nostd, 504 to 536 in pdef **R** | made: the link says where its buffer stands while it lends, and the receive reads it back. The frame is main's in both images, 552 and 504 **R** |
+
+The second is repaid by none of ST-RX3-6 to ST-RX3-9: they leave the two bodies as they are. The frames under them are in
+section 9.5. The frames in the third are read
+off the images at `cef7f9f5385` and `1b8fb0a3319` against `e898d61c586`, and no stack is painted there. ST-RX3-10 was written once on an older
+tip, whose bodies have changed since: it is written anew over these, and names the four changes it takes the place of.
 
 ### 8.3 Cells lost now that were not
 
@@ -265,3 +291,226 @@ measured.
 
 The second is under its target and lost all the same: a cell is won by more than the count's margin. No line count was made at that tip, so what grew is not known. Each is won back, or its lines are counted and its owner
 named, before the replacement is complete.
+
+## 9. A receive: what its five largest bodies still ask
+
+The build of one thread, a step that finds the link marked, first-level misses of the receiving session, the mean of twenty
+link orders **M** (`be27247ec14`, which does not hold ST-RX3-1 to ST-RX3-3). The two columns run the same instructions and
+miss differently, so a miss count is not the lines a body passes: in the first column part of the lines stayed in the cache
+from the batch before. The second is nearer to the lines passed. Bytes passed are the instructions at 4.08 B **E**, and
+they are too many where a loop runs twice.
+
+| body | 64 Puts in one batch | one Put with an encoding | instr | B a line, second column **E** |
+|---|---:|---:|---:|---:|
+| `row_turn`, with `row_step`, `walk` and `tell_facts` in it | 21.8 | 27.7 | 232 | 34 |
+| `StreamFlow::receive` | 20.4 | 25.2 | 257 | 42 |
+| the call of a unit (`take_input`'s closure), with the walk of a Frame in it | 16.8 | 20.4 | 201 | 40 |
+| `take_repeats`, with `hand_repeats` and `hand_stretch` in it | 16.7 | 19.8 | 199, 196 | 40 |
+| `turn_marked` | 15.3 | 19.7 | 240 | 50 |
+| together | 91.0 | 112.8 | 1,129 | 41 |
+
+The table is counted anew on the first sha that holds ST-RX3-1 to ST-RX3-3, before a step below is written: they shrink
+`row_turn` and `turn_marked` already.
+
+### 9.1 What is read twice, or split between two bodies
+
+All of it is read off the source **R** at `9bcc1bda5d0`.
+
+| fact | where it is made | where it is asked again in the same turn |
+|---|---|---|
+| what the session wants after a unit: nothing, keep it, read on | the unit's call | it writes it into the link's `Asked` through the link's tag (`keep`, `read_on`); `receive` loads `Asked` after the call, at the head of its loop, as it reads the front and as it ends |
+| whether the link keeps its input where it lies | the link's kind, known as it lends | the unit's call asks the link through its tag (`keeps_input`) |
+| whether the link holds input behind the batch | the end of `receive`, which writes `Behind` | `input_held` after the take (`takes_on`), and again as the facts are told (`ReadFacts::of_link`): 3.4 to 4.0 misses, 66 instructions for two calls **M** |
+| whether the link waits for a buffer | `receive`, which has the buffer or finds none | `waits_for_buffer` as the facts are told: 2.6 to 2.9 misses, 21 instructions **M** |
+| whether the link carries datagrams | the link's kind | `receive`, `read_room` and each `input_held` |
+| whether the row waits on input alone | `tell_facts`, which compares the facts with those of a standing link | `turned_to_rest` in `turn_marked`, with the owed write and the sorted input |
+| when the row is due | the end of `walk`, which writes the pump's due | `row_step` loads the life's due, and `row_waits_until` in `turn_marked` the pump's, the life's and the link's word |
+| whether the link is established | the row's facts | `take_input`, the walk's end, and `turned_to_rest`; each unit reads the machine's state besides, which it must, as the unit before may have moved it |
+| the marks of the links | the door | `turn_marked` as it sits and as it ends |
+| whether a link joined | `one_link` as a run begins | the first stretch of the run, by the same count. Only a build whose faces join links has it |
+
+### 9.2 The joined forms
+
+**A. The unit's answer is the call's return (ST-RX3-6, made).** `OnUnit::call` hands the unit with whether its link keeps
+input, and returns an `AfterUnit`: passed, read on, or keep. The link writes `Asked` once from it. The one caller in the
+engine that answers a link of one peer is `take_input` **R**, so `keep`, `read_on` and `keeps_input` left that trait with
+every body that forwarded them. `leave_lent` stays: it is asked only where a dispatch stopped, which no plain turn does,
+and it has to be asked then, as a pool may be told of from inside the call. A group's receive has its own `keep` and is
+not touched. `Asked` stays a cell of the link and does not
+become a flag of the loop: the compiler copies the whole loop for a flag that its first turn sets, as the body's comment
+says. Three asks through the tag and three loads go, about 26 instructions, 2 to 3 lines **E**.
+
+**B. The receive answers what it leaves (ST-RX3-7).** At its end `receive` has the front it read last, whether its last read
+filled the room, and the buffer. It returns, beside whether it lent, whether input is held and whether it waits for a
+buffer. The take hands that on, `takes_on` reads it, and the facts are told from it. `input_held` and `waits_for_buffer`
+stay for those that ask with no take before them: the wait, the service, a step that served and read nothing.
+What a stream holds past the buffer (`holds_unread`) is asked at the end of `receive`, where the callbacks have returned.
+Input that comes after that end marks the link's ready word, as input that comes after the facts are told does now. With
+threads a pool's last buffer may be taken in between, and the answer would age: the facts are told a moment later than the
+answer is made, where today they are told a moment later than the ask. A link left waiting for a buffer must still be told
+by the one that gives it back, so this is a search of the model checker before it is code. The answer is good only from the
+last thing the walk does to the link: a message left in the link is handed, and its buffer let go of (`let_go_lent`), after
+the receive returned, and its callback may give a buffer back or keep one. So the answer is made after that hand, and the
+step that has a first Push and a Declare handed there (section 9.5) comes before this one **R**.
+Two bodies leave the turn: 6 to 7 lines, less about one for the answer **E**.
+
+**C. One instant says until when a row rests (ST-RX3-8, made).** `rests_until` reads one word for the row's facts and its
+three dues, and answers the earliest, or 0 where the row owes: an instant that came, which `step_found` answers `Owed` and
+leaves nothing by, so the flag beside the due is gone. `turn_marked` folds it with the session's. The design had the step
+hand that instant up. Built so, `row_step` answered two words through memory and grew 224 B in pdef, whose
+program makes no step and never reads them **M**; with the life's due alone handed up it grew 115 **M**. So the marked
+turn asks it, and `row_step` is what it was: 0 B in pdef **M**. The reader's stand-up lies in the marked
+turn, as every such turn ends by it. What another thread writes after the walk is not lost by it: a send that owes
+a write, a due that is moved and a link asked to end are read off each row at the next step's door (section 3), before a
+quiet step is answered. About 40 instructions, 4 lines **E**.
+
+**D. Refused.** Handing `established` down saves under one line, and the unit's call would trust a fact that the unit before
+it may have ended. The marks are read at the door, in the seat and at the end because another reader may sit between; in the
+build of one thread none can, and it is ten instructions.
+
+**E. The rows' stretch.** `hand_stretch` asks that the session is open, that no link joined and that the rows are unmoved at
+every stretch, and `runs_cut` moves with each of them. A stretch that follows one with that count unmoved needs none of the
+three. It saves nothing in this scene, whose batch is one stretch. The body is the push runs' (`rx-session.md` 2.17).
+
+### 9.3 What the joins do not reach
+
+Together A to C are 11 to 13 lines **E**: 6 to 7 in the five bodies and 5 to 6 in the two that leave the turn. The larger
+loss is that the lines are not full. `turn_marked` passes 50 B a line; the other four pass 34 to 42, because arms that no
+such turn takes lie between those it takes. Were the four as full as `turn_marked`, they would pass about 18 lines less
+**E**. The arms in `receive` are a handshake read through the buffer, a unit too long, the framing's end and its refusal, and
+the move of a part of a batch; in `row_turn` they are the debts, the group's row and the facts of a link that moved.
+
+The measuring lane listed, for one receive at `11be026917c`, the instructions of each line it passes and how often each ran.
+One Put of 8 B passes 277 lines with threads and 234 in one, and 57 and 60 % of their bytes run **M**. Of what does not run, 73 to
+77 % are arms inside the bodies; the rest is the bodies' ends. With every such arm gone the lines would be 202 and 180, a
+floor that counts no byte of the jumps to where the arms went. By body, the lines now and that floor:
+
+| body | with threads | one thread | what lies between its lines |
+|---|---:|---:|---|
+| `StreamFlow::receive` | 25, 16.2 | 23, 17.0 | the buffer kept, no buffer, an empty batch, the part moved, the failed read |
+| `row_step` (`row_turn`) | 20, 11.2 | 18, 10.5 | a group's row, a row no mark names, the debts, the due read anew, the facts of a link that moved |
+| the call of a unit | 24, 16.0 | 22, 14.8 | a control unit, a unit out of its order, the Requests of a walk that stopped |
+| `turn_marked` | 24, 18.0 | 22, 16.5 | no mark to turn, a row looked at, the word read anew, the pass's end |
+| `zext_transport_received` | 8, 4.0 | 7, 4.0 | what the call leaves due, its refusals |
+| `walk_read` | 11, 8.2 | 10.4, 7.8 | a group's hand, a router's |
+| `AppStreamSocket::try_read` | 10, 7.2 | 10, 7.2 | the room given back, the link's end |
+| together | 122, 80.8 | 112.4, 77.8 | |
+
+The first five are marked; `walk_read` and `try_read` wait for the step that moves them. Of a unit's call, the arm of a head read out
+of line and that of a walk stopped at a Request are left: a priority said and a query take them. The lines after are the
+measuring lane's to count.
+
+The call of a unit is also held to its instructions: at most 212 for one received put with threads, what it ran at
+`98c14191105`. The measuring lane counts 4 more at `6c4383280a5` **M**, and a step that leaves it above 212 is not complete.
+
+**Against the cells it is for**, by the misses of one receive, the mean of twenty link orders at `11be026917c` **M**. At most
+41.2 lines leave with threads and 34.6 in one thread by the floors above, and A to C take 11 to 13 besides **E**. A line taken is
+a miss saved only where the receive is cold in all of it, as it is in each of these.
+
+| receive | with threads: ours, target, to save | one thread: ours, target, to save | reached by the marks alone |
+|---|---:|---:|---|
+| gathered | 221.9, 226.7, 0 | 188.3, 188.6, 0 | |
+| gathered, encoding | 283.0, 253.3, 29.7 | 260.4, 221.6, 38.8 | with threads; in one thread only with A to C or the repeats' own arms |
+| gathered, priority | 263.4, 249.3, 14.1 | 238.1, 215.4, 22.7 | both |
+| gathered, segments and a time | 302.7, 282.0, 20.7 | 277.6, 240.0, 37.6 | with threads; in one thread not |
+| gathered, a time | 285.3, 267.4, 17.9 | 258.2, 231.0, 27.2 | both, in one thread with 7 lines to spare |
+| encoding | 275.5, 257.5, 18.0 | 252.8, 223.6, 29.2 | both, in one thread with 5 lines to spare |
+| a time | 271.3, 266.2, 5.1 | 249.2, 233.7, 15.5 | both |
+
+The floors are what no build reaches, so a cell with few lines to spare is not promised. Segments with a time in one thread is the
+furthest: it needs the marks, A to C and the straight read of the time's nine bytes, whose loop out of line misses 8.9, all three.
+
+**The arms are said cold where they stand (ST-RX3-9, made).** `core::hint::cold_path()` as an arm's first statement has the
+compiler lay the arm behind the body it is in. No body and no call is added, which is what taking an arm out of line costs
+where the arm is small. The arms of a datagram and of a placed read are left as they are, being another link's common way.
+A body that only answers which arm is taken (`front`) says none of its answers cold: with the hint in it the build for size
+made the answer first and went to the arm by a table, twice in the loop, 237 B more in `receive` **M**.
+
+A layout chosen for one order of the objects is no gain: a line counts only where it is outside the range of the twenty
+orders.
+
+### 9.4 What a sample with an option misses more than a plain one
+
+With threads, `9bcc1bda5d0` **M**. Fourteen receives still lose, all on misses.
+
+| receive | instr | misses | target's misses |
+|---|---:|---:|---:|
+| 8 B | 3,371 | 199.6 | 247.5 |
+| the same with a report asked for | 3,372 | 255.6 | 249.9 |
+| 64 B | 3,393 | 200.9 | 251.8 |
+| the same in two slices | 3,393 | 258.4 | 255.8 |
+| a priority said by the publisher | 3,436 | 202.5 | 253.7 |
+| the same priority said by the put | 3,434 | 255.9 | 255.5 |
+| a time, 8 B | 3,628 | 273.3 | 265.9 |
+| an encoding | 3,628 | 276.6 | 256.7 |
+
+**Most of it is not the option's.** The three pairs run the same number of instructions, within two, and miss 53 to 58 more.
+What differs is the put before the receive. Read so, and not traced: a sender that passes more code pushes the
+receiver's lines out. The build of one thread shows the same, 162.0 and 225.7 at 2,892 and 2,893 instructions
+(`aafb05f6a10`). The target moves by 2 to 4 in the same pairs. So about 55 of the 75 misses that an option adds come back
+only where a put that says something beside its payload passes less code, which is the send's to make. A line taken from
+the common turn counts whole in every one of the fourteen, since the turn is cold in each.
+
+**What is the option's** is what is over 256: about 21 for an encoding and 17 for a time.
+
+| part | encoding | time | misses in the build of one thread |
+|---|---|---|---:|
+| `read_body`'s arm for the two, a cursor and a frame of its own | yes | yes | 8.3, 8.5 for the body whole |
+| the codec's reader of the encoding, out of line | yes | | 3.5 |
+| the reader of a number of any length, out of line, for the time's nine bytes and its clock's id | | yes | 8.7, 3.2 to 3.9 without a time |
+| the C sample's view of the part, written as the program first asks | yes | yes | under 3.5, not named by the table |
+| `z_encoding_equals`, which the program calls | yes | | 3.7 |
+| in a batch, the end of a stretch and the start of the next at each message, as what the tail says is no payload alone | yes | yes | not counted |
+
+What answers each:
+
+- **An encoding.** Step V1 of `rx-session.md` 2.23, not built: with no time before it the encoding is part of the front, so
+  a repeat reads none, and a batch is one stretch. The first two rows and the last go, 9 to 12 lines **E**. The view is
+  then written once a stretch.
+- **A time.** V1 takes the last row alone. The time's digits change at each message and are read. A number of nine bytes
+  is read by a loop out of line, and the reader is the generator's: a straight read of the known width is asked of it, not
+  written here.
+- **Both.** A to C above, 11 to 13 lines.
+
+By these sums one Put with an encoding, 19.9 behind, and one with a time, 7.4 behind, would be under the target **E**, by a few
+lines for the encoding. The batches are 33.4 and 20.0 behind. With V1 a batch with an encoding comes down to what a cold plain
+batch misses, 268 to 279, and A to C leave it at 255 to 268 against 252.2: not shown to win without the send's part or
+the fuller lines of 9.3.
+
+### 9.5 What stands under a received message, frame by frame
+
+The build for speed in bytes a frame, as the measuring lane read them **M**: one thread at `6ea73786120`, threads at
+`e898d61c586`. The image is pdef with ST-RX3-8, whose walk of a unit is inside `receive`. "Lives" is what the image reads
+again after the call down the chain, by a backward walk of its code **M**. A value lent down by its address lives as well and
+is named apart: its bytes are the room between it and the next slot **E**.
+
+| frame | one thread | threads | image | lives past the call: read again; lent down | what it is | whose |
+|---|---:|---:|---:|---|---|---|
+| `hand_push_apart`, which lay in `lend_view` of a Push with threads alone | - | 552 | - | not called by a plain put | the hand to a thread that waits: the sample lent, its source, the pinned subscribers | st-rx, made a body of its own |
+| `row_turn`, `row_step` with threads | 272 | 288 | 152 | 21; none | the row's step | st-rx |
+| `walk_read` | 448 | 480 | 488 | 44; nearly all of it | the room of a message kept (`AskPlace`, 224), the sink of the read (128) | s2 |
+| `take_held` | 192 | 192 | 184 | 9; up to 130 | the input's turn, the session's handle | st-rx |
+| `receive` | 336 | 320 | 504 | 320 to 336; up to 60 | the batch's bytes and its unit | st-rx |
+| the call of a unit | 368 | 384 | in `receive` | in `receive` | the unit, the frame's facts, the walk's rules | st-rx |
+| `walk_behind_front` | 576 | 592 | 168 | 60; up to 50 | the cursor and the records' hand | st-rx |
+| `lend_view` of a Declare | 480 | 480 | 472 | 133 to 153; the view | the declaration's view | st-rx |
+| `lend_view` of a Push | 592 | 1,200, about 630 with the first row out **E** | 632 | 40; the view | the Push's view, about 540 | st-rx |
+| `lend_view` of a reply | 784 | 784 | 776 | 41; the view | the reply's view | st-rx |
+| `lend_view` of a Request | 912 | 912 | 808 | 106 to 201; the view | the Request's view | st-rx |
+| `hand_lent_push_held` | 1,008 | 1,104 | 792 | not read | the key's row (264), the sample (176) | s2 |
+
+A Declare in the build of one thread stands on 2,496 before its own work begins: the 96 of `row_turn` that the painting
+counts, and 448, 192, 336, 368, 576 and 480 **M**. The scene that watches allows about 1,000.
+
+**What the steps of this note take from these frames.** ST-RX3-9 lays an arm elsewhere in the same body, so its slots stay: 0.
+ST-RX3-6 gave back the 32 it had cost `receive`. ST-RX3-8 changes `turn_marked`, which is not among them: 0. The body of the
+hand to a waiting thread takes the first row off every put with threads that hands to none: about 552 **E**, to be painted.
+
+**Cutting the five middle frames does not reach that bound.** In the image's own form, whose walk of the records fits in 168
+where the build for speed takes 576, the Declare still stands on about 1,970.
+
+**So a message that is not a repeat leaves them.** A Request already does: the walk keeps the message in the room of its row
+and stops, the frames of the take return, and the reader hands it (`hand_left`). The same way for a first Push and a Declare
+is the step of the one who holds `walk_read`. A Declare then stands on 96, a `walk_read` of about 240 once its message's room
+is the row's, and its own 480: about 816 **E**, 1,680 less. The five stay under a repeated Push alone, whose path is 2,600
+against 2,344 by that owner's count, and this note's steps on them are held to that path.
