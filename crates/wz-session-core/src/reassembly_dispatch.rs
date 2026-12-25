@@ -572,6 +572,16 @@ pub enum FirstAfterGap {
 }
 
 impl FirstAfterGap {
+    /// Whether a First past a gap starts its message, decided when the build is compiled where its
+    /// `fragment-first-after-gap` admits no `drop`, so that value's code is not linked there.
+    pub(crate) fn restarts(self) -> bool {
+        use crate::policy::FragmentFirstAfterGap;
+        use crate::policy_binding::PolicyValue;
+        const DROPS: bool =
+            FragmentFirstAfterGap::DOMAIN.contains_index(FragmentFirstAfterGap::Drop as usize);
+        !DROPS || self == Self::Restart
+    }
+
     /// The value a session's `fragment-first-after-gap` policy
     /// ([`crate::policy::SessionPolicy::fragment_first_after_gap`]) names.
     pub const fn of_policy(policy: crate::policy::FragmentFirstAfterGap) -> Self {
@@ -1705,8 +1715,7 @@ where
             // Under `FirstAfterGap::Drop` the SN is judged before the marker, so a First that
             // does not follow the chain's last is left to the judge of a continuation, which ends
             // the chain for the gap and the fragment with it.
-            if self.config.first_after_gap == FirstAfterGap::Drop && !self.follows(idx, frag, ring)
-            {
+            if !self.config.first_after_gap.restarts() && !self.follows(idx, frag, ring) {
                 return Ok(census);
             }
             self.evict_duplicate_first(idx);
@@ -4923,6 +4932,10 @@ mod chain_boundary_marker_tests {
     fn a_first_after_a_gap_is_dropped_or_restarts_as_the_policy_says() {
         use crate::reassembly_dispatch::FirstAfterGap;
         for policy in [FirstAfterGap::Drop, FirstAfterGap::Restart] {
+            // A build whose policy admits no `drop` has none of its code.
+            if policy == FirstAfterGap::Drop && policy.restarts() {
+                continue;
+            }
             let mut d: ReassemblyDispatcher<4, 256> = ReassemblyDispatcher::new(
                 ReassemblyConfig::new(2, 5_000)
                     .with_fragmentation_markers(true)
