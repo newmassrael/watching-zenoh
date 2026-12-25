@@ -906,7 +906,7 @@ fn a_neighbour_that_takes_a_place_left_within_a_history_is_told_once() {
     const HELD: [&str; 3] = ["demo/first", "demo/second", "demo/third"];
     const NEW: &str = "demo/new";
     // How many tokens the history told before a neighbour leaves, and which one does.
-    const LEAVES: [(usize, usize); 3] = [(1, 0), (1, 2), (2, 0)];
+    const LEAVES: [(usize, usize); 4] = [(1, 0), (1, 2), (2, 0), (2, 1)];
 
     each_seed(|seed| {
         for (told, leaver) in LEAVES {
