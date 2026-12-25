@@ -135,6 +135,8 @@ fn library_feature_sets(meta: &Value) -> Result<Vec<Vec<String>>, String> {
 fn library_tree(corpus: &Corpus, features: &[String]) -> Result<String, String> {
     let joined = features.join(",");
     let mut args = vec![
+        // An answer the machine keeps while no manifest moves.
+        "--locked",
         "-p",
         LIBRARY,
         "-e",
@@ -224,8 +226,7 @@ fn places(corpus: &Corpus, crates: &BTreeMap<String, String>) -> Result<Vec<Plac
     for (name, src) in crates {
         let prefix = format!("{src}/");
         let mut files: Vec<&str> = corpus
-            .files()
-            .iter()
+            .files_in(&[format!("{prefix}**/*.rs")])
             .map(|f| f.path())
             .filter(|p| p.starts_with(&prefix) && p.ends_with(".rs"))
             .collect();

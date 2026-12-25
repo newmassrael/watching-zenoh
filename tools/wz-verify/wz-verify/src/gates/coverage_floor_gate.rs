@@ -997,10 +997,7 @@ fn declared(corpus: &Corpus, table_text: &str, plan_crates: &[&str]) -> Vec<Stri
     );
     findings.extend(
         rows.iter()
-            .filter(|(krate, _)| {
-                let prefix = py::normpath(&format!("crates/{krate}/src")) + "/";
-                !corpus.files().iter().any(|f| f.path().starts_with(&prefix))
-            })
+            .filter(|(krate, _)| !corpus.holds_under(&py::normpath(&format!("crates/{krate}/src"))))
             .map(|(krate, _)| {
                 format!("{krate}: crates/{krate}/src is not a directory of the tree")
             }),

@@ -3,4 +3,6 @@
 
 mod dial_back;
 #[cfg(unix)]
+mod panics_off_the_test;
+#[cfg(unix)]
 mod socket_buffers;

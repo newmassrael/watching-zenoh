@@ -90,8 +90,7 @@ static SPAWN_RE: LazyLock<Re> =
 fn tracked_tests(corpus: &Corpus) -> Vec<String> {
     let specs = test_sources::tracked_pathspecs("wz-integration-tests");
     let mut out: Vec<String> = corpus
-        .files()
-        .iter()
+        .files_in(&["crates/wz-integration-tests/tests/**/*.rs"])
         .map(|f| f.path())
         .filter(|p| specs.iter().any(|spec| fnmatch(spec, p)))
         .map(str::to_string)

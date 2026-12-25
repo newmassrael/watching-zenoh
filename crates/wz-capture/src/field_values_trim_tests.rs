@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The values door at the ceiling: a list that lets go of its oldest message for
+//! every one that arrives. A call still folds what arrived and nothing else, a key
+//! declared in a row that is gone is still known, and what went before a cursor or
+//! a walk reached it is told and not left out in silence.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::datagram_tests::{frame_carrying, push, sender_space, udp_packet};
+use crate::exchange::tests::declare_kexpr;
+use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
+use crate::field_values_tests::{declarations, pose};
+use crate::fields_json::RowCoordinates;
+use crate::filter::Filter;
+use crate::link::{FlowKey, LINKTYPE_ETHERNET};
+use crate::segment_row_tests::piece;
+use crate::{Dissection, DissectionLimits, E2eMemory};
+
+/// How many messages the list keeps.
+const KEPT: usize = 6;
+
+/// The one list's rows numbered as a live handle numbers them: from 1 in the order
+/// produced, and a row the list let go of has a number no more.
+struct Handle {
+    first_held: u64,
+    produced: u64,
+}
+
+impl Handle {
+    fn of(d: &Dissection) -> Self {
+        let (_, list) = d.message_lists().next().expect("the flow's list");
+        Self {
+            first_held: list.produced() - list.len() as u64,
+            produced: list.produced(),
+        }
+    }
+}
+
+impl RowCoordinates for Handle {
+    fn list_id(&self, _list: usize) -> Option<u64> {
+        Some(1)
+    }
+
+    fn scouting_list_id(&self, _flow: &FlowKey) -> Option<u64> {
+        None
+    }
+
+    fn row_seq(&self, _list: usize, produced: u64) -> Option<u64> {
+        (self.first_held..self.produced)
+            .contains(&produced)
+            .then_some(produced + 1)
+    }
+
+    fn held_seq_ranges(&self) -> Option<Vec<(u64, u64)>> {
+        Some(Vec::from([(self.first_held + 1, self.produced)]))
+    }
+}
+
+/// One flow under a ceiling, and the values door asked of it.
+struct Tap {
+    d: Dissection,
+    packets: usize,
+    values: ValuesMemory,
+    judge: E2eMemory,
+}
+
+impl Tap {
+    fn new() -> Self {
+        Self {
+            d: Dissection::with_limits(DissectionLimits {
+                frames_per_flow: Some(KEPT),
+                ..DissectionLimits::default()
+            }),
+            packets: 0,
+            values: ValuesMemory::new(),
+            judge: E2eMemory::new(),
+        }
+    }
+
+    /// One record alone in a Frame, from the low end.
+    fn send(&mut self, record: &[u8]) {
+        let packet = udp_packet(
+            [10, 0, 0, 1],
+            43210,
+            [10, 0, 0, 2],
+            7447,
+            &frame_carrying(record),
+        );
+        self.d.push_packet_at(
+            LINKTYPE_ETHERNET,
+            self.packets,
+            Some(self.packets as u64),
+            &packet,
+        );
+        self.packets += 1;
+    }
+
+    /// A pose under the key id 7.
+    fn pose(&mut self, x: i64) {
+        self.send(&push(sender_space(7, None), &pose(x, 0.5)));
+    }
+
+    /// The values of path `paths` in the window `after..=through`.
+    fn ask(&mut self, text: &str, paths: &str, after_seq: u64, through_seq: u64) -> String {
+        self.ask_of(text, "", paths, (after_seq, through_seq))
+    }
+
+    /// [`Self::ask`] of the records `selector` picks.
+    fn ask_of(
+        &mut self,
+        text: &str,
+        selector: &str,
+        paths: &str,
+        (after_seq, through_seq): (u64, u64),
+    ) -> String {
+        let filter = match selector {
+            "" => Filter::any(),
+            text => Filter::parse(text).expect("parses"),
+        };
+        field_values_since(
+            &self.d,
+            &Handle::of(&self.d),
+            ValuesAsk {
+                declarations: text,
+                selector,
+                filter: &filter,
+                asked: paths.into(),
+                limit: crate::value_limit::ValueLimit::NONE,
+                after_seq,
+                through_seq,
+            },
+            &mut self.values,
+            &mut self.judge,
+            None,
+        )
+        .expect("a document")
+    }
+}
+
+#[test]
+fn a_call_at_the_ceiling_folds_what_arrived_and_knows_the_key_a_gone_row_declared() {
+    let text = declarations();
+    let mut tap = Tap::new();
+    tap.send(&declare_kexpr(7, "demo/pose"));
+    let mut cursor = 0;
+    let mut settled = 0;
+    for step in 1..=40i64 {
+        for part in 0..2 {
+            tap.pose(step * 10 + part);
+        }
+        let through = tap.packets as u64;
+        let doc = tap.ask(&text, "1", cursor, through);
+        for part in 0..2 {
+            let value = alloc::format!("\"typed_value\":{},", step * 10 + part);
+            assert!(doc.contains(&value), "step {step}: {doc}");
+        }
+        assert_eq!(doc.matches("\"keyexpr\":\"demo/pose\"").count(), 2, "{doc}");
+        assert_eq!(
+            tap.values.stats().messages_folded,
+            through,
+            "step {step}: each message is folded once"
+        );
+        cursor = through;
+        // What the memory keeps follows what the list holds, not what passed it.
+        match step {
+            10 => settled = tap.values.memory(),
+            11.. => assert_eq!(tap.values.memory(), settled, "step {step}"),
+            _ => {}
+        }
+    }
+    let (walk, nodes) = (tap.values.stats(), tap.values.node_stats());
+    assert_eq!(
+        (walk.restarts, nodes.restarts),
+        (1, 1),
+        "{walk:?} {nodes:?}"
+    );
+    assert_eq!(nodes.messages_folded, tap.packets as u64);
+}
+
+#[test]
+fn a_window_says_how_many_of_its_rows_went_before_the_cursor_reached_them() {
+    let text = declarations();
+    let mut tap = Tap::new();
+    tap.send(&declare_kexpr(7, "demo/pose"));
+    for x in 0..5 {
+        tap.pose(x);
+    }
+    // Walked and not passed: the window ends at the second row of six.
+    let first = tap.ask(&text, "1", 0, 2);
+    assert!(first.contains("\"rows_trimmed\":0}"), "{first}");
+    assert_eq!(first.matches("\"seq\":").count(), 1, "{first}");
+    // Four more take rows 1 to 4: 3 and 4 were walked, and are in the next window.
+    for x in 5..9 {
+        tap.pose(x);
+    }
+    let next = tap.ask(&text, "1", 2, 7);
+    assert!(
+        next.contains("\"window\":{\"after_seq\":2,\"through_seq\":7,\"rows_trimmed\":2}"),
+        "{next}"
+    );
+    assert_eq!(next.matches("\"seq\":").count(), 3, "{next}");
+    assert_eq!(tap.values.held(), KEPT, "the payloads of gone rows go too");
+    // Ten more: rows no walk took are counted alike.
+    for x in 9..19 {
+        tap.pose(x);
+    }
+    let last = tap.ask(&text, "1", 7, 20);
+    assert!(last.contains("\"rows_trimmed\":7}"), "{last}");
+    assert_eq!(last.matches("\"seq\":").count(), KEPT, "{last}");
+    assert_eq!(tap.values.stats().restarts, 1);
+}
+
+#[test]
+fn a_message_whose_first_piece_went_is_joined_when_a_walk_took_it_and_told_when_none_did() {
+    let text = crate::segment_row_tests::declarations("demo/**=json");
+    let large = |range| push(sender_space(0, Some("demo/large")), &piece(1, 1, range));
+    let other = push(sender_space(0, Some("demo/other")), b"{}");
+    for walked in [true, false] {
+        let mut tap = Tap::new();
+        tap.send(&large(0..4));
+        if walked {
+            let first = tap.ask(&text, "$.temp", 0, 1);
+            assert!(first.contains("\"front_trimmed\":false"), "{first}");
+        }
+        for _ in 0..KEPT {
+            tap.send(&other);
+        }
+        tap.send(&large(4..11));
+        let seq = tap.packets as u64;
+        let doc = tap.ask(&text, "$.temp", seq - 1, seq);
+        assert_eq!(doc.contains("\"state\":\"decoded\""), walked, "{doc}");
+        let said = alloc::format!("\"front_trimmed\":{},", !walked);
+        assert!(doc.contains(&said), "walked {walked}: {doc}");
+    }
+}
+
+/// A walk begun again (another selector, a cursor behind the last) reads what is
+/// held, and knows the ids the rows no longer held declared, as of where each
+/// declaration stood: the id is bound to one key and then to another.
+#[test]
+fn a_walk_begun_again_knows_the_keys_the_one_before_it_read() {
+    let text = declarations();
+    let mut tap = Tap::new();
+    tap.send(&declare_kexpr(7, "demo/pose"));
+    tap.pose(1);
+    let first = tap.ask(&text, "1", 0, 2);
+    assert_eq!(first.matches("\"typed_value\":").count(), 1, "{first}");
+    for x in 2..9 {
+        tap.pose(x);
+    }
+    let through = tap.packets as u64;
+    let _ = tap.ask(&text, "1", 2, through);
+    let want = tap.ask(&text, "1", 0, through);
+    assert_eq!(want.matches("\"typed_value\":").count(), KEPT, "{want}");
+    let other = tap.ask_of(&text, "key == demo/pose", "1", (0, through));
+    assert_eq!(
+        other, want,
+        "the key of every record picked is the declared one"
+    );
+    assert_eq!(tap.values.stats().restarts, 3, "one for each walk begun");
+
+    // The rows of a new binding are held and read again: said once, in force
+    // from where it was made, and the older one before it.
+    tap.send(&declare_kexpr(7, "demo/other"));
+    tap.pose(9);
+    let through = tap.packets as u64;
+    let _ = tap.ask(&text, "1", through, through);
+    let again = tap.ask_of(&text, "key == demo/pose", "1", (0, through));
+    assert_eq!(
+        again.matches("\"typed_value\":").count(),
+        KEPT - 2,
+        "{again}"
+    );
+}
+
+/// The rule for a piece of a described transfer: its message's first piece went
+/// with a row no walk took, or no ceiling took anything.
+#[test]
+fn a_piece_of_a_transfer_whose_first_piece_went_unread_says_so() {
+    use crate::transfer_ledger_tests as sent;
+    let text = crate::transfer_rule_tests::declarations();
+    let part = |index: u64| {
+        push(
+            sender_space(0, Some("demo/ctl/part")),
+            &sent::piece(7, index, false, b"0123"),
+        )
+    };
+    let other = push(sender_space(0, Some("demo/other")), b"{}");
+    for (others, trimmed) in [(1, false), (KEPT, true)] {
+        let mut tap = Tap::new();
+        tap.send(&part(0));
+        for _ in 0..others {
+            tap.send(&other);
+        }
+        // The one after the first is at hand only where the list kept it.
+        tap.send(&part(if trimmed { 1 } else { 2 }));
+        let seq = tap.packets as u64;
+        let doc = tap.ask(&text, "1", seq - 1, seq);
+        let said = alloc::format!("\"front_trimmed\":{trimmed},");
+        assert!(doc.contains(&said), "{others} between: {doc}");
+        let fault = "\"fault\":\"first_piece_missing\"";
+        assert_eq!(doc.contains(fault), trimmed, "{doc}");
+    }
+    let mut tap = Tap::new();
+    tap.send(&part(1));
+    let doc = tap.ask(&text, "1", 0, 1);
+    assert!(doc.contains("\"fault\":\"first_piece_missing\""), "{doc}");
+    assert!(doc.contains("\"front_trimmed\":false,"), "{doc}");
+}
+
+/// A front that is missing with no row let go of unread was lost elsewhere.
+#[test]
+fn a_front_no_ceiling_took_is_not_said_to_be_trimmed() {
+    let text = crate::segment_row_tests::declarations("demo/**=json");
+    let mut tap = Tap::new();
+    tap.send(&push(
+        sender_space(0, Some("demo/large")),
+        &piece(1, 1, 4..11),
+    ));
+    let doc = tap.ask(&text, "$.temp", 0, 1);
+    assert!(doc.contains("\"missing_ranges\":[[0,4]]"), "{doc}");
+    assert!(doc.contains("\"front_trimmed\":false,"), "{doc}");
+}

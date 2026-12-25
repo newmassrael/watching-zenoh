@@ -88,6 +88,9 @@
 //! or an address ([`pixit::InterfaceRef`]), the form every host's sockets take. It has no end the
 //! implementation could give it and no split, and its tap names the two addresses of each datagram.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod adapter;
 pub mod cancel;
 pub mod clock;

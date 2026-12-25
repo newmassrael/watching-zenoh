@@ -153,6 +153,18 @@ impl<T: ?Sized> PlacedRef<T> {
     }
 }
 
+impl<T: ?Sized> core::borrow::Borrow<T> for PlacedRef<T> {
+    fn borrow(&self) -> &T {
+        self
+    }
+}
+
+impl<T: core::fmt::Debug + ?Sized> core::fmt::Debug for PlacedRef<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
 impl<T: ?Sized> Clone for PlacedRef<T> {
     fn clone(&self) -> Self {
         *self

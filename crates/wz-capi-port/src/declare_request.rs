@@ -73,6 +73,10 @@ pub enum DeclareRefusal {
     /// and its write filter: the session has handed out every one. Its key's declaration given
     /// back.
     Id,
+    /// The session's links, before anything is declared: they were lost and the session refuses a
+    /// write to them, and the declaration is one its ABI fails with its first send
+    /// (`KeyStated::needs_link`).
+    Unlinked,
 }
 
 /// The write filter [`crate::SessionApi::declare_write_filter_on_link_set`] declares, as

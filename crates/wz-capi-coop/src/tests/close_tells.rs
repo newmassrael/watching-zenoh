@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a session's close tells the peer of each of its links, which its wire dialect decides
-//! (`WireDialect::tells_peers_of_a_close`) and its ABI may tell beyond (`TxQueueConf::tells_its_end`,
-//! which the pico ABI's `close-tells-peers` sets). The tests run in the simulated world
+//! What a session's close tells the peer of each of its links, which its queue decides
+//! (`TxQueueConf::tells_its_end`, the `close-tells-peers` policy). The tests run in the simulated world
 //! (`tests::sim`) under each seed of its list, over datagram links, which have no end of a stream
 //! to read: a peer's session ends by a Close, or by its lease once the test moves the clock.
 
 use wz_capi_port::SessionDrive;
+#[cfg(feature = "udp-listen")]
 use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
@@ -20,36 +20,34 @@ use crate::CoopConfig;
 const DIALLER_HOST: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3));
 
 /// `config` in zenoh-pico's dialect, its queue telling a link's end where `tells`: the pico ABI's
-/// open without `close-tells-peers` and with it.
+/// open of a session that states `close-tells-peers` off and of one that states nothing.
 #[cfg(feature = "udp-listen")]
 fn pico_telling(config: crate::tests::Stated, tells: bool) -> crate::tests::Stated {
-    let mut config = config.spoken_in(WireDialect::Pico);
-    config.tx_queue.tells_its_end = tells;
-    config
+    config.spoken_in(WireDialect::Pico).telling(tells)
 }
 
-/// A session's close tells the router of its link so with a Close in zenoh's dialect, as a client
-/// and as a peer that dialled it, and tells it nothing in zenoh-pico's, whose close writes nothing
-/// on its links; either way the close leaves no link held in the session's table of faces. The
-/// CONTROL is the router's session before the close, which runs over the link the table holds.
-/// Turned red by a close that tells the peers whatever the dialect (`end_links` in `engine.rs`),
-/// one that tells none, or one that leaves the link held (`EndIo`).
+/// A session's close tells the router of its link so with a Close where its queue says so, as a
+/// client and as a peer that dialled it, and tells it nothing where it does not; either way the
+/// close leaves no link held in the session's table of faces. The CONTROL is the router's session
+/// before the close, which runs over the link the table holds. Turned red by a close that tells the
+/// peers whatever the queue (`end_links` in `engine.rs`), one that tells none, or one that leaves
+/// the link held (`EndIo`).
 #[test]
-fn a_close_tells_the_peer_of_each_link_as_the_dialect_says() {
+fn a_close_tells_the_peer_of_each_link_as_its_queue_says() {
     let cases = [
-        (WireDialect::Zenoh, WhatAmI::Client, true),
-        (WireDialect::Zenoh, WhatAmI::Peer, true),
-        (WireDialect::Pico, WhatAmI::Client, false),
-        (WireDialect::Pico, WhatAmI::Peer, false),
+        (WhatAmI::Client, true),
+        (WhatAmI::Peer, true),
+        (WhatAmI::Client, false),
+        (WhatAmI::Peer, false),
     ];
     each_seed(|seed| {
-        for (dialect, whatami, told) in cases {
+        for (whatami, told) in cases {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
             let engine = sim.open(
                 sim.config()
                     .with(|config| CoopConfig { whatami, ..config })
-                    .spoken_in(dialect),
+                    .telling(told),
             );
             assert!(
                 !router.ended(),
@@ -58,25 +56,25 @@ fn a_close_tells_the_peer_of_each_link_as_the_dialect_says() {
             assert_eq!(engine.links_held(), 1, "CONTROL: the face holds its link");
             SessionDrive::close(&*engine);
             sim.turns_to_rest();
-            assert_eq!(engine.links_held(), 0, "{dialect:?} as {whatami:?}");
+            assert_eq!(engine.links_held(), 0, "told {told} as {whatami:?}");
             assert_eq!(
                 router.ended(),
                 told,
-                "{dialect:?} as {whatami:?}: whether the router read a Close"
+                "told {told} as {whatami:?}: whether the router read a Close"
             );
         }
     });
 }
-/// A zenoh-pico peer's close says nothing on its links by default, as zenoh-pico's
-/// (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`), and
-/// one whose ABI tells them ends every link it holds with a Close, the link it dialled and the link
+/// A peer of the pico ABI that states `close-tells-peers` off says nothing on its links, as
+/// zenoh-pico's (`vendor/zenoh-pico/src/session/utils.c` @
+/// `z_result_t _z_session_close(_z_session_t *zn) {`), and one that states nothing ends every link it holds with a Close, the link it dialled and the link
 /// a node dialled into its port, as zenoh's peer does
 /// (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = tu.close(close::reason::GENERIC).await;`).
 /// The CONTROL is both peers' sessions running before the close. Turned red by a close that tells
 /// whatever the queue says, or one that tells the dialled link alone.
 #[cfg(feature = "udp-listen")]
 #[test]
-fn a_pico_peers_close_tells_every_link_it_holds_where_its_abi_tells() {
+fn a_pico_peers_close_tells_every_link_it_holds_unless_stated_off() {
     use super::sim::{SESSION_HOST, STAND_IN_AT};
     use super::{client_config, config_zid, ROUTER_ZID};
     use std::net::SocketAddr;

@@ -522,7 +522,8 @@ fn links_of(needs: &CaseNeeds, lower: &[LowerComponent]) -> Result<Vec<LinkEntry
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use wz_conformance_suite::{answer, AnswerFile, Catalogue, Statement};
+    use wz_codegen_build::data_dir;
+    use wz_conformance_suite::{answer, expected, AnswerFile, Catalogue, Statement};
 
     use super::*;
 
@@ -565,65 +566,29 @@ pub(crate) mod tests {
     #[test]
     fn every_case_is_listed_with_what_it_needs() {
         let listed = cases(&pics("pico")).unwrap();
+        let expected = expected::read(&data_dir("conformance/suite/ats/expected")).unwrap();
+        let expected: Vec<&str> = expected.iter().map(|(id, _)| id.as_str()).collect();
         let ids: Vec<&str> = listed.iter().map(|case| case.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "TP-INIT-1",
-                "TP-INIT-2",
-                "TP-INIT-3",
-                "TP-OPEN-1",
-                "TP-OPEN-2",
-                "TP-EXT-1",
-                "TP-EXT-2",
-                "TP-BATCH-1",
-                "TP-BATCH-2",
-                "TP-KA-2",
-                "TP-KA-3",
-                "TP-CLOSE-1",
-                "TP-CLOSE-2",
-                "TP-CLOSE-3",
-                "TP-SN-1",
-                "TP-SN-2",
-                "TP-FRAG-1",
-                "TP-FRAG-2",
-                "TP-FRAG-3",
-                "TP-FRAG-4",
-                "TP-JOIN-1",
-                "TP-JOIN-2",
-                "TP-PUSH-1",
-                "TP-PUSH-2",
-                "TP-DECL-1",
-                "TP-DECL-2",
-                "TP-DECL-3",
-                "TP-DECL-4",
-                "TP-REQ-1",
-                "TP-REQ-2",
-                "TP-INT-1",
-                "TP-KE-1",
-                "TP-ROUTE-1",
-                "TP-ROUTE-2",
-                "TP-ROUTE-3",
-            ]
-        );
+        assert_eq!(ids, expected);
+        let structure = Structure::committed().unwrap();
         for case in &listed {
             let one: &[&str] = &["link"];
-            let (configuration, links, end) = match case.id.as_str() {
-                "TP-OPEN-2" | "TP-INT-1" => ("CF-UC-LT-DIALS", one, End::Dials),
-                "TP-JOIN-1" | "TP-JOIN-2" => ("CF-MC-GROUP", one, End::Group),
-                "TP-ROUTE-1" | "TP-ROUTE-2" | "TP-ROUTE-3" => {
-                    let two: &[&str] = &["lt1", "lt2"];
-                    ("CF-ROUTER-TWO", two, End::Dials)
-                }
-                _ => ("CF-UC-IUT-DIALS", one, End::Accepts),
+            let mut purposes = structure.all_purposes();
+            let purpose = purposes.find(|purpose| purpose.id == case.id).unwrap();
+            assert_eq!(case.configuration, purpose.configuration);
+            let (links, end) = match purpose.configuration.as_str() {
+                "CF-UC-IUT-DIALS" => (one, End::Accepts),
+                "CF-UC-LT-DIALS" => (one, End::Dials),
+                "CF-MC-GROUP" => (one, End::Group),
+                "CF-ROUTER-TWO" => (&["lt1", "lt2"][..], End::Dials),
+                other => panic!("{}: {other} is no configuration of a case yet", case.id),
             };
-            assert_eq!(case.configuration, configuration);
             // A pico-family build routes for no one.
             let unmet: Vec<&str> = match &case.selected {
                 Selected::Yes => Vec::new(),
                 Selected::No(unmet) => unmet.iter().map(|unmet| unmet.item.as_str()).collect(),
             };
-            let expected: &[&str] = match configuration {
+            let expected: &[&str] = match purpose.configuration.as_str() {
                 "CF-ROUTER-TWO" => &["T-ROLE-ROUTER"],
                 _ => &[],
             };

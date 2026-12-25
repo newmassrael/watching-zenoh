@@ -161,8 +161,8 @@ NEVER = -1.0
 #: many units a turn answers in an hour: turns 28 to 31 answered 907, 954, 906 and 982 each in 6.6 to 6.8 hours of the day of
 #: 2026-12-25, side by side, so a turn of its own adds that many.
 NIGHT, NIGHT_ZONE_SECS, NIGHT_AN_HOUR = (1, 7), 9 * 3600, 140
-#: Where bx's account of the sets is kept in this clone once fetched, and the format of it this reads.
-ACCOUNT_REF, ACCOUNT_FORMAT = "refs/wz/postsubmit/after", 2
+#: Where the queue's remote holds bx's account of the sets, and the format of it this reads.
+ACCOUNT_REF, ACCOUNT_FORMAT = f"refs/bx-land/{preflight.TARGET}/after", 2
 #: How many units one call of the lanes' reader names: they are one argument of its command line, which Linux holds to
 #: 128 KB, and an id is some 40 bytes.
 NAMED_AT_ONCE = 1000
@@ -791,10 +791,11 @@ def came_with(red: dict, items_of: Callable[[str], str]) -> str:
 def gates_of(root: Path, red: Red, marks: dict, items_of: Callable[[str], str]) -> list[Red]:
     """The red of each gate that the last line of a unit of the static gates names, with the landings it came in with: those
     after the last answer of the unit that did not name it, of the reds bx's account keeps (`marks`), the oldest first."""
-    named = gate_turn.read_last(red.said)
+    legs = gate_turn.legs_here(root, red.unit)
+    named = gate_turn.read_last(red.said, legs)
     if named is None:
         return [red]
-    history = [(mark["commit"], gate_turn.read_last(mark.get("said") or "") or {}) for mark in marks.get("red") or []]
+    history = [(mark["commit"], gate_turn.read_last(mark.get("said") or "", legs) or {}) for mark in marks.get("red") or []]
 
     def came(leg: str) -> str:
         since = list(itertools.takewhile(lambda one: leg in one[1], reversed(history)))
@@ -875,10 +876,11 @@ def queue_here(root: Path) -> tuple[dict | None, str]:
 
 def account_here(root: Path) -> dict:
     """bx's account of the sets judged after the landings, off the queue's remote: `bx --land-queue --json` gives its reds
-    and not when a unit that is none was answered."""
-    git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE,
-        f"+refs/bx-land/{preflight.TARGET}/after:{ACCOUNT_REF}")
-    return json.loads(git(root, "show", f"{ACCOUNT_REF}:after.json"))
+    and not when a unit that is none was answered. The commit is fetched by its id and no ref of the clone is written: its
+    worktrees land side by side, and of two that write one ref git refuses one."""
+    held = git(root, "ls-remote", "--exit-code", preflight.REMOTE, ACCOUNT_REF).decode().split()[0]
+    git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE, held)
+    return json.loads(git(root, "show", f"{held}:after.json"))
 
 
 def answers_of(marks: dict) -> list[dict]:
@@ -1093,6 +1095,22 @@ def selftest() -> int:
                out.getvalue().splitlines()] == [unit, "gates:1", "gates:1", unit, "gates:1", unit], out.getvalue())
         expect("a set no turn was taken of is red", show(root, {"after": {"turns": [], "red": []}}, chain, 0.0)
                == [f"RED: no turn of {name} was taken" for name in SETS])
+        # Red if the account is read through a ref of the clone, which another landing of it may hold.
+        with Fixture() as far:
+            for said in ("one", "two"):
+                git(far.root, "update-ref", ACCOUNT_REF, far.commit({"after.json": json.dumps({"said": said})}))
+                if said == "one":
+                    git(root, "remote", "add", preflight.REMOTE, str(far.root))
+                before = git(root, "for-each-ref")
+                got = account_here(root)
+                expect("the account is the remote's own, and no ref is written", got == {"said": said} and git(root, "for-each-ref") == before, got)
+            git(far.root, "update-ref", "-d", ACCOUNT_REF)
+            try:
+                got = account_here(root)
+            except GitError as err:
+                got = str(err)
+            expect("a remote that holds none is not read as an empty one", isinstance(got, str), got)
+            git(root, "remote", "remove", preflight.REMOTE)
         git(root, "update-ref", f"refs/remotes/{preflight.REMOTE}/{preflight.TARGET}", filed)
         for queue, want in (((None, "bx ended 2"), "was not read (bx ended 2)"), (({"after": None, "unread": {"the sets": "no ref"}}, ""), "the sets: no ref"),
                             (({}, ""), "it holds none"), (({"after": {}}, ""), "does not read"), (({"after": {"turns": both, "red": []}}, ""), "is red;")):

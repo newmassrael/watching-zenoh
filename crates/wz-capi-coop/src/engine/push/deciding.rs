@@ -120,7 +120,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // of its initial ones do (`MatchingRead::written`), and is read again by the next take.
         // A plan names the key by the one id every link that is up names it by to a peer that knows
         // it (`Self::keep_plan`), and is forgotten as the links move
-        // (`Declarations::publish_verdicts_at`), so a face not told it finds none standing.
+        // (`Declarations::write_verdicts_at`), so a face not told it finds none standing.
         // What a plan stands on counts the session's own subscribers, the queryables none
         // (`PlanInputs`), so a filter that counts queryables plans nothing.
         // What the record is made from, read in one place, so it is written once whichever way the

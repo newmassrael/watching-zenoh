@@ -4062,14 +4062,11 @@ abis = ["core", "pico"]
 implies = []
 help = "The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced."
 
-# A session's close that tells the peer of each of its links with a Close before it lets the link
-# go, as zenoh's close does (`io/zenoh-transport/src/unicast/universal/transport.rs` @
-# `let msg: TransportMessage = Close {`). Off in a build that names nothing, as in the zenoh-pico
-# preset: zenoh-pico's close writes nothing on its transport
-# (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`),
-# and its peer reads the end of the link alone. The code of a behaviour of the pico ABI's open,
-# which builds the queue of a session whose policy of the same name is on to tell its end; the
-# rest of the session's wire stays zenoh-pico's. Not a door.
+# The Close of a session's close kept by a link whose stream took part of a frame, and written
+# behind the frame once the stream takes the rest, in a build whose links hold one record. That a
+# close is told at all is the policy of the same name, which every build has the code of. Off in a
+# build that names nothing, as in the zenoh-pico preset: such a stream ends with no Close, and its
+# peer, which holds a frame cut in two, reads the link's end. Not a door.
 [[capability]]
 id = "close-tells-peers"
 kconfig = "WZ_CAP_CLOSE_TELLS_PEERS"
@@ -4078,7 +4075,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The code of a close that tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does (wz-own in the pico preset), which a session runs where its policy of the same name is on. Off, that policy is off alone: the close writes nothing on its links and each peer reads the link's end alone, as zenoh-pico's close does."
+help = "The Close a session's close tells the peer of a link with, kept where the link's stream took part of a frame and the link holds one record, and written behind that frame (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off."
 
 # Every link a session meets a peer on, its first transport too, told the DeclareFinal of the
 # initial interest once the session's declarations were told it, as zenoh's peer tells every new
@@ -12906,7 +12903,7 @@ kconfig = "WZ_POLICY_RETRACTION_NAMING"
 choices = ["none", "declared", "package"]
 package_item = "RETRACTION_NAME"
 default = "declared"
-upstream = "Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`)."
+upstream = "Names no key when a session's subscriber, queryable or liveliness token goes (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `ext_wire_expr: WireExprType::null(),`): a subscriber's retraction is its id alone (`commons/zenoh-codec/src/network/declare.rs` @ `if !ext_wire_expr.is_null() {`), and the codec writes the key extension of a queryable's and a token's all the same, empty, which every peer reads as no key."
 scope = "session"
 binding = "open"
 mutability = "fixed"
@@ -12915,11 +12912,10 @@ wire = "visible"
 since = 2
 help = '''
 What a session's retraction of a subscriber, a queryable or a liveliness token
-names beside the entity's id. `none` is zenoh's: no key, beside an empty key
-for a subscriber and a queryable and the id alone for a token. `declared`, as
-zenoh-pico, names the key as the declaring library names the entity's own key:
-the id of the key expression declared for it and the rest of the key, or the
-whole key where none was declared; an entity that library retracts by its id
+names beside the entity's id. `none` is zenoh's: no key, the id alone.
+`declared`, as zenoh-pico, names the key as the declaring library names the
+entity's own key: the id of the key expression declared for it and the rest of
+the key, or the whole key where none was declared; an entity that library retracts by its id
 alone, as zenoh-pico does a client's subscribers and queryables, is retracted so.
 `package` names what the package's crate the build links answers for the
 entity's kind (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the
@@ -12984,8 +12980,8 @@ zenoh = "zenoh"
 id = "close-tells-peers"
 kind = "bool"
 kconfig = "WZ_POLICY_CLOSE_TELLS_PEERS"
-default = "off"
-capability = "close-tells-peers"
+default = "on"
+defect = "z_close 0 scene-told-peer"
 upstream = "zenoh-pico's close writes nothing on its transport and its peer reads the end of the link alone (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`)."
 scope = "session"
 binding = "open"
@@ -12995,10 +12991,11 @@ wire = "visible"
 since = 2
 help = '''
 Whether a session's close tells the peer of each of its links with a Close
-before it lets the link go. Off, as zenoh-pico's close, the close writes nothing
-on its links and each peer reads the link's end alone. On, each link is told
-the close first, as zenoh's close tells every link. A build without the
-close-tells-peers capability has only off.
+before it lets the link go. On, each link is told the close first, as zenoh's
+close tells every link, so a peer ends the session at once. Off, as zenoh-pico's
+close, the close writes nothing on its links and each peer reads the link's end
+alone; over a datagram link, which has no end to read, it holds the session until
+its lease runs out.
 '''
 
 [policy.original_default]
@@ -13583,7 +13580,7 @@ establishment-failure = "close-with-reason"
 link-activation = "at-open"
 retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"
-close-tells-peers = "off"
+close-tells-peers = "on"
 initial-final-every-peer-link = "off"
 endpoint-pair-rule = "pico"
 peer-asks-peers-entities = "when-a-router"

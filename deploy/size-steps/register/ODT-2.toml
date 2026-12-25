@@ -1,0 +1,15 @@
+title = "a declaration told to no one while no face is up, and a deadline it did not move left as written"
+design = "docs/size/steps/one-declaration-take.md"
+section = "3"
+status = "branch"
+branch = "one-declaration-1225"
+change = "Id27ffbd8b20f9d67ea068d6fc8e908727c8ab33b"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-declaration-1225"
+# Step 2 of 4 of the replacement ODT: about 490 instructions of each declaration made before a peer is
+# up (an estimate, not a reading). With a face up it moves the deadline's write alone.
+# Measured with step 1, the two landing as one item.
+measured = ["nostd=-80", "pdef=+16", "api=-32", "ship=-12"]
+deletes = ["EngineHalf::let_go_at", "Declarations::publish_verdicts_at"]
+after = ["ODT-1"]

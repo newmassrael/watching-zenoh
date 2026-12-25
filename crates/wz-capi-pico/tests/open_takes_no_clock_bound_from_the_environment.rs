@@ -26,6 +26,8 @@
     )
 ))]
 
+use wz_test_panics as _;
+
 use std::ffi::CString;
 
 #[cfg(feature = "config-document")]

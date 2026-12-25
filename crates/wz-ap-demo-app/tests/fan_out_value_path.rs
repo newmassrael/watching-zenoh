@@ -14,6 +14,8 @@
 //! (no TCP) keeps the test deterministic; the external-peer e2e is the Layer E
 //! follow-on.
 
+use wz_test_panics as _;
+
 use wz_ap_demo_app::temp_payload::TempPayload;
 use wz_ap_demo_app::{new_engine, register_bindings, SensorMonitorInjector, SensorMonitorState};
 use wz_codecs::lent::{Push, Wireexpr, WireexprLocal, WireexprVariant};

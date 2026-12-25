@@ -3912,6 +3912,10 @@ layer_c0_test_discipline() {
     # 1n): here the verdict is this tree's alone.
     _runci_leg host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --selftest
     _runci_leg host_test_rule_gate --after host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --check
+    # A panic on a thread that is no test's ends the test process (crates/wz-test-panics), which holds
+    # only of a binary whose root links the hook: each target cargo runs tests of names it.
+    _runci_leg test_panic_hook_gate.selftest -- bash scripts/wz-verify.sh test_panic_hook_gate --selftest
+    _runci_leg test_panic_hook_gate --after test_panic_hook_gate.selftest -- bash scripts/wz-verify.sh test_panic_hook_gate --check
     # The emulator's clock (docs/deterministic-tests.md section 12): QEMU starts only through
     # scripts/qemu-arm.sh, which runs a guest with no host peer on a clock that counts its
     # instructions and keeps a guest with one from running ahead of the host's clock.
@@ -4428,7 +4432,7 @@ layer_c0_test_discipline() {
     _runci_leg leg_forms.selftest -- python3 scripts/lib/leg_forms.py --selftest
     # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md): the
     # module's fixtures, then every tool has its table and holds itself to it, and every selftest,
-    # its representative input, holds within its budget.
+    # its representative input, holds within its budget: here those that are no leg of this lane.
     _runci_leg tool_memory_gate.selftest -- python3 scripts/lib/tool_memory_gate.py --selftest
     _runci_leg tool_memory_gate --after tool_memory_gate.selftest -- python3 scripts/lib/tool_memory_gate.py --check --all
     # The test records (scripts/lib/test_sets.py): the judge's fixtures, then no script or workflow
@@ -6072,7 +6076,8 @@ layer_c0_test_discipline() {
     # Every fact the dissection has published to a selector stays published: the registry
     # crates/wz-session-core/src/published_selector_paths.txt only grows, and a line
     # origin/main holds that this tree lost or changed is refused (a moved field is renamed in
-    # dissect_schema::RENAMED). Where origin/main is not in the clone the check says so.
+    # dissect_schema::RENAMED). Where origin/main is not in the clone the check says so. An item is
+    # held to the main it lands on before it is submitted (land_preflight.py, gate `facts`).
     _runci_leg publish_selector_paths.selftest -- python3 scripts/lib/publish_selector_paths.py --selftest
     _runci_leg publish_selector_paths --after publish_selector_paths.selftest -- bash scripts/wz-verify.sh publish_selector_paths --check origin/main
     # The stats golden's provenance line against the oracle's lock (round 3976 moved the pin and the

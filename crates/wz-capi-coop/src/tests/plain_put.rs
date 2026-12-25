@@ -1086,7 +1086,7 @@ fn the_sessions_own_token_judges_no_write_again_and_keeps_the_put() {
 /// names its key once and is kept again. CONTROL: a
 /// peer's declaration, which a plan stands on (`PlanInputs`), forgets it, and the put after it
 /// names its key and plans again. Turned red by a walk of the words that forgets the plans when
-/// any of its inputs moved (`Declarations::publish_verdicts_at`), not only those a plan stands on.
+/// any of its inputs moved (`Declarations::write_verdicts_at`), not only those a plan stands on.
 #[test]
 fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
     each_seed(|seed| {
@@ -1541,7 +1541,7 @@ fn a_namespaced_sessions_bare_puts_are_never_sent_as_prepared() {
 /// session. One row a kind of write, each made through the engine as a program makes it. Turned
 /// red by a kind whose write moves none of the counts a plan stands on (`PlanInputs`: the faces'
 /// links, their peers' declarations, the session's own subscribers), or by a let-go of such a hold
-/// that leaves the prepared puts kept (`Declarations::publish_verdicts_at`).
+/// that leaves the prepared puts kept (`Declarations::write_verdicts_at`).
 #[cfg(wz_prepared_puts)]
 #[test]
 fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
@@ -1639,7 +1639,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
 /// forgotten with the put prepared from it as that hold lets go, so the next bare put is neither
 /// sent as prepared nor from the plan. A put decided under the same hold after the write does not
 /// compile: a decision reads only a take that has read and written nothing (`Fresh`). Turned red
-/// by a let-go of a hold that wrote that leaves the plan (`Declarations::publish_verdicts_at`'s
+/// by a let-go of a hold that wrote that leaves the plan (`Declarations::write_verdicts_at`'s
 /// `forget`) or the prepared put (`HeldPuts::forget_all`).
 #[cfg(wz_prepared_puts)]
 #[test]
@@ -3079,7 +3079,7 @@ mod searches {
     /// go, before it let the lock go, so the put, which reads the slot after, finds none and takes
     /// the session rather than send what was prepared before the write. Turned red by a prepared
     /// put forgotten after the lock is let go of, or not at all, by a hold of another thread
-    /// (`Declarations::publish_verdicts_at`).
+    /// (`Declarations::write_verdicts_at`).
     #[test]
     fn a_put_after_another_threads_hold_that_wrote_takes_the_session() {
         every_schedule(|sim| {

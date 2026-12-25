@@ -884,7 +884,6 @@ mod tests {
         carried!(ExtBodyRules, "carries-ext-body-rules");
         carried!(TlsMaterialAtLink, "carries-tls-material-at-link");
         carried!(TlsEmptyRootsRefused, "carries-tls-empty-roots-refused");
-        carried!(CloseTellsPeers, "carries-close-tells-peers");
         carried!(
             InitialFinalEveryPeerLink,
             "carries-initial-final-every-peer-link"

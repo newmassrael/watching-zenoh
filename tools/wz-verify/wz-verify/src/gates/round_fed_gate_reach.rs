@@ -560,8 +560,7 @@ fn module_name(path: &str) -> Option<&str> {
 /// Every Python gate directly under `scripts/lib`.
 fn modules(corpus: &Corpus) -> Modules {
     let files: Vec<&SourceFile> = corpus
-        .files()
-        .iter()
+        .files_in(&[format!("{LIB_REL}/*.py")])
         .filter(|file| module_name(file.path()).is_some())
         .collect();
     corpus

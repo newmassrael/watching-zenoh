@@ -14,6 +14,8 @@
 
 #![cfg(all(feature = "os-host", feature = "peer", target_os = "linux"))]
 
+use wz_test_panics as _;
+
 use std::ffi::{c_void, CString};
 
 use wz_capi_c::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};

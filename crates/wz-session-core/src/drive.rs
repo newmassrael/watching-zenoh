@@ -115,8 +115,8 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
 /// with nothing sent; `quiet` otherwise, as zenoh ends a failed link
 /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`). A build
 /// without `lease-expiry-close` has no Close to write and raises `quiet` always.
-fn failing_event(
-    params: &crate::session_init_params::SessionInitParams,
+fn failing_event<P: core::borrow::Borrow<crate::policy::SessionPolicy>, M>(
+    params: &crate::session_init_params::SessionInitParams<P, M>,
     writable: bool,
     quiet: crate::session_fsm_unicast::SessionFsmUnicastEvent,
 ) -> crate::session_fsm_unicast::SessionFsmUnicastEvent {
@@ -2674,7 +2674,8 @@ fn leaves_last_fragment<F: crate::driver_loop::EventSink + ?Sized>(
 
 /// [`leaves_last_fragment`] of a Request too long for the host to keep: `staged` is what its chain
 /// holds, whose first byte says which message it is, and `last` the bytes its last fragment adds. No
-/// other message is asked of, so the read of a peer's answers goes on past one.
+/// other message is asked of, so the read of a peer's answers goes on past one, and a build that
+/// reads no Request leaves none.
 #[cfg(feature = "reassembly")]
 fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
     may_stop: bool,
@@ -2683,14 +2684,22 @@ fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
     last: usize,
     on_event: &mut F,
 ) -> bool {
-    /// The bits of a network message's first byte that name it.
-    const ID: u8 = 0x1f;
-    may_stop
-        && !more
-        && staged
-            .first()
-            .is_some_and(|head| head & ID == wz_codecs::wire_const::N_MID_REQUEST)
-        && on_event.leaves_long_request(staged.len().saturating_add(last))
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    {
+        /// The bits of a network message's first byte that name it.
+        const ID: u8 = 0x1f;
+        may_stop
+            && !more
+            && staged
+                .first()
+                .is_some_and(|head| head & ID == wz_codecs::wire_const::N_MID_REQUEST)
+            && on_event.leaves_long_request(staged.len().saturating_add(last))
+    }
+    #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
+    {
+        let _ = (may_stop, more, staged, last, on_event);
+        false
+    }
 }
 
 /// The admissible `Fragment` at the front of a unit, staged into its chain's
@@ -4606,7 +4615,13 @@ mod walk_frame_tests {
     }
 }
 
-#[cfg(all(test, feature = "reassembly"))]
+#[cfg(all(
+    test,
+    feature = "reassembly",
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "rx-request"
+))]
 mod long_request_tests {
     use super::leaves_long_request;
     use crate::driver_loop::{EventSink, IterationEvent};

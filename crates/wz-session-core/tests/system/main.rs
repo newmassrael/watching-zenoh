@@ -5,4 +5,6 @@
 //! validator the host runs reports, and what stack the kernel gives a thread. A test of a file is
 //! `files::<name>::<test>`.
 
+use wz_test_panics as _;
+
 mod files;
