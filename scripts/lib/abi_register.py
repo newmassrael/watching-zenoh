@@ -22,7 +22,8 @@ every file that states a number is generated from the register.
                                  the index (S ':', the pre-commit hook) or a commit (S '<rev>:');
                                  reads no compiler
     abi_register.py --added A..B the findings of --check on the commit B that the commit A, what B
-                                 grew from, has not: what the change between them brings, judged
+                                 grew from, has not, and its additions that add no name, which the
+                                 landing would not file: what the change between them brings, judged
                                  before it is submitted (scripts/lib/land_preflight.py)
     abi_register.py --landed S   refuse a commit (S '<rev>:') that holds a pending record: main
                                  never does, because the landing filed them (pre-push gate 1b)
@@ -287,7 +288,7 @@ The words of the core's design in a header a family holds (wz_capi_c.h and wz_ca
 capi-c) are capi_manual.py --check's to judge, with every other header a package or a bundle holds;
 this program reads those headers for internal names alone (6d).
 
-The index, a commit and the merge base are read with git by --check and --landed alone; the
+The index, a commit and the merge base are read with git by --check, --added and --landed alone; the
 selftest reads its fixtures, and runs git only on the repository its landing arms make.
 """
 
@@ -306,6 +307,7 @@ from typing import Callable
 
 # The repository's reader of TOML for the floor interpreter, as round_descriptor.py reads it.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from git_tree import GitError, GitTree  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 import capi_c_wz_door_header  # noqa: E402  the reader of wz_capi_c.h's declared functions
 import shipped_names  # noqa: E402  the names no package library may hold
@@ -1682,7 +1684,15 @@ def merge_base_register(family: Family, head: str = "HEAD") -> tuple[str | None,
 
 
 def read_git(spec: str, root: Path = ROOT):
-    """The reader of the index (spec ':') or of a commit ('<rev>:'), by `git show`."""
+    """The reader of the index (spec ':'), by `git show`, or of a commit ('<rev>:'), whose files one process
+    of git answers: a check reads hundreds."""
+    if spec != ":":
+        try:
+            tree = GitTree(root, spec[:-1])
+        except GitError as err:
+            raise Refusal(str(err)) from err
+        return lambda path: tree.text(path.as_posix())
+
     def read_blob(path: Path) -> str | None:
         done = subprocess.run(["git", "show", f"{spec}{path.as_posix()}"], cwd=root,
                               capture_output=True, text=True, encoding="utf-8")
@@ -1736,16 +1746,82 @@ def documents_git(spec: str, family: Family | None = None, root: Path = ROOT) ->
 
 def added_findings(root: Path, base: str, head: str, families: tuple[Family, ...] = FAMILIES) -> list[str]:
     """The findings of the commit 'head' of the repository at 'root' that the commit 'base' it grew
-    from has not (--added): a finding of both is the base's, and refuses no change that stands on it."""
+    from has not (--added): a finding of both is the base's, and refuses no change that stands on it.
+    And its additions that add no name (nameless_additions), which its landing would refuse to file."""
     def found(rev: str, bases: dict[str, str | None]) -> list[str]:
         spec = f"{rev}:"
         return check(read_git(spec, root), pending_git(spec, root),
                      {family.name: notes_git(spec, family, root) for family in families}, bases,
                      {family.name: documents_git(spec, family, root) for family in families}, families)
     at_base = read_git(f"{base}:", root)
-    before = found(base, {})
-    return [finding for finding in found(head, {family.name: at_base(family.register) for family in families})
-            if finding not in before]
+    mine = found(head, {family.name: at_base(family.register) for family in families})
+    # The base is asked only of a finding, as a check takes seconds and most changes bring none.
+    before = found(base, {}) if mine else []
+    return ([finding for finding in mine if finding not in before]
+            + [finding for family in families for finding in nameless_additions(root, base, head, family)])
+
+
+#: What may give a name to the surface capi_abi_baseline_gate.py reads beside the code of the headers, each
+#: read as it stands: the ids and macros of the declaration (a limit's id is a macro of the header a build
+#: writes), the lines of the profiles, and whole, by their objects, zenoh-pico and the stamp of the default
+#: build. The programs that write that header are read against the item's base alone: they move often, and a
+#: name one gave without a record was refused at its own landing.
+DECLARED_NAME = re.compile(r"^\s*id\s*=\s*\"([^\"\n]+)\"|\b(Z(?:EXT|P)?_[A-Z]\w*)", re.M)
+PROFILES = "configs"
+NAMING_OBJECTS = ("vendor/zenoh-pico", "scripts/lib/abi_stamp_gate.py")
+NAMING_PROGRAMS = ("scripts/lib/wz_config.py", "scripts/lib/pico_windows_package.py")
+
+
+def surface_names(tree: GitTree, family: Family) -> set[object]:
+    """What names the surface of 'family' in 'tree': a tree that has nothing another lacks adds no name to it."""
+    headers = {path: tree.text(path) or "" for path in tree.under(family.headers.as_posix()) if path.endswith(".h")}
+    names: set[object] = set()
+    for path, text in headers.items():
+        if Path(path).name not in UNSHIPPED:
+            names.update(C_NAME.findall(C_COMMENT.sub(" ", text)))
+    names.update(DECLARED_NAME.findall(tree.text(family.catalog.as_posix()) or ""))
+    names.update((path, line) for path in tree.under(PROFILES) for line in (tree.text(path) or "").splitlines())
+    return names | objects_of(tree, NAMING_OBJECTS)
+
+
+def objects_of(tree: GitTree, paths: tuple[str, ...]) -> set[object]:
+    return {(path, tree.entries[path].oid) for path in paths if path in tree.entries}
+
+
+def nameless_additions(root: Path, base: str, head: str, family: Family) -> list[str]:
+    """The pending additions of 'family' the commit 'head' holds that give no row, turn nothing on and add
+    no name, which the landing refuses to file (capi_abi_baseline_gate.py, section Declared changes), in the
+    form that needs no compiler: no name of the headers is new since the commit that last wrote the baselines
+    the landing compares them with, and nothing else moved that names one (surface_names). A name that is
+    new and no part of the surface, as a parameter's, is left to the landing, and so is a family with no
+    baselines."""
+    if family.baselines is None:
+        return []
+    now = GitTree(root, head)
+    kept = []
+    for name in pending_git(f"{head}:", root):
+        try:
+            data = _toml(now.text(f"{PENDING.as_posix()}/{name}.toml") or "", name)
+        except Refusal:
+            return []  # check says why it does not read
+        if data.get("family", DEFAULT_FAMILY) == family.name and data.get("change") == "addition":
+            if data.get("adds") or data.get("turns_on"):
+                return []
+            kept.append(name)
+    if not kept:
+        return []
+    done = subprocess.run(["git", "log", "-1", "--format=%H", base, "--", f"{family.baselines.as_posix()}/*.json"],
+                          cwd=root, capture_output=True, text=True)
+    written = done.stdout.strip()
+    if done.returncode != 0 or not written:
+        return []
+    if surface_names(now, family) - surface_names(GitTree(root, written), family) \
+            or objects_of(now, NAMING_PROGRAMS) != objects_of(GitTree(root, base), NAMING_PROGRAMS):
+        return []
+    return [f"{', '.join((PENDING / f'{name}.toml').as_posix() for name in kept)}: change = \"addition\", and no name "
+            f"of a header is new since the baselines were last written ({written[:10]}) and it gives no row and turns "
+            "no capability on, so the landing refuses to file it: a change of what a door does is change = "
+            "\"meaning\", with its reason and its approver (section Approvers)"]
 
 
 def landed_findings(names: list[str]) -> list[str]:
@@ -2764,6 +2840,57 @@ def landing_arms(arm, base: dict, text: str) -> None:
         whole = check(read_git("red:", repo), pending_git("red:", repo), {PICO.name: notes_git("red:", PICO, repo)}, {},
                       {PICO.name: documents_git("red:", PICO, repo)}, (PICO,))
         arm("added: CONTROL: the base's own finding is one", len(whole) == 1 and "'wz-y'" in whole[0], whole)
+
+        # An addition that adds no name, which the landing's compile of the headers refuses to file.
+        baseline = PICO.baselines / "host--x86_64-linux-gnu.json"
+        steps = [git("checkout", "-q", "-b", "recorded", "trunk")]
+        put(baseline, "{}\n")
+        put(CATALOG, catalog_text + '[[limit]]\nid = "held"\n')
+        steps += [git("add", "-A"), git("commit", "-q", "-m", "recorded")]
+        door = PRESENT_FIXTURE[PRESENT_H]
+        nameless = {
+            "said": (record_text(), {}),
+            "commented": (record_text(), {PRESENT_H: f"/* zext_other(). */\n{door}"}),
+            "named": (record_text(), {PRESENT_H: f"{door}int zext_other(void);\n"}),
+            "testing": (record_text(), {PRESENT_H.parent / UNSHIPPED[0]: "int zext_other(void);\n"}),
+            "limited": (record_text(), {CATALOG: catalog_text + '[[limit]]\nid = "wide"\n'}),
+            "profiled": (record_text(), {Path(PROFILES, "profiles/a.conf"): "CONFIG_A=y\n"}),
+            "stamped": (record_text(), {Path(NAMING_OBJECTS[1]): "EXPECTED = {}\n"}),
+            "rendered": (record_text(), {Path(NAMING_PROGRAMS[0]): "pass\n"}),
+            "given": (record_text(adds=["delta"]),
+                      {CATALOG: catalog_text.replace(lanes["lane-a"][1], lanes["lane-a"][2])}),
+            "turned": (record_text(turns_on=["beta"]), {}),
+            "meant": (record_text("meaning", reason="why", approved_by="the owner"), {}),
+        }
+        for item, (words, files) in nameless.items():
+            steps += [git("checkout", "-q", "-b", item, "recorded")]
+            for path, content in {PENDING / f"{item}.toml": words, **files}.items():
+                put(path, content)
+            steps += [git("add", "-A"), git("commit", "-q", "-m", item)]
+        told = {item: nameless_additions(repo, "recorded", item, PICO) for item in nameless}
+        arm("added: an addition that adds no name to a header, gives no row and turns nothing on is refused before "
+            "it lands, a name in a comment or in a header no package holds being none",
+            steps == [0] * len(steps) and all(len(told[item]) == 1 and f"{item}.toml: change = " in told[item][0]
+                                              for item in ("said", "commented", "testing")), (steps, told))
+        arm("added: CONTROL: one of a new name, a limit, a profile's line, the default build's stamp, the program "
+            "that writes a build's header, a row or a capability turned on is not, nor is a meaning",
+            all(told[item] == [] for item in nameless if item not in ("said", "commented", "testing")), told)
+        # The headers moved with no record, which the next record may name.
+        steps = [git("checkout", "-q", "-b", "unnamed", "recorded")]
+        put(PRESENT_H, f"{door}int zext_other(void);\n")
+        steps += [git("commit", "-q", "-a", "-m", "unnamed"), git("checkout", "-q", "-b", "late", "unnamed")]
+        put(PENDING / "late.toml", record_text())
+        steps += [git("add", "-A"), git("commit", "-q", "-m", "late")]
+        arm("added: an addition recorded after the item that brought its name is not refused",
+            steps == [0] * len(steps) and nameless_additions(repo, "unnamed", "late", PICO) == [], steps)
+        arm("added: the item's findings hold it",
+            nameless_additions(repo, "recorded", "said", PICO)[0] in added_findings(repo, "recorded", "said", (PICO,)))
+        try:
+            read_git("absent:", repo)
+            unread = ""
+        except Refusal as err:
+            unread = str(err)
+        arm("added: a commit git does not have is refused by its name", "absent" in unread, unread)
 
         def land(order: list[str]) -> tuple[list[int], list[str], list[tuple[str, int, int]]]:
             codes = [git("checkout", "-q", "-B", "landed-" + "-".join(order), "trunk")]

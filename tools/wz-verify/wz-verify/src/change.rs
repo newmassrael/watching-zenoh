@@ -23,7 +23,7 @@ use crate::gate::{Found, Gate, Moved, Report};
     clippy::disallowed_methods,
     reason = "the one reader of a change's trees, traced by the run's tracer"
 )]
-fn read(root: &Path, id: &str, tracer: &Tracer) -> Result<Corpus, Error> {
+pub(crate) fn read(root: &Path, id: &str, tracer: &Tracer) -> Result<Corpus, Error> {
     Corpus::tree(root, id).map(|corpus| corpus.traced(tracer.clone()))
 }
 
@@ -533,55 +533,21 @@ mod tests {
     }
 
     #[test]
-    fn change_refuses_a_citation_removed_with_its_budget_left() {
+    fn change_refuses_the_last_anchored_citation_and_no_citation_with_no_anchor() {
         let (fx, _) = repository();
         let cited = ["io", "zenoh-link", "src", "lib.rs"].join("/");
-        let held = fx.commit(
-            &[("docs/up.md", Some(&format!("{cited}:1 and {cited}:2\n")))],
-            &[],
-        );
+        let anchored = format!("`{cited}` @ `fn open`\n");
+        let held = fx.commit(&[("docs/up.md", Some(&anchored))], &[]);
         let gone = fx.commit(&[("docs/up.md", Some("prose\n"))], &[]);
         let report = judged(&fx, &gone, &[&held]);
         assert_eq!(report.code, 1, "{}", report.stdout);
-        let said = untimed(&report.stderr);
-        // Red when a count off by two is told twice.
-        let lines: Vec<&String> = said
-            .iter()
-            .filter(|s| s.contains(" line-form citation"))
-            .collect();
-        assert_eq!(lines.len(), 1, "{said:?}");
-        assert!(
-            lines[0].starts_with("  - 0 line-form citation(s), budget "),
-            "{said:?}"
-        );
-        // Red when an edit that moves no citation is told of the counts main is off by.
-        let next = fx.commit(&[("docs/up.md", Some("more prose\n"))], &[]);
-        assert_eq!(judged(&fx, &next, &[&gone]).code, 0);
-    }
-
-    /// Main is one bare citation over, and the item moves the gate's own file and no citation.
-    #[test]
-    fn change_leaves_a_count_main_is_off_by_to_main() {
-        const GATE: &str = "tools/wz-verify/wz-verify/src/gates/upstream_citation_anchor_gate.rs";
-        let own = include_str!("gates/upstream_citation_anchor_gate.rs");
-        let budget = crate::gates::upstream_citation_anchor_gate::Budgets::tree().bare;
-        let cited = ["io", "zenoh-link", "src", "lib.rs"].join("/") + "\n";
-        let (fx, _) = repository();
-        let before_the_gate = fx.commit(&[("docs/up.md", Some(&cited.repeat(budget + 1)))], &[]);
-        let main = fx.commit(&[(GATE, Some(own))], &[]);
-        let item = fx.commit(&[(GATE, Some(&format!("{own}// More.\n")))], &[]);
-        // Red when the excess of main is laid on an item that moves the gate and no budget, or on
-        // one whose main has no such file yet.
-        for parent in [&main, &before_the_gate] {
-            let report = judged(&fx, &item, &[parent]);
-            assert_eq!(report.code, 0, "{}", report.stderr);
-        }
-        // Red when that excess hides the citation the same item adds.
-        let more = fx.commit(&[("docs/up.md", Some(&cited.repeat(budget + 2)))], &[]);
-        let report = judged(&fx, &more, &[&main]);
-        assert_eq!(report.code, 1, "{}", report.stdout);
-        let told = format!("{} bare citation(s), budget {budget}: ", budget + 2);
-        assert!(report.stderr.contains(&told), "{}", report.stderr);
+        let none = "no citation uses the anchored form, so the arm that grades it could never fail";
+        assert!(report.stderr.contains(none), "{}", report.stderr);
+        // Red when a citation with no anchor is refused here: the landing counts it beside main's.
+        let line = format!("{anchored}{cited}:1\n");
+        let added = fx.commit(&[("docs/up.md", Some(&line))], &[]);
+        let report = judged(&fx, &added, &[&held]);
+        assert_eq!(report.code, 0, "{}", report.stderr);
     }
 
     #[test]
