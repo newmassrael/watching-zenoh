@@ -1083,7 +1083,9 @@ fn a_step_after_a_declaration_the_link_had_no_room_for_looks_at_the_rows() {
 }
 
 /// A declaration its link had no room for is counted as a reach of its face, as one the link took is
-/// not. The CONTROL is the peer, which hears each once the link takes bytes. Turned red by a write
+/// not, those included whose bytes the link holds unwritten: how many it holds is the build's, so the
+/// face is what says which declaration was left. The CONTROL is the peer, which hears each once the
+/// link takes bytes. Turned red by a write
 /// that leaves a change owed and counts nothing, or counts one the link took (`Replays::tell_owing`).
 #[cfg(all(
     feature = "std",
@@ -1099,25 +1101,37 @@ fn a_declaration_the_link_left_is_counted_and_one_it_took_is_not() {
     let watched = watches(&world.peers[0].engine);
     world.settles("the peer's Interest to cross", |_| true);
     let engine = &world.subject.engine;
+    let left = || !engine.owing_read_both_ways(false).1.is_empty();
     let moves = engine.link_moves();
-    let token = lives(engine);
+    let mut token = Some(lives(engine));
     assert_eq!(engine.link_moves(), moves, "one the link took");
     world.settles("CONTROL: the peer to hear the token", |_| {
         *watched.lock().unwrap() == [true]
     });
     let moves = engine.link_moves();
     world.net.take_only(SUBJECT, 0);
-    engine.undeclare_entity(token);
-    assert_eq!(
-        engine.link_moves(),
-        moves,
-        "one the link holds the bytes of"
-    );
-    let _token = lives(engine);
+    let mut told = 1;
+    while !left() {
+        assert_eq!(engine.link_moves(), moves, "{told} the link took");
+        assert!(told < STEPS, "the link has room without end");
+        match token.take() {
+            Some(row) => {
+                engine.undeclare_entity(row);
+            }
+            None => token = Some(lives(engine)),
+        }
+        told += 1;
+    }
+    assert!(told > 2, "CONTROL: the link held the bytes of one");
     assert_ne!(engine.link_moves(), moves, "one the link left");
     world.net.take_again(SUBJECT);
-    world.settles("CONTROL: the peer to hear both", |_| {
-        *watched.lock().unwrap() == [true, false, true]
+    world.settles("CONTROL: the peer to hear each", |_| {
+        watched
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .eq((0..told).map(|at| at % 2 == 0))
     });
 }
 

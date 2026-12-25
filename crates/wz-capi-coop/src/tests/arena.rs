@@ -273,7 +273,7 @@ fn the_queues_of_the_further_links_stay_the_last_row() {
     );
     let last: Vec<_> = plan.rows().map(|row| row.name).collect();
     // A build whose session takes no link beside the one it dials has no further link.
-    let queues: &[_] = if BESIDE_DIAL > 0 {
+    let queues: &[_] = if BESIDE_DIAL != 0 {
         &[
             crate::arena::ArenaPart::FirstLinkQueue,
             crate::arena::ArenaPart::FurtherLinkQueues,
@@ -1985,6 +1985,7 @@ fn a_plan_lays_out_a_place_for_the_dial_role_only_where_it_dials() {
 /// lays out one place more than its groups, which no face takes; one that admits more faces than
 /// its groups lays out a place for each face and no more. Turned red by a count that leaves a
 /// group no place (`arena::places_of` answering the faces alone).
+#[cfg(feature = "group")]
 #[test]
 fn a_session_of_groups_alone_lays_out_the_first_place_beside_them() {
     use crate::arena::places_of;
