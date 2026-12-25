@@ -8373,6 +8373,47 @@
         "Whether a verdict rests on the words its purpose quotes is read in the case: nothing checks it.",
         "A purpose written before this in `requirements` does not parse; a branch that adds one turns it into `asks` as it merges."
       ]
+    },
+    "Round 7675": {
+      "decision_summary": "What each face was told of a row lay in three columns of the tables' state, one for the key expressions, one for the entities and one for the write filters, each of the build's bound, and what a row's retraction says lay in three more. A declaration so wrote one page for its row and one or two for what it told. The told set and the retraction lie in the row's own slot now, past the row, so a declaration's first told face writes where its row was just written, and the state keeps only what is read over all rows: which rows are told, which went and what the faces are owed. A key's retraction reads the id its row's head states already, so no second copy of it is kept. A build that keeps no told sets takes no byte for them in its slots. A row's slot is kept past its going by the rows named told and no other mark, and the close takes the rows it lets go of out of them. It is a step of AO-one-place.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/slot_map.rs: a slot's cell is its head, its row and its tail; Cells is where a lend's cells lie, for the lend that reads and the lend that changes",
+        "crates/wz-session-core/src/session_tables/told.rs: ToldSlots and ToldSlotsMut reach the told sets in the slots; three told columns, three retraction columns, their reads of unwritten memory and ToldRows' drop are deleted",
+        "crates/wz-session-core/src/session_tables.rs: the tables' rows are SessionTableRows, each table's rows with their tail",
+        "crates/wz-capi-coop/src/tests/arena_host.rs: the slot steps and the state's size are read off a made session",
+        "deploy/fact_owners.json: Chunked is a placement of the subscribers and the publishers, as of the declarations",
+        "docs/size/steps/listener-face-at-open.md, docs/design/region-rows-at-fixed-offsets.md, deploy/size-steps: AO-told-tail"
+      ],
+      "verification_bullets": [
+        "wz-session-core library tests of the told sets, the slot map and the session tables, in the growable form with every declaration and the change of an entity, at a4c05c482c6: 469 passed",
+        "wz-capi-coop library tests of the first use, the open, the image's layout, the told sets, the replay, the declarations, the tables' rows and the congestion, in the form listen, group, replay-cache, host-pages, ticker, read-team, runtime-plan, app-transport, lookup-walk, udp-listen, auth-usrpwd, at 0f6a43a9e58: 260 passed, 4 ignored",
+        "clippy with warnings denied, exit 0: wz-session-core all features at a4c05c482c6; its default form and its heap form, wz-capi-coop default and all features, wz-capi-core default and wz-session-control with group at 0f6a43a9e58, which differs from a4c05c482c6 in a test and a register row alone",
+        "Images at 0f6a43a9e58 against main 640dc3a1101: nostd +32, pdef -32, api +0 bytes, RAM +0; ship not measured",
+        "At 1,000 faces, read off a made session of the test build: a slot of a key 48 to 184 bytes, of an entity 192 to 400, of a filter 168 to 312; the tables' state loses 109,888 bytes and the session's place ends 800 bytes earlier"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The pages a declaration dirties are not read again; the marks of the paths' tasks (link-tasks) are still written at the open. The images' +32 bytes in nostd are held to zero at the finished replacement."
+      ]
+    },
+    "Round 7676": {
+      "decision_summary": "Upstream's own tests over the cooperative engine were read by the hosted night alone. That night has no hour of its own: it begins when main has moved and a run is free, and none had begun for most of a day while main took dozens of landings. The postsubmit tier now asks the lane's six parts after a landing that moves what they read. A pass says only that no file of the suite did less than its row, so each unit brings back its report, where the count of each file stands.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: Z8c among the lanes of the set, and the report a unit of it leaves",
+        "docs/agent-reference.md: the lane named among them"
+      ],
+      "verification_bullets": [
+        "postsubmit_forms.py --selftest: 208 cases, exit 0; the static gates a branch runs before it lands: exit 0",
+        "the lane was not run on the fleet yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The six parts took 84 minutes of hosted machines in the last night: where the night of the fleet is planned by what moved, this lane is asked there and not at each landing"
+      ]
     }
   },
   "inventory_entries": {
