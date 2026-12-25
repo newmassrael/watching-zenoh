@@ -742,7 +742,7 @@ impl PutOverrides {
     /// What a put of an advanced publisher states: the encoding, the attachment and the timestamp.
     /// The source info is left out, being the publisher's number, which its subscribers order and
     /// recover by.
-    #[cfg(feature = "advanced")]
+    #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
     pub(crate) fn advanced(&self) -> wz_ext_pubsub::advanced_publisher::AdvancedPutOptions<'_> {
         wz_ext_pubsub::advanced_publisher::AdvancedPutOptions::lent(
             self.encoding
