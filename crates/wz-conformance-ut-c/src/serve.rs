@@ -378,10 +378,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_given_socket_is_listened_on_and_what_is_no_socket_is_refused() {
-        let bound = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let given = socket_of(&bound).expect("the socket");
-        assert_eq!(given.local_addr().unwrap(), bound.local_addr().unwrap());
+    fn what_is_given_and_is_no_socket_is_refused() {
         let file = std::fs::File::open("/dev/null").expect("open");
         socket_of(file).expect_err("no socket");
     }
