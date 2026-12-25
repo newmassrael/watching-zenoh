@@ -552,6 +552,7 @@ pub fn open_on_host_pages() -> Result<(), OpenRefused> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "clock-source")]
     use std::sync::atomic::AtomicBool;
 
     /// The slots of a log of `log` records and no clock.
