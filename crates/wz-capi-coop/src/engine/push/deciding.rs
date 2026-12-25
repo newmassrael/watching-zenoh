@@ -145,7 +145,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         if let Some(planned) = row.planned_put(key.keyexpr) {
                             let own = match put.by {
                                 PutBy::Bare(_, own) => {
-                                    own.levels.get().and_then(|levels| levels.plain_params())
+                                    own.levels.bits().and_then(QosLevels::plain_params_in)
                                 }
                                 _ => None,
                             };
@@ -196,7 +196,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let whole = brings.body.is_some() || !kept.is_some_and(|way| way.bodied);
                     let way = row
                         .filter(|_| whole)
-                        .and_then(|row| row.plain_params_by(brings.levels.get()));
+                        .and_then(|row| row.plain_params_by(brings.levels.bits()));
                     let Some(rides) = way else {
                         return PutGoes::Unsent(Answer::NotPlain);
                     };
