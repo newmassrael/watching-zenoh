@@ -1606,11 +1606,11 @@ impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
         wz_session_core::session_tables::SessionTables<super::CoopRows<Abi>, P>;
     type Queryable =
         <super::CoopRows<Abi> as wz_session_core::session_tables::RowCallbacks>::Queryable;
-    // The program's watches of what the peers declare (`decl_watch`) and, with `tracing-spans`,
-    // the spans of what a session that is no node registers (`routing_spans`) are the only
-    // observers this engine installs, each held in its row of an observer list; a build with
-    // neither holds none, so its observer lists are of a sink that cannot be made and hold nothing
-    // to drop or free.
+    // The program's watches of what the peers declare (`decl_watch`) are the only observers this
+    // engine installs, each held in its row of an observer list; a build with none holds none, so
+    // its observer lists are of a sink that cannot be made and hold nothing to drop or free. With
+    // `tracing-spans` the tables' own observer opens the spans of what a session that is no node
+    // registers (`routing_spans`).
     #[cfg(all(
         any(
             feature = "remote-declaration-watch",
