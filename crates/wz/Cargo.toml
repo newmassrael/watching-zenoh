@@ -52,7 +52,7 @@ workspace = true
 
 # Where a feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
-zenoh-transport-quic-datagram = "upstream: the forward to zenoh's own feature (`zenoh/Cargo.toml` @ `transport_quic_datagram = [\"zenoh-transport/transport_quic_datagram\"]`)"
+zenoh-transport-quic-datagram = "upstream: the forward to zenoh's own feature of its link of QUIC datagrams (`io/zenoh-link/src/lib.rs` @ `Cannot use unreliable QUIC without enabling the transport_quic_datagram feature`)"
 
 # How this crate's documentation is built, read by Layer C1bz (`scripts/lib/doc_feature_sets.py`).
 #
