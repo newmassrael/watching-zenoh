@@ -1247,8 +1247,9 @@ were read: `take_held`, the link's `receive`, the call of a unit, `walk_behind_f
 A Query has been left in the row's room and handed after the take since S2Q-9 and S2Q-14. A Response and a ResponseFinal
 are now left there too, as what they say (`ReplyAsk`, and the end's own view, which borrows the frame alone), the view they
 were read by let go of. What the body of a reply says is the one value a Push's delivery reads too (`LentBody`), which
-borrowed the view for three of its fields and borrows the frame alone now; the frames of a Push do not move by it. Three are still handed under their read, for what they say does not outlive it: a Put sent as slices,
-a Response that carries a timestamp stack, and a reply a group's member keys by its literal text.
+borrowed the view for three of its fields and borrows the frame alone now; the frames of a Push do not move by it. Three
+replies are still handed under their read, for what they say does not outlive it: a Put sent as slices, a Response that
+carries a timestamp stack, and a reply a group's member keys by its literal text.
 
 The room does not grow: a build refuses one where `ReplyAsk` is larger than `RequestAsk`. An open writes no page more.
 
