@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The demo's router joins a multicast group only where --multicast-locator names one
+'''
+changes = '''
+- wz-ap-demo: a router given no --multicast-locator joins no group; it used to join 224.0.0.225:7452, so two demo routers of one network routed each other's puts
+- --govern-multicast without --multicast-locator is refused by name; --multicast-qos and --multicast-max-sessions without it are told to reach nothing
+- four legs that leaned on the default state a group and port of their own
+- docs/z8-expected-coop.tsv: regions fail 125, liveliness fail 40, authentication pass 7, session pass 9, as the nightly on d930f3885dd read them; docs/design/tokio-engine-exit.md says the same
+'''
+verification = '''
+- asked_mcast_group_tests with router-multicast-faces: 2 passed; a default group turns the first red
+- the six legs wz_router_hat_multicast_ with --ignored, four at once: 6 passed
+- clippy of wz-ap-demo (default, router-multicast-faces, --all-features) and of wz-integration-tests, --all-targets: clean
+- eighteen static gates and land_preflight --tip exit 0
+'''
+carry = '''
+- regions: scenario7 order2 pubsub hears one sample twice at a peer; its cause is the next step
+- the demo's tokio router run goes with the row demo-router-modes
+'''
