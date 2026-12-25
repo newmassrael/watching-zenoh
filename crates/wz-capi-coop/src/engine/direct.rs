@@ -12888,8 +12888,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         read: Result<T, SessionClosed>,
     ) -> Result<T, SessionClosed> {
         #[cfg(wz_reads_out_beside)]
-        if super::reading_out::any() {
-            super::reading_out::turn_each(None);
+        if wz_runtime_coop::reading_out::any() {
+            wz_runtime_coop::reading_out::turn_each(None);
         }
         #[cfg(wz_leaders)]
         crate::atomic::fence(Ordering::SeqCst);
@@ -13020,7 +13020,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// Where the program's other sessions run on this thread, one that is open may be the peer, and
     /// ends its stream only as the program steps it: the links left reading are read by the other
-    /// sessions' reads from then on (`reading_out`), and this waits for none. The last session open
+    /// sessions' reads from then on (`wz_runtime_coop::reading_out`), and this waits for none. The last session open
     /// waits here for every one left so.
     ///
     /// Whether no row was left to a close under way (`Self::close_row`).
@@ -13055,7 +13055,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(wz_reads_out_beside)]
             if !beside {
-                super::reading_out::wait_for_all();
+                wz_runtime_coop::reading_out::wait_for_all();
             }
             whole
         }
@@ -13086,10 +13086,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (whole, reads)
     }
 
-    /// How long ago, in microseconds of the session's clock, it read `from_us`.
+    /// A turn of a session that stands closed: the time since its close is its clock's, or the waits
+    /// made where that stood still for them, as a time base the program moves does (`CloseClock`).
     #[cfg(wz_reads_out_beside)]
-    pub(super) fn us_since(&self, from_us: u64) -> u64 {
-        self.due.now_us().saturating_sub(from_us)
+    pub(super) fn read_out_standing(&self, waited_us: u64, waits: bool) -> bool {
+        let now_us = self.due.now_us();
+        let since_us = now_us.saturating_sub(self.reading_out.since_us());
+        self.read_out_round(since_us.max(waited_us), waits).1
     }
 
     /// A turn that reads the peer of `link` out (`SessionDatagramLink::read_out_turn`), its row's

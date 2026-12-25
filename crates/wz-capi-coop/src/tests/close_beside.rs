@@ -3,7 +3,7 @@
 
 //! The close of a session of a program of one thread that has another open, which may be the peer of
 //! one of its links: it waits for no peer, and each read of the other session reads the closed one's
-//! peers on until they ended (`crate::engine`'s `reading_out`). What a close did is counted in the
+//! peers on until they ended (`wz_runtime_coop::reading_out`). What a close did is counted in the
 //! waits its links made, never on a clock, over the simulated world, whose streams end as a host's
 //! TCP does here (`Sim::close_as_tcp`).
 

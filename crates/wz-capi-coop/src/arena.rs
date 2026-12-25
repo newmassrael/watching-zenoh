@@ -5545,7 +5545,7 @@ pub trait ArenaMemory: Sync {
     /// Whether a program uses its session's block again as the session's last holder lets go of it,
     /// told of the release by nothing else or promised it then: such a holder waits for the peers
     /// of a closed session's links, where any other leaves the session to the reads of the program's
-    /// other sessions (`engine::reading_out`). `false` unless the memory says so, by
+    /// other sessions (`wz_runtime_coop::reading_out`). `false` unless the memory says so, by
     /// [`goes_back_at_the_drop!`](crate::goes_back_at_the_drop).
     #[cfg(wz_reads_out_beside)]
     fn goes_back_at_the_drop(&self) -> bool {

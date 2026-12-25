@@ -313,12 +313,6 @@ use reach::ReachEngine;
 #[cfg(any(feature = "engine-rows", test))]
 pub use reach::{RowClaim, RowsRefused};
 
-// The closed sessions whose peers the other sessions of the same thread read out.
-#[cfg(wz_reads_out_beside)]
-mod reading_out;
-#[cfg(wz_reads_out_beside)]
-pub(crate) use reading_out::wait_for_all as wait_for_closing;
-
 mod ledger;
 use ledger::{Due, Ledger, Seen};
 
@@ -3414,9 +3408,9 @@ pub struct Session<
     /// before it marks the session closed (`closed`), which ends what the session reads.
     closing: AtomicBool,
     /// Where the session stands once closed, while the peers of its links are read to their ends by
-    /// the reads of the program's other sessions (`reading_out`).
+    /// the reads of the program's other sessions (`wz_runtime_coop::reading_out`).
     #[cfg(wz_reads_out_beside)]
-    reading_out: reading_out::ReadingOut,
+    reading_out: wz_runtime_coop::reading_out::ReadingOut,
     /// Whether the dial role's face came to what the open waits for: its link brought up past its
     /// replay's first turn, or its life at rest with no link (`direct::Session::look`). Written
     /// by the look that came to it, and read by the open after each of its reads.
@@ -16666,7 +16660,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).closed).write(CloseMark::new());
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             #[cfg(wz_reads_out_beside)]
-            reading_out::ReadingOut::init_at(
+            wz_runtime_coop::reading_out::ReadingOut::init_at(
                 NonNull::new_unchecked(addr_of_mut!((*at).reading_out)),
                 this,
             );

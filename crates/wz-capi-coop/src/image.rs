@@ -136,7 +136,7 @@ fn reserve_block(
     // The sessions whose links are still read to their peers' ends hold theirs until then.
     #[cfg(wz_reads_out_beside)]
     let reserved = match reserved {
-        None if crate::engine::wait_for_closing() => reserve(),
+        None if wz_runtime_coop::reading_out::wait_for_all() => reserve(),
         reserved => reserved,
     };
     #[cfg(not(wz_rows_late))]

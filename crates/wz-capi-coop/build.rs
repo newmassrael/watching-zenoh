@@ -531,7 +531,7 @@ fn main() {
     }
     // The peer of a link a session closes may be a session of the same thread, which reads and ends
     // its stream only as the program steps it: the close leaves its links to the other sessions'
-    // reads (`src/engine/reading_out.rs`). Only a session that listens takes another of its
+    // reads (`wz_runtime_coop::reading_out`). Only a session that listens takes another of its
     // program's as a peer over a stream.
     if !threads && set("CARGO_FEATURE_LISTEN") {
         println!("cargo:rustc-cfg=wz_reads_out_beside");
