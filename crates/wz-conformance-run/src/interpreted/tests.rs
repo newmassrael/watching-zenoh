@@ -253,8 +253,6 @@ struct Implementation {
     declared: Option<(u8, String)>,
     /// The id of the Request of each query it indicated, after the handle of the query.
     queries: Vec<(u8, u8)>,
-    /// Its last queryable's handle and key expression.
-    queryable: Option<(u8, String)>,
     /// Its gets, in the order it made them.
     gets: Vec<Get>,
     /// The sequence number of the last Frame or Fragment it took on each channel, the best-effort
@@ -863,9 +861,10 @@ impl Implementation {
 
     /// The handle of the queryable a Request on `key` reaches.
     fn reached(&self, key: &str) -> Option<u8> {
-        let (handle, on) = self.queryable.as_ref()?;
-        let reaches = self.matches(on, key) || self.fault == Fault::GivesUnmatched;
-        reaches.then_some(*handle)
+        let mut queryables = self.entities.iter().filter(|of| of.kind == QUERYABLE);
+        let last = queryables.next_back()?;
+        let reaches = self.matches(&last.key, key) || self.fault == Fault::GivesUnmatched;
+        reaches.then_some(last.handle)
     }
 
     /// The handle of the get a Response is of whose Request's id starts with the byte `id`.
@@ -1240,7 +1239,6 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         peer_takes: 0,
         declared: None,
         queries: Vec::new(),
-        queryable: None,
         gets: Vec::new(),
         taken: [0; 2],
         fragments: [Vec::new(), Vec::new()],
