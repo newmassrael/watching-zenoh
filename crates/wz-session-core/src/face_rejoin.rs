@@ -220,7 +220,7 @@ impl<C> RejoinPair<C> {
         // A start marker is read as the start it is, whatever the message under way, as zenoh reads
         // the markers first; under `drop` one past a gap goes with that message instead.
         let starts = frag.markers.is_some_and(|markers| markers.first)
-            && (frag.first_after_gap == FirstAfterGap::Restart || frag.follows || !holds);
+            && (frag.first_after_gap.restarts() || frag.follows || !holds);
         let mut superseded = None;
         if starts {
             if holds {
@@ -843,6 +843,10 @@ mod tests {
     #[test]
     fn a_start_marker_past_a_gap_drops_or_restarts_as_the_policy_says() {
         for policy in [FirstAfterGap::Drop, FirstAfterGap::Restart] {
+            // A build whose policy admits no `drop` has none of its code.
+            if policy == FirstAfterGap::Drop && policy.restarts() {
+                continue;
+            }
             let mut table = Table::<3>::new();
             let cells = table.cells();
             let mut face = Face::new(LentStaging::over(&cells, 2));
