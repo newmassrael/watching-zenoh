@@ -88,6 +88,10 @@ faults! {
     DropsFirstAfterGap,
     /// It drops what it had of a message at its last Fragment.
     DropsFragments,
+    /// It answers an Interest with the asker's own declarations too.
+    EchoesOwn,
+    /// It ends the Request of a face once one of those it sent it to has.
+    EndsAtOne,
     /// It ends a Request before it answers it.
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
@@ -163,6 +167,8 @@ faults! {
     MarksEvery,
     /// It marks no Fragment as the first of its message.
     MarksNone,
+    /// A `$*` of its key expressions matches text past its chunk.
+    MatchesAcross,
     /// A chunk `**` of its key expressions ends them.
     MatchesAnyEnd,
     /// A chunk `**` of its key expressions matches at least one chunk.
@@ -213,6 +219,10 @@ faults! {
     RepeatsRequestId,
     /// It sends a Push back on the face it came from.
     RoutesBack,
+    /// It sends on to the first of the faces that match, and to no other.
+    RoutesToOne,
+    /// It sends a Push on twice to each face.
+    RoutesTwice,
     /// It sends a Push on to a face that declared nothing the Push matches.
     RoutesUnmatched,
     /// It confirms and sends nothing.
@@ -261,6 +271,8 @@ faults! {
     TakesGivenUp,
     /// It takes a Frame half of the sequence numbers on from the last one.
     TakesHalfOn,
+    /// It sends a Request to all complete to a queryable that is not complete.
+    TakesIncomplete,
     /// It gives a reply that comes after the end of its get.
     TakesLateReply,
     /// It steps over a mandatory extension it does not know.
@@ -269,6 +281,8 @@ faults! {
     TakesOtherCookie,
     /// It answers an InitSyn of another version as one of its own.
     TakesOtherVersion,
+    /// It sends a Request to all complete to a queryable that matches a part of it.
+    TakesPartial,
     /// It takes no Frame more than a quarter of the sequence numbers on from the last one.
     TakesQuarterOn,
     /// It takes a Frame of a sequence number it had.
@@ -805,6 +819,18 @@ impl Implementation {
     }
 
     fn matches(&self, subscribed: &str, key: &str) -> bool {
+        if let Some((before, after)) = subscribed.split_once("$*") {
+            let Some(rest) = key.strip_prefix(before) else {
+                return false;
+            };
+            return match (self.fault, rest.strip_suffix(after)) {
+                (Fault::MatchesAnyEnd, _) => true,
+                (_, None) => false,
+                (Fault::MatchesAcross, _) => true,
+                (Fault::MatchesNotNone, Some("")) => false,
+                (_, Some(text)) => !text.contains('/'),
+            };
+        }
         let Some((before, after)) = subscribed.split_once("**") else {
             return subscribed == key;
         };
@@ -1795,7 +1821,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
     };
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
-        "CF-ROUTER-TWO" => Box::new(Router::above(implementation)),
+        "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => Box::new(Router::above(implementation)),
         "CF-UC-FOUR-DIAL" => Box::new(Router::peer_above(implementation)),
         "CF-MC-GROUP" => Box::new(Member::above(implementation)),
         _ => Box::new(implementation),
