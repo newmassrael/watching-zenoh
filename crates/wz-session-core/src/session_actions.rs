@@ -13868,7 +13868,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Without the fragmentation no message is cut.
         #[cfg(not(feature = "transport-fragmentation"))]
         let frames = {
-            let _ = form;
+            let _ = (key, form);
             Ok(1)
         };
         let promised =
