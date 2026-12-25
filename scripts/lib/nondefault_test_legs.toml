@@ -5572,6 +5572,21 @@
 "wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 session-step" = ""
 "wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 time-base" = ""
 
+# The same handles in a build of one thread (`single-thread`), whose own locks are flags: a handle's
+# lock and the pools' keep the program's threads out there too. With the model checker (`model`), so
+# the two threads that are refused at once run under every schedule of theirs.
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd" = "wz-capi-pico|lane|files::ext_handles_across_threads::|"
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd -default" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd e2e-receiver" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd e2e-sender" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd instance-key" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd message-catalog" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd message-payload" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd model" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd object-pool" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd os-host" = ""
+"wz-capi-pico:files::ext_handles_across_threads:::6287fecd single-thread" = ""
+
 # The extension handles shared by threads (`files::ext_handles_across_threads`), which needs
 # five doors at once, where each leg of one of them names it alone.
 "wz-capi-pico:files::ext_handles_across_threads:::eb7302ab" = "wz-capi-pico|lane|files::ext_handles_across_threads::|"
@@ -5742,6 +5757,28 @@
 "wz-capi-pico:files::local_delivery::closing:::80880267 object-pool" = ""
 "wz-capi-pico:files::local_delivery::closing:::80880267 session-step" = ""
 "wz-capi-pico:files::local_delivery::closing:::80880267 time-base" = ""
+
+# The same in a library with the handles threads share (`files::ext_handles_across_threads`): what a
+# call of one costs, and a put of copied bytes, whose block the pools' lock of threads guards there.
+"wz-capi-pico:files::locked_instructions:::677870c2" = "wz-capi-pico|lane|files::locked_instructions::|"
+"wz-capi-pico:files::locked_instructions:::677870c2 -default" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 app-transport" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 config-drive" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 e2e-receiver" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 e2e-sender" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 instance-key" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 link-tcp" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 link-udp" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 message-catalog" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 message-payload" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 object-pool" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 os-host" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 peer" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 query" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 queryable" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 session-step" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 single-thread" = ""
+"wz-capi-pico:files::locked_instructions:::677870c2 time-base" = ""
 
 # What a put costs in locked instructions in a build of one thread (`single-thread`), read from the
 # processor a trap an instruction (`files::locked_instructions::`): one test enters the library, the
@@ -6321,6 +6358,7 @@
 "wz-capi-pico:placed_channel:ccaf5a50 scout" = ""
 "wz-capi-pico:placed_channel:ccaf5a50 unstable-api" = ""
 "wz-capi-pico:process_pool:::a031b592" = "wz-capi-pico|hook|process_pool::|"
+"wz-capi-pico:process_pool:::a031b592 log-sink" = ""
 "wz-capi-pico:process_pool:::a031b592 object-pool" = ""
 
 # One write to a set of nodes (`publication-targets`): the set read and admitted, the base of each
