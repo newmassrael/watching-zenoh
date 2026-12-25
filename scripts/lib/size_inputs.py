@@ -21,7 +21,8 @@ projection (`derive_inputs.Projection`), whose tree holds
 - of every other Rust source below `crates`, one that does not compile, `UNREAD`: cargo looks every
   member's targets up by their presence, and a build that reaches one that was left out fails there
   by name and gives no image;
-- every manifest, lock and cargo configuration;
+- every manifest, lock and cargo configuration, and every other file below `crates`: what resolves an
+  image's configuration reads some of them, and few landings move one;
 - of the modules of scripts/lib, those `PROGRAMS` import;
 - of the rest, all but `LEFT_OUT`, whose files are not there: a program that reads one fails.
 
@@ -58,7 +59,7 @@ LIB = "scripts/lib/"
 #: scripts of the CI and of the landing.
 LEFT_OUT = git_tree.Declaration((
     "deploy/size-steps/**", "deploy/size_register.toml", "deploy/test-sets/**", "deploy/hosted-read/**",
-    "deploy/fact_owners.json", "deploy/ssot_census.toml", "deploy/gate-landings.toml", "deploy/fixtures/**",
+    "deploy/fact_owners.json", "deploy/ssot_census.toml", "deploy/gate-landings.toml",
     "deploy/neutral-basis-owed.toml", "deploy/stack_call_contracts.json", "deploy/capi-pico-differential/**",
     "scripts/run-ci.sh", "scripts/land.sh", "scripts/postsubmit.sh", "scripts/verify.sh", "scripts/wz-verify.sh",
     "scripts/file-round.sh", "scripts/size-verdict.sh",
@@ -99,8 +100,7 @@ def project(tree: git_tree.GitTree) -> derive_inputs.Projection:
         if entry.mode in derive_inputs.KEPT_MODES or path in builds or lane_graph.graph_file(path):
             entries[path] = entry
         elif path.startswith("crates/"):
-            if path.endswith(".rs"):
-                entries[path] = git_tree.Entry(entry.mode, "blob", unread)
+            entries[path] = git_tree.Entry(entry.mode, "blob", unread) if path.endswith(".rs") else entry
         elif path.startswith(LIB) and posixpath.dirname(path) + "/" == LIB and path.endswith(".py"):
             if path in programs:
                 entries[path] = entry
@@ -139,7 +139,7 @@ def selftest() -> int:
         "crates/a/src/proof.rs": "fn p() {}\n",
         "crates/b/Cargo.toml": package("b"),
         "crates/b/src/lib.rs": "fn b() {}\n",
-        "crates/b/NOTES.md": "of b\n",
+        "crates/b/DEFAULT.json5": "{}\n",
         "scripts/lib/capability_cost_gate.py": "def late():\n    import reached\n",
         "scripts/lib/reached.py": "ONE = 1\n",
         "scripts/lib/other.py": "TWO = 2\n",
@@ -158,15 +158,14 @@ def selftest() -> int:
            {p for p, oid in held.items() if oid == git_tree.blob_id(UNREAD)}
            == {"crates/pico/tests/doors.rs", "crates/a/src/proof.rs", "crates/b/src/lib.rs"}, held)
     expect("what no build reads is not there",
-           set(base) - set(held) == {"crates/b/NOTES.md", "scripts/lib/other.py", "deploy/size-steps/register/s.toml"},
+           set(base) - set(held) == {"scripts/lib/other.py", "deploy/size-steps/register/s.toml"},
            set(base) - set(held))
     # Red if a change of what no image is built from is a product of its own.
-    for path in ("crates/pico/tests/doors.rs", "crates/a/src/proof.rs", "crates/b/src/lib.rs", "crates/b/NOTES.md",
-                 "scripts/lib/other.py", "deploy/size-steps/register/s.toml"):
+    for path in ("crates/pico/tests/doors.rs", "crates/a/src/proof.rs", "crates/b/src/lib.rs", "scripts/lib/other.py", "deploy/size-steps/register/s.toml"):
         expect(f"a change of {path} is no other product", of({path: base[path] + "\n"}).tree == whole.tree)
     # Red if an image is taken for another's: what it is built from moved.
     for path in ("Cargo.toml", "Cargo.lock", "crates/pico/src/lib.rs", "crates/a/src/lib.rs", "crates/a/src/kept.rs",
-                 "crates/b/Cargo.toml", "scripts/lib/capability_cost_gate.py", "scripts/lib/reached.py",
+                 "crates/b/Cargo.toml", "crates/b/DEFAULT.json5", "scripts/lib/capability_cost_gate.py", "scripts/lib/reached.py",
                  "scripts/provision-kconfiglib.sh", "deploy/wz-config.toml"):
         expect(f"a change of {path} is another product", of({path: base[path] + "\n"}).tree != whole.tree)
     expect("a target of a package no image links is another product: cargo looks for it",
