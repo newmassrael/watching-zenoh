@@ -384,7 +384,7 @@ def git_lines(root: Path, *args: str) -> list[str]:
     return [line for line in result.stdout.split("\n") if line]
 
 
-def read_file(root: Path, rel: str) -> str | None:
+def read_tracked(rel: str, root: Path = REPO_ROOT) -> str | None:
     path = root / rel
     return path.read_text(encoding="utf-8") if path.is_file() else None
 
@@ -441,7 +441,7 @@ class Checkout:
 
 def checkout_at(root: Path) -> Checkout:
     return Checkout(root, git_lines(root, "ls-files", "-s"), git_lines(root, "diff", "--name-only"),
-                    lambda rel: read_file(root, rel))
+                    lambda rel: read_tracked(rel, root))
 
 
 def run_arms(arms: list[Arm], run: Callable[[Arm], tuple[int, str]]) -> dict[Arm, Ran]:
@@ -968,7 +968,7 @@ def selftest() -> int:
     # The two changes of 2026-12-12, on this tree's own declarations. Red while the module that
     # judged each declares nothing of what it reads.
     modules = lib_modules_on_disk()
-    on_disk = {rel: read_file(REPO_ROOT, rel) for rel in [*modules, "scripts/wz-verify.sh", "scripts/run-ci.sh"]}
+    on_disk = {rel: read_tracked(rel) for rel in [*modules, "scripts/wz-verify.sh", "scripts/run-ci.sh"]}
     for name, changed, arm in INCIDENTS:
         got = [(a.module, a.arm) for a in selection(list(changed), on_disk.get, modules)]
         expect(f"{name} selects {arm[0]} {arm[1]}", arm in got, got)
