@@ -13098,7 +13098,7 @@ fn a_facts_word_reads_back_the_levels_and_the_encoding_it_is_made_of() {
 /// reads, asked only for a packed id that says it has one; a delete carries no encoding and asks
 /// for no schema. Turned red by a `FilterFacts::options` that leaves the levels off, lays the
 /// encoding on a delete, or reads the schema of an encoding that has none.
-#[cfg(feature = "pubsub-encoding")]
+#[cfg(all(feature = "alloc", feature = "pubsub-encoding"))]
 #[test]
 fn a_facts_options_are_the_levels_and_the_encoding_it_keeps() {
     use crate::publish_options::QosLevels;
@@ -13141,7 +13141,7 @@ fn a_facts_options_are_the_levels_and_the_encoding_it_keeps() {
 /// a put that carries none, the caller's kept, and none on a delete. Turned red by a
 /// `FilterFacts::lay_word` that lays the encoding over the caller's or on a delete, or leaves the
 /// levels off.
-#[cfg(feature = "pubsub-encoding")]
+#[cfg(all(feature = "alloc", feature = "pubsub-encoding"))]
 #[test]
 fn a_facts_word_is_laid_under_what_a_put_brings() {
     use crate::publish_options::{PublishOptions, QosLevels};
