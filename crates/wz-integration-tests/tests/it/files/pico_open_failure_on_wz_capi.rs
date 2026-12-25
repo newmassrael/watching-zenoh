@@ -240,8 +240,8 @@ fn an_unresolved_host_is_a_failed_open_a_later_try_may_change() {
     }
 }
 
-/// `z_scout` on a locator no scout can ask on, one of a unicast scheme, one that does not read
-/// as a locator and one that names an interface the host has not, asks nobody: wz refuses it, `_Z_ERR_CONFIG_LOCATOR_INVALID`, and the real library
+/// `z_scout` on a locator no scout can ask on, one of a unicast scheme and one that does not read
+/// as a locator, asks nobody: wz refuses it, `_Z_ERR_CONFIG_LOCATOR_INVALID`, and the real library
 /// answers `Z_OK` whatever its scout did, the cell `z_scout 0 scene-locator-it-cannot-ask-on`.
 /// Turned red by a wz that says such a scout was triggered.
 // wz-proves: api-compat-pico pico->wz partial
@@ -250,11 +250,7 @@ fn an_unresolved_host_is_a_failed_open_a_later_try_may_change() {
 fn a_scout_on_a_locator_it_cannot_ask_on_is_refused_by_wz_alone() {
     let dir = tempfile::tempdir().expect("tempdir for the probe");
     let (real, wz) = probes(dir.path());
-    for locator in [
-        "tcp/127.0.0.1:7447",
-        "not a locator",
-        "udp/224.0.0.224:7446#iface=wz-none",
-    ] {
+    for locator in ["tcp/127.0.0.1:7447", "not a locator"] {
         let code = |exe| {
             let endpoints = [locator.to_owned()];
             (locator, open_code(exe, "z_scout", "locator", &endpoints))
@@ -277,7 +273,9 @@ fn a_scout_on_a_locator_it_cannot_ask_on_is_refused_by_wz_alone() {
 
 /// `z_scout` of every interface on a host that has none up asks nobody: wz answers
 /// `_Z_ERR_TRANSPORT_OPEN_FAILED`, which zenoh-pico's own scout answers inside and its door drops,
-/// so the real library answers `Z_OK`, the cell `z_scout 0 scene-no-interface-to-ask-by`. The host
+/// so the real library answers `Z_OK`, the cell `z_scout 0 scene-no-interface-to-ask-by`. One whose
+/// locator names an interface the host has not is refused for its locator,
+/// `_Z_ERR_CONFIG_LOCATOR_INVALID`, the cell `z_scout 0 scene-interface-the-host-has-not`. The host
 /// is a network stack of the probe's own, made inside the test's, whose loopback is down. Turned
 /// red by a wz that says such a scout was triggered.
 // wz-proves: api-compat-pico pico->wz partial
@@ -297,11 +295,11 @@ fn a_scout_of_a_host_with_no_interface_is_refused_by_wz_alone() {
     }
     let dir = tempfile::tempdir().expect("tempdir for the probe");
     let (real, wz) = probes(dir.path());
-    let code = |exe: &Path| {
+    let code = |exe: &Path, locator: &str| {
         let out = Command::new("unshare")
             .arg("--net")
             .arg(exe)
-            .args(["z_scout", "locator", "udp/224.0.0.224:7446"])
+            .args(["z_scout", "locator", locator])
             .output_bounded()
             .unwrap_or_else(|e| panic!("cannot run {} in a stack: {e}", exe.display()));
         String::from_utf8_lossy(&out.stdout).into_owned()
@@ -309,12 +307,25 @@ fn a_scout_of_a_host_with_no_interface_is_refused_by_wz_alone() {
     each_its_own(
         &[JudgedCell::named("z_scout 0 scene-no-interface-to-ask-by")],
         Answer {
-            said: code(&real),
+            said: code(&real, "udp/224.0.0.224:7446"),
             own: "rc=0\n".to_owned(),
         },
         Answer {
-            said: code(&wz),
+            said: code(&wz, "udp/224.0.0.224:7446"),
             own: "rc=-102\n".to_owned(),
+        },
+    );
+    each_its_own(
+        &[JudgedCell::named(
+            "z_scout 0 scene-interface-the-host-has-not",
+        )],
+        Answer {
+            said: code(&real, "udp/224.0.0.224:7446#iface=wz-none"),
+            own: "rc=0\n".to_owned(),
+        },
+        Answer {
+            said: code(&wz, "udp/224.0.0.224:7446#iface=wz-none"),
+            own: "rc=-91\n".to_owned(),
         },
     );
 }

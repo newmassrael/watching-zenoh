@@ -229,7 +229,8 @@ pub const Z_ERR_TRANSPORT_NOT_AVAILABLE: ZResult = code(ResultKind::NoTransport)
 
 /// Open-debt item 911 (found on the way) — a `z_open` whose listen or connect link could not be
 /// opened, and a `z_scout` of a host with no interface to ask by. Matches pico
-/// `_Z_ERR_TRANSPORT_OPEN_FAILED` (`utils/result.h`), which its link answers when the link it took does not open (`vendor/zenoh-pico/src/link/link.c` @
+/// `_Z_ERR_TRANSPORT_OPEN_FAILED` (`utils/result.h`), which its link answers when the link it took
+/// does not open (`vendor/zenoh-pico/src/link/link.c` @
 /// `ret = _Z_ERR_TRANSPORT_OPEN_FAILED;`; MEASURED on the real library: a listen on a port held
 /// elsewhere, a client connect to a port nobody listens on).
 pub const Z_ERR_TRANSPORT_OPEN_FAILED: ZResult = code(ResultKind::OpenFailed);
