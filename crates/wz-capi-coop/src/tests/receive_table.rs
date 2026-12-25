@@ -469,8 +469,8 @@ fn an_init_ack_wider_than_the_offer_is_dropped_under_ignore() {
 }
 
 /// An open whose handshake this end ended for what the peer answered is over at once, told which
-/// answer it refused: the same node would answer a second dial the same, so the open does not wait out its
-/// retry, as zenoh-pico's open tries no locator again that answered so
+/// answer it refused: the same node would answer a second dial the same, so the open does not wait
+/// out its retry, as zenoh-pico's open tries no locator again that answered so
 /// (`vendor/zenoh-pico/src/transport/manager.c` @
 /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`). The CONTROL is an endpoint no
 /// node listens at, which the same open dials until its retry is over. Turned red by a handshake
