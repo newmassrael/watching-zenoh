@@ -1081,7 +1081,7 @@ const CHANNEL_DEFAULTS: crate::option_defaults::Defaults = crate::option_default
 );
 
 /// The defaults of a channel's options: the places of the largest blocks the build's arena admits
-/// ([`DEFAULT_CAPACITY`]), refusing when full, no bound in bytes.
+/// (`DEFAULT_CAPACITY`), refusing when full, no bound in bytes.
 ///
 /// # Safety
 /// `options` is null or a sized options struct the program wrote (`crate::sized_options`).

@@ -23,6 +23,11 @@
 //   - cross + WZ_LWIP_PORT set:   real build, deploy-supplied port (R311az-3b)
 //   - cross + WZ_LWIP_PORT unset: stub (empty bindings, no liblwip.a) (R311az-3a)
 
+// `wz_script_alone` is no build's: `scripts/lib/leg_forms.py` compiles this script with it, by rustc
+// and without the build dependencies, to ask which cfgs a form sets. Only what needs a build
+// dependency, and states no cfg, stands under its absence.
+#![allow(unexpected_cfgs)]
+
 use std::env;
 use std::path::PathBuf;
 
@@ -76,7 +81,17 @@ fn main() {
         return;
     }
 
-    // ─── Real path: host build OR cross + WZ_LWIP_PORT supplied ───
+    // R311az-3b-ii — propagate real-build mode to dependents. See the
+    // stub branch above for the rationale; same metadata key, value
+    // `=1` so direct dependents flip `lwip_real_build` on.
+    println!("cargo:lwip_real_build=1");
+    #[cfg(not(wz_script_alone))]
+    real_build(&target, is_cross_bare_metal, wz_lwip_port);
+}
+
+/// The real path: a host build, or a cross build with `WZ_LWIP_PORT` supplied.
+#[cfg(not(wz_script_alone))]
+fn real_build(target: &str, is_cross_bare_metal: bool, wz_lwip_port: Option<String>) {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let lwip_root = manifest_dir
         .join("../../vendor/lwip")
@@ -472,9 +487,4 @@ fn main() {
     // in this build's `output` file, which Layer G reads beside its verdict.
     let libclang = bindgen::clang_version().full;
     println!("wz-libclang: {libclang}");
-
-    // R311az-3b-ii — propagate real-build mode to dependents. See the
-    // stub branch above for the rationale; same metadata key, value
-    // `=1` so direct dependents flip `lwip_real_build` on.
-    println!("cargo:lwip_real_build=1");
 }

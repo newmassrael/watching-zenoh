@@ -4,6 +4,11 @@
 //! The build's conformance digest and the cfgs of its forms. The artifact a C program links, and
 //! its SONAME, are `wz-capi-pico-lib`'s.
 
+// `wz_script_alone` is no build's: `scripts/lib/leg_forms.py` compiles this script with it, by rustc
+// and without the build dependencies, to ask which cfgs a form sets. Only what needs a build
+// dependency, and states no cfg, stands under its absence.
+#![allow(unexpected_cfgs)]
+
 /// The cooperative engine's metadata saying whether it keeps the process's table of engines.
 const ENGINE_ROWS: &str = "DEP_WZ_CAPI_COOP_ENGINE_ROWS";
 
@@ -55,6 +60,7 @@ const ADDITIONAL_READS_SIZED: [&str; 6] = [
 fn main() {
     // The conformance digest of this build, read from the configuration it was built with, which
     // `zext_conformance_digest` hands out (`src/conformance.rs`).
+    #[cfg(not(wz_script_alone))]
     wz_conformance_build::emit("pico");
     // The features of the build by name, for the test that reads the headers a program of this
     // build compiles against (`src/owned_rows.rs`): a feature's variable is its name in capitals.
