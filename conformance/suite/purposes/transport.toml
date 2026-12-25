@@ -85,7 +85,7 @@ configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established between the implementation and the LT, and the UT has declared a subscriber on a/b."
 when = "The LT writes, as one batch with its two length bytes, a Frame holding two Pushes on a/b, and splits the batch's bytes over two writes at a point inside the second Push."
-then = "The UT indicates two samples, in the order the Frame holds them."
+then = "The UT indicates two samples, in the order the Frame holds them, and next that of a Push the LT sends in a batch of its own."
 
 [[purpose]]
 id = "TP-BATCH-2"

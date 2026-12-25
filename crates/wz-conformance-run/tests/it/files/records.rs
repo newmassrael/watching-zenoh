@@ -36,7 +36,7 @@ macro_rules! records {
 const RECORDS: &[(&str, &str, Verdict, &str)] = records![
     "zenoh-pico":
         "TP-CLOSE-1" Fail, "TP-CLOSE-2" Pass,
-        "TP-OPEN-2" Fail, "TP-INT-1" Fail,
+        "TP-OPEN-2" Fail, "TP-INT-1" Fail, "TP-BATCH-1" Pass,
         "TP-INIT-1" Pass, "TP-INIT-2" Pass, "TP-INIT-3" Fail, "TP-OPEN-1" Pass, "TP-EXT-1" Pass,
         "TP-EXT-2" Pass, "TP-BATCH-2" Pass, "TP-SN-1" Pass, "TP-FRAG-1" Pass, "TP-PUSH-1" Pass,
         "TP-PUSH-2" Pass, "TP-DECL-1" Pass, "TP-DECL-2" Pass, "TP-REQ-1" Pass, "TP-REQ-2" Pass,
@@ -44,6 +44,7 @@ const RECORDS: &[(&str, &str, Verdict, &str)] = records![
     "wz-zenoh-c":
         "TP-CLOSE-1" Pass, "TP-CLOSE-2" Pass,
         "TP-OPEN-2" Pass, "TP-INT-1" Pass, "TP-ROUTE-1" Pass, "TP-ROUTE-2" Pass,
+        "TP-BATCH-1" Pass,
         "TP-INIT-1" Pass, "TP-INIT-2" Pass, "TP-INIT-3" Pass, "TP-OPEN-1" Pass, "TP-EXT-1" Pass,
         "TP-EXT-2" Pass, "TP-BATCH-2" Pass, "TP-SN-1" Pass, "TP-FRAG-1" Pass, "TP-PUSH-1" Pass,
         "TP-PUSH-2" Pass, "TP-DECL-1" Pass, "TP-DECL-2" Pass, "TP-REQ-1" Pass, "TP-REQ-2" Pass,

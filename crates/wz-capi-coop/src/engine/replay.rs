@@ -3885,6 +3885,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// was offered to every face as one an operation declares (`Replays::tell_made_faces`), the
     /// link of that face alone not lent. The marks are let go of between, each peer having been
     /// told the entity already.
+    // Read by `tests::congestion::stalled_link` alone, so compiled where that module is.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "threads",
+        wz_held_waits,
+        not(wz_in_place)
+    ))]
     pub(crate) fn owed_where_not_lent(
         &self,
         row: wz_capi_port::EntityRow,

@@ -14,7 +14,7 @@ use wz_conformance_lt::clock::instant_of;
 
 use crate::catalog::tests::{environment, pics};
 use crate::catalog::{cases, prepare};
-use crate::{At, Cancel, Clock, Outcome, Over, Pics, PicsAnswer, Record, Verdict};
+use crate::{At, Cancel, Clock, ComponentEnd, Outcome, Over, Pics, PicsAnswer, Record, Verdict};
 
 use super::*;
 
@@ -69,6 +69,10 @@ enum Fault {
     TakesRepeated,
     /// It leaves the last Fragment out of the message its Fragments carry.
     CutsFragments,
+    /// It takes what the first write of a batch held for the whole batch.
+    TakesFirstWrite,
+    /// It gives the messages of a Frame from the last to the first.
+    GivesLastFirst,
     /// It drops what it had of a message at its last Fragment.
     DropsFragments,
     /// A chunk `**` of its key expressions matches at least one chunk.
@@ -162,6 +166,8 @@ struct Implementation {
     fragments: Vec<u8>,
     /// The key expression and the payload of the last put, not sent yet, of one that closes over it.
     staged: Option<(String, Vec<u8>)>,
+    /// The octets the first write of the next batch holds, where it leaves as two.
+    first_write: Option<usize>,
 }
 
 const ZID: [u8; 4] = [1, 2, 3, 4];
@@ -320,6 +326,40 @@ impl Implementation {
         self.frames(now, &message);
         if self.fault == Fault::AnswersTwice {
             self.frames(now, &message);
+        }
+    }
+
+    /// The octets of the first of the Pushes on a key written whole that `messages` holds.
+    fn length_of_push(messages: &[u8]) -> usize {
+        let body = 3 + usize::from(messages[2]);
+        let payload = messages[body + 1];
+        assert!(payload < 0x80, "a payload of a one-byte length");
+        body + 2 + usize::from(payload)
+    }
+
+    /// Takes the Frame of two Pushes `messages`, whose batch must have left as two writes, the
+    /// first of which ended inside the second Push.
+    fn takes_two(&mut self, messages: &[u8], now: Instant) {
+        // The batch's length and the Frame's header and number.
+        const BEFORE: usize = 4;
+        let first = self.first_write.take().expect("a batch in two writes");
+        let second = Self::length_of_push(messages);
+        assert_eq!(
+            second + Self::length_of_push(&messages[second..]),
+            messages.len()
+        );
+        assert!((BEFORE + second + 1..BEFORE + messages.len()).contains(&first));
+        let (one, other) = messages.split_at(second);
+        match self.fault {
+            Fault::TakesFirstWrite => self.takes(one, now),
+            Fault::GivesLastFirst => {
+                self.takes(other, now);
+                self.takes(one, now);
+            }
+            _ => {
+                self.takes(one, now);
+                self.takes(other, now);
+            }
         }
     }
 
@@ -671,6 +711,10 @@ impl Implementation {
             FRAME | FRAGMENT if message[1] == self.taken && self.fault != Fault::TakesRepeated => {
                 return;
             }
+            FRAME if self.first_write.is_some() => {
+                self.taken = message[1];
+                return self.takes_two(&message[2..], now);
+            }
             FRAME => {
                 self.taken = message[1];
                 return self.takes(&message[2..], now);
@@ -749,8 +793,17 @@ fn text(text: &str) -> Vec<u8> {
 
 impl SystemAdapter for Implementation {
     fn send(&mut self, system_port: &str, crossing: &Crossing, now: Instant) {
-        let Crossing::Octets { octets, .. } = crossing else {
-            panic!("a message of a codec crosses as its octets");
+        let octets = match crossing {
+            Crossing::Octets { octets, .. } => octets,
+            Crossing::Value(message) => {
+                assert_eq!(
+                    system_port, "ac",
+                    "a message of a codec crosses as its octets"
+                );
+                let split = (control::control("ac".to_string()).split_of)(message);
+                self.first_write = Some(usize::from(split.expect("a split").first_octets));
+                return;
+            }
         };
         match system_port {
             "ut" => self.told(octets, now),
@@ -817,6 +870,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         taken: 0,
         fragments: Vec::new(),
         staged: None,
+        first_write: None,
     };
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
@@ -909,6 +963,20 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
         &[
             (Fault::None, Verdict::Pass),
             (Fault::TakesMandatory, Verdict::Fail),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-BATCH-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::TakesFirstWrite, Verdict::Fail),
+            (Fault::GivesLastFirst, Verdict::Fail),
+            (Fault::GivesTwice, Verdict::Fail),
+            (Fault::GivesNoSample, Verdict::Fail),
+            (Fault::MakesNoEntity, Verdict::Inconclusive),
+            (Fault::LosesObservations, Verdict::Inconclusive),
             (Fault::Silent, Verdict::Inconclusive),
             (Fault::NoUpperTester, Verdict::Inconclusive),
         ],
@@ -1185,6 +1253,69 @@ fn a_run_asks_the_upper_tester_to_reset_before_it_ends() {
     }
 }
 
+/// `crate::execute` holds a send that has no link yet against the test system.
+#[test]
+fn a_case_sends_on_a_link_it_does_not_dial_once_something_arrived_on_it() {
+    let mut sent_on = 0;
+    for (id, faults) in VERDICTS {
+        let prepared = prepared(id);
+        let links = prepared.links().iter();
+        let accepted = links.filter(|link| link.end == ComponentEnd::Accepts);
+        // A component names its port as the configuration names the link's.
+        let accepted: Vec<&str> = accepted.map(|link| link.name.as_str()).collect();
+        for (fault, _) in *faults {
+            let result = run(id, *fault);
+            for link in &accepted {
+                let mut heard = false;
+                for record in &result.records {
+                    match &record.event {
+                        TestLogEvent::MessageDetected { port, .. } if port == link => heard = true,
+                        TestLogEvent::MessageSent { port, .. } if port == link => {
+                            assert!(heard, "{id} {fault:?}: {link}");
+                            sent_on += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    assert!(sent_on > 0, "a case sends on a link it accepts");
+}
+
+#[test]
+fn a_link_has_the_control_port_of_its_component() {
+    let control = |id: &str| {
+        let case = executable(&prepared(id)).unwrap();
+        let control = case.links[0].control.as_ref();
+        control.map(|control| control.port.clone())
+    };
+    assert_eq!(control("TP-BATCH-1").as_deref(), Some("ac"));
+    assert_eq!(control("TP-SN-1"), None);
+}
+
+#[test]
+fn a_control_port_that_does_not_say_its_link_is_refused() {
+    const PATH: &str = "ats/configurations/tp_batch_1_configuration.scxml";
+    let (_, committed) = DOCUMENTS.iter().find(|(path, _)| *path == PATH).unwrap();
+    // The component has one port more, of the type `of`.
+    let beside = |of: &str| {
+        let port = r#"<sce:system-port id="ac" type="AcPort"/>"#;
+        let map = r#"<sce:map component="mtc" port="ac" system-port="ac"/>"#;
+        assert!(committed.contains(port) && committed.contains(map));
+        let other = format!(r#"{port}<sce:system-port id="other" type="{of}"/>"#);
+        let mapped = format!(r#"{map}<sce:map component="mtc" port="other" system-port="other"/>"#);
+        let text = committed.replace(port, &other).replace(map, &mapped);
+        let source = Source::parse(PATH, text.leak(), "test-configuration").unwrap();
+        Setting::read(&source).unwrap().control_of("link")
+    };
+    for of in ["AcPort", "WirePort"] {
+        let refused = beside(of).err().expect("a refusal");
+        assert!(refused.contains("not one link"), "{of}: {refused}");
+    }
+    assert!(beside("TmpPort").unwrap().is_some());
+}
+
 #[test]
 fn an_id_of_a_request_past_the_agreed_resolution_fails() {
     let mut pics = pics("pico");
@@ -1284,6 +1415,17 @@ fn a_message_of_a_record_is_a_codec_s_octets() {
         refused.reason().contains("recorded as its octets"),
         "{refused}"
     );
+    assert!(input("link", "none", &value).is_err());
+    let closed = |text: &str| {
+        let value = TracePayload::Value(json::parse(text).unwrap());
+        input("ac", control::LINK_CLOSED, &value)
+    };
+    let read = closed(r#"{"how":"eof"}"#);
+    let of_schema =
+        matches!(&read, Ok(Crossing::Value(read)) if read.type_name() == "ac_link_closed");
+    assert!(of_schema, "{read:?}");
+    assert!(closed(r#"{"how":"other"}"#).is_err());
+    assert!(input("ac", control::LINK_CLOSED, &octets).is_err());
     assert!(decode("none", &[]).is_none());
     assert!(decode("stream_batch", &[1]).unwrap().is_err());
     let read = decode("stream_batch", &[0, 0]).unwrap().unwrap();

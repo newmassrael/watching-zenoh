@@ -571,6 +571,7 @@ pub(crate) mod tests {
                 "TP-OPEN-2",
                 "TP-EXT-1",
                 "TP-EXT-2",
+                "TP-BATCH-1",
                 "TP-BATCH-2",
                 "TP-CLOSE-1",
                 "TP-CLOSE-2",
