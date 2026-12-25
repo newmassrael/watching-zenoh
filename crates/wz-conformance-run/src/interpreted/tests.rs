@@ -208,6 +208,12 @@ faults! {
     SpeaksClosed,
     /// It sends a message of a session on a link that has none.
     SpeaksUnopened,
+    /// It sends what its user stamped with no timestamp.
+    StampsNothing,
+    /// It stamps a put with its user's timestamp, and a delete with none.
+    StampsOnlyPuts,
+    /// It stamps with a time of its own what its user gave one.
+    StampsOwnTime,
     /// Its puts carry no quality of service.
     StatesNoQos,
     /// Its Join states no sizes, which is as good as the default ones.
@@ -216,12 +222,6 @@ faults! {
     StatesOtherQos,
     /// Its Join states the next sequence numbers of its priorities, too.
     StatesPriorities,
-    /// It sends what its user stamped with no timestamp.
-    StampsNothing,
-    /// It stamps a put with its user's timestamp, and a delete with none.
-    StampsOnlyPuts,
-    /// It stamps with a time of its own what its user gave one.
-    StampsOwnTime,
     /// It takes the sender of any Join as a member.
     TakesAnyMember,
     /// It takes a Frame of every sequence number but the last one it took.
