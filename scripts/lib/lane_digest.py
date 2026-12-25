@@ -11611,6 +11611,30 @@ def selftest() -> int:
     expect("a python pattern names no file and a plain string does",
            pattern is not None and [f for f, _ in pattern.found if f.startswith(".github")] == [".github/workflows"],
            pattern and pattern.found)
+    # What a manifest names of a dependency: the directory of its own dependency, and its test targets by their roots.
+    with Fixture() as fxd:
+        deeper = fxd.commit({**FIXTURE,
+            "scripts/run-ci.sh": _RUNCI_FIXTURE.replace("    _fixture_helper\n", "    _fixture_helper\n    cat crates/leaf/tests/named.rs\n"),
+            "crates/core/Cargo.toml": (FIXTURE["crates/core/Cargo.toml"].replace("[dependencies]\n", '[dependencies]\nleaf = { path = "../leaf" }\n')
+                                       + '\n[[test]]\nname = "core_it"\npath = "tests/deep/main.rs"\n'),
+            "crates/core/tests/deep/main.rs": "mod more;\n", "crates/core/tests/deep/more.rs": "#[test]\nfn m() {}\n",
+            "crates/leaf/Cargo.toml": FIXTURE["crates/leaf/Cargo.toml"] + '\n[[test]]\nname = "t"\npath = "tests/t.rs"\n',
+            "crates/leaf/src/lib.rs": 'pub const R: &str = include_str!("../tests/read.txt");\n',
+            "crates/leaf/tests/read.txt": "r\n", "crates/leaf/tests/t.rs": "#[test]\nfn t() {}\n",
+            "crates/leaf/tests/named.rs": "#[test]\nfn n() {}\n"}, lane_graph.FIXTURE_LINKS)
+        below = {f[0]: f[2] for f in record(fxd.root, deeper, "C", env_reader=reader)["inputs"]["files"]}
+        # Red if a manifest that names a dependency's directory, or a test target's root, brings the tests back.
+        expect("a dependency's manifest brings back no test, its own or its dependency's",
+               not {"crates/core/tests/deep/main.rs", "crates/core/tests/deep/more.rs", "crates/leaf/tests/t.rs"} & set(below)
+               and "crates/leaf/src/lib.rs" in below, sorted(below))
+        # Red if what a compiled source reads below a tests directory, or what the lane's own text names there, is
+        # left out with the rest: the lane would keep its verdict over a change of it.
+        read_there = {p: fxd.commit({p: text}, None) for p, text in (("crates/leaf/tests/read.txt", "s\n"),
+                                                                     ("crates/leaf/tests/named.rs", "#[test]\nfn n() {\n}\n"))}
+        said = [digest(fxd.root, rev, "C", env_reader=reader) for rev in (deeper, *read_there.values())]
+        expect("a test file a compiled source includes, or the lane names, is its input and moves it",
+               set(read_there) <= set(below) and len(set(said)) == 3
+               and not below["crates/leaf/tests/named.rs"].startswith(lane_graph.TEST_FREE), (sorted(below), said))
     # A package a lane builds only as a dependency: its tests, benches and examples, its test-only
     # modules and its test-only items are no input of the lane, unless a file the lane compiles
     # names one; a lane that builds the package's own tests reads them all.
