@@ -1210,6 +1210,11 @@ fn what_a_peer_holds_is_read_with_what_it_is_owed_still() {
     let stands = subscribe(&mut tables, "demo/held/a");
     let goes = subscribe(&mut tables, "demo/held/b");
     let filter = declare_filter(&mut tables, "demo/held/c");
+    let asked = tables
+        .write_filter(filter.interest.expect("an Interest"))
+        .and_then(|row| tables.filter_interest(row))
+        .expect("the filter holds its Interest")
+        .id;
     tell_all(&mut tables, 0);
     retract(&mut tables, &goes);
     subscribe(&mut tables, "demo/held/d");
@@ -1243,7 +1248,7 @@ fn what_a_peer_holds_is_read_with_what_it_is_owed_still() {
             ),
             (
                 DeclaredRow::of(filter.handle),
-                said(Said::Interest(filter.id, "demo/held/c"))
+                said(Said::Interest(asked, "demo/held/c"))
             ),
         ]
     );
