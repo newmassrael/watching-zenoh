@@ -5320,6 +5320,89 @@
         "Two quic listeners at one address on port 0, each with material of its own, both take the first's: they are told apart by address alone.",
         "That a link really closes when its peer's certificate expires is held by the wire test and the clock an endpoint gives its link, not over the public open."
       ]
+    },
+    "Round 7532": {
+      "decision_summary": "A group join waited for with no deadline is no longer given up by the open's listen retry",
+      "changes_bullets": [
+        "A group's join under way, opened with an endless open timeout, was given up where the listen retry's 60 s ended, and the session closed (Err(Closed)) with its stack still to answer. Since 04091acb2c3 the retry's end bounds each dial, and a group's face is a dial role whose retry is the listen persistence. The retry now paces a group's joins and starts none past its end, and each join under way has the open's timeout from its report (`UnicastLink::own_dial_time`, asked by `make_group_face`).",
+        "The late-host dial test opened with a retry of 1 ms, which ends before its second try. A connect retry bounds the whole dial since 04091acb2c3, as zenoh's connect timeout does, so the test's time was stale: it states 5 s now, and the product is as it was."
+      ],
+      "verification_bullets": [
+        "04091acb2c3: both tests fail; its parent, which holds 0ce54e706c3: both pass (5 of 5, features link-times,group,group-join-retry,listen,listen-host-names,app-transport,listen-in-background,query,queryable).",
+        "Mutant without `own_dial_time` in `make_group_face`: a_group_join_under_way_with_no_open_timeout_is_waited_on fails, the other 4 pass.",
+        "wz-session-core link_life:: 78 passed, a face with its own dial time among them. wz-capi-coop --all-features: tests::app_listen and tests::listen_names 37 passed; with tests::group, before the last merge of main, 186 passed, 2 ignored; the send-lock form with group-join-retry, tests::app_listen and tests::group, 125 passed.",
+        "clippy -D warnings rc 0: wz-capi-coop default, --all-features and the send-lock form with group-join-retry; wz-session-core default and --all-features.",
+        "Images: nostd, pdef, api and ship +0 in flash and RAM."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No carry."
+      ]
+    },
+    "Round 7533": {
+      "decision_summary": "A put of a session of peers was written to every peer it holds, those that subscribe to none of it\nincluded, where zenoh's peer hat sends it only to the peers that subscribe or have not ended their\ninitial declarations. write-filter-scope takes a fourth value, peer-told, that is that rule, and it is\nthe default of the zenoh and zenoh-c builds. zenoh-pico's builds keep session, their own rule, and\nhold no code of the new one.",
+      "changes_bullets": [
+        "write-filter-scope: peer-told, zenoh's and zenoh-c's own value",
+        "filter_scope: one judgement of a face, asked by a filtered, a bare and an unnamed put alike",
+        "a put kept for its faces is kept under peer-told and forgotten as a peer's subscriber arrives",
+        "a build none of whose values asks a peer reads no matching in a reach"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop:",
+        "filter_scope tests with push, listen, query, queryable, filter-links and prepared-group-puts: 12 pass, four of them of peer-told, counting the frames written to each of two peers",
+        "clippy -D warnings: default, --all-features, queryable alone, no push: rc 0",
+        "wz-session-core:",
+        "filter_verdicts::held with model, codec-push and session-unicast: 11 pass, one a model check of a subscriber heard beside a put",
+        "clippy -D warnings: default, --all-features: rc 0",
+        "wz-capi-core: clippy default and --all-features rc 0, cargo check --release rc 0",
+        "zenoh: the system tests over the cooperative engine: 20 pass",
+        "size-verdict.sh: nostd -192, pdef -800, api -816, ship -680 flash, RAM 0 in each",
+        "Not measured: the fan-in latency on the measurement host."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the fan-in latency and the named puts of the zenoh builds, on the measurement host"
+      ]
+    },
+    "Round 7534": {
+      "decision_summary": "A submission waits some 20 seconds for the number the queue's integrator gives its item, of a median of 28. bx ends it once its refs are on the remote, and says the item by its id. What submits, waits and judges here reads both kinds: an item has a number or none yet, and it is called by its id.",
+      "changes_bullets": [
+        "land_preflight.py counts the items the queue has received and not numbered yet as open items behind the numbered ones, so an item that conflicts with one sent a moment ago is refused at the door; a document of the queue that does not say them whole is read as no queue.",
+        "land.sh takes \"item - <id>\" for a submission, keeps the item by its id, and waits for one named by its number under the id the queue gives that number (land_preflight.py --id-of).",
+        "queue_forms.py judges an item with no number, and gives the verdict its number and branch once the queue has them."
+      ],
+      "verification_bullets": [
+        "The selftests of land_preflight.py and queue_forms.py pass, with arms for a submission of each kind, a wait by number, a number the queue does not know, a conflict with a received item, one that is numbered and received both, and a verdict made before the number.",
+        "shellcheck of scripts/land.sh passes, and the landing preflight of the tip alone refuses nothing.",
+        "Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first submission through the bx that waits for no number is read for its seconds beside those before it."
+      ]
+    },
+    "Round 7535": {
+      "decision_summary": "- wz-capi-coop engine/replay.rs: owed_where_not_lent, a test's reader, has the cfg of the module that calls it\nA reader that one test uses was compiled in every form that tells its faces apart, while the test that calls it stands in a module of fewer forms. The other forms, the default one among them, refused the crate's tests for a method nobody calls.\n\nThe reader now carries the caller's cfg. It stays beside the engine, since it reads items the engine keeps to itself.",
+      "changes_bullets": [
+        "wz-capi-coop engine/replay.rs: owed_where_not_lent is compiled where tests::congestion::stalled_link is"
+      ],
+      "verification_bullets": [
+        "cargo check --tests of wz-capi-coop, exit 0 in each: the default form, the form of leg ee1e8921 with link-dtls, all features",
+        "before the change the default form and the ee1e8921 form failed to compile its tests",
+        "not run: clippy, the tests themselves, the gates, the layers"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

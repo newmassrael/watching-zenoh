@@ -540,6 +540,7 @@ enum Command {
     /// Send the final of the initial declarations, as a peer does once it has declared what it
     /// held when the link came up.
     #[cfg(any(
+        all(feature = "push", feature = "listen"),
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
         feature = "declaration-sync-lose-link"
@@ -2440,6 +2441,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 return false;
             }
             #[cfg(any(
+                all(feature = "push", feature = "listen"),
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event",
                 feature = "declaration-sync-lose-link"

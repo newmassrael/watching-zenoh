@@ -295,6 +295,10 @@ def judge(root: Path, base: str, queue: list[Queued], doc: dict, now: float, clo
     merges."""
     items = {i: row for i, row in doc["items"].items()
              if any(q.id == i and q.commit == row.get("commit") for q in queue) or now - row.get("at", 0) < KEEP_SECS}
+    # One judged before the queue numbered it is called by its number and its branch from here.
+    for q in queue:
+        if q.id in items and q.seq is not None:
+            items[q.id] = {**items[q.id], "seq": q.seq, "name": q.name(), "branch": q.branch}
     out = {"v": 1, "base": base, "items": items, "before": doc.get("before", []), "main": dict(doc.get("main", {}))}
     stacked = stack(root, base, queue, items, clock)
 
@@ -712,6 +716,14 @@ def selftest() -> int:
         # Red if a queue that did not change is compiled again.
         expect("with nothing new, nothing is asked", states(judged([gone, calls, beside, later], after)) == states(after)
                and asked == [])
+        # One submitted before the queue numbered it, and red already: its owner waits for it by either name.
+        unnumbered = judged([gone, Queued(None, "id2", calls.commit), Queued(None, "id3", beside.commit)])
+        numbered = judged([gone, calls, beside], unnumbered)
+        expect("a verdict made before the queue gave the item its number is that item's after, and is not asked again",
+               states(unnumbered) == states(numbered) == {"id1": PASSED, "id2": RED, "id3": PASSED} and asked == []
+               and "item id3 (received" in "\n".join(show(unnumbered))
+               and row_of(unnumbered, "2") is None and (row_of(numbered, "2") or ("",))[0] == "id2"
+               and [numbered["items"]["id2"][k] for k in ("name", "branch")] == [calls.name(), "b2"], (unnumbered, numbered))
         # Red if a new commit under an item's id keeps the old one's verdict.
         moved = queued(2, on(main, {"w/app/src/lib.rs": app + "\npub fn first() {}\n"}))
         expect("an item given another commit is judged again", states(judged([gone, moved], both))["id2"] == PASSED)
