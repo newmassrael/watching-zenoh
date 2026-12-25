@@ -1,6 +1,0 @@
-change = "addition"
-summary = '''
-ZEXT_ERR_TRANSPORT_OPEN_SN_RESOLUTION (-101), the public name of the code z_open answers, as
-zenoh-pico's open does, when the far end's answer to the handshake states a sequence number
-resolution, a request id resolution or a batch size larger than the ones it was asked for.
-'''

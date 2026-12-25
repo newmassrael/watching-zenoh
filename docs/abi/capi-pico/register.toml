@@ -2544,6 +2544,16 @@ unchanged.
 A change of meaning, approved by the owner's delegate, 2026-12-24: One promise of an open for every session: an open that returns at once and whose steps connect.
 '''
 
+[[revision]]
+revision = 142
+major = 1
+records = ["open-sizes-code"]
+summary = '''
+ZEXT_ERR_TRANSPORT_OPEN_SN_RESOLUTION (-101), the public name of the code z_open answers, as
+zenoh-pico's open does, when the far end's answer to the handshake states a sequence number
+resolution, a request id resolution or a batch size larger than the ones it was asked for.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
