@@ -1071,6 +1071,12 @@ stream-socket-buffers = []
 # an engine that places its sockets by them turns it on (`wz-runtime-coop`'s `link-socket-place`).
 # Without it `bind` and `dscp` are a group's keys alone (`multicast-locator-keys`).
 link-socket-place = []
+# How a `quic/` endpoint's connections size and send their datagrams (`initial_mtu`,
+# `mtu_discovery_interval_secs`, `segmentation_offload`) as keys of its `#config` the reading of a
+# link takes (`locator_grammar::QUIC_TUNING_KEYS`): an engine with a `quic/` link turns it on
+# (`wz-runtime-coop`'s `quic`). Without it the three are keys no link of the build reads, and no
+# byte of the image names them.
+quic-tuning-keys = []
 # SHA-256 compiled small: `sha2`'s rolled software compression (`force-soft-compact`) in place of
 # its unrolled one and of the SHA-NI form it picks at run time. What hashes here is the acceptor's
 # cookie MAC (`signing_key`), a few compressions a handshake and none on a frame after it, so the
@@ -2480,6 +2486,7 @@ app-link-lend = "use: A program whose stack receives into a buffer handed to it 
 link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: A node that listens on several addresses gives one of them a budget of handshakes of its own, so that a burst on one address leaves the others theirs."
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
+quic-tuning-keys = "upstream: zenoh's quic links read three keys of their endpoint's config (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const QUIC_INITIAL_MTU: &str = \"initial_mtu\";`)"
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its

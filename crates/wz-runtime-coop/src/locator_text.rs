@@ -53,6 +53,8 @@ use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 use wz_session_core::locator::{QuicCarriage, QuicStreams};
 #[cfg(feature = "endpoint-metadata")]
 use wz_session_core::locator_grammar::pairs;
+#[cfg(feature = "quic")]
+use wz_session_core::locator_grammar::QUIC_TUNING_KEYS;
 use wz_session_core::locator_grammar::{
     config_extent, read_extent, read_link_config, LinkConfigRead, LinkConfigRow, LinkKey, LinkKeys,
     PairRule, UnknownKey, BATCH_KEYS, SOCKET_PLACE_KEYS, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
@@ -1077,19 +1079,15 @@ fn quic_carriage(
         .map_err(|_| DialRefused::BadAddress)
 }
 
-/// The keys of a `#config` span this build reads on a `quic/` text: with `link-settings`
-/// the batch of the endpoint's links and whether they batch at all, which the open judged and the
-/// link's statement reads (`LinkSettings::read_endpoint_config`), as on every other link here, and
-/// of a link to open those that place its socket ([`place_keys`]).
-/// No other key: the link's TLS material reaches the dial apart from the text.
+/// The keys of a `#config` span this build reads on a `quic/` text: those its link's statement
+/// reads, as on every other link here ([`statement_keys`]), those the host reads its connections'
+/// datagrams by ([`QUIC_TUNING_KEYS`]), and of a link to open those that place its socket
+/// ([`place_keys`]). No other key: the link's TLS material reaches the dial apart from the text.
 #[cfg(feature = "quic")]
 fn quic_keys(opens: bool) -> LinkKeys {
-    let batches = if cfg!(feature = "link-settings") {
-        BATCH_KEYS
-    } else {
-        LinkKeys::NONE
-    };
-    batches.and(place_keys(opens))
+    statement_keys()
+        .and(QUIC_TUNING_KEYS)
+        .and(place_keys(opens))
 }
 
 /// The carriage of a link of QUIC datagrams, in a build that carries one.
@@ -2847,6 +2845,31 @@ mod tests {
         ] {
             std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
         }
+    }
+
+    /// A `quic/` text whose config sizes its connections' datagrams, or states the waits between
+    /// its dials where the build keeps a link's own, is read as the same text without it, those keys
+    /// being the host's and the link's statement's, whatever their value; a build that keeps no
+    /// link's waits refuses them. Turned red by either left out of `quic_keys`.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_quic_text_takes_the_keys_its_host_and_its_statement_read() {
+        const BARE: &str = "quic/127.0.0.1:7447";
+        for key in [
+            "initial_mtu",
+            "mtu_discovery_interval_secs",
+            "segmentation_offload",
+        ] {
+            let stated = std::format!("{BARE}#{key}=x");
+            std::assert_eq!(parse_locator(&stated), parse_locator(BARE), "{stated}");
+        }
+        std::assert!(parse_locator(BARE).is_ok(), "CONTROL");
+        let waits = std::format!("{BARE}#initial_mtu=1400;retry_period_init_ms=10");
+        std::assert_eq!(
+            parse_locator(&waits).is_ok(),
+            cfg!(feature = "link-times"),
+            "{waits}"
+        );
     }
 
     /// A `dtls/` locator is read at a socket address, writes back a text that reads to it again,
