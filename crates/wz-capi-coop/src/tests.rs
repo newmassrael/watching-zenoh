@@ -5281,6 +5281,11 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
         complete.lock().unwrap().len() == 4
     });
     assert_eq!(*any.lock().unwrap(), [true]);
+
+    // The filter a peer still matches says nothing does once its session closed.
+    assert!(!engine.write_filter_active(subscriber_filter), "CONTROL");
+    engine.close();
+    assert!(engine.write_filter_active(subscriber_filter));
 }
 
 /// A matching listener declared once a peer's subscriber already matches is told so once, as it
@@ -7740,6 +7745,9 @@ mod declare_on_interest;
 mod dial_in_flight;
 // A step that dials waits for no connection, and the open sleeps for the one it waits for.
 mod redial_step;
+// When the answers an open waits for come.
+#[cfg(all(feature = "push", feature = "listen"))]
+mod open_answer;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
 // What a session's open writes beside its state, and how the words of its life move.

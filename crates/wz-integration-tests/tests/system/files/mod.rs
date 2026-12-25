@@ -13,12 +13,15 @@ mod pico_bytes_alias_twice_and_diff;
 mod pico_close_unread_twice_and_diff;
 mod pico_link_timeout_twice_and_diff;
 mod pico_node_lists_twice_and_diff;
+mod pico_open_answers_twice_and_diff;
 mod pico_option_defaults_twice_and_diff;
 mod pico_owned_gravestone_twice_and_diff;
 mod pico_query_target_twice_and_diff;
 mod pico_string_array_alias_twice_and_diff;
 mod r300_outbound_keyexpr_gate;
 mod raweth_framing_pico_layout;
+#[cfg(target_os = "linux")]
+mod tcp_queues;
 mod upper_tester;
 mod upper_tester_programs;
 mod wz_fs_backend_shares_a_directory_with_upstream;

@@ -48,7 +48,7 @@ use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
 use wz_integration_tests::bounded::{BoundedOutput as _, BoundedStatus as _};
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
-    spawn_on_ephemeral_port, wz_ap_demo_binary, wz_capi_pico_cdylib, zenoh_pico_include_dirs,
+    spawn_on_ephemeral_port, wz_ap_demo_binary_with, wz_capi_pico_cdylib, zenoh_pico_include_dirs,
     zenoh_pico_library_dir,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
@@ -999,6 +999,15 @@ impl Topology {
         "kd",
     ];
 
+    /// The build of the demo the node takes: the one Layer E's sweep makes for a node that
+    /// listens, and Layer E5's for a router, which the first does not carry.
+    fn demo_features(self) -> &'static [&'static str] {
+        match self {
+            Topology::Client | Topology::PeerToPeer => &["engine-coop"],
+            Topology::PeerToRouter => &["routing-routes"],
+        }
+    }
+
     /// The wz node the driver dials, as a demo argv.
     fn demo_args(self) -> Vec<&'static str> {
         // `--listen` is the default build's acceptor, and it announces
@@ -1090,7 +1099,7 @@ fn record_arm(
     arm: &str,
     topology: Topology,
 ) -> Vec<(wz_integration_tests::wire_tap::Side, Vec<u8>)> {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(topology.demo_features());
     assert_demo_binary_newer_than_sources(&demo);
     let demo_stderr = tempfile::tempfile().expect("tempfile for router stderr");
     let (mut router, mut router_log, router_port) = spawn_on_ephemeral_port(
@@ -1914,8 +1923,8 @@ fn a_pico_peer_beside_a_peer_puts_the_same_wire_as_the_real_pico() {
 /// A pico PEER whose peer is a ROUTER: it asks for what its entities need,
 /// without the aggregate bit a client sets, and is answered by what another
 /// face declared. The `wz_router_` prefix keeps Layer E's `--skip wz_router` from
-/// running it against the default-feature demo, which has no `--router`; Layer E5
-/// builds the routing demo and runs it by name.
+/// running it, whose demo has no `--router`; Layer E5 makes the routing demo and
+/// runs it by name.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries and runs each through a \

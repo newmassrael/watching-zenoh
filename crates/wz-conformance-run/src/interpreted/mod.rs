@@ -10,6 +10,7 @@
 
 mod cbor;
 mod component;
+mod control;
 mod expression;
 mod source;
 mod template;
@@ -30,11 +31,12 @@ use wz_conformance_suite::structure::Structure;
 
 use crate::catalog::Prepared;
 use crate::execute::{Channel, Executable, TestLink};
+use crate::AdapterControl;
 
 use cbor::Cbor;
 use component::{Component, PortType};
 use source::{attribute, is, only, required, Source};
-use value::{message, Datum, Record};
+use value::{message, Datum, Record, Type};
 use wire::Wire;
 
 const SUITE: &str = "ats/zenoh_conformance.scxml";
@@ -102,25 +104,64 @@ impl Codec {
     }
 }
 
-/// The codec of every message the port types of the suite carry, read once: the runtime's codec
-/// door is a function, which holds none.
+/// The path of every message of the kind `kind` the port types of the suite carry, each once.
+fn carried(kind: &str) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+    for (path, _) in DOCUMENTS.iter().filter(|(path, _)| path.starts_with(PORTS)) {
+        let port = Source::read(path, "test-port-type")?;
+        for import in port.imports() {
+            let import = port.import(required(import, "as")?)?;
+            if import.kind == kind && !paths.contains(&import.path) {
+                paths.push(import.path);
+            }
+        }
+    }
+    Ok(paths)
+}
+
+/// The codec of every message the port types of the suite carry as octets, read once: the
+/// runtime's codec door is a function, which holds none.
 fn codecs() -> Result<&'static [Codec], String> {
     static CODECS: OnceLock<Result<Vec<Codec>, String>> = OnceLock::new();
     let codecs = CODECS.get_or_init(|| {
-        let mut codecs: Vec<Codec> = Vec::new();
-        for (path, _) in DOCUMENTS.iter().filter(|(path, _)| path.starts_with(PORTS)) {
-            let port = Source::read(path, "test-port-type")?;
-            for import in port.imports() {
-                let import = port.import(required(import, "as")?)?;
-                let is_read = codecs.iter().any(|codec| codec.path == import.path);
-                if import.kind == "codec" && !is_read {
-                    codecs.push(Codec::read(&import.path)?);
-                }
-            }
-        }
-        Ok(codecs)
+        let paths = carried("codec")?;
+        paths.iter().map(|path| Codec::read(path)).collect()
     });
     codecs.as_deref().map_err(String::clone)
+}
+
+/// The path and the record of every message the port types carry as a value, read once.
+fn schemas() -> Result<&'static [(String, Arc<Record>)], String> {
+    type Schemas = Vec<(String, Arc<Record>)>;
+    static SCHEMAS: OnceLock<Result<Schemas, String>> = OnceLock::new();
+    let schemas = SCHEMAS.get_or_init(|| {
+        let read = carried("event-schema")?.into_iter().map(|path| {
+            let record = Record::read(&Source::read(&path, "event-schema")?)?;
+            Ok((path, Arc::new(record)))
+        });
+        read.collect()
+    });
+    schemas.as_deref().map_err(String::clone)
+}
+
+/// The record of the message whose document is `path`.
+fn record_of(path: &str) -> Result<Arc<Record>, String> {
+    if let Ok(codec) = codec(path) {
+        return Ok(codec.record());
+    }
+    let record = schemas()?.iter().find(|(schema, _)| schema == path);
+    let record = record.map(|(_, record)| Arc::clone(record));
+    record.ok_or_else(|| format!("{path} is no message of a port"))
+}
+
+/// The record of the message `name`.
+fn record_named(name: &str) -> Result<Arc<Record>, String> {
+    if let Ok(codec) = codec_named(name) {
+        return Ok(codec.record());
+    }
+    let record = schemas()?.iter().find(|(_, record)| record.name == name);
+    let record = record.map(|(_, record)| Arc::clone(record));
+    record.ok_or_else(|| format!("{name} is no message of a port"))
 }
 
 fn codec(path: &str) -> Result<&'static Codec, String> {
@@ -144,7 +185,7 @@ fn encode(message: &Message) -> Option<Result<Vec<u8>, CodecRefusal>> {
     Some(codec.encode(message.value_as::<Datum>()?))
 }
 
-/// What a message of a record holds. Every message of a system port is a codec's, so its octets.
+/// What a message of a record holds: the octets of a codec's, the value of any other.
 fn input(
     _system_port: &str,
     type_name: &str,
@@ -156,9 +197,14 @@ fn input(
             octets: octets.clone(),
         }),
         TracePayload::Octets(_) => Err(TraceRefusal::octets_of_no_codec(type_name)),
-        TracePayload::Value(_) => Err(TraceRefusal::new(format!(
-            "'{type_name}' is a codec type, and is recorded as its octets"
-        ))),
+        TracePayload::Value(_) if codec_named(type_name).is_ok() => Err(TraceRefusal::new(
+            format!("'{type_name}' is a codec type, and is recorded as its octets"),
+        )),
+        TracePayload::Value(value) => {
+            let of = record_named(type_name).map_err(TraceRefusal::new)?;
+            let value = Type::Record(of).held(value).map_err(TraceRefusal::new)?;
+            Ok(Crossing::Value(message(type_name, value)))
+        }
     }
 }
 
@@ -237,6 +283,38 @@ impl Setting {
             None => Err(format!("{id} is no system port")),
         }
     }
+
+    /// The adapter control port of the link on the system port `link`: the one the component of
+    /// that link has, if it has one. A component of two links is refused one, which would not say
+    /// which link it is of.
+    fn control_of(&self, link: &str) -> Result<Option<AdapterControl>, String> {
+        let mappings = &self.configuration.mappings;
+        let Some((held, _)) = mappings.iter().find(|(_, port)| port == link) else {
+            return Ok(None);
+        };
+        let taking = |message: &str| -> Vec<&String> {
+            let of_component = mappings
+                .iter()
+                .filter(|(end, _)| end.component == held.component);
+            let ports = of_component.map(|(_, port)| port);
+            ports
+                .filter(|id| {
+                    let port = self.ports.iter().find(|(port, _)| port == *id);
+                    port.is_some_and(|(_, of)| of.takes == [message])
+                })
+                .collect()
+        };
+        match taking(control::LINK_CLOSED)[..] {
+            [] => Ok(None),
+            [port] if taking(&self.inbound(link)?).len() == 1 => {
+                Ok(Some(control::control(port.clone())))
+            }
+            _ => Err(format!(
+                "{} has not one link for one adapter control port",
+                held.component
+            )),
+        }
+    }
 }
 
 /// The test case `prepared` is of, ready to be executed.
@@ -258,7 +336,7 @@ pub(crate) fn executable(prepared: &Prepared) -> Result<Executable, String> {
             end: link.end,
             place: link.place.clone(),
             inbound: setting.inbound(&link.name)?,
-            control: None,
+            control: setting.control_of(&link.name)?,
         })
     });
     let links = links.collect::<Result<_, String>>()?;

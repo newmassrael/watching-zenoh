@@ -106,6 +106,9 @@ pub(super) enum Type {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Enum {
+    pub(super) name: String,
+    /// Whether it is the tag of a codec's variant, which no document declares.
+    pub(super) is_derived: bool,
     pub(super) variants: Vec<(String, u64)>,
 }
 
@@ -124,6 +127,9 @@ pub(super) struct Field {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Union {
+    /// The name its tag is read by, and the tags.
+    pub(super) tag: String,
+    pub(super) tags: Arc<Enum>,
     /// The record of each case, by its variant; one of no field for a case that holds none.
     pub(super) cases: Vec<(String, Arc<Record>)>,
 }
@@ -190,6 +196,33 @@ impl Type {
         Ok((of, false))
     }
 
+    /// The derived tags of the unions a value of this type holds at any depth, each once.
+    pub(super) fn tags(&self) -> Vec<Arc<Enum>> {
+        let mut tags = Vec::new();
+        self.gather(&mut tags);
+        tags
+    }
+
+    fn gather(&self, tags: &mut Vec<Arc<Enum>>) {
+        match self {
+            Type::List(of, _) => of.gather(tags),
+            Type::Record(record) => {
+                for field in &record.fields {
+                    field.of.gather(tags);
+                }
+            }
+            Type::Union(union) => {
+                if union.tags.is_derived && !tags.contains(&union.tags) {
+                    tags.push(union.tags.clone());
+                }
+                for (_, record) in &union.cases {
+                    Type::Record(record.clone()).gather(tags);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The value the attribute `text` of a matcher or a variable writes in this type.
     pub(super) fn literal(&self, text: &str) -> Result<Datum, String> {
         let past = |bound: usize| format!("{text:?} is past the {bound} its type holds");
@@ -220,8 +253,37 @@ impl Type {
     }
 }
 
+impl Type {
+    /// The value of this type the test log writes as `value`: what [`Datum::canonical`] made. The
+    /// types no message that crosses as a value holds are refused.
+    pub(super) fn held(&self, value: &Value) -> Result<Datum, String> {
+        match (self, value) {
+            (Type::Bool, Value::Bool(held)) => Ok(Datum::Bool(*held)),
+            (Type::Integer(_) | Type::Text(_) | Type::Enum(_), Value::Text(text)) => {
+                self.literal(text)
+            }
+            (Type::Record(record), Value::Object(members)) => {
+                let unknown = members.iter().find(|(id, _)| record.field(id).is_none());
+                if let Some((id, _)) = unknown {
+                    return Err(format!("{id} is no field of {}", record.name));
+                }
+                let fields = record.fields.iter().map(|field| {
+                    let held = members.iter().find(|(id, _)| *id == field.id);
+                    match held {
+                        Some((_, held)) => Ok((field.id.clone(), Some(field.of.held(held)?))),
+                        None if field.optional => Ok((field.id.clone(), None)),
+                        None => Err(format!("{} of {} is absent", field.id, record.name)),
+                    }
+                });
+                Ok(Datum::Record(fields.collect::<Result<_, String>>()?))
+            }
+            _ => Err("a value is of another type than its record says".to_string()),
+        }
+    }
+}
+
 impl Enum {
-    fn read(source: &Source) -> Result<Self, String> {
+    pub(super) fn read(source: &Source) -> Result<Self, String> {
         let variants = source
             .data()
             .flat_map(elements)
@@ -231,6 +293,8 @@ impl Enum {
             Ok((required(node, "name")?.to_string(), value))
         });
         Ok(Enum {
+            name: source.name()?.to_string(),
+            is_derived: false,
             variants: variants
                 .collect::<Result<_, String>>()
                 .map_err(|e| source.wrong(e))?,
@@ -240,6 +304,11 @@ impl Enum {
 
 impl Union {
     fn read(source: &Source) -> Result<Self, String> {
+        let tag = source.data().next();
+        let tag = tag.ok_or_else(|| source.wrong("is a union of no tag"))?;
+        let (Type::Enum(tags), false) = Type::parse(source, required(tag, "type")?)? else {
+            return Err(source.wrong("has a tag of no enum"));
+        };
         let cases = source
             .data()
             .flat_map(elements)
@@ -250,6 +319,8 @@ impl Union {
             Ok((variant.to_string(), Arc::new(Record::read(&record)?)))
         });
         Ok(Union {
+            tag: required(tag, "id")?.to_string(),
+            tags,
             cases: cases
                 .collect::<Result<_, String>>()
                 .map_err(|e| source.wrong(e))?,
@@ -280,6 +351,43 @@ mod tests {
 
     fn text(value: &Datum) -> String {
         sce_rust_runtime::json::write(&value.canonical())
+    }
+
+    #[test]
+    fn a_value_of_the_log_is_read_as_its_record_says() {
+        let field = |id: &str, of, optional| Field {
+            id: id.to_string(),
+            of,
+            optional,
+        };
+        let of = Type::Record(Arc::new(Record {
+            name: "made".to_string(),
+            fields: vec![
+                field("count", Type::Integer(9), false),
+                field("name", Type::Text(3), true),
+                field("is", Type::Bool, true),
+                field("held", Type::Octets(4), true),
+            ],
+        }));
+        let read = |text: &str| of.held(&sce_rust_runtime::json::parse(text).unwrap());
+        for whole in [
+            r#"{"count":"7","name":"abc","is":true}"#,
+            r#"{"count":"0"}"#,
+        ] {
+            assert_eq!(text(&read(whole).unwrap()), whole);
+        }
+        for (refused, why) in [
+            (r#"{"name":"abc"}"#, "count of made is absent"),
+            (r#"{"count":"7","other":"1"}"#, "other is no field of made"),
+            (r#"{"count":"10"}"#, "no integer of its type"),
+            (r#"{"count":true}"#, "another type"),
+            (r#"{"count":"7","name":"abcd"}"#, "past the 3"),
+            (r#"{"count":"7","held":"00"}"#, "another type"),
+            (r#""7""#, "another type"),
+        ] {
+            let found = read(refused).unwrap_err();
+            assert!(found.contains(why), "{refused}: {found}");
+        }
     }
 
     #[test]
@@ -355,6 +463,11 @@ mod tests {
         };
         assert_eq!(upper.case("confirm"), Some(&confirm));
         assert_eq!(upper.case("none"), None);
+        assert_eq!(
+            (&*upper.tag, &*upper.tags.name),
+            ("kind", "tmp_upper_pdu_kind")
+        );
+        assert!(Type::Union(upper.clone()).tags().is_empty());
         let handle = confirm.field("handle").unwrap();
         assert_eq!(
             (&handle.of, handle.optional),
