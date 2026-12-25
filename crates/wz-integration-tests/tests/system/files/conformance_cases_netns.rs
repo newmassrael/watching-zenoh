@@ -204,12 +204,17 @@ fn hold(ids: &[&str], table: &[&str]) {
 
 /// zenoh-pico as its own CMake configures it, and wz's library of its API.
 ///
-/// TP-INIT-3 fails on both. zenoh ends a refused establishment with a Close of reason invalid
+/// TP-INIT-3 fails on zenoh-pico. zenoh ends a refused establishment with a Close of reason invalid
 /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @ `if i_fsn_res > m_fsn_res {`), the
 /// source of B-INIT-8. zenoh-pico's open returns without one
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), and wz's library does as it does under the
-/// `fin` of the policy `establishment-failure`.
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`). wz's library sends it, which is the default of the
+/// policy `establishment-failure`.
+///
+/// TP-CLOSE-1 fails on both. zenoh-pico's `z_close` ends the link with no Close: the function that
+/// would send it has no caller (`vendor/zenoh-pico/src/transport/transport.c` @
+/// `z_result_t _z_transport_close(_z_transport_t *zt, uint8_t reason) { return _z_send_close(zt, reason, false); }`),
+/// and wz's library does as it does.
 ///
 /// TP-OPEN-2 and TP-INT-1 fail on both. A listening zenoh-pico states an empty cookie and reads none
 /// back (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
@@ -231,13 +236,15 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
         &[
             "TP-INIT-1 pass pass",
             "TP-INIT-2 pass pass",
-            "TP-INIT-3 fail fail",
+            "TP-INIT-3 fail pass",
             "TP-OPEN-1 pass pass",
             "TP-OPEN-2 fail fail",
             "TP-EXT-1 pass pass",
             "TP-EXT-2 pass pass",
             "TP-BATCH-1 pass pass",
             "TP-BATCH-2 pass pass",
+            "TP-CLOSE-1 fail fail",
+            "TP-CLOSE-2 pass pass",
             "TP-SN-1 pass pass",
             "TP-FRAG-1 pass pass",
             "TP-PUSH-1 pass pass",
@@ -281,6 +288,8 @@ fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
             "TP-EXT-2 pass pass pass pass",
             "TP-BATCH-1 pass pass pass pass",
             "TP-BATCH-2 pass pass pass pass",
+            "TP-CLOSE-1 pass pass pass pass",
+            "TP-CLOSE-2 pass pass pass pass",
             "TP-SN-1 pass pass pass pass",
             "TP-FRAG-1 pass pass pass pass",
             "TP-PUSH-1 pass pass pass pass",

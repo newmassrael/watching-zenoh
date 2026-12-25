@@ -329,12 +329,12 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_session_task_arm(const z_loaned_session_t *session, size_t index);
 
 /* Run armed task index on the calling thread until it is told to stop or the
- * session ends. A session whose links wait for its task's first run
- * (link-activation at-first-run) has them opened by that run first, on this
- * thread. Z_OK once the run ended, also for a task stopped before its run
- * began; Z_EINVAL for a task not armed or run already;
- * ZEXT_ERR_SESSION_CLOSED for a session closed before the run began, or whose
- * links the run could not open, which closes it. */
+ * session ends. A session whose open returned before its links
+ * (link-activation at-first-run) has them opened by its run, on this thread.
+ * Z_OK once the run ended, also for a task stopped before its run began;
+ * Z_EINVAL for a task not armed or run already; ZEXT_ERR_SESSION_CLOSED for a
+ * session closed before the run began, or whose links did not come up, which
+ * closes it. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_task_run(const z_loaned_session_t *session, size_t index);
 
@@ -612,8 +612,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_open(z_owned_session_t *session,
 /* Start a session zext_open left prepared (ZEXT_OPEN_START_LATER): its links
  * opened on the calling thread as z_open would have opened them, each link's
  * first telling of the session's declarations carrying all of them, or,
- * under link-activation at-first-run, handed on to its read task's first
- * run; then the read task the open's options asked for. Until it returns, a
+ * under link-activation at-first-run, handed on to the first step made of it;
+ * then the read task the open's options asked for. Until it returns, a
  * read task asked of the session (zp_start_read_task, zext_session_task_run)
  * is refused ZEXT_ERR_SESSION_NOT_STARTED, an armed task staying armed. Z_OK;
  * ZEXT_ERR_NULL for a NULL session; Z_EINVAL for one not prepared or started
@@ -683,6 +683,26 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
                                          const zext_close_options_t *ext);
 #endif
 
+/* ================================================ an open that returns before its links
+ *
+ * Under link-activation at-open, the default, z_open returns once the session's
+ * links are up, or with why they are not. Under at-first-run it refuses at once
+ * what it can judge without a link (a malformed config, a refused policy, no
+ * memory, no endpoint at all) and returns with nothing bound, joined or dialled.
+ * The first step made of the session begins its links and the steps after it
+ * complete them, whoever makes them: the library's read task on its thread,
+ * zext_session_task_run on the program's, or, for a session no task reads,
+ * zp_read, zp_spin_once, zp_send_keep_alive, zp_send_join and
+ * zext_session_step. A session never stepped sends nothing and fails nothing,
+ * and the time its config gives its connection is counted from the first step.
+ * A put, a declaration and a get are no steps. Before the session holds a
+ * transport a declaration is kept and told by the first link; a put or a delete
+ * is sent nowhere and kept nowhere, answered as send-without-link says; a get
+ * is answered by nobody, its closure dropped before it returns; and a batch
+ * call answers ZEXT_ERR_TRANSPORT_NOT_AVAILABLE. A close lets the dial go. Where
+ * the links do not come up the session is closed: z_session_is_closed answers
+ * true, a step ZEXT_ERR_SESSION_CLOSED, and zext_session_get_state why. */
+
 /* ================================================ where a session is in its life
  *
  * Upstream reads only whether a session is closed (z_session_is_closed).
@@ -695,7 +715,9 @@ typedef uint8_t zext_session_phase_t;
                                                            ZEXT_OPEN_START_LATER,
                                                            not started */
 #define ZEXT_SESSION_STARTING ((zext_session_phase_t)2) /* started, its links
-                                                           not opened yet */
+                                                           not opened yet: a
+                                                           start under way, or
+                                                           its steps open them */
 #define ZEXT_SESSION_OPEN ((zext_session_phase_t)3)
 #define ZEXT_SESSION_CLOSING ((zext_session_phase_t)4) /* a close begun: a
                                                           declaration or a get
@@ -706,7 +728,11 @@ typedef uint8_t zext_session_phase_t;
 /* Where a session is in its life, sized by the program, struct_size first:
  * 16 bytes on every target. busy is 1 while the session owes its program a
  * get's end or a query's Final (what ZEXT_CLOSE_PENDING_REFUSE waits for),
- * 0 otherwise and for a closed session. */
+ * 0 otherwise and for a closed session. open_failure, since revision
+ * @abi-revision(open-failure-code), is why the links of a session whose open
+ * returned before them did not come up, which closed it: the code z_open would
+ * have answered, 0 for none failed and for a session whose open or start
+ * answered itself. */
 typedef struct zext_session_state_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -714,7 +740,8 @@ typedef struct zext_session_state_t {
 #endif
   zext_session_phase_t phase; /* ZEXT_SESSION_* */
   uint8_t busy;
-  uint8_t reserved[6]; /* zero */
+  z_result_t open_failure;
+  uint8_t reserved[5]; /* zero */
 } zext_session_state_t;
 
 #if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1

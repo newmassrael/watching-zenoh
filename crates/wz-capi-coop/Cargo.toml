@@ -346,6 +346,19 @@ growing-chains = ["grow-with-peers"]
 # steps them in turn. The team hands a link's Pushes with no lock of the session's taken for each by
 # what their bytes say (`push-runs`), so its threads do not meet on that lock at every message.
 read-team = ["concurrent-reads", "push-runs"]
+# `callback-waits`: a callback that waits for what another face brings (`src/engine/owners.rs`,
+# `mark_wait_in_callback`): the owner it runs on is marked, so its other faces are read by another
+# owner while it waits, and a wait that would leave none to read them is refused with how many may
+# wait. For an API whose receives block inside a callback, as upstream's do
+# (`zenoh/src/api/handlers/fifo.rs` @ `self.0.recv().map_err(Into::into)`). Off, which is
+# zenoh-pico's and the C libraries' form, no door marks an owner and none of it is built.
+callback-waits = ["read-team"]
+# `get-asks-answerers`: a query goes to no peer known to have declared no queryable its key meets
+# (`src/engine.rs`, `leave_out_the_silent`), as upstream's route does
+# (`zenoh/src/net/routing/hat/peer/queries.rs` @ `fn compute_query_route(`). A peer that has not
+# said it told all it declares is asked still. Off, which is zenoh-pico's form, a query goes to
+# every peer the session holds, and waits for the Final of each.
+get-asks-answerers = ["query"]
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
 # made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and
 # the runtime's critical sections taking no lock (`single-context`), so a host library built
@@ -2062,6 +2075,8 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+get-asks-answerers = "use: A get of a peer that holds many sessions waits only for those that can answer it, and one that nobody can answer ends at once, in place of waiting for each peer's end of an answer it has none of."
+callback-waits = "use: A callback that blocks for a reply another link brings gets it, and one whose wait would leave no thread to read any link is refused with the number that may wait, instead of hanging the session."
 app-transport-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
 link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."
