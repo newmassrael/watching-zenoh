@@ -1418,11 +1418,11 @@ print states what is still outside.
 ### 8.19 Every page of the two forms, and what brings them under the sum asked
 
 Read at `7105f524875` in the library's two forms, the arrays of the measuring program left out:
-152,000 B of the process's own with several threads and 135,616 with one, which are 37 and 33 pages
-and the 448 B of the program's two session objects. The lines below were read a run earlier and come
-to 38 and 32: a page of each form is not read by its line yet. Eight more of the listener's were mapped by a read alone, the marks of face rows
-nobody made; the system's page of zeros answers those, so they are faults and are in neither number.
-`BlockRows` now walks to the last row made and maps none of them.
+152,000 B of the process's own with several threads and 135,616 with one. That is 36 pages and 32,
+and 4,544 B of the library's objects in the program's memory, 2,272 a session. A page of static data
+and a page only read are the process's own in neither number: eight of the listener's were mapped by
+a read alone, the marks of face rows nobody made, and the system's page of zeros answered them, a
+fault each. `BlockRows` now walks to the last row made and maps none of them.
 
 A page is a line below, with the bytes in it that are not zero as the sessions stand open.
 
@@ -1431,34 +1431,33 @@ A page is a line below, with the bytes in it that are not zero as the sessions s
 | the state's heads (`take_block`) | 88 / 88 | 86 / 86 | packed |
 | one bit of the faces a get asked (`get_legs::set_bit`) | 2 / 2 | | not written: the open owes no get |
 | the engine's fields, first page (`write_laid_out`) | 85 / 101 | 157 / 95 | packed |
-| the engine's fields, second page (its lock, its state) | 50 / 137 | 40 / 123 | packed |
-| the engine's fields, third page (`place_in`) | 979 / 844 | 978 / 843 | packed |
-| the parked waits | 213 / | 217 / | packed |
-| the records of the lent cells | / 187 | / 192 | packed |
-| the open's small rows (`place_head`) | 616 / 741 | 626 / 677 | packed |
-| the first face's row, its front | 673 / 557 | 455 / 503 | packed |
-| the first face's row, its session | 269 / 54 | 577 / 175 | packed |
-| the link's cells: the receive buffer, the transmit slot | 54 / | 87 and 24 / 105 and 24 | the slot packed, the buffer not written |
-| the first slot of what a peer declares (`take_span_slot`) | 13 / 11 | 10 / | a page's other half |
+| the engine's fields, second page (its lock, its state) | 50 / 138 | 40 / 124 | packed |
+| the engine's fields, third page (`place_in`) | 980 / 847 | 979 / 849 | packed |
+| the parked waits | 215 / | 219 / | packed |
+| the records of the lent cells | / 189 | / 193 | packed |
+| the open's small rows (`place_head`) | 616 / 741 | 623 / 678 | packed |
+| the first face's row, its front | 663 / 564 | 450 / 503 | packed |
+| the first face's row, its session and the receive buffer | 274 / 26 | 584 / 181 | packed, the buffer not written |
+| the first transmit slot | 26 / | 24 / 24 | packed |
+| the first slot of what a peer declares (`take_span_slot`) | 10 / 13 | 42 / 42 | a page's other half |
 | the list of rows published (`RowList::write`) | 12 / | | a page's other half |
 | the first plan's slot (`Plan::init_at`) | 1 / | 1 / | its three words to the room's head |
-| a program's link rows (`write_row`) | 56 / 52 | 18, 186 and 68 / 170 and 102 | packed |
+| a program's link rows (`write_row`) | 59 / 55 | 7, 168 and 100 / 156, 103 and 16 | packed |
 | the application's first row and key | 166 / 171 | 94 / 95 | stays |
-| **a session** | **15 / 12** | **16 / 13** | |
+| **a session** | **15 / 12** | **15 / 14** | |
 
 | outside the sessions | pages, both forms | bytes | goes by |
 |---|---:|---:|---|
-| the pools' head, and the log's record past its ring | 2 | 629 | the ring laid first, so one page |
-| the two links' queues, mapped apart | 2 | 87 | the block's (tables-at-open, 6.11) |
+| the pools' head, and the log's record past its ring | 2 | 629 | the ring at the region's end, so one page |
+| the two links' queues, mapped apart | 2 | 79 / 98 | the block's (tables-at-open, 6.11) |
 | the row the table of engines grew by | 1 | 17 | a first row in static data |
 | the last page of the pools' mapping, an empty mark in a place for a program's clock | 1 | 1 | not written |
-| the library's static data | 1 | 54 / 44 | stays |
-| **all** | **7** | | |
+| **all** | **6** | | |
 
 **What packing alone gives.** Section 6.12 of `tables-at-open.md` comes to a run of four pages and
-two pages where two parts meet: 12 for the two sessions, and 2 outside them: 14 with one thread.
-With several it is 17, as that sum leaves out the list published and the plans' slots, which are
-read above. Neither is under the sum asked. So packing in that order stops at 17 and 14, and what
+two pages where two parts meet: 12 for the two sessions, and 1 outside them: 13 with one thread.
+With several it is 16, as that sum leaves out the list published and the plans' slots, which are
+read above. Neither is under the sum asked. So packing in that order stops at 16 and 13, and what
 stops it is not bytes, which come to under 7,000 for the two sessions, but two things:
 
 - *ends.* A table grows from one end, and shares a page only where its first row meets another's.
@@ -1498,15 +1497,14 @@ its step is made, and 4,128 B of words that are not zero (section 8.18) say ther
 
 | | several threads | one thread |
 |---|---:|---:|
-| now | 37 | 33 |
-| packed in the order of 6.12 | 17 | 14 |
-| the larger structure, its run of four pages | **13** | **12** |
-| the larger structure, its run of three | 11 | 10 |
+| now | 36 | 32 |
+| packed in the order of 6.12 | 16 | 13 |
+| the larger structure, its run of four pages | **12** | **11** |
+| the larger structure, its run of three | 10 | 9 |
 
 A session is then the run and the page where rows and keys meet, 4 pages, and one more where the
-several threads' session publishes: the page of its list; a run of four pages adds one to each. The completion is
-the run of four, 13 pages and 12: it is under the sum asked in both forms with a page and more to
-spare, and asks neither that the run lose 1 KB of fields nor that the receive buffer leave it. The run
+several threads' session publishes: the page of its list; a run of four pages adds one to each. The
+completion is the run of four, 12 pages and 11: it is under the sum asked in both forms, and asks neither that the run lose 1 KB of fields nor that the receive buffer leave it. The run
 of three stays the step after it. The fields to go for it are named one by one before it is built.
 
 **The steps**, in the order of what each frees; none waits for a later one.
@@ -1514,7 +1512,7 @@ of three stays the step after it. The fields to go for it are named one by one b
 | step | whose | pages, several / one |
 |---|---|---:|
 | the walk of the rows ends at the last one made (built) | this lane | 0, and eight faults |
-| the pools' records on one page, the clocks' places unwritten, the first engines' rows static (built) | this lane | 3 / 3 |
+| the pools' head on one page, the clocks' places unwritten, the first engines' rows static (built) | this lane | 3 / 3 |
 | the plan's three words in the room's head; the get's bit not written | this lane | 3 / 1 |
 | the first queue in the block (`ALLOC-link-rows`) | the open's lane | 2 / 2 |
 | the engine's and the state's tables past their heads, and the limits' copies out | this lane | the packing |

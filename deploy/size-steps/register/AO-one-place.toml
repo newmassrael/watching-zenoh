@@ -6,13 +6,12 @@ families = ["open-close"]
 cases = ["*"]
 owner = "ao-tail-1224"
 # The replacement of the open's pages, the two sessions together. At 7105f524875 the library's two
-# forms hold 37 pages with several threads and 33 with one, and the program's session objects.
-# Complete at 13 and 12 pages: a run of four pages a session, the page its rows and its keys meet
-# on, the page of its published list where it publishes with several threads, one page of the
-# process's pools and one of its static data. Packing the parts in the order of tables-at-open.md
-# 6.12 stops at 17 and 14, by the ends its tables have and not by its bytes, so the first row of
+# forms hold 36 pages with several threads and 32 with one, and the program's session objects.
+# Complete at 12 and 11 pages: a run of four pages a session, the page its rows and its keys meet
+# on, the page of its published list where it publishes with several threads, and one page of the
+# process's pools. Packing the parts in the order of tables-at-open.md 6.12 stops at 16 and 13, by the ends its tables have and not by its bytes, so the first row of
 # the faces lies apart from the others and the run's two ends each take a table.
-# A run of three pages, 11 and 10 in all, is the step after: the first link is read where its queue
+# A run of three pages, 10 and 9 in all, is the step after: the first link is read where its queue
 # holds the bytes, and about 1 KB of fields leaves the run, each named with its size in the design
 # before that step is built.
 # Its steps are rows of their own, each with its pages and its images; no step of it takes RAM in a
