@@ -2423,8 +2423,8 @@ fn a_filters_verdict_is_judged_by_what_the_session_reads_of_itself() {
         own_subscribers: true,
         own_queryables: false,
     };
-    let answer = tables.write_filter_row_answer(row, &NoPeers, true);
-    let verdict = tables.judge_filter(row, judging, &NoPeers);
+    let answer = tables.write_filter_row_answer(row, &NoPeers, || true);
+    let verdict = tables.judge_filter(row, judging, None, &NoPeers);
     assert_eq!(verdict.holds_back, !answer.by_row);
     assert_eq!(verdict.shut_peers, !answer.peers);
     assert!(verdict.wanted_here, "a subscriber of its own on the key");
@@ -2434,6 +2434,7 @@ fn a_filters_verdict_is_judged_by_what_the_session_reads_of_itself() {
             judged: false,
             ..judging
         },
+        None,
         &NoPeers,
     );
     assert!(!(unjudged.holds_back || unjudged.shut_own || unjudged.shut_peers));
@@ -2443,6 +2444,7 @@ fn a_filters_verdict_is_judged_by_what_the_session_reads_of_itself() {
             unasked: true,
             ..judging
         },
+        None,
         &NoPeers,
     );
     assert!(
@@ -2455,9 +2457,65 @@ fn a_filters_verdict_is_judged_by_what_the_session_reads_of_itself() {
             own_subscribers: false,
             ..judging
         },
+        None,
         &NoPeers,
     );
     assert!(!not_delivered.wanted_here);
+}
+
+/// A verdict that stood while the peers' declarations alone moved is judged again of the peers and
+/// keeps what the session's own entities answered, none of them walked: the subscriber declared
+/// since, which the caller says did not come (`stood`), is read by neither half. The CONTROL is the
+/// same row judged with nothing that stood, which reads it. Turned red by a walk of the session's
+/// own entities for a peer's declaration, or by the peers' half kept with them
+/// (`SessionTables::judge_filter`).
+#[test]
+fn a_verdict_the_peers_moved_keeps_what_the_sessions_own_entities_answered() {
+    use crate::filter_verdicts::RowVerdict;
+    let carried = cfg!(feature = "carries-local-subscriber");
+    let mut tables = of_build::<Calls>();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "k", true)
+        .unwrap()
+        .handle;
+    let peers = Peers::default();
+    let judging = FilterJudging {
+        judged: true,
+        unasked: false,
+        own_subscribers: true,
+        own_queryables: false,
+    };
+    let judged = |tables: &SessionTables<Calls, Built>, stood| {
+        let row = tables.write_filter(filter).expect("the filter stands");
+        tables.judge_filter(row, judging, stood, &peers)
+    };
+    let before = judged(&tables, None);
+    let shut = RowVerdict {
+        holds_back: true,
+        wanted_here: false,
+        shut_own: true,
+        shut_peers: true,
+    };
+    assert_eq!(before, shut, "nothing declared by anyone");
+
+    subscribe(&mut tables, "k", Locality::Any, 7);
+    peers.declares.set(true);
+    peers.written.set(1);
+    let open = RowVerdict {
+        holds_back: false,
+        shut_peers: false,
+        ..shut
+    };
+    assert_eq!(judged(&tables, Some(before)), open, "the peers' half alone");
+    assert_eq!(
+        judged(&tables, None),
+        RowVerdict {
+            wanted_here: true,
+            shut_own: !carried,
+            ..open
+        },
+        "CONTROL: the subscriber is read where nothing stood"
+    );
 }
 
 /// Each row's read is handed the verdict its word was last written with, every bit as written,
@@ -3153,8 +3211,8 @@ fn queries_tokens_and_liveliness_reach_by_their_keys() {
 /// token every filter, since what reads it is not one. The CONTROL is the tables before any
 /// filter, which meet nothing. The keys are whole ones in every build; a build that reads
 /// wildcards also meets a wild declaration with a filter's key and a declaration with a wild
-/// filter's. Turned red by a match that reads another plane's filter, or that reads the
-/// declaration's key against no filter's (`SessionTables::write_filters_meet`).
+/// filter's. Turned red by a match that reads another plane's filter, that reads the declaration's
+/// key against no filter's (`SessionTables::write_filters_meet`), or that walks the filter's own.
 #[test]
 fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
     use crate::declare::remote::DeclKind;
@@ -3175,7 +3233,13 @@ fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
             false,
         )
         .unwrap();
+    let start = crate::keyexpr_match::intersect_walks();
     assert!(tables.write_filters_meet(DeclKind::Subscriber, "demo/a"));
+    assert_eq!(
+        crate::keyexpr_match::intersect_walks(),
+        start,
+        "a declaration on the filter's own key walks neither"
+    );
     assert!(!tables.write_filters_meet(DeclKind::Subscriber, "other/a"));
     assert!(
         !tables.write_filters_meet(DeclKind::Subscriber, "q/a"),
@@ -3475,7 +3539,8 @@ fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
     subscribe(&mut tables, "k", Locality::Any, 1);
     let peers = Peers::default();
     let row = tables.write_filters().get(filter).unwrap();
-    let answer = tables.write_filter_row_answer(row, &peers, true);
+    let on_the_key = || tables.local_declares(Plane::Subscribers, "k");
+    let answer = tables.write_filter_row_answer(row, &peers, on_the_key);
     assert_eq!(
         answer.own, carried,
         "the row asked none, the half is read all the same"
@@ -3488,7 +3553,7 @@ fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
         "the row's answer is the one the filter gives"
     );
     assert!(
-        !tables.write_filter_row_answer(row, &peers, false).own,
+        !tables.write_filter_row_answer(row, &peers, || false).own,
         "not delivered here"
     );
     let verdicts = FilterVerdicts::new();
@@ -3537,7 +3602,7 @@ fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
         let filter = addressed(&mut tables, "k", Locality::Remote, node);
         let row = tables.write_filters().get(filter).unwrap();
         assert!(
-            !tables.write_filter_row_answer(row, &peers, true).own,
+            !tables.write_filter_row_answer(row, &peers, || true).own,
             "a write to one node reaches no subscriber of the session"
         );
     }

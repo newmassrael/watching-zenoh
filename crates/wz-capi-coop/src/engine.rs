@@ -8085,6 +8085,20 @@ struct VerdictInputs {
     speaks: bool,
 }
 
+impl VerdictInputs {
+    /// These at the faces' writes of `now`: equal to `now` where the peers' declarations alone moved
+    /// between the two, so what the session's own rows answered at the one they answer at the other.
+    fn with_written_of(self, now: Self) -> Self {
+        Self {
+            plans: PlanInputs {
+                written: now.plans.written,
+                ..self.plans
+            },
+            ..self
+        }
+    }
+}
+
 /// What a write filter's plan stands on (`WriteFilterRow::keep_plan`), as one hold leaves it: the
 /// count of the links' changes, which moves as a link comes up or goes and as one names a key its
 /// own way; the count of the faces' writes, which moves at every change of what a peer declared;
@@ -13430,7 +13444,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             .verdict_writes
             .set(self.engine.verdict_writes.get() + 1);
         // Under a hold the let-go after this may read them otherwise, and writes them again there.
-        self.engine.verdicts_at.set(Some(inputs));
+        let before = self.engine.verdicts_at.replace(Some(inputs));
+        let own_stands = before.is_some_and(|before| before.with_written_of(inputs) == inputs);
         let tables = tables(&self.app);
         // A prepared put stands on what a plan and a verdict do, and on its row's way and node,
         // which a hold that moved one of them writes through here too: every one is forgotten, and
@@ -13492,7 +13507,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 }
                 match before {
                     Some(before) if stands => before,
-                    _ => tables.judge_filter(row, judging, &peers),
+                    _ => {
+                        let stood = before.filter(|_| own_stands);
+                        tables.judge_filter(row, judging, stood, &peers)
+                    }
                 }
             });
     }
