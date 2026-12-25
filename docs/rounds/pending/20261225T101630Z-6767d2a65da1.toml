@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every submission's check showed two reds of main: engine_swap_perf_gate --check read a table its ARM_READS left out, and the selftest of capi_abi_baseline_gate reached its 128 MB. The selftest held whole the files of the commit it judges, 39 MB, twice as text and again as an archive; 17 MB of them are the records of the ABI, which every landing adds to.
+'''
+changes = '''
+- capi_abi_baseline_gate pipes a commit's files from git to tar, and its selftest copies this checkout's files one at a time.
+- engine_swap_perf_gate names deploy/ap_superiority.json among what its check reads.
+'''
+verification = '''
+- The selftest of capi_abi_baseline_gate passes with 62 MB resident at its most, from 139 MB; its budget stays 128 MB.
+- The check before a submission passes with both arms asked, and so do the static gates: 14 under scripts/lib and four checks of tools/wz-verify.
+'''
+carry = '''
+- The selftest takes near a minute where its source or what it reads moves, and is asked before the landing then.
+'''
