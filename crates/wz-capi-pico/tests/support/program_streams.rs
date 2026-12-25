@@ -186,6 +186,8 @@ struct Carried {
     before_send: Option<BeforeSend>,
     /// How many sends the sessions made.
     sends: usize,
+    /// How many of them the other end had no room for.
+    refused_for_room: usize,
     /// What is on its way to each end, in the order it was sent, where the test holds the network
     /// ([`Streams::hold`]); `None` where each send arrives in its call.
     under_way: Option<Vec<(End, Arrival)>>,
@@ -445,6 +447,12 @@ impl Streams {
     /// How many sends the sessions made over these streams so far.
     pub(crate) fn sends(&self) -> usize {
         self.carried().sends
+    }
+
+    /// How many sends found no room at the other end so far, each to be made again once it is read
+    /// down.
+    pub(crate) fn refused_for_room(&self) -> usize {
+        self.carried().refused_for_room
     }
 
     /// The index of the next session opened over these streams, by which its dials are named.
@@ -747,7 +755,10 @@ impl Streams {
                 ZEXT_LINK_OK
             }
             // Nothing was taken: the sender waits until the other end is read down (`drained`).
-            ZEXT_ERR_LINK_FULL => ZEXT_LINK_WOULD_BLOCK,
+            ZEXT_ERR_LINK_FULL => {
+                self.carried().refused_for_room += 1;
+                ZEXT_LINK_WOULD_BLOCK
+            }
             _ => ZEXT_LINK_CLOSED,
         }
     }
