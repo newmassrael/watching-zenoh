@@ -52,16 +52,16 @@
 //! - `is_qos` and `is_shm` are hard-coded `false` in pico
 //!   (`vendor/zenoh-pico/src/api/api.c` @ `void _z_info_transport_from_peer(`): pico
 //!   negotiates neither on unicast, and this ABI offers neither either.
-//! - `z_link_group`, `z_link_auth_identifier`, `z_link_interfaces`,
-//!   `z_link_priorities` and `z_link_reliability` are stubs in pico (empty
-//!   string, empty array, `false`). In the pico preset they are the same here.
+//! - `z_link_auth_identifier`, `z_link_interfaces`, `z_link_priorities` and
+//!   `z_link_reliability` are stubs in pico (empty string, empty array,
+//!   `false`). In the pico preset they are the same here.
 //!   With `link-accessors` (off by default) each answers what the link said:
 //!   `z_link_interfaces` the NICs its stack named as it came up,
 //!   `z_link_auth_identifier` the common name of the certificate its TLS or QUIC
 //!   peer presented and `z_link_priorities` the band its handshake settled, each
 //!   asked back of the session by where the link's row names them while that link
 //!   stands, and nothing once it went or another link took its place;
-//!   `z_link_group` a member's group; `z_link_reliability` a unicast link's. The
+//!   `z_link_reliability` a unicast link's. The
 //!   link value keeps no block for them, only the words its texts leave unused
 //!   (`LinkReach`).
 //!
@@ -496,12 +496,11 @@ fn transport_of_row(row: &FaceLinkRow) -> z_loaned_transport_t {
     pico_transport(row.zid, row.whatami, row.is_multicast)
 }
 
-/// Write into `out` the text pico's `_z_endpoint_to_string` makes of a group endpoint: the
-/// locator without its metadata, then the config keys pico's link for the scheme knows
-/// (`wz_session_core::endpoint::Scheme::pico_config_keys`), in its own order and joined by `;`, with NO separator
-/// between the two (`vendor/zenoh-pico/src/link/endpoint.c` @
-/// `memcpy(curr_dst, config, config_len);`), so `udp/224.0.0.224:7447#iface=lo` reads back as
-/// `udp/224.0.0.224:7447iface=lo`.
+/// Write into `out` a group endpoint as an open reads it back: the locator without its metadata, a
+/// `#`, then the config keys pico's link for the scheme knows
+/// (`wz_session_core::endpoint::Scheme::pico_config_keys`), in its own order and joined by `;`.
+/// zenoh-pico writes the same with no `#` between the two, a text no open takes (cell
+/// `z_link_src 0 scene-group-member`).
 ///
 /// pico reads the config up to the first key it does not know and keeps the last value of
 /// a key given twice (`vendor/zenoh-pico/src/protocol/config.c` @
@@ -521,8 +520,7 @@ fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
         address: AddressText::Text(view.locator),
         metadata: "",
         config: ConfigText::Pairs {
-            // pico writes no separator between the locator and the config.
-            separator: "",
+            separator: "#",
             keys: if read.malformed { &[] } else { keys },
             words: &read.words,
         },
@@ -535,7 +533,7 @@ fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
 /// A group member's link starts at the endpoint its group was joined by, as pico labels it
 /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
 /// `entry->common._link_src = _z_endpoint_to_string(&ztm->_common._link->_endpoint);`),
-/// written as pico writes an endpoint ([`write_group_text`]) from the endpoint the member's row
+/// written so that an open reads it back ([`write_group_text`]), from the endpoint the member's row
 /// names ([`FaceLinkRow::group`]): the one the session's open joined, copied out of the session's
 /// list of groups with the row (`texts`), so the session keeps no text of it beside the list. Its other fields are those of the
 /// group's own link, which pico reads off the transport
@@ -551,8 +549,8 @@ fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
 ///
 /// Each end is copied into the string handed out from the texts the row was read out with, which
 /// hold its locator written once, as the row was read ([`LinkTexts::read`]); a member's start
-/// alone is written here, as pico writes the endpoint of its group.
-/// [`NoRoom`] when the pools refuse either end's block, with neither end kept, as pico's link
+/// alone is written here, from the endpoint of its group. A member's link carries the mark
+/// [`z_loaned_link_t::is_member`] reads. [`NoRoom`] when the pools refuse either end's block, with neither end kept, as pico's link
 /// keeps neither (`vendor/zenoh-pico/src/api/api.c` @
 /// `_Z_CLEAN_RETURN_IF_ERR(_z_string_copy(&link->_dst, &peer->_link_dst), _z_string_clear(&link->_src));`).
 fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> Result<z_loaned_link_t, NoRoom> {
@@ -567,7 +565,7 @@ fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> Result<z_loaned_link_t, 
         Some(endpoint) => ConnText::written(|text| write_group_text(endpoint, text))?,
         None => ConnText::new(texts.src().as_bytes())?,
     };
-    let dst = if raweth {
+    let mut dst = if raweth {
         ConnText::EMPTY
     } else {
         match ConnText::new(texts.dst().as_bytes()) {
@@ -579,6 +577,9 @@ fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> Result<z_loaned_link_t, 
             }
         }
     };
+    if group.is_some() {
+        dst._deleter = core::ptr::without_provenance(MEMBER_PLACE);
+    }
     Ok(z_loaned_link_t {
         zid: z_id_t { id: row.zid },
         src,
@@ -590,9 +591,16 @@ fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> Result<z_loaned_link_t, 
 }
 
 /// The place word of a group member's link, which names no face of the session: a member is a peer
-/// its group's face holds, and what a program reads of it is its value's own.
-#[cfg(feature = "link-accessors")]
+/// its group's face holds, and what a program reads of it is its value's own. It lies in the first
+/// of the two words the link's `dst` leaves unused, in every build.
 const MEMBER_PLACE: usize = usize::MAX;
+
+impl z_loaned_link_t {
+    /// Whether the link is a member of a group (`link_of_row` marks one, a clone keeps it).
+    fn is_member(&self) -> bool {
+        self.dst._deleter.addr() == MEMBER_PLACE
+    }
+}
 
 /// What a link value keeps of where it was read (`link-accessors`), in the two words each of its
 /// texts leaves unused, so the value holds no block and no count beyond zenoh-pico's link: in its
@@ -654,11 +662,6 @@ impl LinkReach {
             )),
             ..link
         }
-    }
-
-    /// Whether the link is a member of a group.
-    fn is_member(&self) -> bool {
-        self.said.generation == 0 && self.said.place == MEMBER_PLACE
     }
 
     /// The NICs the link sits on, as its stack named them when it came up, asked back of the
@@ -1887,10 +1890,10 @@ pub unsafe extern "C" fn z_link_is_reliable(link: *const z_loaned_link_t) -> boo
     !link.is_null() && (*link).is_reliable
 }
 
-/// The link's multicast group (pico `z_link_group`). With `link-accessors`, a member's group,
-/// written as pico writes the endpoint it was joined by (the member's `src`), and the null string
-/// for a unicast link, which is of no group, and when the heap refuses the copy. Without it the
-/// null string, as pico's stub answers. A null `str_out` is left alone.
+/// The link's multicast group (pico `z_link_group`): for a member of a group, the endpoint the group
+/// was joined by (the member's `src`), where zenoh-pico's stub names none (cell
+/// `z_link_group 0 scene-group-member`); the null string for a unicast link, which is of no group,
+/// and when the heap refuses the copy. A null `str_out` is left alone.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_group(
     link: *const z_loaned_link_t,
@@ -1900,15 +1903,10 @@ pub unsafe extern "C" fn z_link_group(
         return;
     }
     *str_out = z_owned_string_t::null_value();
-    #[cfg(feature = "link-accessors")]
-    if let Some(link) = link.as_ref() {
-        if LinkReach::of(link).is_member() {
-            // A refused copy leaves the null string written above, a call with no result's answer.
-            let _ = copy_text(&link.src, str_out);
-        }
+    if let Some(link) = link.as_ref().filter(|link| link.is_member()) {
+        // A refused copy leaves the null string written above, a call with no result's answer.
+        let _ = copy_text(&link.src, str_out);
     }
-    #[cfg(not(feature = "link-accessors"))]
-    let _ = link;
 }
 
 /// The link's authenticated identity (pico `z_link_auth_identifier`). With `link-accessors`, as
@@ -2002,7 +2000,7 @@ pub unsafe extern "C" fn z_link_reliability(
 ) -> bool {
     #[cfg(feature = "link-accessors")]
     if let Some(link) = link.as_ref().filter(|_| !reliability_out.is_null()) {
-        if zid_is_set(&link.zid) && !LinkReach::of(link).is_member() {
+        if zid_is_set(&link.zid) && !link.is_member() {
             let reliability = if link.is_reliable {
                 crate::pubsub::Z_RELIABILITY_RELIABLE
             } else {
