@@ -104,6 +104,18 @@ impl DatagramSocket for Queue {
     fn forget_peer(&self, peer: SocketAddr) {
         self.forgotten.borrow_mut().push(peer);
     }
+
+    fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
+    }
 }
 
 /// A port of `N` lanes, listening, that lives as long as the test.
@@ -316,6 +328,22 @@ impl DatagramSocket for Sealing {
 
     fn forget_peer(&self, peer: SocketAddr) {
         self.forgotten.borrow_mut().push(peer);
+    }
+
+    fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
     }
 }
 

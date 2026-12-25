@@ -308,6 +308,10 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
     fn refuses_address(error: &LwipDatagramError) -> bool {
         matches!(error, LwipDatagramError::Ipv6)
     }
+
+    fn lost_cause_of(_: &LwipDatagramError) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
 }
 
 #[cfg(test)]

@@ -62,6 +62,22 @@ impl DatagramSocket for Plain {
     fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
         Ok(None)
     }
+
+    fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
+    }
 }
 
 /// The sealed socket of a dial, as the test's host begins it: its handshake takes `looks` looks,
@@ -123,6 +139,22 @@ impl DatagramSocket for Sealing {
                 Ok(false)
             }
         }
+    }
+
+    fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
     }
 }
 
@@ -188,6 +220,22 @@ impl DatagramSocket for Port {
 
     fn forget_peer(&self, peer: SocketAddr) {
         self.forgotten.borrow_mut().push(peer);
+    }
+
+    fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
     }
 }
 

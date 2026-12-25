@@ -1836,6 +1836,14 @@ impl DatagramSocket for AppDatagramSocket {
     fn input_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::AppLink(self.held.handle))
     }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
+    }
 }
 
 /// A group the program joins over its transport: this engine's [`GroupTransport`]. Leaving the
@@ -2127,6 +2135,14 @@ impl DatagramSocket for AppGroupSocket {
 
     fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
         Ok(None)
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
     }
 }
 

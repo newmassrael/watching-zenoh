@@ -68,6 +68,22 @@ impl DatagramSocket for Udp {
             Err(_) => Err(()),
         }
     }
+
+    fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &()) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        false
+    }
 }
 
 /// An authority, and the identity of a server it issued for `localhost` and 127.0.0.1.
@@ -199,6 +215,22 @@ impl DatagramSocket for Lossy {
                 return Ok(Some(received));
             }
         }
+    }
+
+    fn lost_cause_of(error: &()) -> Option<wz_session_core::link::LostCause> {
+        Udp::lost_cause_of(error)
+    }
+
+    fn lost_datagram(error: &()) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
+        Udp::lost_datagram(error)
+    }
+
+    fn local_toward(&self, peer: core::net::SocketAddr) -> core::net::SocketAddr {
+        self.udp.local_toward(peer)
+    }
+
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        self.udp.interfaces_of(address, each)
     }
 }
 

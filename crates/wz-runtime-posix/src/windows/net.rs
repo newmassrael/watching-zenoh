@@ -433,9 +433,15 @@ impl DatagramSocket for WindowsUdpSocket {
     }
 
     // As the stream's (`WindowsTcpSocket`): the adapter table is `host-multicast`'s.
-    #[cfg(feature = "host-multicast")]
-    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
-        crate::interfaces::interface_names_of_address(address, each)
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        #[cfg(feature = "host-multicast")]
+        let told = crate::interfaces::interface_names_of_address(address, each);
+        #[cfg(not(feature = "host-multicast"))]
+        let told = {
+            let _ = (address, each);
+            false
+        };
+        told
     }
 
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), WindowsNetError> {
@@ -585,6 +591,14 @@ impl DatagramSocket for WindowsUdpSocket {
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
         }
+    }
+
+    fn lost_cause_of(_: &WindowsNetError) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
     }
 }
 

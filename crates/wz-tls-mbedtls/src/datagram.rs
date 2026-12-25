@@ -1162,6 +1162,24 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for NoDtlsPort<S, C> {
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = S::Waits;
     }
+
+    fn lost_cause_of(_: &DtlsError<S::Error>) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(
+        _: &DtlsError<S::Error>,
+    ) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        self.never()
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+        self.never()
+    }
 }
 
 /// The `dtls/` sessions of a node that dials with one pre-shared key and listens on no `dtls/`
@@ -1312,6 +1330,22 @@ mod tests {
             let got = Received::copied(datagram.len(), buf.len(), from);
             buf[..got.len].copy_from_slice(&datagram[..got.len]);
             Ok(Some(got))
+        }
+
+        fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+            None
+        }
+
+        fn lost_datagram(_: &()) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
+            None
+        }
+
+        fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+            DatagramSocket::local(self)
+        }
+
+        fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+            false
         }
     }
 
