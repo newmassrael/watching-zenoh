@@ -5197,6 +5197,31 @@
       "carry_forward_bullets": [
         "The pages of the library's own form are not read again; the marks of the paths' tasks (link-tasks) are still written at the open."
       ]
+    },
+    "Round 7527": {
+      "decision_summary": "A component of the conformance suite now has the adapter control port of its link, and the first case that needs it runs: TP-BATCH-1 writes one batch as two writes, split inside its second Push, and passes on zenoh, zenoh-c, zenoh-pico and wz's library of each API. What crosses that port is a value of an event schema, so it is recorded and replayed as one. A send that had no link to leave on now ends a run as a failure of the test system: it was counted against the implementation, and a race in the lower tester was judged inconclusive because of it. A live case that does not pass also prints what the kernel still held of each connection, which tells octets never received from octets received and not read.",
+      "changes_bullets": [
+        "conformance/suite/ats: the case TP-BATCH-1, the port type ac_port and the templates send_split and send_two_pushes; records/ gains a run of it on zenoh-pico and on wz's library of zenoh-c's API; the purpose says that the sample of a later batch comes next",
+        "wz-conformance-run: the interpreter gives a link the control port of its component and refuses one that does not say which link it is of; a recorded value is read by its event schema; Unsent::BeforeDial on a test link is At::Suite",
+        "wz-conformance-suite: a control port is no need of a case, and there is at most one for each test link",
+        "wz-integration-tests: tcp_queues reads the unacknowledged and the unread octets of a connection from /proc/net/tcp; conformance_cases_netns.rs prints them for a case that did not pass"
+      ],
+      "verification_bullets": [
+        "wz-integration-tests conformance_cases_netns before the last merges of main: 2 passed over six libraries, TP-BATCH-1 pass on each",
+        "wz-conformance-run: interpreted 49, catalog 13, execute 1, records 4 and live 10 passed; wz-conformance-suite: ats 24, documents 6, check 38 passed; tcp_queues: 3 of the library and 1 over a real connection passed",
+        "TP-BATCH-1 fails over a made implementation that takes the first write for the batch, gives the Pushes in the other order, gives one twice or gives none",
+        "clippy with -D warnings of wz-conformance-run, wz-conformance-suite and wz-integration-tests is clean",
+        "not run: conformance_cases_netns on the merged tip, a build on Windows, Layer C1cc as a lane"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TP-LEASE-1 and TP-KA-1 wait for a timer whose duration is a module parameter, which our pin of SCE does not have",
+        "TP-JOIN-1 and TP-JOIN-2 wait for the lower tester's link of a group",
+        "The log does not say of a sent message what kept it from leaving; that change waits for the adapter's order of begin and hand over",
+        "The interpreter is deleted when SCE's generation of the documents is at our pin"
+      ]
     }
   },
   "inventory_entries": {
