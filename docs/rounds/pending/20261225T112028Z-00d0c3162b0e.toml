@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The gate that holds main's counts took up to 59 s of a submission. A change of any gate of tools/wz-verify made every count be made again, and each tree whose crates moved was parsed whole, on both sides of the comparison. A count is kept by the sources of its own gate now, and what the grammar reads of a file by the file's content.
+'''
+changes = '''
+- What a gate said and counted is kept by the digest of its own file, the files every gate shares and the gates and crates its code names (code.rs), in place of all the sources of the binary: 167 of 175 gates have fewer than a tenth of the others among them.
+- The items and shapes of each Rust file are kept by its blob id and the reader's code (readings.rs), so counts, a gate's base and a single gate parse the files a tree moved and no other.
+- wz-verify counts lists a tree once for every count asked of it.
+- A submission names each part of a passing gate that took a second or more.
+'''
+verification = '''
+- With every count to be made again the gate takes 14.2 s where it took 32.8 s, on a workstation at a load of 28 to 40; the first count, which reads every type of the tree, takes 3.6 s in place of 16.6 s, and naming what the counts read 0.6 s in place of 4.3 s.
+- The tests of code, counts, kept, gates, brings and base_tree of wz-verify and of readings and tree of wz-corpus pass, and clippy of both crates.
+- Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify.
+'''
+carry = '''
+- What is kept of the files takes 164 MB for one version of the reader, and the store lets the least used go.
+- A change of the reader, of the lock or of a file every gate shares makes every count be made again.
+- The selftest of land_preflight.py takes near two minutes where its source changed, and the legs and scopes gates near 20 s each.
+'''
