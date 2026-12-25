@@ -2128,7 +2128,7 @@ fn a_row_is_found_by_its_place_and_its_whole_generation() {
     let at = |map: &RegionMap<u32, 2>, place, generation| {
         map.table()
             .standing_in(map.lend(), place, generation)
-            .map(|(row, ())| *row)
+            .copied()
     };
     let (looks, found) = finds::of(|| at(&lent, place, SEED));
     assert_eq!((looks, found), (1, Some(7)), "CONTROL");
@@ -2141,10 +2141,7 @@ fn a_row_is_found_by_its_place_and_its_whole_generation() {
     assert!(kept.seed_generations(SEED));
     let row = kept.insert(9).expect("room");
     let place = row.place();
-    let found = |generation| {
-        kept.standing_in((), place, generation)
-            .map(|(row, ())| *row)
-    };
+    let found = |generation| kept.standing_in((), place, generation).copied();
     assert_eq!(found(SEED), Some(9), "CONTROL");
     assert_eq!(found(SEED & 0xFFFF), None, "the low half alone");
 }

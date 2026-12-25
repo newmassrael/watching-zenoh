@@ -961,7 +961,7 @@ pub(super) fn owe_if_told<J, T, H, S: ToldState>(
     }
 }
 
-/// What a token's slot says of a token that stands ([`SessionTables::standing_token`]).
+/// What a token's row says of a token that stands ([`SessionTables::standing_token`]).
 #[derive(Debug, Clone, Copy)]
 pub struct StandingToken<Faces> {
     /// The id its declaration names it by.
@@ -1131,21 +1131,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .map_or_else(Default::default, F::Told::told)
     }
 
-    /// The session's own token whose word is `word` ([`Self::entity_word`]) and what its slot says of
+    /// The session's own token whose word is `word` ([`Self::entity_word`]) and what its row says of
     /// it, found by one lookup: `None` for a word of another table, and for one of a token that
     /// stands no more.
     // In its reader's own frame: a program asks where its token stands as often as it sends.
     #[inline(always)]
-    pub fn standing_token(&self, word: u64) -> Option<StandingToken<FacesOf<F, P>>> {
+    pub fn standing_token(&self, word: u64) -> Option<StandingToken<FacesOf<F>>> {
         if word >> super::ENTITY_WORD_TABLE_SHIFT != DeclaredTable::Tokens as u64 {
             return None;
         }
         // The word holds the index of the row's place, counted from one.
         let place = usize::from(word as u16).checked_sub(1)?;
         let generation = super::word_generation(word);
-        let (row, slot) =
-            self.subscribers
-                .standing_in(self.subscribers_lend(), place, generation)?;
+        let row = self
+            .subscribers
+            .standing_in(self.subscribers_lend(), place, generation)?;
         debug_assert!(
             row.callback.kind() == ListenerKind::Token,
             "a word is made of the table its row's kind names"
@@ -1153,7 +1153,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(StandingToken {
             id: row.id,
             links: row.links,
-            told: <F::Told<P::Key> as ToldState<P::Key>>::told_in(slot, generation as u16),
+            told: F::Told::told(&row.told),
         })
     }
 

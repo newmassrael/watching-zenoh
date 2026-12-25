@@ -1051,7 +1051,22 @@ fn a_rows_going_and_its_faces_are_kept_apart() {
     assert!(row.none(), "a place past the last marks nothing");
 }
 
-/// What a face is told of each thing it is owed is read off/// What a face is told of each thing it is owed is read off the row it is owed for: a key's
+/// What a face is told of each thing it is owed is read off/// A session of many faces with its groups beside them keeps a place in every row's told set for the
+/// dial's face, each other face and each group: the last group's place is marked and read, and no place
+/// past the set's bytes is. The CONTROL is that the build holds a group. Turned red by a count that
+/// leaves the groups, or the dial's place, out.
+#[test]
+#[cfg(all(feature = "peer-row-pools", feature = "told-group-faces"))]
+fn a_told_set_has_a_place_for_every_face_and_group() {
+    assert!(caps::MAX_TASKS > 0, "CONTROL");
+    let places = 1 + caps::MAX_FACES + caps::MAX_TASKS;
+    assert_eq!(ROW_FACES, places);
+    let row = RowTold::default();
+    row.mark(places - 1, true);
+    assert!(row.has(places - 1) && !row.has(places - 2));
+}
+
+/// What a face is told of each thing it is owed is read off the row it is owed for: a key's
 /// declaration and its retraction by its id, an entity under its kind, id and key, its retraction
 /// under its id, and a write filter's Interest and the end of it. The CONTROL is the face owed
 /// nothing once it was told all three. Turned red by `next_owed` reading another row, or a retraction told as another
