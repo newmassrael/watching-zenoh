@@ -377,6 +377,8 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::an_open_its_peer_never_answers_fails_as_its_time_passes|\
+Layer C1mc's, in its part quick; a run of the model this table would run again"
     "wz-capi-pico|models::a_session_opened_without_its_read_task_is_stepped_by_the_program|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     # The allocations after open counted per operation family (`tests/no_heap_after_open.rs`):
