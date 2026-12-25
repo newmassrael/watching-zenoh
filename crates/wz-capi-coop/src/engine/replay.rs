@@ -1564,10 +1564,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 Change::InterestEnds { id, links, .. } => held.asked.extend(links.then_some(id)),
                 // A name of a key ends with the link and takes no number of an entity's.
-                Change::Keyexpr(..)
-                | Change::KeyexprGone(_)
-                | Change::Unnamed
-                | Change::Final(_) => {}
+                Change::Keyexpr(..) | Change::KeyexprGone(_) | Change::Unnamed => {}
             }
         });
         held
