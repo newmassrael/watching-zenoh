@@ -7,9 +7,9 @@ sections 1 to 7 are the plan, whose counts and line numbers were read at the bas
 
 **T5 or T8.** The router's swap is T5's code read on T8's pool of owners, and the C ABI is on it: `wz-capi-c`
 has the cooperative engine alone (`crates/wz-capi-c/Cargo.toml:1150`) and its default holds
-`router-node` (`:95`, `:646`). It moved ahead of its rule: five of the router's ten cells are
-unread, and `engine_swap_perf_gate.py` fails the three cases for them. No cell read is lost, so nothing
-read asks for a T8 design; T8 owes the reading (3.9, row 2), and a design for each cell the reading loses.
+`router-node` (`:121`, `:647`). Five of the router's ten cells are read, all won, so nothing read asks
+for a T8 design. The other five are open debts (section 6, decision 5) and hold no build: T8 owes their
+reading (3.9, row 2), and a design for each cell a reading loses.
 The router left on tokio is the Rust API's, and the demo's (T9).
 
 **Steps.**
@@ -20,8 +20,8 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 | T1 | done | `crates/wz-open-plan/src/open_plan.rs:1720`, `crates/wz-router-core/src/router_forward.rs:3403`, `crates/wz-router-core/src/interceptor/mod.rs:506`, `crates/wz-storage/src/storage_service.rs:41` |
 | T2, T3, T6 | done: neither C ABI depends on the tokio crates | `deploy/tokio_exit_ratchet.json:5-27` |
 | T4 | done but for what 3.10 leaves: `bind` and `dscp` of a unicast link, `iface` but on a `udp/` one, QUIC's three tuning keys | `crates/wz-capi-coop/src/endpoint_tails.rs:149`, `:172` |
-| T5 | the C ABI is on it; five cells unread | `crates/wz-capi-c/Cargo.toml:646`, `deploy/engine_swap_perf.json:130` |
-| T7 | the rows of 3.8 are carried; the default is still tokio, and a build with both engines runs tokio | `crates/wz-zenoh/Cargo.toml:58`, `crates/wz-zenoh/build.rs:105` |
+| T5 | done: the C ABI is on it; five cells are open debts | `crates/wz-capi-c/Cargo.toml:647`, `deploy/engine_swap_perf.json:112` |
+| T7 | the rows of 3.8 are carried but for the open ones at its end, which the default's move waits on; the default is still tokio, and a build with both engines runs tokio | `crates/wz-zenoh/Cargo.toml:58`, `crates/wz-zenoh/build.rs:105` |
 | T8 | row 1 done, row 2 open | 3.9 |
 | T9 | in part: 52 flags the cooperative peer run refuses, and the rows of 3.11 | `crates/wz-ap-demo/src/coop_mesh.rs:45` |
 
@@ -29,13 +29,13 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 
 - `wz-capi-core`: `zenoh` alone (`crates/wz-zenoh/Cargo.toml:494`).
 - `wz-runtime-tokio`: `zenoh` (`crates/wz-zenoh/Cargo.toml:522`), `wz` (`crates/wz/Cargo.toml:106`),
-  `wz-capi-core` (`crates/wz-capi-core/Cargo.toml:1125`), `wz-runtime-tokio-test-support`
-  (`crates/wz-runtime-tokio-test-support/Cargo.toml:59`) and `wz-runtime-tokio-multicast-tests`
-  (`crates/wz-runtime-tokio-multicast-tests/Cargo.toml:46`).
-- Outside the manifests, `wz_config.py` reads the capability model from `wz-capi-core`'s
-  (`scripts/lib/wz_config.py:387`), so the crate cannot go before the model moves. Until it does, a
-  build that picks `wz-capi-coop`'s features directly is held by no implication of
-  `deploy/wz-config.toml`. Step 8 closes that hole.
+  `wz-capi-core` (`crates/wz-capi-core/Cargo.toml:1125`) and `wz-runtime-tokio-test-support`
+  (`crates/wz-runtime-tokio-test-support/Cargo.toml:59`).
+- Outside the manifests, no tool reads the capability model from `wz-capi-core` any more: the model is
+  `deploy/wz-config.toml`. It holds the two ABI crates' manifests edge by edge, and what the Rust API
+  turns on of `wz-capi-coop` directly to the declared implications (`straight_engine_findings` in
+  `scripts/lib/wz_config.py`). `wz-capi-coop` gets no copy of the graph: about half the capabilities
+  are doors of an ABI alone, with no code in the engine, and would be empty features of it.
 
 **Acceptance.**
 
@@ -43,11 +43,11 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 |---|---|---|
 | A1 | no | `zenoh` depends on `wz-capi-core` |
 | A2 | no | five members; the driver crate stands (`crates/wz-driver-tokio`) |
-| A3 | not for the Rust API | on the cooperative engine the nightly of `34c7acac1c` (run 50800927446) read liveliness 39 of 46 and regions 121 of 126, authentication and session whole; `docs/z8-expected-coop.tsv:10-33` is behind that reading. E18 runs its four files that open a session on each engine (`scripts/run-ci.sh` @ `_runci_leg zenoh-api-session.coop`), and the cooperative engine answers all of them as upstream does. C1cc builds the cooperative library, and its unit leg failed one test in that nightly, which `bf5bd6da44f` changes; no later run of it is read |
+| A3 | not for the Rust API | on the cooperative engine the nightly of `d930f3885dd` (run 51663364264) read liveliness 40 of 46 and regions 125 of 126, every other file whole, which `docs/z8-expected-coop.tsv` holds. E18 runs its four files that open a session on each engine (`scripts/run-ci.sh` @ `_runci_leg zenoh-api-session.coop`), and the cooperative engine answers all of them as upstream does. C1cc builds the cooperative library, and its unit leg failed one test in the nightly of `34c7acac1c`, which `bf5bd6da44f` changes; no later run of it is read |
 | A4 | the pattern, yes | `TOKIO_ENGINE` is forbidden and required by no case (`scripts/lib/capability_cost_gate.py:762`, `:793`); the budgets are not judged here |
-| A5 | no | the router's five cells and the Rust API's four are unread; zenoh-c's client and peer cells are won |
-| A6 | for the C ABIs | `zenoh` still has 2 features that activate the tokio crates and 13 that forward to them (`deploy/tokio_exit_ratchet.json:37`) |
-| A7 | no | on `35c7438519` (run 51002003320) the Windows C ABI job (`.github/workflows/platform.yml:781`) fails `wz-capi-c`'s unit, integration and shared-memory tests; the observed cooperative shared-memory step passes 268 tests and fails 5 |
+| A5 | not for the Rust API | its four cells are not measured; zenoh-c's client and peer cells and the router's five read ones are won, and the router's other five are debts (section 6, decision 5) |
+| A6 | for the C ABIs | `zenoh` still has 2 features that activate the tokio crates and 9 that forward to them (`deploy/tokio_exit_ratchet.json:37`) |
+| A7 | not read on this tree | the Windows C ABI job builds `wz-capi-c`'s default, which is the cooperative engine. On `23e5612545` (run 51463411527) it passes the unit tests (333) and the shared-memory arm (392) and fails 2 of the 116 integration tests it ran, both of `connect_retry_open`, whose facts the simulated world holds since (`deploy/test-sets/removed.toml`). No Platform run reads a later commit |
 | A8 | not judged here | it is read row by row, in section 4 |
 
 **The router's cells of A5** (`deploy/engine_swap_perf.json`, cooperative over tokio; heap is won below 1).
@@ -55,18 +55,18 @@ The five read are of run 20261212T151641Z, five repetitions, on the tree `af6018
 
 | cell | reading | line |
 |---|---|---|
-| fan-out to 1, throughput | won, 1.0347 [1.031, 1.0503] | `:160` |
-| router 8 B, throughput | won, 1.0438 [1.0363, 1.068] | `:178` |
-| multi-hop, throughput | won, 2.003 [1.3647, 2.5585] | `:196` |
-| core scaling, 1 core | won, 1.4163 [1.2645, 1.4582] | `:214` |
-| heap peak | won, 0.3383 [0.3268, 0.3394] | `:277` |
-| fan-out to 16, throughput and CPU per message | unread on either engine | `:130`, `:145` |
-| core scaling, 2, 4 and 8 cores | unread on either engine | `:232`, `:247`, `:262` |
+| fan-out to 1, throughput | won, 1.0347 [1.031, 1.0503] | `:169` |
+| router 8 B, throughput | won, 1.0438 [1.0363, 1.068] | `:187` |
+| multi-hop, throughput | won, 2.003 [1.3647, 2.5585] | `:205` |
+| core scaling, 1 core | won, 1.4163 [1.2645, 1.4582] | `:223` |
+| heap peak | won, 0.3383 [0.3268, 0.3394] | `:295` |
+| fan-out to 16, throughput and CPU per message | not measured, a debt | `:133`, `:151` |
+| core scaling, 2, 4 and 8 cores | not measured, a debt | `:241`, `:259`, `:277` |
 
 - **The run**: `bx --checks router-engines --source coop=<commit>`, `<commit>` being the tip judged. The base is
   the tokio arm, `c2bb1886281` (`deploy/router-engines.json:3`), the last commit whose router runs on tokio. It
   asks a quiet host of 13 physical cores and reads all ten cells
-  (`docs/design/router-on-coop-engine.md:482`); `engine_swap_perf_gate.py --fill` puts them in the table.
+  (`docs/design/router-on-coop-engine.md:481`); `engine_swap_perf_gate.py --fill` puts them in the table.
 - The pool is two owners wide unless the program or `ZENOH_RUNTIME` names a width
   (`crates/wz-capi-coop/src/engine/owners.rs:906`), and the tokio router has two workers unless
   `WZ_CAPI_WORKER_THREADS` does (`crates/wz-capi-core/src/drive.rs:4757`). A core-scaling cell of N cores
@@ -79,14 +79,14 @@ The five read are of run 20261212T151641Z, five repetitions, on the tree `af6018
 
 | step | what | size | ends when |
 |---|---|---|---|
-| 2 | read the router's ten cells on the tip, by the run above | the table alone | `engine_swap_perf_gate.py --check` names no router cell |
+| 2 | read the router's five debts, against upstream's router (section 6, decision 5) | two tables | `engine_swap_perf_gate.py --check` names no open debt |
 | 3 | for each cell lost, a T8 design of its cause; none is known | per cell | the cell is won in a reading |
-| 4 | the seven liveliness and five regions tests on the cooperative engine: a client behind a peer hears no token beyond it (`docs/z8-expected-coop.tsv:22`); the regions' cause is not known | two defects at least | Z8c's rows equal those of `docs/z8-expected.tsv` |
-| 6 | the Rust API's four cells (`deploy/engine_swap_perf.json:297`), read before its default moves, since the pair compares a build with itself after. The delivered fraction under `block` (`bx.toml:1251`) ties when neither engine loses, and a tie is not won: the cell needs a load that drops | the bench's command and the table | the gate reports the Rust API's swap won |
+| 4 | the six liveliness tests and the one regions test on the cooperative engine: a client behind a peer hears no token beyond it, and in scenario 7, two routers over each region of three peers, a peer hears one sample twice (`docs/z8-expected-coop.tsv`) | two defects at least | Z8c's rows equal those of `docs/z8-expected.tsv` |
+| 6 | the Rust API's four cells (`deploy/engine_swap_perf.json:315`), read before its default moves, since the pair compares a build with itself after. The delivered fraction under `block` (`bx.toml:1251`) ties when neither engine loses, and a tie is not won: the cell needs a load that drops | the bench's command and the table | the gate reports the Rust API's swap won |
 | 7 | T7: `zenoh`'s default onto `engine-coop`, its tokio arm and its forwards deleted | about 50 files, 16,000 lines out | Z8 and E18 hold their tables; the ratchet reads 0 for `zenoh` |
-| 8 | the capability model moved from `wz-capi-core` to `wz-capi-coop` | about 10 files | `wz_config.py --check` |
+| 8 | done: the capability model is `deploy/wz-config.toml` alone, and the Rust API's use of `wz-capi-coop` is held to it | six files | `wz_config.py --check` |
 | 9 | `wz-capi-core` deleted | about 90 files, 42,000 lines out | A1 |
-| 10 | the Windows C ABI tests that fail, whichever step they belong to | the tests' causes, not read | A7 |
+| 10 | read the Windows C ABI job of a Platform run on the tip: no `wz-capi-c` or `wz-capi-core` test the last run failed stands as it failed | the run, and a fix for each name it fails | A7 |
 | 11 | T9's rows, then `wz-runtime-tokio` | 3.11 | A2 |
 
 Steps 4, 5 and 10 wait on no other step.
@@ -152,7 +152,7 @@ yet are built by step T0, before any engine code moves.
     interval does not separate from 1, and a loss are all not won; no tolerance wins a cell.
   - That comparison is a new table, built by T0: `deploy/engine_swap_perf.json`, held by
     `scripts/lib/engine_swap_perf_gate.py`, which fails a build read on the cooperative engine whose
-    swap has a cell unmeasured or not won. `perf_matrix.py` already records the engine of arm W
+    swap has a cell unmeasured or not won, but for the debts of section 6, decision 5. `perf_matrix.py` already records the engine of arm W
     (`scripts/host-bench/perf_matrix.py:2057-2061`) and builds a tokio shape (`:2214-2217`).
 - **A6. The coverage ratchet reads 0.** No feature of `wz-capi-pico`, `wz-capi-c` or `wz-zenoh` reaches
   `wz-capi-core` or `wz-runtime-tokio` (T0's exit ratchet, counted from the manifests, only falls):
@@ -194,7 +194,7 @@ yet are built by step T0, before any engine code moves.
     `engine-tokio` (`:179`), which its default no longer names.
   - `wz-runtime-tokio` is also a dependency of `wz` (`crates/wz/Cargo.toml:100`), `wz-rest` (`:51`),
     `wz-mesh-client` (`:29`), `wz-integration-tests`
-    (`:327`), `wz-runtime-tokio-multicast-tests` (`:46`) and `wz-runtime-tokio-test-support` (`:59`).
+    (`:327`) and `wz-runtime-tokio-test-support` (`:59`).
     Its test support is a dependency of seven crates, each for the tokio engine's session
     fixtures or its in-memory group; the port pickers and the TLS fixtures, which name no engine,
     are `wz-host-test-support`'s (row test-support-split of 3.11).
@@ -520,7 +520,7 @@ The size columns are estimates unless a cell is 0 by construction; section 3.1 g
 | **T6** | `wz-capi-c`'s client and peer builds onto the cooperative engine: every capic case without `router-node` built there, C1cc graded there (A3); its default follows with the router's swap (T5, or T8 if a router cell is not won), and C1cc's router legs with it | at T6, `wz-capi-c`'s tokio arm for every build without `router-node`, the tokio multicast form's remaining rows (section 4) and `rx-callback-offload`'s tokio body; at the router's swap, the rest of the arm and its dependencies at `Cargo.toml:451` and `:502`, and `TOKIO_ENGINE` leaves `capic-client`'s require list (`capability_cost_gate.py:1671`) for every capic case's forbid list | C1cc whole (24 programs and the drop-in legs); every `wz-capi-c` test; the Windows legs (A7); the zenoh-c performance cells (A5) | T3, T4; not the router (decision 5) | 0 at T6 (it holds `router-node`); -10% to -30% at the router's swap | 0 at T6; at its swap | 0 |
 | **T7** | `wz-zenoh` onto the cooperative engine with driver C (2.3); its `engine-tokio` feature and the 13 others that reach the tokio crates move to the cooperative engine | `wz-zenoh`'s tokio arm; **`wz-capi-core`, whole**, since this was its last consumer (pico left at T2, zenoh-c with the router's swap) | E18 `zenoh_api_session` (25) and the router-ordering legs; Z8 tests and examples (A3); the D4 rule's test (a blocking get inside a callback); the fan-in lane (A5) | T4 (namespace, shared memory, QoS); the router's swap (T5, or T8), since `wz-zenoh`'s default holds `router-node`; D3-8 helps but does not block | 0 | 0 | 0 |
 | **T8** | the router on the pool of owners (decision 6): the routed differential with a wz router (3.9, row 1), the A5 reading of the router cells on both engines (`bx --checks router-engines`, section 3.9 row 2), and, for each cell that reading loses, a design of its cause | the intermediate's single engine as the router default | the router's performance cells; the routing layers again | T5; U1 S1 to S3 | 0 to +2% | +1% to +5% | 0 |
-| **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself. | **`wz-runtime-tokio`**, all but the driver of 2.5; `wz-runtime-tokio-multicast-tests`; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
+| **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself. | **`wz-runtime-tokio`**, all but the driver of 2.5; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
 
 T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` dependency, `fixed-by-engine-tokio` is gone from `wz-session-core`, `wz_config.py` states the cooperative engine for every pico build, and the pico lanes of `scripts/run-ci.sh` build the cooperative library without `std` alone.
 
@@ -1140,7 +1140,9 @@ This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/sess
 `crates/wz-zenoh/build.rs` holds no door that only the tokio engine carries. The default moves to
 `engine-coop` when every row but the router's is done. Rows are listed largest first. Each row
 lands alone. A row added now takes a name, lowercase words joined by `-`, not the next number,
-which another lane takes in parallel (`scripts/lib/doc_rows.py`).
+which another lane takes in parallel (`scripts/lib/doc_rows.py`). The open rows, at the end, are
+the one list of what the default's move waits on: the lane that pays a row closes it in the
+commit that pays it.
 
 | # | what | on the cooperative arm today | owner | state |
 |---|---|---|---|---|
@@ -1171,10 +1173,15 @@ which another lane takes in parallel (`scripts/lib/doc_rows.py`).
 | 25 | a multicast group session, and zenoh-ext's group | refused at the open | this lane | done: a session joins each UDP group its document listens on beside its unicast links, each member a multicast transport (`coop_engine::group`: `two_members_of_a_group_hear_each_others_puts_as_two_peers_over_a_link_do`, `a_member_is_a_multicast_transport_from_its_beacon_until_its_close` with `unstable`; a group to dial refused in upstream's words, and a listened group by name in a build without `transport_udp`); zenoh-ext's group (`zenoh_ext::group`) is the group the C ABIs join over the session's engine (`wz_ext_pubsub::group::HostedGroup`): `two_members_of_a_group_see_each_other_and_the_greater_id_leads`, `a_member_that_leaves_is_told_as_its_lease_running_out`, `a_member_or_a_group_named_by_a_wildcard_is_refused_in_upstreams_words` |
 | log-sink | the library's own log handed to a sink the program sets (`zext_log_set_callback`, `zext_log_set_level`) | not carried: the capability's ABIs are the core's and the pico ABI's (`deploy/wz-config.toml`), `wz-capi-core` carries its name alone, and `wz-capi-c` has no feature of it | a99e | closed by the coordinator's decision of 2026-12-07, not carried: the Windows build of the pico C ABI runs on the cooperative engine alone and the tokio engine is leaving; `the_tokio_engine_build_advertises_no_log_sink` (`crates/wz-capi-c/src/abi.rs`) |
 | client-lookup | a client that states no endpoint and scouts opens to the first node that answers, as upstream's `connect_first` does (`zenoh/src/net/runtime/orchestrator.rs` @ `if self.connect(&hello.zid, &hello.locators).await {`); a wz key, off by default, has the client look again once it loses that node, where upstream's does not | the session opens and dials nothing (`wz_capi_coop::scout::scouted` starts no scouting for a client); `wz-capi-c` holds a lookup of its own (`session/coop_engine.rs`, `mod lookup`) | ae8b | done: the lookup is the first dial of the dial role's walk in the engine (`wz_capi_coop::look_up`, `CoopConfig::dial_from`, `DialFrom::LookedUp`), its sockets of the ABI's platform (`LookupPort`) opened in a place of the session's arena as each look begins and let go of as it ends, so no build holds a scouting socket between looks and a look after the open takes no heap (`a_walk_that_looks_its_node_up_again_allocates_nothing`); each link to the node is dialled for its zid; `wz-capi-c`, the zenoh crate and the pico ABI each hand the engine a look and keep no lookup of their own; after a loss the walk looks again under the `lookup-after-loss` policy, on in the zenoh-pico original as its reopen scouts again, off in zenoh's and zenoh-c's (`a_client_looks_again_once_it_lost_its_node_under_the_policy`, `a_lost_node_is_looked_up_again_and_the_one_that_answers_then_opened_to`) |
+| quic-endpoint-material | a `quic/` endpoint's own certificate keys (`root_ca_certificate_*`, `listen_*`, `connect_*`, `enable_mtls`, `verify_name_on_connect`, `close_link_on_expiration`) | refused by the key (`endpoint_tails.rs`, `Reads::acted_on`), where the tokio arm and upstream read them (`io/zenoh-link-commons/src/quic/utils.rs` @ `let tls_server_client_auth: bool = match config.get(TLS_ENABLE_MTLS) {`); a `tls/` endpoint's are carried (`secure_material::endpoint_tls`) | the transfer lane | open; T7 waits on it |
+| quic-endpoint-tuning | a `quic/` endpoint's `initial_mtu`, `mtu_discovery_interval_secs` and `segmentation_offload` | refused by the key, where the tokio arm and upstream read them (`io/zenoh-link-commons/src/quic/utils.rs` @ `if let Some(v) = config.get(QUIC_INITIAL_MTU) {`) | the transfer lane | open; T7 waits on it |
+| endpoint-socket-place | `iface`, `bind` and `dscp` of a `tcp/`, `tls/` or `quic/` endpoint, `bind` and `dscp` of a `udp/` one | refused by the key, where the tokio arm and upstream's links read them; the keys, link by link, are the table of 3.10 | the C ABI lane | open; T7 waits on it |
+| udp-reliable | a `udp/` endpoint that asks for reliability (`?rel=1`), QUIC with its protection off (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `LinkUnicastQuicUnsecure::connect(&endpoint).await`) | refused, and refused by this crate's tokio arm too: no feature of it turns on `transport-link-udp-reliable`, which the facade and the demo alone name | the C ABI lane, after endpoint-socket-place | open; T7 does not wait on it, T9 does: `wz-runtime-tokio` holds the one body |
+| quic-datagram | a `quic/` endpoint on datagrams (`?rel=0`), which upstream's default build carries (`transport_quic_datagram`) | the engine has the link (`wz-capi-coop/quic-datagram`) and no feature of this crate turned it on, where the tokio arm carries it in every build | this lane | done: `transport_quic_datagram` turns it on; `a_put_and_a_get_pass_over_a_quic_link_on_datagrams` |
+| callback-wait | a blocking wait inside a callback (a get's replies received in a subscriber's), which upstream's handlers refuse nowhere (`zenoh/src/api/handlers/fifo.rs` @ `self.0.recv().map_err(Into::into)`) and the tokio arm answers | refused by name, a reply that has already come among the rest; the owner pool has the mark a waiting callback needs (`OwnerPool::block_here`) and no door of this crate raises it | the get lane | open; T7 waits on it: section 1.3, row 3, and the three conditions below |
 
-A callback that waits inside the cooperative arm is not a row of this table: it is section 1.3,
-row 3 (the per-face drive, carried by the bounded callback pool of section 6, decision 4), one
-piece of work for both C ABIs and `wz-zenoh`. Today one read task calls every callback, and a
+The row `callback-wait` is section 1.3, row 3 (the per-face drive, carried by the bounded
+callback pool of section 6, decision 4), one piece of work for both C ABIs and `wz-zenoh`. Today one read task calls every callback, and a
 wait inside a callback is refused (`refuse_a_wait_in_a_callback`). Upstream calls callbacks on
 two receive workers (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`). Its
 query timeout runs on another runtime, and it answers its own queryables on the caller's thread.
@@ -1294,7 +1301,7 @@ T8 is done when each row below holds on the build T8 lands. A row names what jud
 | # | row | judged by | owner | state |
 |---|---|---|---|---|
 | 1 | the routed differential's four combinations with a wz router, of clients and of peers, give the lines two upstream nodes give through an upstream router | `conformance/differential-coop/tests/routed/mod.rs` (`ROUTERS`, which holds the wz router), run by `zenoh_routed` and `zenoh_routed_peers` | the T8 lane | done: `two_clients_through_a_router_exchange_as_through_an_upstream_router` and `two_peers_through_a_router_exchange_as_through_an_upstream_router` pass with the wz router of `wz-zenoh`'s `engine-coop` build, whose router faces are read on the pool of owners (`crates/wz-capi-coop/src/engine/owners.rs`; `CoopEngine::ownable` keeps back only a face the router gates) |
-| 2 | every cell of the router swap is won by the cooperative router (decision 5) | the router swap of `deploy/engine_swap_perf.json`, all its cells from one run of `bx --checks router-engines --source coop=<commit>` (arm U the router node of c2bb188628, the last commit with the tokio engine, arm W that of the commit judged, one machine, the arms alternating; `deploy/router-engines.json`), filled by `scripts/lib/engine_swap_perf_gate.py --fill`; when the exit closes, the set, its actions `router-arm-tokio` and `router-arm-coop`, `deploy/router-engines.json` and the engine form of `scripts/host-bench/ap_matrix.py` are deleted with it | the coordinator's reading; then the T8 lane, a design of its cause for each cell the reading loses | open: five of the ten cells are read, all won, and five are not (Status) |
+| 2 | every cell of the router swap is won by the cooperative router (decision 5) | the router swap of `deploy/engine_swap_perf.json`, all its cells from one run of `bx --checks router-engines --source coop=<commit>` (arm U the router node of c2bb188628, the last commit with the tokio engine, arm W that of the commit judged, one machine, the arms alternating; `deploy/router-engines.json`), filled by `scripts/lib/engine_swap_perf_gate.py --fill`; when the exit closes, the set, its actions `router-arm-tokio` and `router-arm-coop`, `deploy/router-engines.json` and the engine form of `scripts/host-bench/ap_matrix.py` are deleted with it | the coordinator's reading; then the T8 lane, a design of its cause for each cell the reading loses | open: five of the ten cells are read, all won, and five are debts, read against upstream's router (Status; section 6, decision 5) |
 
 ### 3.10 T4r, the socket keys of an endpoint and of a link kind on the cooperative engine
 
@@ -1505,7 +1512,7 @@ uses. Every other row starts now.
 | tool-footprint-probe | `wz-footprint-probe`, the binary Layer F measures the facade's codec catalog on, onto the cooperative engine, Layer F's baseline read again in the same commit | the baseline's reading | no |
 | tool-e2e-binaries | `wz-e2e-harness` and the `wz-e2e-*` binaries Layer E2 runs, each an acceptor over the tokio session's doors, onto the cooperative engine | done: each binary is a session on the host's cooperative engine (`wz::capi_coop`) driven on one thread by the harness's `run`, which waited on no other row; its handshake, accept, matching and declaration watch planes reach that engine through the facade's own features, and Layer E2 builds each by a command of its own, so a leg runs the subset its binary pins | no |
 | facade-runtime-tokio | the facade's `runtime-tokio` and its forwards, once the demo and the tools above name none of them | every demo row, demo-router-modes among them, and the tool rows | yes |
-| multicast-tests | `wz-runtime-tokio-multicast-tests` | 3.8 row 25; T6's group rows | no |
+| multicast-tests | the crate that ran a group session of the tokio engine apart from the workspace, and its lane | done: `wz-capi-coop`'s group tests hold what its four tests held, a put as one write (`a_put_on_a_group_session_is_one_write`) and a put and a wire put once each to a subscriber (`a_put_on_a_group_reaches_the_sessions_own_subscriber_and_the_groups_once_each`), and the crate and the lane are gone | no |
 | crate-down-to-driver | `wz-runtime-tokio` deleted but the driver of 2.5 | T6's router half and T7, both on the router's swap; every row above | yes |
 
 **The namespace of the two runs differs, and the tokio run's is the defect.** `--namespace` on the
@@ -1596,14 +1603,10 @@ The steps the exit waits on:
   dequeue at a look of a millisecond until W8 posts the send. The faces-scaling cells are to measure
   on pc3-win (`win-io-structure.md` section 6); only pico's cells are measured on Windows today
   (`deploy/pico_perf_ceiling_windows.json`, `deploy/pico_perf_ceiling_windows_x86.json`).
-- **zenoh-c's shared-memory arm is built and tested on Windows** (`platform.yml:792-809`). T4's shared
-  memory must map on Windows before T6. The cooperative engine's arm runs on the Windows row of
-  `capi-coop` (`the zenoh-c library's shared memory on the cooperative engine (observed)`): the
-  library's unit tests with `os-host`, `peer` and `zenoh-c-shared-memory`, a pass only when its
-  shared-memory tests ran. It is observed until two main runs read it green (`deploy/soft_jobs.json`),
-  then joins the tokio engine's arm in the gated `capi` step. The library of that feature set
-  type-checks for `x86_64-pc-windows-msvc` on Linux; its tests had not run on Windows when the step
-  was added.
+- **zenoh-c's shared-memory arm is built and tested on Windows**, on the cooperative engine, which the
+  library's default runs on: the gated `capi` step (`the C ABI crates on this host`) runs the
+  library's unit tests with `zenoh-c-shared-memory` beside the default. Its segment is the named file
+  mapping `wz-shm-host` makes through `zenoh-shm`.
 - **Links with no Windows form.** Unix sockets, vsock and unixpipe have none. Their zenoh-c features
   stay inert there, as the tokio engine's are.
 - **Form C over tokio is Unix-only** (2.5). Windows programs get form B.
@@ -1673,6 +1676,20 @@ to it.
    cooperative side of 1 (A5). A tie or a lead inside the interval is not won, and the preset stays
    on tokio. If the single-engine router does not win every cell, its swap waits for T8. The client
    and peer swap of T6 does not wait for the router.
+   - Amended (owner, 2026-12-25): a build that has moved, and whose package reaches the tokio engine
+     no more, has no engine to go back to, so holding it for a reading undoes nothing. Such a build
+     fails on a cell it loses alone, one whose whole interval is on the tokio engine's side of 1. A
+     cell it ties is named, counted as no win and no failure. A cell not measured is a named open
+     debt, neither won nor `unread`, and one that names no debt still fails.
+   - A build that has not moved keeps the rule as it was: a tied cell and an unmeasured one hold it.
+     Today these are the Rust API and the demo.
+   - What a debt asks is whether the cooperative router beats upstream's, as the tokio engine is
+     going: each names its row of `deploy/ap_superiority.json`, the debt that row is owed to, and
+     the physical cores its reading needs. They are fan-out to 16, throughput and CPU per message (5
+     cores each), and core scaling at 2 (5), 4 (9) and 8 cores (13), with two threads a core.
+     `docs/design/router-on-coop-engine.md`, R11, says where the counts come from.
+   - The table, `deploy/router-engines.json` and the two build actions stay until the exit closes
+     (3.9, row 2): the table holds the Rust API's four cells as well.
 6. **T8's shape is the pool of owners** (2026-12-07). The router's faces are read on the process's
    pool of owners (decision 4), its tables shared by the `routing-table-sharing` policy, which is
    what 2.4 states. A per-core engine with rings (P7) is not built ahead of a reading: the A5

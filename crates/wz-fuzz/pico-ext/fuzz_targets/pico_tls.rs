@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
-use wz_capi_pico::link_facts::{zext_session_get_links, zext_session_links_t};
+use wz_capi_pico::link_facts::{zext_session_get_links, zext_session_links_t, SessionLinkCounts};
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
@@ -158,18 +158,20 @@ fn client(bytes: &[u8]) {
     let mut links = zext_session_links_t {
         struct_size: core::mem::size_of::<zext_session_links_t>(),
         reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-        dialled: usize::MAX,
-        accepted: usize::MAX,
-        dialled_synced: usize::MAX,
-        accepted_synced: usize::MAX,
-        lost_frames: u64::MAX,
-        messages_lost_this_life: u64::MAX,
-        links_lost: u64::MAX,
-        framed_data_lost_this_life: u64::MAX,
-        declared_links_lost: u32::MAX,
-        loss_detail_result: i8::MAX,
-        reserved: [u8::MAX; 3],
-        dispatch_lost: u64::MAX,
+        counts: SessionLinkCounts {
+            dialled: usize::MAX,
+            accepted: usize::MAX,
+            dialled_synced: usize::MAX,
+            accepted_synced: usize::MAX,
+            lost_frames: u64::MAX,
+            messages_lost_this_life: u64::MAX,
+            links_lost: u64::MAX,
+            framed_data_lost_this_life: u64::MAX,
+            declared_links_lost: u32::MAX,
+            loss_detail_result: i8::MAX,
+            reserved: [u8::MAX; 3],
+            dispatch_lost: u64::MAX,
+        },
     };
     // SAFETY: the listening session is live until it is dropped below; `links` is writable.
     let rc = unsafe { zext_session_get_links(z_session_loan(&session), &mut links) };
@@ -180,7 +182,7 @@ fn client(bytes: &[u8]) {
     }
     assert_eq!(rc, Z_OK, "session_links of the listener");
     assert_eq!(
-        links.accepted, 0,
+        links.counts.accepted, 0,
         "the listener accepted a link from bytes that hold no key"
     );
 }

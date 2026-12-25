@@ -10,8 +10,8 @@
 //!
 //! The puts are made in an open batch window, so what is counted is what every message pays: the
 //! write of a batch, which reaches the program's transport and its lock, is outside them. A put of
-//! bytes the library copies pays for their block too, and a call of a handle several threads may
-//! share for the handle's lock: both are counted beside them.
+//! bytes the library copies takes a block for them too, and a call of a handle several threads may
+//! share pays for the handle's lock: both are counted beside them.
 //!
 //! A library of one thread is entered by one thread at a time, so one test of this file enters it.
 
@@ -54,21 +54,10 @@ const MOST_IN_A_BATCH: usize = 0;
 /// takes and two let-goes), its links' wakes (two) and its time base (two).
 const MOST_SENT_ALONE: usize = 8 * PUTS;
 
-/// The most `PUTS` puts of one open window may run whose bytes the library copies: the end of the one
-/// count of the block the copy lies in, and in a library with a handle several of the program's
-/// threads may call the pools' lock, a take and a let-go for the block taken and for it given back.
-const MOST_COPIED: usize = PUTS * if SHARES_A_HANDLE { 5 } else { 1 };
-
-/// Whether the library has a handle several threads may call whose refusal lies in the pools.
-const SHARES_A_HANDLE: bool = cfg!(any(
-    feature = "e2e-sender",
-    feature = "e2e-receiver",
-    feature = "instance-key",
-    feature = "message-catalog",
-    feature = "message-payload",
-    feature = "segment-sender",
-    feature = "transfer-endpoint"
-));
+/// The most `PUTS` puts of one open window may run whose bytes the library copies: none. The block
+/// the copy lies in, its count and the pools it comes from are the library's calls' alone, whatever
+/// handle several threads may call the library has.
+const MOST_COPIED: usize = 0;
 
 /// The most a run keeps the places of.
 const MOST_KEPT: usize = 1024;
@@ -392,10 +381,9 @@ fn a_put_locks_no_word_but_those_the_programs_threads_reach() {
 }
 
 /// What a call of a handle several threads may share costs in locked instructions: its own lock's
-/// take and let-go, and for a call refused with a reason the program then drops, those of the pools'
-/// lock for the reason's block, taken and given back, and the end of the block's one count. The C
-/// library's own, which its allocator runs for the reason's text in a process of several threads,
-/// are not counted. Turned red by one lock more on the path.
+/// take and let-go, whether it is answered or refused with a reason the program then drops: the
+/// reason is a sentence of the image. Turned red by one lock more on the path, a reason in a block of
+/// the pools among them.
 #[cfg(all(
     feature = "e2e-sender",
     feature = "e2e-receiver",
@@ -446,17 +434,15 @@ fn a_call_of_a_shared_handle_locks_its_own_lock_alone() {
                 assert_eq!(protect(0, std::ptr::null_mut()), Z_OK);
             }
         });
-        let (steps, mut locked) = sender_locks(|| {
+        let refused = sender_locks(|| {
             for _ in 0..PUTS {
                 let mut reason: z_owned_string_t = std::mem::zeroed();
                 assert_eq!(protect(usize::MAX, &mut reason), Z_EINVAL);
                 z_string_drop(z_string_move(&mut reason));
             }
         });
-        locked.retain(|(_, trace)| trace.is_some());
-        let refused = (steps, locked);
         at_most("a frame of a shared sender", 2 * PUTS, &sent);
-        at_most("a frame refused with a reason", 7 * PUTS, &refused);
+        at_most("a frame refused with a reason", 2 * PUTS, &refused);
         zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
     }
 }

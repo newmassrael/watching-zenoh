@@ -1953,7 +1953,8 @@ fn name_of(word: *mut c_void) -> ListenerName {
 /// `Z_ERR_ENTITY_UNKNOWN`, pico's one code for both
 /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
 /// `if (subscriber == NULL || _Z_RC_IS_NULL(&subscriber->_state)) {`), as they are by its
-/// background form and by the detection of publishers.
+/// background form and by the detection of publishers; one whose session closed is refused with
+/// `Z_ERR_CANCELLED` (same file @ `return Z_ERR_CANCELLED;`).
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
     subscriber: *const ze_loaned_advanced_subscriber_t,
@@ -1996,7 +1997,7 @@ unsafe fn declare_miss_listener_on(
         // subscriber whose session went, which retired it.
         let (state, engine) = match reach_block::<AdvSubState>(subscriber.cast()) {
             Reached::Vacant => return Z_ERR_ENTITY_UNKNOWN,
-            Reached::Gone => return crate::result::Z_ERR_SESSION_CLOSED,
+            Reached::Gone => return crate::result::Z_ERR_CANCELLED,
             Reached::Live(state, engine) => (state.cast_const(), engine),
         };
         let name = match declare_miss_row(state, parts) {
@@ -2067,8 +2068,10 @@ fn miss_listener(
 /// Declare `listener` a miss listener of the advanced subscriber whose state is `state`, in the
 /// table its part holds: its name, or the code it is refused with, its closure let go of here,
 /// `Z_ERR_SYSTEM_OUT_OF_MEMORY` one past the subscriber's `MAX_SAMPLE_MISS_LISTENERS`, as
-/// zenoh-pico refuses what its heap cannot hold, and `Z_ERR_SESSION_CLOSED` once its session
-/// closed, which alone retracts the subscription of a live subscriber.
+/// zenoh-pico refuses what its heap cannot hold, and `Z_ERR_CANCELLED` once its session
+/// closed, which alone retracts the subscription of a live subscriber: pico's code for a
+/// subscriber whose close began, the cell
+/// `ze_advanced_subscriber_declare_sample_miss_listener 1 live-empty`.
 ///
 /// # Safety
 /// `state` is a live advanced subscriber's state, whose owner holds its place.
@@ -2090,7 +2093,7 @@ unsafe fn declare_miss_row(
                 drop(callback);
                 Z_ERR_SYSTEM_OUT_OF_MEMORY
             }
-            MissRefused::Gone => crate::result::Z_ERR_SESSION_CLOSED,
+            MissRefused::Gone => crate::result::Z_ERR_CANCELLED,
         })
 }
 
@@ -2547,7 +2550,7 @@ unsafe fn with_advanced_publisher_filter<R>(
 ) -> R {
     // SAFETY: the caller's.
     match unsafe { reach_block::<AdvPubState>(pub_.cast()) } {
-        Reached::Vacant => body(Err(crate::result::Z_ERR_NULL)),
+        Reached::Vacant => body(Err(crate::abi::vacant_code(pub_, crate::result::Z_EINVAL))),
         Reached::Gone => body(Err(Z_ERR_SESSION_CLOSED)),
         // SAFETY: the engine held keeps the state's place standing for the call.
         Reached::Live(state, engine) => body(Ok(unsafe { &(*state).publisher }.filter_on(&engine))),
@@ -2629,7 +2632,8 @@ pub(crate) unsafe fn advanced_subscriber_identity(
     Some((engine, eid))
 }
 
-/// The cached keyexpr borrow behind a loaned advanced subscriber.
+/// The cached keyexpr borrow behind a loaned advanced subscriber; null once its session closed, as
+/// a subscriber's.
 ///
 /// # Safety
 /// As [`advanced_subscriber_identity`].
@@ -2640,8 +2644,10 @@ pub(crate) unsafe fn advanced_subscriber_keyexpr(
     match unsafe { reach_block::<AdvSubState>(sub.cast()) } {
         // SAFETY: the engine held keeps the state's place standing for the call; the borrow lies
         // in the place, which stands while the subscriber does.
-        Reached::Live(state, _engine) => unsafe { core::ptr::addr_of!((*state).loaned_keyexpr) },
-        Reached::Vacant | Reached::Gone => core::ptr::null(),
+        Reached::Live(state, engine) if !engine.is_closed() => unsafe {
+            core::ptr::addr_of!((*state).loaned_keyexpr)
+        },
+        _ => core::ptr::null(),
     }
 }
 
@@ -4872,8 +4878,9 @@ mod tests {
             z_owned_closure_matching_status_t,
         };
         use crate::session::{
-            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
-            z_session_move, ze_advanced_publisher_id, ze_advanced_publisher_keyexpr, EngineHold,
+            engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
+            z_session_loan, z_session_loan_mut, z_session_move, ze_advanced_publisher_id,
+            ze_advanced_publisher_keyexpr, EngineHold,
         };
 
         unsafe extern "C" fn ignore(_status: *const z_matching_status_t, _context: *mut c_void) {}
@@ -4903,6 +4910,17 @@ mod tests {
                 "the session's zid"
             );
             assert_ne!(id.eid, 0, "the publisher's own eid");
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(ze_advanced_publisher_keyexpr(loaned_pub)),
+                Some("demo/adv/past"),
+                "a closed session's publisher keeps its key"
+            );
+            let id = ze_advanced_publisher_id(loaned_pub);
+            assert_eq!((id.zid.id, id.eid), ([0; 16], 0), "and has the null id");
             z_session_drop(z_session_move(&mut session));
             assert!(
                 engine.hold().is_none(),
@@ -4978,8 +4996,9 @@ mod tests {
     #[cfg(feature = "link-tcp")]
     fn an_advanced_subscriber_kept_past_its_session_answers_what_pico_does() {
         use crate::session::{
-            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
-            z_session_move, ze_advanced_subscriber_id, ze_advanced_subscriber_keyexpr, EngineHold,
+            engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
+            z_session_loan, z_session_loan_mut, z_session_move, ze_advanced_subscriber_id,
+            ze_advanced_subscriber_keyexpr, EngineHold,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -5043,6 +5062,16 @@ mod tests {
                 "the session's zid"
             );
             assert_ne!(id.eid, 0, "the subscriber's own eid");
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK
+            );
+            assert!(
+                ze_advanced_subscriber_keyexpr(loaned_sub).is_null(),
+                "a closed session's subscriber lends no key"
+            );
+            let id = ze_advanced_subscriber_id(loaned_sub);
+            assert_eq!((id.zid.id, id.eid), ([0; 16], 0), "and has the null id");
             z_session_drop(z_session_move(&mut session));
             assert!(
                 engine.hold().is_none(),
@@ -5070,7 +5099,7 @@ mod tests {
                     &mut late,
                     &mut second
                 ),
-                crate::result::Z_ERR_SESSION_CLOSED
+                crate::result::Z_ERR_CANCELLED
             );
             assert!(late.handle.is_null(), "no listener is written");
             assert!(

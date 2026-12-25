@@ -12,7 +12,12 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use sce_rust_runtime::test::Trace;
-use wz_conformance_run::{At, Cancel, Direction, Outcome, Over, Record, Tap, TappedLink, Verdict};
+use wz_conformance_lt::pixit::{IUT_LOCATORS, LT_LOCATORS};
+use wz_conformance_run::{
+    cases, prepare, At, Cancel, Direction, Outcome, Over, Pixit, Record, Selected, Tap, TappedLink,
+    Verdict,
+};
+use wz_conformance_suite::{answer, AnswerFile, Catalogue, Statement, Suite};
 use wz_host_test_support::refusing_port;
 use wz_host_test_support::stall::until;
 
@@ -262,6 +267,32 @@ fn a_cancel_from_another_thread_ends_a_run_that_waits_and_closes_its_channel() {
         let written = log.iter().any(|(line, _)| line.contains(past));
         assert!(!written, "{past} is of no run: {log:?}");
     }
+}
+
+/// The address of every test link is held by the test: a case that listened there would be refused,
+/// and the first dial taken there is the one the test makes.
+#[test]
+fn listing_and_preparing_every_case_opens_nothing() {
+    let suite = Suite::committed().unwrap();
+    let pics = answer(
+        &suite.pics,
+        &AnswerFile::committed_wz().unwrap(),
+        &Statement::defaults(&Catalogue::committed().unwrap(), "pico"),
+    )
+    .unwrap();
+    let (listener, address) = listening();
+    let pixit: Pixit = [LT_LOCATORS, IUT_LOCATORS]
+        .map(|item| (item.to_string(), format!("tcp/{address}")))
+        .into();
+    let listed = cases(&pics).unwrap();
+    assert!(!listed.is_empty());
+    for case in listed.iter().filter(|case| case.selected == Selected::Yes) {
+        let prepared = prepare(&case.id, &pics, &pixit);
+        assert!(prepared.is_ok(), "{}: {prepared:?}", case.id);
+    }
+    let own = TcpStream::connect(address).expect("the listener listens");
+    let (_, first) = until("the test's own dial", || listener.accept().ok());
+    assert_eq!(first, own.local_addr().unwrap());
 }
 
 /// The first dial the upper tester takes is the one the test makes after the run.

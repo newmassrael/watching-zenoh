@@ -3174,7 +3174,7 @@ impl HeadWrite<'_> {
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let HeadPut { head, value } = self.put;
         match self.body {
-            KeptBody::Said(body) => head.write_body(out, body.kind, value, &body.metadata(None)),
+            KeptBody::Said(body) => head.write_body(out, value, body),
             KeptBody::Laid(laid) => head.write_laid(out, laid, value),
         }
     }
@@ -16285,7 +16285,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             match self.retraction_form(kind) {
                 RetractionName::NoKey => 0,
                 RetractionName::AsDeclared => names.map_or(0, |(_, rest)| rest.len()),
-                RetractionName::Whole => crate::caps::MAX_KEYEXPR_BYTES,
+                RetractionName::Whole => crate::wireexpr_resolve::KeyexprBuf::CAPACITY,
             }
         }
         #[cfg(not(feature = "declare-undeclare"))]
@@ -19327,40 +19327,40 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::runtime_cell::FlagCell::load(&self.link.tx.keep_alive_owed, Ordering::Relaxed)
     }
 
-    /// The KeepAlive a tick owes since its link had no room for it, at the link's next turn:
-    /// none where the line spoke since, the frames that filled the link answering it as the batch
+    /// The KeepAlive a tick that ended silent owes, in the turn that ended it and, since its link
+    /// had no room for it, at the link's next turns: none where the line spoke since, the frames that filled the link answering it as the batch
     /// upstream's tx task writes resets its keep-alive tracker
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`),
     /// and sent otherwise, upstream's KeepAlive being awaited on its link until it is written,
     /// never dropped (same file, @ `let n = link.send(&message, Some(Priority::Control)).await?;`).
     /// What became of it: `None` where none was owed or the line spoke since; one the link has
-    /// still no room for, or that another send's hold kept out, stays owed.
+    /// no room for, or that another send's hold kept out, stays owed. The debt is taken before it is
+    /// paid, so of two judges that find it (a pacer beside the drive loop) one sends.
     #[cfg(feature = "transport-keepalive")]
     pub fn send_owed_keep_alive(
         &self,
         sink: &mut dyn crate::driver_loop::EventSink,
     ) -> Option<Result<(), SendWireError>> {
-        if !self.owes_keep_alive() {
+        let owed = &self.link.tx.keep_alive_owed;
+        // Read first: a turn that owes none, every other one, swaps nothing.
+        if !self.owes_keep_alive() || !crate::runtime_cell::FlagCell::reset(owed) {
             return None;
         }
         let line = &self.link.tx.transmitted;
-        let sent = if line.spoke() {
-            None
-        } else {
-            let sent = self.send_keep_alive(sink);
-            // The KeepAlive's own hand-over is no speech in the tick, as where a tick ends.
-            line.clear();
-            Some(sent)
-        };
-        crate::runtime_cell::FlagCell::store(
-            &self.link.tx.keep_alive_owed,
-            matches!(
-                sent,
-                Some(Err(SendWireError::NoRoom | SendWireError::HeldConduit))
-            ),
-            Ordering::Relaxed,
-        );
-        sent
+        if line.spoke() {
+            return None;
+        }
+        let sent = self.send_keep_alive(sink);
+        // The KeepAlive's own hand-over is no speech in the next tick (zenoh-pico clears its flag
+        // after its keep-alive).
+        line.clear();
+        if matches!(
+            sent,
+            Err(SendWireError::NoRoom | SendWireError::HeldConduit)
+        ) {
+            crate::runtime_cell::FlagCell::store(owed, true, Ordering::Relaxed);
+        }
+        Some(sent)
     }
 
     /// [`Self::send_keep_alive`] for the carriage that frames of `class` leave by, on a link

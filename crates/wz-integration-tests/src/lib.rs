@@ -17,6 +17,7 @@ pub mod bounded;
 pub mod owned_probe;
 #[cfg(target_os = "linux")]
 pub mod serial_wire;
+pub mod stated_on_the_wire;
 pub mod two_libraries;
 
 // The name rule lives with the door that re-runs a test (`wz_codegen_build::enter_network`), so
@@ -7184,7 +7185,7 @@ pub mod common {
     /// acceptor (`-e vsock/<cid>:<port>`) while listening on an OS-assigned tcp port (RETURNED beside the guard) for a
     /// pico client. The AF_VSOCK DIALER twin of [`spawn_zenohd_unixsock_dialer`],
     /// verifying wz's vsock ACCEPTOR (`BoundListener::Vsock` / `bind_vsock` — direct
-    /// wrap, no post-accept handshake — proven wz<->wz by `vsock_e2e`). Needs the
+    /// wrap, no post-accept handshake). Needs the
     /// SEPARATE [`zenohd_vsock_binary`] oracle: zenoh's `default` omits
     /// `transport_vsock` (and `cargo install` cannot add it), so a vsock zenohd needs
     /// a source build — the same reason unixpipe needs its own oracle. The caller

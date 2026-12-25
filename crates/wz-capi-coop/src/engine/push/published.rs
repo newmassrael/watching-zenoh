@@ -36,7 +36,7 @@ use core::ptr::addr_of_mut;
 use core::ptr::NonNull;
 
 use wz_platform::os;
-use wz_session_core::caps::MAX_SUBSCRIPTIONS;
+use wz_session_core::caps;
 use wz_session_core::session_tables::RowsPublished;
 
 use crate::engine::table_rows::{EngineTable, UnmadeRows};
@@ -77,7 +77,8 @@ pub(crate) struct PublishedRows<Row> {
 }
 
 /// The rows of one list: each a row it names, and that row's place.
-pub(in crate::engine) type NamedRows<Row> = UnmadeRows<(usize, *const Row), MAX_SUBSCRIPTIONS>;
+pub(in crate::engine) type NamedRows<Row> =
+    UnmadeRows<(usize, *const Row), { caps::MAX_SUBSCRIPTIONS }>;
 /// The rows of the two lists, which the engine's open hands their maker.
 pub(in crate::engine) type ListRows<Row> = [NamedRows<Row>; 2];
 
@@ -92,7 +93,7 @@ struct RowList<Row> {
     /// The rows named, at most the build's bound of subscribers, to which the tables hold their
     /// subscribers' rows. A row told past it leaves the lists short of a row for good, and a
     /// reader then pins under the session's hold instead (`Reading::rows`).
-    rows: EngineTable<(usize, *const Row), MAX_SUBSCRIPTIONS>,
+    rows: EngineTable<(usize, *const Row), { caps::MAX_SUBSCRIPTIONS }>,
     /// A row was told that the list had no room for: it names fewer than the tables hold.
     short: bool,
     /// Whether the key gate admits a peer's message without asking anything of it.

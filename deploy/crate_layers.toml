@@ -214,7 +214,6 @@ members = [
   "wz-session-wire-fixtures",
   "wz-integration-tests",
   "wz-host-interop-tests",
-  "wz-runtime-tokio-multicast-tests",
   "wz-mcu-session-acceptor",
   "wz-mcu-multicast-e2e",
   "wz-e2e-harness",

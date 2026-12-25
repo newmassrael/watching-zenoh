@@ -4744,7 +4744,6 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
- "wz-ext-pubsub",
  "wz-host-sync",
  "wz-open-plan",
  "wz-platform",
@@ -4931,6 +4930,8 @@ dependencies = [
 name = "wz-conformance-run"
 version = "0.1.0"
 dependencies = [
+ "roxmltree",
+ "sce-forge-runtime",
  "sce-rust-runtime",
  "wz-conformance-lt",
  "wz-conformance-suite",
@@ -5604,15 +5605,6 @@ dependencies = [
  "wz-tls-pem",
  "x509-parser",
  "zeroize",
-]
-
-[[package]]
-name = "wz-runtime-tokio-multicast-tests"
-version = "0.1.0"
-dependencies = [
- "tokio",
- "wz-runtime-tokio",
- "wz-session-core",
 ]
 
 [[package]]
