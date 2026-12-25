@@ -1,8 +1,16 @@
-// SCE-MAP: msg_put:142 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 3be7b5270bf9f3cb549bee0f2c058e532d960f488b81fc88cf3a387d710382c4
+// source: msg_put.scxml
+// SCE-MAP: msg_put.scxml:142 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x3be7b5270bf9f3cb;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -1122,8 +1130,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for MsgPutWalk {
 
 impl<'f, H: MsgPutHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for MsgPutWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        MsgPutView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        MsgPutView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -1150,8 +1158,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for MsgPutHeldWalk {
 
 impl<'f, H: MsgPutHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for MsgPutHeldWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        MsgPutView::read_with_inline(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        *_out = MsgPutView::read_with_inline(_r, _h);
     }
 }
 
@@ -1432,7 +1440,7 @@ impl<'a> MsgPutView<'a> {
             let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions).keeping_bodies(::sce_forge_runtime::codec::KeptBodies::new(&mut _bodies_extensions)).noting(&mut _noted_kinds);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, MSG_PUT_EXTENSIONS_SITE_RULE, &mut _keep);
             _notes_extensions = ::sce_forge_runtime::codec::ChainNotes::scanned(_count, _noted_kinds);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
@@ -1474,7 +1482,7 @@ impl<'a> MsgPutView<'a> {
                 ZbufSliceView::read_with_inline(cursor, _hook);
                 _count += u32::from(!cursor.failed());
             }
-            slices = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            slices = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             slices = None;
         }
@@ -1485,7 +1493,7 @@ impl<'a> MsgPutView<'a> {
             header,
             timestamp: timestamp.into(),
             encoding: encoding.into(),
-            extensions_has_0x12: cursor.settle(if _has_extensions_18 { extensions.ok_or(CodecError::PresentIfMismatch).and_then(|_l| ::sce_forge_runtime::codec::place_noted::<_, MsgPutExtensionsHas0x12Key, { usize::MAX }, 1>(_l.into_inner(), &_notes_extensions).map_err(|_| CodecError::PresentIfMismatch)).map(|_m0| MsgPutExtensionsHas0x12::Has0x12 { extensions: _m0, slices: slices.unwrap_or_default() }) } else { extensions.map(|_l| ::sce_forge_runtime::codec::Chain::from_scan(::sce_forge_runtime::codec::Without::whole(_l.into_inner()), &_notes_extensions).ok_or(CodecError::PresentIfMismatch)).transpose().map(|_m0| MsgPutExtensionsHas0x12::NotHas0x12 { extensions: _m0, payload: payload.unwrap_or_default() }) }),
+            extensions_has_0x12: Option::unwrap_or_default(if _has_extensions_18 { cursor.require(extensions.and_then(|_l| ::sce_forge_runtime::codec::place_noted::<_, MsgPutExtensionsHas0x12Key, { usize::MAX }, 1>(_l.into_inner(), &_notes_extensions).ok()), CodecError::PresentIfMismatch).map(|_m0| MsgPutExtensionsHas0x12::Has0x12 { extensions: _m0, slices: slices.unwrap_or_default() }) } else { Some(MsgPutExtensionsHas0x12::NotHas0x12 { extensions: extensions.and_then(|_l| cursor.require(::sce_forge_runtime::codec::Chain::from_scan(::sce_forge_runtime::codec::Without::whole(_l.into_inner()), &_notes_extensions), CodecError::PresentIfMismatch)), payload: payload.unwrap_or_default() }) }),
             payload_len: payload_len.into(),
             slice_count: slice_count.into(),
             source_info: _kept_source_info,
@@ -1557,7 +1565,7 @@ impl<'a> MsgPutView<'a> {
             let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions).keeping_bodies(::sce_forge_runtime::codec::KeptBodies::new(&mut _bodies_extensions)).noting(&mut _noted_kinds);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, MSG_PUT_EXTENSIONS_SITE_RULE, &mut _keep);
             _notes_extensions = ::sce_forge_runtime::codec::ChainNotes::scanned(_count, _noted_kinds);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
@@ -1599,7 +1607,7 @@ impl<'a> MsgPutView<'a> {
                 ZbufSliceView::read_with(cursor, _hook);
                 _count += u32::from(!cursor.failed());
             }
-            slices = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            slices = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             slices = None;
         }
@@ -1607,7 +1615,7 @@ impl<'a> MsgPutView<'a> {
             return;
         }
         _out.header = header;
-        _out.extensions_has_0x12 = cursor.settle(if _has_extensions_18 { extensions.ok_or(CodecError::PresentIfMismatch).and_then(|_l| ::sce_forge_runtime::codec::place_noted::<_, MsgPutExtensionsHas0x12Key, { usize::MAX }, 1>(_l.into_inner(), &_notes_extensions).map_err(|_| CodecError::PresentIfMismatch)).map(|_m0| MsgPutExtensionsHas0x12::Has0x12 { extensions: _m0, slices: slices.unwrap_or_default() }) } else { extensions.map(|_l| ::sce_forge_runtime::codec::Chain::from_scan(::sce_forge_runtime::codec::Without::whole(_l.into_inner()), &_notes_extensions).ok_or(CodecError::PresentIfMismatch)).transpose().map(|_m0| MsgPutExtensionsHas0x12::NotHas0x12 { extensions: _m0, payload: payload.unwrap_or_default() }) });
+        _out.extensions_has_0x12 = Option::unwrap_or_default(if _has_extensions_18 { cursor.require(extensions.and_then(|_l| ::sce_forge_runtime::codec::place_noted::<_, MsgPutExtensionsHas0x12Key, { usize::MAX }, 1>(_l.into_inner(), &_notes_extensions).ok()), CodecError::PresentIfMismatch).map(|_m0| MsgPutExtensionsHas0x12::Has0x12 { extensions: _m0, slices: slices.unwrap_or_default() }) } else { Some(MsgPutExtensionsHas0x12::NotHas0x12 { extensions: extensions.and_then(|_l| cursor.require(::sce_forge_runtime::codec::Chain::from_scan(::sce_forge_runtime::codec::Without::whole(_l.into_inner()), &_notes_extensions), CodecError::PresentIfMismatch)), payload: payload.unwrap_or_default() }) });
         _out.payload_len = payload_len.into();
         _out.slice_count = slice_count.into();
 

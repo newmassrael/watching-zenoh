@@ -1,8 +1,16 @@
-// SCE-MAP: transport_fragment_header:24 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: edabbc5b025cf3a6eafee8f544e85a1ccc8015cd495bc6adccbfee3cc27c1636
+// source: transport_fragment_header.scxml
+// SCE-MAP: transport_fragment_header.scxml:24 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xedabbc5b025cf3a6;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -172,7 +180,7 @@ unsafe impl<S: TransportFragmentHeaderStated> ::sce_forge_runtime::table::TableT
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0xedabbc5b025cf3a6,
                 codec: "transport_fragment_header",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -689,7 +697,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportFragmentHeade
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0xedabbc5b025cf3a6,
                 codec: "transport_fragment_header",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -821,8 +829,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for TransportFragmentHeaderWalk {
 
 impl<'f, H: TransportFragmentHeaderHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for TransportFragmentHeaderWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        TransportFragmentHeaderView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        TransportFragmentHeaderView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -985,7 +993,7 @@ impl<'a> TransportFragmentHeaderView<'a> {
             let _rest = cursor.rest();
             let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, TRANSPORT_FRAGMENT_HEADER_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
@@ -1123,7 +1131,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportFragmentHeade
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0xedabbc5b025cf3a6,
                 codec: "transport_fragment_header",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

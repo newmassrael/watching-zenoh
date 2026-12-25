@@ -1,3 +1,6 @@
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: e9a631108f7184e931a73d4650346e04fdc839e4ee3e3c67935ebeb224012a21
+// source: crc32.scxml
 
 
 // SCE Forge: Auto-generated test-vector sidecar (RFC §synth-5-B B2)

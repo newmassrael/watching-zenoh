@@ -1,8 +1,16 @@
-// SCE-MAP: encoding:64 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 8635446f92c9a7020447408aeaf20578aca8c5857a119dd8544a56ae58749021
+// source: encoding.scxml
+// SCE-MAP: encoding.scxml:64 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x8635446f92c9a702;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -656,8 +664,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for EncodingWalk {
 
 impl<'f, H: EncodingHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for EncodingWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        EncodingView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        EncodingView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -684,8 +692,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for EncodingHeldWalk {
 
 impl<'f, H: EncodingHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for EncodingHeldWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        EncodingView::read_with_inline(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        *_out = EncodingView::read_with_inline(_r, _h);
     }
 }
 

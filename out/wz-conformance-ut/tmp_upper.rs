@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x077ec6651be44605;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x54a2e975d74b59cd;
 
 use sce_forge_runtime::cbor;
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceSink};

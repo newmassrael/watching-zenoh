@@ -1,8 +1,16 @@
-// SCE-MAP: network_message:28 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: e9d08780eb0f81ca4192a38996b4ef6f0eeee94a4c73a8076870c2733d8723da
+// source: network_message.scxml
+// SCE-MAP: network_message.scxml:28 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xe9d08780eb0f81ca;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -4422,8 +4430,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for NetworkMessageWalk {
 
 impl<'f, H: NetworkMessageHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for NetworkMessageWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        NetworkMessageView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        NetworkMessageView::read_into_with(_r, _out, _h);
     }
 }
 

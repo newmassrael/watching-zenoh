@@ -1,8 +1,16 @@
-// SCE-MAP: msg_del:76 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: f4f69caf98a41fc5cc0d70525ad5842c6b50a51314c79d493e9ebd6ad8d334e1
+// source: msg_del.scxml
+// SCE-MAP: msg_del.scxml:76 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xf4f69caf98a41fc5;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -806,8 +814,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for MsgDelWalk {
 
 impl<'f, H: MsgDelHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for MsgDelWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        MsgDelView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        MsgDelView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -834,8 +842,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for MsgDelHeldWalk {
 
 impl<'f, H: MsgDelHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for MsgDelHeldWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        MsgDelView::read_with_inline(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        *_out = MsgDelView::read_with_inline(_r, _h);
     }
 }
 
@@ -1091,7 +1099,7 @@ impl<'a> MsgDelView<'a> {
             let _rest = cursor.rest();
             let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions).keeping_bodies(::sce_forge_runtime::codec::KeptBodies::new(&mut _bodies_extensions));
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, MSG_DEL_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
@@ -1160,7 +1168,7 @@ impl<'a> MsgDelView<'a> {
             let _rest = cursor.rest();
             let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions).keeping_bodies(::sce_forge_runtime::codec::KeptBodies::new(&mut _bodies_extensions));
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, MSG_DEL_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }

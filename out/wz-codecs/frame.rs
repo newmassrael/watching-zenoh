@@ -1,8 +1,16 @@
-// SCE-MAP: frame:34 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 275a173a132362eec95b8a4972f22d1a4413c995d13c8a2374753ad1577044e4
+// source: frame.scxml
+// SCE-MAP: frame.scxml:34 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x275a173a132362ee;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -164,7 +172,7 @@ unsafe impl<S: FrameStated> ::sce_forge_runtime::table::TableType for FrameIn<S>
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x275a173a132362ee,
                 codec: "frame",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -577,7 +585,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for FrameParts<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x275a173a132362ee,
                 codec: "frame",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -678,8 +686,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for FrameWalk {
 
 impl<'f, H: FrameHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for FrameWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        FrameView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        FrameView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -706,8 +714,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for FrameHeldWalk {
 
 impl<'f, H: FrameHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for FrameHeldWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        FrameView::read_with_inline(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        *_out = FrameView::read_with_inline(_r, _h);
     }
 }
 

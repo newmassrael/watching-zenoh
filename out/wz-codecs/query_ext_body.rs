@@ -1,8 +1,16 @@
-// SCE-MAP: query_ext_body:15 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 153b5e7014ab76eb0178ead20340c55d756c7aa46550fb80867a85f9c59b7b34
+// source: query_ext_body.scxml
+// SCE-MAP: query_ext_body.scxml:15 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x153b5e7014ab76eb;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -264,7 +272,7 @@ unsafe impl<S: QueryExtBodyStated> ::sce_forge_runtime::table::TableType for Que
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x153b5e7014ab76eb,
                 codec: "query_ext_body",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -867,7 +875,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for QueryExtBodyParts<'a> 
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x153b5e7014ab76eb,
                 codec: "query_ext_body",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -1245,7 +1253,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for QueryExtBodyView<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x153b5e7014ab76eb,
                 codec: "query_ext_body",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

@@ -1,8 +1,16 @@
-// SCE-MAP: query:124 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: e4c5880abb8397e371ad1d541f509ed1e1bcdfed39a152cedd0a4042404baeed
+// source: query.scxml
+// SCE-MAP: query.scxml:124 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xe4c5880abb8397e3;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -796,8 +804,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for QueryWalk {
 
 impl<'f, H: QueryHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for QueryWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        QueryView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        QueryView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -843,8 +851,8 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for QueryExtensionsWalk {
 
 impl<'f, H: super::query_ext_entry::QueryExtEntryHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for QueryExtensionsWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
-        QueryExtEntryView::read_with(_r, _a[0], _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 1], _h: &mut H) {
+        QueryExtEntryView::read_into_with(_r, _out, _a[0], _h);
     }
 }
 
@@ -1106,7 +1114,7 @@ impl<'a> QueryView<'a> {
             let mut _law = ::sce_forge_runtime::codec::Judging::<QueryExtensionsLaw, _>::new(());
             let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::query_ext_entry::QueryExtEntryView<'_>, 1, _, _, _> = ::sce_forge_runtime::codec::Kept::new([0]).keeping(&mut _slots_extensions).keeping_bodies(::sce_forge_runtime::codec::KeptBodies::new(&mut _bodies_extensions)).judging(&mut _law);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<QueryExtensionsWalk, _, 1>(_hook, cursor, QUERY_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [0])).ok_or(CodecError::TooManyElements).and_then(|_l| _law.lawful(_l).ok_or(CodecError::PresentIfMismatch)).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [0])), CodecError::TooManyElements).and_then(|_l| cursor.require(_law.lawful(_l), CodecError::PresentIfMismatch));
         } else {
             extensions = None;
         }

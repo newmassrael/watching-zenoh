@@ -1,3 +1,37 @@
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 19edb8b2c7dfc41f8041559ff7080be9442bdff5e45ce40297e11feeccf2a181
+// source: decl_final.scxml
+// source: decl_kexpr.scxml
+// source: decl_queryable.scxml
+// source: decl_subscriber.scxml
+// source: decl_token.scxml
+// source: declare.scxml
+// source: err.scxml
+// source: ext_envelope.scxml
+// source: interest.scxml
+// source: msg_del.scxml
+// source: msg_put.scxml
+// source: oam.scxml
+// source: push.scxml
+// source: query.scxml
+// source: reply.scxml
+// source: request.scxml
+// source: response.scxml
+// source: response_final.scxml
+// source: scouting_hello.scxml
+// source: scouting_scout.scxml
+// source: transport_close.scxml
+// source: transport_fragment_header.scxml
+// source: transport_frame_header.scxml
+// source: transport_init.scxml
+// source: transport_join.scxml
+// source: transport_keep_alive.scxml
+// source: transport_oam.scxml
+// source: transport_open.scxml
+// source: undecl_kexpr.scxml
+// source: undecl_queryable.scxml
+// source: undecl_subscriber.scxml
+// source: undecl_token.scxml
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Do not edit — regenerate from the source SCXML files.
 //
