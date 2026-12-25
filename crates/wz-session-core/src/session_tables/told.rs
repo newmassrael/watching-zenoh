@@ -676,13 +676,12 @@ impl RowPlaces {
 /// that went while told says, written where its told set's mark of going is set: a key expression's
 /// and an Interest's their id alone, an entity's its kind, id and facts. A row told to a face keeps
 /// its slot past its going, so the retractions owed are as many as the rows of the tables at most.
+///
+/// Laid out as declared: the words every declaration writes first and the entities' column after
+/// them, so the first entities told lie beside those words and touch no page of their own. The
+/// words and the columns go by their alignment, the widest first, which leaves no gap between two.
+#[repr(C)]
 pub struct ToldRows<K, const WORDS: usize> {
-    keyexprs: [Told<WORDS>; caps::MAX_DECLARED_KEYEXPRS],
-    entities: [Told<WORDS>; SUBSCRIBER_ROWS],
-    filters: [Told<WORDS>; FILTER_ROWS],
-    gone_keyexprs: [EntityId; caps::MAX_DECLARED_KEYEXPRS],
-    gone_entities: [MaybeUninit<Debt<K>>; SUBSCRIBER_ROWS],
-    gone_filters: [EntityId; FILTER_ROWS],
     /// The places of each column whose told set names a face: a forget walks these, the rows told,
     /// and not the column's bound.
     named: RowPlaces,
@@ -690,39 +689,45 @@ pub struct ToldRows<K, const WORDS: usize> {
     /// what a face is owed first, and the slots kept for them, are read off these, the debts, and
     /// not off the column's bound.
     gone: RowPlaces,
-    /// The span of places, in the order a face is told the rows, that may hold a row owed to a
-    /// face: where a write of what a face is owed starts and ends, and not every slot of the
-    /// tables. A span and not a set of the places: as few bytes of code as its two bounds.
-    owed: Range<usize>,
     owes: FaceBits<WORDS>,
     /// The faces whose link came up, each as it is forgotten: the faces a change of the
     /// declarations may be owed to, so that once each is told everything none may be owed.
     up: FaceBits<WORDS>,
+    /// The span of places, in the order a face is told the rows, that may hold a row owed to a
+    /// face: where a write of what a face is owed starts and ends, and not every slot of the
+    /// tables. A span and not a set of the places: as few bytes of code as its two bounds.
+    owed: Range<usize>,
     /// The count the last row that went was given.
     went: u32,
     /// Whether an entity whose row stands was withdrawn from the peers since a face was last owed
     /// nothing with every other: what a write of what a face is owed walks the entities told for.
     #[cfg(feature = "entity-change")]
     withdrew: bool,
+    entities: [Told<WORDS>; SUBSCRIBER_ROWS],
+    keyexprs: [Told<WORDS>; caps::MAX_DECLARED_KEYEXPRS],
+    filters: [Told<WORDS>; FILTER_ROWS],
+    gone_entities: [MaybeUninit<Debt<K>>; SUBSCRIBER_ROWS],
+    gone_keyexprs: [EntityId; caps::MAX_DECLARED_KEYEXPRS],
+    gone_filters: [EntityId; FILTER_ROWS],
 }
 
 impl<K, const WORDS: usize> Default for ToldRows<K, WORDS> {
     fn default() -> Self {
         Self {
-            keyexprs: [Told::NONE; caps::MAX_DECLARED_KEYEXPRS],
-            entities: [Told::NONE; SUBSCRIBER_ROWS],
-            filters: [Told::NONE; FILTER_ROWS],
-            gone_keyexprs: [0; caps::MAX_DECLARED_KEYEXPRS],
-            gone_entities: [const { MaybeUninit::uninit() }; SUBSCRIBER_ROWS],
-            gone_filters: [0; FILTER_ROWS],
             named: RowPlaces::default(),
             gone: RowPlaces::default(),
-            owed: 0..0,
             owes: FaceBits::NONE,
             up: FaceBits::NONE,
+            owed: 0..0,
             went: 0,
             #[cfg(feature = "entity-change")]
             withdrew: false,
+            entities: [Told::NONE; SUBSCRIBER_ROWS],
+            keyexprs: [Told::NONE; caps::MAX_DECLARED_KEYEXPRS],
+            filters: [Told::NONE; FILTER_ROWS],
+            gone_entities: [const { MaybeUninit::uninit() }; SUBSCRIBER_ROWS],
+            gone_keyexprs: [0; caps::MAX_DECLARED_KEYEXPRS],
+            gone_filters: [0; FILTER_ROWS],
         }
     }
 }
@@ -1290,10 +1295,39 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// The links a face is told the declaration `row` names on, `None` for a row no face is told: a
+    /// write filter that asks the peers nothing (`WriteFilterRow::told_links`, which the walk of
+    /// the rows a face is told asks too, [`Self::next_declared`]).
+    fn told_links(&self, row: DeclaredRow) -> Option<RowLinks> {
+        match row.table {
+            DeclaredTable::Interests => row
+                .handle::<super::kind::WriteFilter>()
+                .and_then(|handle| self.kept_write_filter(handle))?
+                .told_links(),
+            _ => Some(self.links_of(row)),
+        }
+    }
+
+    /// What the declaration `row` names tells a face whose link is `link`, in the caller's form of
+    /// it and as `telling` says ([`Self::declared_as`]): what the walk of the rows a face is told
+    /// ([`Self::next_declared`]) says of the row, `None` where it passes the row over. A face is
+    /// held as told no row this answers `None` for, since such a row owes no retraction as it goes.
+    #[inline(always)]
+    pub fn told_as<'t, X: OwedAs<'t>>(
+        &'t self,
+        row: DeclaredRow,
+        link: FaceLink,
+        telling: Telling,
+    ) -> Option<X> {
+        self.told_links(row)
+            .filter(|links| links.admits(link))
+            .and_then(|_| self.declared_as(row, telling))
+    }
+
     /// Whether a face whose link is `link` is told the declaration `row` names: its links admit the
     /// face, and an entity's takes what a peer sends.
     pub fn tells(&self, row: DeclaredRow, link: FaceLink) -> bool {
-        self.links_of(row).admits(link)
+        self.told_links(row).is_some_and(|links| links.admits(link))
             && self
                 .entity_row(row)
                 .is_none_or(|found| found.stated.origin.get().allows_remote())
@@ -1388,13 +1422,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The retraction of the key expression that went right after `row`, the row whose retraction
     /// the face at `at` is owed first, where the face is owed it too: next in the order of
-    /// [`Self::next_owed`], so both may leave in one frame. What it says is written into `said`.
-    pub fn key_retraction_after<'t, X: OwedAs<'t>>(
-        &'t self,
+    /// [`Self::next_owed`], so both may leave in one frame: its row, and the id it was declared as.
+    pub fn key_retraction_after(
+        &self,
         at: usize,
         row: DeclaredRow,
-        said: &mut Option<X>,
-    ) -> Option<DeclaredRow> {
+    ) -> Option<(DeclaredRow, ExprId)> {
         let (table, place, _) = told_slot(row)?;
         let (key, generation) = self.told.key_gone_after(table, place, at)?;
         let gone = self.told.gone(ToldTable::Keyexprs, key, generation)?;
@@ -1402,8 +1435,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             table: gone.table,
             row: RawHandle::at(key, generation)?.to_bits(),
         };
-        *said = Self::gone_as(gone);
-        Some(row)
+        Some((row, ExprId::try_from(gone.id).ok()?))
     }
 
     /// The first row at or after `from` the face at `at` is owed the declaration of
@@ -1505,9 +1537,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let mut at = from.saturating_sub(FILTERS);
                 let (handle, row) = self.kept_write_filters()?.next_from(&mut at)?;
                 *from = FILTERS.saturating_add(at);
-                // A filter that holds no Interest asks the groups alone, which are no face's.
-                if !row.asks_peers()
-                    || !reaches(row.links())
+                if !row.told_links().is_some_and(&reaches)
                     || !wanted(ToldTable::Filters, handle.erase())
                 {
                     continue;

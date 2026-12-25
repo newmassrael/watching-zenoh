@@ -4034,6 +4034,7 @@ layer_c0_test_discipline() {
     # fabricated target by unit (deps, build, fingerprint, every profile).
     _runci_leg artifact_filenames.selftest -- python3 scripts/lib/artifact_filenames.py --selftest
     _runci_leg artifact_reap.selftest --after artifact_filenames.selftest -- python3 scripts/lib/artifact_reap.py --selftest
+    _runci_leg run_tests.selftest --after artifact_reap.selftest -- python3 scripts/lib/run_tests.py --selftest
     # The layout those trees are fabricated in is cargo's, and a toolchain may change it: this
     # builds a package with the cargo of this tree and holds the reap and the eviction to it.
     _runci_leg artifact_reap --after artifact_reap.selftest -- python3 scripts/lib/artifact_reap.py --check
@@ -4450,6 +4451,13 @@ layer_c0_test_discipline() {
     # history's lock merges, then .gitattributes and [land.merge.derived] held to the derived files.
     _runci_leg derived_merge.selftest -- python3 scripts/lib/derived_merge.py --selftest
     _runci_leg derived_merge --after derived_merge.selftest -- python3 scripts/lib/derived_merge.py --check
+    # The locks that manifests of another workspace move (scripts/lib/cargo_locks.py): its fixtures, then
+    # each lock held to its manifests as the landing's action reads them.
+    _runci_leg cargo_locks.selftest -- python3 scripts/lib/cargo_locks.py --selftest
+    _runci_leg cargo_locks --after cargo_locks.selftest -- python3 scripts/lib/cargo_locks.py --check
+    # The derives of the landing that build nothing, asked of an item before it lands
+    # (scripts/lib/derive_rehearsal.py).
+    _runci_leg derive_rehearsal.selftest -- python3 scripts/lib/derive_rehearsal.py --selftest
     # The merge of the build profiles (scripts/lib/kconfig_fragment.py): its fixtures and the replay
     # of history's profile merges, then every profile a fragment and the driver declared.
     _runci_leg kconfig_fragment.selftest -- python3 scripts/lib/kconfig_fragment.py --selftest
@@ -6372,7 +6380,7 @@ layer_c0_test_discipline() {
     # are named by no guarded `--lib` filter, and the number is meaningless
     # because `--workspace` runs them. The hazard its two finds actually shared
     # is "runs in NO lane", and that splits: feature-only-reachable tests are
-    # already covered by `nondefault-tests-gate.sh --census` (derived
+    # already covered by `nondefault-tests-census.sh --census` (derived
     # population, leg-or-SKIPS, 11 crates / 2568 tests), and default-reachable
     # ones by this `--workspace` call — except for what it excludes. This is
     # that corner.
@@ -6746,8 +6754,9 @@ layer_c0hb_host_bench_gates() {
     # (scripts/lib/opcount_lowered.py): the pending and the filing on fixture trees.
     _runci_leg opcount_lowered.selftest -- python3 scripts/lib/opcount_lowered.py --selftest
     # What main's landings owe in time and instructions, read after they landed (scripts/lib/perf_landings.py,
-    # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed and
-    # the sheriff over a made-up repository, and the committed register with every board's command. No run.
+    # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed, a
+    # reading of a made-up repository, the counts judged after each landing, and the committed register with
+    # every board's command. No run.
     _runci_leg perf_landings.selftest -- python3 scripts/lib/perf_landings.py --selftest >/dev/null
     _runci_leg perf_landings --after perf_landings.selftest -- python3 scripts/lib/perf_landings.py --check
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
@@ -14845,7 +14854,7 @@ _c1cn_stand_in_build() {
 # changed-crate filter cannot see a crate broken by a change elsewhere.
 layer_c1cn_nondefault_features() {
     # Hosted CI shards the census (WZ_CENSUS_SHARD of WZ_CENSUS_SHARDS, see the
-    # census in nondefault-tests-gate.sh); with the layer unsplit, the two builds
+    # census, nondefault-tests-census.sh); with the layer unsplit, the two builds
     # that are not the census run once, in the LAST shard, and every shard runs
     # its slice of the census. Unset means unsharded, which is shard 0 of 1 and so
     # the last.
@@ -14869,7 +14878,7 @@ layer_c1cn_nondefault_features() {
         census) ;;
         builds) _shard0=1; _census=0 ;;
         join)
-            bash scripts/lib/nondefault-tests-gate.sh --census-join "${WZ_CENSUS_JOIN_DIR:-}" || return 1
+            bash scripts/lib/nondefault-tests-census.sh --census-join "${WZ_CENSUS_JOIN_DIR:-}" || return 1
             return 0
             ;;
         *)
@@ -14896,7 +14905,7 @@ layer_c1cn_nondefault_features() {
     # table does -- so this line is now the thing that keeps it closed, not a
     # report on how open it is.
     if [[ $_census -eq 1 ]]; then
-        _runci_leg nondefault-tests-census -- bash scripts/lib/nondefault-tests-gate.sh --census
+        _runci_leg nondefault-tests-census -- bash scripts/lib/nondefault-tests-census.sh --census
     fi
     # R3335 -- the BUILD half of the domain bundles: the census reads their
     # names, and nothing built one until this line.
@@ -14915,7 +14924,7 @@ layer_c1cn_nondefault_features() {
 layer_c1i_cargo_test_scouting() {
     # The classifier's own six unit tests are NOT here: they live in
     # `wz-session-core` behind `codec-scout` / `codec-hello`, and
-    # `nondefault-tests-gate.sh --census` reports that crate 1333/1333 run by a
+    # `nondefault-tests-census.sh --census` reports that crate 1333/1333 run by a
     # leg — its `wz-session-core` row is `hook`-scoped and already carries both
     # codecs, so pre-push runs them. That was ASKED of the census rather than
     # worked out by hand, which is the point of having it.
@@ -29094,6 +29103,14 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --exact "${WZ_TEST_PREFIX}every_library_states_on_the_wire_what_its_pics_answers"
+    # The longest message each rejoins from fragments, which no message states: one of that length is
+    # delivered and one a byte longer is lost.
+    wz_test_args wz-integration-tests conformance_answers_on_the_wire
+    _runci_leg longest-message-rejoined --after pics-answers-on-the-wire -- _runci_guarded_test \
+        "C1cc every_library_rejoins_a_message_as_long_as_its_limit_and_no_longer" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}every_library_rejoins_a_message_as_long_as_its_limit_and_no_longer"
     # R3064 -- which nodes hold a clock: a peer holds none unless the config says so, a router
     # holds one unless it says not, and `false` wins over a router's default, spelled as the key
     # a C program names or as the `timestamping/enabled` document. Nine rows, five of them
@@ -31136,23 +31153,23 @@ layer_vmiri_interpreter() {
         _runci_skip not-asked "Layer Vmiri SKIP (opt-in verification lane; --layer Vmiri or WZ_RUN_LAYER_VERIFY=1)"
         return 0
     fi
-    # One part of it alone, as a unit of the gate runs it (`verify_plan.py --parts miri`): a unit's
-    # tests, whose crate and build scripts/verify.sh holds to the lane's.
+    # One part of it alone, as a unit of the gate runs it (`miri_units.py --parts miri`): a unit's
+    # tests, whose crate and build scripts/verify-miri.sh holds to the lane's.
     local part="${WZ_VMIRI_PART:-}"
     case "$part" in
     "") ;;
     ?*.?*)
-        bash scripts/verify.sh miri "${part%%.*}/${part#*.}"
+        bash scripts/verify-miri.sh "${part%%.*}/${part#*.}"
         return
         ;;
     *)
-        echo "  Layer Vmiri FAIL: \`$part\` is no part of it (python3 scripts/lib/verify_plan.py --parts miri lists them)" >&2
+        echo "  Layer Vmiri FAIL: \`$part\` is no part of it (python3 scripts/lib/miri_units.py --parts miri lists them)" >&2
         return 1
         ;;
     esac
     # A hosted matrix splits the lane by an index and a count (`WZ_VMIRI_SHARD` of
     # `WZ_VMIRI_SHARDS`, held to the matrix by `shard_matrix_binding`): the parts at the positions
-    # `verify_plan.py --shard` deals it, so the shards of one count run every part once.
+    # `miri_units.py --shard` deals it, so the shards of one count run every part once.
     local -a shard_units=()
     if [[ -n "${WZ_VMIRI_SHARD:-}${WZ_VMIRI_SHARDS:-}" ]]; then
         if [[ -z "${WZ_VMIRI_SHARD:-}" || -z "${WZ_VMIRI_SHARDS:-}" ]]; then
@@ -31160,8 +31177,8 @@ layer_vmiri_interpreter() {
             return 1
         fi
         local dealt shard_part
-        if ! dealt="$(python3 scripts/lib/verify_plan.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS")"; then
-            echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/verify_plan.py --parts miri --shard)" >&2
+        if ! dealt="$(python3 scripts/lib/miri_units.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS")"; then
+            echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/miri_units.py --parts miri --shard)" >&2
             return 1
         fi
         while IFS= read -r shard_part; do
@@ -31171,8 +31188,8 @@ layer_vmiri_interpreter() {
         done <<<"$dealt"
     fi
     _runci_legs_open Vmiri || return 1
-    _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
-    _runci_leg interpret --after verify_plan.selftest -- bash scripts/verify.sh miri ${shard_units[@]+"${shard_units[@]}"}
+    _runci_leg miri_units.selftest -- python3 scripts/lib/miri_units.py --selftest
+    _runci_leg interpret --after miri_units.selftest -- bash scripts/verify-miri.sh ${shard_units[@]+"${shard_units[@]}"}
     _runci_legs_close
 }
 

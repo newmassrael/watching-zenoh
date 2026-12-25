@@ -208,6 +208,12 @@ engine-coop = [
     # each link at its making (`io/zenoh-link-commons/src/tcp.rs` @ `socket.set_send_buffer_size(size)?;`).
     "wz-capi-coop/stream-socket-buffers",
     "wz-runtime-posix/stream-socket-buffers",
+    # Where the socket of a `tcp/`, `tls/`, `udp/` or `quic/` link is bound and how its packets are
+    # marked, from the `iface`, `bind` and `dscp` of the endpoint's `#config`, as upstream places
+    # the socket of each (`io/zenoh-link-commons/src/quic/socket.rs` @
+    # `pub async fn new(epconf: &Config<'a>) -> ZResult<Self> {`).
+    "wz-capi-coop/link-socket-place",
+    "wz-runtime-posix/link-socket-place",
     # Upstream's `zenoh` always carries `tracing`, and its own test of regions counts the spans of
     # its routing; a node's router and a session that is no node open the same ones.
     "wz-capi-coop/tracing-spans",
@@ -606,6 +612,8 @@ tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt
 # The seeds the simulated worlds run under, and, for the tests whose subject is the host, the one wait
 # for what the code tells and a multicast group of a test's own on the loopback.
 wz-host-test-support = { path = "../wz-host-test-support" }
+# What the conformance suite's PICS answers this library with, which a test holds a session to.
+wz-conformance-suite = { path = "../wz-conformance-suite" }
 # The watchdog of the segments, which counts on the host's clock, watches no buffer of a world.
 zenoh-shm = { path = "../wz-zenoh-shm", features = ["test-support"] }
 # The simulated world of this crate's own tests, whose generator it is.

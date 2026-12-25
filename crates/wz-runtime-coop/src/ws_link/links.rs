@@ -758,9 +758,9 @@ where
         }
     }
 
-    // The stack beside is handed the text its stream may be sized by; a `ws/` endpoint's
-    // buffers are refused by its reader, as upstream's link reads none.
-    #[cfg(feature = "stream-socket-buffers")]
+    // The stack beside is handed the text that states its socket's options; those of a `ws/`
+    // endpoint are refused by its reader, as upstream's link reads none.
+    #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
     fn open_listener_for(
         &self,
         at: Locator,

@@ -12,10 +12,10 @@ use sce_rust_runtime::test::{ComponentContext, ComponentMachine, Verdict};
 use wz_conformance_suite::ats::guard_duration;
 
 use super::codec_named;
-use super::expression::{Expression, Kind, Scalar};
+use super::expression::{Expression, Held, Kind, Names, Place, Scalar, Taken, MESSAGE};
 use super::source::{attribute, elements, only, required, Node, Source};
 use super::template::Template;
-use super::value::{message, Datum, Type};
+use super::value::{message, Datum, Enum, Type};
 
 /// How many branches with no event a component takes after one before it is taken to loop.
 const EVENTLESS: usize = 1000;
@@ -26,6 +26,8 @@ pub(super) struct Component {
     pub(super) ports: Vec<Port>,
     pub(super) timers: Vec<Timer>,
     variables: Vec<(String, Type)>,
+    /// The enums it imports, and the tags of the variants of the codecs it imports.
+    enums: Vec<(String, Arc<Enum>)>,
     starts: Vec<Start>,
     initial: usize,
     states: Vec<State>,
@@ -95,6 +97,9 @@ enum Action {
     StartTimer(String, i64),
     StopTimer(String),
     SetVerdict(Verdict, Option<Expression>),
+    If(Expression, Vec<Action>),
+    /// The content for each item of a list, by the name it has there.
+    Each(Place, String, Vec<Action>),
 }
 
 impl PortType {
@@ -134,10 +139,30 @@ impl Component {
             ports: Vec::new(),
             timers: Vec::new(),
             variables: Vec::new(),
+            enums: Vec::new(),
             starts: Vec::new(),
             initial: 0,
             states: Vec::new(),
         };
+        for node in source.imports() {
+            let alias = required(node, "as")?;
+            match required(node, "kind")? {
+                "enum" => {
+                    let of = Enum::read(&source.imported(alias, "enum")?)?;
+                    component.enums.push((alias.to_string(), Arc::new(of)));
+                }
+                "codec" => {
+                    let codec = source.imported(alias, "codec")?;
+                    let record = codec_named(codec.name()?)?.record();
+                    for tags in Type::Record(record).tags() {
+                        if component.enums.iter().all(|(name, _)| *name != tags.name) {
+                            component.enums.push((tags.name.clone(), tags));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut states = Vec::new();
         for node in source.body() {
             match node.tag_name().name() {
@@ -208,12 +233,20 @@ fn variable(source: &Source, node: Node<'_>) -> Result<((String, Type), Start), 
     let start = match (attribute(node, "module-parameter"), attribute(node, "expr")) {
         (Some("true"), None) => Start::ModuleParameter,
         (None, Some(text)) => {
-            let (value, _) = Expression::parse(text, &[], None)?;
-            Start::Value(value.value(&[], None)?.into(&of)?)
+            let (value, _) = Expression::parse(text, &Names::default())?;
+            Start::Value(value.value(&[], &[])?.into(&of)?)
         }
         _ => return Err(format!("{id} starts with nothing")),
     };
     Ok(((id.to_string(), of), start))
+}
+
+/// The condition `text` is.
+fn truth(text: &str, names: &Names) -> Result<Expression, String> {
+    match Expression::parse(text, names)? {
+        (condition, Kind::Bool) => Ok(condition),
+        _ => Err(format!("{text:?} is no truth value")),
+    }
 }
 
 /// A duration in microseconds.
@@ -229,6 +262,11 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
+    /// What the expressions of the component name, where no message was taken.
+    fn names(&self) -> Names<'_> {
+        Names::of(&self.component.variables, &self.component.enums)
+    }
+
     fn state(&self, id: &str) -> Result<usize, String> {
         let at = self.states.iter().position(|state| *state == id);
         at.ok_or_else(|| format!("{id} is no state"))
@@ -260,7 +298,9 @@ impl Reading<'_> {
         };
         for child in elements(node) {
             match child.tag_name().name() {
-                "onentry" if !state.is_final => state.entry.extend(self.content(child, None)?),
+                "onentry" if !state.is_final => {
+                    state.entry.extend(self.content(child, &self.names())?);
+                }
                 "transition" if !state.is_final => state.branches.push(self.branch(child)?),
                 other => return Err(format!("<{other}> is no part of a state this reads")),
             }
@@ -292,23 +332,18 @@ impl Reading<'_> {
             _ => return Err("a branch on more than one event".to_string()),
         };
         // The record of the message, for the content of a branch that says which it takes.
-        let taken = match &on {
+        let names = match &on {
             Event::Message(_, Some(bound)) => {
                 let record = codec_named(&bound.template.record)?.record();
-                Some(Type::Record(record))
+                self.names().with(MESSAGE, Type::Record(record))?
             }
-            _ => None,
+            _ => self.names(),
         };
-        let condition = attribute(node, "cond").map(|text| {
-            match Expression::parse(text, &self.component.variables, None)? {
-                (condition, Kind::Bool) => Ok(condition),
-                _ => Err(format!("{text:?} is no truth value")),
-            }
-        });
+        let condition = attribute(node, "cond").map(|text| truth(text, &self.names()));
         Ok(Branch {
             on,
             condition: condition.transpose()?,
-            content: self.content(node, taken.as_ref())?,
+            content: self.content(node, &names)?,
             target: attribute(node, "target")
                 .map(|id| self.state(id))
                 .transpose()?,
@@ -335,12 +370,12 @@ impl Reading<'_> {
         })
     }
 
-    fn content(&self, node: Node<'_>, taken: Option<&Type>) -> Result<Vec<Action>, String> {
-        let content = elements(node).map(|action| self.action(action, taken));
+    fn content(&self, node: Node<'_>, names: &Names) -> Result<Vec<Action>, String> {
+        let content = elements(node).map(|action| self.action(action, names));
         content.collect()
     }
 
-    fn action(&self, node: Node<'_>, taken: Option<&Type>) -> Result<Action, String> {
+    fn action(&self, node: Node<'_>, names: &Names) -> Result<Action, String> {
         let variables = &self.component.variables;
         match node.tag_name().name() {
             "assign" => {
@@ -349,8 +384,8 @@ impl Reading<'_> {
                 if matches!(self.component.starts[at], Start::ModuleParameter) {
                     return Err("writes a module parameter".to_string());
                 }
-                let (value, kind) = Expression::parse(required(node, "expr")?, variables, taken)?;
-                let (_, of) = Expression::parse(&variables[at].0, variables, None)?;
+                let (value, kind) = Expression::parse(required(node, "expr")?, names)?;
+                let (_, of) = Expression::parse(&variables[at].0, &self.names())?;
                 if kind != of {
                     return Err(format!(
                         "{} is given a value it cannot hold",
@@ -394,13 +429,28 @@ impl Reading<'_> {
                     "fail" => Verdict::Fail,
                     other => return Err(format!("{other} is no verdict")),
                 };
-                let reason = attribute(node, "reason").map(|text| {
-                    match Expression::parse(text, variables, taken)? {
+                let reason =
+                    attribute(node, "reason").map(|text| match Expression::parse(text, names)? {
                         (reason, Kind::Text) => Ok(reason),
                         _ => Err(format!("{text:?} is no text")),
-                    }
-                });
+                    });
                 Ok(Action::SetVerdict(verdict, reason.transpose()?))
+            }
+            "if" => {
+                only(node, &["cond"])?;
+                let condition = truth(required(node, "cond")?, names)?;
+                let names = names.clone().where_holds(&condition);
+                Ok(Action::If(condition, self.content(node, &names)?))
+            }
+            "foreach" => {
+                only(node, &["array", "item"])?;
+                let array = required(node, "array")?;
+                let list = Place::parse(array, names)?;
+                let list = list.ok_or_else(|| format!("{array:?} is no list of a message"))?;
+                let item = required(node, "item")?;
+                let names = names.clone().with(item, list.items()?)?;
+                let content = self.content(node, &names)?;
+                Ok(Action::Each(list, item.to_string(), content))
             }
             other => Err(format!("<{other}> is no content this reads")),
         }
@@ -438,7 +488,7 @@ impl ComponentMachine for Machine {
         self.is_over = !given;
         self.variables = variables;
         if given {
-            let entered = self.enter(&context, component.initial);
+            let entered = self.follow(&context, Some(component.initial));
             self.settle(&context, entered);
         }
         self.context = Some(context);
@@ -505,7 +555,7 @@ impl Machine {
     fn allows(&self, branch: &Branch) -> Result<bool, String> {
         match &branch.condition {
             None => Ok(true),
-            Some(condition) => condition.holds(&self.variables, None),
+            Some(condition) => condition.holds(&self.variables, &[]),
         }
     }
 
@@ -515,21 +565,23 @@ impl Machine {
         branch: &Branch,
         message: Option<&Datum>,
     ) -> Result<(), String> {
-        self.run(context, &branch.content, message)?;
-        match branch.target {
-            None => Ok(()),
-            Some(target) => self.enter(context, target),
-        }
+        let taken = message.map(|message| (MESSAGE, message));
+        self.run(context, &branch.content, taken.as_slice())?;
+        self.follow(context, branch.target)
     }
 
-    /// Enters the state `at`, and goes on by its branches with no event as long as one is open.
-    fn enter(&mut self, context: &ComponentContext, at: usize) -> Result<(), String> {
+    /// Enters the state `next`, where a branch leads to one, and goes on by the branches with no
+    /// event as long as one is open: a branch that stays may open one too (P4).
+    fn follow(
+        &mut self,
+        context: &ComponentContext,
+        mut next: Option<usize>,
+    ) -> Result<(), String> {
         let component = Arc::clone(&self.component);
-        let mut next = Some(at);
         for _ in 0..EVENTLESS {
             if let Some(at) = next {
                 self.state = at;
-                self.run(context, &component.states[at].entry, None)?;
+                self.run(context, &component.states[at].entry, &[])?;
             }
             let state = &component.states[self.state];
             if state.is_final {
@@ -546,7 +598,7 @@ impl Machine {
             let Some(branch) = open else {
                 return Ok(());
             };
-            self.run(context, &branch.content, None)?;
+            self.run(context, &branch.content, &[])?;
             next = branch.target;
         }
         Err("its branches with no event do not end".to_string())
@@ -556,7 +608,7 @@ impl Machine {
         &mut self,
         context: &ComponentContext,
         content: &[Action],
-        taken: Option<&Datum>,
+        taken: &Taken,
     ) -> Result<(), String> {
         for action in content {
             match action {
@@ -580,6 +632,21 @@ impl Machine {
                         _ => String::new(),
                     };
                     context.setverdict(*verdict, &reason);
+                }
+                Action::If(condition, content) => {
+                    if condition.holds(&self.variables, taken)? {
+                        self.run(context, content, taken)?;
+                    }
+                }
+                Action::Each(list, item, content) => {
+                    let Some(Held::Value(Datum::List(items))) = list.read(taken)? else {
+                        return Err(format!("{item} walks no list"));
+                    };
+                    for held in items {
+                        let mut taken = taken.to_vec();
+                        taken.push((item, held));
+                        self.run(context, content, &taken)?;
+                    }
                 }
             }
         }
@@ -614,6 +681,7 @@ mod tests {
     fn component(data: &str, states: &str) -> Result<Component, String> {
         let body = format!(
             r#"<sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="Port"/>
+               <sce:import kind="enum" src="../../tmp/tmp_upper_pdu_kind.scxml" as="Kind"/>
                <sce:import kind="test-template" src="../templates/confirm_of.scxml" as="ConfirmOf"/>
                <sce:import kind="test-template" src="../templates/send_reset.scxml" as="Reset"/>
                <sce:import kind="test-template" src="../templates/send_close.scxml" as="Close"/>
@@ -627,31 +695,35 @@ mod tests {
         Component::read(&written("ats/components", "test-component", more, &body))
     }
 
-    /// What the upper tester sends, each at its millisecond.
-    struct Sends(Vec<(i64, Vec<u8>)>);
+    /// What arrives on the port, of the message it takes, each at its millisecond.
+    struct Sends {
+        port: String,
+        takes: String,
+        queue: Vec<(i64, Vec<u8>)>,
+    }
 
     impl SystemAdapter for Sends {
         fn send(&mut self, _: &str, crossing: &Crossing, now: Instant) {
             // A reset is confirmed a millisecond after it, by the number it has.
             if let Crossing::Octets { octets, .. } = crossing {
-                self.0
-                    .push((now / 1000 + 1, confirm(octets[octets.len() - 1], 0)));
+                let answer = confirm(octets[octets.len() - 1], 0);
+                self.queue.push((now / 1000 + 1, answer));
             }
         }
 
         fn next_input(&self) -> Option<Instant> {
-            self.0.iter().map(|(at, _)| at * 1000).min()
+            self.queue.iter().map(|(at, _)| at * 1000).min()
         }
 
         fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
-            let (due, later) = self.0.drain(..).partition(|(at, _)| at * 1000 <= now);
-            self.0 = later;
+            let (due, later) = self.queue.drain(..).partition(|(at, _)| at * 1000 <= now);
+            self.queue = later;
             let due: Vec<(i64, Vec<u8>)> = due;
             let due = due.into_iter().map(|(_, octets)| Crossing::Octets {
-                type_name: "tmp_upper".to_string(),
+                type_name: self.takes.clone(),
                 octets,
             });
-            due.map(|crossing| ("ut".to_string(), crossing)).collect()
+            due.map(|crossing| (self.port.clone(), crossing)).collect()
         }
     }
 
@@ -669,9 +741,11 @@ mod tests {
 
     fn run(
         component: Component,
-        sends: Vec<(i64, Vec<u8>)>,
+        queue: Vec<(i64, Vec<u8>)>,
         given: &[(&str, Value)],
     ) -> TestCaseResult {
+        let port = component.ports[0].id.clone();
+        let takes = component.ports[0].of.takes[0].clone();
         let of_type = |ids: Vec<String>| [("It".to_string(), ids)].into_iter().collect();
         let configuration = Configuration {
             mtc_type: "It".to_string(),
@@ -683,7 +757,7 @@ mod tests {
                     .map(|timer| timer.id.clone())
                     .collect(),
             ),
-            mappings: vec![(Endpoint::new("mtc", "ut"), "ut".to_string())],
+            mappings: vec![(Endpoint::new("mtc", &*port), port.clone())],
             ..Configuration::default()
         };
         let mut parameters = ModuleParameters::default();
@@ -694,7 +768,7 @@ mod tests {
         TestCaseRun::new(
             configuration,
             Arc::new(move |_| Some(Box::new(component.machine()) as Box<dyn ComponentMachine>)),
-            Box::new(Sends(sends)),
+            Box::new(Sends { port, takes, queue }),
             Some(i64::try_from(Duration::from_secs(60).as_micros()).unwrap()),
             parameters,
         )
@@ -727,7 +801,12 @@ mod tests {
               </transition>
               <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
                           target="b">
-                <assign location="other" expr="_event.data.pdu.confirm.sequence_number"/>
+                <if cond="_event.data.pdu.kind === Kind.indication">
+                  <sce:setverdict value="fail"/>
+                </if>
+                <if cond="_event.data.pdu.kind === Kind.confirm">
+                  <assign location="other" expr="_event.data.pdu.sequence_number"/>
+                </if>
                 <assign location="n" expr="n + 1"/>
                 <sce:stop-timer timer="t"/>
               </transition>
@@ -758,6 +837,7 @@ mod tests {
         let states = r#"
             <state id="a">
               <onentry><sce:start-timer timer="bare" duration="50ms"/></onentry>
+              <transition cond="n === 16" target="b"><sce:setverdict value="inconclusive"/></transition>
               <transition sce:receive="ut"><assign location="n" expr="n * 2"/></transition>
               <transition sce:timeout="bare" cond="n === 8" target="b">
                 <sce:setverdict value="pass"/>
@@ -770,6 +850,46 @@ mod tests {
         assert_eq!((result.verdict, result.ended_at), (Verdict::Pass, 50_000));
         let result = run(component("", states).unwrap(), sends[..2].to_vec(), &[]);
         assert_eq!(result.verdict, Verdict::Fail);
+        // The branch with no event is taken as soon as a branch that stays opens it.
+        let sends = [10, 20, 30, 40].map(|at| (at, confirm(1, 0)));
+        let result = run(component("", states).unwrap(), sends.to_vec(), &[]);
+        assert_eq!(
+            (result.verdict, result.ended_at),
+            (Verdict::Inconclusive, 40_000)
+        );
+    }
+
+    #[test]
+    fn a_list_of_the_message_is_walked_item_by_item() {
+        let body = r#"
+            <sce:import kind="test-port-type" src="../ports/wire_port.scxml" as="Port"/>
+            <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+            <sce:import kind="test-template" src="../templates/open_syn_any.scxml" as="OpenSyn"/>
+            <sce:test-port id="link" type="Port"/>
+            <datamodel><data id="n" sce:type="uint64" expr="1"/></datamodel>
+            <state id="a">
+              <transition sce:receive="link" sce:test-template="OpenSyn" target="b">
+                <foreach array="_event.data.batch.messages" item="message">
+                  <if cond="message.arm.arm === transport_message_arm_tag.close">
+                    <assign location="n" expr="0"/>
+                  </if>
+                  <if cond="message.arm.arm === transport_message_arm_tag.open">
+                    <assign location="n" expr="n * 2 + message.arm.initial_sn"/>
+                  </if>
+                </foreach>
+              </transition>
+            </state>
+            <state id="b">
+              <transition cond="n === 7" target="c"><sce:setverdict value="pass"/></transition>
+              <transition target="c"><sce:setverdict value="fail"/></transition>
+            </state>
+            <final id="c"/>"#;
+        let more = r#"initial="a" datamodel="sce-static""#;
+        let component = Component::read(&written("ats/components", "test-component", more, body));
+        // An OpenSyn of the sequence number 5.
+        let sends = vec![(10, vec![5, 0, 0x02, 1, 5, 1, 0xaa])];
+        let result = run(component.unwrap(), sends, &[]);
+        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.log);
     }
 
     #[test]
@@ -827,6 +947,12 @@ mod tests {
         let states = |body: &str| format!(r#"<state id="a">{body}</state><final id="b"/>"#);
         let entry = |content: &str| states(&format!("<onentry>{content}</onentry>"));
         let given = r#"<data id="given" sce:type="uint8" sce:module-parameter="true"/>"#;
+        let taken = |content: &str| {
+            states(&format!(
+                r#"<transition sce:receive="ut" sce:test-template="ConfirmOf"
+                    sce:template-args="seq">{content}</transition>"#
+            ))
+        };
         let send = r#"<send type="http://sce.dev/ext/test-port" target="ut""#;
         for (body, why) in [
             (states(r#"<transition target="c"/>"#), "c is no state"),
@@ -861,9 +987,23 @@ mod tests {
             (
                 states(
                     r#"<transition sce:receive="ut"><assign location="seq"
-                         expr="_event.data.pdu.confirm.sequence_number"/></transition>"#,
+                         expr="_event.data.pdu.sequence_number"/></transition>"#,
                 ),
-                "where none was taken",
+                "is no expression",
+            ),
+            (
+                taken(r#"<assign location="seq" expr="_event.data.pdu.sequence_number"/>"#),
+                "proves the case",
+            ),
+            (taken(r#"<if cond="n"/>"#), "no truth value"),
+            (taken("<if/>"), "states no cond"),
+            (
+                taken(r#"<foreach array="n" item="m"/>"#),
+                "no list of a message",
+            ),
+            (
+                taken(r#"<foreach array="_event.data.pdu" item="m"/>"#),
+                "no list to walk",
             ),
             (
                 states(
