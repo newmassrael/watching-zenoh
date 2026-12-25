@@ -48,7 +48,7 @@ use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
 use wz_integration_tests::bounded::{BoundedOutput as _, BoundedStatus as _};
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
-    spawn_on_ephemeral_port, wz_ap_demo_binary, wz_capi_pico_cdylib, zenoh_pico_include_dirs,
+    spawn_on_ephemeral_port, wz_ap_demo_binary_with, wz_capi_pico_cdylib, zenoh_pico_include_dirs,
     zenoh_pico_library_dir,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
@@ -1090,7 +1090,7 @@ fn record_arm(
     arm: &str,
     topology: Topology,
 ) -> Vec<(wz_integration_tests::wire_tap::Side, Vec<u8>)> {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     assert_demo_binary_newer_than_sources(&demo);
     let demo_stderr = tempfile::tempfile().expect("tempfile for router stderr");
     let (mut router, mut router_log, router_port) = spawn_on_ephemeral_port(
