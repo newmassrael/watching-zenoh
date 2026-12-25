@@ -145,6 +145,10 @@ const HAS_QOS: u32 = 1 << 17;
 const TO_GROUPS: u32 = 1 << 18;
 /// The put goes to every face ([`FaceSlots::is_every`]).
 const EVERY: u32 = 1 << 19;
+/// The put is of an entity whose writes each carry more than a payload after the key, and is kept
+/// with [`TO_GROUPS`] turned: a read of a put that brings none finds one of the other kind, which
+/// its session never sends, by the one test it makes for any put.
+const BODIED: u32 = 1 << 20;
 
 /// The facts of a kept put that take less than a word each, in one word of its slot: its QoS byte
 /// in the low bits, and above it what the constants beside this name.
@@ -289,7 +293,8 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
 
     /// Keep the bare put of write filter `filter`: on `key`, the text of the filter's key in
     /// the session's key arena, written from `head` and sent as `send` says, to the faces
-    /// `reached` the take that sends it found.
+    /// `reached` the take that sends it found. `bodied` where the filter's entity sends no write of
+    /// a payload alone (`PlainWay::bodied`).
     ///
     /// # Safety
     /// The caller holds the session's lock, which every other keep of these puts and
@@ -301,10 +306,13 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         key: &str,
         head: KeptHead,
         send: SendAs,
+        bodied: bool,
         reached: &FaceSlots<WORDS>,
     ) {
         let (bytes, len) = head.0.words();
-        let rides = Rides(Rides::of(send, head.0.qos()).0 | u32::from(len) << HEAD_LEN_AT);
+        let carries = if bodied { BODIED | TO_GROUPS } else { 0 };
+        let rides = Rides::of(send, head.0.qos()).0 | u32::from(len) << HEAD_LEN_AT;
+        let rides = Rides(rides | carries);
         // SAFETY: the caller's contract.
         unsafe { self.put(filter, key, rides, head.0.id(), bytes, reached) };
     }
@@ -323,10 +331,12 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         mapping_id: ExprId,
         qos: Option<QosLevel>,
         send: SendAs,
+        bodied: bool,
     ) {
         let rides = Rides::of(send, qos.unwrap_or(QosLevel::DEFAULT));
         let stated = if qos.is_some() { HAS_QOS } else { 0 };
-        let rides = Rides(rides.0 | TO_GROUPS | stated);
+        let goes = if bodied { BODIED } else { TO_GROUPS };
+        let rides = Rides(rides.0 | goes | stated);
         // SAFETY: the caller's contract.
         unsafe { self.put(filter, key, rides, mapping_id, 0, &FaceSlots::none(0)) };
     }
@@ -348,9 +358,11 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
     /// A copy of the put kept for the row `filter` names, read with no lock: `None` where none is
     /// kept for that row, one was forgotten since, or a take keeps one now, whichever row's. Its
     /// words alone are loaded, so a put is copied out of its slot once, into what its caller makes
-    /// of it.
+    /// of it. `brings_body` says the caller's write carries a body: one that does not finds, for an
+    /// entity whose writes all do ([`Self::keep`]'s `bodied`), a put of the kind its session does
+    /// not send, so its caller sends it by a take.
     #[inline(always)]
-    pub fn read(&self, filter: WriteFilterHandle) -> Option<Kept<WORDS>> {
+    pub fn read(&self, filter: WriteFilterHandle, brings_body: bool) -> Option<Kept<WORDS>> {
         let turn = self.turn.load(Ordering::Acquire);
         let at = filter.place();
         if turn & 1 != 0 || !self.kept.contains(at, Ordering::Acquire) {
@@ -376,7 +388,8 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         if self.turn.load(Ordering::Relaxed) != turn || row != filter.to_bits().get() {
             return None;
         }
-        let goes = if rides.has(TO_GROUPS) {
+        let turned = brings_body && rides.has(BODIED);
+        let goes = if rides.has(TO_GROUPS) != turned {
             Goes::Groups(id, rides.has(HAS_QOS).then(|| rides.qos()))
         } else {
             let len = (rides.0 >> HEAD_LEN_AT) as u8 & 0xf;
@@ -438,12 +451,12 @@ mod tests {
         let puts = HeldPuts::<WORDS>::new();
         let row = handle(3);
         let key = "demo/held";
-        let read = |filter| puts.read(filter);
+        let read = |filter| puts.read(filter, false);
         // SAFETY: `key` outlives every read.
         let named = |put: &Kept<WORDS>| unsafe { put.named() }.expect("a put of the faces");
         // SAFETY: one thread keeps, one put at a time.
         let keep = |id, at: &[usize]| unsafe {
-            puts.keep(row, key, head(id), SEND, &reached(5, at));
+            puts.keep(row, key, head(id), SEND, false, &reached(5, at));
         };
         assert!(read(row).is_none(), "nothing kept yet");
 
@@ -475,12 +488,12 @@ mod tests {
         let row = handle(2);
         let key = "demo/group/held";
         // SAFETY: `key` outlives every read.
-        let faces = |filter| unsafe { puts.read(filter)?.named() };
-        let groups = |filter| puts.read(filter)?.of_groups();
+        let faces = |filter| unsafe { puts.read(filter, false)?.named() };
+        let groups = |filter| puts.read(filter, false)?.of_groups();
         // SAFETY: one thread keeps, one put at a time.
-        unsafe { puts.keep_group(row, key, 9, None, SEND) };
+        unsafe { puts.keep_group(row, key, 9, None, SEND, false) };
         assert_eq!(groups(row), Some((9, None)), "the put of the groups kept");
-        let put = puts.read(row).expect("the same put");
+        let put = puts.read(row, false).expect("the same put");
         // SAFETY: as above.
         assert_eq!((unsafe { put.text() }, put.send()), (key, SEND));
         assert!(faces(row).is_none(), "no put of the faces");
@@ -489,17 +502,42 @@ mod tests {
             "a later row at the same place reads none"
         );
         // SAFETY: as above.
-        unsafe { puts.keep(row, key, head(7), SEND, &reached(3, &[0])) };
+        unsafe { puts.keep(row, key, head(7), SEND, false, &reached(3, &[0])) };
         assert!(groups(row).is_none(), "none of the groups");
         assert!(
             faces(row).is_some(),
             "CONTROL: the put of the faces is read"
         );
         // SAFETY: as above.
-        unsafe { puts.keep_group(row, key, 0, Some(QosLevel::DEFAULT), SEND) };
+        unsafe { puts.keep_group(row, key, 0, Some(QosLevel::DEFAULT), SEND, false) };
         assert_eq!(groups(row), Some((0, Some(QosLevel::DEFAULT))));
         puts.forget_all();
         assert!(groups(row).is_none(), "forgotten");
+    }
+
+    /// A put kept for an entity whose writes each carry a body is read by a write that brings one,
+    /// and by one that brings none as a put of the kind its session does not send; one kept for any
+    /// other is read alike by both. Turned red by a read that hands such a put to a write of a
+    /// payload alone, or hides it from one that brings a body (`HeldPuts::read`).
+    #[test]
+    fn a_held_put_of_writes_that_carry_a_body_is_read_by_one_that_brings_it() {
+        let puts = HeldPuts::<WORDS>::new();
+        let row = handle(2);
+        let key = "demo/held/bodied";
+        let kinds = |brings| {
+            let put = puts.read(row, brings).expect("a put is kept");
+            (put.head().is_some(), put.of_groups().is_some())
+        };
+        for bodied in [false, true] {
+            // SAFETY: one thread keeps, one put at a time, on a key that outlives every read.
+            unsafe { puts.keep(row, key, head(7), SEND, bodied, &reached(3, &[0])) };
+            assert_eq!(kinds(true), (true, false), "of the faces: {bodied}");
+            assert_eq!(kinds(false), (!bodied, bodied), "of the faces: {bodied}");
+            // SAFETY: as above.
+            unsafe { puts.keep_group(row, key, 9, None, SEND, bodied) };
+            assert_eq!(kinds(true), (false, true), "of the groups: {bodied}");
+            assert_eq!(kinds(false), (bodied, !bodied), "of the groups: {bodied}");
+        }
     }
 
     /// The mark a put reads with no lock says whether a put may be kept at a row's place: none
@@ -512,13 +550,16 @@ mod tests {
         let row = handle(3);
         assert!(!puts.marked(row), "nothing kept yet");
         // SAFETY: one thread keeps, one put at a time.
-        unsafe { puts.keep(row, "demo/marked", head(7), SEND, &reached(1, &[0])) };
+        unsafe { puts.keep(row, "demo/marked", head(7), SEND, false, &reached(1, &[0])) };
         assert!(puts.marked(row), "kept");
         assert!(
             puts.marked(handle(4)),
             "the place's mark, whichever row stands there"
         );
-        assert!(puts.read(handle(4)).is_none(), "which the read tells apart");
+        assert!(
+            puts.read(handle(4), false).is_none(),
+            "which the read tells apart"
+        );
         puts.forget_all();
         assert!(!puts.marked(row), "forgotten");
     }
@@ -543,11 +584,11 @@ mod tests {
         // SAFETY: a value of zero bytes is a valid one of no put (`ZeroEmpty`).
         let puts = unsafe { puts.assume_init_ref() };
         let row = handle(3);
-        let read = || puts.read(row).is_some();
+        let read = || puts.read(row, false).is_some();
         assert!(!puts.marked(row));
         assert!(!read());
         // SAFETY: one thread keeps, one put at a time, and the key outlives every read.
-        unsafe { puts.keep(row, "demo/zero", head(7), SEND, &reached(1, &[0])) };
+        unsafe { puts.keep(row, "demo/zero", head(7), SEND, false, &reached(1, &[0])) };
         assert!(read(), "CONTROL: a put kept there is read");
 
         let verdicts = MaybeUninit::<FilterVerdicts>::zeroed();
@@ -590,8 +631,8 @@ mod tests {
                     let qos = QosLevel::from_raw(raw);
                     let headed = KeptHead(PutHead::new(ExprId::MAX, qos).expect("a declared id"));
                     // SAFETY: one thread keeps, one put at a time.
-                    unsafe { puts.keep(row, "demo/facts", headed, send, &every) };
-                    let put = puts.read(row).expect("the put kept");
+                    unsafe { puts.keep(row, "demo/facts", headed, send, false, &every) };
+                    let put = puts.read(row, false).expect("the put kept");
                     assert_eq!((put.head(), put.send()), (Some(headed), send));
                     // The byte the head is written with, the default's where none rides it.
                     let written = headed.0.qos().congestion();
@@ -599,8 +640,10 @@ mod tests {
                     assert!(*put.reached() == every, "a set of every face");
                     assert_eq!(put.of_groups(), None);
                     // SAFETY: as above.
-                    unsafe { puts.keep_group(row, "demo/facts", ExprId::MAX, Some(qos), send) };
-                    let put = puts.read(row).expect("the put kept");
+                    unsafe {
+                        puts.keep_group(row, "demo/facts", ExprId::MAX, Some(qos), send, false)
+                    };
+                    let put = puts.read(row, false).expect("the put kept");
                     assert_eq!(
                         (put.of_groups(), put.send()),
                         (Some((ExprId::MAX, Some(qos))), send)
@@ -620,17 +663,17 @@ mod tests {
         let puts = HeldPuts::<WORDS>::new();
         let row = handle(3);
         // SAFETY: one thread keeps, one put at a time.
-        unsafe { puts.keep(row, "demo/turn", head(7), SEND, &reached(1, &[0])) };
-        assert!(puts.read(row).is_some(), "CONTROL: a put is kept");
+        unsafe { puts.keep(row, "demo/turn", head(7), SEND, false, &reached(1, &[0])) };
+        assert!(puts.read(row, false).is_some(), "CONTROL: a put is kept");
         let turn = puts.turn.load(Ordering::Relaxed);
         puts.turn.store(turn.wrapping_add(1), Ordering::Relaxed);
-        assert!(puts.read(row).is_none(), "a keep is under way");
+        assert!(puts.read(row, false).is_none(), "a keep is under way");
         assert!(
             puts.marked(row),
             "CONTROL: its place is marked all the while"
         );
         puts.turn.store(turn.wrapping_add(2), Ordering::Relaxed);
-        assert!(puts.read(row).is_some(), "the keep ended");
+        assert!(puts.read(row, false).is_some(), "the keep ended");
     }
 
     /// A put read beside a keep of the same row is one of the two puts whole or none, in every
@@ -656,7 +699,16 @@ mod tests {
                 priority: Priority::Data,
             };
             // SAFETY: the test keeps one put at a time.
-            unsafe { puts.keep(handle(3), KEYS[at], head(at as ExprId + 7), send, &faces) };
+            unsafe {
+                puts.keep(
+                    handle(3),
+                    KEYS[at],
+                    head(at as ExprId + 7),
+                    send,
+                    false,
+                    &faces,
+                )
+            };
         }
         let met: Arc<[Met; 3]> = Arc::new(core::array::from_fn(|_| Met::new(0)));
         let counted = Arc::clone(&met);
@@ -667,7 +719,7 @@ mod tests {
                 let puts = Arc::clone(&puts);
                 spawn_fn(move || keep(&puts, 1)).expect("a thread of the model")
             };
-            let read = puts.read(handle(3));
+            let read = puts.read(handle(3), false);
             keeper.join();
             let Some(put) = read else {
                 counted[2].fetch_add(1, Order::Relaxed);

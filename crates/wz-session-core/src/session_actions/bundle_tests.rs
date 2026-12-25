@@ -15047,7 +15047,7 @@ mod group_tx_tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn a_probe_behind_a_holder_is_not_taken_and_asks_the_link_nothing() {
-        use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
+        use crate::transport_tx::{ConduitTake, PushOn, Pushed};
         use crate::tx_deadline::PushDeadline;
 
         let (group, link) = fillable_group(HeldDrop::WaitForRoom);
@@ -15063,6 +15063,7 @@ mod group_tx_tests {
                 ConduitTake::Once,
                 PushOn {
                     priority: Priority::DEFAULT,
+                    class: crate::transport_tx::FrameClass::Reliable,
                     held: false,
                     reserved: false,
                     #[cfg(not(feature = "transport-qos"))]
@@ -15072,11 +15073,8 @@ mod group_tx_tests {
                     #[cfg(feature = "transport-lowlatency")]
                     lean: false,
                 },
-                &mut FrameEmit {
-                    class: crate::transport_tx::FrameClass::Reliable,
-                    deadline: PushDeadline::new(true, &waits()),
-                    worst_case_payload: 2,
-                },
+                2,
+                &mut PushDeadline::new(true, &waits()),
                 crate::tx_buf::WireWriter::new(&probe_body),
             );
             probed.set(Some((matches!(pushed, Pushed::NotTaken), written.get())));
@@ -15293,7 +15291,7 @@ mod offered_push {
 mod conduit_sender_mark {
     use super::*;
     use crate::qos::Priority;
-    use crate::transport_tx::{ConduitTake, FrameClass, FrameEmit, PushOn, Pushed};
+    use crate::transport_tx::{ConduitTake, FrameClass, PushOn, Pushed};
     use crate::tx_deadline::PushDeadline;
 
     /// A push of one message on the session's default conduit: whether the conduit read as held
@@ -15319,6 +15317,7 @@ mod conduit_sender_mark {
             ConduitTake::Wait,
             PushOn {
                 priority: Priority::DEFAULT,
+                class: FrameClass::Reliable,
                 held: false,
                 reserved: false,
                 #[cfg(not(feature = "transport-qos"))]
@@ -15328,11 +15327,8 @@ mod conduit_sender_mark {
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
-            &mut FrameEmit {
-                class: FrameClass::Reliable,
-                deadline: PushDeadline::new(false, &params().tx_queue),
-                worst_case_payload: 2,
-            },
+            2,
+            &mut PushDeadline::new(false, &params().tx_queue),
             crate::tx_buf::WireWriter::new(&probe),
         );
         (
@@ -19781,11 +19777,14 @@ mod ring_lend {
         reliable: bool,
         value: &[u8],
     ) -> Option<crate::tx_deadline::PushOutcome> {
-        use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
+        use crate::transport_tx::{ConduitTake, PushOn, Pushed};
         let pushed = group.route().push(
             ConduitTake::Wait,
             PushOn {
                 priority: Priority::DEFAULT,
+                class: crate::transport_tx::FrameClass::of(
+                    crate::reliability::Reliability::from_reliable_bool(reliable),
+                ),
                 held: false,
                 reserved: false,
                 #[cfg(not(feature = "transport-qos"))]
@@ -19797,12 +19796,8 @@ mod ring_lend {
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
-            &mut FrameEmit {
-                class: crate::transport_tx::FrameClass::of(
-                    crate::reliability::Reliability::from_reliable_bool(reliable),
-                ),
-                deadline: PushDeadline::new(false, &tx_queue()),
-            },
+            crate::transport_tx::SizeHint,
+            &mut PushDeadline::new(false, &tx_queue()),
             crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
                 Put { value }.write_wire(out)
             }),

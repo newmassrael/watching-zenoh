@@ -11698,9 +11698,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
         let _ = own;
-        // Nothing of a lend-only build reads it: every frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let crate::transport_tx::SizeHint = worst_case_payload;
         let Conduit {
             priority, reliable, ..
         } = conduit;
@@ -12122,10 +12119,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             ..route
         };
         let push = || {
+            let mut deadline = deadline;
             route.push(
                 take,
                 crate::transport_tx::PushOn {
                     priority,
+                    class: crate::transport_tx::FrameClass::of(wire_reliability),
                     held,
                     reserved,
                     #[cfg(not(feature = "transport-qos"))]
@@ -12137,12 +12136,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     #[cfg(feature = "transport-lowlatency")]
                     lean,
                 },
-                &mut crate::transport_tx::FrameEmit {
-                    class: crate::transport_tx::FrameClass::of(wire_reliability),
-                    deadline,
-                    #[cfg(not(feature = "tx-lend-only"))]
-                    worst_case_payload,
-                },
+                worst_case_payload,
+                &mut deadline,
                 encode_body,
             )
         };

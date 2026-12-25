@@ -503,8 +503,8 @@ pub(in crate::engine) enum PutFacts<'p> {
 }
 
 /// What every pass of a put's legs sent with nothing held reads (`Session::legs_unheld`): made
-/// once in the frame of the put's passes and lent to each pass and to each face's leg, so the
-/// first pass makes no copy of it for the passes of the wait.
+/// once in the frame of the put's passes and lent to each pass and to each face's leg; copied for
+/// the passes of the wait alone (`Session::legs_until_room`), which few puts make.
 #[cfg(wz_face_places)]
 #[derive(Clone, Copy)]
 struct UnheldLegs<'l, 'a> {
@@ -1418,7 +1418,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.drops(reliable, congestion)
     }
 
-    /// Count `put`, which its write filter held back, and answer it so. Nothing else says that a
+    /// Count a put of `filter`'s entity, which that write filter held back, and answer it so. Nothing else says that a
     /// put was sent nowhere, as its caller is answered `Z_OK` as zenoh-pico's put is
     /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`), so a line is
     /// written at the first and at each doubling of the count: a filter that stays closed is seen,
@@ -1427,14 +1427,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line and cold: a put let through takes none of it.
     #[cold]
     #[inline(never)]
-    pub(in crate::engine) fn count_held_back(&self, put: &PutOn<'_>) -> FilteredPut {
+    pub(in crate::engine) fn count_held_back(&self, filter: Option<FilterId>) -> FilteredPut {
         let so_far = self
             .held_back_puts
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
         // Only a publisher's put is held back, so the filter is named; by its number, as the
         // log takes no `Debug` form of an absent one.
-        if let Some(filter) = put.filter().filter(|_| so_far.is_power_of_two()) {
+        if let Some(filter) = filter.filter(|_| so_far.is_power_of_two()) {
             wz_session_core::diag_info!(
                 "publish: a put of write filter {filter} was held back, as no peer declared what \
                  it counts; {so_far} held back so far"
@@ -1570,7 +1570,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // back, or a plain put not plain on this session, is answered here, and no take asks
         // again. A row the word names no more is left to the take, which finds it gone.
         match self.way_of(put) {
-            Some(PutWay::HeldBack) => return self.count_held_back(put),
+            Some(PutWay::HeldBack) => return self.count_held_back(put.filter()),
             Some(PutWay::NotPlain) => return FilteredPut::NotPlain,
             Some(PutWay::Goes) | None => {}
         }
@@ -1640,7 +1640,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // handed it.
         #[cfg(feature = "local-subscriber")]
         let keyexpr = match answer {
-            Answer::HeldBack => return self.count_held_back(put),
+            Answer::HeldBack => return self.count_held_back(put.filter()),
             Answer::NotPlain => return FilteredPut::NotPlain,
             #[cfg(not(wz_one_link))]
             Answer::Dropped => return FilteredPut::Sent(sent),
@@ -1651,7 +1651,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(feature = "local-subscriber"))]
         match answer {
-            Answer::HeldBack => return self.count_held_back(put),
+            Answer::HeldBack => return self.count_held_back(put.filter()),
             Answer::NotPlain => return FilteredPut::NotPlain,
             #[cfg(not(wz_one_link))]
             Answer::Dropped => return FilteredPut::Sent(sent),
@@ -2110,7 +2110,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(params) => {
                         let mut opts = params.options();
                         if let Some(body) = put.by.body() {
-                            body.clone().lay_on(&mut opts);
+                            body.clone().lay_under(&mut opts);
                         }
                         plain = opts;
                         &plain
@@ -2475,7 +2475,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() || self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let kept = self.prepared.read(filter)?;
+        let kept = self.prepared.read(filter, own.body.is_some())?;
         let reached = kept.reached();
         #[cfg(wz_kept_asks)]
         let mut narrowed = None;
@@ -2619,7 +2619,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "a prepared put is read on a thread that holds its session"
         );
         // One forgotten since the mark was read lets the lock go, and a take sends the put.
-        let kept = self.prepared.read(row)?;
+        let kept = self.prepared.read(row, own.body.is_some())?;
         let reached = kept.reached();
         #[cfg(wz_kept_asks)]
         let mut narrowed = None;
@@ -2681,7 +2681,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() || self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let kept = self.prepared.read(filter)?;
+        let kept = self.prepared.read(filter, own.body.is_some())?;
         let (mapping_id, qos) = kept.of_groups()?;
         let way = Self::own_way(own.levels)?;
         let (qos, send) = match way {
@@ -2749,7 +2749,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the take read.
     #[cfg(wz_prepared_group_puts)]
     #[inline(always)]
-    fn keep_group_put(&self, put: &PutOn<'_>, record: &Publication<'_>) {
+    fn keep_group_put(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        put: &PutOn<'_>,
+        record: &Publication<'_>,
+    ) {
         if !<GroupPutsKept as Presence>::KEPT || !matches!(put.by, PutBy::Bare(..)) {
             return;
         }
@@ -2762,12 +2767,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let (mapping_id, rest) = record.wire.get().names_in(record.keyexpr);
         if mapping_id == 0 || rest.is_none() {
+            let bodied = Self::carries_body(core, put);
             // SAFETY: the caller is a take, which holds the session's lock.
             unsafe {
                 self.prepared
-                    .keep_group(filter, record.keyexpr, mapping_id, qos, send);
+                    .keep_group(filter, record.keyexpr, mapping_id, qos, send, bodied);
             }
         }
+    }
+
+    /// Whether each write of the entity `put` is a write of carries more than its payload, as its
+    /// filter's row says (`PlainWay::bodied`): a plan of such a one is read only by a write that
+    /// brings a body. One that brings none was let through by its decision because its entity's
+    /// carry none (`Self::decide_put`), so the row is asked only for one that brings a body.
+    #[cfg(wz_prepared_puts)]
+    fn carries_body(core: &EngineState<L, C, Abi>, put: &PutOn<'_>) -> bool {
+        if put.by.body().is_none() {
+            return false;
+        }
+        Self::filter_row(core, put.filter())
+            .and_then(|row| row.plain())
+            .is_some_and(|way| way.bodied)
     }
 
     /// How the entity `put` is a bare put of sends one that states nothing, where `put` states
@@ -2927,7 +2947,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A bare put this take sends to every group is kept for the puts after it, which send
             // it with nothing taken.
             if groups_to.is_none() {
-                self.keep_group_put(put, publication);
+                self.keep_group_put(&core.0, put, publication);
             }
             #[cfg(wz_write_reports)]
             if let Some(report) = reported.as_ref() {
@@ -3243,7 +3263,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // bare puts after it, which send it under the send lock alone (`Self::put_prepared_group`).
         #[cfg(wz_prepared_group_puts)]
         if groups.is_none() && self.puts_to_groups_alone() {
-            self.keep_group_put(put, publication);
+            self.keep_group_put(&core.0, put, publication);
         }
         drop(core);
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
@@ -3416,7 +3436,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if no_room.is_empty() {
             return first;
         }
-        self.legs_until_room(&legs, first, no_room)
+        // The passes of the wait are lent copies of their own, so the first pass, whose every read
+        // is in this frame, keeps what it reads in no place of the frame.
+        let late = legs;
+        self.legs_until_room(&late, first, no_room)
     }
 
     /// Whether the first pass of a put's legs (`Self::legs_unheld`) is judged on all of its faces
@@ -4750,11 +4773,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(head) = parts.kept_head(planned) else {
                 return;
             };
+            let bodied = Self::carries_body(core, put);
             // SAFETY: this is a take, which holds the session's lock. The text is the row's own,
             // which lies in the session's key arena while the row stands.
             unsafe {
                 self.prepared
-                    .keep(filter, record.keyexpr, head, send, reached);
+                    .keep(filter, record.keyexpr, head, send, bodied, reached);
             }
         }
     }
@@ -5658,6 +5682,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = (filter, payload, facts, own);
             None
         }
+    }
+
+    /// The session's [`SessionApi::may_be_kept`]: the mark of the plan alone (`PreparedPuts::marked`).
+    #[inline(always)]
+    pub fn may_be_kept(&self, filter: FilterId) -> bool {
+        #[cfg(wz_prepared_puts)]
+        {
+            row_of(filter).is_some_and(|row| self.prepared.marked(row))
+        }
+        #[cfg(not(wz_prepared_puts))]
+        {
+            let _ = filter;
+            false
+        }
+    }
+
+    /// The session's [`SessionApi::holds_back`]: the word `Self::way_of` reads, for a write not
+    /// made yet. A closed session holds none back: its write is refused by the take.
+    pub fn holds_back(&self, filter: FilterId) -> bool {
+        let held = !self.closed.load(Ordering::Acquire)
+            && row_of(filter).and_then(|row| self.verdicts.way(row, PutBrings::Nothing))
+                == Some(PutWay::HeldBack);
+        if held {
+            self.count_held_back(Some(filter));
+        }
+        held
     }
 
     /// The session's [`SessionApi::publish_filtered`]: the put named and handed to the one body
