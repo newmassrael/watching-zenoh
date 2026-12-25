@@ -17354,10 +17354,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return Ok(Dispatched::NoRoom);
         }
         // What the send's own body counts lost of it.
-        #[cfg(all(feature = "link-loss-count", wz_key_beside))]
-        let messages = if message.pair { 2 } else { 1 };
-        #[cfg(all(feature = "link-loss-count", not(wz_key_beside)))]
-        let messages = 1;
+        #[cfg(feature = "link-loss-count")]
+        let messages = u64::from(conduit.rides.messages());
         let _route = self.route();
         let _reliability = crate::reliability::Reliability::from_reliable_bool(conduit.reliable);
         answer_no_room!(
