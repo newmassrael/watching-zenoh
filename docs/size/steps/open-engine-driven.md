@@ -458,6 +458,32 @@ the transport as a text (`Session::made_on`). A made link carries where it came 
 By image, the step alone **E** (its branch's measure less the two steps under it): nostd +32,
 api -688, pdef -688; static RAM 0.
 
+### 8.3 OE-F: an admitted open takes no branch past a refusal
+
+An open runs once, so nearly every branch in it is met for the first time, by a predictor that has
+seen none of them. The prepare of s2 mispredicts 927 branches over 283 functions **M** (multi-threaded,
+a3c5f5a8c1c), about three a function and 40 in the largest: no body to repair, a shape. The machine
+code of the open's reading at 2420b5cb13e shows it **R**: a refusal's store and jump lie where the
+judging falls through, and the config that is admitted jumps over each. The counts are of a model
+that holds a branch it has not met as not taken, which is how that reading makes sense of them **E**;
+the table of the taken branches, asked for, says whether it does.
+
+| what | how |
+|---|---|
+| a refusal's arm | said cold (`core::hint::cold_path`), so the compiler lays it behind the body and the admitted open falls through |
+| a config key or a table most opens do not state | the same, where the reading shows the open passes it |
+| what does not move | what is judged, its order and its codes |
+
+Built over a run's record the same source mispredicts 0.63 and 0.65 of what it does in s1's prepare
+**M** (multi- and single-threaded, one link order). That is the ceiling set for these marks: the
+twenty-five largest bodies hold 390 of the 927, of which about 126 would go **E**. The lines of the
+refusals between those the open runs go with them, which is what `open/call` of s2 lacks in L1 with
+the switch on, about 140 **E**.
+
+First the pico open's reading, its judging of the endpoints and its placing (`read_open_in`,
+`judged_endpoints`, `place_in`). Then the bodies the table names, the engine's assembly and the
+tables' declaration before the rest.
+
 ## 9. Completion
 
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);

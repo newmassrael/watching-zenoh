@@ -1,0 +1,12 @@
+title = "an admitted open takes no branch past a refusal"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.3"
+status = "branch"
+branch = "open-first-run-paths-1225"
+change = "Iffa9edd3f5faebb426b73ef01dd91151116a3573"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# It moves code and takes none away: it is for the mispredicted branches and the code lines of an
+# open, which the images do not count.
+estimate = [-100, 100]
