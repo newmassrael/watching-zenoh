@@ -521,6 +521,8 @@ fn run_rx<R: FaceRx, H: EventSink>(
     //
     // A session that stood and stands yet, of a link that held input, is asked nothing more.
     let stands = took && stood && rx.stands();
+    // Whether the take was the last of its walk.
+    let mut last = false;
     if due | !stands {
         // A walk that took nothing turned nothing, and asks no more of the session; one whose session
         // stood is asked nothing of its handshake.
@@ -533,27 +535,20 @@ fn run_rx<R: FaceRx, H: EventSink>(
         if (due | !took | turned) && rx.serve(now_ms, hand) {
             return Walked::Ended;
         }
-        // The take was the last of its walk: the run stands at its bound.
-        if !took | !settled | turned {
-            run = R::RUN;
-        }
+        last = !took | !settled | turned;
     }
     while rx.holds_input() {
-        if run >= R::RUN || !hand.reads_on() {
+        if last || run >= R::RUN || !hand.reads_on() {
             // A walk that took nothing leaves none to read at once ([`Walked::Done`]). Told here
             // rather than before the ask, a way out for which the serve above would be copied.
-            return if took { Walked::Held } else { Walked::Done };
+            return if run == 0 { Walked::Done } else { Walked::Held };
         }
         let units = rx.take_held(now_ms, R::RUN.saturating_sub(run), hand);
         hand_left(rx, hand);
-        // A take that brought nothing is the run's last, and the link is asked after it as after
-        // any other.
         *taken = taken.wrapping_add(units);
-        run = if units == 0 {
-            R::RUN
-        } else {
-            run.wrapping_add(units)
-        };
+        run = run.wrapping_add(units);
+        // One that brought nothing: the link is asked after it as after any other.
+        last = units == 0;
     }
     Walked::Done
 }
