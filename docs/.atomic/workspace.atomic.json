@@ -15608,6 +15608,43 @@
         "Express in a batch is still over the reference by one thread's instructions",
         "send_kept_on and send_kept go next, then the doors into put_prepared"
       ]
+    },
+    "Round 7476": {
+      "decision_summary": "A landing asked about 2,800 units again whatever it changed, because their keys held files they do not read. wz-verify.sh ran git_tree.py as a program, whose selftest's patterns match 4,779 files of the tree, the ledger among them, so nearly every lane that runs a gate was keyed by them; its own selftest named scripts/ whole; a dot pathspec under git -C was read as the directory of the script; and a part of one crate held every file outside the packages that any member's sources name. The gate runner now calls a program that is that call alone, names each file it uses, the reader takes the dot for the directory git moves to, and a part keeps what its own closure names and what the lane's texts name.",
+      "changes_bullets": [
+        "scripts/lib/git_scratch.py (new) runs a command in a git_tree.scratch_objects scope; git_tree.py loses --scratch and its selftest drives the new program.",
+        "scripts/wz-verify.sh: the selftest links, restores and removes files by name.",
+        "scripts/lib/lane_digest.py: `_GIT_AT` for the dot pathspec; `_not_built` and `_crate_reach` for a crate's part, a dependency's test code naming nothing; --record adds `named`, which says what made each input one."
+      ],
+      "verification_bullets": [
+        "lane_digest.py --select over three landings, before and after: ledger alone 3122 to 1546 units, one script 3165 to 1589, one source of wz-capi-pico 3316 to 2562. C1bz and C1bzr: 1559 to 0, 0 and 789.",
+        "lane_digest.py --record: C1bz:freertos-sys 2106 to 52 files, C1bzr:lwip-sys.tcp 2123 to 69 (read before the dependency tests were left out).",
+        "The keys against what the sources say, by a second extraction (include!, #[path], CARGO_MANIFEST_DIR joins and each manifest's wz-build reads): 30 crates name files outside themselves, none is missing from its C1bz key. No unit was run under a trace.",
+        "lane_digest.py --selftest 569 cases, git_tree.py --selftest 63, wz-verify.sh --selftest 0 failures.",
+        "land_preflight.py --tip: rc 0; 18 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1bnl (1192 legs) and Vmiri (68) still move at every landing: a leg runs the planner whose table of listers names kit-lane.sh, and verify.sh names the coverage gate, and each of those reads the whole tree.",
+        "A part of C1bz or C1bzr leaves out the sources of tools/wz-verify though its lane runs gates built of them, before this change and after it: a gate's changed rule moves no part, and the whole lane of the night judges it."
+      ]
+    },
+    "Round 7477": {
+      "decision_summary": "A live step reads the packets that arrived and not the capture before them. Every since-document went over the whole container twice more beside its own resumable walk: once for the packet each section begins at and once for the interfaces (a scan of every block, or the classic record walk for the file headers), so a step that brought two rows cost the whole file. The interface member is now written from what the one walk of the container notes as it passes, kept with that walk between calls. The bodies deleted are pcapng::interface_descriptions, pcapng::InterfaceName, pcap::section_headers (outside tests), fields_json::capture_interfaces and fields_json::section_first_packets; a document that reads a file whole writes the member from the notes of its own one walk.",
+      "changes_bullets": [
+        "crates/wz-capture/src/fields_json.rs: ContainerNotes (interfaces, the packet each section begins at, commented packets) filled by the one walk, held by RereadResume and by WholeContainer; write_capture_interfaces reads it; a container that stops reading keeps its walk instead of dropping it, so the bytes before the stop are not read again. crates/wz-capture/src/pcapng.rs: the walk yields the whole InterfaceDescription; interface_descriptions and InterfaceName deleted. crates/wz-capture/src/pcap.rs: section_headers deleted, the walk's file headers reach CaptureCursor::walk as interfaces. crates/wz-capture/src/lib.rs: CaptureEvent::Interface carries InterfaceDescription for both formats; Dissection::described_interfaces replaces interface_names and lists a classic pcap's sections too, unnamed, which a selector reads as before. crates/wz-capture/src/container_reads.rs and container_reads_tests.rs: the bytes the container walks go over, counted in tests. One answer changes: an interface described after a block that breaks the format is no longer listed, since the member now ends where the container stops reading, as its section_first_packet did."
+      ],
+      "verification_bullets": [
+        "wz-capture (dissect,fixtures) lib tests of the touched areas: 255 passed. The count test compares a step of 8 packets after 552 and after 2088 packets, classic and pcapng, one file and two joined, over both link kinds: the same number of bytes. On a scratch commit that walks the container again for the member both new tests failed. wz-capi-dissect lib tests by name: 40 passed. clippy of wz-capture in three forms and of wz-tls-record: exit 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The flow heads still pass over every commented packet of the container for a document that leaves unchanged heads out, and a flow's unrowed_comments filters all of them: the work follows the commented packets and not the packets."
+      ]
     }
   },
   "inventory_entries": {
