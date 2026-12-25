@@ -126,8 +126,13 @@ impl LinkStep {
     /// The step the session machine's `state` stands in.
     pub fn of(state: crate::session_fsm_unicast::SessionFsmUnicastState) -> Self {
         use crate::session_fsm_unicast::SessionFsmUnicastState as S;
+        // Asked first and alone: every unit of an open link is read by this answer, and the table of
+        // the others lies behind it.
+        if state == S::Established {
+            return LinkStep::Open;
+        }
+        core::hint::cold_path();
         match state {
-            S::Established => LinkStep::Open,
             S::SentInitSyn => LinkStep::Awaits(Message::InitAck),
             S::GotInitAck => LinkStep::Awaits(Message::OpenAck),
             #[cfg(feature = "session-unicast-accept")]

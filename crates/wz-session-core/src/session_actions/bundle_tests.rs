@@ -6515,12 +6515,9 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
-    /// A Request rejoined from its fragments is lent apart from the walk of its message, as a
-    /// `Frame`'s is, once, and the `Frame` after its chain is walked after it: a sink is handed the
-    /// query with no walk of records under the hand and the put, the CONTROL, within the walk of
-    /// its `Frame`. Turned red by a rejoined message walked with
-    /// its Request handed in the walk, by a Request lent twice or not at all, and by a lend that
-    /// loses the `Frame` after the chain.
+    /// A Request rejoined from its fragments is lent once, and the `Frame` after its chain is walked
+    /// after it: a sink is handed the query, then the put. Turned red by a Request lent twice or not
+    /// at all, and by a lend that loses the `Frame` after the chain.
     #[cfg(all(
         feature = "session-unicast",
         feature = "reassembly",
@@ -6533,7 +6530,7 @@ mod chain_cut_without_a_stop_fragment {
         feature = "query-attachment"
     ))]
     #[test]
-    fn a_rejoined_request_is_lent_apart_from_the_walk_of_its_message() {
+    fn a_rejoined_request_is_lent_once_before_the_frame_behind_it() {
         use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent, RecordKind};
         use crate::face_rejoin::FaceRejoin;
         use crate::network_message::NetworkMessage;
@@ -6541,28 +6538,17 @@ mod chain_cut_without_a_stop_fragment {
 
         const CAP: usize = 1 << 13;
 
-        /// A host that notes each record it is handed with whether a walk of records was under the
-        /// hand.
+        /// A host that notes each record it is handed.
+        #[derive(Default)]
         struct Rejoined {
-            walking: bool,
-            handed: Vec<(RecordKind, bool)>,
+            handed: Vec<RecordKind>,
         }
 
         impl EventSink for Rejoined {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
             fn record(&mut self, record: InPlaceRecord<'_, '_>) {
-                self.handed.push((record.kind(), self.walking));
-            }
-
-            fn walk_lent(
-                &mut self,
-                walk: &mut crate::driver_loop::LentWalk<'_>,
-            ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-                self.walking = true;
-                let walked = crate::driver_loop::walk_lent_payload(walk, self);
-                self.walking = false;
-                walked
+                self.handed.push(record.kind());
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -6599,10 +6585,7 @@ mod chain_cut_without_a_stop_fragment {
                 crate::chain_staging::OwnStaging::over(&cells, 2),
             );
             let mut reader = crate::drive::DatagramReader::new();
-            let mut host = Rejoined {
-                walking: false,
-                handed: Vec::new(),
-            };
+            let mut host = Rejoined::default();
             for unit in &sent {
                 crate::drive::dispatch_datagram_in(
                     crate::drive::LentDatagram::bytes(unit),
@@ -6618,8 +6601,8 @@ mod chain_cut_without_a_stop_fragment {
         };
         assert_eq!(
             read(),
-            [(RecordKind::Request, false), (RecordKind::Push, true)],
-            "the query lent apart from the walk, once, then the put"
+            [RecordKind::Request, RecordKind::Push],
+            "the query, once, then the put"
         );
     }
 
@@ -7364,6 +7347,8 @@ mod drain_at_close {
             .expect("the heap has room");
             assert!(actions.set_qos_offer(true), "a conduit for each priority");
             actions.enter_established();
+            // A drain is made only where a conduit may hold a frame open.
+            actions.batch_start().expect("a build that batches");
             let waiting = {
                 let actions = Arc::clone(&actions);
                 spawn_fn(move || {
@@ -7388,6 +7373,55 @@ mod drain_at_close {
                 "the express message left where it was answered as sent"
             );
         });
+    }
+
+    /// The drain of an express message walks the conduits only where one may hold a frame open:
+    /// in a window of any kind, while one just closed is drained, and behind a batch its link had
+    /// no room to begin. The mark a walk of the Control conduit lowers tells a walk. Turned red by
+    /// a drain that walks with nothing open, or that skips the walk in any of those.
+    #[test]
+    fn an_express_drain_walks_the_conduits_only_where_one_may_be_open() {
+        use crate::transport_tx::{WINDOW_CALLER, WINDOW_LINK, WINDOW_REPLIES};
+
+        /// A link nothing is sent on.
+        struct UnusedLink;
+
+        impl BoxedLinkDriver for UnusedLink {
+            fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+                panic!("a drain of conduits with nothing open sends nothing")
+            }
+
+            fn open_blocking(&self) {}
+
+            fn close(&self, _: crate::link::CloseWait) {}
+        }
+
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(UnusedLink);
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        assert!(actions.set_qos_offer(true), "a conduit for each priority");
+        actions.enter_established();
+        let conduits = &actions.tx.conduits;
+        let walks = || {
+            conduits.leave_control_open();
+            assert_eq!(actions.flush_express(Priority::DataHigh), Ok(()));
+            !conduits.control_left_open()
+        };
+        assert!(!walks(), "nothing is open");
+        for window in [WINDOW_CALLER, WINDOW_LINK, WINDOW_REPLIES] {
+            conduits.set_window(window, true);
+            assert!(walks(), "window {window}");
+            let mut draining = false;
+            conduits.close_and_drain(window, || draining = walks());
+            assert!(draining, "the drain of window {window}");
+            assert!(!walks(), "window {window} closed and drained");
+        }
+        #[cfg(wz_link_keeps)]
+        {
+            conduits.keeps_batch();
+            assert!(walks(), "a batch its link had no room to begin");
+        }
     }
 }
 
@@ -13538,9 +13572,9 @@ mod unicast_transport {
     /// the host is handed the Query from its place, and the next lend reads what follows, telling
     /// of no record twice and of no empty frame. The CONTROL is a datagram its link does not keep,
     /// whose Query is handed by its walk. Turned red by a walk that goes on past a Query left
-    /// (what `lend_request` answers, in `walk_lending_requests`), by one that goes on inside a `Frame`
-    /// it read to its end (`unit_walk::walk_units`, which would tell of an empty frame), and by a
-    /// Query left off a datagram that is not kept (`driver_loop::lend_request`).
+    /// (what `LentRecords::request_read` answers), by one that goes on inside a `Frame` it read to its
+    /// end (`unit_walk::walk_units`, which would tell of an empty frame), and by a Query left off a
+    /// datagram that is not kept (`LentRecords::request_read`).
     #[cfg(all(
         wz_asked_requests,
         feature = "rx-in-place",
@@ -14380,8 +14414,7 @@ mod group_tx_tests {
         conduit: Conduit {
             priority: Priority::DEFAULT,
             reliable: true,
-            #[cfg(feature = "transport-batching")]
-            held: false,
+            rides: crate::send_place::Rides::Alone,
         },
         qos: crate::sample::QosLevel::from_parts(
             Priority::DEFAULT,
@@ -15229,7 +15262,7 @@ mod group_tx_tests {
                 PushOn {
                     priority: Priority::DEFAULT,
                     class: crate::transport_tx::FrameClass::Reliable,
-                    held: false,
+                    rides: crate::send_place::Rides::Alone,
                     reserved: false,
                     #[cfg(not(feature = "transport-qos"))]
                     express: false,
@@ -15483,7 +15516,7 @@ mod conduit_sender_mark {
             PushOn {
                 priority: Priority::DEFAULT,
                 class: FrameClass::Reliable,
-                held: false,
+                rides: crate::send_place::Rides::Alone,
                 reserved: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
@@ -15919,8 +15952,7 @@ mod room_ask {
             conduit: Conduit {
                 priority: Priority::DEFAULT,
                 reliable: true,
-                #[cfg(feature = "transport-batching")]
-                held: false,
+                rides: crate::send_place::Rides::Alone,
             },
             qos: crate::sample::QosLevel::from_parts(
                 Priority::DEFAULT,
@@ -20008,14 +20040,12 @@ mod ring_lend {
                 class: crate::transport_tx::FrameClass::of(
                     crate::reliability::Reliability::from_reliable_bool(reliable),
                 ),
-                held: false,
+                rides: crate::send_place::Rides::Alone,
                 reserved: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
                 #[cfg(feature = "link-loss-detail")]
                 control: false,
-                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
-                pair: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
