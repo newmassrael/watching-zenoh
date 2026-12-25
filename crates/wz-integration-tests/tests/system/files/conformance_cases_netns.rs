@@ -191,32 +191,33 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
     );
 }
 
-/// Upstream's crate of the Rust API, wz's crate of it, and wz's library of zenoh-c's API.
+/// Upstream's crate of the Rust API and its library of zenoh-c's API, and wz's of each.
 // wz-proves: none -- the suite judges wz's libraries here and the table states each verdict; no claim of the store names it yet
 #[test]
-#[ignore = "links upstream's zenoh crate and the wz-capi-c of its arm; run by run-ci Layer C1cc"]
-fn the_test_cases_on_zenoh_and_on_wz_and_its_zenoh_c_library() {
-    let this = libtest_name!(the_test_cases_on_zenoh_and_on_wz_and_its_zenoh_c_library);
+#[ignore = "links upstream's zenoh crate, the zenoh-c oracle and the wz-capi-c of its arm; run by run-ci Layer C1cc"]
+fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
+    let this = libtest_name!(the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each);
     let fixtures = [
         "upper-tester-zenoh",
         "upper-tester-wz-zenoh",
+        "upper-tester-zenoh-c",
         "upper-tester-wz-zenoh-c",
     ];
     if enter_network(NETWORK, &this, &fixtures) == NetworkRun::RanInChild {
         return;
     }
     hold(
-        &["zenoh", "wz-zenoh", "wz-zenoh-c"],
+        &["zenoh", "wz-zenoh", "zenoh-c", "wz-zenoh-c"],
         &[
-            "TP-INIT-1 pass pass pass",
-            "TP-INIT-2 pass pass pass",
-            "TP-INIT-3 pass pass pass",
-            "TP-OPEN-1 pass pass pass",
-            "TP-EXT-1 pass pass pass",
-            "TP-EXT-2 pass pass pass",
-            "TP-SN-1 pass pass pass",
-            "TP-FRAG-1 pass pass pass",
-            "TP-KE-1 pass pass pass",
+            "TP-INIT-1 pass pass pass pass",
+            "TP-INIT-2 pass pass pass pass",
+            "TP-INIT-3 pass pass pass pass",
+            "TP-OPEN-1 pass pass pass pass",
+            "TP-EXT-1 pass pass pass pass",
+            "TP-EXT-2 pass pass pass pass",
+            "TP-SN-1 pass pass pass pass",
+            "TP-FRAG-1 pass pass pass pass",
+            "TP-KE-1 pass pass pass pass",
         ],
     );
 }
