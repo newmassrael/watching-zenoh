@@ -465,7 +465,7 @@ config WZ_CAP_MULTI_THREAD
 	bool "multi-thread"
 	default y
 	help
-	  pico's multi-threaded C ABI (task doors, host sync, blocking channels); off, the single-threaded one.
+	  pico's multi-threaded C ABI (task doors, host sync, blocking channels); off, the single-threaded one, whose library takes one call at a time.
 	  zenoh-pico's switch for it: Z_FEATURE_MULTI_THREAD.
 	  Exported by: pico.
 

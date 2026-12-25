@@ -1791,7 +1791,7 @@ mod tests {
     /// `_z_get_link_mtu_udp_unicast` (1450). This is the link-side half of
     /// the >MTU fragmentation wiring; the transport-agnostic split +
     /// reassembly is proved end-to-end by the cooperative engine's `tests::namespace` (TCP) and
-    /// `tests::fragment_pacing` (UDP), and by `serial_link_e2e`.
+    /// `tests::fragment_pacing` (UDP).
     #[test]
     fn udp_write_driver_reports_udp_link_mtu() {
         // Static invariants: the UDP cap must bind BELOW the unbounded stream

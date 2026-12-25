@@ -264,6 +264,9 @@ members = [
     # The lower tester's system adapter: the test link and what the lower tester's components ask
     # of it on their adapter control port. It links nothing of any implementation.
     "crates/wz-conformance-lt",
+    # The executor of the conformance suite as a library: selects, checks and runs one test case at
+    # a time, live or from a record. A test system outside wz calls it.
+    "crates/wz-conformance-run",
     "crates/wz-runtime-core",
     # The keyexpr wildcard matcher, beneath the session core and reading no build configuration,
     # so the upstream key expression crate a procedural macro compiles for the host needs no

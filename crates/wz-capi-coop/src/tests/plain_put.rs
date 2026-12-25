@@ -1501,7 +1501,7 @@ fn a_write_that_brings_a_body_is_sent_from_its_plan() {
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let kept = |payload: RunRef<'_>, own: WriteOwn<'_>| {
-            engine.publish_kept_own(filter, &payload, super::bare_facts(), &own)
+            engine.publish_kept_own(filter, &payload, super::bare_facts(), &own.kept())
         };
         assert_eq!(
             kept(b"v".into(), super::brings(&put)),
@@ -2583,7 +2583,7 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
             .with_reliability(Reliability::BestEffort)
             .plain_put_params()
             .expect("a plain put");
-        assert!(!params.reliable, "the premise: a best-effort way");
+        assert!(!params.send.reliable, "the premise: a best-effort way");
         let (_hold, filter) = way_sent_by(&sim, &engine, &router, "demo/x", params);
 
         let before = plans(&engine);

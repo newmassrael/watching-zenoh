@@ -216,11 +216,22 @@ if [[ -z "$bx_bin" ]]; then
     echo "land: no bx on PATH or at ~/.local/bin/bx; the landing queue is reached through it" >&2
     exit 2
 fi
+# judges_own <copy> <program>: the program in the worktree its judge runs in (`queue_forms.COPIES`), which wrote
+# what is known and which no session moves to another commit; this tree's before a judge made that worktree.
+judges_own() {
+    local copy
+    copy="$(git rev-parse --path-format=absolute --git-common-dir)/../.claude/worktrees/$1"
+    [[ -f "$copy/scripts/lib/$2" ]] || copy="$repo_root"
+    printf '%s\n' "$copy/scripts/lib/$2"
+}
+say_main_forms() {
+    python3 -I -B "$(judges_own postsubmit-forms postsubmit_forms.py)" --show
+}
 if [[ $status -eq 1 ]]; then
     "$bx_bin" --land-queue
     status_rc=0
-    python3 -I -B scripts/lib/queue_forms.py --show || status_rc=$?
-    python3 -I -B scripts/lib/postsubmit_forms.py --show || status_rc=$?
+    python3 -I -B "$(judges_own queue-forms queue_forms.py)" --show || status_rc=$?
+    say_main_forms || status_rc=$?
     exit "$status_rc"
 fi
 if [[ -n "$wait_item" && ( ${#ledger_args[@]} -gt 0 || ${#after_args[@]} -gt 0 || -n "$commit_arg" || $ledger_only -eq 1 ) ]]; then
@@ -315,7 +326,7 @@ if [[ -n "$wait_item" ]]; then
     step_begin
     "$bx_bin" --land-wait "$wait_item" &
     waited=$!
-    python3 -I -B scripts/lib/queue_forms.py --watch "$wait_item" &
+    python3 -I -B "$(judges_own queue-forms queue_forms.py)" --watch "$wait_item" &
     watched=$!
     # Neither is in the foreground, so an interrupt of this call would leave them.
     trap 'kill "$waited" "$watched" 2>/dev/null || true' EXIT
@@ -635,7 +646,7 @@ echo "LAND_ITEM=$id"
 echo "land: submitted as item $seq; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
 python3 -I -B scripts/lib/queue_forms.py --start \
     || echo "land: the compile of the queue's tip was not started (above); the item is submitted all the same" >&2
-python3 -I -B scripts/lib/postsubmit_forms.py --show \
+say_main_forms \
     || echo "land: what is known of main's forms could not be read (above); the item is submitted all the same" >&2
 python3 -I -B scripts/lib/postsubmit_forms.py --start \
     || echo "land: the compile of main's forms was not started (above); the item is submitted all the same" >&2

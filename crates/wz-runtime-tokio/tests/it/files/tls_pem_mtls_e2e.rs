@@ -156,8 +156,9 @@ fn zid_named_by(key_pem: &str) -> Vec<u8> {
 /// the key does not name, verifies nobody, so the first arm is the binding and
 /// not merely a completed handshake.
 ///
-/// Paired with `pubkey_handshake_e2e`, where a zid the proved key DOES name is
-/// still not verified over plain TCP: the two together are the decision.
+/// Paired with `wz-session-core`'s `files::handshake::auth_methods`, where a zid the proved
+/// key DOES name is still not verified over a link that proves none: the two together are the
+/// decision.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_zid_the_certificate_key_names_is_verified_over_mutual_tls() {
     let pems = loopback_mtls_pems();

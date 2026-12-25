@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! The conformance suite's upper tester of the pico API (`crates/wz-conformance-ut-c/c/ut_pico.c`)
-//! linked against wz's pico C library, the library a deployer links, and against zenoh-pico's own,
-//! and driven by the lower tester's system adapter (`wz-conformance-lt`) over the test management
-//! protocol. One source on both libraries is what lets the suite judge zenoh-pico as it judges wz.
+//! linked against wz's pico C library, the library a deployer links, and driven by the lower tester's
+//! system adapter (`wz-conformance-lt`) over the test management protocol. On zenoh-pico's own
+//! library the same source is held by `tests/system/files/conformance_upper_tester_on_pico.rs`.
 //!
 //! The program is built as the upstream programs of `pico_upstream_api_tests_on_wz` are: compiled
 //! against the reference header arm and linked to a build of that arm, with the upper tester's
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use sce_forge_runtime::codec::SceCursor;
 use sce_rust_runtime::test::{Crossing, SystemAdapter};
-use wz_conformance_lt::adapter::LiveAdapter;
+use wz_conformance_lt::adapter::{Environment, LiveAdapter};
 use wz_conformance_lt::clock::{Clock, WallClock};
 use wz_conformance_ut::executor::{text, TMP_VERSION};
 use wz_conformance_ut::tmp::tmp_lower::TmpLower;
@@ -29,7 +29,7 @@ use wz_conformance_ut::tmp::tmp_msg_hello::TmpMsgHelloPayload;
 use wz_conformance_ut::tmp::tmp_upper::TmpUpper;
 use wz_conformance_ut_c::frame::MESSAGE_LIMIT;
 use wz_integration_tests::common::{
-    compile_pico_program, zenoh_pico_shared_library, ChildGuard, PicoHeaderArm, PortReservation,
+    compile_pico_program, ChildGuard, PicoHeaderArm, PortReservation,
 };
 
 /// The fixture that builds the upper tester's static archive, and where it lands.
@@ -137,7 +137,7 @@ fn answers_a_hello_with_its_identity(library: &Path, link: &str, implementation:
     drop(ports);
 
     let clock = WallClock::starting_now();
-    let mut adapter = LiveAdapter::new(clock, TICK);
+    let mut adapter = LiveAdapter::new(Environment::on(clock, TICK, WAIT));
     adapter
         .tmp(
             UT_PORT,
@@ -182,7 +182,7 @@ fn answers_a_hello_with_its_identity(library: &Path, link: &str, implementation:
         reply.abi.as_ref().map(|abi| abi.as_str()),
         Some("zenoh-pico")
     );
-    assert_eq!(*adapter.faults().lock().unwrap(), Vec::<String>::new());
+    assert_eq!(*adapter.faults().lock().unwrap(), []);
     eprintln!(
         "the hello was answered on {implementation} {:?} after it was sent",
         at.saturating_sub(Duration::from_micros(u64::try_from(sent).unwrap_or(0)))
@@ -211,13 +211,4 @@ fn answers_a_hello_with_its_identity(library: &Path, link: &str, implementation:
 fn the_pico_upper_tester_on_wz_answers_a_hello_with_its_identity() {
     let library = PicoHeaderArm::MultiThreaded.wz_cdylib();
     answers_a_hello_with_its_identity(&library, "wz_capi_pico", "wz");
-}
-
-/// On zenoh-pico's own library, as the program stands: it calls nothing only wz's library has.
-// wz-proves: none -- grades the suite's upper tester on zenoh-pico's library: no wz side to witness
-#[test]
-#[ignore = "links the pico upper tester against the CMake-built libzenohpico.so and runs it; run by run-ci Layer E"]
-fn the_pico_upper_tester_on_zenoh_pico_answers_a_hello_with_its_identity() {
-    let library = zenoh_pico_shared_library();
-    answers_a_hello_with_its_identity(&library, "zenohpico", "zenoh-pico");
 }

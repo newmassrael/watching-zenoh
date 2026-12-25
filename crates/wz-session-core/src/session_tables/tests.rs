@@ -2823,9 +2823,11 @@ fn a_puts_way_is_read_off_its_filters_word() {
     let way = |destination| PlainPutParams {
         destination,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     tables.keep_write_filter_plain(
         to_peers,
@@ -3378,9 +3380,11 @@ fn a_filters_reach_changed_moves_what_its_answer_counts() {
         let way = crate::publish_options::PlainPutParams {
             destination: Locality::Remote,
             qos: None,
-            reliable: true,
-            express: false,
-            priority: crate::qos::Priority::DEFAULT,
+            send: crate::publish_options::SendAs {
+                reliable: true,
+                express: false,
+                priority: crate::qos::Priority::DEFAULT,
+            },
         };
         tables.keep_write_filter_plain(
             filter,
@@ -10566,9 +10570,11 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
         let params = PlainPutParams {
             destination: Locality::Any,
             qos,
-            reliable: true,
-            express: false,
-            priority: crate::qos::Priority::DEFAULT,
+            send: crate::publish_options::SendAs {
+                reliable: true,
+                express: false,
+                priority: crate::qos::Priority::DEFAULT,
+            },
         };
         tables.keep_write_filter_plain(
             filter,
@@ -10619,9 +10625,11 @@ fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     for filter in [listed, other] {
         tables.keep_write_filter_plain(
@@ -10674,9 +10682,11 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     let at = KeyexprRef::by_id(declared.id);
     tables.keep_write_filter_plain(
@@ -10757,9 +10767,11 @@ fn a_key_is_named_at_its_declarations_row() {
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     let way = |tables: &Tables| {
         tables
@@ -13160,7 +13172,7 @@ fn a_facts_word_reads_back_the_levels_and_the_encoding_it_is_made_of() {
 /// reads, asked only for a packed id that says it has one; a delete carries no encoding and asks
 /// for no schema. Turned red by a `FilterFacts::options` that leaves the levels off, lays the
 /// encoding on a delete, or reads the schema of an encoding that has none.
-#[cfg(feature = "pubsub-encoding")]
+#[cfg(all(feature = "alloc", feature = "pubsub-encoding"))]
 #[test]
 fn a_facts_options_are_the_levels_and_the_encoding_it_keeps() {
     use crate::publish_options::QosLevels;
@@ -13203,7 +13215,7 @@ fn a_facts_options_are_the_levels_and_the_encoding_it_keeps() {
 /// a put that carries none, the caller's kept, and none on a delete. Turned red by a
 /// `FilterFacts::lay_word` that lays the encoding over the caller's or on a delete, or leaves the
 /// levels off.
-#[cfg(feature = "pubsub-encoding")]
+#[cfg(all(feature = "alloc", feature = "pubsub-encoding"))]
 #[test]
 fn a_facts_word_is_laid_under_what_a_put_brings() {
     use crate::publish_options::{PublishOptions, QosLevels};
@@ -13326,11 +13338,11 @@ fn a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi() {
         room.as_mut().fill(0xa5);
     }
     assert_eq!(tables.keep_filter_room(with, 40), Ok(room), "room");
-    assert_eq!(
-        tables.write_filters().get(with).unwrap().room(),
-        Some(room),
-        "room"
-    );
+    let row = tables.write_filters().get(with).unwrap();
+    assert_eq!(row.room(), Some(room), "room");
+    // SAFETY: the words are the row's, which stands for this test.
+    let facts = unsafe { FilterFacts::beside_loan(row.key_loan()) };
+    assert_eq!(facts.room(), Some(room), "read beside the loan");
     // SAFETY: as above.
     unsafe { assert_eq!(room.as_ref(), [0xa5; 12], "room") };
     let _ = tables.undeclare_filter_alone(gone);
@@ -14360,9 +14372,11 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     let levels = crate::publish_options::QosLevels::of_plain(&params);
     let mut declare = |node| {
@@ -14464,12 +14478,6 @@ fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
         tables.state_write_filter_plain(filter, false);
         let qos = levels.plain_params().and_then(|params| params.qos);
         assert_eq!(qos.is_some(), cfg!(feature = "pubsub-qos"), "{levels:?}");
-        let qos = qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
-        assert_eq!(
-            qos.is_some(),
-            cfg!(feature = "pubsub-qos"),
-            "a build that sends no QoS byte states none"
-        );
         let qos = qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
         assert_eq!(
             head(),
@@ -16977,9 +16985,11 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let params = PlainPutParams {
         destination: Locality::Remote,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     let filter = |plain| {
         Entity::Filter(own_key::RowAsk::WriteFilter {
