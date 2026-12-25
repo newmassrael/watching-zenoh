@@ -7005,6 +7005,15 @@ fn plane_of(plane: FilterPlane) -> Plane {
 /// (`AppHold`), read through [`tables`].
 pub(crate) type CoopTables<Abi> = SessionTables<CoopRows<Abi>, RowPolicy>;
 
+/// What the session's tables say of a token of its own that stands
+/// (`SessionTables::standing_token`).
+#[cfg(all(feature = "link-sets", feature = "liveliness"))]
+type StandingOf<'t, Abi> = wz_session_core::session_tables::told::StandingToken<
+    't,
+    wz_session_core::session_tables::told::FacesOf<CoopRows<Abi>, RowPolicy>,
+    wz_session_core::session_tables::told::NoteOf<CoopRows<Abi>>,
+>;
+
 /// A set of the faces of the engine's face table, as the session's tables keep what each face was
 /// told: a bit for each place, and the faces a get names its key whole to.
 #[cfg(any(not(wz_told_at_once), feature = "query"))]
@@ -20566,7 +20575,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "liveliness")]
                 EntityCallback::Tokens(sink) => Listener::Tokens(LivelinessRow::<Abi>::new(sink)),
                 #[cfg(feature = "liveliness")]
-                EntityCallback::Token(()) => Listener::Token(()),
+                EntityCallback::Token(()) => Listener::Token(Default::default()),
                 #[cfg(not(feature = "liveliness"))]
                 EntityCallback::Tokens(none) | EntityCallback::Token(none) => match none {},
                 #[cfg(feature = "queryable")]
@@ -23179,13 +23188,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         word: u64,
     ) -> Option<wz_capi_port::TokenState> {
         let token = tables(&core.app).standing_token(word)?;
-        #[cfg(wz_told_at_once)]
-        let told_at = CoopTables::<Abi>::told_place(DeclaredRow::in_word(word)?.0)?;
         // The faces' peers of a router are told what the session declares by the router.
         #[cfg(feature = "router")]
         let speaks = core.engine.speaks_on_faces();
         #[cfg(not(feature = "router"))]
         let speaks = true;
+        // A group's peers are told and lost by no count of the links, so nothing is kept beside one.
+        #[cfg(feature = "group")]
+        let alone = groups_of(&core.faces).joins().next().is_none();
+        #[cfg(not(feature = "group"))]
+        let alone = true;
+        // A face is given its peer's facts and its names, and loses them, in a hold that moves this
+        // count (`EngineState::bring_up_with`).
+        let links_at = core.engine.transport.links.generation();
+        use wz_session_core::session_tables::told::StandsNote as _;
+        if alone {
+            if let Some(told) = token.note.kept(&token.told, links_at) {
+                let state = wz_capi_port::TokenState {
+                    told,
+                    ..Default::default()
+                };
+                debug_assert_eq!(
+                    Some(state),
+                    Self::token_state_read(core, &token, word, speaks),
+                    "what a token's row keeps of where it stands is no longer so"
+                );
+                return Some(state);
+            }
+        }
+        let state = Self::token_state_read(core, &token, word, speaks)?;
+        // Told everywhere, and nowhere no slot names: what stays so until the told set or a link moves.
+        if alone && speaks && state.told != 0 && !state.owed && !state.told_unnamed {
+            token.note.keep(&token.told, links_at, state.told);
+        }
+        Some(state)
+    }
+
+    /// [`Self::token_state_in`] of `token`, whose word is `word`, read off each face and each group;
+    /// `speaks` is whether the faces' peers are told what the session declares by the session itself.
+    // Out of line where a row keeps the answer, which nearly every ask finds; in line where none does
+    // and each ask reads it.
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    #[cfg_attr(all(not(wz_told_at_once), target_pointer_width = "64"), inline(never))]
+    #[cfg_attr(
+        not(all(not(wz_told_at_once), target_pointer_width = "64")),
+        inline(always)
+    )]
+    fn token_state_read(
+        core: &EngineState<L, C, Abi>,
+        token: &StandingOf<'_, Abi>,
+        #[cfg_attr(not(wz_told_at_once), allow(unused_variables))] word: u64,
+        speaks: bool,
+    ) -> Option<wz_capi_port::TokenState> {
+        #[cfg(wz_told_at_once)]
+        let told_at = CoopTables::<Abi>::told_place(DeclaredRow::in_word(word)?.0)?;
         let mut state = wz_capi_port::TokenState::default();
         core.faces.each_placed(|at, face| {
             #[cfg(wz_told_at_once)]
@@ -26237,6 +26293,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "link-sets", feature = "liveliness"))]
     pub(crate) fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
         self.read_live(|core| Self::token_state_in(core, row.bits()))?
+    }
+
+    /// The slots the row of token `row` keeps as those of the links told it
+    /// (`StandsNote::kept`), where they still answer for it.
+    #[cfg(all(
+        test,
+        feature = "link-sets",
+        feature = "liveliness",
+        not(wz_told_at_once),
+        target_pointer_width = "64"
+    ))]
+    pub(crate) fn token_note(&self, row: EntityRow) -> Option<u64> {
+        use wz_session_core::session_tables::told::StandsNote as _;
+        let core = self.live()?;
+        let token = tables(&core.app).standing_token(row.bits())?;
+        let links_at = core.engine.transport.links.generation();
+        token.note.kept(&token.told, links_at)
     }
 
     /// The session's [`SessionApi::has_shm_peer`].

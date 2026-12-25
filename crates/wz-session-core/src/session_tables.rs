@@ -688,13 +688,17 @@ pub trait Presence: sealed::Presence {
     /// The value `record` holds, taken out of it.
     fn take<T>(record: Self::Record<T>) -> T;
 
-    /// The callback of a row of a kind that calls nothing (the session's own token): `()` where
-    /// the kind is kept, and a type of no value where it is not, so a row's variant of it takes no
-    /// room ([`Listener::Token`]).
-    type Uncalled: RowCallback + fmt::Debug;
+    /// What a row of a kind that calls nothing (the session's own token) keeps in place of a
+    /// callback: `N` where the kind is kept, and a type of no value where it is not, so a row's
+    /// variant of it takes no room ([`Listener::Token`]).
+    type Uncalled<N: RowCallback + fmt::Debug + Default>: RowCallback + fmt::Debug;
 
-    /// That callback, where the kind is kept; `None` where it is not, which refuses the row.
-    fn uncalled() -> Option<Self::Uncalled>;
+    /// What a new row of it keeps, where the kind is kept; `None` where it is not, which refuses the
+    /// row.
+    fn uncalled<N: RowCallback + fmt::Debug + Default>() -> Option<Self::Uncalled<N>>;
+
+    /// What a row of that kind keeps.
+    fn uncalled_note<N: RowCallback + fmt::Debug + Default>(callback: &Self::Uncalled<N>) -> &N;
 }
 
 /// A value of a kind a build keeps none of ([`Presence::Record`]): none is ever made, and it
@@ -811,10 +815,14 @@ impl Presence for Present {
         record
     }
 
-    type Uncalled = ();
+    type Uncalled<N: RowCallback + fmt::Debug + Default> = N;
 
-    fn uncalled() -> Option<()> {
-        Some(())
+    fn uncalled<N: RowCallback + fmt::Debug + Default>() -> Option<N> {
+        Some(N::default())
+    }
+
+    fn uncalled_note<N: RowCallback + fmt::Debug + Default>(callback: &N) -> &N {
+        callback
     }
 }
 
@@ -905,10 +913,16 @@ impl Presence for Absent {
         record.absurd()
     }
 
-    type Uncalled = core::convert::Infallible;
+    type Uncalled<N: RowCallback + fmt::Debug + Default> = core::convert::Infallible;
 
-    fn uncalled() -> Option<core::convert::Infallible> {
+    fn uncalled<N: RowCallback + fmt::Debug + Default>() -> Option<core::convert::Infallible> {
         None
+    }
+
+    fn uncalled_note<N: RowCallback + fmt::Debug + Default>(
+        callback: &core::convert::Infallible,
+    ) -> &N {
+        match *callback {}
     }
 }
 
@@ -3377,7 +3391,7 @@ pub type Keyexprs<F, P> = SlotMap<
 pub type ListenerCallback<F> = Listener<
     <F as RowCallbacks>::Subscriber,
     <F as RowCallbacks>::LivelinessSubscriber,
-    <<F as RowCallbacks>::LivelinessPresence as Presence>::Uncalled,
+    <<F as RowCallbacks>::LivelinessPresence as Presence>::Uncalled<told::NoteOf<F>>,
     <F as RowCallbacks>::Queryable,
     <<F as RowCallbacks>::FilterPresence as Presence>::Called<Matching<F>>,
 >;

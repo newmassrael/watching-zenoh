@@ -24,6 +24,8 @@
 //! A build that keeps none of this (`Untold`) has a state of no bytes, and every read of it finds
 //! every face told nothing and owed nothing.
 
+#[cfg(all(feature = "link-sets", target_pointer_width = "64"))]
+use core::cell::Cell;
 use core::marker::PhantomData;
 use core::ops::Range;
 
@@ -50,7 +52,7 @@ use core::num::NonZeroU32;
 use crate::bounded::Storage;
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
-use crate::row_callback::ListenerKind;
+use crate::row_callback::{ListenerKind, RowCallback};
 use crate::slot_map::{Entry, Handle, RawHandle, SlotHead};
 
 use super::{
@@ -223,6 +225,9 @@ pub struct Gone<'t, K> {
 pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// The set of faces a row is told to.
     type Faces: Copy + Default + core::fmt::Debug;
+
+    /// What the row of a token of the session's own keeps of where it stands ([`StandsNote`]).
+    type Note: StandsNote<Self::Faces> + RowCallback + core::fmt::Debug + Default;
 
     /// What the slot of an entity keeps past its row: its told set, and its retraction once it went.
     type Entity: SlotHead;
@@ -490,6 +495,7 @@ unsafe impl<K> ZeroEmpty for Untold<K> {}
 // SAFETY: of no bytes; it tells nothing, owes nothing and holds no debt.
 unsafe impl<K> ToldState<K> for Untold<K> {
     type Faces = FaceBits<0>;
+    type Note = ();
     type Entity = ();
     type Keyexpr = ();
     type Filter = ();
@@ -1073,6 +1079,10 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
 // SAFETY: as `ZeroEmpty`'s, the zero state tells, owes and holds nothing.
 unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
     type Faces = FaceBits<WORDS>;
+    #[cfg(all(feature = "link-sets", target_pointer_width = "64"))]
+    type Note = StandsAs;
+    #[cfg(not(all(feature = "link-sets", target_pointer_width = "64")))]
+    type Note = ();
     type Entity = ToldEntity<K, WORDS>;
     type Keyexpr = Told<WORDS>;
     type Filter = ToldFilter<WORDS>;
@@ -1499,6 +1509,10 @@ pub const KEY_BESIDE: bool = cfg!(wz_key_beside);
 pub type FacesOf<F, P> =
     <<F as RowCallbacks>::Told<<P as Storage>::Key> as ToldState<<P as Storage>::Key>>::Faces;
 
+/// What the row of a token of the tables of `F` keeps of where it stands, whatever they keep their
+/// keys in.
+pub type NoteOf<F> = <<F as RowCallbacks>::Told<()> as ToldState<()>>::Note;
+
 /// The count the row that goes after the one given `went` is given: never `0`, which marks a row
 /// that stands.
 fn after(went: u32) -> u32 {
@@ -1568,13 +1582,90 @@ pub(super) fn keep_if_told<J, T, H, K, S: ToldState<K>>(
 
 /// What a token's slot says of a token that stands ([`SessionTables::standing_token`]).
 #[derive(Debug, Clone, Copy)]
-pub struct StandingToken<Faces> {
+pub struct StandingToken<'t, Faces, Note> {
     /// The id its declaration names it by.
     pub id: EntityId,
     /// The links it is limited to.
     pub links: RowLinks,
     /// The faces it is told to: none in a build that keeps no told sets ([`Untold`]).
     pub told: Faces,
+    /// What its row keeps of where it stands ([`StandsNote`]).
+    pub note: &'t Note,
+}
+
+/// Where a token stood as it was last read, kept in its row: the slots of the links told it, for as
+/// long as its told set and the session's links are what they were read at. Nothing that moves
+/// either writes it, so no move can leave it saying what no longer holds, and a link's coming or
+/// going walks no token for it.
+pub trait StandsNote<Faces> {
+    /// The slots kept at the told set `told` and the links' count `links`: `None` where nothing is
+    /// kept, or it was read at another of either.
+    fn kept(&self, told: &Faces, links: u64) -> Option<u64>;
+
+    /// Keep `slots`, read at the told set `told` and the links' count `links`.
+    fn keep(&self, told: &Faces, links: u64, slots: u64);
+}
+
+/// Nothing is kept: every ask reads where the token stands.
+impl<Faces> StandsNote<Faces> for () {
+    #[inline(always)]
+    fn kept(&self, _: &Faces, _: u64) -> Option<u64> {
+        None
+    }
+
+    #[inline(always)]
+    fn keep(&self, _: &Faces, _: u64, _: u64) {}
+}
+
+/// [`StandsNote`] of a build whose told sets are one word. In the room a row keeps for the callback
+/// a token has none of, so it widens no row where a pointer is 8 bytes; where one is 4 the room is
+/// too small for it and nothing is kept.
+#[cfg(all(feature = "link-sets", target_pointer_width = "64"))]
+#[derive(Debug)]
+pub struct StandsAs {
+    told: Cell<u64>,
+    links: Cell<u64>,
+    slots: Cell<u64>,
+}
+
+#[cfg(all(feature = "link-sets", target_pointer_width = "64"))]
+impl Default for StandsAs {
+    fn default() -> Self {
+        Self {
+            told: Cell::new(0),
+            // A count that rises from zero is never this one, so what was never kept answers none.
+            links: Cell::new(u64::MAX),
+            slots: Cell::new(0),
+        }
+    }
+}
+
+// A token calls nothing.
+#[cfg(all(feature = "link-sets", target_pointer_width = "64"))]
+impl RowCallback for StandsAs {
+    const CALLED: bool = false;
+}
+
+#[cfg(all(feature = "link-sets", target_pointer_width = "64"))]
+impl<const WORDS: usize> StandsNote<FaceBits<WORDS>> for StandsAs {
+    #[inline(always)]
+    fn kept(&self, told: &FaceBits<WORDS>, links: u64) -> Option<u64> {
+        let [told] = told.0.as_slice() else {
+            return None;
+        };
+        // Both compared, then one branch taken.
+        let stands = (self.links.get() == links) & (self.told.get() == *told);
+        stands.then(|| self.slots.get())
+    }
+
+    #[inline(always)]
+    fn keep(&self, told: &FaceBits<WORDS>, links: u64, slots: u64) {
+        if let [told] = told.0.as_slice() {
+            self.told.set(*told);
+            self.links.set(links);
+            self.slots.set(slots);
+        }
+    }
 }
 
 /// The told table, place and generation of the row `row` names: `None` for a table no row of
@@ -1728,7 +1819,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// stands no more.
     // In its reader's own frame: a program asks where its token stands as often as it sends.
     #[inline(always)]
-    pub fn standing_token(&self, word: u64) -> Option<StandingToken<FacesOf<F, P>>> {
+    pub fn standing_token(&self, word: u64) -> Option<StandingToken<'_, FacesOf<F, P>, NoteOf<F>>> {
         if word >> super::ENTITY_WORD_TABLE_SHIFT != DeclaredTable::Tokens as u64 {
             return None;
         }
@@ -1738,14 +1829,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let (row, slot) =
             self.subscribers
                 .standing_in(self.subscribers_lend(), place, generation)?;
-        debug_assert!(
-            row.callback.kind() == ListenerKind::Token,
-            "a word is made of the table its row's kind names"
-        );
+        // A word is made of the table its row's kind names.
+        let note = <F::LivelinessPresence as Presence>::uncalled_note(row.callback.token()?);
         Some(StandingToken {
             id: row.id,
             links: row.links,
             told: <F::Told<P::Key> as ToldState<P::Key>>::told_in(slot, generation as u16),
+            note,
         })
     }
 

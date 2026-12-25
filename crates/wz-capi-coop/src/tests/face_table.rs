@@ -479,3 +479,67 @@ fn a_query_is_answered_to_its_face_and_a_lost_face_leaves_the_other() {
         );
     });
 }
+
+/// A token that stands told on the one link, asked twice, is owed as a second link comes up beside it
+/// and until that link's paced replay comes to it, then stands told on both. Turned red by an answer
+/// a token's row keeps past the coming of a link beside the one it was read at
+/// (`StandsNote::kept`).
+#[cfg(all(feature = "link-sets", feature = "liveliness"))]
+#[test]
+fn a_token_told_on_one_link_is_owed_as_a_second_comes_up() {
+    use super::declaration_pace::{snapshots, INTERVAL_MS};
+    use wz_capi_port::SessionApi;
+    use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing};
+
+    let (policy, limits) = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip_under(sim.config().under(limits), policy);
+        let rows = ["demo/t/1", "demo/t/2"].map(|key| {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("a session with ids left declares")
+                .id
+        });
+        let state = || engine.token_state(rows[1]).expect("the token stands");
+        sim.steps_with_time(
+            &engine,
+            INTERVAL_MS as u32,
+            "the one link to be told",
+            || {
+                let state = state();
+                state.told != 0 && !state.owed
+            },
+        );
+        let one = state();
+        assert_eq!(state(), one, "seed {seed:#x}: asked again");
+
+        engine
+            .attach_face(&format!("udp/{SECOND_AT}"))
+            .expect("the second stand-in is dialled");
+        sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
+        for _ in 0..2 {
+            let owed = state();
+            assert!(owed.owed, "seed {seed:#x}: the second link: {owed:?}");
+            assert_eq!(owed.told, one.told, "seed {seed:#x}: the first link");
+        }
+        sim.steps_with_time(
+            &engine,
+            INTERVAL_MS as u32,
+            "the second link to be told",
+            || !state().owed,
+        );
+        let both = state();
+        assert!(
+            both.told_unnamed || both.told & !one.told != 0,
+            "seed {seed:#x}: told on the second link too: {both:?}"
+        );
+    });
+}
