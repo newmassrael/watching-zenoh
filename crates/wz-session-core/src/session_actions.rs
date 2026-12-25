@@ -2675,7 +2675,7 @@ macro_rules! answer_no_room {
         lane_held: $lane_held:expr, of_group: $of_group:expr, droppable: $droppable:expr $(,)?
     ) => {{
         #[cfg(feature = "transport-stats")]
-        $actions.count_congestion_drop(&$route, $reliability, $priority, $count.class());
+        Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
         #[cfg(feature = "alloc")]
         if $lane_held {
             return Err(SendWireError::HeldConduit);
@@ -2690,7 +2690,7 @@ macro_rules! answer_no_room {
         // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
         // above holds no message the session accepted.
         #[cfg(feature = "link-loss-count")]
-        $actions.count_lost_message(&$route, $reliability, $priority);
+        Self::count_lost_message($actions, &$route, $reliability, $priority);
         Ok(Dispatched::Sent)
     }};
 }
