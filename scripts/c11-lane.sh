@@ -191,12 +191,6 @@ print("\n".join(sorted(seen)))
 PY
 }
 
-# The words of the generator's first error, without the file and position it names,
-# which move with the tree's layout and say nothing of the fault.
-generator_error() {
-    sed -n 's|^[^ :]*\(:[0-9][0-9]*\)*: \(.*[Ee]rror: .*\)$|\2|p' "$1" | sed -n '1p'
-}
-
 # The statecharts among the documents given, one per line: the documents whose root states
 # `sce:kind="statechart"`.
 statecharts() {
@@ -376,7 +370,7 @@ for doc in "${SOURCES[@]}"; do
             fail "the generation of $doc could not be judged (sce_codegen_spawn returned $rc)"
             ;;
         *)
-            got="$(generator_error "$alone.stderr")"
+            got="$(python3 scripts/lib/first_error.py --generator "$alone.stderr")"
             if [[ "$got" == "${REFUSED_WORDS[$doc]}" ]]; then
                 GENERATION_REFUSED=$((GENERATION_REFUSED + 1))
             else
@@ -512,12 +506,6 @@ while IFS=$'\t' read -r unit text rodata data bss; do
     [[ -z "$unit" || "$unit" == \#* ]] && continue
     WANT["$unit"]="$text $rodata $data $bss"
 done < "$BUDGET"
-
-# The first error a compile log names: the header it is in and its words, without the
-# path and position, which move with the generator's layout and say nothing of the fault.
-first_error() {
-    sed -n 's|^\(.*/\)\{0,1\}\([^/:]*\.[ch]\):[0-9]*:[0-9]*: error: \(.*\)$|\2\t\3|p' "$1" | sed -n '1p'
-}
 
 # ── the weighing ────────────────────────────────────────────────────────────────
 # The bytes of the object $1: ".text .rodata .data .bss".
@@ -661,7 +649,7 @@ for unit in "${UNITS[@]}"; do
 
     # ── 2. a unit that does not compile ──
     if (( rc != 0 )); then
-        got="$(first_error "$log")"
+        got="$(python3 scripts/lib/first_error.py --c "$log")"
         if [[ -n "$declared_where" ]]; then
             want="$declared_where"$'\t'"${REFUSED_WORDS[$unit]}"
             if [[ "$got" == "$want" ]]; then
