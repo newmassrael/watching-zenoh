@@ -9159,6 +9159,39 @@
       "carry_forward_bullets": [
         "none; the size was not measured, for callers keep the same body"
       ]
+    },
+    "Round 7711": {
+      "decision_summary": "The units of a turn after a landing ran one at a time on a machine, whatever they were: every unit the lanes' planner makes names one token, written when a lane had a hosted machine to itself. bx now gives each turn a loopback, a /tmp and process ids of its own on a machine, so what two units of one turn can still meet in is the build directories of the copy they run in, that loopback and the scouting group. The units a turn asks now name which of these they take: a workspace's target directory, the scouting group, a directory the parts of one lane all write. A test leg takes a target directory no other process holds and names none, so legs run side by side; so do the lanes that read the tree and build nothing in it. A lane with no row of what it shares holds the workspace's target directory, and one that builds nothing without such a row fails the planner's selftest. The plan of the whole set, and the key of every unit, are what they were.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: SHARES, what a unit of a lane shares with the others of its turn, and the check that a lane which builds nothing has a row",
+        "scripts/lib/runci_plan.py: the reason of its one token, which had gone out of date"
+      ],
+      "verification_bullets": [
+        "postsubmit_forms.py --selftest: 229 cases, exit 0; runci_plan.py --selftest: 113 cases, exit 0; the static gates a branch runs before it lands: exit 0",
+        "no turn has run with it yet: what runs side by side, and what that costs in memory and disk, is read from the first turns of the legs and of the lanes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lanes whose builds go through Zephyr's CMake or a size recipe still hold the workspace's target directory, unread",
+        "The parts of Z8c write one report and wait for each other"
+      ]
+    },
+    "Round 7712": {
+      "decision_summary": "main did not compile in builds that read a Push or a Response but deliver no publication: LentBody's source_info and the function that reads a timestamp's parts had no reader there, and -D warnings refuses dead code. The body of a lent record holds what a delivery of the build reads: the source-info entry stands where a publication is delivered, or a reply under reply-source-info, and the parts of a timestamp and an encoding are read where a body that carries one is. No allow was added.",
+      "changes_bullets": [
+        "crates/wz-session-core/build.rs: the cfg wz_lent_source_info (pubsub-put, pubsub-delete, or codec-response with reply-source-info), one condition for the field, its empty value and its two readings. crates/wz-session-core/src/network_message.rs: LentBody.source_info under it; timestamp_parts under pubsub-timestamp with a Put or a Del to read; encoding_parts under codec-response, or pubsub-encoding with pubsub-put."
+      ],
+      "verification_bullets": [
+        "Red first: clippy of wz-capture in its default form fails on main and passes here. Clippy with -D warnings passes for wz-capture (default, all features), wz-capi-dissect, wz-session-core (all features; codec-push with pubsub-timestamp) and wz-session-mcu (default, all features). The named tests of wz-session-core's in_place and lent_body modules pass with all features. Not run: the shipped pico library's own type-check, the image sizes. Still red, for another cause: wz-session-mcu with client-slot alone, response_responder never used."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "response_responder has no reader in a build whose responses are all delivered where they lie, which is the next change. wz-capture's tests without its default features find three unused methods of its own."
+      ]
     }
   },
   "inventory_entries": {
