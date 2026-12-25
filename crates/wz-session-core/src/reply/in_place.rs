@@ -84,9 +84,9 @@ pub(crate) struct ReplyAsk<'f> {
     /// The value's encoding for a Put, the error's for an Err, none for a Del.
     encoding: Option<(u32, Option<&'f [u8]>)>,
     attachment: Option<&'f [u8]>,
-    /// The body of the source-info entry, under the gate the owned path reads it under
-    /// (`reply-source-info`), read as the reply is handed.
-    source_info: Option<&'f [u8]>,
+    /// The source the body names, under the gate the owned path reads it under
+    /// (`reply-source-info`).
+    source_info: Option<crate::sample::SourceRef<'f>>,
     timestamp: Option<TimestampParts<'f>>,
     /// The body of the responder entry, read as the reply is handed.
     responder: Option<&'f [u8]>,
@@ -198,8 +198,8 @@ impl<'f> ReplyAsk<'f> {
         self.attachment = body.attachment;
         #[cfg(feature = "reply-source-info")]
         {
-            use crate::ext_view::ExtEntryBytes;
-            self.source_info = body.source_info.and_then(ExtEntryBytes::plain_zbuf_in);
+            // What it names is checked as it is read, and lies in the frame.
+            self.source_info = crate::sample::source_info_of_entry(body.source_info);
         }
         self.timestamp = body.timestamp.map(|ts| TimestampParts {
             time: ts.time,
@@ -285,10 +285,7 @@ impl<'f> ReplyAsk<'f> {
                 .encoding
                 .map(|(id, schema)| (id, schema.map(crate::byte_run::ReplyRun::of))),
             attachment: self.attachment.map(crate::byte_run::ReplyRun::of),
-            source_info: self
-                .source_info
-                .and_then(crate::sample::read_source_info)
-                .map(|(source, _)| source),
+            source_info: self.source_info,
             timestamp: self.timestamp,
             responder: self.responder.and_then(super::decode_responder_ext_body),
             qos: self.qos,
