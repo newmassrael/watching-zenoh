@@ -49,6 +49,7 @@ code_table! {
     ModeInvalid => -90;
     NoTransport => -103;
     OpenFailed => -102;
+    OpenSizesRefused => -101;
     SendFailed => -100;
     MessageUnexpected => -117;
     ReadFailed => -99;
@@ -231,6 +232,14 @@ pub const Z_ERR_TRANSPORT_NOT_AVAILABLE: ZResult = code(ResultKind::NoTransport)
 /// `ret = _Z_ERR_TRANSPORT_OPEN_FAILED;`; MEASURED on the real library: a listen on a port held
 /// elsewhere, a client connect to a port nobody listens on).
 pub const Z_ERR_TRANSPORT_OPEN_FAILED: ZResult = code(ResultKind::OpenFailed);
+
+/// A `z_open` whose peer answered with a resolution or a batch size past the one it was offered.
+/// Matches pico `_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION = -101,`), which its open answers for each of the three
+/// sizes of an InitAck (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
+pub const Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION: ZResult = code(ResultKind::OpenSizesRefused);
 
 /// A put or delete the session did not send: its congestion control let it be dropped, and
 /// another sender held the transmit lock (here, the conduit or the session) it needed. Matches

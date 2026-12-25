@@ -1140,6 +1140,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/session_drive.rs` | S5 | |
 | `crates/wz-runtime-coop/src/session_runtime.rs` | S5 | |
 | `crates/wz-runtime-coop/src/sock_stream_link.rs` | S5 | |
+| `crates/wz-runtime-coop/src/socket_place.rs` | S5 | |
 | `crates/wz-runtime-coop/src/static_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/stream_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/stream_link/datagram.rs` | S5 | |

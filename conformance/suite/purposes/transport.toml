@@ -57,8 +57,8 @@ requirements = ["B-OPEN-5"]
 configuration = "CF-UC-LT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "The implementation listens on the locator the LT dials."
-when = "The LT sends an InitSyn, receives the InitAck, and sends an OpenSyn whose cookie differs from the InitAck's in one byte."
-then = "The implementation sends no OpenAck, and no Frame of a session follows on the link."
+when = "The LT sends an InitSyn, receives the InitAck, and sends an OpenSyn whose cookie is not the InitAck's."
+then = "The implementation sends no OpenAck, and no message of a session follows on the link: a Close at most."
 
 [[purpose]]
 id = "TP-EXT-1"
