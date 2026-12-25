@@ -3033,6 +3033,12 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         matches!(self.named, FilterName::Asks { .. })
     }
 
+    /// The links a face is told its Interest on: none for one that asks the peers nothing, which
+    /// tells no face anything though a session's groups may be asked by its id.
+    pub(crate) fn told_links(&self) -> Option<RowLinks> {
+        self.asks_peers().then(|| self.links())
+    }
+
     /// Whether its Interest asked the peers for an aggregated answer.
     fn asks_aggregated(&self) -> bool {
         matches!(
