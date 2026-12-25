@@ -1364,18 +1364,20 @@ def code_lines(tree: GitTree, reads: dict[str, str], known: dict[str, int]) -> t
 
 
 def count_plan(root: Path, tip: str, landed: str, known: dict[str, turns.Last],
-               reads: Callable[[GitTree], dict[str, str]] = library_reads) -> list[dict]:
+               reads: Callable[[GitTree], dict[str, str]] = library_reads, sought: str = "") -> list[dict]:
     """The units of a turn at the landing `tip`, as the lines of a bx plan. A unit's pair begins at the last commit it
     passed at; one that never passed, at the commit its last question began at (its stamp), or at `landed`, up to which
     the turns before read. A unit whose turn runs still is left to the next landing, whose pair begins where this one's
-    would, and one that would read what its last verdict read is not asked again."""
+    would, and one that would read what its last verdict read is not asked again. The unit `sought`, which bx asks for by
+    name at a landing it looks for a red's beginning at, is planned whatever that landing changed: a plan without it
+    ends the search with no answer."""
     now = reads(GitTree(root, tip))
     table = git(root, "rev-parse", f"{tip}:{opcount_ratchet.TABLE}").strip()
     held = digest({"reads": now, "table": table})
     out = []
-    for unit in COUNT_UNITS:
+    for unit in [sought] if sought in COUNT_UNITS else COUNT_UNITS:
         was = known.get(unit)
-        if was is not None and was.asked == "running":
+        if was is not None and was.asked == "running" and unit != sought:
             continue
         base = landed
         if was is not None:
@@ -1383,7 +1385,9 @@ def count_plan(root: Path, tip: str, landed: str, known: dict[str, turns.Last],
             base = was.green or begun or landed
         stamp = f"{base}/{held}"
         red = was is not None and was.red
-        if not base or (red and was.stamp == stamp) or (not red and reads(GitTree(root, base)) == now):
+        if not base:
+            continue
+        if unit != sought and (was.stamp == stamp if red else reads(GitTree(root, base)) == now):
             continue
         out.append({"name": unit, "stamp": stamp, "commit": True, "cache": False, "needs": list(COUNTS_NEEDS),
                     "argv": ["python3", "scripts/lib/perf_landings.py", "--count-unit", unit, "--since", base],
@@ -1395,7 +1399,8 @@ def count_plan(root: Path, tip: str, landed: str, known: dict[str, turns.Last],
 def print_count_plan(root: Path, env: dict[str, str], reads: Callable[[GitTree], dict[str, str]] = library_reads) -> int:
     """The plan as bx reads it: no line and exit 0 is the answer that nothing is to be judged."""
     return turns.print_units(COUNTS_SET, env,
-                             lambda tip, known, _: count_plan(root, tip, env.get(turns.BASE_ENV, ""), known, reads))
+                             lambda tip, known, _: count_plan(root, tip, env.get(turns.BASE_ENV, ""), known, reads,
+                                                          env.get(turns.UNIT_ENV, "")))
 
 
 #: Reads the counts of a commit beside the tip's, of the operations named (all when none is), by cell.
@@ -1523,6 +1528,9 @@ def cmd_count_unit(root: Path, unit: str, since: str, read_pair: Callable[[Path,
     base, tip = (git(root, "rev-parse", "--verify", f"{commit}^{{commit}}").strip() for commit in (since, "HEAD"))
     trees = [GitTree(root, commit) for commit in (base, tip)]
     reads = [library_reads(tree) for tree in trees]
+    if reads[0] == reads[1]:
+        print(f"{unit} since {base[:12]}: the library is made from the same files, so no operation executes more")
+        return EXIT_OK
     known: dict[str, int] = {}
     lines = [code_lines(tree, held, known) for tree, held in zip(trees, reads)]
     try:
@@ -1846,8 +1854,8 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         slow = fx.commit(sources("1100.0"))
         page = fx.commit({"docs/x.md": "more words\n"})
 
-        def units(tip: str, landed: str = "", **known: turns.Last) -> list[dict]:
-            return count_plan(root, tip, landed, {name.replace("_", "-"): last for name, last in known.items()})
+        def units(tip: str, landed: str = "", sought: str = "", **known: turns.Last) -> list[dict]:
+            return count_plan(root, tip, landed, {name.replace("_", "-"): last for name, last in known.items()}, sought=sought)
 
         asked = units(slow, began)
         expect("a landing that changed the library asks for its pair with the commit up to which main was read",
@@ -1860,6 +1868,13 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         red = turns.Last(stamp=asked[0]["stamp"], red=True, green=began)
         # Red when a red is asked for again though nothing moved, or lost once a landing that changes nothing is on it.
         expect("a red one is not asked for again while neither the library nor the rows moved", units(page, slow, counts_mt=red) == [])
+        # Red when a search ends with no answer at a landing that changed nothing the library is made from (2026-12-25).
+        sought = units(page, slow, sought=COUNT_UNITS[0], counts_mt=turns.Last(green=slow, asked="unanswered"))
+        expect("a unit a search names is asked for though the library is the one it passed with",
+               [u["argv"][-1] for u in sought] == [slow] and [u["name"] for u in sought] == [COUNT_UNITS[0]], sought)
+        expect("nor does its red of the same reading, or its running, leave it out",
+               len(units(page, slow, sought=COUNT_UNITS[0], counts_mt=red)) == len(units(slow, began, sought=COUNT_UNITS[0], counts_mt=turns.Last(asked="running"))) == 1)
+        expect("a name that is no unit is passed over", units(page, slow, sought="gone") == [] and len(units(slow, began, sought="gone")) == 1)
         ruled = fx.commit({opcount_ratchet.TABLE: "{ }\n"})
         expect("a row written since asks for it again", [u["argv"][-1] for u in units(ruled, page, counts_mt=red)] == [began])
         expect("one that never passed is read from where its last question began",
@@ -1870,6 +1885,7 @@ def counts_selftest(expect: Callable[..., None]) -> None:
                                     "green": began}) + "\n", encoding="utf-8")
         for env, want in (({}, (EXIT_USAGE, 0)), ({turns.TIP_ENV: ruled, turns.KNOWN_ENV: str(kept)}, (EXIT_OK, 1)),
                           ({turns.TIP_ENV: page, turns.KNOWN_ENV: str(kept)}, (EXIT_OK, 0)),
+                          ({turns.TIP_ENV: page, turns.KNOWN_ENV: str(kept), turns.UNIT_ENV: COUNT_UNITS[0]}, (EXIT_OK, 1)),
                           ({turns.TIP_ENV: "0" * 40, turns.KNOWN_ENV: str(kept)}, (EXIT_USAGE, 0))):
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
                 code = print_count_plan(root, env)
@@ -1926,10 +1942,10 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         expect("a rise over a landing that could not be read is no one landing's",
                got.rc == EXIT_ROSE and f"by a landing after {near[:12]}, up to {after[:12]}" in got.said, got)
 
-        def unit(read_pair: Callable[[Path, str], CountPair]) -> tuple[int, list[str]]:
+        def unit(read_pair: Callable[[Path, str], CountPair], since: str = first) -> tuple[int, list[str]]:
             pairs.clear()
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                code = cmd_count_unit(root, COUNT_UNITS[0], first, read_pair)
+                code = cmd_count_unit(root, COUNT_UNITS[0], since, read_pair)
             return code, out.getvalue().splitlines()
 
         code, said = unit(pair_of_tip)
@@ -1942,6 +1958,9 @@ def counts_selftest(expect: Callable[..., None]) -> None:
 
         code, said = unit(no_run)
         expect("one whose run left nothing gave no verdict", code == EXIT_UNREAD and "left 0 run(s)" in said[-1], said)
+        fx.commit({"docs/x.md": "words again\n"})
+        code, said = unit(pair_of_tip, after)
+        expect("a pair of one library passes and is not run", code == EXIT_OK and pairs == [] and len(said) == 1 and "the same files" in said[0], said)
         expect("a line too long is cut at a whole character", cut("\uac00" * 40, 32) == "\uac00" * 9 + "..." and cut("ab", 2) == "ab")
 
         run = Path(tmp) / COUNTS_LAST / "h"

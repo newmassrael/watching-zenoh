@@ -11022,9 +11022,9 @@ zenoh = "held-faces"
 id = "write-filter-scope"
 kind = "choice"
 kconfig = "WZ_POLICY_WRITE_FILTER_SCOPE"
-choices = ["session", "link", "off"]
+choices = ["session", "link", "off", "peer-told"]
 default = "session"
-upstream = "Decides a publisher's or a querier's write filter once for the whole session, open when a peer behind any of its transports declared a match, and then sends the put or the query to every peer the session holds (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`)."
+upstream = "zenoh-pico decides a publisher's or a querier's write filter once for the whole session, open when a peer behind any of its transports declared a match, and then sends the put or the query to every peer the session holds (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`): `session`. zenoh's peer routes each put, a publisher's or not, to the peers that declared a matching subscriber or have not ended their initial declarations (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn compute_data_route(`): `peer-told`."
 scope = "session"
 binding = "open"
 mutability = "fixed"
@@ -11032,8 +11032,8 @@ mutability = "fixed"
 wire = "visible"
 since = 2
 help = '''
-Where a publisher's or a querier's write filter sends a put, a delete or a
-get. `session` is zenoh-pico's: one answer for the whole session, so once a
+Which links a put, a delete or a get is sent on, of those its entity may use.
+`session` is zenoh-pico's: one answer for the whole session, so once a
 peer of any link or group declared a match the write goes to every link and
 every group, and a multicast group whose members declare nothing to the
 session sends every write to every link. `link` adds an answer per link: a
@@ -11044,13 +11044,27 @@ group whose members declare nothing is always sent the write, and it alone.
 The filter's answer for the whole session, which a matching status reports,
 is the same under every value. `off` asks no peer what it declared and holds
 no write back: every write goes to every link its entity may use, for a
-deployment whose peers declare nothing.
+deployment whose peers declare nothing. `peer-told` is zenoh's: the filter
+holds writes back as under `session`, and every put and delete, a publisher's
+or not, passes over a unicast link whose peer said it wants none of it. Two
+peers tell each other all they hold and then that this was all, so once that
+end came a subscriber not declared is not there; a peer that never sends the
+end, a router, a client and every group are sent the write. A get is sent as
+under `session`. It is a value here and not a policy of its own, because one
+rule says where a write goes: what a publisher's filter read of its peers and
+what a link's peer told are the same declarations. The tokio engine routes a
+put so under every value, and reads `peer-told` as `session`.
 '''
 
 [policy.original_default]
 # zenoh-pico reads a publisher's one write filter before its one send
 # (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`).
 zenoh-pico = "session"
+# zenoh's peer sends a put to the faces that hold a matching subscriber and to those whose
+# initial interest is not finalized (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+# `fn compute_data_route(`), and zenoh-c's session is zenoh's.
+zenoh-c = "peer-told"
+zenoh = "peer-told"
 
 [[policy]]
 id = "querier-matching-includes"
@@ -13175,17 +13189,17 @@ mutability = "fixed"
 wire = "visible"
 since = 2
 help = '''
-When a session whose read task does not start with its open opens its links:
-its listeners, its groups and its dials. `at-open` is upstream's and
-zenoh-pico's: the open binds, joins and dials before it returns, and fails
-when the session's links do not come up. `at-first-run` holds them back until
-the read task first runs, and opens them on the thread that runs it: the
-program's run of a task it armed, or the start of the library's read task,
-which then answers what the open would have. A task withdrawn before it runs
-leaves the session with no link, and its close has none to end. What the
-program declared meanwhile goes out in each link's first replay. A session
-whose read task starts with its open, and one the application drives, open
-their links at the open under either value.
+When a session opens its links: its listeners, its groups and its dials.
+`at-open` is upstream's and zenoh-pico's: the open binds, joins and dials
+before it returns, and fails when the session's links do not come up.
+`at-first-run` has the open return before them, once it judged the config and
+took the session's memory: the first step made of the session begins them and
+the steps after it complete them, on the thread that makes each, the library's
+read task, a task the program runs or a step or a read of the program's. Links
+that do not come up then close the session, and the time the config gives its
+connection counts from the first step. A session never stepped, as one whose
+task is withdrawn before it runs, has no link, and its close has none to end.
+What the program declared meanwhile goes out in each link's first replay.
 '''
 
 [policy.original_default]

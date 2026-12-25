@@ -1041,6 +1041,12 @@ pub(crate) struct PicoSessionHandle {
 }
 
 impl PicoSessionHandle {
+    /// The code `z_open` answers with where the engine refused the session's links for `refused`.
+    #[cfg(any(feature = "session-state", feature = "open-declared"))]
+    pub(crate) fn open_refusal(&self, refused: &wz_capi_coop::OpenError) -> ZResult {
+        walk_answer(self.passed_over, coop_open_refusal(refused))
+    }
+
     /// Make the handle of the session `drive` runs where it lies, at `at`, the handle written
     /// field by field so no part of it is a value on the open's stack: its pico-side state made
     /// there first from `ext` (`PicoSessionExt::make_in`), and only then the drive moved in. A
@@ -1351,9 +1357,9 @@ pub(crate) fn engine_ref(handle: &PicoSessionHandle) -> &Engine {
 /// `options->auto_start_read_task` decides whether the session's read task runs
 /// from the open, as pico starts its executor only if it is set (default true);
 /// without it the session is connected or bound and reads nothing until
-/// `zp_start_read_task`; under `link-activation` `at-first-run` such a session
-/// opens its links at the task's first run instead, and is neither connected nor
-/// bound until then. With `admin-space`, `options->auto_start_admin_space`
+/// `zp_start_read_task`. Under `link-activation` `at-first-run` the open returns
+/// before the session's links, which the first step made of it begins: the read
+/// task's, or the program's. With `admin-space`, `options->auto_start_admin_space`
 /// starts the admin space once the session is open, and a start that fails
 /// drops the session and returns its error, as pico's `z_open` does
 /// (`vendor/zenoh-pico/src/api/api.c` @ `if (opts.auto_start_admin_space) {`).
@@ -6179,9 +6185,6 @@ struct Opening {
     purpose: crate::open_purpose::OpenPurpose,
     /// How far the open takes the first dial before it returns.
     until: wz_capi_coop::OpenUntil,
-    /// The links wait for the read task's first run.
-    #[cfg(feature = "multi-thread")]
-    first_run: bool,
     /// The read task starts with the open.
     #[cfg(feature = "multi-thread")]
     start_read_task: bool,
@@ -7150,14 +7153,6 @@ unsafe fn place_in(
     let opening = Opening {
         purpose,
         until,
-        // A session whose read task does not start with its open holds its links back to the
-        // task's first run under `link-activation` `at-first-run` (`zp_start_read_task`, or the
-        // program's run of the task it armed); one the application drives runs no task, and one
-        // whose task the open starts runs it at once, so each opens its links in the open.
-        #[cfg(feature = "multi-thread")]
-        first_run: !start_read_task
-            && !app_driven
-            && policy.link_activation() == wz_session_core::policy::LinkActivation::AtFirstRun,
         #[cfg(feature = "multi-thread")]
         start_read_task,
         // A session `zext_open` leaves prepared opens no link and starts no read task: its start
@@ -7174,6 +7169,17 @@ unsafe fn place_in(
         // Read where the answer holds it: a refusal is never moved out of it to be read.
         Err(ref refused) => return Err(purpose.refused(refused)),
     };
+    // An open that returns before its links hands them on to the first step made of the session,
+    // stated on the engine here, where the policy is at hand, and read off it by the open's step
+    // that would open them (`open_session_links`): a build whose domain leaves the value out holds
+    // neither. One the application drives is one before that step.
+    if policy.link_activation() == wz_session_core::policy::LinkActivation::AtFirstRun {
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        if app_driven {
+            drive.driven_by_program();
+        }
+        drive.hold_links_to_first_step();
+    }
     // The session keeps a place for its handle among this ABI's places; a session that lends
     // none is answered as memory with no room for it, the session closed as the drive drops.
     let Some(place) = drive.with_places((), crate::session_places::PicoPlaces::claim_handle) else {
@@ -7238,7 +7244,7 @@ unsafe fn place_in(
 /// The steps of an open past its session's place (`place_session`), each a frame of its own that
 /// has returned before the next is made, so the open's deepest stack is its deepest step's and not
 /// the sum of them: what `before` declares, then the links opened, or held back to the program's
-/// start or the read task's first run, then the read task and the admin space started. A step
+/// start or the session's first step, then the read task and the admin space started. A step
 /// that ends the open short says where and why ([`OpenShort`]), and the session is dropped, what
 /// `before` declared undone first where it stands.
 ///
@@ -7293,8 +7299,8 @@ unsafe fn steps_past_place(
 
 /// The step of an open that opens the placed session's links as far as `opening.until`, or holds
 /// them back: a prepared session's to its start, which then opens them as this step would have or
-/// hands them on to the read task's first run; and a session whose read task does not start with
-/// the open to the task's first run. The engine's refusal is answered here, as the open's purpose
+/// hands them on to the session's first step; and to that step under `link-activation`
+/// `at-first-run`, whoever makes it. The engine's refusal is answered here, as the open's purpose
 /// answers it, so no refusal of the engine's leaves this step's frame.
 ///
 /// # Safety
@@ -7305,14 +7311,11 @@ unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> Z
     };
     #[cfg(feature = "open-declared")]
     if opening.start_later {
-        #[cfg(feature = "multi-thread")]
-        let after = if opening.first_run {
-            wz_capi_coop::AfterStart::FirstRun
+        let after = if handle.drive.opens_by_steps() {
+            wz_capi_coop::AfterStart::FirstStep
         } else {
             wz_capi_coop::AfterStart::Open(opening.until)
         };
-        #[cfg(not(feature = "multi-thread"))]
-        let after = wz_capi_coop::AfterStart::Open(opening.until);
         handle.drive.hold_links_to_start(after);
         #[cfg(feature = "multi-thread")]
         handle.start_task_at_start.store(
@@ -7321,9 +7324,7 @@ unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> Z
         );
         return Z_OK;
     }
-    #[cfg(feature = "multi-thread")]
-    if opening.first_run {
-        handle.drive.hold_links_to_first_run();
+    if handle.drive.opens_by_steps() {
         return Z_OK;
     }
     // Read where the answer holds it: a refusal is never moved out of it to be read.
@@ -8465,9 +8466,9 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 /// `_Z_ERR_INVALID` and changes nothing, as pico's does from its executor's
 /// thread. A system that gives no thread answers `_Z_ERR_SYSTEM_GENERIC`, as
 /// pico's task creation does where `pthread_create` refuses, and the task is
-/// not running. The first start of a session whose links wait for it
-/// (`link-activation` `at-first-run`) opens them first, on the calling thread,
-/// and answers a refusal of them as `z_open` would have, the session closed.
+/// not running. The task of a session whose open returned before its links
+/// (`link-activation` `at-first-run`) opens them on its own thread, and the
+/// start does not wait for them: a refusal of them closes the session.
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_start_read_task(
@@ -8477,21 +8478,16 @@ pub unsafe extern "C" fn zp_start_read_task(
     guarded(|| match session_of(zs) {
         // No thread of the library drives a session the application drives.
         Ok(handle) if handle.drive_thread.is_some() => crate::result::ZEXT_ERR_APP_DRIVEN,
-        // Links held back to the task's first run (`link-activation` `at-first-run`) are opened
-        // here, before the task starts, and a refusal answers as the open would have.
         // A prepared session starts no read task before its start (`zext_session_start`).
         Ok(handle) if handle.drive.waits_for_start() => crate::result::ZEXT_ERR_SESSION_NOT_STARTED,
-        Ok(handle) => match &handle.drive.open_held_links() {
-            Ok(()) => read_task_start_code(handle.drive.start_read_task()),
-            Err(refused) => walk_answer(handle.passed_over, coop_open_refusal(refused)),
-        },
+        Ok(handle) => read_task_start_code(handle.drive.start_read_task()),
         Err(code) => code,
     })
 }
 
 /// Start the session `zs` a `zext_open` left prepared (`ZEXT_OPEN_START_LATER`): its links
-/// opened on the calling thread as its open would have opened them, or handed on to its read
-/// task's first run under `link-activation` `at-first-run`, and then its read task started where
+/// opened on the calling thread as its open would have opened them, or handed on to the first
+/// step made of it under `link-activation` `at-first-run`, and then its read task started where
 /// the open's options asked for it. `Z_OK`; `Z_ERR_NULL` for no session; `Z_EINVAL` for one not
 /// prepared or started already, which changes nothing; `Z_ERR_SESSION_CLOSED` for a closed one,
 /// or one whose close began before the start took it; for links refused, the code `z_open`
@@ -8509,9 +8505,7 @@ pub(crate) unsafe fn start_prepared(zs: *const z_loaned_session_t) -> ZResult {
         Ok(()) => {}
         Err(wz_capi_coop::StartRefused::NotPrepared) => return crate::result::Z_EINVAL,
         Err(wz_capi_coop::StartRefused::Closed) => return Z_ERR_SESSION_CLOSED,
-        Err(wz_capi_coop::StartRefused::Links(ref refused)) => {
-            return walk_answer(handle.passed_over, coop_open_refusal(refused))
-        }
+        Err(wz_capi_coop::StartRefused::Links(ref refused)) => return handle.open_refusal(refused),
     }
     #[cfg(feature = "multi-thread")]
     if handle
@@ -8832,6 +8826,7 @@ pub unsafe extern "C" fn zp_send_keep_alive(
             return Z_ERR_SESSION_CLOSED;
         };
         driven(handle, || {
+            engine_ref(handle).make_first_step();
             match engine_ref(handle).transport_held() {
                 TransportHeld::None => return Z_ERR_TRANSPORT_NOT_AVAILABLE,
                 TransportHeld::Listener => return crate::result::Z_ERR_TRANSPORT_TX_FAILED,
@@ -8877,6 +8872,7 @@ pub unsafe extern "C" fn zp_send_join(
             return Z_ERR_SESSION_CLOSED;
         };
         driven(handle, || {
+            engine_ref(handle).make_first_step();
             // Either engine's groups, through the port's trait, named: the cooperative engine's own
             // method of that name is its crate's alone. A session closed meanwhile is refused there.
             #[cfg(feature = "multicast-transport")]

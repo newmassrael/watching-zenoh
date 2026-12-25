@@ -1693,6 +1693,7 @@ mod tests {
                     tls: Default::default(),
                     unread: Default::default(),
                     handshake_timeout_ms: Some(row as u64),
+                    switch_unread: None,
                 })
                 .collect();
             let plan = tried_once_first(plan);

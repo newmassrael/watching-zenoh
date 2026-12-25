@@ -772,6 +772,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         routed
     }
 
+    /// Make the engine's router, once, with the session's own entities and the groups it joined its
+    /// faces: what a node's opening makes before its first face comes up (`Self::begin_links`),
+    /// which is all [`Self::route_faces`] does while no face is up.
+    pub(super) fn routes_from_here(&self) {
+        if self.router.get().is_none() && self.make_router() {
+            self.host_session_entities();
+            #[cfg(feature = "group")]
+            self.route_groups();
+        }
+    }
+
     /// How many of the session's links the engine's router holds, read off the faces' rows with no
     /// seat taken: what a test asks beside a read task.
     #[cfg(all(test, feature = "std"))]

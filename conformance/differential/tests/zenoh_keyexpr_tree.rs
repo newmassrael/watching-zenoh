@@ -51,6 +51,9 @@ fn generated_keys(rng: &mut StdRng, count: usize, wild: bool) -> Vec<String> {
     keys
 }
 
+/// The nodes a query relates to in one way, each by its key expression and weight.
+type Related = BTreeSet<(String, Option<i32>)>;
+
 /// One observation of a tree, as plain values both crates' trees can be reduced to.
 #[derive(Debug, PartialEq, Eq, Clone, Default)]
 struct Observation {
@@ -60,7 +63,7 @@ struct Observation {
     /// For each probe: the weight at it, and the key expression of the node there.
     probes: Vec<(Option<i32>, Option<String>)>,
     /// For each query: the nodes that intersect it, are included by it, include it.
-    relations: Vec<[BTreeSet<(String, Option<i32>)>; 3]>,
+    relations: Vec<[Related; 3]>,
 }
 
 /// The values a scenario returns besides its observations.
@@ -371,7 +374,10 @@ fn input(seed: u64, wild: bool) -> Input {
     }
 }
 
-fn run(which: fn(&[String], &[String], &[String], &[String]) -> Scenario, i: &Input) -> Scenario {
+/// One crate's scenario, over the keys, the removals, the probes and the queries of an [`Input`].
+type Runner = fn(&[String], &[String], &[String], &[String]) -> Scenario;
+
+fn run(which: Runner, i: &Input) -> Scenario {
     which(&i.keys, &i.removals, &i.probes, &i.queries)
 }
 
