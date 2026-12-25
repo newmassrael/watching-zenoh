@@ -15579,6 +15579,200 @@
       "carry_forward_bullets": [
         "no row is owed: the assertion itself is upstream's source and stays as it is"
       ]
+    },
+    "Round 7475": {
+      "decision_summary": "A push's deadline is made where it first waits, and its write is compiled into its sender. It is the first tip of LC-9's step on the dispatch. A send made its message's deadline, with the lease of the link, before it knew whether there was anything to wait for, and handed it with the push's facts from one body to another in records. What first waits makes it now: a frame that opens, something kept in front, or a wait behind a holder. A message that joins the frame its lane holds open makes none. The source of the push stays one body; it moves into the dispatch once the tokio group no longer calls it.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/tx_deadline.rs: SenderDeadline, a deadline made or still to make, and LateDeadline, which makes it once at the first ask",
+        "crates/wz-session-core/src/send_place.rs: push_within asks for the deadline only past the join, and a batch that leaves asks whether it may wait as it leaves",
+        "crates/wz-session-core/src/transport_tx.rs: TxRoute::push takes either deadline and is compiled into its sender",
+        "crates/wz-session-core/src/session_actions.rs: the dispatch hands the push how its deadline is made, and answers a pushed message ahead of the other outcomes",
+        "deploy/size-steps/register/LC-9P2a.toml: the step, its counts and its images; LC-9P1g.toml says what that step moved"
+      ],
+      "verification_bullets": [
+        "On 8da4c0b93c6, named tests, all passed: wz-session-core 236 and, without the statistics, 190 of its send place, deadlines, transmit state and sessions; wz-capi-coop 79 of its congestion, expiry and pool tests",
+        "A deadline made ahead of the join turns only_a_message_that_opens_a_frame_makes_its_deadline red, and no other test of the send place",
+        "Clippy of wz-session-core with the statistics and of wz-capi-coop, all targets, warnings denied, exit 0 on 8da4c0b93c6",
+        "Instructions of one droppable message, read off the code of pico-default and not run: one that joins an open frame 191 to 140, one that opens a frame 226 to 191; frames 144 and 336 bytes to one of 400",
+        "Size of 8da4c0b93c6 against main 0db17f6ad93, flash: +48, +192, +192, and the DLL +180; RAM +0 in each",
+        "The door's own judgement of the tip (land_preflight.py --tip) and the static gates exit 0",
+        "Clippy of the router's form of wz-session-core does not compile its tests on main either: a_put_on_a_session_that_holds_its_sends_finds_no_room calls session_expiring where fragmentation is off",
+        "Not run: the whole suites, the cells"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The step's 180 bytes in the DLL are to be paid back when LC-9 is complete",
+        "TxRoute::push moves into the dispatch once GroupTx::send_within has no caller, after T7",
+        "Express in a batch is still over the reference by one thread's instructions",
+        "send_kept_on and send_kept go next, then the doors into put_prepared"
+      ]
+    },
+    "Round 7476": {
+      "decision_summary": "A landing asked about 2,800 units again whatever it changed, because their keys held files they do not read. wz-verify.sh ran git_tree.py as a program, whose selftest's patterns match 4,779 files of the tree, the ledger among them, so nearly every lane that runs a gate was keyed by them; its own selftest named scripts/ whole; a dot pathspec under git -C was read as the directory of the script; and a part of one crate held every file outside the packages that any member's sources name. The gate runner now calls a program that is that call alone, names each file it uses, the reader takes the dot for the directory git moves to, and a part keeps what its own closure names and what the lane's texts name.",
+      "changes_bullets": [
+        "scripts/lib/git_scratch.py (new) runs a command in a git_tree.scratch_objects scope; git_tree.py loses --scratch and its selftest drives the new program.",
+        "scripts/wz-verify.sh: the selftest links, restores and removes files by name.",
+        "scripts/lib/lane_digest.py: `_GIT_AT` for the dot pathspec; `_not_built` and `_crate_reach` for a crate's part, a dependency's test code naming nothing; --record adds `named`, which says what made each input one."
+      ],
+      "verification_bullets": [
+        "lane_digest.py --select over three landings, before and after: ledger alone 3122 to 1546 units, one script 3165 to 1589, one source of wz-capi-pico 3316 to 2562. C1bz and C1bzr: 1559 to 0, 0 and 789.",
+        "lane_digest.py --record: C1bz:freertos-sys 2106 to 52 files, C1bzr:lwip-sys.tcp 2123 to 69 (read before the dependency tests were left out).",
+        "The keys against what the sources say, by a second extraction (include!, #[path], CARGO_MANIFEST_DIR joins and each manifest's wz-build reads): 30 crates name files outside themselves, none is missing from its C1bz key. No unit was run under a trace.",
+        "lane_digest.py --selftest 569 cases, git_tree.py --selftest 63, wz-verify.sh --selftest 0 failures.",
+        "land_preflight.py --tip: rc 0; 18 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1bnl (1192 legs) and Vmiri (68) still move at every landing: a leg runs the planner whose table of listers names kit-lane.sh, and verify.sh names the coverage gate, and each of those reads the whole tree.",
+        "A part of C1bz or C1bzr leaves out the sources of tools/wz-verify though its lane runs gates built of them, before this change and after it: a gate's changed rule moves no part, and the whole lane of the night judges it."
+      ]
+    },
+    "Round 7477": {
+      "decision_summary": "A live step reads the packets that arrived and not the capture before them. Every since-document went over the whole container twice more beside its own resumable walk: once for the packet each section begins at and once for the interfaces (a scan of every block, or the classic record walk for the file headers), so a step that brought two rows cost the whole file. The interface member is now written from what the one walk of the container notes as it passes, kept with that walk between calls. The bodies deleted are pcapng::interface_descriptions, pcapng::InterfaceName, pcap::section_headers (outside tests), fields_json::capture_interfaces and fields_json::section_first_packets; a document that reads a file whole writes the member from the notes of its own one walk.",
+      "changes_bullets": [
+        "crates/wz-capture/src/fields_json.rs: ContainerNotes (interfaces, the packet each section begins at, commented packets) filled by the one walk, held by RereadResume and by WholeContainer; write_capture_interfaces reads it; a container that stops reading keeps its walk instead of dropping it, so the bytes before the stop are not read again. crates/wz-capture/src/pcapng.rs: the walk yields the whole InterfaceDescription; interface_descriptions and InterfaceName deleted. crates/wz-capture/src/pcap.rs: section_headers deleted, the walk's file headers reach CaptureCursor::walk as interfaces. crates/wz-capture/src/lib.rs: CaptureEvent::Interface carries InterfaceDescription for both formats; Dissection::described_interfaces replaces interface_names and lists a classic pcap's sections too, unnamed, which a selector reads as before. crates/wz-capture/src/container_reads.rs and container_reads_tests.rs: the bytes the container walks go over, counted in tests. One answer changes: an interface described after a block that breaks the format is no longer listed, since the member now ends where the container stops reading, as its section_first_packet did."
+      ],
+      "verification_bullets": [
+        "wz-capture (dissect,fixtures) lib tests of the touched areas: 255 passed. The count test compares a step of 8 packets after 552 and after 2088 packets, classic and pcapng, one file and two joined, over both link kinds: the same number of bytes. On a scratch commit that walks the container again for the member both new tests failed. wz-capi-dissect lib tests by name: 40 passed. clippy of wz-capture in three forms and of wz-tls-record: exit 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The flow heads still pass over every commented packet of the container for a document that leaves unchanged heads out, and a flow's unrowed_comments filters all of them: the work follows the commented packets and not the packets."
+      ]
+    },
+    "Round 7478": {
+      "decision_summary": "The six test cases that ran over made implementations now run over the libraries: over a link, on zenoh, zenoh-c, zenoh-pico and wz's library of each API, with every verdict written in a table. A run on each of two libraries is kept as a record and replayed with no implementation. Three cases join them, over an established session with a subscriber: a Frame of a repeated sequence number, a message in three Fragments, and the chunk ** of a key expression. That nothing more was given is shown by one more sample that must come next, not by a wait. The lower tester names the handle a confirm carries, so the protocol now says which number the next entity has.",
+      "changes_bullets": [
+        "wz-integration-tests: conformance_cases_netns.rs runs every selected case on six libraries, each test in a network of its own; Layer C1cc runs it as the leg conformance-cases",
+        "conformance/suite/ats: the cases TP-SN-1, TP-FRAG-1 and TP-KE-1, their components, configurations and ten templates; records/ holds 18 runs, nine each of zenoh-pico and of wz's library of zenoh-c's API",
+        "conformance/suite: tmp.toml numbers the entities from 1 in the order they are made; pixit.toml asks for the batch size the test link makes",
+        "wz-conformance-run: the attribute value-redirect is deleted from the interpreter, since SCE's profile has none and a branch reads _event.data; a text may start a variable of bytes"
+      ],
+      "verification_bullets": [
+        "wz-integration-tests conformance_cases_netns: 2 passed, 54 runs over six libraries; every verdict is pass but TP-INIT-3 on zenoh-pico and on wz's library of its API, which is fail",
+        "wz-conformance-run: interpreted 40, catalog 12, records 4 passed; wz-conformance-suite: documents 6, ats 23, upper 18, tmp 9 passed; wz-conformance-ut: handle 13 passed",
+        "each new case is judged over made implementations: pass where they conform; fail where a repeated Frame is taken, a last Fragment is left out or the message dropped, ** matches no empty run or matches any end, or no sample is given",
+        "clippy with -D warnings of wz-conformance-run, wz-conformance-suite, wz-conformance-ut and wz-integration-tests is clean",
+        "not run: a build on Windows, Layer C1cc as a lane, a syntax check of run-ci.sh"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TP-INIT-3 fails on zenoh-pico and on wz's library of its API: neither sends a Close of the reason invalid for a wider InitAck; wz's follows the policy establishment-failure and its row moves when that value does",
+        "TP-BATCH-1 waits for the interpreter to carry the adapter's control port",
+        "16 purposes have no test case yet",
+        "The interpreter is deleted when SCE's generation of the documents is at our pin"
+      ]
+    },
+    "Round 7479": {
+      "decision_summary": "What a declaration makes is written straight to each face that owes nothing, as it is made, and only what a link did not take is owed. Before, each declaration was marked owed to every face, and a walk of the tables then found the rows the operation had just written. The operation now keeps the rows it declares, four at most, and hands them to the writer; the ledger is walked only where a link refused or a face was already behind. One rule stands as before: nothing a face was not told goes ahead of what it is told.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/replay.rs, engine/direct.rs, engine.rs: an operation's declared rows are kept by its caller and told to each face in one call, a key expression and the entity made on it in one frame",
+        "crates/wz-session-core/src/session_tables/told.rs, crates/wz-session-control/src/owed.rs: the mark of every face for a declaration, the step between its two rows and the pairing of a key with its entity are deleted",
+        "crates/wz-capi-coop/src/engine/plan.rs: a plan keeps no mark of a declaration that fails whole",
+        "docs/size/steps/decl-receive.md section 14 and deploy/size-steps: the table the step was chosen by, its targets, and the row DRX-13"
+      ],
+      "verification_bullets": [
+        "cargo test by name on 311b07072e6, none failed: wz-capi-coop many-thread lent-send form with link losses in detail and gossip ran 451; one-lock form with waits for a link's room ran 384; one-thread form with the ledger ran 310; wz-session-control owed:: ran 9; wz-session-core session_tables::told:: ran 34, and 34 in the lent-send form",
+        "cargo clippy --all-targets with warnings denied on 311b07072e6, exit 0: wz-capi-coop default and all features; wz-session-core and wz-session-control all features",
+        "Size on a8284418738 over its merge base 24aba89a32: 0 bytes of flash and of static RAM in each of the four images",
+        "After a8284418738 the branch adds the size register's row and step and merges of main alone"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Measured at 2a0ba721029a over 24aba89a32a: a token and a watch of liveliness declared on two links with threads now cost less than the reference; no peak of the stack grew but a receive's, by 16 B under its bound.",
+        "Paid back next, on the declaring session: a publisher's declaration is dearer by 441 and 250 (one thread, threads), a matching listener's by 376 and 84, a subscriber's by 312, its retraction by 208, a close by about 3,950 and a link's recovery by about 2,630. No cell was lost by it.",
+        "The four images hold none of the changed bodies, as they tell each change as it is made and keep no ledger.",
+        "A token declared on two links and a retraction on one still walk the ledger's rows; the note names what is left."
+      ]
+    },
+    "Round 7480": {
+      "decision_summary": "The headers of wz's own C doors live with the port, and one name says where.\n\nThe headers sat in the tokio engine's crate, which is being removed, though no line of that crate reads them: they declare what the pico ABI exports over the port's vocabulary. They move to the port's crate byte for byte.\n\nMore than ten tools, scripts and tests each spelled the path. The tools now read one constant, the pico crate's tests one module, and the shell scripts find the directory by the header itself, since a comparison also builds probes against the tree of another commit, which may keep the headers elsewhere. What a package holds is unchanged: the headers are under include/ there, as before.",
+      "changes_bullets": [
+        "crates/wz-capi-core/include moved whole to crates/wz-capi-port/include: 22 files, no byte changed",
+        "scripts/lib/wz_config.py ZEXT_INCLUDE is read by nine tools; scripts/lib/zext-include.sh finds the directory for three scripts and refuses a tree with none or two; crates/wz-capi-pico/src/zext_headers.rs holds the paths of the crate's tests",
+        "docs/rounds/pending/header-home-1225.inventory.toml: two open debts cite the headers where they are now; the design notes and bx.toml's outputs follow"
+      ],
+      "verification_bullets": [
+        "every header file reads as a rename of 100%",
+        "18 static and ported gates exit 0; the selftests of the eight changed tools exit 0; the door's preflight on the tip merged onto main 068b7b6c7183 exit 0, naming three arms red on main itself",
+        "clippy, warnings denied, exit 0: wz-capi-pico in the host form of Layer C1bf and wz-integration-tests, all targets, two listed forms",
+        "tests by name of wz-capi-pico that read the headers: 23 of 24 passed; every_owned_type_leaves_a_gravestone_after_a_move fails the same way on the commit before the move, for z_owned_encoding_t",
+        "the shell finder answered this tree and refused a tree with no zext.h and one with two",
+        "not run: the scripts that build C probes and programs with the new path, a package's build, Windows, whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7481": {
+      "decision_summary": "A Push kept for its repeats was read twice: whole, by the receive, and again from its start to learn\nwhere its key ends, which proved the key as text a second time. The first read holds the key where the\nwire has it, so where it ends is told by the address behind it. The note keeps that address's low byte,\nand the keep takes the Push's own address from it.",
+      "changes_bullets": [
+        "RepeatedPush::note keeps the end of the key the read found, and keep walks from there to the body's header",
+        "a Push whose key is an id alone tells its end by the id's shortest length, and one whose id is written longer is not kept",
+        "a Push whose key's end is not told is not kept, and what was kept before it stays"
+      ],
+      "verification_bullets": [
+        "On the tip (over 15ef7fd7ade), wz-session-core:",
+        "pubsub::repeated_push with --all-features: 24 pass",
+        "clippy -D warnings: default, --all-features (at 3aeae597673, before the move onto this base), and Layer C1bf's heap form",
+        "Layer C1bf's fixed form does not compile in session_actions.rs, a file this change does not touch",
+        "wz-capi-coop, push-runs over app-transport: push_runs and repeats, 20 pass.",
+        "Images at 3aeae597673 over 0db17f6ad93: nostd, pdef, api and ship 0 bytes, RAM 0; none of them has push-runs.",
+        "land_preflight.py --tip: rc 0. The instructions of a message are not measured yet."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "measure a message on a key the one before it was not on, in a build with push-runs: 170 to 184 fewer are expected"
+      ]
+    },
+    "Round 7482": {
+      "decision_summary": "Drop the stale leg weight of a feature set the listen set tests no longer build",
+      "changes_bullets": [
+        "scripts/lib/c1bnl_leg_weights.tsv loses the row of wz-capi-pico files::listen_set_sockets under the feature set 091e8a33, which no test names any more"
+      ],
+      "verification_bullets": [
+        "nondefault_legs named this row as a red of main on every tip checked at the door, and the merge with main has no conflict in the file",
+        "The gate was not run on the tip itself before submission"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing is left open by this row"
+      ]
+    },
+    "Round 7483": {
+      "decision_summary": "- a control states the behaviour of the program it stands on, and does not rest on the default of the shared streams",
+      "changes_bullets": [
+        "the program streams of the pico ABI's tests refuse every group once a test asks them to",
+        "the test of a group that names no interface asks that for its control, which stood on streams that join no group"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico tests of pico_defaults_on_the_wire in the form with the object pools and the program's transport: 3 passed, the group test among them, which failed there on main",
+        "clippy of wz-capi-pico in that form, every target: no warning",
+        "14 static gates exit 0; the preflight of the tip exits 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
@@ -16625,7 +16819,7 @@
     "debt-multi-route-atomic-tx-meaning": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, DEFERRED BY THE OWNER (2026-12-15: register only). Filed from a condition survey a package made of what a named profile of its wants against what the core does; lines read on main 932fc38f05. The profile and the core give multi-route-atomic-tx different meanings, and in the pico library the core's does nothing. (a) Meaning: the profile makes a send transactional on its own, with no request field, when it has more than one route (or one route and a transaction store attached), is reliable and blocks (auto counts as reliable when any route is); with synchronous send off this covers multi-route control sends (declarations, liveliness, interests, Final) and single-route data permits, a static publisher's put being an independent send (debt-per-link-send-results-independent). The core means all-or-none only when a publish asks for it (crates/wz-session-core/src/atomic_tx.rs:25-29, 160-178), reads the policy only where such a request is refused (crates/wz-capi-coop/src/engine/push/put.rs:5416), the pico ABI has no request field (crates/wz-capi-core/include/zext/publication.h:440-468), and wz-capi-pico does not turn on wz-capi-coop/atomic-tx (absent from crates/wz-capi-pico/Cargo.toml; turned on only at crates/wz-capi-c/Cargo.toml:654 and crates/wz-zenoh/Cargo.toml:240), so the cfg wz_atomic_tx code is not compiled there (crates/wz-capi-coop/build.rs:391-393); the help still says only the tokio engine reads it (deploy/Kconfig.policies:508-509). (b) Stop at the first failure, not all-or-none: a strict send (reliable and block) goes route by route and stops with an error at the first route that fails, keeping what went before; a send that is not strict (drop, or best effort and block) notes the failure and goes on; a plain push succeeds when any route committed. The core reserves on every link first and sends nowhere when one has no room, congestion control unread (crates/wz-session-core/src/atomic_tx.rs:15-23, 89-98). Red input: three routes, the second link full, a reliable blocking declaration: only route 1 receives it and the call errs. (c) Capacity: more routes than a transaction holds is refused as a resource limit and no store as an invalid state, never falling back to a partial fan-out; a begin takes the session's one ticket (none left: refused as no space), and a contended try-lock with a deadline is refused as busy. The core keeps no per-session transaction capacity. Red input: one route per transaction, a reliable blocking send over two routes: refused. (d) Results and a session latch: per route committed, failed for sure (not available, invalid state, resource limit, timed out) or ambiguous; a failed release or retire latches the session's send side, so every later send is refused as closed and a report reads aborted. The core has no ambiguous state and no latch; it drops the promise and keeps the session (deploy/Kconfig.policies:498). Red input: an injected unlock failure, then a put: refused as closed. (e) A stream link that took part of a frame is pending (the transport owns the rest); after the first acceptance the remaining routes wait with no deadline; unicast and group routes share one transaction. The core reserves the whole chain first (Kconfig.policies:500-508), does not wait, and refuses all-or-none on a session that joined a group (crates/wz-capi-coop/src/engine/push/put.rs:5404-5417). Red input: a reliable blocking multi-route send on a session with a group and a unicast link. (f) Choosing routes again: a topology generation change after the routes were pinned, or the loss of a single route's peer, gives the permit back and chooses every route again, new peers included; a publisher restricted to one link gets not-available. The core chooses once under take (crates/wz-capi-coop/src/engine/push/put.rs:2600; crates/wz-capi-coop/src/engine/direct.rs:6121-6123), counts a lost link as Ok(0) (crates/wz-capi-coop/src/engine/push/put.rs:5446-5457) and answers Z_OK to a link-restricted publisher. Red input: a publisher restricted to peer A's link, A closed, then a put: not-available. Closes when the owner rules the policy's meaning and its form (a QoS-driven multi-route order and failure rule), the pico library carries it on the cooperative engine with tests of (b)-(f), and the help names the engines that read it."
+      "reason": "OPEN, DEFERRED BY THE OWNER (2026-12-15: register only). Filed from a condition survey a package made of what a named profile of its wants against what the core does; lines read on main 932fc38f05. The profile and the core give multi-route-atomic-tx different meanings, and in the pico library the core's does nothing. (a) Meaning: the profile makes a send transactional on its own, with no request field, when it has more than one route (or one route and a transaction store attached), is reliable and blocks (auto counts as reliable when any route is); with synchronous send off this covers multi-route control sends (declarations, liveliness, interests, Final) and single-route data permits, a static publisher's put being an independent send (debt-per-link-send-results-independent). The core means all-or-none only when a publish asks for it (crates/wz-session-core/src/atomic_tx.rs:25-29, 160-178), reads the policy only where such a request is refused (crates/wz-capi-coop/src/engine/push/put.rs:5416), the pico ABI has no request field (crates/wz-capi-port/include/zext/publication.h:440-468), and wz-capi-pico does not turn on wz-capi-coop/atomic-tx (absent from crates/wz-capi-pico/Cargo.toml; turned on only at crates/wz-capi-c/Cargo.toml:654 and crates/wz-zenoh/Cargo.toml:240), so the cfg wz_atomic_tx code is not compiled there (crates/wz-capi-coop/build.rs:391-393); the help still says only the tokio engine reads it (deploy/Kconfig.policies:508-509). (b) Stop at the first failure, not all-or-none: a strict send (reliable and block) goes route by route and stops with an error at the first route that fails, keeping what went before; a send that is not strict (drop, or best effort and block) notes the failure and goes on; a plain push succeeds when any route committed. The core reserves on every link first and sends nowhere when one has no room, congestion control unread (crates/wz-session-core/src/atomic_tx.rs:15-23, 89-98). Red input: three routes, the second link full, a reliable blocking declaration: only route 1 receives it and the call errs. (c) Capacity: more routes than a transaction holds is refused as a resource limit and no store as an invalid state, never falling back to a partial fan-out; a begin takes the session's one ticket (none left: refused as no space), and a contended try-lock with a deadline is refused as busy. The core keeps no per-session transaction capacity. Red input: one route per transaction, a reliable blocking send over two routes: refused. (d) Results and a session latch: per route committed, failed for sure (not available, invalid state, resource limit, timed out) or ambiguous; a failed release or retire latches the session's send side, so every later send is refused as closed and a report reads aborted. The core has no ambiguous state and no latch; it drops the promise and keeps the session (deploy/Kconfig.policies:498). Red input: an injected unlock failure, then a put: refused as closed. (e) A stream link that took part of a frame is pending (the transport owns the rest); after the first acceptance the remaining routes wait with no deadline; unicast and group routes share one transaction. The core reserves the whole chain first (Kconfig.policies:500-508), does not wait, and refuses all-or-none on a session that joined a group (crates/wz-capi-coop/src/engine/push/put.rs:5404-5417). Red input: a reliable blocking multi-route send on a session with a group and a unicast link. (f) Choosing routes again: a topology generation change after the routes were pinned, or the loss of a single route's peer, gives the permit back and chooses every route again, new peers included; a publisher restricted to one link gets not-available. The core chooses once under take (crates/wz-capi-coop/src/engine/push/put.rs:2600; crates/wz-capi-coop/src/engine/direct.rs:6121-6123), counts a lost link as Ok(0) (crates/wz-capi-coop/src/engine/push/put.rs:5446-5457) and answers Z_OK to a link-restricted publisher. Red input: a publisher restricted to peer A's link, A closed, then a put: not-available. Closes when the owner rules the policy's meaning and its form (a QoS-driven multi-route order and failure rule), the pico library carries it on the cooperative engine with tests of (b)-(f), and the help names the engines that read it."
     },
     "debt-multicast-drive-off-the-shared-drive": {
       "status": "active",
@@ -16657,7 +16851,7 @@
     "debt-per-link-send-results-independent": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, DEFERRED BY THE OWNER (2026-12-15: register only). Filed from a condition survey a package made of what a named profile of its wants against what the core does; lines read on main 932fc38f05. The off side of multi-route-atomic-tx in the profile: a static publisher's put is accepted link by link, each independently; the core has no policy for it. (a) Partial success: some links accept and some fail, the result says partial and local subscribers still get the sample. In the core a plain put is sent and ok when some links drop it, partial belongs to a targets-reached publish only (crates/wz-capi-core/include/zext/publication.h:272-277), and one link expired or over capacity beside another's acceptance gives tx-failed with no local delivery (crates/wz-capi-coop/src/engine/push/put.rs:1463-1466, crates/wz-capi-coop/src/engine/room_wait.rs:269-281). Red input: link A read, link B not, block with a short wait, a local subscriber: the result code and the local callback count. (b) Busy retry: block with a retry count retries only the busy links after the retry wait and checks for the session's end after waiting; the core retries under drop too, refuses with the policy off, and answers Z_OK after a close and on a partial acceptance (crates/wz-capi-coop/src/engine/push/put.rs:3283-3355). Red input: A full, B free, drop with a retry: the count of A's retries. (c) Send report: an entry only for a link refused for good, aborted on a common failure, a group failure naming the joined peers; the core gives every face an entry (crates/wz-capi-coop/src/engine/link_report.rs:231-260), has no aborted, and a put's link report is unsupported in the pico library (publication.h:598-606). (d) Target nodes: partial delivery allowed; the core has all-or-none only (crates/wz-capi-coop/src/engine/push/deciding.rs:150-161). (e) Link eligibility: a link whose initial declarations are not yet sent is left out; the pico put path does not leave it out (crates/wz-capi-coop/src/engine/push/put.rs:3095-3207); red input as in debt-declaration-sync-replay-data-and-batching (a). (f) A common failure (the session closed and alike) stops the remaining links and reports aborted; the core has no such class (crates/wz-capi-coop/src/engine/direct.rs:14864-14866). (g) A reply or Final under contention returns busy so its owner sends it again; the core keeps it, waits and fails tx (direct.rs:13324-13366, crates/wz-capi-pico/src/query.rs:251). (h) Batching pressure: busy behind an old batch asks the owner for one flush and re-enters once; the core makes several passes until the deadline (crates/wz-session-core/src/send_place.rs:1901-1912, room_wait.rs:529-606). Closes when a policy (the off value of multi-route-atomic-tx or one beside it) states (a)-(h), carried by the cooperative engine with tests of the red inputs."
+      "reason": "OPEN, DEFERRED BY THE OWNER (2026-12-15: register only). Filed from a condition survey a package made of what a named profile of its wants against what the core does; lines read on main 932fc38f05. The off side of multi-route-atomic-tx in the profile: a static publisher's put is accepted link by link, each independently; the core has no policy for it. (a) Partial success: some links accept and some fail, the result says partial and local subscribers still get the sample. In the core a plain put is sent and ok when some links drop it, partial belongs to a targets-reached publish only (crates/wz-capi-port/include/zext/publication.h:272-277), and one link expired or over capacity beside another's acceptance gives tx-failed with no local delivery (crates/wz-capi-coop/src/engine/push/put.rs:1463-1466, crates/wz-capi-coop/src/engine/room_wait.rs:269-281). Red input: link A read, link B not, block with a short wait, a local subscriber: the result code and the local callback count. (b) Busy retry: block with a retry count retries only the busy links after the retry wait and checks for the session's end after waiting; the core retries under drop too, refuses with the policy off, and answers Z_OK after a close and on a partial acceptance (crates/wz-capi-coop/src/engine/push/put.rs:3283-3355). Red input: A full, B free, drop with a retry: the count of A's retries. (c) Send report: an entry only for a link refused for good, aborted on a common failure, a group failure naming the joined peers; the core gives every face an entry (crates/wz-capi-coop/src/engine/link_report.rs:231-260), has no aborted, and a put's link report is unsupported in the pico library (publication.h:598-606). (d) Target nodes: partial delivery allowed; the core has all-or-none only (crates/wz-capi-coop/src/engine/push/deciding.rs:150-161). (e) Link eligibility: a link whose initial declarations are not yet sent is left out; the pico put path does not leave it out (crates/wz-capi-coop/src/engine/push/put.rs:3095-3207); red input as in debt-declaration-sync-replay-data-and-batching (a). (f) A common failure (the session closed and alike) stops the remaining links and reports aborted; the core has no such class (crates/wz-capi-coop/src/engine/direct.rs:14864-14866). (g) A reply or Final under contention returns busy so its owner sends it again; the core keeps it, waits and fails tx (direct.rs:13324-13366, crates/wz-capi-pico/src/query.rs:251). (h) Batching pressure: busy behind an old batch asks the owner for one flush and re-enters once; the core makes several passes until the deadline (crates/wz-session-core/src/send_place.rs:1901-1912, room_wait.rs:529-606). Closes when a policy (the off value of multi-route-atomic-tx or one beside it) states (a)-(h), carried by the cooperative engine with tests of the red inputs."
     },
     "debt-perf-reserve-cell-drops-its-map": {
       "status": "active",

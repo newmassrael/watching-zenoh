@@ -3911,7 +3911,7 @@ pub(crate) struct Takes {
     pub(crate) replay_holds: core::sync::atomic::AtomicUsize,
     /// The walks of the faces for what each is owed of the declarations, before and after what an
     /// operation decides (`Session::tell_faces_owed`).
-    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    #[cfg(not(wz_told_at_once))]
     pub(crate) owed_walks: core::sync::atomic::AtomicUsize,
     /// The faces' reads a note of the faces owed changes of the declarations woke, each as its
     /// face came to owe anew (`Session::note_owing`).
@@ -13486,8 +13486,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 self.announce(DeclaredRow::of(key), false, legs);
             }
         }
-        // Where the tables keep what each face was told, every face is owed the ask from here on.
-        tables_mut(&mut self.app).tell_again(DeclaredRow::of(handle));
+        // Where the tables keep what each face was told, it is told to none from here on.
+        tables_mut(&mut self.app).untell(DeclaredRow::of(handle));
         self.announce(DeclaredRow::of(handle), false, legs);
     }
 
@@ -18543,7 +18543,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<U> {
         #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
         self.behind_waiting_sends();
-        self.planned_told(own, decide).map(|(decided, _)| decided)
+        self.planned_told(
+            own,
+            #[cfg(not(wz_told_at_once))]
+            None,
+            decide,
+        )
+        .map(|(decided, _)| decided)
     }
 
     /// [`Self::planned_with`] where the faces share the session's send lock, whose tables keep what
@@ -18552,17 +18558,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// changes every face is owed; then each face written what it is owed again. Each change is
     /// asked for room once, so no take waits for a link's room for a change, and a face left owing
     /// is written by the session's reader once its link has room (`Self::note_owing`). Whether a
-    /// link refused the declaration the operation fails whole. `None` once the session is closed.
+    /// link refused the declaration the operation fails whole. The rows the operation declares are
+    /// kept in `made`, the caller's, and told straight to the faces owed nothing
+    /// (`Replays::tell_made_faces`). `None` once the session is closed.
     #[cfg(not(wz_plans))]
     #[inline(always)]
     fn planned_told<U>(
         &self,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
+        #[cfg(not(wz_told_at_once))] made: Option<&mut replay::Made>,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<(U, bool)> {
-        let told = |core: &mut EngineState<L, C, Abi>, mut legs: Legs<'_, C, L, Abi>| {
+        let told = |core: &mut EngineState<L, C, Abi>, legs: Legs<'_, C, L, Abi>| {
+            // Bound again, so it lives no longer than the rows it is lent.
+            let mut legs = legs;
             #[cfg(not(wz_told_at_once))]
             let _ = self.tell_faces_owed(core, &mut legs);
+            #[cfg(not(wz_told_at_once))]
+            if let Some(made) = made {
+                legs.make_in(made);
+            }
             let decided = decide(core, &mut legs);
             #[cfg(not(wz_told_at_once))]
             let refused = self.tell_faces_owed(core, &mut legs);
@@ -18619,12 +18634,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         spent
     }
 
-    /// The faces written what they are owed through `legs`, before a decision and after it
-    /// ([`Self::planned_told`]), those whose links had no room for it noted (`Self::note_owing`)
-    /// and standing behind what the operation sends of its own (`Legs::stand_behind`). Whether a
-    /// link refused the declaration the operation fails whole. Where no face may be owed anything,
-    /// nothing is to write, to note or to stand behind, and no face is walked: every send asks
-    /// this twice.
+    /// The faces told the operation's rows and written what they are owed through `legs`, before a
+    /// decision and after it ([`Self::planned_told`]), those whose links had no room for it noted
+    /// (`Self::note_owing`) and standing behind what the operation sends of its own
+    /// (`Legs::stand_behind`). Whether a link refused the declaration the operation fails whole.
+    /// Where the operation declares nothing and no face may be owed anything, nothing is to write,
+    /// to note or to stand behind, and no face is walked: every send asks this twice. Nor is a face
+    /// noted where each took what the operation declares, its word saying already that it owes
+    /// nothing.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     #[inline(never)]
     fn tell_faces_owed(
@@ -18634,17 +18651,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         // The operation's own message is held back from a face noted as left owing alone, and the
         // faces it stands behind were noted as they were named, so none of either is left here.
-        if self.owes_no_face(core) {
-            #[cfg(test)]
-            assert!(
-                legs.take_held_own().is_empty(),
-                "a message of the operation's own waits behind a face owed nothing"
-            );
+        let quiet = self.owes_no_face(core);
+        #[cfg(test)]
+        assert!(
+            !quiet || legs.holds_back_none(),
+            "a message of the operation's own waits behind a face owed nothing"
+        );
+        if quiet && legs.declares_nothing() {
             return false;
+        }
+        let refused = core.tell_rows(legs);
+        if quiet && self.owes_no_face(core) {
+            return refused;
         }
         #[cfg(test)]
         self.takes.owed_walks.fetch_add(1, Ordering::Relaxed);
-        let refused = core.tell_owed_faces(legs, None);
+        let refused = refused || core.tell_owed_faces(legs);
         legs.stand_behind(self.note_owing(core));
         refused
     }
@@ -18685,7 +18707,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<(U, bool)> {
         #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
         self.behind_waiting_sends();
-        self.planned_told(None, decide)
+        #[cfg(not(wz_told_at_once))]
+        let mut made = replay::Made::NONE;
+        self.planned_told(
+            None,
+            #[cfg(not(wz_told_at_once))]
+            Some(&mut made),
+            decide,
+        )
+    }
+
+    /// [`Self::planned`] of an operation that declares rows and fails for no link's refusal: told
+    /// straight to the faces owed nothing, where the tables keep what each face was told.
+    #[inline(always)]
+    fn planned_rows<U>(
+        &self,
+        decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+    ) -> Option<U> {
+        #[cfg(wz_told_at_once)]
+        {
+            self.planned(decide)
+        }
+        #[cfg(not(wz_told_at_once))]
+        {
+            self.planned_whole(decide).map(|(decided, _)| decided)
+        }
     }
 
     /// Count a publish dropped before it reached a link (`transport-stats`): once, whatever the
@@ -22534,7 +22580,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The listener's callback the tables refuse, let go of once neither is held: the
         // declaration answers only why, so its answer carries no callback.
         let mut refused_call = None;
-        let declared = self.planned(|core, legs| -> Result<MatchId, Declined> {
+        let declared = self.planned_rows(|core, legs| -> Result<MatchId, Declined> {
             let on = match on {
                 MatchingOn::Key {
                     plane,
@@ -23586,7 +23632,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             known,
         );
         // A subscriber its own history's callback undeclared has no row left: it asks nothing.
-        self.planned(|core, legs| core.ask_liveliness_subscriber(handle, held_back, legs))
+        self.planned_rows(|core, legs| core.ask_liveliness_subscriber(handle, held_back, legs))
             .ok_or(DeclareRefusal::Entity(Declined::Closed))
     }
 }
@@ -24404,7 +24450,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_capi_port::RedeclareRefusal;
         // Every kind is a row of the one table of entities; a word no row writes names none, and
         // one of a session closed before names that session's close.
-        self.planned(|core, legs| core.reannounce(Self::told_row(core, row)?, legs))
+        self.planned_rows(|core, legs| core.reannounce(Self::told_row(core, row)?, legs))
             .unwrap_or(Err(RedeclareRefusal::Closed))
     }
 
@@ -24503,7 +24549,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
         let changed = self
-            .planned(|core, legs| -> Result<(), ChangeRefusal> {
+            .planned_rows(|core, legs| -> Result<(), ChangeRefusal> {
                 // The word names the row at its whole generation, which the row read off its low
                 // half above may not be.
                 tables(&core.app)

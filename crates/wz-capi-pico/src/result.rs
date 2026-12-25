@@ -557,10 +557,6 @@ mod tests {
         std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
-    fn zext_include() -> PathBuf {
-        wz_codegen_build::data_dir("crates/wz-capi-core/include")
-    }
-
     fn pico_include() -> PathBuf {
         wz_codegen_build::data_dir("vendor/zenoh-pico/include/zenoh-pico")
     }
@@ -765,7 +761,7 @@ mod tests {
     #[test]
     fn every_code_has_a_public_name() {
         let pico = pico_codes();
-        let errors = errors_table(&read(&zext_include().join("zext/errors.h")));
+        let errors = errors_table(&read(&crate::zext_headers::include().join("zext/errors.h")));
         let public = public_codes(&pico, &errors);
         let codes = crate_codes();
         assert!(
@@ -883,7 +879,7 @@ mod tests {
     /// a feature, or written in another domain's band.
     #[test]
     fn the_table_is_one_and_its_bands_hold() {
-        let header = read(&zext_include().join("zext/errors.h"));
+        let header = read(&crate::zext_headers::include().join("zext/errors.h"));
         let conditions: Vec<&str> = header
             .lines()
             .map(str::trim_start)
@@ -945,10 +941,10 @@ mod tests {
     #[test]
     fn the_codes_the_documentation_names_are_defined() {
         let pico = pico_codes();
-        let errors = errors_table(&read(&zext_include().join("zext/errors.h")));
+        let errors = errors_table(&read(&crate::zext_headers::include().join("zext/errors.h")));
         let public = public_codes(&pico, &errors);
-        let mut texts = std::vec![zext_include().join("zext.h")];
-        for entry in std::fs::read_dir(zext_include().join("zext")).unwrap() {
+        let mut texts = std::vec![crate::zext_headers::include().join("zext.h")];
+        for entry in std::fs::read_dir(crate::zext_headers::include().join("zext")).unwrap() {
             texts.push(entry.unwrap().path());
         }
         let mut named = 0;

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What the doors that name a session's links, or lend it the program's memory, answer, in one
-//! place: each door's codes as its declaration states them (`crates/wz-capi-core/include/zext/`),
+//! place: each door's codes as its declaration states them (`crates/wz-capi-port/include/zext/`),
 //! each beside the one condition it is stated under, and the refusal a call's own arguments
 //! require. A target says what it handed in and what has become of the session ([`Moment`]); whether
 //! the answer is one the header allows is judged here and nowhere else.
