@@ -97,6 +97,15 @@ when = "The UT puts a payload of 2000 bytes on a/b with congestion control block
 then = "No batch the implementation sends on the link is larger than 512 bytes, and the payload reaches the LT in Fragments."
 
 [[purpose]]
+id = "TP-BATCH-3"
+requirements = ["B-BATCH-3"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT writes one batch of a Frame, a second Frame, a KeepAlive and a third Frame, each Frame with a Push on a/b."
+then = "The UT indicates three samples, in the order of the Frames."
+
+[[purpose]]
 id = "TP-KA-1"
 requirements = ["B-KA-2", "B-KA-1"]
 configuration = "CF-UC-IUT-DIALS"
@@ -184,6 +193,42 @@ configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established whose InitAck states sequence numbers of 8 bits and whose OpenAck states the initial sequence number 127, and the UT has declared a subscriber on a/b."
 when = "The LT sends a reliable Frame of the sequence number 127 with a Push on a/b, then a Frame of the same channel of the sequence number 0 with another Push."
+then = "The UT indicates both samples, the first Frame's first."
+
+[[purpose]]
+id = "TP-SN-3"
+requirements = ["B-SN-1", "B-OPEN-6"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established whose InitAck states sequence numbers of 8 bits, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts on a/b with congestion control block, again and again, each time once the LT has read the Push of the put before."
+then = "The first Frame the LT reads on a channel is of the initial sequence number the OpenSyn states, which is 127 at most, and each one after it of the next number, 0 after 127."
+
+[[purpose]]
+id = "TP-SN-4"
+requirements = ["B-SN-2"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states sequence numbers of 8 bits, and the UT has declared a subscriber on a/b."
+when = "The LT sends Frames of the reliable channel, each with a Push on a/b, of a sequence number, of the one 63 after it, of the one 64 after that, of the one before the second, and of the one after the second."
+then = "The UT indicates the samples of the first, the second and the last Frame, and no other."
+
+[[purpose]]
+id = "TP-SN-5"
+requirements = ["B-SN-2", "B-FRAME-1"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Frame of the reliable channel and one of the best-effort channel, both of the initial sequence number, and one of the reliable channel of the next, each with a Push on a/b."
+then = "The UT indicates the sample of each Frame, in their order."
+
+[[purpose]]
+id = "TP-SN-6"
+requirements = ["B-SN-2", "B-SN-1", "B-OPEN-6"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states the frame sequence number resolution of the PICS (T-FSN-RES) and whose OpenAck states the largest number of it, and the UT has declared a subscriber on a/b."
+when = "The LT sends a reliable Frame of the largest sequence number with a Push on a/b, then a Frame of the same channel of the sequence number 0 with another Push."
 then = "The UT indicates both samples, the first Frame's first."
 
 [[purpose]]

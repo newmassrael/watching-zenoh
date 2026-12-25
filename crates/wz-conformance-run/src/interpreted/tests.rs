@@ -69,6 +69,8 @@ faults! {
     DeclaresUnmatched,
     /// Its InitSyn is of a peer.
     DialsAsPeer,
+    /// It takes nothing of the best-effort channel.
+    DropsBestEffort,
     /// It indicates no reply that is an error.
     DropsErrors,
     /// It drops a Fragment marked as the first of its message where one before it is missing.
@@ -124,6 +126,8 @@ faults! {
     KeepsUndeclared,
     /// It states its lease in seconds, which the protocol has as well.
     LeaseInSeconds,
+    /// It leaves what follows a KeepAlive in its batch.
+    LeavesAfterKeepAlive,
     /// It is done with a session its peer closed, and leaves the link.
     LeavesLink,
     /// It does not hold what its peer declared.
@@ -154,6 +158,12 @@ faults! {
     NeverEnds,
     /// The upper tester does not answer.
     NoUpperTester,
+    /// Its first Frame is not of the sequence number its OpenSyn states.
+    NumbersFromOther,
+    /// It goes on after the largest sequence number of 8 bits.
+    NumbersPastLast,
+    /// Its OpenSyn states an initial sequence number past the largest of 8 bits.
+    OpensPastLast,
     /// Its OpenSyn gives back another cookie.
     OtherCookie,
     /// Its OpenSyn states a lease the PICS does not.
@@ -166,10 +176,14 @@ faults! {
     PassesResolution,
     /// The next sequence number of a priority of its Join is past the resolution.
     PriorityPassesResolution,
+    /// It takes the first transport message of a batch and leaves the others.
+    ReadsFirstMessage,
     /// It refuses an optional extension it does not know.
     RefusesOptional,
     /// It gives every entity the id of its first.
     RepeatsId,
+    /// It gives every Frame the sequence number of its first.
+    RepeatsNumber,
     /// It gives every Request the id of its first.
     RepeatsRequestId,
     /// It sends a Push back on the face it came from.
@@ -202,16 +216,22 @@ faults! {
     StatesPriorities,
     /// It takes the sender of any Join as a member.
     TakesAnyMember,
+    /// It takes a Frame of every sequence number but the last one it took.
+    TakesBehind,
     /// It takes what the first write of a batch held for the whole batch.
     TakesFirstWrite,
     /// It takes what it had of a message its peer gave up.
     TakesGivenUp,
+    /// It takes a Frame half of the sequence numbers on from the last one.
+    TakesHalfOn,
     /// It gives a reply that comes after the end of its get.
     TakesLateReply,
     /// It steps over a mandatory extension it does not know.
     TakesMandatory,
     /// It takes an OpenSyn of another cookie than its InitAck's.
     TakesOtherCookie,
+    /// It takes no Frame more than a quarter of the sequence numbers on from the last one.
+    TakesQuarterOn,
     /// It takes a Frame of a sequence number it had.
     TakesRepeated,
     /// It opens over an InitAck wider than its InitSyn.
@@ -249,8 +269,10 @@ struct Implementation {
     entities: Vec<Entity>,
     /// The key expression of each subscriber it made before its peer opened the session.
     before: Vec<String>,
-    /// The sequence number of the last Frame or Fragment it sent.
+    /// The sequence number of the next Frame or Fragment it sends.
     numbered: u8,
+    /// The largest sequence number of its session.
+    largest: u64,
     /// The largest batch its peer takes.
     peer_takes: usize,
     /// The key expression its peer declared, after its id.
@@ -261,7 +283,7 @@ struct Implementation {
     gets: Vec<Get>,
     /// The sequence number of the last Frame or Fragment it took on each channel, the best-effort
     /// one and the reliable one.
-    taken: [u8; 2],
+    taken: [u64; 2],
     /// The bytes of the Fragments of a message that has not ended, on each channel.
     fragments: [Vec<u8>; 2],
     /// The key expression and the payload of the last put, not sent yet, of one that closes over it.
@@ -357,12 +379,27 @@ impl Implementation {
         self.answers(now, "indication", &[&octets]);
     }
 
+    /// The sequence number of what it sends now, as its octets.
+    fn number(&mut self) -> Vec<u8> {
+        let number = self.numbered;
+        self.numbered = match self.fault {
+            Fault::RepeatsNumber => number,
+            Fault::NumbersPastLast => number + 1,
+            _ => (number + 1) & 0x7f,
+        };
+        match number {
+            0..0x80 => vec![number],
+            // Past the largest of 8 bits, as the integer it is.
+            _ => vec![number, 1],
+        }
+    }
+
     /// Sends `messages` in a Frame, or in Fragments where its peer takes no batch that large.
     fn frames(&mut self, now: Instant, messages: &[u8]) {
         let head = 2;
         if head + messages.len() <= self.peer_takes || self.fault == Fault::IgnoresSize {
-            self.numbered += 1;
-            return self.puts(now, &[&[0x25, self.numbered], messages].concat());
+            let number = self.number();
+            return self.puts(now, &[&[0x25], &number[..], messages].concat());
         }
         let wider = usize::from(self.fault == Fault::WidensFragments);
         let mut parts: Vec<&[u8]> = messages.chunks(self.peer_takes - head + wider).collect();
@@ -370,9 +407,9 @@ impl Implementation {
             parts.pop();
         }
         for (at, part) in parts.iter().enumerate() {
-            self.numbered += 1;
+            let number = self.number();
             let more = if at + 1 < parts.len() { 0x40 } else { 0 };
-            self.puts(now, &[&[0x26 | more, self.numbered], *part].concat());
+            self.puts(now, &[&[0x26 | more], &number[..], part].concat());
         }
     }
 
@@ -517,15 +554,23 @@ impl Implementation {
         }
     }
 
-    /// Takes the Fragment `message` of the channel `channel`, which `follows` the last one there.
-    fn takes_fragment(&mut self, message: &[u8], channel: usize, follows: bool, now: Instant) {
+    /// Takes the Fragment of the header `header` and the channel `channel`, which `follows` the last
+    /// one there: `carried` is what stands after its sequence number.
+    fn takes_fragment(
+        &mut self,
+        header: u8,
+        carried: &[u8],
+        channel: usize,
+        follows: bool,
+        now: Instant,
+    ) {
         const MORE: u8 = 0x40;
         const EXTENDED: u8 = 0x80;
         const FIRST: u8 = 0x02;
         const DROP: u8 = 0x03;
-        let (marker, bytes) = match message[0] & EXTENDED {
-            0 => (None, &message[2..]),
-            _ => (Some(message[2]), &message[3..]),
+        let (marker, bytes) = match header & EXTENDED {
+            0 => (None, carried),
+            _ => (Some(carried[0]), &carried[1..]),
         };
         let channel = match self.fault {
             Fault::SharesFragments => 0,
@@ -550,7 +595,7 @@ impl Implementation {
             }
             Some(other) => panic!("{other} is no marker of a Fragment"),
         }
-        let ends = message[0] & MORE == 0;
+        let ends = header & MORE == 0;
         if !ends || self.fault != Fault::CutsFragments {
             held.extend_from_slice(bytes);
         }
@@ -560,15 +605,22 @@ impl Implementation {
         }
     }
 
-    /// Whether the sequence number `number` comes after `last`, as it holds: both are of one byte,
-    /// so what a wider resolution than 8 bits has beyond 127 is not seen here.
-    fn comes_after(&self, number: u8, last: u8) -> bool {
+    /// Whether the sequence number `number` comes after `last`, as it holds.
+    fn comes_after(&self, number: u64, last: u64) -> bool {
         let further = number.wrapping_sub(last);
+        let on = further & self.largest;
+        let half = self.largest / 2 + 1;
         match self.fault {
             Fault::TakesRepeated => true,
+            Fault::TakesBehind => on != 0,
             Fault::NeverBeginsAgain => number > last,
-            Fault::CountsEveryBit => (1..0x80).contains(&further),
-            _ => (1..0x40).contains(&(further & 0x7f)),
+            // What it holds for the largest number is the largest of one bit more.
+            Fault::CountsEveryBit => {
+                (1..=self.largest).contains(&(further & (self.largest << 1 | 1)))
+            }
+            Fault::TakesHalfOn => (1..=half).contains(&on),
+            Fault::TakesQuarterOn => (1..=half / 2).contains(&on),
+            _ => (1..half).contains(&on),
         }
     }
 
@@ -1048,6 +1100,48 @@ impl Implementation {
         }
     }
 
+    /// The octets of the first transport message of `batch`, which stands before others only where it
+    /// is a KeepAlive or a Frame of Pushes.
+    fn length_of_message(batch: &[u8]) -> usize {
+        const KEEP_ALIVE: u8 = 0x04;
+        const FRAME: u8 = 0x05;
+        const PUSH: u8 = 0x1d;
+        if batch[0] == KEEP_ALIVE {
+            return 1;
+        }
+        if batch[0] & 0x1f != FRAME {
+            return batch.len();
+        }
+        let first = batch.len() - read_number(&batch[1..]).1.len();
+        let mut at = first;
+        while batch.get(at).is_some_and(|header| header & 0x1f == PUSH) {
+            at += Self::length_of_push(&batch[at..]);
+        }
+        if at == first {
+            batch.len()
+        } else {
+            at
+        }
+    }
+
+    fn receives_batch(&mut self, batch: &[u8], now: Instant) {
+        const KEEP_ALIVE: u8 = 0x04;
+        let mut rest = batch;
+        while !rest.is_empty() {
+            let (message, after) = rest.split_at(Self::length_of_message(rest));
+            self.receives(message, now);
+            let leaves = match self.fault {
+                Fault::ReadsFirstMessage => true,
+                Fault::LeavesAfterKeepAlive => message[0] == KEEP_ALIVE,
+                _ => false,
+            };
+            if leaves {
+                return;
+            }
+            rest = after;
+        }
+    }
+
     fn receives(&mut self, message: &[u8], now: Instant) {
         if self.listens {
             return self.accepts(message, now);
@@ -1079,7 +1173,8 @@ impl Implementation {
             _ if message[0] & 0x3f == OPEN_ACK => {
                 self.handle = 1;
                 // The lease is of one byte, and the first number is the one after `taken`.
-                self.taken = [message[2].wrapping_sub(1) & 0x7f; 2];
+                let (first, _) = read_number(&message[2..]);
+                self.taken = [first.wrapping_sub(1) & self.largest; 2];
                 self.confirms_made(now, 1, 1);
                 return match self.fault {
                     Fault::KeepsNothing => {}
@@ -1090,19 +1185,21 @@ impl Implementation {
             of @ (FRAME | FRAGMENT) => {
                 let channel = match message[0] & RELIABLE {
                     _ if self.fault == Fault::SharesNumbers => 0,
+                    0 if self.fault == Fault::DropsBestEffort => return,
                     0 => 0,
                     _ => 1,
                 };
-                let last = std::mem::replace(&mut self.taken[channel], message[1]);
-                if !self.comes_after(message[1], last) {
+                let (number, carried) = read_number(&message[1..]);
+                let last = std::mem::replace(&mut self.taken[channel], number);
+                if !self.comes_after(number, last) {
                     self.taken[channel] = last;
                 } else if of == FRAGMENT {
-                    let follows = message[1] == (last + 1) & 0x7f;
-                    self.takes_fragment(message, channel, follows, now);
+                    let follows = number == (last + 1) & self.largest;
+                    self.takes_fragment(message[0], carried, channel, follows, now);
                 } else if self.first_write.is_some() {
-                    self.takes_two(&message[2..], now);
+                    self.takes_two(carried, now);
                 } else {
-                    self.takes(&message[2..], now);
+                    self.takes(carried, now);
                 }
                 return;
             }
@@ -1113,6 +1210,11 @@ impl Implementation {
         let resolution = message[zid];
         let cookie = zid + 4;
         self.peer_takes = usize::from(u16::from_le_bytes([message[zid + 1], message[zid + 2]]));
+        self.largest = (1 << [7, 14, 28, 63][usize::from(resolution & 0x03)]) - 1;
+        if self.largest == 0x7f {
+            // Near the largest, so that a few Frames pass it.
+            self.numbered = 120;
+        }
         assert_eq!(usize::from(message[cookie - 1]), COOKIE);
         let extension = message.get(cookie + COOKIE);
         let wider = resolution & 0x03 > SIZES[0] & 0x03 || resolution >> 2 > SIZES[0] >> 2;
@@ -1128,14 +1230,32 @@ impl Implementation {
         if self.fault == Fault::OtherCookie {
             cookie[0] ^= 1;
         }
-        // 10000 in milliseconds, 10 in seconds, 3 in milliseconds; then the sequence number.
+        // 10000 in milliseconds, 10 in seconds, 3 in milliseconds.
         let open: &[u8] = match self.fault {
-            Fault::LeaseInSeconds => &[0x42, 0x0a, 0x05],
-            Fault::OtherLease => &[0x02, 0x03, 0x05],
-            _ => &[0x02, 0x90, 0x4e, 0x05],
+            Fault::LeaseInSeconds => &[0x42, 0x0a],
+            Fault::OtherLease => &[0x02, 0x03],
+            _ => &[0x02, 0x90, 0x4e],
         };
-        self.puts(now, &[open, &[COOKIE as u8], &cookie].concat());
+        let first: &[u8] = match self.fault {
+            Fault::OpensPastLast => &[self.numbered | 0x80, 1],
+            _ => &[self.numbered],
+        };
+        self.puts(now, &[open, first, &[COOKIE as u8], &cookie].concat());
+        if self.fault == Fault::NumbersFromOther {
+            self.numbered += 1;
+        }
     }
+}
+
+/// The variable-length integer of at most 63 bits that begins `octets`, and what follows it.
+fn read_number(octets: &[u8]) -> (u64, &[u8]) {
+    let last = octets.iter().position(|octet| octet & 0x80 == 0).unwrap();
+    let (number, rest) = octets.split_at(last + 1);
+    let value = number
+        .iter()
+        .rev()
+        .fold(0, |value, octet| value << 7 | u64::from(octet & 0x7f));
+    (value, rest)
 }
 
 /// The text of fewer than 24 bytes that begins `octets`, in CBOR.
@@ -1180,7 +1300,7 @@ impl SystemAdapter for Implementation {
         };
         match system_port {
             "ut" => self.told(octets, now),
-            "link" => self.receives(&octets[2..], now),
+            "link" => self.receives_batch(&octets[2..], now),
             other => panic!("{other} is no port of the case"),
         }
     }
@@ -1239,7 +1359,8 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         listens: false,
         entities: Vec::new(),
         before: Vec::new(),
-        numbered: 0,
+        numbered: 5,
+        largest: 0,
         peer_takes: 0,
         declared: None,
         queries: Vec::new(),

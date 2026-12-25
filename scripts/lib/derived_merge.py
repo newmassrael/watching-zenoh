@@ -296,7 +296,7 @@ ARM_READS = {
     "--check": ("bx.toml", "mnemosyne.toml", ".gitattributes", ".gitmodules", ".githooks/**", "scripts/**",
                 "configs/**", "deploy/**", "vendor/zenoh-pico", "crates/wz-capi-core/src/lib.rs",
                 "crates/wz-capi-pico/src/lib.rs", "crates/wz-session-core/src/static_key_ids/fixture.json",
-                "crates/wz-zenoh/Cargo.toml", "crates/wz-zenoh/DEFAULT_CONFIG.json5"),
+                "crates/*/Cargo.toml", "crates/wz-zenoh/DEFAULT_CONFIG.json5"),
 }
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
