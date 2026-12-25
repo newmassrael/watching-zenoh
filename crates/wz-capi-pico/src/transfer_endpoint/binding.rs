@@ -30,7 +30,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use wz_app_frame::transfer_endpoint::Outcome;
 use wz_app_frame::transfer_message::{Class, To};
-use wz_host_sync::Mutex;
+use wz_host_sync::ThreadsMutex;
 use wz_session_core::sentence;
 
 use super::codes::{ZResult, INVALID, NULL, OK, UNSUPPORTED};
@@ -115,10 +115,10 @@ impl Times {
 struct Shared {
     /// The endpoint's state, null once the binding is undone: a callback that comes after finds
     /// nothing to hand on. Locked before the state, never after it.
-    endpoint: Mutex<*const Mutex<State>>,
+    endpoint: ThreadsMutex<*const ThreadsMutex<State>>,
     /// The area the drive copies a sample into before it puts it, and the lock that makes one
     /// drive at a time.
-    out: Mutex<Vec<u8>>,
+    out: ThreadsMutex<Vec<u8>>,
     times: Times,
     /// The session's loan, as a C program copies the struct its header declares.
     session: z_loaned_session_t,
@@ -220,7 +220,7 @@ impl Binding for Option<Bound> {
 
 /// Undo the binding of the endpoint behind `state`, if it is bound: called before the endpoint
 /// is let go.
-pub(super) fn unbind(state: &Mutex<State>) {
+pub(super) fn unbind(state: &ThreadsMutex<State>) {
     let bound = locked(state).bound.take();
     drop(bound);
 }
@@ -377,8 +377,8 @@ pub(super) unsafe fn bind(
         }
         let sample_bytes = locked(state).endpoint.sample_bytes();
         let shared = Arc::new(Shared {
-            endpoint: Mutex::new(core::ptr::from_ref(state)),
-            out: Mutex::new(vec![0; sample_bytes]),
+            endpoint: ThreadsMutex::for_threads(core::ptr::from_ref(state)),
+            out: ThreadsMutex::for_threads(vec![0; sample_bytes]),
             times: Times::of(clock),
             session: core::ptr::read(session),
             keys: views,

@@ -198,8 +198,8 @@ pub(crate) unsafe fn take_receiver(receiver: *mut zext_moved_e2e_receiver_t) -> 
     if raw.is_null() {
         return None;
     }
-    let held: crate::e2e::Mutex<Receiver> =
-        *alloc::boxed::Box::from_raw(raw.cast::<crate::e2e::Mutex<Receiver>>());
+    let held: crate::e2e::ThreadsMutex<Receiver> =
+        *alloc::boxed::Box::from_raw(raw.cast::<crate::e2e::ThreadsMutex<Receiver>>());
     Some(crate::e2e::unlocked(held))
 }
 

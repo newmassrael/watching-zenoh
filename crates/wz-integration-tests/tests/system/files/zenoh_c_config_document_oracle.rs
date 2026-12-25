@@ -283,8 +283,8 @@ const LADDER: &[&str] = &[
     "true",
     "false",
     "1234",
-    "\"224.0.0.224:7446\"",
-    "[\"tcp/127.0.0.1:17447\"]",
+    "\"224.0.0.224:0\"",
+    "[\"tcp/127.0.0.1:0\"]",
     "\"wz-witness\"",
 ];
 
@@ -1119,7 +1119,7 @@ fn a_refused_config_document_names_the_member_that_was_refused() {
     let dir = tempfile::tempdir().expect("tempdir for the compiled probes");
     let [wz, reference] = build_arms(&include, dir.path());
 
-    let planted = r#"{"scouting": {"timeout": 3000}, "mode": "not-a-mode", "connect": {"endpoints": ["tcp/127.0.0.1:17447"]}}"#;
+    let planted = r#"{"scouting": {"timeout": 3000}, "mode": "not-a-mode", "connect": {"endpoints": ["tcp/127.0.0.1:0"]}}"#;
     let file = dir.path().join("planted.json5");
     std::fs::write(&file, planted).expect("write the planted document");
     let whole = reference.run(&["read", file.to_str().expect("utf-8 path")]);
@@ -1218,16 +1218,16 @@ fn a_config_get_answers_the_default_of_what_the_config_does_not_state() {
         &[],
         &[
             r#"mode="peer""#,
-            r#"connect/endpoints=["tcp/127.0.0.1:17447"]"#,
+            r#"connect/endpoints=["tcp/127.0.0.1:0"]"#,
             "scouting/timeout=1234",
-            r#"scouting/multicast/address="224.0.0.224:7446""#,
+            r#"scouting/multicast/address="224.0.0.224:0""#,
         ],
         // An object stated whole leaves the members it does not name at their defaults.
         &[r#"scouting={"multicast":{"enabled":false}}"#],
         // A value by the node's role is one value: what it states replaces the default whole.
         &[
-            r#"listen/endpoints={"router":["tcp/127.0.0.1:17448"]}"#,
-            r#"connect/endpoints={"peer":["tcp/127.0.0.1:17449"]}"#,
+            r#"listen/endpoints={"router":["tcp/127.0.0.2:0"]}"#,
+            r#"connect/endpoints={"peer":["tcp/127.0.0.3:0"]}"#,
             r#"connect/timeout_ms={"router":5,"peer":-1}"#,
         ],
         // A section stated with no member keeps its defaults; a value by role holds no role.
