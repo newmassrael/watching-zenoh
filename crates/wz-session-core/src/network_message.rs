@@ -5760,12 +5760,12 @@ mod record_walk_tests {
             }
         }
 
-        /// A consumer is asked once the read of a Request has returned, and of a reply's and its end's
-        /// where the build hands them past their read, of no other record, and told
-        /// whether it was read: one that leaves it ends the pull behind it, a record left or not, and
-        /// a Request that does not decode ends the pull with its error whatever the consumer
-        /// answers. Turned red by a pull that reads on behind a Request left, or that asks of a
-        /// record of another kind.
+        /// A consumer is asked once the read of a Request has returned, and of a reply's and its
+        /// end's where the build hands them past their read, of no other record, and told whether it
+        /// was read: one that leaves it ends the pull behind it, a record left or not, and a Request
+        /// that does not decode ends the pull with its error whatever the consumer answers. Turned
+        /// red by a pull that reads on behind a Request left, by one that asks of a record of
+        /// another kind, and by one that passes over a reply or its end (`is_reply`).
         #[cfg(all(feature = "request-query", feature = "rx-request"))]
         #[test]
         fn a_consumer_that_leaves_a_request_ends_the_pull_behind_it() {
@@ -5809,9 +5809,21 @@ mod record_walk_tests {
                     3,
                     crate::sample::QosLevel::DEFAULT,
                 ));
-                let payload = [end.clone(), subscriber(8)].concat();
-                for (leaves, answer) in [(true, (end.len(), true)), (false, (payload.len(), false))]
+                let reply = crate::response_build::ResponseReplyBuilder::new(
+                    3,
+                    crate::wire_key::WireKey::literal("q/1").expect("a literal key"),
+                    b"v",
+                )
+                .build()
+                .expect("build")
+                .try_as_borrowed()
+                .expect("a view")
+                .encode_to_vec();
+                for (one, leaves) in [(&reply, true), (&reply, false), (&end, true), (&end, false)]
                 {
+                    let payload = [one.clone(), subscriber(8)].concat();
+                    let ends = if leaves { one.len() } else { payload.len() };
+                    let answer = (ends, leaves);
                     let mut each = Leaves {
                         leaves,
                         read: Vec::new(),
@@ -5822,7 +5834,7 @@ mod record_walk_tests {
                         &mut each,
                     );
                     assert_eq!(read.ok(), Some(answer), "leaves {leaves}");
-                    assert_eq!(each.read, vec![(true, false)], "of the end alone");
+                    assert_eq!(each.read, vec![(true, false)], "of what answers alone");
                 }
             }
             let mut each = Leaves {
