@@ -578,7 +578,7 @@ impl PublisherState {
         match self.engine.publish_filtered(
             self.filter,
             payload,
-            FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::NONE),
+            FilteredWrite::Bare(facts, wz_session_core::publish_options::WriteOwn::NONE),
         ) {
             FilteredPut::Sent(sent) => Some(sent),
             // A lifted filter holds nothing back: one that answers so went with its session.
