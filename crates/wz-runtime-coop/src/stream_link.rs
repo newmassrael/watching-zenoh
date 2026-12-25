@@ -2846,7 +2846,7 @@ struct RxHalf<C: CellFlag> {
     /// the unit, or another lies whole behind it for a session that reads on. `spent` and `held`
     /// count that place's bytes then, as the buffer holds nothing where a place is read.
     #[cfg(feature = "placed-reads")]
-    place: Cell<Option<HeldPlace>>,
+    place: Cell<Option<UnitPlace>>,
     /// Whether the stream holds its input in places of its own, read there
     /// (`StreamSocket::holds_its_input`, asked where the link is made).
     #[cfg(feature = "placed-reads")]
@@ -2859,12 +2859,12 @@ struct RxHalf<C: CellFlag> {
 /// Where a place of a stream's own starts that its link holds (`RxHalf::place`).
 #[cfg(feature = "placed-reads")]
 #[derive(Clone, Copy)]
-struct HeldPlace(NonNull<u8>);
+struct UnitPlace(NonNull<u8>);
 
 // SAFETY: the bytes are reached by the receive of the link that holds them alone
 // (`HeldInput::over`), one receive at a time, on whichever thread it is made.
 #[cfg(feature = "placed-reads")]
-unsafe impl Send for HeldPlace {}
+unsafe impl Send for UnitPlace {}
 
 /// `bytes` as `RxHalf::len` counts them.
 fn rx_len_word(bytes: usize) -> u32 {
@@ -4159,7 +4159,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     self.rx.held.set(held);
                     self.rx
                         .place
-                        .set(Some(HeldPlace(NonNull::from(bytes).cast())));
+                        .set(Some(UnitPlace(NonNull::from(bytes).cast())));
                     self.rx.out.set(true);
                     return Some(unit);
                 }
@@ -4294,7 +4294,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 if over {
                     self.stream_socket().let_go_input(start);
                 } else {
-                    self.rx.place.set(place.map(HeldPlace));
+                    self.rx.place.set(place.map(UnitPlace));
                 }
             }
         } else if reading.buf.is_pooled() {
