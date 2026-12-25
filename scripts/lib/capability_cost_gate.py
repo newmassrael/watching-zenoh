@@ -270,6 +270,7 @@ import pico_windows_package  # noqa: E402  (the Windows lane, whose cases share 
 import wz_package  # noqa: E402  (the packaging entry: how a package file is made from its build)
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 import stack_frame_gate  # noqa: E402  (the one reader of a function's prologue frame)
+import symbol_listing  # noqa: E402  (the one listing of a library's symbols by their names)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of the ceiling table's rows)
     DEBT_PLACEHOLDER, HOST_CEILING, HOST_CEILING_SCHEMA, RATIO_TOLERANCE, TARGET_BUDGET, TARGET_RATCHET,
     TARGET_WIN, ceil_ratio, ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling, load_ceiling,
@@ -3216,9 +3217,7 @@ def build(case: Case, env: Mapping[str, str], prefixes: build_normalization.Pref
     moved = wz_package.strip_debug(plan.lib, lib, None, strip_tool())
     size_out = subprocess.run(["size", str(lib)], capture_output=True, text=True, check=True).stdout
     text = int(size_out.splitlines()[1].split()[0])
-    names = subprocess.run(
-        ["nm", "-C", "--defined-only", str(lib)], capture_output=True, text=True, check=True
-    ).stdout.splitlines()
+    names = symbol_listing.defined(lib).splitlines()
     symbols = [line.split(" ", 2)[2] for line in names if line.count(" ") >= 2]
     dynamic = subprocess.run(
         ["nm", "-D", "--defined-only", str(lib)], capture_output=True, text=True, check=True
@@ -4219,9 +4218,7 @@ def cmd_one_body(only: list[str]) -> int:
                   f"(--measure {case_id})", file=sys.stderr)
             rc = 1
             continue
-        listing = subprocess.run(["nm", "-S", "-C", "--defined-only", str(lib)],
-                                 capture_output=True, text=True, check=True).stdout
-        bodies = code_bodies(listing)
+        bodies = code_bodies(symbol_listing.defined(lib, "-S"))
         rows = duplicate_rows(bodies)
         print(f"  capability-cost: {case_id}: {sum(extra for _, _, extra in rows)} duplicate "
               f"instantiation bytes over {len(rows)} generic bodies; the largest:")
@@ -4289,9 +4286,7 @@ def cmd_symbols(case_id: str) -> int:
     if isinstance(built, int):
         return built
     got, lib = built
-    listing = subprocess.run(["nm", "-S", "-C", "--defined-only", str(lib)],
-                             capture_output=True, text=True, check=True).stdout
-    for line in symbol_lines(got.text, code_bodies(listing)):
+    for line in symbol_lines(got.text, code_bodies(symbol_listing.defined(lib, "-S"))):
         print(line)
     return 0
 
@@ -4353,8 +4348,8 @@ def body_dump(lib: pathlib.Path, body: Body) -> str:
 def cmd_frames(case_id: str, prefixes: list[str]) -> int:
     """Build the size case `case_id` (`built_case`) and print the prologue frame of each function
     of the library it measured whose demangled name begins with one of `prefixes`
-    (`frame_lines`). The library is read a body at a time, its symbols as `nm` streams them, so
-    the run holds the dump of one function and never the library's."""
+    (`frame_lines`). The library is dumped a body at a time, so the run holds the dump of one
+    function and never the library's."""
     host = host_triple().split("-", 1)[0]
     if host not in FRAME_HOSTS:
         print(f"  capability-cost: --frames reads the prologues of {' and '.join(FRAME_HOSTS)}, "
@@ -4364,11 +4359,10 @@ def cmd_frames(case_id: str, prefixes: list[str]) -> int:
     if isinstance(built, int):
         return built
     _, lib = built
-    with subprocess.Popen(["nm", "-S", "-C", "--defined-only", str(lib)],
-                          stdout=subprocess.PIPE, text=True) as nm:
-        named = named_bodies(nm.stdout or (), prefixes)
-    if nm.returncode != 0:
-        print(f"  capability-cost: nm {lib} exited {nm.returncode}", file=sys.stderr)
+    try:
+        named = named_bodies(symbol_listing.defined(lib, "-S").splitlines(), prefixes)
+    except subprocess.CalledProcessError as why:
+        print(f"  capability-cost: the symbols of {lib} were not read: {why}", file=sys.stderr)
         return 2
     lines, findings = frame_lines(prefixes, named, lambda body: dump_frame(body_dump(lib, body)))
     for line in lines:

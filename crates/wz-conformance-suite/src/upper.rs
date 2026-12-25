@@ -19,6 +19,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::answer::RUST_API;
 use crate::ats::{selection_of, AtsFile};
 use crate::structure::{Configuration, End, LinkKind, Purpose, Role, Structure};
 use crate::{
@@ -189,8 +190,9 @@ pub fn openings(configuration: &Configuration) -> Vec<String> {
     out
 }
 
-/// The PICS answers the suite has of the library of `tester`, in its default build; none where it
-/// has none.
+/// The PICS answers the suite has of the library of `tester`; none where it has none. A C library
+/// is answered in its default build, and the crate of the Rust API in the build its upper tester
+/// links, since a crate has none but its caller's.
 ///
 /// Refused: an answer file the suite has not, and answers that do not answer the proforma.
 pub fn pics_of(
@@ -202,7 +204,12 @@ pub fn pics_of(
     };
     if of.file == WZ_ANSWERS_FILE {
         let abi = of.abi.as_deref().unwrap_or_default();
-        let statement = Statement::defaults(&Catalogue::committed()?, abi);
+        let catalogue = Catalogue::committed()?;
+        let statement = if abi == RUST_API {
+            Statement::of_rust_upper_tester(&catalogue)?
+        } else {
+            Statement::defaults(&catalogue, abi)
+        };
         return answer(&suite.pics, &AnswerFile::committed_wz()?, &statement).map(Some);
     }
     let cited = CitedAnswers::committed()?;
@@ -639,6 +646,16 @@ mod tests {
         UPPER_TESTERS.replacen(from, to, 1)
     }
 
+    /// The file with the upper tester of wz's zenoh-c library not written.
+    fn with_one_unwritten() -> String {
+        let answers = r#"answers = { file = "answers/wz.toml", abi = "c" }"#;
+        let reads = r#"reads = ["zenoh-c", "c-api", "every"]"#;
+        edited(
+            &format!("{answers}\n{reads}"),
+            &format!("{answers}\nreads = []"),
+        )
+    }
+
     /// The one violation of the file with `from` made `to`.
     fn refused(from: &str, to: &str, needle: &str) {
         let found = violations(&edited(from, to));
@@ -748,15 +765,15 @@ mod tests {
             "TOKEN-DECLARE is refused (none), and the library's PICS answers say it has it",
         );
         refused(
-            r#""SESSION-OPEN router listen-on", said = { rust = "Ok""#,
-            &format!(r#""SESSION-OPEN router listen-on", said = {{ rust = "{no}""#),
+            r#""SESSION-OPEN router listen-on", said = { every = "Ok""#,
+            &format!(r#""SESSION-OPEN router listen-on", said = {{ every = "{no}""#),
             "zenoh: SESSION-OPEN router listen-on is refused (none)",
         );
     }
 
     #[test]
     fn a_tester_answers_as_the_first_kind_it_reads_that_a_row_has() {
-        let file = UpperTesterFile::committed().unwrap();
+        let file = UpperTesterFile::parse(&with_one_unwritten()).unwrap();
         let said = |tester, asks| {
             let tester = file.tester(tester).unwrap();
             let rows = file.rows_of(tester);
@@ -773,14 +790,14 @@ mod tests {
 
     #[test]
     fn a_request_is_done_refused_by_the_library_or_not_built() {
-        let file = UpperTesterFile::committed().unwrap();
+        let file = UpperTesterFile::parse(&with_one_unwritten()).unwrap();
         let of = |tester, asked| file.ability(file.tester(tester).unwrap(), asked);
         assert_eq!(of("zenoh", "SESSION-ZID"), Ability::Does(vec![]));
         assert_eq!(
             of("zenoh-pico-integration", "PUBLISHER-DELETE"),
             Ability::Does(vec![(
                 "PUBLISHER-DELETE attachment",
-                "attachment: the pico API deletes with none"
+                "attachment: the C API deletes with none"
             )])
         );
         assert_eq!(
@@ -825,8 +842,18 @@ mod tests {
             Standing::Unselected(vec!["T-ROLE-ROUTER".into()])
         );
         assert_eq!(
-            standing_of(&count, "TP-REQ-1", "wz-zenoh"),
+            standing_of(&count, "TP-REQ-1", "zenoh-pico-reference"),
             Standing::Unanswered
+        );
+        assert_eq!(standing_of(&count, "TP-REQ-1", "wz-zenoh"), Standing::Runs);
+        assert_eq!(
+            standing_of(&count, "TP-ROUTE-1", "wz-zenoh"),
+            Standing::Runs
+        );
+        assert_eq!(
+            standing_of(&count, "TP-JOIN-1", "wz-zenoh"),
+            Standing::Unselected(vec!["T-MCAST".into()]),
+            "the build the upper tester links has no multicast link"
         );
         let mute = count_of(&edited(
             r#"    { asks = "GET target consolidation query-timeout payload", said = { every = "Ok" } },
@@ -847,7 +874,7 @@ mod tests {
 
     #[test]
     fn what_holds_back_most_purposes_is_owed_first() {
-        let count = Count::committed().unwrap();
+        let count = count_of(&with_one_unwritten());
         let owed = count.owed().unwrap();
         assert!(owed
             .windows(2)

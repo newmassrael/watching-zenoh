@@ -26,7 +26,7 @@
 use crate::keyexpr_match::KeyFacts;
 use crate::query_mode::QueryTarget;
 use crate::query_sink::QueryRef;
-use crate::sample::{QosLevel, SourceInfo};
+use crate::sample::{QosLevel, SourceRef};
 use crate::session_tables::PinPlace;
 use crate::wire_id::RequestId;
 
@@ -93,7 +93,7 @@ pub struct PinnedQuery<'q> {
 pub struct AskedQuery<'f> {
     pub(super) parameters: Option<&'f [u8]>,
     pub(super) attachment: Option<&'f [u8]>,
-    pub(super) source_info: Option<SourceInfo>,
+    pub(super) source_info: Option<SourceRef<'f>>,
     /// The value's payload and its encoding's parts, where they lie: the frame, or the room of a
     /// value read out of shared memory. None in a build with no heap, which projects no query's
     /// value (its encoding is an owned hint).
@@ -158,7 +158,7 @@ impl PinnedQuery<'_> {
                 .plain_value
                 .map(|parts| (parts.packed_id, parts.schema)),
             attachment: asked.attachment,
-            source_info: asked.source_info.as_ref(),
+            source_info: asked.source_info,
             is_local: self.is_own(),
             requester: self.requester,
             #[cfg(feature = "alloc")]
@@ -389,7 +389,7 @@ impl QueryAsk<'_> {
                     }
                 }),
                 attachment: carried.attachment,
-                source_info: carried.source_info.cloned(),
+                source_info: carried.source_info,
                 plain_value: carried
                     .value
                     .map(|(encoding, payload)| crate::encoding::ValueParts {

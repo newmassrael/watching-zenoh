@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The upper tester program of the pico API (`c/ut_pico.c`) read by the host C compiler as the
+//! The upper tester program of the C API (`c/upper_tester.c`) read by the host C compiler as the
 //! program of a build it tests is: against zenoh-pico's own headers, under the config.h
 //! `wz_config.py --pico-config-h` renders for that build of wz's pico library, and this crate's
 //! header, with every warning an error. Linking it against the library under test and this
@@ -44,10 +44,10 @@ fn compiled(config_h: &[&str], scratch: &Path) -> Result<(), String> {
             "crates/wz-conformance-ut-c/include",
         ))
         .arg(wz_codegen_build::data(
-            "crates/wz-conformance-ut-c/c/ut_pico.c",
+            "crates/wz-conformance-ut-c/c/upper_tester.c",
         ))
         .arg("-o")
-        .arg(scratch.join("ut_pico.o"))
+        .arg(scratch.join("upper_tester.o"))
         .output()
         .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));
     if done.status.success() {
@@ -67,7 +67,7 @@ fn compiled(config_h: &[&str], scratch: &Path) -> Result<(), String> {
 fn the_pico_program_compiles_for_the_default_build() {
     let scratch = wz_codegen_build::ScratchDir::new("wz-ut-pico-default");
     if let Err(said) = compiled(&[""], scratch.path()) {
-        panic!("c/ut_pico.c does not compile for the default build:\n{said}");
+        panic!("c/upper_tester.c does not compile for the default build:\n{said}");
     }
 }
 
@@ -82,6 +82,6 @@ fn the_pico_program_compiles_for_the_default_build() {
 fn the_pico_program_compiles_for_a_build_of_no_feature_asked() {
     let scratch = wz_codegen_build::ScratchDir::new("wz-ut-pico-bare");
     if let Err(said) = compiled(&["--engine", "coop", ""], scratch.path()) {
-        panic!("c/ut_pico.c does not compile for a build of no feature asked:\n{said}");
+        panic!("c/upper_tester.c does not compile for a build of no feature asked:\n{said}");
     }
 }

@@ -2522,3 +2522,15 @@ change = "If6c62089a6c4ddf32d46b6b910531b9d402d2b59"
 [[landed]]
 step = "SD-1"
 change = "I6cbb57987c0e4e58c175996749bd22e00b0eb5b7"
+
+[[landed]]
+step = "ST-RX3-7"
+change = "Id4d492d474bd33060c172324ab9a0476da708b1a"
+
+[[landed]]
+step = "LC-K7"
+change = "I1becda0d5d795d0128a9428551efbba33f007a3e"
+
+[[landed]]
+step = "rxs-S3"
+change = "I23dd0546fd6518208cb772ab68248972e0a4c318"
