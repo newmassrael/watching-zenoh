@@ -137,6 +137,10 @@
   <sce:execute test-case="TpReq6" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-queryable)"/>
   <sce:execute test-case="TpReq7" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link, n-queryable)"/>
   <sce:execute test-case="TpInt1" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link)"/>
+  <sce:execute test-case="TpInt2" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link, n-token)"/>
+  <sce:execute test-case="TpInt3" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link)"/>
+  <sce:execute test-case="TpInt4" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link)"/>
+  <sce:execute test-case="TpInt5" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link)"/>
   <sce:execute test-case="TpKe1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpRoute1" guard="60s" requires="all(t-role-router, t-unicast, t-acceptor, t-stream-link)"/>
   <sce:execute test-case="TpRoute2" guard="60s" requires="all(t-role-router, t-unicast, t-acceptor, t-stream-link)"/>
