@@ -1,0 +1,6 @@
+# The open's instruction count is no verdict of a landing until it is counted by events.
+[[inventory_add]]
+id = "debt-counts-open-op-follows-the-scheduler"
+status = "active"
+reason = '''OPEN: the cell open/op of the after-landing instruction counts (check set postsubmit-counts, unit counts-mt) rises and falls with how often the threads of an open waited, which is the host's scheduling and not the library's code. Two pairs of runs read about 1 % of difference spread over every function alike, with 2.18 against 2.22 and 2.44 against 2.24 waits an open. Two causes: an open's session was closed before its read task's first turn in some opens and after it in others, and inside the handshake an answer that is there before the wait is read without one. So a red of open/op is laid at no landing; the ratchet's rows, its tolerance and its verdict are unchanged. OWNER: the CI lane. The repair is the count by events: the peer's answers are released one at a time when a named thread waits, the call, the time until the session stands and the close are cells of their own, and the waits are judged as whole numbers. REPAID WHEN ten runs of one commit read those cells and their waits the same to the character, two runs that differ being red themselves.'''
+source = "scripts/lib/perf_landings.py, The counts"
