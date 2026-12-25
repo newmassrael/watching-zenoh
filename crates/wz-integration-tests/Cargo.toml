@@ -325,6 +325,7 @@ sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime" }
 # The conformance suite's upper tester of zenoh's C API, on upstream's own libraries and on wz's
 # (tests/system/files/conformance_upper_tester_on_{pico,zenoh_c}.rs). Test-only crates.
 wz-conformance-suite = { path = "../wz-conformance-suite" }
+wz-conformance-run = { path = "../wz-conformance-run" }
 wz-conformance-ut = { path = "../wz-conformance-ut" }
 wz-conformance-ut-c = { path = "../wz-conformance-ut-c" }
 # The buffers, the reader and the auth segment those SHM interop witnesses publish and read

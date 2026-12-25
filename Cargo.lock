@@ -5204,6 +5204,7 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-command-seal",
+ "wz-conformance-run",
  "wz-conformance-suite",
  "wz-conformance-ut",
  "wz-conformance-ut-c",
