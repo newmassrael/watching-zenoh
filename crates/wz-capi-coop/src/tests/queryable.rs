@@ -2422,6 +2422,10 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
                 base.with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(id),
+                    // The batch what the test sends is sized by, so each of its messages leaves
+                    // in one frame: a chain of fragments waits for room in its send, and no read
+                    // stops for what is not owed.
+                    batch_size: BATCH as u16,
                     tx_queue: TxQueueConf {
                         wait_before_close_us: WAIT_MS * 1000,
                         expiry_keeps_session: false,
