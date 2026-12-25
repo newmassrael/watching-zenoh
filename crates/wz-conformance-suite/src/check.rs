@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::answer::RUST_API;
 use crate::selection::{is_item_id, Selection};
 use crate::{
     AnswerFile, AnswerKind, Aspect, Catalogue, CitedAnswers, Class, Layer, PicsItem, PixitKind,
@@ -40,8 +41,9 @@ const CODEC: &str = "commons/zenoh-codec/";
 const KEYEXPR: &str = "commons/zenoh-keyexpr/";
 const API: &str = "zenoh/src/api/";
 
-/// The ABIs whose libraries carry their statement's digest, so whose PICS can be read from it.
-const ANSWERED_ABIS: &[&str] = &["pico", "c"];
+/// The ABIs a wz build is answered for: the two whose libraries carry their statement's digest, and
+/// zenoh's Rust API, whose build is stated by its crate's features.
+const ANSWERED_ABIS: &[&str] = &["pico", "c", RUST_API];
 
 /// The longest needle the upstream citation gate admits.
 const NEEDLE_MAX: usize = 200;
@@ -482,8 +484,9 @@ fn check_pixit(suite: &Suite, out: &mut Vec<String>) {
 
 /// Every violation of an answer file against the PICS proforma and the build declaration's
 /// catalogue: each row answers an item of the proforma in exactly one way, with a capability
-/// the ABI exports, a limit or policy the declaration has, or a fixed answer the item admits,
-/// and each item is answered exactly once for each ABI that carries a statement.
+/// the ABI exports (for the Rust API, a feature of its crate), a limit or policy the declaration
+/// has, or a fixed answer the item admits, and each item is answered exactly once for each ABI a
+/// wz build is answered for.
 pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue) -> Vec<String> {
     let mut out = Vec::new();
     if answers.format != ANSWERS_FORMAT || answers.format_version != FORMAT_VERSION {
@@ -497,7 +500,7 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
         let at = format!("answers {} {}", row.abi, row.item);
         if !ANSWERED_ABIS.contains(&row.abi.as_str()) {
             out.push(format!(
-                "{at}: {} is not an ABI whose library carries its statement (pico, c)",
+                "{at}: {} is no ABI a wz build is answered for (pico, c, rust)",
                 row.abi
             ));
             continue;
@@ -575,6 +578,13 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
         }
         if let Some(cap) = &row.capability {
             match catalogue.capabilities.get(cap) {
+                _ if row.abi == RUST_API => {
+                    if !catalogue.rust_features.contains_key(cap) {
+                        out.push(format!(
+                            "{at}: {cap} is no feature of the crate of the Rust API"
+                        ));
+                    }
+                }
                 None => out.push(format!("{at}: {cap} is no capability of the declaration")),
                 Some(c) if !c.abis.contains(&row.abi) => out.push(format!(
                     "{at}: {cap} is not a capability of the {} ABI",
@@ -589,7 +599,9 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
             }
         }
         if let Some(limit) = &row.limit {
-            if !catalogue.limits.contains_key(limit) {
+            if row.abi == RUST_API {
+                out.push(format!("{at}: a build of the Rust API states no limit"));
+            } else if !catalogue.limits.contains_key(limit) {
                 out.push(format!("{at}: {limit} is no limit of the declaration"));
             }
             if item.answer != AnswerKind::Value {
@@ -1431,6 +1443,30 @@ why = "The fixture says so."
     }
 
     #[test]
+    fn a_rust_answer_names_a_feature_of_its_crate_and_no_limit() {
+        let wz = crate::WZ_ANSWERS;
+        let text = edit(
+            wz,
+            "capability = \"transport_udp\"",
+            "capability = \"multicast-transport\"",
+        );
+        refused(
+            &answer_violations(&text),
+            "answers rust T-MCAST: multicast-transport is no feature of the crate of the Rust API",
+        );
+
+        let text = edit(
+            wz,
+            "abi = \"rust\"\nitem = \"T-LEASE\"\npixit = \"X-IUT-LEASE\"",
+            "abi = \"rust\"\nitem = \"T-LEASE\"\nlimit = \"PICO_LEASE_MS\"",
+        );
+        refused(
+            &answer_violations(&text),
+            "answers rust T-LEASE: a build of the Rust API states no limit",
+        );
+    }
+
+    #[test]
     fn a_policy_map_covers_every_value_with_an_admitted_answer() {
         let wz = crate::WZ_ANSWERS;
         let text = edit(wz, ", \"bits-64\" = \"64\" }", " }");
@@ -1476,7 +1512,7 @@ why = "The fixture says so."
         let text = edit(wz, "abi = \"pico\"", "abi = \"core\"");
         refused(
             &answer_violations(&text),
-            "core is not an ABI whose library carries its statement",
+            "core is no ABI a wz build is answered for (pico, c, rust)",
         );
     }
 
