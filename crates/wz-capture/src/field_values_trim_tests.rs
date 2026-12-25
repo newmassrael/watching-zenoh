@@ -367,6 +367,70 @@ fn a_new_selector_of_the_other_doors_knows_the_key_a_gone_row_declared() {
     }
 }
 
+/// An id declared anew in a row the ceiling takes before any door reads it: the
+/// rows after it are read under the new key by the doors that go on, by the ones
+/// that begin, and never under the key those that go on had read. The ceiling
+/// falls right before the declaration, right after it, and further on.
+#[test]
+fn a_declaration_a_ceiling_took_unread_names_the_rows_after_it() {
+    let text = declarations().replace("\ndemo/pose=", "\ndemo/*=");
+    for poses in KEPT - 1..KEPT + 3 {
+        let mut tap = Tap::new();
+        let mut census = crate::CensusMemory::new();
+        let mut said = crate::selection_json::SelectionMemories::default();
+        let picks = Filter::parse("key == demo/b").expect("parses");
+        // The rows the values door reads under `name` and all it writes, and those
+        // a selection of the second key picks. The censuses are asserted here.
+        let mut read = |tap: &mut Tap, name: &str, census: &mut crate::CensusMemory| {
+            let through = tap.packets as u64;
+            let values = tap.ask(&text, "1", 0, through);
+            let selection = crate::selection_json::selection_since_json_coordinated(
+                &tap.d,
+                &picks,
+                None,
+                &Handle::of(&tap.d),
+                crate::selection_json::SelectionWindow {
+                    after_seq: 0,
+                    through_seq: through,
+                },
+                said.for_selector("key == demo/b", None),
+            );
+            let went_on =
+                crate::census_json::census_json_where_resumable(&tap.d, &Filter::any(), census);
+            let begun = crate::census_json::census_json_where(&tap.d, &Filter::any());
+            for doc in [&went_on, &begun] {
+                assert!(doc.contains("\"unresolved\":[]"), "{poses} poses: {doc}");
+                assert!(
+                    doc.contains(&alloc::format!("\"{name}\"")),
+                    "{poses} poses: {doc}"
+                );
+            }
+            assert!(!values.contains("keyexpr_unresolved"), "{values}");
+            (
+                keys(&values)
+                    .iter()
+                    .filter(|key| key.trim_matches('"') == name)
+                    .count(),
+                keys(&values).len(),
+                selection.matches("\"selected\":\"yes\"").count(),
+            )
+        };
+        tap.send(&declare_kexpr(7, "demo/a"));
+        tap.pose(1);
+        assert_eq!(read(&mut tap, "demo/a", &mut census), (1, 1, 0));
+        tap.send(&declare_kexpr(7, "demo/b"));
+        for x in 0..poses {
+            tap.pose(x as i64 + 2);
+        }
+        let held = poses.min(KEPT);
+        assert_eq!(
+            read(&mut tap, "demo/b", &mut census),
+            (held, held, held),
+            "{poses} poses after the declaration"
+        );
+    }
+}
+
 /// Two readers of one handle, each its own paths, selector and cursor, asked in
 /// turn at the ceiling: each message is folded once for each, and each window is
 /// what a walk of its own over everything held writes.
