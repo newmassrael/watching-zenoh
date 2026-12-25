@@ -2111,13 +2111,37 @@ def _wrapper_test(module: ast.Module) -> Callable[[ast.expr], bool]:
     mods = {k: v for k, v in mods.items() if bindings.get(k) == 1}
     funcs = {f for f in funcs if bindings.get(f) == 1}
 
+    own = {s.name for s in module.body if isinstance(s, ast.FunctionDef) and bindings.get(s.name) == 1 and _only_wraps(s)}
+
     def test(d: ast.expr) -> bool:
+        if isinstance(d, ast.Name) and d.id in own:
+            return True
         e = d.func if isinstance(d, ast.Call) else d
         if isinstance(e, ast.Attribute) and isinstance(e.value, ast.Name) and e.value.id in mods:
             return e.attr in _WRAPPERS[mods[e.value.id]]
         return isinstance(e, ast.Name) and e.id in funcs
 
     return test
+
+
+def _only_wraps(fn: ast.FunctionDef) -> bool:
+    """Whether a decorator a module writes itself only makes a function and gives it back: its one
+    parameter, functions decorated by nothing but `wraps` of it, and a return of one of them. Applying it calls neither
+    what it decorates nor what it makes, so what it decorates runs where its name is called."""
+    a = fn.args
+    if fn.decorator_list or len(a.args) != 1 or a.posonlyargs or a.kwonlyargs or a.vararg or a.kwarg or a.defaults:
+        return False
+    body = fn.body[1:] if ast.get_docstring(fn, clean=False) is not None else fn.body
+    made = {s.name for s in body[:-1] if isinstance(s, ast.FunctionDef)}
+
+    def wraps(d: ast.expr) -> bool:
+        return (isinstance(d, ast.Call) and _dotted(d.func) in ("functools.wraps", "wraps") and not d.keywords
+                and len(d.args) == 1 and isinstance(d.args[0], ast.Name) and d.args[0].id == a.args[0].arg)
+
+    return (bool(made) and len(made) == len(body) - 1 and isinstance(body[-1], ast.Return)
+            and isinstance(body[-1].value, ast.Name) and body[-1].value.id in made
+            and all(all(map(wraps, s.decorator_list)) and not s.args.defaults and not any(s.args.kw_defaults)
+                    for s in body[:-1]))
 
 
 #: The classes of `pathlib` whose `/` joins a string and reads nothing.
@@ -2203,7 +2227,9 @@ def _read_inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
     """The module's top-level assignments of an inert value to plain names, by the names they bind.
 
     A value is inert when evaluating it runs no code of the tree and opens nothing: a literal, a
-    name, a tuple, list, set or dict of inert values, and a call, on inert arguments, of a builtin
+    name, a name of a module the text imports (`mod.name`: a module whose `__getattr__` that runs is
+    read whole, `_lib_reached`), a lambda, which runs where it is called, a tuple, list, set or dict
+    of inert values, and a call, on inert arguments, of a builtin
     of `_INERT_BUILDERS` or of a record class of the module (a class whose one base is the
     `NamedTuple` of `typing`, which refuses a `__new__` or an `__init__` of its own), and a
     path of `pathlib` the module binds a name to (`_path_names`), joined with a string or taken
@@ -2223,6 +2249,8 @@ def _read_inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
                and bindings.get(s.name) == 1}
     builders = {b for b in _INERT_BUILDERS if b not in bindings}
     paths = _path_names(module, bindings)
+    modules = {name for s in module.body if isinstance(s, ast.Import) for a in s.names
+               if bindings.get(name := (a.asname or a.name).split(".")[0]) == 1}
 
     def joined(e: ast.expr) -> bool:
         # A path of pathlib from a name of `paths` by `/` a string, `.parent` and `.parents[n]`:
@@ -2240,6 +2268,10 @@ def _read_inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
     def inert(e: ast.expr, stored: bool) -> bool:
         if isinstance(e, ast.Constant):
             return True
+        if isinstance(e, ast.Attribute) and isinstance(e.value, ast.Name) and e.value.id in modules:
+            return stored
+        if isinstance(e, ast.Lambda):
+            return all(d is None or inert(d, stored) for d in (*e.args.defaults, *e.args.kw_defaults))
         if isinstance(e, (ast.BinOp, ast.Attribute, ast.Subscript)):
             return joined(e)
         if isinstance(e, ast.Name):
@@ -2435,7 +2467,8 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
             n = getattr(node, "lineno", 0)
             if node.id == "__file__" and 0 < n <= len(lines) and _PY_SPAWN.search(lines[n - 1]):
                 return None
-            if id(node) not in own:
+            # A name bound (a class's field, a rebinding) is not what it is bound to anew.
+            if id(node) not in own and isinstance(node.ctx, ast.Load):
                 enter(node.id)
         roots.extend(ast.iter_child_nodes(node))
     return out
@@ -4129,8 +4162,8 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
                 roots.append(test)
                 roots.extend(block(node.body))
                 continue
-            if (isinstance(node, ast.Name) and node.id in defs and node.id not in named
-                    and id(node) not in own_names):
+            if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in defs
+                    and node.id not in named and id(node) not in own_names):
                 enter(defs[node.id])
             elif (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in consts
                   and id(node) not in declared):
