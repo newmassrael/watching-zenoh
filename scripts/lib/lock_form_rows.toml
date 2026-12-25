@@ -253,8 +253,6 @@
 "gap memory-rows send-lock" = ""
 "gap multicast-loopback send-lock" = ""
 "gap prepared-group-puts one-thread" = ""
-"gap push-runs face-places" = ""
-"gap push-runs send-lock" = ""
 "gap quic send-lock" = ""
 "gap quic-datagram send-lock" = ""
 "gap raweth send-lock" = ""
