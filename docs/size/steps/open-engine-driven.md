@@ -480,9 +480,11 @@ twenty-five largest bodies hold 390 of the 927, of which about 126 would go **E*
 refusals between those the open runs go with them, which is what `open/call` of s2 lacks in L1 with
 the switch on, about 140 **E**.
 
-First the pico open's reading, its judging of the endpoints and its placing (`read_open_in`,
-`judged_endpoints`, `place_in`). Then the bodies the table names, the engine's assembly and the
-tables' declaration before the rest.
+Built: the pico open's reading, its judging of the endpoints and its placing (`read_open_in`,
+`judged_endpoints`, `place_in`), and every limit an arena's plan is held to (`tried!`). No image
+grows by it: nostd -16, api -96, pdef -32, static RAM 0 **M**. What it takes off an open is not
+measured yet; the engine's assembly and the tables' declaration follow where a table of the taken
+branches says they are met.
 
 ## 9. Completion
 

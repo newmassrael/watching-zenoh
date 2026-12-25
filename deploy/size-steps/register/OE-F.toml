@@ -10,3 +10,6 @@ owner = "one-owner"
 # It moves code and takes none away: it is for the mispredicted branches and the code lines of an
 # open, which the images do not count.
 estimate = [-100, 100]
+# At c684d12fcc against its merge base 8a4c7e604c, static RAM 0. The mispredicts of an open are not
+# measured yet.
+measured = ["nostd=-16", "api=-96", "pdef=-32"]
