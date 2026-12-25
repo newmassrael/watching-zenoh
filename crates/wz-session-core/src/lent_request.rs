@@ -413,7 +413,7 @@ mod tests {
     }
 
     /// A get's target is written where the session's form carries it (`request-target` =
-    /// `carry`) and left out where it omits it, zenoh-pico's, whose Request carries none. The
+    /// `carry`, the default) and left out where it omits it. The
     /// CONTROL is a get of no target, written alike in both. Each Request is the header, the
     /// request id, the key and its chain: with a target, `0x34` and the target's byte follow the
     /// key. Turned red by an omitting form that writes its target, or a carrying one that drops it.
@@ -431,9 +431,9 @@ mod tests {
             ..FORM
         };
         assert_eq!(
-            omits.target,
+            FORM.target,
             QueryForm::DEFAULT.target,
-            "zenoh-pico's target is the default"
+            "the default carries it"
         );
         let untargeted = get(&QueryParts::PLAIN);
         let plain = lent_bytes_in(untargeted, FORM).expect("written");

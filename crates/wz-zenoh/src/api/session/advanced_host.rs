@@ -27,7 +27,9 @@
 
 use std::sync::Arc;
 
+use wz_capi_port::{EngineHolder, SessionApi};
 use wz_node_time::node_clock::NodeHlcRef;
+use wz_node_time::timestamp_source::wall_clock_ntp64;
 use wz_session_core::locality::Locality as EngineLocality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::{CongestionControl as EngineCongestion, Priority as EnginePriority};
@@ -123,6 +125,12 @@ impl SessionHost {
         }
     }
 
+    /// The wall clock's time as the session reads it, an NTP64 word: what a hosted publisher stamps
+    /// a sample with on a node that holds no clock.
+    pub fn wall_ntp64(&self) -> u64 {
+        SessionApi::wall_ntp64(&*self.engine).unwrap_or_else(wall_clock_ntp64)
+    }
+
     /// What reads the samples a subscriber hosted on the session delivers, as the session's own
     /// subscribers read theirs. It holds nothing of the engine, so a callback the engine keeps may
     /// hold it.
@@ -130,6 +138,29 @@ impl SessionHost {
         SampleReader {
             timestamps: self.timestamps.clone(),
         }
+    }
+}
+
+/// The wall clock a session reads, for a callback the engine keeps: it holds nothing of the engine,
+/// and reads the host's clock on a session whose wall clock that is.
+pub struct WallClock(Option<<EngineHold as EngineHolder>::Handle>);
+
+impl WallClock {
+    /// The wall clock `session` reads.
+    pub fn of(session: &Session) -> Self {
+        let told = SessionHost::of(session)
+            .ok()
+            .filter(|host| SessionApi::wall_ntp64(&*host.engine).is_some());
+        Self(told.map(|host| EngineHolder::downgrade(&host.engine)))
+    }
+
+    /// Its time now.
+    pub fn now(&self) -> uhlc::NTP64 {
+        let told = self.0.as_ref().and_then(EngineHold::upgrade);
+        uhlc::NTP64(
+            told.and_then(|engine| SessionApi::wall_ntp64(&*engine))
+                .unwrap_or_else(wall_clock_ntp64),
+        )
     }
 }
 

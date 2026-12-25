@@ -200,7 +200,8 @@ impl Asked {
     }
 }
 
-/// The far end of a stream no session dialled ([`World::stranger_dials`]).
+/// The far end of a stream that is no session's: one that dialled ([`World::stranger_dials`]) or one
+/// that listens ([`World::stranger_listens`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Stranger(End);
 
@@ -230,6 +231,9 @@ struct State {
     in_flight: Vec<(End, Vec<u8>)>,
     /// The transport whose writes are read on their way, and what it wrote ([`World::tap`]).
     tap: Option<(usize, Vec<u8>)>,
+    /// What was written to each listener that is no session's, by its link, since the test last read
+    /// it ([`World::stranger_listens`]).
+    heard: BTreeMap<wz_capi_c_link_t, Vec<u8>>,
 }
 
 impl State {
@@ -501,6 +505,10 @@ impl World {
                 return WZ_CAPI_C_LINK_CLOSED;
             };
             state.accepted += 1;
+            if listener.transport == usize::MAX {
+                state.streams.push([dial, listener]);
+                return WZ_CAPI_C_LINK_OK;
+            }
             (listener, state.accepted)
         };
         let remote = CString::new(format!("tcp/192.0.2.{}:7447", 10 + u16::from(accepted)))
@@ -599,6 +607,42 @@ impl World {
         Stranger(end)
     }
 
+    /// A listener on the world's `n`th locator that is no session's: the stream a session dials there
+    /// ends at the test, which reads what the session writes ([`Self::heard`]) and writes what the
+    /// node at the far end would ([`Self::says`]).
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn stranger_listens(&self, n: u16) -> Stranger {
+        let end = End {
+            transport: usize::MAX,
+            link: wz_capi_c_link_t::MAX - wz_capi_c_link_t::from(n),
+        };
+        let locator = CString::new(Self::locator(n)).expect("a locator");
+        let mut state = self.state();
+        state.heard.insert(end.link, Vec::new());
+        state.listeners.push((locator, end));
+        Stranger(end)
+    }
+
+    /// What was written to `stranger`, a listener, since it was last asked.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn heard(&self, stranger: Stranger) -> Vec<u8> {
+        let mut state = self.state();
+        let heard = state.heard.get_mut(&stranger.0.link);
+        core::mem::take(heard.expect("a stranger that listens"))
+    }
+
+    /// Have `stranger` write `batch` to the session at the other end of its stream, under its length
+    /// as a stream carries one.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn says(&self, stranger: Stranger, batch: &[u8]) {
+        let len = u16::try_from(batch.len()).expect("a batch");
+        let framed = [&len.to_le_bytes()[..], batch].concat();
+        assert_eq!(self.carry(stranger.0, &framed), Some(WZ_CAPI_C_LINK_OK));
+    }
+
     /// Whether the stream of `stranger` stands: no session has closed it.
     // As `Self::refuse_listens`.
     #[allow(dead_code)]
@@ -662,6 +706,12 @@ impl World {
 
     /// Hand `bytes` to the link `to`: all of them, or none and why.
     fn hand(&self, to: End, bytes: &[u8]) -> ZResult {
+        if to.transport == usize::MAX {
+            if let Some(heard) = self.state().heard.get_mut(&to.link) {
+                heard.extend_from_slice(bytes);
+                return Z_OK;
+            }
+        }
         // SAFETY: a loan of the world's transport, and bytes valid for the call.
         unsafe {
             wz_capi_c_transport_received(

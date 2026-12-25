@@ -904,6 +904,134 @@ fn short(session: &Driven, steps: usize) -> [usize; 2] {
     core::array::from_fn(|at| after[at] - before[at])
 }
 
+/// A token of `engine` on [`KEY`], the row its undeclaration names.
+#[cfg(feature = "liveliness")]
+fn lives(engine: &Engine) -> wz_capi_port::EntityRow {
+    engine
+        .declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::token(()),
+        )
+        .map(|token| token.id)
+        .expect("the engine has liveliness")
+}
+
+/// What a liveliness subscriber of `engine` on [`KEY`] is handed: `true` for a token that came,
+/// `false` for one that went.
+#[cfg(feature = "liveliness")]
+fn watches(engine: &Engine) -> Arc<Mutex<Vec<bool>>> {
+    use wz_capi_port::LivelinessSink;
+    use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+    let heard: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let into = Arc::clone(&heard);
+    engine
+        .declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::liveliness_subscriber(
+                false,
+                LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push(sample.kind == LivelinessSampleKind::Put);
+                }),
+            ),
+        )
+        .expect("the engine has liveliness");
+    heard
+}
+
+/// A session that told its links a declaration of its own, or a retraction, owes them nothing: the
+/// step after it ends with nothing asked of the rows, as the one before it did. The CONTROL is the
+/// peer, which hears each. Turned red by a telling of a settled face counted as a move of the links
+/// (`Replays::tell_owing`).
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_step_after_the_sessions_own_declaration_is_as_short_as_before_it() {
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let _heard = world.subscribed();
+    let watched = watches(&world.peers[0].engine);
+    world.settles("the peer's Interest to cross", |_| true);
+    let _ = world.subject.step();
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    let token = lives(&world.subject.engine);
+    assert_eq!(short(&world.subject, 2), [2, 0], "a token declared");
+    world.settles("CONTROL: the peer to hear the token", |_| {
+        *watched.lock().unwrap() == [true]
+    });
+    let _ = world.subject.step();
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    world.subject.engine.undeclare_entity(token);
+    assert_eq!(short(&world.subject, 2), [2, 0], "a token undeclared");
+    world.settles("CONTROL: the peer to hear it go", |_| {
+        *watched.lock().unwrap() == [true, false]
+    });
+}
+
+/// A declaration its link had no room for is the reader's to tell: the step after it looks at the
+/// rows, and once the link takes bytes again the peer hears it. Turned red by a telling that leaves
+/// a change owed and counts no move of the links (`Replays::tell_owing`).
+#[cfg(all(feature = "liveliness", feature = "query", wz_owes_answers))]
+#[test]
+fn a_step_after_a_declaration_the_link_had_no_room_for_looks_at_the_rows() {
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let _heard = world.subscribed();
+    let watched = watches(&world.peers[0].engine);
+    world.settles("the peer's Interest to cross", |_| true);
+    let _ = world.subject.step();
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    world.net.take_only(SUBJECT, 0);
+    let _token = lives(&world.subject.engine);
+    assert_eq!(short(&world.subject, 1)[0], 0, "a face is owed the token");
+    assert!(watched.lock().unwrap().is_empty(), "CONTROL: not told yet");
+    world.net.take_again(SUBJECT);
+    world.settles("the peer to hear the token", |_| {
+        *watched.lock().unwrap() == [true]
+    });
+}
+
+/// A declaration its link had no room for is counted as a reach of its face, as one the link took is
+/// not. The CONTROL is the peer, which hears each once the link takes bytes. Turned red by a write
+/// that leaves a change owed and counts nothing, or counts one the link took (`Replays::tell_owing`).
+#[cfg(all(
+    feature = "std",
+    feature = "liveliness",
+    feature = "query",
+    wz_owes_answers,
+    not(wz_told_at_once)
+))]
+#[test]
+fn a_declaration_the_link_left_is_counted_and_one_it_took_is_not() {
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let _heard = world.subscribed();
+    let watched = watches(&world.peers[0].engine);
+    world.settles("the peer's Interest to cross", |_| true);
+    let engine = &world.subject.engine;
+    let moves = engine.link_moves();
+    let token = lives(engine);
+    assert_eq!(engine.link_moves(), moves, "one the link took");
+    world.settles("CONTROL: the peer to hear the token", |_| {
+        *watched.lock().unwrap() == [true]
+    });
+    let moves = engine.link_moves();
+    world.net.take_only(SUBJECT, 0);
+    engine.undeclare_entity(token);
+    assert_eq!(
+        engine.link_moves(),
+        moves,
+        "one the link holds the bytes of"
+    );
+    let _token = lives(engine);
+    assert_ne!(engine.link_moves(), moves, "one the link left");
+    world.net.take_again(SUBJECT);
+    world.settles("CONTROL: the peer to hear both", |_| {
+        *watched.lock().unwrap() == [true, false, true]
+    });
+}
+
 /// A step after one that found nothing ends with nothing asked of the rows or of the links' stack,
 /// whether the session dialled or listens, and the one after a put hands the sample out and leaves
 /// what the steps after it end by. The CONTROL is the sample. Turned red by a look kept nowhere, by a

@@ -126,6 +126,10 @@ pub trait LockKind: 'static {
     /// (`SessionRuntime::SENDS_END_IN_CALL`).
     const SENDS_END_IN_CALL: bool = false;
 
+    /// Whether a session of this kind is handed a key expression's message to go in the frame of
+    /// the one made on it (`SessionRuntime::KEYS_GO_BESIDE`).
+    const KEYS_GO_BESIDE: bool = true;
+
     /// The form a value of `T` is lent in.
     type Mutex<T>: Send + Sync + 'static
     where
@@ -801,6 +805,10 @@ pub unsafe trait ConfinedOwner: 'static {
     /// ([`LockKind::SENDS_END_IN_CALL`]).
     const SENDS_END_IN_CALL: bool = false;
 
+    /// Whether the owner hands its sessions a key expression's message to go in the frame of the
+    /// one made on it ([`LockKind::KEYS_GO_BESIDE`]).
+    const KEYS_GO_BESIDE: bool = true;
+
     /// The lock of a face's place in a runtime of this owner ([`LockKind::PlaceLock`]): a flag
     /// where the owner's lock keeps every send to one thread at a time, the host's lock where a
     /// send on a face is made beside that lock.
@@ -828,6 +836,7 @@ pub struct Confined<O: ConfinedOwner>(PhantomData<fn() -> O>);
 impl<O: ConfinedOwner> LockKind for Confined<O> {
     const LINKS_WAIT_FOR_ROOM: bool = O::LINKS_WAIT_FOR_ROOM;
     const SENDS_END_IN_CALL: bool = O::SENDS_END_IN_CALL;
+    const KEYS_GO_BESIDE: bool = O::KEYS_GO_BESIDE;
 
     type Mutex<T>
         = OwnerHeld<T, O>
@@ -930,6 +939,7 @@ pub struct LinksOnHeap<K: LockKind>(PhantomData<fn() -> K>);
 impl<K: LockKind> LockKind for LinksOnHeap<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
     const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
+    const KEYS_GO_BESIDE: bool = K::KEYS_GO_BESIDE;
 
     type Mutex<T>
         = K::Mutex<T>
@@ -1037,6 +1047,7 @@ pub struct LinksLent<K: LockKind>(PhantomData<fn() -> K>);
 impl<K: LockKind> LockKind for LinksLent<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
     const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
+    const KEYS_GO_BESIDE: bool = K::KEYS_GO_BESIDE;
 
     type Mutex<T>
         = K::Mutex<T>
@@ -1144,6 +1155,7 @@ pub struct LinksPiped<K: LockKind>(PhantomData<fn() -> K>);
 impl<K: LockKind> LockKind for LinksPiped<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
     const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
+    const KEYS_GO_BESIDE: bool = K::KEYS_GO_BESIDE;
 
     type Mutex<T>
         = K::Mutex<T>
