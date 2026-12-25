@@ -2417,6 +2417,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
     ) {
         self.begin_declare();
+        // Asked here and not in the callee, so a build that writes no log makes neither call.
+        const TELLS: bool = wz_session_core::dropped::DroppedLog::WRITES;
+        let refused = if TELLS {
+            super::dropped::refusals(core, self.records.face, declare)
+        } else {
+            None
+        };
         self.engine.dispatch_declare(
             core,
             &self.records,
@@ -2424,6 +2431,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "liveliness")]
             token,
         );
+        if TELLS {
+            super::dropped::tell_refused(
+                core,
+                self.records.face,
+                #[cfg(wz_group_senders)]
+                self.sender(),
+                declare,
+                refused,
+            );
+        }
     }
 
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
@@ -2469,7 +2486,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let key = room.news.sample().keyexpr;
                 self.engine.hand_token(held, face, (interest_id, get), key);
             }
-            TokenLent::News => {
+            TokenLent::News {
+                #[cfg(feature = "advanced")]
+                missed,
+            } => {
                 // Read under the hold that bound the token or let go of it, so of two faces' news
                 // on one key one alone is the first or the last.
                 #[cfg(feature = "liveliness-to-self")]
@@ -2479,6 +2499,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     &room.news,
                     #[cfg(feature = "liveliness-to-self")]
                     holders,
+                    #[cfg(feature = "advanced")]
+                    missed,
                     false,
                 );
             }
@@ -4054,9 +4076,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             .stepped(|pump| pump.take_input_now(peer, now_ms, most, sink))
     }
 
-    fn let_go(&mut self) {
+    fn let_go(&mut self, reads_on: bool) {
         // SAFETY: as `LinkRx::lent`'s.
-        unsafe { self.rx.link() }.link().let_go_lent();
+        unsafe { self.rx.link() }.link().let_go_lent(reads_on);
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
