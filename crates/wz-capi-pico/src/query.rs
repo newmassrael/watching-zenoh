@@ -611,7 +611,7 @@ impl QueryMarshal {
     /// Sibling shapes in this crate, for orientation: `SampleMarshal`
     /// (`pubsub.rs`) is built in the callback frame and never moved; a
     /// queryable's loan is written once in its row, which does not move
-    /// (`crate::keyexpr::write_row_owner`). Both reach the same invariant:
+    /// (`crate::keyexpr::row_owner`). Both reach the same invariant:
     /// bind at the final address.
     fn bind(&mut self) {
         let key = self.key_text();
@@ -1295,7 +1295,6 @@ unsafe fn queryable_asks(
 pub(crate) const QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Queryable,
     retraction: crate::door::Retraction::ByRole,
-    lends_key: true,
     door: crate::refusal::Door::Entity,
     encoding_at: None,
 };
@@ -1370,6 +1369,8 @@ impl PlainQueryable {
                 sink,
             ))),
             links,
+            core::ptr::null(),
+            false,
         )?;
         Ok(Self { row })
     }
@@ -1481,7 +1482,6 @@ pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
 pub(crate) const HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Queryable,
     retraction: crate::door::Retraction::ByRole,
-    lends_key: true,
     door: crate::refusal::Door::Entity,
     encoding_at: None,
 };

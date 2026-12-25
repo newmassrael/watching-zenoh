@@ -7015,6 +7015,7 @@ fn declined(why: DeclareRefusal) -> Declined {
     match why {
         DeclareRefusal::Key(why) | DeclareRefusal::Entity(why) => why,
         DeclareRefusal::Id => Declined::NoEntityId,
+        DeclareRefusal::Unlinked => Declined::Unavailable,
     }
 }
 
@@ -9978,6 +9979,15 @@ fn refuses_unlinked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
     wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
         && state.engine.policy.send_without_link().refuses_unlinked()
         && !transport_under(state)
+}
+
+/// Whether a link of the session `state` is the take of came up, the session holds no transport now
+/// and it refuses a write for want of one ([`refuses_unlinked`]).
+#[inline(always)]
+fn links_lost<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+) -> bool {
+    state.engine.link_came_up && refuses_unlinked(state)
 }
 
 /// Whether the session delivers to its own entities of `plane`'s kind: its subscribers and its
@@ -17377,8 +17387,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`). A session whose link never came up keeps the
     /// declaration and tells it to the link that comes up. Not counted among the writes not sent.
     pub fn declaration_unlinked(&self) -> bool {
-        self.live()
-            .is_some_and(|core| core.0.engine.link_came_up && refuses_unlinked(&core.0))
+        self.live().is_some_and(|core| links_lost(&core.0))
     }
 
     /// Count a write the session sent nowhere for want of a transport, where the program drives
@@ -20356,6 +20365,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let take = |core: &mut EngineState<L, C, Abi>,
                     legs: &mut Legs<'_, C, L, Abi>|
          -> Result<(DeclaredEntity, bool, EntityRow), DeclareRefusal> {
+            if stated.needs_link && links_lost(core) {
+                return Err(DeclareRefusal::Unlinked);
+            }
             // What the row's making reads of the session, read before the tables are taken.
             let exposed = exposed_by(&core.engine.policy);
             // The aggregate the entity stands on, whose declaration is told for it, as the

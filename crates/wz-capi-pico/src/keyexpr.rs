@@ -71,35 +71,24 @@ const _: () = assert!(
      leave it unstated"
 );
 
-/// Write the owner of the loan of an entity's key into its row's own words, `words`: the engine of
+/// The owner an entity's declaration states of the loan of its key, which its session writes into
+/// its row's own words: the engine of
 /// `engine`'s session, named by its address and holding no count of it, since the loan is lent
-/// while the row stands, which its session does. The session wrote the rest as it put the row
+/// while the row stands, which its session does. The session writes the rest as it puts the row
 /// ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), in the one form of a key this crate keeps
 /// ([`DeclaredKeyexpr`]): the key's text where the row keeps it and the declaration the row holds
 /// that the key begins with, so a key made of the loan reads all of it where it lies, as it reads
 /// a key the program owns, and no door asks the engine for the row the words lie in. The words are
 /// never let go of as a key: the hold of the declaration and the text are the row's, which go with
 /// it.
-///
-/// # Safety
-/// `words` are the row's own words, standing while the entity does, no loan of them handed out yet
-/// and written by no one else meanwhile; the engine stands while the loan is lent, which is no
-/// longer than the row it lies in.
-pub(crate) unsafe fn write_row_owner(
-    words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
-    engine: &crate::session::EngineHold,
-) {
-    // SAFETY: the caller's: the words are a key's five laid out as the session lends them (the
-    // assertion beside `DeclaredKeyexpr`), of which the engine's slot alone is written; the holder
-    // copied there counts nothing and is never dropped, the words never being let go of as a key.
-    unsafe {
-        core::ptr::addr_of_mut!((*words.as_ptr().cast::<DeclaredKeyexpr>()).engine)
-            .write(Some(core::ptr::read(engine)));
-    }
+pub(crate) fn row_owner(engine: &crate::session::EngineHold) -> *const () {
+    // SAFETY: a holder is one address (the assertion beside `DeclaredKeyexpr`), copied here as the
+    // word it is: it counts nothing and is never dropped as a holder.
+    unsafe { core::mem::transmute_copy(engine) }
 }
 
 /// The key `ke` lends, in the one form of a key this crate keeps ([`DeclaredKeyexpr`]): a key the
-/// program owns, or an entity's, lent in its row's words ([`write_row_owner`]). `None` for a
+/// program owns, or an entity's, lent in its row's words ([`row_owner`]). `None` for a
 /// view, whose slot 3 is null, and for a key of no session, which is lent as one and holds no
 /// declaration.
 ///
@@ -227,8 +216,8 @@ fn refusal_of(why: KeyNotHeld) -> Option<ZResult> {
 ///
 /// A loan of it is the key itself ([`declared_of`]): slots 0 to 3 are the loan's, and slot 3, the
 /// engine, is what tells it from a view (null). An entity's key is lent in the same five words, in
-/// its row, which the session writes but for the engine ([`write_row_owner`]), so every loan that
-/// names an engine is read as one form.
+/// its row, which the session writes with the engine its declaration states ([`row_owner`]), so
+/// every loan that names an engine is read as one form.
 #[repr(C)]
 pub(crate) struct DeclaredKeyexpr {
     text: HeldKey,
@@ -1101,7 +1090,7 @@ pub(crate) unsafe fn declare_keyexpr_on(
         zs,
         keyexpr,
         crate::session::OnClosed::Declare,
-        crate::session::Told::Key,
+        Some(crate::session::Told::Key),
         // A key is no entity, so no set is read off a row.
         #[cfg(feature = "entity-link-table")]
         (
@@ -3607,7 +3596,7 @@ mod arena_key_tests {
         // `engine` holds it.
         unsafe {
             loan.lend(text, Some(held));
-            write_row_owner(loan.words(), &engine);
+            loan.own(row_owner(&engine));
         }
         let lent = loan
             .words()
@@ -3642,7 +3631,7 @@ mod arena_key_tests {
         // SAFETY: as above.
         unsafe {
             plain.lend(bare, None);
-            write_row_owner(plain.words(), &engine);
+            plain.own(row_owner(&engine));
         }
         let lent = plain
             .words()
@@ -3991,6 +3980,8 @@ mod arena_key_tests {
                 retracts: false,
                 announced: false,
                 gated: true,
+                needs_link: false,
+                owner: core::ptr::null(),
             };
             let ask = crate::write_filter::filter_ask(
                 wz_session_core::WhatAmI::Peer,
@@ -4108,6 +4099,8 @@ mod arena_key_tests {
             retracts: true,
             announced: true,
             gated: true,
+            needs_link: false,
+            owner: core::ptr::null(),
         };
         let origin = wz_session_core::locality::Locality::Any;
         let mut order = Some(crate::session::Order::subscriber(origin, sink));

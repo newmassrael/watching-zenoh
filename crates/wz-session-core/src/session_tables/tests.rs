@@ -16124,6 +16124,8 @@ fn own_stated(
         retracts,
         announced: false,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 
@@ -16408,6 +16410,8 @@ fn a_key_is_named_by_the_declaration_its_statement_says() {
         retracts: false,
         announced,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     };
     assert_eq!(given_stated(of(5)).named("demo/a"), of(5), "stated");
     assert_eq!(held(true, 4).named("demo/a"), of(3), "held, a prefix");
@@ -16750,6 +16754,40 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
         Some(false),
         "held back, it goes with nothing to retract"
     );
+}
+
+/// The loan of a declared key names the owner its declaration states, a listener's and a filter's
+/// alike, beside the text the core lent; one that states none leaves the word zero. Turned red by
+/// a kind whose declaration writes no owner, or one written over another of the loan's words
+/// (`KeyLoan::own`).
+#[test]
+fn a_loan_names_the_owner_its_declaration_states() {
+    let mut tables = of_build::<Calls>();
+    let engine = 0u64;
+    let owner = core::ptr::from_ref(&engine).cast::<()>();
+    let mut lent = |key, owner, entity| {
+        let ask = Asked {
+            key,
+            stated: own_key::KeyStated {
+                owner,
+                ..own_stated(own_key::OwnPrefix::Whole, None, false)
+            },
+            links: None,
+        };
+        let loan = declare_in(&mut tables, ask, entity)
+            .expect("a row with room")
+            .entity
+            .loan;
+        // SAFETY: the loan lies in the row just declared, which stands.
+        unsafe { (KeyLoan::lent_text(loan).to_owned(), loan.as_ref()[3]) }
+    };
+    let filter = lent("demo/filter", owner, numbered());
+    assert_eq!(filter, ("demo/filter".to_owned(), owner.addr()));
+    let token = Entity::Listener(ListenerAsk::token(()));
+    let listener = lent("demo/token", owner, token);
+    assert_eq!(listener, ("demo/token".to_owned(), owner.addr()));
+    let unstated = lent("demo/unstated", core::ptr::null(), numbered());
+    assert_eq!(unstated, ("demo/unstated".to_owned(), 0), "CONTROL");
 }
 
 /// One take declares the key and the row: the row is written with the step's own declaration and

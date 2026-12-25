@@ -677,7 +677,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
             zs,
             keyexpr,
             crate::session::OnClosed::Declare,
-            crate::session::Told::Filter,
+            Some(crate::session::Told::Filter),
             #[cfg(feature = "entity-link-table")]
             (
                 Some(wz_session_core::key_gate::EntityKind::Publisher),
@@ -1330,6 +1330,8 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
             facts.announced_on_callers(self.keys),
             crate::session::RowAsk::Listener(&mut Some(order)),
             self.links,
+            core::ptr::null(),
+            false,
         )
         .map(|(row, _)| row)
         .map_err(|code| {
@@ -1652,7 +1654,7 @@ unsafe fn declare_subscriber_state(
         zs,
         keyexpr,
         crate::session::OnClosed::Refuse,
-        crate::session::Told::Declaration,
+        Some(crate::session::Told::Declaration),
         #[cfg(feature = "entity-link-table")]
         (
             Some(wz_session_core::key_gate::EntityKind::Subscriber),

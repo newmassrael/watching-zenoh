@@ -2790,7 +2790,7 @@ impl WriteFilter {
         engine: &crate::session::EngineHold,
     ) -> Option<&'a DeclaredKeyexpr> {
         // SAFETY: a loan `Self::lend` answers lies in the standing filter's row, written whole at
-        // the declaration (`crate::keyexpr::write_row_owner`).
+        // the declaration (`crate::keyexpr::row_owner`).
         unsafe { crate::keyexpr::declared_of(self.lend(engine)) }
     }
 
@@ -6152,7 +6152,6 @@ pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
 pub(crate) const PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Publisher,
     retraction: crate::door::Retraction::ById,
-    lends_key: true,
     door: crate::refusal::Door::WriteFilter,
     encoding_at: crate::door::encoding_place(
         field_at!(z_publisher_options_t, encoding: *mut c_void),
@@ -6250,6 +6249,7 @@ pub(crate) unsafe fn declare_publisher_part(
             options.cast(),
             encoding.map(OwnedEncoding::view),
             block.as_mut_ptr().cast(),
+            false,
             #[cfg(feature = "publisher-metadata")]
             crate::door::Stated::NONE,
         )?;
@@ -6453,7 +6453,6 @@ pub(crate) unsafe fn subscriber_order(
 pub(crate) const SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Subscriber,
     retraction: crate::door::Retraction::ByRole,
-    lends_key: true,
     door: crate::refusal::Door::Entity,
     encoding_at: None,
 };

@@ -259,15 +259,8 @@ impl FilterHandle {
 
 impl WriteFilter {
     /// The write filter the session of `engine` declared as `row`, whose key is lent in `loan`
-    /// ([`crate::door::declare_by`]), the engine written as the owner of that loan.
-    pub(crate) fn declared(
-        engine: &EngineHold,
-        (row, loan): (EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>),
-    ) -> Self {
-        // SAFETY: the words lie in the filter's row, which stands until the entity's owner retracts
-        // it, and no one reads them before the entity's handle is handed out; that handle holds a
-        // count of the engine the loan names while the loan is lent.
-        unsafe { crate::keyexpr::write_row_owner(loan, engine) };
+    /// ([`crate::door::declare_by`]).
+    pub(crate) fn declared((row, loan): (EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>)) -> Self {
         Self {
             row: BlockWord::new(row.bits()),
             loan,

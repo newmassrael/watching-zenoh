@@ -303,6 +303,8 @@ fn own_key(
         retracts: true,
         announced: true,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 
@@ -317,6 +319,8 @@ fn filter_key(
         retracts: false,
         announced: false,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 

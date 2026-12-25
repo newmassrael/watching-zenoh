@@ -1143,6 +1143,8 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
                 retracts,
                 announced: false,
                 gated: true,
+                needs_link: false,
+                owner: core::ptr::null(),
             };
             engine.declare_row(keyexpr, key, EntityLinks::ANY, RowAsk::Listener(&mut order))
         };
@@ -1195,6 +1197,8 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
             retracts: true,
             announced: false,
             gated: true,
+            needs_link: false,
+            owner: core::ptr::null(),
         };
         let sink = QueryableSink::shared(
             |_query: &QueryRef<'_>,
