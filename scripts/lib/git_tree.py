@@ -1405,7 +1405,8 @@ SCOPE_ALLOWED: dict[tuple[str, str, str], str] = {
     ("scripts/lib/change-gates.sh", "_wz_change_asked", "write-tree"):
         "the selftest's own repository (git init in a temporary directory)",
     ("scripts/lib/derive_inputs.py", "write", SCOPE_HASH_WRITE):
-        "written through git_tree.repo_env inside the caller's objects_beside scope (dll_lanes.written)",
+        "written through git_tree.repo_env inside the caller's objects_beside scope (dll_lanes.written), or in the "
+        "clone, where bx reads the source of an image (size_inputs.py)",
     ("scripts/lib/derive_inputs.py", "write", "write-tree"):
         "written through git_tree.repo_env inside the caller's objects_beside scope (dll_lanes.written)",
     ("scripts/lib/derive_inputs.py", "write", "commit-tree"):

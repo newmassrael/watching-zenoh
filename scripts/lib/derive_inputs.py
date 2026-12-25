@@ -181,10 +181,15 @@ def selftest() -> int:
                 again = write(fx.root, p[docs])
                 tree = git_tree.GitTree(fx.root, made)
                 said = (tree.tree, tree.text("crates/a/src/lib.rs"), tree.read("docs/n.md"), tree.gitlinks())
+                entry = {"a.rs": git_tree.Entry("100644", "blob", git_tree.blob_id(b"given\n"))}
+                bare = write(fx.root, Projection(first, git_tree._tree_id(entry), entry), b"given\n")
+                read = git_tree.GitTree(fx.root, bare).text("a.rs")
             # Red if git writes another tree than the one computed, if the projection's commit
             # differs between two commits of one projection, or if it lands in the repository.
             expect("a written projection is the tree computed, read through the scope, one commit for one tree",
                    said == (p[first].tree, "fn a() {}\n", b"", {"vendor/sub": "1" * 40}) and made == again, said)
+            # Red if what a projection holds in a file's place is not written, and its commit cannot be read.
+            expect("what the projection gives in a file's place is read of its commit", read == "given\n", read)
             expect("a written projection's objects stay out of the repository's own store",
                    git_tree.git(fx.root, "count-objects").decode() == loose)
     expect("the key is the projection's tree and the reader's first 16 digits",
