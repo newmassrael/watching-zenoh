@@ -399,8 +399,9 @@ typedef uint8_t zext_task_policy_t;
  * keyed as the functions above key the task. Sized by the program as
  * zext_link_settings_t is; zero is the host's default for every member.
  * stack_bytes: the bytes of the thread's stack. affinity: the CPUs it may run
- * on, bit n CPU n, those of the thread that starts it with 0; on Linux and Android those that thread may run on, on
- * Windows those of the process's mask, on another host none. priority_stated 1:
+ * on, bit n CPU n, those of the thread that starts it with 0; on Linux and
+ * Android those that thread may run on, on Windows those of the process's
+ * mask, on another host none. priority_stated 1:
  * it runs at priority under policy, ZEXT_TASK_POLICY_SYSTEM the host's
  * time-sharing scheduler on its own scale (the thread's nice value on Linux and
  * Android, -20 the highest and 19 the lowest; a SetThreadPriority level on
