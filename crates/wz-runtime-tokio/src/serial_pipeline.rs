@@ -1539,7 +1539,7 @@ mod tests {
     /// transport's `negotiated_batch_mtu` mins its TX fragment budget down
     /// to a frame the serial link can actually emit. This is the link-side
     /// half of the >MTU fragmentation wiring; the end-to-end split is
-    /// proved in `serial_link_e2e`.
+    /// the cooperative engine's test (`tests::host_serial`).
     #[test]
     fn serial_write_driver_reports_serial_link_mtu() {
         // Static invariant: the serial cap must bind BELOW the unbounded

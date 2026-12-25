@@ -11,7 +11,7 @@
 //! DIALING a wz `unixsock-stream/...` acceptor — had no cross-impl proof: wz's
 //! unixsock ACCEPTOR arm (`bind_locator`'s `AnyLocator::Unixsock` + `accept_bound`'s
 //! direct wrap) landed in R311y378 and is proven wz<->wz
-//! (`wz_runtime_tokio::unixsock_e2e::wz_to_wz_over_unixsock_...`), but no
+//! (`wz_runtime_tokio::unixsock_e2e`), but no
 //! INDEPENDENT impl had ever dialed it. This is that proof — the AF_UNIX sibling of
 //! `wz_ws_acceptor_zenohd_interop` / `wz_tls_acceptor_zenohd_interop`.
 //!

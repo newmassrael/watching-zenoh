@@ -193,7 +193,7 @@ pub const EVIDENCE: [(&str, &[&str]); 11] = [
     ("Quic", &["quic_e2e"]),
     ("QuicDatagram", &["quic_datagram_e2e"]),
     ("Serial", &["serial_link_e2e"]),
-    ("Unixpipe", &["unixpipe_e2e", "unixpipe_file_mask"]),
+    ("Unixpipe", &["unixpipe_e2e"]),
     ("UnixsockStream", &["unixsock_e2e"]),
     ("Vsock", &["vsock_e2e"]),
     ("Ws", &["ws_e2e"]),

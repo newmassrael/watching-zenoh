@@ -73,14 +73,6 @@ const CLASSIFIED: &[(&str, &str, &str)] = &[
          never dialled",
     ),
     (
-        "crates/wz-runtime-tokio/tests/udp_seam_e2e.rs::\
-         udp_stray_new_src_does_not_tear_down_a_one_shot_session::bound",
-        "held-elsewhere",
-        "dropping the listener handle is the subject; the UDP socket lives on in \
-         the demux pump the accepted face still holds by Arc, which is where \
-         the stray datagram to this number must arrive",
-    ),
-    (
         "crates/wz-runtime-tokio/tests/datagram_rx_pool_allocations.rs::link::listener",
         "held-elsewhere",
         "the listener is moved into `Reader::Accept { _listener }`, and that \

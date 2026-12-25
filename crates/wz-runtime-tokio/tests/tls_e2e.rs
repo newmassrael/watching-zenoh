@@ -379,8 +379,7 @@ async fn a_named_tls_locator_verifies_against_the_locator_name_not_the_configure
 
 /// R2355 — a tls link is TCP_NODELAY on BOTH halves, matching zenoh.
 ///
-/// The SIBLING of `ws_e2e.rs`'s `a_ws_link_disables_nagle_on_both_the_dial_and_the_accept_half`,
-/// and it is here because the defect was never ws-only. wz applied the TCP
+/// The defect this pins was never of one scheme. wz applied the TCP
 /// tuning at each CALLER of the shared connect primitive; `dial_tcp` /
 /// `dial_tcp_host` took that step and `dial_ws` / `dial_tls` did not, so the
 /// population of broken dials was TWO and the atom that noticed was one. Upstream

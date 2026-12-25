@@ -9192,21 +9192,16 @@ layer_c1c_cargo_test_codec_declare() {
 # R311nv: the lane now ALSO covers the host tty BACKEND
 # (`wz-runtime-tokio::serial_pipeline`, the 2nd layer of the SERIAL split):
 # the `serial_pipeline` lib unit tests (PTY-pair handshake + data-frame
-# round-trip), the `serial_pty_e2e` integration test (wz<->wz over an
-# openpty serial pair: link handshake -> zenoh transport Established ->
-# Push byte-exact), and a clippy gate on the `transport-link-serial` cfg
+# round-trip), the `serial_link_e2e` integration test (wz<->wz over an
+# in-memory pair and an openpty pair: link handshake -> zenoh transport
+# Established -> Push byte-exact), and a clippy gate on the `transport-link-serial` cfg
 # (NOT in default features, so the global clippy lane does not reach it).
 # Both serial test files gate `#![cfg(feature = "transport-link-serial")]`,
 # so Layer C1's `cargo test --workspace` skips them — this lane is where
 # the runtime serial backend is exercised.
 #
-# R311nw: the lane gains a SECOND `serial_pty_e2e` invocation adding
-# `transport-fragmentation`, which unlocks the `#[cfg(transport-fragmentation)]`
-# oversize-Put test (a > SERIAL_MTU payload fragments at the transport
-# layer to chunks the serial frame can carry, then reassembles byte-exact).
-# The frag-OFF invocation stays — it proves the serial backend composes in
-# a minimal build with no reassembly subsystem. A matching frag-ON clippy
-# gate lints the otherwise cfg'd-out fragmentation test.
+# A put longer than one serial frame is the cooperative engine's test
+# (`wz-capi-coop` `tests::host_serial`), in the serial-host leg.
 #
 # R311y413 — HOSTED on ci.yml's feature-gates job (completes the link-kind
 # e2e family: all 10 transport-link-* kinds now gate hosted). openpty PTY
@@ -9223,14 +9218,10 @@ layer_c1t_cargo_test_serial() {
     _runci_leg serial-pipeline -- _runci_guarded_test "C1t serial_pipeline" cargo test -p wz-runtime-tokio --features transport-link-serial --lib serial_pipeline --quiet
     wz_test_args wz-runtime-tokio serial_link_e2e
     _runci_leg serial-link-e2e -- _runci_guarded_test "C1t serial_link_e2e" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio serial_link_e2e
-    _runci_leg serial-link-e2e-transport-fragmentation -- _runci_guarded_test "C1t serial_link_e2e +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-link-serial,transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio link_endpoints_pairing
     _runci_leg link-endpoints-pairing -- _runci_guarded_test "C1t link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-link-serial -- \
         _c1t_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-serial --quiet -- -D warnings
-    _runci_leg clippy-runtime-tokio-alltargets.transport-link-serial.transport-fragmentation -- \
-        _c1t_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-serial,transport-fragmentation --quiet -- -D warnings
     _runci_legs_close
 }
 
