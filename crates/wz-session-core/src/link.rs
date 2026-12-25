@@ -3120,6 +3120,12 @@ pub trait SessionRuntime: Runtime + Sized {
     /// to ask but [`Self::LINKS_WAIT_FOR_ROOM`]'s wait and keeps a message for no sender, and
     /// compiles neither (`RoomAsk`, a heap profile's alone, so named and not linked).
     const SENDS_END_IN_CALL: bool = false;
+
+    /// Whether a sender of this profile's hands a key expression's message to go in the frame of
+    /// the one made on it (`session_actions::KeyBeside`, a heap profile's alone, so named and not
+    /// linked): a profile whose owner tells each change by itself says `false`, and its senders
+    /// compile no pair.
+    const KEYS_GO_BESIDE: bool = true;
 }
 
 /// A runtime that makes its shared handle out of an owned [`SessionLinkActions`] bundle (tokio

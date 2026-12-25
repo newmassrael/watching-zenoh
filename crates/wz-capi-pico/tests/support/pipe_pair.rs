@@ -29,6 +29,8 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use wz_host_test_support::stall::until;
+
 #[path = "program_transports.rs"]
 mod program_transports;
 use program_transports::ProgramTransports;
@@ -1330,7 +1332,7 @@ pub(crate) const WAIT_BOUND: Duration = Duration::from_secs(10);
 pub(crate) const GET_TIMEOUT_MS: u64 = 2_000;
 /// The timeout of a get whose answer a test judges, past the test's own wait for the get's end:
 /// a host that stalls then ends no get before its answer is read, and a get that ends with none
-/// lost it. One whose end is lost too reds at [`WAIT_BOUND`].
+/// lost it. One whose end is lost too ends no wait for it, and whoever runs the test ends that.
 pub(crate) const ANSWERED_GET_TIMEOUT_MS: u64 = 2 * WAIT_BOUND.as_millis() as u64;
 
 pub(crate) unsafe fn view(key: &CStr) -> z_view_keyexpr_t {
@@ -1579,6 +1581,29 @@ pub(crate) fn wait_for(within: Duration, done: impl Fn() -> bool) -> bool {
     true
 }
 
+/// Have `put` put until `counts` heard one more, which is `what`: a put every `apart` looks of the
+/// wait, which pauses between two, so a put in flight is not followed at once by another a round
+/// would hear later.
+pub(crate) fn put_until_heard(
+    what: impl std::fmt::Display,
+    counts: &Counts,
+    apart: usize,
+    mut put: impl FnMut(),
+) {
+    let heard = counts.heard.load(Ordering::SeqCst);
+    let mut looks = 0usize;
+    until(what, || {
+        if counts.heard.load(Ordering::SeqCst) > heard {
+            return true;
+        }
+        if looks.is_multiple_of(apart) {
+            put();
+        }
+        looks += 1;
+        false
+    });
+}
+
 /// The listening session, which hears `DATA_KEY` and answers `ASK_KEY`, and the dialling one,
 /// over one pipe, both open; or the listening one alone, for the run that opens the dialler.
 pub(crate) struct Pair {
@@ -1670,23 +1695,12 @@ impl Pair {
 
     /// Put from the dialler until the listener hears one, then ask until a get is answered.
     pub(crate) unsafe fn converge(&self) {
-        let deadline = Instant::now() + WAIT_BOUND;
-        let heard = self.counts.heard.load(Ordering::SeqCst);
-        while self.counts.heard.load(Ordering::SeqCst) == heard {
-            assert!(
-                Instant::now() < deadline,
-                "no put crossed the pipe within {WAIT_BOUND:?}"
-            );
+        put_until_heard("a put to cross the pipe", &self.counts, 10, || {
             let mut bytes = payload();
             let _ = put(self.dialler(), &mut bytes);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        });
         eprintln!("pair: a put heard");
         loop {
-            assert!(
-                Instant::now() < deadline,
-                "no get was answered within {WAIT_BOUND:?}"
-            );
             let replies = self.counts.replies.load(Ordering::SeqCst);
             let over = self.counts.gets_over.load(Ordering::SeqCst);
             let mut closure = reply_closure(&self.counts);
@@ -1695,11 +1709,9 @@ impl Pair {
                 Z_OK,
                 "a get is taken"
             );
-            assert!(
-                wait_for(WAIT_BOUND, || self.counts.gets_over.load(Ordering::SeqCst)
-                    > over),
-                "a get did not end within {WAIT_BOUND:?}"
-            );
+            until("a get to end", || {
+                self.counts.gets_over.load(Ordering::SeqCst) > over
+            });
             if self.counts.replies.load(Ordering::SeqCst) > replies {
                 return;
             }
@@ -1971,17 +1983,10 @@ impl GroupPair {
             receiver: Some(receiver),
             subscriber,
         };
-        let deadline = Instant::now() + WAIT_BOUND;
-        let heard = pair.counts.heard.load(Ordering::SeqCst);
-        while pair.counts.heard.load(Ordering::SeqCst) == heard {
-            assert!(
-                Instant::now() < deadline,
-                "no put crossed the group within {WAIT_BOUND:?}"
-            );
+        put_until_heard("a put to cross the group", &pair.counts, 10, || {
             let mut bytes = payload();
             let _ = put(pair.sender(), &mut bytes);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        });
         pair
     }
 

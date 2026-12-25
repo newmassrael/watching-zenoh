@@ -16,6 +16,7 @@
 //! What is held: an open over a region too short is refused as out of memory with what it asked
 //! recorded; a region of exactly that many bytes holds the arena; a region a session holds refuses
 //! a second open; the region is the program's again once the session is dropped, and opens again.
+//! A queryable declared on a session in a region is a row of the region (`queryables`).
 //!
 //! RED reproduction: with the open reserving the build's memory whatever the config names, the
 //! short region's open succeeds and the record holds nothing.
@@ -87,6 +88,17 @@ unsafe fn open_over(
     streams.open_with(world, &mut cfg, &[(Z_CONFIG_LISTEN_KEY, endpoint)])
 }
 
+/// Open a session of `world` with `endpoint` of `streams` under `key`, its arena in the build's
+/// memory.
+#[cfg(all(feature = "queryable", not(feature = "tables-on-use")))]
+unsafe fn open_plain(world: &World, streams: &Arc<Streams>, key: u8, endpoint: &CStr) -> Node {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    streams
+        .open_with(world, &mut cfg, &[(key, endpoint)])
+        .expect("a session in the build's memory opens")
+}
+
 /// The code an open that was to be refused answered.
 fn refusal(opened: Result<Node, ZResult>) -> ZResult {
     match opened {
@@ -145,5 +157,200 @@ fn a_sessions_arena_lies_in_the_region_its_config_names() {
         assert_eq!(again.held_bytes, again.asked_bytes);
         world.close(session);
         assert_eq!(state(exact).held_bytes, 0);
+    }
+}
+
+/// A queryable declared on a session in a region, where a session takes the memory of its tables at
+/// its open: a build that takes it on use lays the session's state alone in the region.
+#[cfg(all(feature = "queryable", not(feature = "tables-on-use")))]
+mod queryables {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    use std::ffi::{c_void, CString};
+
+    use wz_capi_pico::{
+        z_closure_query, z_closure_query_move, z_declare_queryable, z_keyexpr_as_view_string,
+        z_loaned_query_t, z_owned_closure_query_t, z_owned_queryable_t, z_queryable_keyexpr,
+        z_queryable_loan, z_queryable_move, z_session_loan, z_string_data, z_undeclare_queryable,
+        z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan,
+        z_view_string_t, Z_CONFIG_CONNECT_KEY,
+    };
+
+    use super::streams::carrying;
+    use super::*;
+
+    thread_local! {
+        /// How many blocks the thread took of the heap while it counts; none while it does not.
+        static TAKEN: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    /// Count a block the thread takes, but for those of the test's own streams as they carry what a
+    /// session sent.
+    fn taken() {
+        let _ = TAKEN.try_with(|taken| {
+            if let Some(blocks) = taken.get().filter(|_| !carrying()) {
+                taken.set(Some(blocks + 1));
+            }
+        });
+    }
+
+    /// How many blocks of the heap `call` took on this thread, and what it answered.
+    fn counted<R>(call: impl FnOnce() -> R) -> (usize, R) {
+        TAKEN.set(Some(0));
+        let answer = call();
+        (TAKEN.take().expect("the count stands"), answer)
+    }
+
+    /// The system's allocator, each block a counting thread takes counted.
+    struct Counting;
+
+    // SAFETY: every call is forwarded to the system allocator unchanged; the count is a cell of
+    // the thread's, which allocates nothing.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            taken();
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            taken();
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(at, layout) }
+        }
+
+        unsafe fn realloc(&self, at: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            taken();
+            unsafe { System.realloc(at, layout, new_size) }
+        }
+    }
+
+    #[global_allocator]
+    static HEAP: Counting = Counting;
+
+    /// The queryables a session declares, one after another.
+    const QUERYABLES: usize = 8;
+
+    /// The blocks of the heap each declaration and each undeclaration of a session's queryables
+    /// took, and where the key of each lay.
+    #[derive(Default)]
+    struct Declared {
+        declares: [usize; QUERYABLES],
+        undeclares: [usize; QUERYABLES],
+        keys: [usize; QUERYABLES],
+    }
+
+    unsafe extern "C" fn no_answer(_query: *const z_loaned_query_t, _context: *mut c_void) {}
+
+    /// Declare [`QUERYABLES`] queryables on `node`'s session, each told to its peer in the call,
+    /// then undeclare them in that order.
+    unsafe fn declare_all(world: &World, streams: &Streams, node: &Node) -> Declared {
+        let mut read = Declared::default();
+        let mut held = Vec::new();
+        for at in 0..QUERYABLES {
+            let text = CString::new(format!("region/queryable/{at}")).expect("a key");
+            let mut key: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key, text.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_query_t = std::mem::zeroed();
+            assert_eq!(
+                z_closure_query(&mut closure, Some(no_answer), None, std::ptr::null_mut()),
+                Z_OK
+            );
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            let sent = streams.sends();
+            let (blocks, declared) = counted(|| {
+                z_declare_queryable(
+                    z_session_loan(&**node),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&key),
+                    z_closure_query_move(&mut closure),
+                    std::ptr::null(),
+                )
+            });
+            assert_eq!(declared, Z_OK);
+            assert!(streams.sends() > sent, "CONTROL: the peer is told it");
+            read.declares[at] = blocks;
+
+            let lent = z_queryable_keyexpr(z_queryable_loan(&queryable));
+            let mut name: z_view_string_t = std::mem::zeroed();
+            assert_eq!(z_keyexpr_as_view_string(lent, &mut name), Z_OK);
+            read.keys[at] = z_string_data(z_view_string_loan(&name)) as usize;
+            held.push(queryable);
+            world.turn();
+        }
+        for (blocks, queryable) in read.undeclares.iter_mut().zip(&mut held) {
+            let (took, undeclared) = counted(|| z_undeclare_queryable(z_queryable_move(queryable)));
+            assert_eq!(undeclared, Z_OK);
+            *blocks = took;
+            world.turn();
+        }
+        read
+    }
+
+    /// A queryable of a session whose arena lies in a region of the program's is declared, told to
+    /// the peer and undeclared with no block of the heap, as on a session in the build's memory; its
+    /// key lies in the region, which grows by nothing. CONTROLS: a block taken is counted; no key
+    /// of the other session lies in the region.
+    ///
+    /// Turned red by a declaration that takes a block of its own for a session in a region, or by
+    /// a session whose keys are kept beside the region its config names.
+    #[test]
+    fn a_queryable_of_a_session_in_a_region_is_a_row_of_it_and_takes_no_heap() {
+        let (blocks, kept) = counted(|| Box::new([0u8; 64]));
+        assert_eq!(blocks, 1, "CONTROL: a block taken is counted");
+        drop(kept);
+
+        // SAFETY: as `a_sessions_arena_lies_in_the_region_its_config_names`.
+        unsafe {
+            let world = World::new();
+            let streams = Streams::new();
+            let endpoint = Streams::at(7447);
+
+            let short_len = ZEXT_SESSION_REGION_HEAD_BYTES + 1024;
+            let short = region(short_len);
+            let code = refusal(open_over(&world, &streams, &endpoint, short, short_len));
+            assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
+            let bytes = state(short).asked_bytes;
+
+            let base = region(bytes);
+            let listener = open_over(&world, &streams, &endpoint, base, bytes)
+                .expect("an open over exactly what it asked");
+            let dialler = open_plain(&world, &streams, Z_CONFIG_CONNECT_KEY, &endpoint);
+            world.until("the region's session is linked", || {
+                world.faces_up(&listener) == 1
+            });
+            let in_region = declare_all(&world, &streams, &listener);
+            assert_eq!(state(base).held_bytes, bytes, "the region grew by nothing");
+            world.close(dialler);
+            world.close(listener);
+
+            let listener = open_plain(&world, &streams, Z_CONFIG_LISTEN_KEY, &endpoint);
+            let dialler = open_plain(&world, &streams, Z_CONFIG_CONNECT_KEY, &endpoint);
+            world.until("the other session is linked", || {
+                world.faces_up(&listener) == 1
+            });
+            let elsewhere = declare_all(&world, &streams, &listener);
+            world.close(dialler);
+            world.close(listener);
+
+            for (read, memory) in [
+                (&in_region, "the region"),
+                (&elsewhere, "the build's memory"),
+            ] {
+                assert_eq!(read.declares, [0; QUERYABLES], "declared in {memory}");
+                assert_eq!(read.undeclares, [0; QUERYABLES], "undeclared in {memory}");
+            }
+            let arena = base as usize + ZEXT_SESSION_REGION_HEAD_BYTES..base as usize + bytes;
+            assert!(
+                in_region.keys.iter().all(|key| arena.contains(key)),
+                "each key lies in the region"
+            );
+            assert!(
+                !elsewhere.keys.iter().any(|key| arena.contains(key)),
+                "CONTROL: no key of the other session does"
+            );
+        }
     }
 }

@@ -19591,6 +19591,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// told its facts (`ReadFacts::waits_for_place`).
     #[cfg(all(
         test,
+        feature = "std",
         wz_place_waits,
         not(wz_dial_alone),
         wz_runtime_link_owes,
@@ -20786,7 +20787,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The generation of the link the row at `at` holds, zero for none, and whether a Final of a
     /// query that came in under each of `of` goes on that link: what a test reads of the judgement a
     /// send of what a face is owed makes (`DirectFace::answers_unsent`).
-    #[cfg(all(test, wz_owes_answers))]
+    #[cfg(all(test, feature = "std", wz_owes_answers))]
     pub(crate) fn answers_on_link(&self, at: usize, of: [u64; 2]) -> (u64, [bool; 2]) {
         let face = self.direct.get(at).expect("the face's row");
         let goes = of.map(|generation| {

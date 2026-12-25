@@ -4075,6 +4075,12 @@
 "wz-capi-coop:tls::tests:::b3d6faca listen-host-names" = ""
 "wz-capi-coop:tls::tests:::b3d6faca tls-rustls" = ""
 
+# The wall clock a session's own clock tells, by which its node stamps (`wall::tests`, compiled
+# with `node-clock`), through a program's time base too (`time-base`).
+"wz-capi-coop:wall::tests:::2984dcd6" = "wz-capi-coop|hook|wall::tests::|"
+"wz-capi-coop:wall::tests:::2984dcd6 node-clock" = ""
+"wz-capi-coop:wall::tests:::2984dcd6 time-base" = ""
+
 # The two node-config features the zenoh-c ABI turns on: the usrpwd
 # credential machinery and the interceptor chain (`access_control`,
 # `low_pass_filter`, `downsampling`). Both are off here by default, so the
@@ -9856,6 +9862,25 @@
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 codec-response" = ""
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 reply-egress-gate" = ""
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 session-unicast" = ""
+
+# The message of a key expression in the frame of the entity's made on it (`wz_key_beside`), in the
+# lend-only build of every declaration kind: a link that names keys in its own form keeps no pair
+# (`shared-key-ids`), and a lost frame of a pair is two messages (`link-loss-count`).
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294" = "wz-session-core|hook|session_actions::bundle_tests::retraction_naming::|"
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 action-trace" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 alloc" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 declare-interest" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 declare-keyexpr" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 declare-queryable" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 declare-subscriber" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 declare-token" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 declare-undeclare" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 shared-key-ids" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 storage-profile" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 tx-lend-only" = ""
 
 # A Put laid into the ring record its link lends (`PUSHES_AT_REST`), over links that each lend
 # their one ring record: its frame is the one a write of it makes.

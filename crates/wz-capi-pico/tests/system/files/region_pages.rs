@@ -564,19 +564,30 @@ unsafe fn open_read_with(made: impl FnOnce() -> z_owned_config_t) -> Opened {
         // A session whose tables take their memory on use maps no reservation of its own.
         println!("region-pages: no reservation");
     }
-    at_rest();
     let [_, pools] = mapped_between(&bare, &configured, thread_stack);
     let [stack, _] = mapped_between(&opened, &reading, thread_stack);
-    let beside = Beside { pools, stack };
-    beside.report("open");
-    print_pools();
-    print_rows(&session);
     Opened {
         session,
         reservation,
-        beside,
+        beside: Beside { pools, stack },
         written_before,
     }
+}
+
+/// [`open_read`], and print what the open wrote once the session has settled: of a measurement
+/// alone, as the bytes are read while the session's tasks may write them.
+///
+/// # Safety
+/// As [`open_read`].
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn open_measured(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> Opened {
+    // SAFETY: as the caller promises.
+    let opened = unsafe { open_read(mode, key, endpoint) };
+    std::thread::sleep(SETTLE);
+    opened.beside.report("open");
+    print_pools();
+    print_rows(&opened.session);
+    opened
 }
 
 /// Print each pool the process keeps, by its kind.
@@ -772,7 +783,7 @@ unsafe fn read_task(session: &mut z_owned_session_t) {
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn be_a_client(endpoint: &str) {
     // SAFETY: the handles are this process's, made and used on this thread.
-    let opened = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, endpoint) };
+    let opened = unsafe { open_measured(c"client", Z_CONFIG_CONNECT_KEY, endpoint) };
     report("open", 1, opened.reservation, opened.written_before);
     let mut rest = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut rest);
@@ -846,11 +857,11 @@ fn a_listening_sessions_resident_pages_measured() {
         reservation,
         beside,
         written_before,
-    } = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, endpoint) };
+    } = unsafe { open_measured(c"peer", Z_CONFIG_LISTEN_KEY, endpoint) };
     report("open", 0, reservation, written_before);
     // A second session of the same process, dialling the first: what one more session takes of
     // the pools both lie beside and of its own reservation.
-    let second = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, endpoint) };
+    let second = unsafe { open_measured(c"client", Z_CONFIG_CONNECT_KEY, endpoint) };
     unsafe { holds(&peer, 1) };
     report(
         "second-session",
@@ -1069,10 +1080,10 @@ fn the_pages_an_open_and_each_entity_write_measured() {
     };
     let _alone = alone();
     // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
-    let listener = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, endpoint) };
+    let listener = unsafe { open_measured(c"peer", Z_CONFIG_LISTEN_KEY, endpoint) };
     let before = listener.written_before;
     report("listener-open", 0, listener.reservation, before);
-    let dialler = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, endpoint) };
+    let dialler = unsafe { open_measured(c"client", Z_CONFIG_CONNECT_KEY, endpoint) };
     let both = |point: &str| {
         unsafe { holds(&listener.session, 1) };
         report(
