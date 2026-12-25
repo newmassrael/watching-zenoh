@@ -1049,7 +1049,7 @@ fn a_put_the_reader_makes_goes_behind_the_list_another_thread_writes() {
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let m = session.upgrade().expect("the session reading the sample");
                         super::sim::room_again(a_end);
-                        let writer = session.clone();
+                        let writer = session;
                         m.takes.found_no_room.set(Box::new(move || {
                             let m = writer.upgrade().expect("the session reading the sample");
                             put(&m, b"beside");

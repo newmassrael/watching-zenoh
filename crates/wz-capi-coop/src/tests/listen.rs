@@ -6697,7 +6697,6 @@ mod searches {
     use super::super::sim::every_schedule;
     use super::*;
     use std::cell::Cell;
-    use std::rc::Rc;
     use wz_host_sync::model::scope;
     use wz_host_sync::Parker;
     use wz_session_core::policy::ConcurrentReads;
@@ -6764,27 +6763,22 @@ mod searches {
         takes.faces_owned.load(Ordering::SeqCst) - takes.owned_given_back.load(Ordering::SeqCst)
     }
 
-    /// A face whose owner's step found a send of another thread under way on the face's link goes
-    /// back to the seat, which steps it at once, whichever of the two ends first: the send's let go
-    /// tells the owner while the owner owns the face, and the seat's wait names no room of the link
-    /// of a face that waits so (`ReadFacts::waits_for_place`). The send is the listener's own put,
-    /// held in its write until the owner's step hands out the client's put; the callback runs inside
-    /// the step, so the send may end before the step looks at the link, and the face then stays the
-    /// owner's. CONTROL: the owner read the put in every schedule, and the search met both ends: a
-    /// face given back, and a face kept. The put after is heard with the clock standing. Turned red
-    /// by a give-back that wakes no driver of the seat (`Session::back_owned`), where the send ends
-    /// between the owner's look at the link and its give-back: the driver waits on, the seat free,
-    /// to its bound, the put unread. A verdict taken as the callback returns, before the step is
-    /// over, would call the face given back in the schedules that keep it.
+    /// A face whose owner's step found a send of another thread under way on the face's link stays
+    /// its owner's, which reads what comes next at once, whichever of the two ends first. The send is the listener's own put, held in its write
+    /// until the owner's step hands out the client's put; the callback runs inside the step, so the
+    /// send may end before the step looks at the link. CONTROL: the owner read the put in every
+    /// schedule, and the search met both ends: a step that found the place held, and one that found
+    /// it free. The put after is heard with the clock standing. Turned red by a face given back to
+    /// the seat for that wait (`Session::ownable`).
     #[test]
-    fn a_face_given_back_while_a_send_holds_its_link_is_stepped_by_the_seat_at_once() {
+    fn a_face_whose_owner_finds_a_send_under_way_is_read_by_that_owner_at_once() {
         /// More turns than the world needs to carry one put across, the clock standing.
         const TURNS: usize = 64;
         /// Turns beside the owner's step that leave the seat's driver waiting to its bound: the
         /// first takes the connection, and what it owes ends the wait after it at once.
         const BESIDE_TURNS: usize = 4;
-        let (backs, kepts) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let (seen_backs, seen_kepts) = (backs.clone(), kepts.clone());
+        let (held, free) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (seen_held, seen_free) = (held.clone(), free.clone());
         every_schedule(move |sim| {
             let (engine, endpoint) = teamed(sim);
             let listener = sim.hand_team(engine, 1);
@@ -6828,10 +6822,11 @@ mod searches {
                 1,
                 "CONTROL: the owner read the put"
             );
-            let met = if owned(&listener) == 0 {
-                &seen_backs
+            assert_eq!(owned(&listener), 1, "the face stays its owner's");
+            let met = if listener.face_waits_for_place(0) {
+                &seen_held
             } else {
-                &seen_kepts
+                &seen_free
             };
             met.fetch_add(1, Ordering::SeqCst);
             put(&client, "demo/up/x", b"3");
@@ -6849,89 +6844,11 @@ mod searches {
             }
         });
         assert!(
-            backs.load(Ordering::SeqCst) > 0,
-            "CONTROL: a schedule in which the owner gave the face back"
+            held.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the owner found the place held"
         );
         assert!(
-            kepts.load(Ordering::SeqCst) > 0,
-            "CONTROL: a schedule in which the send ended before the step looked at the link"
-        );
-    }
-
-    /// The same give-back while the read task waits, which holds the seat as it waits and steps a
-    /// face only where its row is due or its link has input: the face given back is due at once,
-    /// where the send that let go of the link told the owner. CONTROL: the owner owned the face and
-    /// read the put in every schedule, and the search met a face given back and a face kept. The put
-    /// after is heard before the read's next wait at rest, the clock standing. Turned red by a
-    /// give-back that leaves the face's due as it was (`Session::back_owned`), where the send ends
-    /// between the owner's look at the link and its give-back: no wait names the link, the put
-    /// unread.
-    #[test]
-    fn a_face_given_back_while_the_read_task_waits_is_stepped_at_once() {
-        let (backs, kepts) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let (seen_backs, seen_kepts) = (backs.clone(), kepts.clone());
-        every_schedule(move |sim| {
-            let (engine, endpoint) = teamed(sim);
-            let (sending, stepping) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
-            let heard = hearing(&engine, &stepping);
-            let client = arrived(sim, &engine, 1, || {
-                sim.open_ip_on(host(3), client_of(&endpoint))
-            });
-            let _answered = counting(&client, "demo/down/**");
-            let _client = sim.beside(&client);
-            let listener = Rc::new(sim.hand_owners(engine.clone(), 1));
-            let armed = Rc::new(Cell::new(false));
-            let (send_begun, step_begun, send_armed) = (sending.clone(), stepping, armed.clone());
-            sim.beside_stream_writes(move || {
-                if send_armed.replace(false) {
-                    send_begun.unpark();
-                    step_begun.park();
-                }
-            });
-            let (team, clock) = (listener.clone(), sim.clock());
-            let (backs, kepts) = (seen_backs.clone(), seen_kepts.clone());
-            sim.read_task_at_each_rest(&engine, move |rest| {
-                if rest > 0 {
-                    assert_eq!(
-                        heard.load(Ordering::SeqCst),
-                        2,
-                        "the put after the step, read before the read waits at rest again"
-                    );
-                    return false;
-                }
-                assert_eq!(owned(&team), 1, "CONTROL: the client's face, owned");
-                put(&client, "demo/up/x", b"1");
-                let now_us = clock.now_us();
-                let mut owner = team.take_owner();
-                armed.set(true);
-                scope(|threads| {
-                    let sending = sending.clone();
-                    let stepped = threads.spawn(move || {
-                        sending.park();
-                        owner.turn(now_us, &mut Vec::new());
-                        owner
-                    });
-                    put(&team, "demo/down/x", b"2");
-                    team.give_owner_back(stepped.join());
-                });
-                assert_eq!(
-                    heard.load(Ordering::SeqCst),
-                    1,
-                    "CONTROL: the owner read the put"
-                );
-                let met = if owned(&team) == 0 { &backs } else { &kepts };
-                met.fetch_add(1, Ordering::SeqCst);
-                put(&client, "demo/up/x", b"3");
-                true
-            });
-            sim.stop_beside_stream_writes();
-        });
-        assert!(
-            backs.load(Ordering::SeqCst) > 0,
-            "CONTROL: a schedule in which the owner gave the face back"
-        );
-        assert!(
-            kepts.load(Ordering::SeqCst) > 0,
+            free.load(Ordering::SeqCst) > 0,
             "CONTROL: a schedule in which the send ended before the step looked at the link"
         );
     }
