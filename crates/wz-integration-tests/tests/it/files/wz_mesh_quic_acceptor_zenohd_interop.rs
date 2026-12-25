@@ -17,9 +17,9 @@
 //!   * `wz_router_ws_acceptor_zenohd_interop` (R311y376): the MESH accept loop
 //!     (`--router` / `peer_loop`) accepts a foreign non-tcp face — but over WS, and
 //!     it proves face-HOLD only (no federation tier, no data plane).
-//!   * `mesh_accept_loop_holds_two_quic_peers` (R311y404): the mesh accept loop
-//!     holds two quic faces — but wz<->wz only, so it cannot catch a wire
-//!     divergence from the canonical impl.
+//!   * `a_node_on_streamed_quic_holds_two_clients_and_routes_between_them`
+//!     (`wz-capi-coop`): a router node holds two quic faces — but wz<->wz only, so
+//!     it cannot catch a wire divergence from the canonical impl.
 //!   * `run_peer_admits_a_quic_listen_with_cert_at_bind` /
 //!     `run_router_hat_admits_a_quic_listen_with_cert_at_bind` (R311y406): the
 //!     `--peer` / `--router-hat` mesh listen threads a cert into its bind — but
