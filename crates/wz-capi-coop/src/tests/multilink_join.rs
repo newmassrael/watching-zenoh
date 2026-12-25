@@ -1436,6 +1436,55 @@ fn a_joined_links_keep_alive_waits_for_the_place_of_its_face() {
     });
 }
 
+/// Put `text` on "lab/rig" for the peers of `engine` from a thread of its own, which ends with it.
+#[cfg(wz_joins_apart)]
+fn put_beside(engine: &IpEngine, text: &'static [u8]) {
+    std::thread::scope(|scope| {
+        let put = scope.spawn(move || {
+            let remote = PublishOptions::put().with_locality(Locality::Remote);
+            engine
+                .publish_on_wire_all("lab/rig", &WireKey::literal(), text, &remote)
+                .is_ok()
+        });
+        assert!(put.join().expect("the put's thread"), "the put is taken");
+    });
+}
+
+/// The KeepAlive a program asks for is written on each link of a face of two under that face's
+/// place: a put of another thread takes the face's batches under it, so one written on the joined
+/// link under its own row's place would take them under no lock the two share, which a debug build
+/// stops at (the lockset check). The CONTROL is the put heard before it. Turned red by a leg that
+/// holds each row's own place (`Session::write_leg`).
+#[cfg(wz_joins_apart)]
+#[test]
+fn an_asked_keep_alive_on_a_joined_link_is_written_under_the_faces_place() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let heard = hear(&listener, "lab/**");
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"declared");
+        put_beside(&client, b"ahead");
+        sim.turns_until("CONTROL: the put before the KeepAlive", || {
+            heard.lock().unwrap().iter().any(|(_, got)| got == b"ahead")
+        });
+        sim.turns_to_rest();
+        sim.tap_streams_at(newest_link(&sim, &endpoint));
+        client.send_keep_alive().expect("the session is open");
+        assert!(
+            !sim.tapped().from.is_empty(),
+            "seed {seed:#x}: the joined link carries no KeepAlive"
+        );
+        hold(&listener, &client, (1, 1));
+    });
+}
+
 /// The program's batch window steps the batches of a face of two links under that face's place
 /// alone: a put of another thread on the face takes them under it, so a window stepped after under
 /// the joined row's place would take them under no lock the two share, which a debug build stops
@@ -1459,23 +1508,11 @@ fn a_window_over_a_face_of_two_links_steps_under_the_faces_place() {
         });
         sim.turns_to_rest();
         put_until_heard(&sim, &client, "lab/rig", &heard, b"declared");
-        let engine: &IpEngine = &client;
-        let put_beside = |text: &'static [u8]| {
-            std::thread::scope(|scope| {
-                let put = scope.spawn(move || {
-                    let remote = PublishOptions::put().with_locality(Locality::Remote);
-                    engine
-                        .publish_on_wire_all("lab/rig", &WireKey::literal(), text, &remote)
-                        .is_ok()
-                });
-                assert!(put.join().expect("the put's thread"), "the put is taken");
-            });
-        };
         let hears = |text: &[u8]| heard.lock().unwrap().iter().any(|(_, got)| got == text);
-        put_beside(b"ahead");
+        put_beside(&client, b"ahead");
         sim.turns_until("CONTROL: the put before the window", || hears(b"ahead"));
         client.batch_all(BatchStep::Start);
-        put_beside(b"inside");
+        put_beside(&client, b"inside");
         client.batch_all(BatchStep::Flush);
         client.batch_all(BatchStep::Stop);
         sim.turns_until("the put made inside the window", || hears(b"inside"));
