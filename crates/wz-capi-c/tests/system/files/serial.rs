@@ -3,9 +3,16 @@
 
 //! The `serial/` links of a session, on a pseudo-terminal of the host's.
 
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
 use wz_capi_c::result::Z_OK;
 
-use crate::session::{listening, open};
+use crate::session::{a_put_crosses, dialled, listening, open};
 
 /// The path of the slave end of the pseudo-terminal whose master is `master`.
 ///
@@ -38,20 +45,98 @@ unsafe fn slave_name(master: libc::c_int) -> String {
     path.to_str().expect("a UTF-8 path").to_owned()
 }
 
+/// A pseudo-terminal: its master, and the path of its slave end.
+fn terminal() -> (File, String) {
+    // SAFETY: value arguments, each call answering for itself; the master is owned by the `File`
+    // from the moment it is known to be one.
+    unsafe {
+        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(master >= 0, "a pseudo-terminal");
+        let master = File::from_raw_fd(master);
+        assert_eq!(libc::grantpt(master.as_raw_fd()), 0);
+        assert_eq!(libc::unlockpt(master.as_raw_fd()), 0);
+        let slave = slave_name(master.as_raw_fd());
+        (master, slave)
+    }
+}
+
+/// The slave end at `path`, open and raw, so that a byte which lies on it before a session opens
+/// it is neither echoed nor rewritten.
+fn raw_slave(path: &str) -> File {
+    let mut wanted = File::options();
+    wanted.read(true).write(true);
+    let slave = wanted.custom_flags(libc::O_NOCTTY).open(path).expect(path);
+    // SAFETY: `mode` is written by `tcgetattr` before it is read, and the descriptor is the
+    // file's, open for the calls.
+    unsafe {
+        let mut mode: libc::termios = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(slave.as_raw_fd(), &mut mode), 0);
+        libc::cfmakeraw(&mut mode);
+        assert_eq!(libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &mode), 0);
+    }
+    slave
+}
+
+/// A line between two terminals, for a `serial/` endpoint names a device by its path and one
+/// pseudo-terminal has one path to give: what is written at either slave end is read at the
+/// other's.
+struct Line {
+    /// Both slave ends, held open: a master reads its end as gone while no one has it.
+    held: Option<[File; 2]>,
+    /// A thread for each way, which ends as the slave end it reads from does.
+    ways: Vec<JoinHandle<()>>,
+}
+
+/// A [`Line`] and the paths of its two ends. The sessions on it end before it is dropped.
+fn line() -> (Line, [String; 2]) {
+    let ((a, a_path), (b, b_path)) = (terminal(), terminal());
+    let held = Some([raw_slave(&a_path), raw_slave(&b_path)]);
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let ways = [(a.clone(), b.clone()), (b, a)]
+        .into_iter()
+        .map(|(from, to)| {
+            std::thread::spawn(move || {
+                let mut bytes = [0; 4096];
+                // A slave end no one has reads as its end on macOS and as an error on Linux.
+                while let Ok(n @ 1..) = (&*from).read(&mut bytes) {
+                    if (&*to).write_all(&bytes[..n]).is_err() {
+                        break;
+                    }
+                }
+            })
+        })
+        .collect();
+    (Line { held, ways }, [a_path, b_path])
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        self.held = None;
+        for way in self.ways.drain(..) {
+            way.join().expect("a way of the line");
+        }
+    }
+}
+
+/// A client dials the terminal at its end of a line and reaches the peer that listens at the
+/// other, and a put of several of the link's frames crosses whole. Turned red by links built
+/// without the host's serial lines, by a line opened with its echo or its rewriting on, or by a
+/// link that loses, alters or does not cut what it carries.
+#[test]
+fn a_client_reaches_a_peer_over_a_serial_line() {
+    let (_line, [listened, dialled_at]) = line();
+    let peer = listening(&format!("serial/{listened}#baudrate=115200"), &[]);
+    let client = dialled(&format!("serial/{dialled_at}#baudrate=115200"), &[]);
+    a_put_crosses(&client, &peer, "demo/serial", 5_000);
+}
+
 /// A peer listening on the slave end of a pseudo-terminal opens, its `serial/` link holding the
 /// line, and one listening on a path that is no terminal is refused, on each POSIX host whose ttys
 /// the links open. Turned red by links built without the host's serial lines (the endpoint is a
 /// scheme the stack does not carry and the listen fails), or by a line opened on what is no tty.
 #[test]
 fn a_serial_listener_opens_on_a_tty_and_refuses_what_is_none() {
-    // SAFETY: value arguments, each call answering for itself.
-    let (master, slave) = unsafe {
-        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-        assert!(master >= 0, "a pseudo-terminal");
-        assert_eq!(libc::grantpt(master), 0);
-        assert_eq!(libc::unlockpt(master), 0);
-        (master, slave_name(master))
-    };
+    let (_master, slave) = terminal();
     drop(listening(&format!("serial/{slave}#baudrate=115200"), &[]));
     let (code, _refused) = open(&[
         ("mode", "\"peer\"".to_owned()),
@@ -61,6 +146,4 @@ fn a_serial_listener_opens_on_a_tty_and_refuses_what_is_none() {
         ),
     ]);
     assert_ne!(code, Z_OK, "a path that is no terminal opens no line");
-    // SAFETY: the master this test opened, closed once.
-    unsafe { libc::close(master) };
 }
