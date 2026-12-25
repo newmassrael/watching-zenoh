@@ -628,15 +628,13 @@ pub(super) type ReadRecords<'a, L, C, Abi> = RecordsLent<'a, FaceAnswer<'a, L, C
 pub(super) type ReadRecords<'a, L, C, Abi> = RecordsLent<'a, FaceAnswer<'a, L, C, Abi>, Abi>;
 
 /// What the read hands each step of a face's pump with, beside the engine: the face the pump
-/// serves, what its records are read through (a link's actions, a group's row), and the
-/// session's planes the dispatch of a record writes.
+/// serves and what its records are read through (a link's actions, a group's row). The planes the
+/// dispatch of a record writes are the engine's own.
 pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     pub(super) face: HeldFace,
     pub(super) actions: A,
     /// The callbacks of the engine whose query plane the records are dispatched to.
     pub(super) abi: core::marker::PhantomData<fn() -> Abi>,
-    #[cfg(feature = "queryable")]
-    pub(super) plane: PlacedRef<QueryPlane<Abi>>,
     /// Whether a run of Pushes was dispatched that no later record of the frame ended yet: what a
     /// test counts the runs a frame's own record ends by (`DirectSink::end_push_run`).
     #[cfg(all(test, feature = "std", feature = "queryable"))]
@@ -656,17 +654,11 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
     /// The records of `face`, read through `actions`: a new link's or a new join's, so nothing of
     /// its peer's naming is kept yet, nor any answer owed it.
     #[inline(always)]
-    pub(super) fn new(
-        face: HeldFace,
-        actions: A,
-        #[cfg(feature = "queryable")] plane: PlacedRef<QueryPlane<Abi>>,
-    ) -> Self {
+    pub(super) fn new(face: HeldFace, actions: A) -> Self {
         Self {
             face,
             actions,
             abi: core::marker::PhantomData,
-            #[cfg(feature = "queryable")]
-            plane,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes: false,
             #[cfg(wz_push_runs)]
@@ -733,8 +725,6 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             face,
             actions,
             abi: _,
-            #[cfg(feature = "queryable")]
-            plane,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes,
             #[cfg(wz_push_runs)]
@@ -745,8 +735,6 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
         RecordsLent {
             face: *face,
             answer: answer(actions),
-            #[cfg(feature = "queryable")]
-            plane,
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
@@ -765,14 +753,11 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
 }
 
 /// A face's records as a step of its read lends them to the read's sink: the face, what its
-/// records are answered through (`X`, the read's one answer type), the planes the dispatch of a
-/// record writes, and, for the tests, the mark of the run of Pushes it is in, which outlives the
-/// step.
+/// records are answered through (`X`, the read's one answer type), and, for the tests, the mark of
+/// the run of Pushes it is in, which outlives the step.
 pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     pub(super) face: HeldFace,
     pub(super) answer: X,
-    #[cfg(feature = "queryable")]
-    pub(super) plane: &'a PlacedRef<QueryPlane<Abi>>,
     /// The face's generation, which the queries it carries are answered under.
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
@@ -17414,11 +17399,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             made_in.unregistered()
         };
         let mut calls = LinkMaking::<Abi> {
-            #[cfg(feature = "queryable")]
-            plane: &state.plane,
             #[cfg(feature = "shared-key-ids")]
             key_ids: &state.key_ids,
-            #[cfg(not(feature = "queryable"))]
             lent: core::marker::PhantomData,
             face: held_face,
             #[cfg(feature = "shared-key-ids")]
