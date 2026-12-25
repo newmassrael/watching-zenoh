@@ -118,6 +118,7 @@
     "wz-runtime-coop": [],
     "wz-runtime-tokio": [],
     "wz-session-core": [],
+    "wz-storage-host": [],
     "zenoh": [],
     "zenoh-macros": [],
     "zenoh-shm": [],
