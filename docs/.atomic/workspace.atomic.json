@@ -9876,6 +9876,29 @@
       "carry_forward_bullets": [
         "A row that cannot be read again without its bodies and is emptied by the byte ceiling loses its declarations too, so an id declared again there can still be read under its older name; that is the next step. An alias whose base only another link of the session declared reads as unresolved in a reader that begins after both rows went. A census of what is held and the selection of a new selector now name keys they called unresolved after a trim: no key of a document moves, and no revision was added. Each fold still holds its own history, four in a census."
       ]
+    },
+    "Round 7746": {
+      "decision_summary": "A zenoh test listens where it says and not on the host's addresses\n\nThe test of the regions scenario had each peer listen on the wildcard and dialled the locators\nthe session named. A wildcard's locators are the addresses of the host's interfaces with the\nloopback left out, so in the stack a lane runs a test in, which has the loopback alone, a peer\nnamed no locator and the test failed; on a machine with an address it passed. Each peer now\nlistens on two loopback addresses the test names, and the later peers dial both. Two links to one\nnode is what the test is for: the second is refused and closed, and the open goes on.",
+      "changes_bullets": [
+        "crates/wz-zenoh/src/api/session.rs: the peers of the regions test listen on two loopback",
+        "endpoints each, the test asserts the two locators, and the later peers dial all of them."
+      ],
+      "verification_bullets": [
+        "cargo test -p zenoh in the features of the forms row c1-zenoh, the one test by name: 1 ran and",
+        "passed.",
+        "Mutation: the link registry asserts a second link is never refused. The test's process ends with",
+        "that panic. A mutation of the accept loop's own refusal left the test green, because the",
+        "registry refuses the link in the handshake, before the accept loop is asked.",
+        "cargo clippy -p zenoh --all-targets with -D warnings: the c1-zenoh features, advanced-host, and",
+        "all features."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The regions test is compiled with the tokio engine and leaves with it.",
+        "Tests of wz-integration-tests that read the host's addresses are the next item."
+      ]
     }
   },
   "inventory_entries": {
