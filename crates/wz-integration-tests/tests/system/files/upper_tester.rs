@@ -297,7 +297,8 @@ fn put_by(publisher: u64, payload: &[u8]) -> TmpReqPublisherPutPayload<Heap> {
         payload: bytes(payload),
         encoding: None,
         attachment: None,
-        sample_timestamp: None,
+        timestamp_time: None,
+        timestamp_id: None,
     }
 }
 
@@ -521,6 +522,7 @@ fn every_primitive(of: &str, mut upper: UpperTester) -> Vec<(&'static str, Strin
         made: Vec::new(),
     };
 
+    let (_router_keeper, router_at) = kept_address();
     rows.ask(
         &mut upper,
         "SESSION-OPEN router",
@@ -528,7 +530,7 @@ fn every_primitive(of: &str, mut upper: UpperTester) -> Vec<(&'static str, Strin
         open(
             TmpReqSessionOpenSessionMode::Router,
             None,
-            Some(text("tcp/127.0.0.1:0")),
+            Some(text(&router_at)),
         ),
     );
     let connect = Some(text(&node.at));
@@ -667,14 +669,21 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
         (put.priority(), put.congestion_control(), put.express()),
         (Priority::InteractiveHigh, CongestionControl::Block, true)
     );
-    rows.ask(
+    let stamped = rows.ask(
         upper,
-        "PUBLISHER-PUT sample-timestamp",
+        "PUBLISHER-PUT timestamp",
         TmpRequest::PUBLISHERPUT(TmpReqPublisherPutPayload {
-            sample_timestamp: Some(bytes(&[1; 9])),
+            timestamp_time: Some(7),
+            timestamp_id: Some(bytes(&[1, 2])),
             ..put_by(publisher, b"stamped")
         }),
     );
+    if stamped.result == TmpResult::Ok {
+        let put = node.sample("PUBLISHER-PUT timestamp");
+        let stamp = put.timestamp().expect("the timestamp of the put");
+        assert_eq!(stamp.get_time().as_u64(), 7);
+        assert_eq!(&stamp.get_id().to_le_bytes()[..3], &[1, 2, 0]);
+    }
     let attached = rows.ask(
         upper,
         "PUBLISHER-DELETE attachment",
@@ -809,16 +818,26 @@ fn subscriptions(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &
         (None, None),
         "the default encoding is the absence of one"
     );
+    assert_eq!((plain.timestamp_time, plain.timestamp_id), (None, None));
+    let stamp = node.session.new_timestamp();
     put("full")
         .encoding(Encoding::TEXT_PLAIN)
         .attachment("beside")
         .priority(Priority::DataHigh)
+        .timestamp(stamp)
         .wait()
         .expect("a put of the node");
     let full = upper.sample(subscriber);
     assert_eq!(full.encoding, Some(text("text/plain")));
     assert_eq!(full.attachment, Some(bytes(b"beside")));
     assert_eq!(full.priority, Some(4));
+    assert_eq!(full.timestamp_time, Some(stamp.get_time().as_u64()));
+    // The wire carries an id without the zeros at its end.
+    let id = stamp.get_id();
+    assert_eq!(
+        full.timestamp_id,
+        Some(bytes(&id.to_le_bytes()[..id.size()]))
+    );
     node.session
         .delete("node/put")
         .wait()

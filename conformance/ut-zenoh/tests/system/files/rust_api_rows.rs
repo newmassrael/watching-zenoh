@@ -5,7 +5,7 @@
 //! above upstream's crate and above wz's (`conformance/ut-zenoh-wz`), by the rows of
 //! [`super::upper_tester`]. One table, so that no answer of the two can differ and pass.
 
-/// What is refused is what the API has no place for, and what the protocol states no form of.
+/// What is refused is what the API has no place for, and what the protocol lets nobody ask.
 pub const ROWS: [(&str, &str); 38] = [
     ("SESSION-OPEN router", "Ok"),
     ("SESSION-OPEN client connect-to", "Ok"),
@@ -18,10 +18,7 @@ pub const ROWS: [(&str, &str); 38] = [
         "InvalidArgument: priority: the API has 1 to 7",
     ),
     ("PUBLISHER-PUT encoding attachment", "Ok"),
-    (
-        "PUBLISHER-PUT sample-timestamp",
-        "Unsupported: sample-timestamp: the protocol states no form",
-    ),
+    ("PUBLISHER-PUT timestamp", "Ok"),
     ("PUBLISHER-DELETE attachment", "Ok"),
     ("PUBLISHER-DELETE", "Ok"),
     ("periodic-put", "Ok"),
@@ -63,7 +60,10 @@ pub const ROWS: [(&str, &str); 38] = [
         "KEYEXPR-UNDECLARE after SESSION-CLOSE",
         "Failed: session closed",
     ),
-    ("SESSION-OPEN peer listen-on port 0", "Ok"),
+    (
+        "SESSION-OPEN peer listen-on port 0",
+        "InvalidArgument: listen-on: port 0 is none the lower tester can dial",
+    ),
     ("SESSION-OPEN peer listen-on", "Ok"),
     ("reset", "Ok"),
 ];
