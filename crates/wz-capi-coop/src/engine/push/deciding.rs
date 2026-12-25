@@ -78,8 +78,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// How the leg of `put` that holds the take `fresh` sends it, its filter's word having let it through
     /// as plain where it is (`Self::way_of`). The filter's row is looked up once, for its plan and
-    /// the plain way it keeps, whose head the leg's send writes a plain Put from
-    /// (`Publication::head`). A plain put of the row's way on the row's key is written from the
+    /// the plain way it keeps. A plain put of the row's way on the row's key is written from the
     /// plan while it stands, as what the filter's answer, the key's naming and each link's form of
     /// it are read from has not moved since (`Declarations::publish_verdicts` forgets it once one
     /// has, as the hold that moved it lets go, and `fresh` has read and written nothing of the
@@ -119,9 +118,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // what the peers declare. A row's plan sends to every face, so a publisher limited to a set
         // plans only where a take keeps the put with the faces it reached (`HeldPuts::keep`), which
         // are the set's.
-        // A plan names the key by its declaration: it is kept only from a put named so
-        // (`Self::keep_plan`), which every face was told (`Self::leg_of`), and forgotten as the
-        // links move (`Declarations::publish_verdicts_at`), so a face not told it finds none standing.
+        // A plan names the key by the one id every link that is up names it by to a peer that knows
+        // it (`Self::keep_plan`), and is forgotten as the links move
+        // (`Declarations::publish_verdicts_at`), so a face not told it finds none standing.
         // What a plan stands on counts the session's own subscribers, the queryables none
         // (`PlanInputs`), so a filter that counts queryables plans nothing.
         // What the record is made from, read in one place, so it is written once whichever way the
@@ -218,19 +217,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if to_links && crate::engine::refuses_unlinked(core) {
             return PutGoes::Unsent(Answer::Unlinked);
         }
-        // The head the plan of a put that plans its way is made of.
-        #[cfg(wz_prepared_puts)]
-        let head = row
-            .filter(|_| plans)
-            .and_then(|row| row.plain())
-            .and_then(|way| way.head);
-        PutGoes::Sent(put.decided(
-            key,
-            facts,
-            #[cfg(wz_prepared_puts)]
-            head,
-            planned,
-            plans,
-        ))
+        PutGoes::Sent(put.decided(key, facts, planned, plans))
     }
 }

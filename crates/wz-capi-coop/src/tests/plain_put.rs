@@ -761,7 +761,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
         assert_eq!(put(), FilteredPut::Sent(Ok(0)), "stated again");
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
+            (true, true),
             "and planned by the put"
         );
         #[cfg(wz_prepared_puts)]
@@ -1003,8 +1003,8 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
         assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
-            "(the way keeps a head, the first put planned it, the head names the key)"
+            (true, true),
+            "(the way is kept, the first put planned it)"
         );
         let before = engine.epoch_parts();
         for _ in 0..3 {
@@ -1017,7 +1017,7 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
         );
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
+            (true, true),
             "the plan stands after the puts"
         );
     });
@@ -1097,7 +1097,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
         assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
+            (true, true),
             "CONTROL: the first put planned its way"
         );
         let before = engine.epoch_parts();
@@ -1120,7 +1120,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
         );
         assert_eq!(
             engine.plan_state(filter),
-            (true, !cfg!(wz_prepared_puts), Some(true)),
+            (true, !cfg!(wz_prepared_puts)),
             "a plan stands past another filter's declaration and undeclaration, a put kept does not"
         );
         let named = namings(&engine);
@@ -1130,7 +1130,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
             usize::from(cfg!(wz_prepared_puts)),
             "written from the plan, its key named no more, or named once to be kept again"
         );
-        assert_eq!(engine.plan_state(filter), (true, true, Some(true)));
+        assert_eq!(engine.plan_state(filter), (true, true));
 
         let written = before.1;
         router.send(Command::DeclareSubscriber(2, "demo/x"));
@@ -1148,7 +1148,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
             1,
             "CONTROL: the put after it names its key, and plans again"
         );
-        assert_eq!(engine.plan_state(filter), (true, true, Some(true)));
+        assert_eq!(engine.plan_state(filter), (true, true));
         sim.reads_until(&engine, "the router to receive every put", || {
             router.seen(|s| s.pushes) == 3
         });

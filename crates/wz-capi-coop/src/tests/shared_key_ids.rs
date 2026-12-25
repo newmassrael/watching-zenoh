@@ -1230,42 +1230,47 @@ fn a_liveliness_gets_interest_follows_the_links_form() {
 }
 
 /// A publisher's bare put on a session that holds the dictionary goes the plain way: where its one
-/// link is stated `declared`, which names the key by the session's declaration, the put is planned,
-/// and one a take kept is written from the head; where it is stated `literal`, the put is written
-/// from its parts, the whole key on that link, and is never planned. The client, which holds no
-/// dictionary, hears every put either way. Turned red by a session with the dictionary that answers
-/// the bare put `NotPlain`, by a plan never taken over a link that names the
-/// key by the declaration, or by a head or a plan taken over one that names it whole.
+/// link names the key whole by an id, the session's declaration under `declared` and for a key
+/// outside the dictionary under `shared`, or the dictionary's own for a key it lists, the put is
+/// planned, and one a take kept is written from the head; where the link names it by its text, or
+/// by an id and a rest, the put is written from its parts and is never planned. The client hears
+/// every put on its key either way. Turned red by a session with the dictionary that answers the
+/// bare put `NotPlain`, by a plan told by the form and not by the id the link names the key by
+/// (`Session::keep_plan`), or by a head or a plan that leaves a part of the key out.
 #[test]
 #[cfg(feature = "push")]
-fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declaration() {
+fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_whole_by_an_id() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         use std::sync::atomic::Ordering::SeqCst;
-        for (stated, by_head) in [(KeyWireForm::Declared, true), (KeyWireForm::Literal, false)] {
+        for (stated, key, by_head) in [
+            (KeyWireForm::Declared, "lab/p", true),
+            (KeyWireForm::Literal, "lab/p", false),
+            (KeyWireForm::Shared, "lab/p", true),
+            (KeyWireForm::Shared, "lab/rig", true),
+            (KeyWireForm::Shared, "lab/rig/beta", false),
+        ] {
             let at_open = KeyIdsAtOpen {
                 ids: Some(dictionary()),
                 links: vec![(listen_at(), stated)],
             };
             let (listener, endpoint) =
                 listener_with(&sim, OpenKeyIds::new(at_open), KeyWireForm::Declared);
-            let client = dialler_with(
-                &sim,
-                &listener,
-                &endpoint,
-                OpenKeyIds::none(),
-                KeyWireForm::Declared,
-            );
+            let (ids, form) = match stated {
+                KeyWireForm::Shared => (OpenKeyIds::shared(dictionary()), KeyWireForm::Shared),
+                _ => (OpenKeyIds::none(), KeyWireForm::Declared),
+            };
+            let client = dialler_with(&sim, &listener, &endpoint, ids, form);
             let heard = hear(&client, "lab/**", WireKey::literal());
             let hold = listener
-                .acquire_keyexpr("lab/p")
+                .acquire_keyexpr(key)
                 .expect("a session with ids left declares");
             let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
             // Declared on the key's own declaration, which the filter's row names its puts by.
             let filter = listener
                 .declare_write_filter(
                     FilterPlane::Subscribers,
-                    "lab/p",
+                    key,
                     &wire,
                     None,
                     Locality::Remote,
@@ -1304,17 +1309,111 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
                 let kept = if cfg!(wz_prepared_puts) { 3 } else { 0 };
                 assert_eq!(
                     heads, kept,
-                    "a declared link is sent every kept put from the head"
+                    "{stated:?} {key}: every kept put goes from the head"
                 );
-                assert!(plans >= 1, "and a put after the first from the plan");
+                assert!(plans >= 1, "{stated:?} {key}: and from the plan");
             } else {
-                assert_eq!(heads, 0, "a literal link is sent the put's parts");
-                assert_eq!(plans, 0, "and no plan names the key its way");
+                assert_eq!(heads, 0, "{stated:?} {key}: the put's parts are sent");
+                assert_eq!(plans, 0, "{stated:?} {key}: and no plan stands");
             }
             sim.turns_until("the client to hear every put", || {
                 heard.lock().unwrap().len() == 4
             });
-            assert!(heard.lock().unwrap().iter().all(|key| key == "lab/p"));
+            assert!(heard.lock().unwrap().iter().all(|heard| heard == key));
+        }
+    });
+}
+
+/// A client that dials a listener whose publisher's puts are planned already hears the put after
+/// it came up on the publisher's key, and so does the one there before it: a plan names the key as
+/// the faces it was made for were told it, and the new one was told nothing. The puts are planned
+/// again over both. Under `shared` the two need no telling, the CONTROL that both hear the key.
+/// Turned red by a plan that stands as a face comes up (`Declarations::write_verdicts_at`), whose
+/// put the new client reads as an id it does not hold and drops, or by one made while a face owes
+/// its peer the declaration (`Session::keep_plan`).
+#[test]
+#[cfg(all(feature = "push", feature = "keyexpr-declare-on-use"))]
+fn a_client_that_comes_up_after_a_plan_is_told_the_key_before_a_put_names_it() {
+    const KEY: &str = "lab/rig";
+    each_seed(|seed| {
+        for form in [KeyWireForm::OnUse, KeyWireForm::Shared] {
+            let sim = Sim::new(seed);
+            let ids = || match form {
+                KeyWireForm::Shared => OpenKeyIds::shared(dictionary()),
+                _ => OpenKeyIds::none(),
+            };
+            let (listener, endpoint) = listener_with(&sim, ids(), form);
+            let first = dialler_with(&sim, &listener, &endpoint, ids(), form);
+            let heard_first = hear(&first, "lab/**", WireKey::literal());
+            let hold = listener
+                .acquire_keyexpr(KEY)
+                .expect("a session with ids left declares");
+            let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
+            let filter = listener
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    KEY,
+                    &wire,
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            sim.turns_until("the client's subscriber to open the filter", || {
+                !listener.write_filter_active(filter)
+            });
+            let params = PublishOptions::put()
+                .plain_put_params()
+                .expect("a plain put");
+            listener.keep_write_filter_plain(
+                filter,
+                Some((
+                    wz_session_core::publish_options::QosLevels::of_plain(&params),
+                    wire.declared(),
+                )),
+            );
+            let put = || {
+                assert!(
+                    matches!(listener.put_bare(filter, b"v"), FilteredPut::Sent(Ok(_))),
+                    "{form:?}: the bare put goes plain"
+                );
+            };
+            // The first of the two may tell the key, which only a put after it is planned past.
+            put();
+            put();
+            assert!(listener.plan_state(filter).1, "CONTROL: {form:?}: planned");
+
+            let second = sim.hand(
+                sim.open_ip_keyed(
+                    host(4),
+                    client_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xc2),
+                            ..config
+                        })
+                        .dial(vec![endpoint.clone()]),
+                    policy_of(form),
+                    ids(),
+                )
+                .expect("the client opens"),
+            );
+            sim.turns_until("the listener to hold both faces", || {
+                listener.faces_up() == 2
+            });
+            assert!(!listener.plan_state(filter).1, "{form:?}: forgotten");
+            let heard_second = hear(&second, "lab/**", WireKey::literal());
+            sim.turns_to_rest();
+            put();
+            put();
+            assert!(listener.plan_state(filter).1, "{form:?}: planned over both");
+            put();
+            sim.turns_until("both clients to hear every put sent to them", || {
+                heard_first.lock().unwrap().len() == 5 && heard_second.lock().unwrap().len() == 3
+            });
+            for heard in [&heard_first, &heard_second] {
+                assert!(heard.lock().unwrap().iter().all(|heard| heard == KEY));
+            }
         }
     });
 }

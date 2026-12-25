@@ -1024,7 +1024,7 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         #[cfg(feature = "publish-statements")]
         node: None,
         #[cfg(feature = "alloc")]
-        plain: None,
+        plain: false,
     };
     let quiet = tables
         .put_entity_filter(
