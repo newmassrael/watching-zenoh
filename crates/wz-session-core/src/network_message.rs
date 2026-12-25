@@ -1693,10 +1693,10 @@ pub(crate) enum PublicationBody<'a, 'f> {
 )]
 pub(crate) struct LentBody<'s, 'f> {
     pub(crate) kind: crate::sample_kind::SampleKind,
-    pub(crate) payload: &'s [u8],
+    pub(crate) payload: &'f [u8],
     pub(crate) timestamp: Option<&'s wz_codecs::timestamp::Timestamp<'f>>,
     pub(crate) encoding: Option<&'s wz_codecs::encoding::Encoding<'f>>,
-    pub(crate) attachment: Option<&'s [u8]>,
+    pub(crate) attachment: Option<&'f [u8]>,
     pub(crate) source_info: Option<&'s wz_codecs::ext_entry::ExtEntryView<'f>>,
 }
 
@@ -1739,9 +1739,11 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                     #[cfg(not(feature = "pubsub-encoding"))]
                     encoding: None,
                     #[cfg(feature = "pubsub-attachment")]
-                    attachment: crate::attachment::decode_attachment_ext_in(
+                    attachment: crate::ext_view::kept_zbuf(
                         put.attachment.as_option(),
-                        crate::attachment::ATTACHMENT_EXT_ID_PUSH,
+                        crate::attachment::attachment_eid(
+                            crate::attachment::ATTACHMENT_EXT_ID_PUSH,
+                        ),
                     ),
                     #[cfg(not(feature = "pubsub-attachment"))]
                     attachment: None,
@@ -1759,9 +1761,9 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                 // Encoding is Put-only on the wire.
                 encoding: None,
                 #[cfg(feature = "pubsub-attachment")]
-                attachment: crate::attachment::decode_attachment_ext_in(
+                attachment: crate::ext_view::kept_zbuf(
                     del.attachment.as_option(),
-                    crate::attachment::ATTACHMENT_EXT_ID_DEL,
+                    crate::attachment::attachment_eid(crate::attachment::ATTACHMENT_EXT_ID_DEL),
                 ),
                 #[cfg(not(feature = "pubsub-attachment"))]
                 attachment: None,
@@ -2422,8 +2424,8 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
     }
 
     #[inline(always)]
-    fn request_read(&mut self, read: bool) -> bool {
-        self.each.request_read(read)
+    fn asked_read(&mut self, read: bool, request: bool) -> bool {
+        self.each.asked_read(read, request)
     }
 }
 
@@ -2524,8 +2526,8 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
     }
 
     #[inline(always)]
-    fn request_read(&mut self, read: bool) -> bool {
-        self.each.request_read(read)
+    fn asked_read(&mut self, read: bool, request: bool) -> bool {
+        self.each.asked_read(read, request)
     }
 
     fn take_known(&mut self, rest: &[u8]) -> usize {
@@ -2649,10 +2651,12 @@ pub(crate) trait EachRecord<'f> {
         true
     }
 
-    /// The read of a Request has returned, the record `read` or not: what the consumer kept of it
-    /// to hand under none of its view is handed now. Whether the walk ends here, the Request left
-    /// for the walk's caller, whether or not a record follows it.
-    fn request_read(&mut self, _read: bool) -> bool {
+    /// The read of a record a consumer may keep to hand under none of its view has returned, a
+    /// Request (`request`) or, where a build hands replies so (`wz_asked_replies`), a Response or a
+    /// ResponseFinal, the record `read` or not: what the consumer kept of it is handed now.
+    /// Whether the walk ends here, the record left for the walk's caller, whether or not another
+    /// follows it.
+    fn asked_read(&mut self, _read: bool, _request: bool) -> bool {
         false
     }
 
@@ -4510,11 +4514,13 @@ impl<'k> RecordClass<'k> {
             WalkedRecord::Lent(crate::driver_loop::RecordView::Request(request)) => {
                 Some(lent_request_class(&request.view))
             }
-            // No walk lends one: the Request it is of was counted as the walk read it.
+            // No walk lends one: the record it is of was counted as the walk read it.
             #[cfg(wz_asked_requests)]
             WalkedRecord::Lent(
                 crate::driver_loop::RecordView::Asked(..) | crate::driver_loop::RecordView::Left,
             ) => None,
+            #[cfg(wz_asked_replies)]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Replied(_)) => None,
             // No walk lends one; the Request it is the publication of is counted as its kind.
             #[cfg(wz_request_publication)]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Publication(request)) => {
@@ -5754,7 +5760,8 @@ mod record_walk_tests {
             }
         }
 
-        /// A consumer is asked once the read of a Request has returned, of no other record, and told
+        /// A consumer is asked once the read of a Request has returned, and of a reply's and its end's
+        /// where the build hands them past their read, of no other record, and told
         /// whether it was read: one that leaves it ends the pull behind it, a record left or not, and
         /// a Request that does not decode ends the pull with its error whatever the consumer
         /// answers. Turned red by a pull that reads on behind a Request left, or that asks of a
@@ -5764,7 +5771,8 @@ mod record_walk_tests {
         fn a_consumer_that_leaves_a_request_ends_the_pull_behind_it() {
             struct Leaves {
                 leaves: bool,
-                read: Vec<bool>,
+                /// Whether each record asked of was read, and whether it was a Request.
+                read: Vec<(bool, bool)>,
             }
             impl<'f> EachRecord<'f> for Leaves {
                 fn take_record(
@@ -5773,8 +5781,8 @@ mod record_walk_tests {
                 ) -> Result<(), InboundParseError> {
                     Ok(())
                 }
-                fn request_read(&mut self, read: bool) -> bool {
-                    self.read.push(read);
+                fn asked_read(&mut self, read: bool, request: bool) -> bool {
+                    self.read.push((read, request));
                     self.leaves
                 }
             }
@@ -5793,7 +5801,29 @@ mod record_walk_tests {
                 let read =
                     pull::hand_records(crate::ext_admit::ChainRules::BUILD, payload, &mut each);
                 assert_eq!(read.ok(), Some(answer), "leaves {leaves}");
-                assert_eq!(each.read, vec![true], "of the Request alone");
+                assert_eq!(each.read, vec![(true, true)], "of the Request alone");
+            }
+            #[cfg(wz_asked_replies)]
+            {
+                let end = response_final_bytes(&crate::response_final_build::build_response_final(
+                    3,
+                    crate::sample::QosLevel::DEFAULT,
+                ));
+                let payload = [end.clone(), subscriber(8)].concat();
+                for (leaves, answer) in [(true, (end.len(), true)), (false, (payload.len(), false))]
+                {
+                    let mut each = Leaves {
+                        leaves,
+                        read: Vec::new(),
+                    };
+                    let read = pull::hand_records(
+                        crate::ext_admit::ChainRules::BUILD,
+                        &payload,
+                        &mut each,
+                    );
+                    assert_eq!(read.ok(), Some(answer), "leaves {leaves}");
+                    assert_eq!(each.read, vec![(true, false)], "of the end alone");
+                }
             }
             let mut each = Leaves {
                 leaves: true,
@@ -5805,7 +5835,7 @@ mod record_walk_tests {
                 matches!(read, Err(InboundParseError::Codec(_))),
                 "the decode error: {read:?}"
             );
-            assert_eq!(each.read, vec![false]);
+            assert_eq!(each.read, vec![(false, true)]);
         }
 
         /// A Request in a build that reads none (it writes Requests and neither answers them nor

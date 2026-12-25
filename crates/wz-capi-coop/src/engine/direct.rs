@@ -980,9 +980,9 @@ struct DirectSink<
     /// handed neither.
     #[cfg(feature = "query")]
     read_us: u64,
-    /// Where a walk leaves the Request it read last as what it asks (`EventSink::ask_place`): a
-    /// link's Query for its queryables to be called once the take of the link's input has returned,
-    /// a group's or a kept one for its walk to hand. None while one is handed (`Self::hand_asked`),
+    /// Where a walk leaves the record it read last as what it asks (`EventSink::ask_place`): a
+    /// link's Query, reply or Final for the program's callbacks to be called once the take of the
+    /// link's input has returned, a group's or a kept Request for its walk to hand. None while one is handed (`Self::hand_asked`),
     /// and in a sink whose step lends no Request (`Session::resume_answer_owed`).
     #[cfg(feature = "queryable")]
     asked: Option<&'a mut AskPlace>,
@@ -2738,8 +2738,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    // The planes read a query off what it asks (`queries`), so the queryables are called under none
-    // of the view it was read by. A build with no queryable reads a publication's Request alone,
+    // The planes read a query off what it asks (`queries`) and a reply off what it says
+    // (`replies`), so the program is called under none of the view either was read by. A build with no queryable reads a publication's Request alone,
     // off its view.
     #[cfg(feature = "queryable")]
     fn takes_asks(&self) -> bool {
@@ -2751,8 +2751,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.asked.as_deref_mut()
     }
 
-    // The place is out of the sink while its Request is handed, for the record borrows it.
-    // Out of line: the one body a Request is handed by, whichever walk or read asks for it.
+    // The place is out of the sink while its record is handed, for the record borrows it.
+    // Out of line: the one body such a record is handed by, whichever walk or read asks for it.
     #[cfg(feature = "queryable")]
     #[inline(never)]
     fn hand_asked(&mut self) {
@@ -5278,12 +5278,12 @@ impl<V> RowRoom<V> {
 }
 
 /// What ends a face's row: the room of the link placed in it, and past it the room the row's walks
-/// leave a Query in (`AskPlace`), as declared (`repr(C)`): last, so an open writes no page for a
-/// room a link's first Query writes first.
+/// leave a record in (`AskPlace`), as declared (`repr(C)`): last, so an open writes no page for a
+/// room a link's first Query or reply writes first.
 #[repr(C)]
 pub(super) struct RowBody<B> {
     link: RowRoom<B>,
-    /// The Query a walk of the row's link or group left last, reached under the row's read slot
+    /// The record a walk of the row's link or group left last, reached under the row's read slot
     /// alone (`RowBody::ask_room`).
     #[cfg(feature = "queryable")]
     asked: RowRoom<AskRoom>,
@@ -5291,7 +5291,7 @@ pub(super) struct RowBody<B> {
 
 #[cfg(feature = "queryable")]
 impl<B> RowBody<B> {
-    /// The room a walk of the row leaves a Query in: one for each row, reached by the holder of the
+    /// The room a walk of the row leaves a record in: one for each row, reached by the holder of the
     /// row's read slot alone, so no two walks ever leave theirs in one.
     #[inline(always)]
     fn ask_room(&self) -> NonNull<AskRoom> {
@@ -15318,7 +15318,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
         let as_rx = |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() });
         // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`); the
-        // walk asks it after the take that left a Query (`FaceRead`'s run), before the link is asked
+        // walk asks it after the take that left a record (`FaceRead`'s run), before the link is asked
         // for more, and the row's read slot, held for the walk, keeps the link and its buffer from
         // every other reader and from their end, and the row's room from every other walk.
         #[cfg(feature = "queryable")]
