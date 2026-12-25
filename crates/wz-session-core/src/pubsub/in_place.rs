@@ -88,7 +88,7 @@ pub type LentPush<'s> = Result<Option<SampleRef<'s>>, OwedToProjection>;
 /// the fallback for a Put whose payload is sliced.
 ///
 /// [`PublicationBody::lent`]: crate::network_message::PublicationBody::lent
-fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
+fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'f>>, Fallback> {
     match push.body().lent() {
         Ok(body) => Ok(body),
         #[cfg(feature = "pubsub-put")]
@@ -102,7 +102,7 @@ fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f
 /// [`lent_body`], and the fallback for a Push that carries a timestamp stack, which the
 /// delivering node adds to: what every lend of a Push reads before its key. The Push's own chain
 /// is not walked: what is read of it the view kept as its read decoded it.
-fn lent_body_of<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
+fn lent_body_of<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'f>>, Fallback> {
     let body = lent_body(push)?;
     #[cfg(feature = "pubsub-ts-stack")]
     if body.is_some() && push.ts_stack() {
@@ -126,7 +126,7 @@ fn placed<'s, 'a: 's, E>(
 /// back, `own` being its zid. It never refuses: its answer has the caller's own type, so the sample is written once, where it is read,
 /// and moved by no caller.
 fn sample_of<'s, E>(
-    body: LentBody<'s, '_>,
+    body: LentBody<'s>,
     keyexpr: &'s str,
     held: Option<&'s crate::key_arena::KeyRef>,
     origin: PushOrigin,
@@ -150,7 +150,7 @@ fn sample_of<'s, E>(
         None
     };
     #[cfg(feature = "pubsub-source-info")]
-    let source_info = crate::sample::source_info_of_entry(body.source_info);
+    let source_info = body.source_info.and_then(crate::sample::SourceRef::read);
     #[cfg(not(feature = "pubsub-source-info"))]
     let source_info: Option<crate::sample::SourceRef<'s>> = {
         let _ = body.source_info;
@@ -174,18 +174,8 @@ fn sample_of<'s, E>(
         payload_cell: None,
         qos,
         attachment: body.attachment,
-        encoding: body.encoding.map(|encoding| {
-            (
-                encoding.packed_id,
-                encoding
-                    .schema
-                    .as_option()
-                    .map(|schema| schema.into_inner().as_slice()),
-            )
-        }),
-        timestamp: body
-            .timestamp
-            .map(|ts| (ts.time, ts.zid.into_inner().as_slice())),
+        encoding: body.encoding,
+        timestamp: body.timestamp.map(|ts| (ts.time, ts.zid)),
         source_info,
         // A message is read in place only off a link, so it was routed to this node.
         #[cfg(feature = "pubsub-ts-stack")]
@@ -207,7 +197,7 @@ fn sample_of<'s, E>(
         plain: false,
         #[cfg(feature = "pubsub-ts-stack")]
         ts_stack: None,
-        ..SampleRef::new(keyexpr, body.payload, body.kind, reliability)
+        ..SampleRef::new(keyexpr, body.payload(), body.kind(), reliability)
     }))
 }
 
@@ -503,7 +493,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         sender: u64,
         key: &'r mut KeyexprRow,
         plan: &mut Option<crate::session_tables::Planned>,
-    ) -> Result<Option<(LentBody<'r, 'f>, &'r str)>, Fallback> {
+    ) -> Result<Option<(LentBody<'f>, &'r str)>, Fallback> {
         let Some(body) = lent_body_of(push)? else {
             return Ok(None);
         };
