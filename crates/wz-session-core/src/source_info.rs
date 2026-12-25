@@ -16,10 +16,10 @@
 
 use core::num::NonZeroU8;
 
-use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::vle::{encode_zint_out, VLE_LEN};
 
 use crate::entity_global_id::EntityGlobalId;
+use crate::vle::read_vle_u64;
 
 /// The longest zid.
 const ZID_BYTES: usize = 16;
@@ -80,12 +80,12 @@ impl SourceInfo {
             *head = (zid.len() as u8).wrapping_sub(1).wrapping_shl(4);
             if let Some(into) = body.get_mut(..zid.len()) {
                 into.copy_from_slice(zid);
-                len += zid.len();
+                len = zid.len().saturating_add(1);
             }
         }
         for number in [eid, sn] {
             if let Some(into) = wire.get_mut(len..).and_then(<[u8]>::first_chunk_mut) {
-                len += encode_zint_out(into, number.into());
+                len = len.saturating_add(encode_zint_out(into, number.into()));
             }
         }
         Self {
@@ -150,11 +150,14 @@ struct Said<'a> {
 #[inline(never)]
 fn said(bytes: &[u8]) -> Said<'_> {
     let walk = || {
-        let (&head, body) = bytes.split_first()?;
-        let mut rest = SceCursor::new(body.get(zid_len(head)..)?);
-        let mut number = || u32::try_from(rest.read_vle_u64().ok()?).ok();
+        let mut len = zid_len(*bytes.first()?).saturating_add(1);
+        let mut number = || {
+            let (number, width) = read_vle_u64(bytes.get(len..)?)?;
+            len = len.saturating_add(width);
+            u32::try_from(number).ok()
+        };
         let (eid, sn) = (number()?, number()?);
-        let bytes = bytes.get(..bytes.len().checked_sub(rest.remaining())?)?;
+        let bytes = bytes.get(..len)?;
         Some((SourceRef { bytes }, eid, sn))
     };
     match walk() {
