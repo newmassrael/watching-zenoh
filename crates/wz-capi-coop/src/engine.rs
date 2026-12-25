@@ -9048,7 +9048,8 @@ fn link_times(config: &CoopConfig) -> LinkTimes {
 /// from the unicast redial and whatever the session's own reconnect; and its stack's answer read
 /// at each step, so no look is made for it. With `group-join-retry` a join and its first JOIN are
 /// bounded by the open's timeout, as a dial and its handshake are; without it they are waited for
-/// with no deadline, as zenoh-pico's open of a group waits on its socket's join.
+/// with no deadline, as zenoh-pico's open of a group waits on its socket's join. The listen
+/// persistence paces the joins and bounds none (`FaceLife::own_dial_time`).
 #[cfg(feature = "group")]
 fn group_link_times(config: &CoopConfig, redial_ms: Option<NonZeroU64>) -> LinkTimes {
     LinkTimes {
@@ -12630,6 +12631,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         }
         if let Some(place) = self.faces.get_mut(at_place) {
             place.life.rest_when_lost();
+            place.life.own_dial_time();
         }
         self.link_tables(face, TablesOf::Group(at));
         self.engine.transport.links.advance_face_id();
