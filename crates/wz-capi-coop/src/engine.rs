@@ -2665,7 +2665,7 @@ pub enum OpenError {
     /// whose group would carry its keys outside the namespace.
     #[cfg(feature = "routing-namespace")]
     GroupNamespace,
-    /// A table of peers ([`CoopConfig::peer_slots`]) that gives a node a slot the session numbers a
+    /// A table of peers ([`CoopConfig::peer_slots`]) giving a node a slot the session numbers a
     /// link of its own by, or names one node twice: the slot would name two kinds of link.
     #[cfg(feature = "link-sets")]
     PeerSlots(PeerSlotError),
