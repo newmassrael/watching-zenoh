@@ -1913,6 +1913,24 @@
 "wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 app-transport" = ""
 "wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 listen-in-background" = ""
 
+# The steps of sessions over the program's transport (`tests::app_step::`) in a build of one thread,
+# which takes no lock, and in the send-lock form, whose faces share the session's send lock: with
+# the leg below, `app-transport-lend` in each form the locks take.
+"wz-capi-coop:tests::app_step:::7e77dbe4" = "wz-capi-coop|hook|tests::app_step::|"
+"wz-capi-coop:tests::app_step:::7e77dbe4 -default" = ""
+"wz-capi-coop:tests::app_step:::7e77dbe4 app-transport-lend" = ""
+"wz-capi-coop:tests::app_step:::7e77dbe4 listen" = ""
+"wz-capi-coop:tests::app_step:::7e77dbe4 push" = ""
+"wz-capi-coop:tests::app_step:::7e77dbe4 push-runs" = ""
+"wz-capi-coop:tests::app_step:::7e77dbe4 std" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1" = "wz-capi-coop|hook|tests::app_step::|"
+"wz-capi-coop:tests::app_step:::a461ebb1 -default" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1 app-transport-lend" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1 listen" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1 push" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1 std" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1 threads" = ""
+
 # The steps of sessions over the program's transport (`tests::app_step::`) where a stream's bytes are
 # read in the places a program's stack may receive into (`app-transport-lend`).
 "wz-capi-coop:tests::app_step:::b145e275" = "wz-capi-coop|hook|tests::app_step::|"
@@ -3542,6 +3560,16 @@
 "wz-capi-coop:tests::push_runs:::496f3f71 listen" = ""
 "wz-capi-coop:tests::push_runs:::496f3f71 read-team" = ""
 "wz-capi-coop:tests::push_runs:::496f3f71 routing-namespace" = ""
+
+# The Pushes of one publisher handed as runs in a build of one thread, whose link's read keeps one
+# Push. Its build is the one-thread leg's of `tests::app_step::`.
+"wz-capi-coop:tests::push_runs:::7e77dbe4" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::7e77dbe4 -default" = ""
+"wz-capi-coop:tests::push_runs:::7e77dbe4 app-transport-lend" = ""
+"wz-capi-coop:tests::push_runs:::7e77dbe4 listen" = ""
+"wz-capi-coop:tests::push_runs:::7e77dbe4 push" = ""
+"wz-capi-coop:tests::push_runs:::7e77dbe4 push-runs" = ""
+"wz-capi-coop:tests::push_runs:::7e77dbe4 std" = ""
 
 # The Pushes of one publisher handed as runs (`push-runs`) where the faces share the session's send
 # lock, the form the pico library with the capability and without `face-send-places` takes.
@@ -7076,14 +7104,22 @@
 "wz-host-sync:attributes::tests:::2b630720" = "wz-host-sync|hook|attributes::tests::|"
 "wz-host-sync:attributes::tests:::2b630720 thread-deadlines" = ""
 
+# What real threads of the host share with the model checker's runs (`wz-host-sync`'s `model`), in the
+# system target: a run whose thread waits outside the model is failed, and a lock of the process's is
+# held on both sides (`tests/system/files/outside.rs`). Beside it the host's waits, sleeps and wakes in
+# the build whose words the model is told of.
+"wz-host-sync:files:::e3927ecf" = "wz-host-sync|hook|files::|"
+"wz-host-sync:files:::e3927ecf model" = ""
+
 # The model checker (`wz-host-sync`'s `model`): the models of the crate's lock, condition
 # variable, parker, clock and threads, each run under every schedule of its threads up to the
 # checker's bound, the refusals of a deadlock, a lost increment, a lost wake and a spin that never
 # gives way among them
 # (`tests/model_locks.rs`, with a thread of `std`'s a run starts, which `model` carries through
-# `std-thread`), each module's own of what its words read (`src/**::models`), its guard that fails a run whose thread waits outside the model
-# (`tests/model_outside.rs`), and its memory-order model of the crate's atomics, held by the litmus
-# tests (`tests/model_atomics.rs`), each of whose `required-features` is this feature.
+# `std-thread`), each module's own of what its words read (`src/**::models`), when its guard fails a run
+# whose thread waits outside the model (`src/model.rs`), and its memory-order model of the crate's
+# atomics, held by the litmus tests (`tests/model_atomics.rs`), each of whose `required-features` is
+# this feature.
 "wz-host-sync:models:::e3927ecf" = "wz-host-sync|hook|models::|"
 "wz-host-sync:models:::e3927ecf model" = ""
 
@@ -7107,6 +7143,11 @@
 "wz-host-sync:tests:::357b3d3c std-thread" = ""
 "wz-host-sync:tests:::357b3d3c thread-attributes" = ""
 "wz-host-sync:tests:::357b3d3c thread-names" = ""
+
+# The crate's tests in the build of a library that names no thread (`alloc` alone): a thread of a role
+# keeps its maker's name, and a role holds none.
+"wz-host-sync:tests:::c47c106c" = "wz-host-sync|hook|tests::|"
+"wz-host-sync:tests:::c47c106c alloc" = ""
 
 # The host's locks in their form of one thread (`wz-host-sync`'s `one-thread`): a lock a flag, a
 # second take on its holder failing a debug build, a condition variable no notification
@@ -7269,6 +7310,11 @@
 "wz-open-plan:*:ed6c05ae transport-stats" = ""
 "wz-open-plan:*:ed6c05ae transport-unicast" = ""
 "wz-open-plan:*:ed6c05ae zenoh-config" = ""
+
+# The document's aggregation lists in a build without the inclusion test of key expressions
+# (`zenoh-config` alone, which reads them): a list is refused by the name of what it needs.
+"wz-open-plan:declaration_aggregation:::f1f88273" = "wz-open-plan|hook|declaration_aggregation::|"
+"wz-open-plan:declaration_aggregation:::f1f88273 zenoh-config" = ""
 
 # The plan of a session's open in a build of no link's own features (`open-plan` alone), whose
 # refusals of a document it cannot act on every wider build lacks.
@@ -8666,6 +8712,15 @@
 "wz-session-core:*:7e915390 pubsub-put" = ""
 "wz-session-core:*:7e915390 query-queryable" = ""
 
+# A node that answers an Interest once and keeps none (`interest-answer` without `interest-future`),
+# and one whose codec crosses the Query of a Request (`codec-request` without `request-query`).
+"wz-session-core:*:826f33e4" = "wz-session-core|hook||"
+"wz-session-core:*:826f33e4 -default" = ""
+"wz-session-core:*:826f33e4 alloc" = ""
+"wz-session-core:*:826f33e4 codec-request" = ""
+"wz-session-core:*:826f33e4 declare-subscriber" = ""
+"wz-session-core:*:826f33e4 interest-answer" = ""
+
 # Both of wz's own values of `retraction-naming` are allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
 # the build decides it and the default build holds upstream's `none` alone, so the bundle's
 # tests of what a retraction names judge `declared` here. `end-transport` of
@@ -8850,6 +8905,33 @@
 "wz-session-core:*:d1554218 pubsub-put" = ""
 "wz-session-core:*:d1554218 query-queryable" = ""
 "wz-session-core:*:d1554218 query-reply-err" = ""
+
+# A client that reads no Request, answers no Interest, replies with no Err, keeps no shared half and
+# names no wildcard: what such a build refuses, crosses or tells is behind the features it leaves
+# out, which the defaults and the wide legs turn on.
+"wz-session-core:*:d6a90220" = "wz-session-core|hook||"
+"wz-session-core:*:d6a90220 -default" = ""
+"wz-session-core:*:d6a90220 action-trace" = ""
+"wz-session-core:*:d6a90220 alloc" = ""
+"wz-session-core:*:d6a90220 clock-quality" = ""
+"wz-session-core:*:d6a90220 codec-declare" = ""
+"wz-session-core:*:d6a90220 codec-frame" = ""
+"wz-session-core:*:d6a90220 codec-init-body" = ""
+"wz-session-core:*:d6a90220 codec-push" = ""
+"wz-session-core:*:d6a90220 codec-response" = ""
+"wz-session-core:*:d6a90220 codec-response-final" = ""
+"wz-session-core:*:d6a90220 declare-final" = ""
+"wz-session-core:*:d6a90220 declare-subscriber" = ""
+"wz-session-core:*:d6a90220 liveliness-subscriber" = ""
+"wz-session-core:*:d6a90220 pubsub-encoding" = ""
+"wz-session-core:*:d6a90220 pubsub-put" = ""
+"wz-session-core:*:d6a90220 request-query" = ""
+"wz-session-core:*:d6a90220 rx-control" = ""
+"wz-session-core:*:d6a90220 rx-response" = ""
+"wz-session-core:*:d6a90220 session-fixed-storage" = ""
+"wz-session-core:*:d6a90220 session-matching" = ""
+"wz-session-core:*:d6a90220 session-unicast" = ""
+"wz-session-core:*:d6a90220 storage-profile" = ""
 
 # The closed key set (the `key-set` policy), a row of its own because
 # `key-set-closed` ADDS modules (the table, the allowance, the closed gate) and the
@@ -9418,6 +9500,16 @@
 "wz-session-core:multicast_member_scope:::1983b24d codec-join" = ""
 "wz-session-core:multicast_member_scope:::1983b24d rx-in-place" = ""
 "wz-session-core:multicast_member_scope:::1983b24d session-multicast" = ""
+
+# A walk with the codec of a Push that reads none off the wire (`rx-push` off), which `declare-subscriber`
+# and every session that accepts turn on.
+"wz-session-core:network_message::record_walk_tests:::221a2cd9" = "wz-session-core|hook|network_message::record_walk_tests::|"
+"wz-session-core:network_message::record_walk_tests:::221a2cd9 -default" = ""
+"wz-session-core:network_message::record_walk_tests:::221a2cd9 alloc" = ""
+"wz-session-core:network_message::record_walk_tests:::221a2cd9 codec-frame" = ""
+"wz-session-core:network_message::record_walk_tests:::221a2cd9 codec-push" = ""
+"wz-session-core:network_message::record_walk_tests:::221a2cd9 rx-control" = ""
+"wz-session-core:network_message::record_walk_tests:::221a2cd9 storage-profile" = ""
 
 # The same build's Request reader: a crossed Query is read past to the record's end and its
 # verdict is the envelope chain's, then unjudged.
@@ -10674,6 +10766,11 @@
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 session-multicast" = ""
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 storage-profile" = ""
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 transport-batching" = ""
+
+# The slot profile with no allocator: no stage probes the room, so every deadline waits.
+"wz-session-core:tx_deadline:::5eb124a4" = "wz-session-core|hook|tx_deadline::|"
+"wz-session-core:tx_deadline:::5eb124a4 -default" = ""
+"wz-session-core:tx_deadline:::5eb124a4 session-slot" = ""
 
 # The unicast receive's per-path counts (`rx-path-counts`, over `rx-in-place`, which the
 # cooperative runtime forwards): a receive built in place starts with none, and each path is

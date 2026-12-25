@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The upper testers of the zenoh conformance test suite, and what each answers to every request of
+# the test management protocol. The tests that ask each program (upper_tester.rs of
+# crates/wz-integration-tests) hold its answers to these rows, and crates/wz-conformance-suite
+# (upper) counts from them, from the purposes and from the answers to the PICS which test case can
+# run above which library. It defines every field and holds the file to asp.toml, to tmp.toml and
+# to the answers.
+#
+# A row `asks` one thing: a request primitive, an indication, a compound procedure or `reset`, and
+# after a space the form it is asked in. `said` is the result and, after a colon, the reason the
+# program gives; an indication is `Ok` where the test has read one and held it to what was sent. A
+# request that opens a session is asked in the form the test configurations need it in: the mode,
+# then `connect-to` or `listen-on`, then `datagram` or `group` on a link that is no stream. What no
+# row asks is not built, or not shown to be.
+#
+# `said` has one answer for each kind of library that answers in its own way, and a tester
+# `reads` them in its order: its answer to a row is the first of them the row has. A tester's
+# `answers` are the ones the PICS has for its library; a tester that reads none is not written.
+
+format = "wz-conformance-upper-testers"
+format_version = 1
+
+rows = [
+    { asks = "SESSION-OPEN router listen-on", said = { rust = "Ok", pico = "Unsupported: the pico API opens no router" } },
+    { asks = "SESSION-OPEN client connect-to", said = { every = "Ok" } },
+    { asks = "SESSION-ZID", said = { every = "Ok" } },
+    { asks = "KEYEXPR-DECLARE", said = { every = "Ok" } },
+    { asks = "KEYEXPR-UNDECLARE", said = { every = "Ok" } },
+    { asks = "PUBLISHER-DECLARE priority congestion express", said = { every = "Ok" } },
+    { asks = "PUBLISHER-DECLARE priority 8", said = { rust = "InvalidArgument: priority: the API has 1 to 7", pico = "InvalidArgument: priority: the pico API has 1 to 7" } },
+    { asks = "PUBLISHER-PUT encoding attachment", said = { every = "Ok" } },
+    { asks = "PUBLISHER-PUT timestamp", said = { rust = "Ok", pico = "Unsupported: timestamp-time: the pico API makes a timestamp of its session alone" } },
+    { asks = "PUBLISHER-DELETE attachment", said = { rust = "Ok", pico = "Unsupported: attachment: the pico API deletes with none" } },
+    { asks = "PUBLISHER-DELETE", said = { every = "Ok" } },
+    { asks = "periodic-put", said = { every = "Ok" } },
+    { asks = "PUBLISHER-UNDECLARE", said = { every = "Ok" } },
+    { asks = "PUBLISHER-DECLARE reliability", said = { every = "Ok", pico-without-unstable = "Unsupported: reliability: this build has no unstable API" } },
+    { asks = "SESSION-PUT encoding attachment priority congestion express", said = { every = "Ok" } },
+    { asks = "SESSION-PUT priority 0", said = { rust = "InvalidArgument: priority: the API has 1 to 7", pico = "InvalidArgument: priority: the pico API has 1 to 7" } },
+    { asks = "SESSION-DELETE", said = { every = "Ok" } },
+    { asks = "SUBSCRIBER-DECLARE", said = { every = "Ok" } },
+    { asks = "SAMPLE", said = { every = "Ok" } },
+    { asks = "SUBSCRIBER-UNDECLARE", said = { every = "Ok" } },
+    { asks = "SUBSCRIBER-DECLARE locality", said = { every = "Ok", pico-without-local = "Unsupported: locality: this build has no local subscriber" } },
+    { asks = "QUERYABLE-DECLARE complete", said = { every = "Ok" } },
+    { asks = "QUERY-REPLY keyexpr", said = { every = "Ok" } },
+    { asks = "QUERY-END", said = { every = "Ok" } },
+    { asks = "QUERY-REPLY is-error keyexpr", said = { rust = "Unsupported: keyexpr: an error reply names none", pico = "Unsupported: keyexpr: an error reply of pico names none" } },
+    { asks = "QUERY-REPLY is-error", said = { every = "Ok" } },
+    { asks = "QUERY", said = { every = "Ok" } },
+    { asks = "QUERYABLE-UNDECLARE", said = { every = "Ok" } },
+    { asks = "GET target consolidation query-timeout payload", said = { every = "Ok" } },
+    { asks = "REPLY", said = { every = "Ok" } },
+    { asks = "REPLY-END", said = { every = "Ok" } },
+    { asks = "TOKEN-DECLARE", said = { every = "Ok" } },
+    { asks = "TOKEN-UNDECLARE", said = { every = "Ok" } },
+    { asks = "SESSION-CLOSE", said = { every = "Ok" } },
+    { asks = "SESSION-CLOSE again", said = { every = "UnknownHandle" } },
+    { asks = "PUBLISHER-PUT after SESSION-CLOSE", said = { rust = "Failed: session closed", pico = "Failed: z_publisher_put: -73" } },
+    { asks = "SUBSCRIBER-UNDECLARE after SESSION-CLOSE", said = { rust = "Ok", pico = "Failed: z_undeclare_subscriber: -73" } },
+    { asks = "SUBSCRIBER-UNDECLARE again", said = { every = "UnknownHandle" } },
+    { asks = "KEYEXPR-UNDECLARE after SESSION-CLOSE", said = { rust = "Failed: session closed", pico = "Failed: the session is closed" } },
+    { asks = "SESSION-OPEN peer listen-on port 0", said = { every = "InvalidArgument: listen-on: port 0 is none the lower tester can dial" } },
+    { asks = "SESSION-OPEN peer listen-on", said = { every = "Ok" } },
+    { asks = "reset", said = { every = "Ok" } },
+]
+
+[[tester]]
+id = "zenoh"
+library = "Upstream zenoh's crate."
+implementation = "zenoh"
+answers = { file = "answers/zenoh.toml" }
+reads = ["rust", "every"]
+
+[[tester]]
+id = "wz-zenoh"
+library = "wz's crate of zenoh's Rust API, on the cooperative engine. The answers of wz have none for this API."
+implementation = "wz"
+reads = ["rust", "every"]
+
+[[tester]]
+id = "zenoh-pico"
+library = "zenoh-pico as its own CMake configures it, the build its answers are of."
+implementation = "zenoh-pico"
+abi = "zenoh-pico"
+answers = { file = "answers/zenoh-pico.toml" }
+reads = ["pico-without-unstable", "pico-without-local", "pico", "every"]
+
+[[tester]]
+id = "zenoh-pico-reference"
+library = "zenoh-pico with the unstable API and without local delivery, the build wz's library is compared with."
+implementation = "zenoh-pico"
+abi = "zenoh-pico"
+reads = ["pico-without-local", "pico", "every"]
+
+[[tester]]
+id = "zenoh-pico-integration"
+library = "zenoh-pico with the unstable API and local delivery."
+implementation = "zenoh-pico"
+abi = "zenoh-pico"
+reads = ["pico", "every"]
+
+[[tester]]
+id = "wz-pico"
+library = "wz's C library of zenoh-pico's API."
+implementation = "wz"
+abi = "zenoh-pico"
+answers = { file = "answers/wz.toml", abi = "pico" }
+reads = ["pico-without-local", "pico", "every"]
+
+[[tester]]
+id = "wz-zenoh-c"
+library = "wz's C library of zenoh-c's API."
+implementation = "wz"
+abi = "zenoh-c"
+answers = { file = "answers/wz.toml", abi = "c" }
+reads = []

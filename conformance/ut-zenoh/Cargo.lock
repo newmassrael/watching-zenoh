@@ -2125,6 +2125,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
+
+[[package]]
 name = "rsa"
 version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3670,6 +3676,16 @@ name = "wz-codegen-build"
 version = "0.1.0"
 
 [[package]]
+name = "wz-conformance-suite"
+version = "0.1.0"
+dependencies = [
+ "roxmltree",
+ "serde",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "wz-conformance-ut"
 version = "0.1.0"
 dependencies = [
@@ -3690,6 +3706,7 @@ version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "socket2 0.6.5",
+ "wz-conformance-suite",
  "wz-conformance-ut",
  "wz-conformance-ut-c",
  "wz-host-test-support",
@@ -3702,6 +3719,7 @@ version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "socket2 0.6.5",
+ "wz-conformance-suite",
  "wz-conformance-ut",
  "wz-conformance-ut-c",
  "wz-host-test-support",

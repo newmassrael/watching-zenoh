@@ -1279,18 +1279,15 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         standing(self).any(|(_, place)| face_declares(&place.row, plane, keyexpr, rule))
     }
 
-    // Out of line, as `each` is: a declaration of a history subscriber would inline the walk.
     #[cfg(feature = "liveliness")]
-    #[inline(never)]
-    fn next_id(&self, above: Option<FaceId>) -> Option<FaceId> {
-        let mut next: Option<FaceId> = None;
-        for (_, place) in standing(self) {
-            let id = place.id;
-            if above.is_none_or(|above| id > above) && next.is_none_or(|next| id < next) {
-                next = Some(id);
-            }
-        }
-        next
+    fn next_before(&self, from: usize, before: FaceId) -> Option<(usize, &FaceRow)> {
+        let mut places = Standing {
+            held: self.held_places_from(from),
+        };
+        // The dial role's face keeps its number, above every other's, across its links.
+        places
+            .find(|(_, place)| place.id < before || place.id == DIAL_FACE)
+            .map(|(at, place)| (at, &*place.row))
     }
 
     #[cfg(feature = "liveliness")]
@@ -1339,7 +1336,7 @@ wz_session_core::thin_fn_mut! {
 /// departure untold holds no row any walk or lookup reads.
 pub(super) trait FaceSets {
     /// The set of the face `face` names, while that face holds its place: read by the gets' legs
-    /// (`query`), the tokens' history (`liveliness`) and the synced event.
+    /// (`query`) and the synced event.
     #[cfg(wz_face_set_reads)]
     fn set(&self, face: HeldFace) -> Option<&FaceRow>;
 
@@ -1369,10 +1366,11 @@ pub(super) trait FaceSets {
     /// called for each face.
     fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool;
 
-    /// The lowest id of a face the table holds above `above`, or of all of them for none: a walk
-    /// of its own, as [`Self::any_declares`] is.
+    /// The first place at or after `from` that holds a face numbered `before`, or the dial role's,
+    /// with the face's set: the step of a walk that goes on from a place in a later hold
+    /// ([`next_known_token`]).
     #[cfg(feature = "liveliness")]
-    fn next_id(&self, above: Option<FaceId>) -> Option<FaceId>;
+    fn next_before(&self, from: usize, before: FaceId) -> Option<(usize, &FaceRow)>;
 
     /// Whether the peer of a face `links` admits holds a token, on whatever key: what a history's
     /// walk ([`next_known_token`]) has to read, which alone meets a token's key.
@@ -1486,18 +1484,32 @@ impl HeldFace {
     }
 }
 
-/// Where a walk of the tokens the session knows stands ([`next_known_token`]): the face whose
-/// peer's tokens it reads now, by id, and the last token read of them.
+/// Where a walk of the tokens the session knows stands ([`next_known_token`]): the place of the face
+/// whose peer's tokens it reads now, and the last token read of them.
 #[cfg(feature = "liveliness")]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 #[cfg_attr(wz_own_snapshot, derive(PartialEq, Eq))]
 pub(super) struct HistoryCursor {
-    face: Option<FaceId>,
+    /// The number the first face to come up since the reader stood was given: the tokens of that
+    /// face's peer, and of each after it, reach the reader as news, so its walk reads none of them.
+    before: FaceId,
+    place: usize,
     after: Option<u64>,
 }
 
 #[cfg(feature = "liveliness")]
 impl HistoryCursor {
+    /// A walk of the faces numbered `before`, before its first token: past every face's number for
+    /// a reader told no news, a walk made in one hold, and a snapshot's, which is owed the tokens of
+    /// the faces that stood as it was asked and no other's.
+    pub(super) const fn new(before: FaceId) -> Self {
+        Self {
+            before,
+            place: 0,
+            after: None,
+        }
+    }
+
     /// The id of the token the walk read last, `0` before its first.
     pub(super) fn token_id(&self) -> u64 {
         self.after.unwrap_or(0)
@@ -1518,13 +1530,10 @@ pub(super) struct KnownWalk {
 
 #[cfg(feature = "liveliness")]
 impl KnownWalk {
-    /// The walk before its first token.
-    pub(super) const fn new() -> Self {
+    /// The walk of the faces numbered `before` ([`HistoryCursor::new`]), before its first token.
+    pub(super) const fn new(before: FaceId) -> Self {
         Self {
-            at: HistoryCursor {
-                face: None,
-                after: None,
-            },
+            at: HistoryCursor::new(before),
             key: wz_session_core::bounded::PlacedText::new(),
         }
     }
@@ -1576,10 +1585,10 @@ impl KnownWalk {
     }
 }
 
-/// The face a walk reads the session's own tokens at ([`next_known_token`]): no id the face table
-/// gives.
+/// The place a walk reads the session's own tokens at ([`next_known_token`]): past every place of
+/// the face table.
 #[cfg(feature = "liveliness-to-self")]
-pub(super) const LOCAL_FACE: FaceId = u64::MAX;
+const OWN_TOKENS: usize = usize::MAX;
 
 /// The token a piece of news tells of, as `EngineState::key_holders` passes it over.
 #[cfg(feature = "liveliness-to-self")]
@@ -1609,11 +1618,11 @@ impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
         wz_session_core::session_tables::SessionTables<super::CoopRows<Abi>, P>;
     type Queryable =
         <super::CoopRows<Abi> as wz_session_core::session_tables::RowCallbacks>::Queryable;
-    // The program's watches of what the peers declare (`decl_watch`) and, with `tracing-spans`,
-    // the spans of what a session that is no node registers (`routing_spans`) are the only
-    // observers this engine installs, each held in its row of an observer list; a build with
-    // neither holds none, so its observer lists are of a sink that cannot be made and hold nothing
-    // to drop or free.
+    // The program's watches of what the peers declare (`decl_watch`) are the only observers this
+    // engine installs, each held in its row of an observer list; a build with none holds none, so
+    // its observer lists are of a sink that cannot be made and hold nothing to drop or free. With
+    // `tracing-spans` the tables' own observer opens the spans of what a session that is no node
+    // registers (`routing_spans`).
     #[cfg(all(
         any(
             feature = "remote-declaration-watch",
@@ -2010,13 +2019,17 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
 #[cfg(feature = "liveliness")]
 #[inline(never)]
 fn lend_token<Abi: EngineCallbacks>(
-    app: &App<Abi>,
+    app: &mut App<Abi>,
     set: &mut FaceRow,
     #[cfg(feature = "liveliness-get")] (at, asks): (usize, &mut SnapshotAsks),
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
 ) -> TokenLent {
+    use wz_session_core::wireexpr_resolve::ComposeRoom;
     let declare = record.view();
+    // A key the frame does not hold whole is composed in the session's room, no key of this chain.
+    let mut frame = Default::default();
+    let composed = app.room.buffer(&mut frame);
     let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
     // The aliases are read and the tokens written in one lend of the peer's tables.
     let wz_session_core::peer_tables::PeerTablesMut {
@@ -2044,6 +2057,7 @@ fn lend_token<Abi: EngineCallbacks>(
             declare,
             |_| true,
             spaces,
+            composed,
             room.news.key_room().into(),
             &mut oversize,
         );
@@ -2060,7 +2074,7 @@ fn lend_token<Abi: EngineCallbacks>(
     let historical = wz_session_core::extbound::answers_current_interest(
         declare.interest_id.as_option().copied(),
     );
-    let told = tokens.take_token_view(&declare.body, spaces, historical, &mut room.news);
+    let told = tokens.take_token_view(&declare.body, spaces, historical, composed, &mut room.news);
     if told {
         TokenLent::News
     } else {
@@ -3332,10 +3346,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         at: HistoryCursor,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi>> {
-        let place = match at.face? {
+        let place = match at.place {
             #[cfg(wz_own_snapshot)]
-            LOCAL_FACE => LOCAL_PLACE,
-            face => self.state.faces.held(face).at(),
+            OWN_TOKENS => LOCAL_PLACE,
+            place => place,
         };
         self.admit_token(get, place, reply)
     }
@@ -3377,14 +3391,16 @@ impl<'a> KnownTokens<'a> {
 }
 
 /// The key of the token a walk of `known` reads next from where `cursor` stands, which is moved to
-/// it (`HistoryCursor::token_id`): the faces `faces` holds in ascending id that `known` admits, and
-/// on each the token of the lowest id above the last one read that its peer holds on a key
-/// `known`'s pattern meets, then the session's own of `app`'s tables, read at [`LOCAL_FACE`] as no
-/// face's. `None` once every one is read, the cursor left at the last. A face that came up since is read in its turn, and one that
-/// went down is passed over. The one read of the tokens the session knows, as zenoh hands a history
-/// and answers a snapshot from the tokens it holds (`zenoh/src/api/session.rs` @
-/// `.remote_tokens`, `zenoh/src/net/routing/dispatcher/interests.rs` @
-/// `let other_token_matches = hats`).
+/// it (`HistoryCursor::token_id`): the faces `faces` holds, in the order of their places, that
+/// `known` admits, and on each the token of the lowest id above the last one read that its peer
+/// holds on a key `known`'s pattern meets, then the session's own of `app`'s tables, read at
+/// [`OWN_TOKENS`] as no face's. `None` once every one is read, the cursor left at the last. Each
+/// place is passed once however many holds the walk is made in: the face read last is read on from
+/// its last token, and one that went down is passed over. A place names a face for the whole walk, as
+/// a face that takes one left since is numbered past the cursor's. The one read of the tokens the
+/// session knows, as zenoh hands a history and answers a snapshot from the tokens it holds
+/// (`zenoh/src/api/session.rs` @ `.remote_tokens`, `zenoh/src/net/routing/dispatcher/interests.rs`
+/// @ `let other_token_matches = hats`).
 #[cfg(feature = "liveliness")]
 pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
     #[cfg(feature = "liveliness-to-self")] app: &'a App<Abi>,
@@ -3393,36 +3409,30 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
     known: KnownTokens<'a>,
     cursor: &mut HistoryCursor,
 ) -> Option<&'a str> {
-    let mut after = cursor.after;
-    let mut next = cursor.face.or_else(|| faces.next_id(None));
-    while let Some(face) = next {
-        #[cfg(feature = "liveliness-to-self")]
-        if face == LOCAL_FACE {
-            break;
-        }
-        let held = faces.held(face);
-        let admitted = faces
-            .set(held)
-            .filter(|set| known.links.admits(super::link_sets::face_link(set)));
+    let last = *cursor;
+    let mut from = last.place;
+    while let Some((place, set)) = faces.next_before(from, last.before) {
+        from = place.saturating_add(1);
         #[cfg(feature = "liveliness-get")]
-        let admitted = admitted.filter(|_| {
+        {
             use wz_session_core::get_legs::LegColumn;
-            known.places.is_none_or(|places| places.owes(held.at()))
-        });
-        let token =
-            admitted.and_then(|set| set.peer.tokens().next_known_token(known.pattern, after));
-        if let Some((token, key)) = token {
-            *cursor = HistoryCursor {
-                face: Some(face),
-                after: Some(token),
-            };
+            if !known.places.is_none_or(|places| places.owes(place)) {
+                continue;
+            }
+        }
+        if !known.links.admits(super::link_sets::face_link(set)) {
+            continue;
+        }
+        let after = last.after.filter(|_| place == last.place);
+        if let Some((token, key)) = set.peer.tokens().next_known_token(known.pattern, after) {
+            cursor.place = place;
+            cursor.after = Some(token);
             return Some(key);
         }
-        next = faces.next_id(Some(face));
-        after = None;
     }
     #[cfg(feature = "liveliness-to-self")]
     if known.own {
+        let after = last.after.filter(|_| last.place == OWN_TOKENS);
         let own = app
             .tables
             .tokens_for(known.pattern)
@@ -3430,10 +3440,8 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
             .filter(|&(id, _)| after.is_none_or(|after| id > after))
             .min_by_key(|&(id, _)| id);
         return own.map(|(token, key)| {
-            *cursor = HistoryCursor {
-                face: Some(LOCAL_FACE),
-                after: Some(token),
-            };
+            cursor.place = OWN_TOKENS;
+            cursor.after = Some(token);
             key
         });
     }
@@ -3457,7 +3465,7 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
         pattern: key,
         ..known
     };
-    let mut cursor = HistoryCursor::default();
+    let mut cursor = HistoryCursor::new(at.before);
     while let Some(held) = next_known_token(app, faces, on_key, &mut cursor) {
         if held == key {
             return cursor == at;
@@ -3970,14 +3978,12 @@ pub(super) mod test_faces {
         }
 
         #[cfg(feature = "liveliness")]
-        fn next_id(&self, above: Option<FaceId>) -> Option<FaceId> {
-            let mut next: Option<FaceId> = None;
-            self.walk(OnFace::new(&mut |id, _| {
-                if above.is_none_or(|above| id > above) && next.is_none_or(|next| id < next) {
-                    next = Some(id);
-                }
-            }));
-            next
+        fn next_before(&self, from: usize, before: FaceId) -> Option<(usize, &FaceRow)> {
+            (from..self.ids.len()).find_map(|at| {
+                self.ids[at].filter(|&id| id < before || id == DIAL_FACE)?;
+                // SAFETY: a held place holds a whole set.
+                Some((at, &**unsafe { self.sets[at].assume_init_ref() }))
+            })
         }
 
         #[cfg(feature = "liveliness")]
@@ -4550,6 +4556,105 @@ mod tests {
         assert_eq!(used(held.state.faces.maker()), 0);
     }
 
+    /// The peer of face `id` of `state` declares its token `token` on `demo/{id}/{token}`.
+    #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
+    fn token_in(
+        state: &mut super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks>,
+        id: FaceId,
+        token: u64,
+    ) {
+        use wz_session_core_test_support as fx;
+
+        let key = std::format!("demo/{id}/{token}");
+        let declare = fx::stamped(fx::declare(fx::decl_token(token, 0, Some(&key))));
+        let (_, mut subscribers) = state.app.tables.liveliness_mut();
+        let wz_session_core::peer_tables::PeerTablesMut {
+            subscribers: aliases,
+            remote,
+            ..
+        } = row_in(&mut state.faces, id).peer.views_mut();
+        remote.into_tokens().dispatch_declare_historical(
+            &mut subscribers,
+            &mut state.delivery,
+            &declare.body,
+            aliases.into_shared().mapping_spaces(),
+            false,
+        );
+    }
+
+    /// A history lets go of the session between two tokens, and a face may go meanwhile and leave its
+    /// place to one that comes, whose peer's tokens reach the subscriber as news. Wherever the
+    /// history stands and whichever face goes, it reads each token of the faces that stood once, but
+    /// for those the face that went had left to read, and none of the face that came.
+    ///
+    /// Turned red by a walk that reads a face whatever its number (`HistoryCursor::before`), one that
+    /// begins again at the first place where the face it stood at is gone, and one that reads the
+    /// next face on from the token it read last of another.
+    #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
+    #[test]
+    fn a_history_reads_each_face_that_stood_once_and_none_that_took_a_place_left() {
+        use wz_session_core::link_restriction::RowLinks;
+
+        const STOOD: [FaceId; 3] = [5, 6, 7];
+        const CAME: FaceId = 8;
+        let limits = SessionLimits::defaults();
+        let owed: Vec<_> = STOOD
+            .into_iter()
+            .flat_map(|id| [3_u64, 9].map(|token| std::format!("demo/{id}/{token}")))
+            .collect();
+        for told in 0..=owed.len() {
+            for gone in STOOD {
+                let mut held = held(4);
+                put_in(&mut held.state, 0, DIAL_FACE, &limits);
+                for id in STOOD {
+                    add_in(&mut held.state, id, &limits).expect("a free place");
+                    // Declared out of the order they are read in.
+                    for token in [9, 3] {
+                        token_in(&mut held.state, id, token);
+                    }
+                }
+                let mut walk = KnownWalk::new(CAME);
+                let mut read = Vec::new();
+                let known = KnownTokens::of_faces("demo/**", RowLinks::ANY);
+                while read.len() < told && walk.step(&held.state.app, &held.state.faces, known) {
+                    read.push(walk.key().to_owned());
+                }
+
+                held.state.departed.lose_tokens(&mut held.state.faces, gone);
+                let left = held.state.faces.held(gone);
+                depart_in(&mut held.state, left);
+                let mut news =
+                    wz_session_core::declare::liveliness_subscriber::TokenNews::default();
+                while held
+                    .state
+                    .departed
+                    .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news)
+                    .is_some()
+                {}
+                assert!(let_go_if_spent_in(&mut held.state, left.at()));
+                let came = add_in(&mut held.state, CAME, &limits).expect("the place left");
+                assert_eq!(came.at(), left.at(), "CONTROL: it took the place left");
+                // One a walk that stood past the first token would pass over, and one it would not.
+                for token in [1, 12] {
+                    token_in(&mut held.state, CAME, token);
+                }
+
+                while walk.step(&held.state.app, &held.state.faces, known) {
+                    read.push(walk.key().to_owned());
+                    assert!(read.len() <= 2 * owed.len(), "it ends: {read:?}");
+                }
+                let of_gone = std::format!("demo/{gone}/");
+                let expected: Vec<_> = owed
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, key)| *at < told || !key.starts_with(&of_gone))
+                    .map(|(_, key)| key.clone())
+                    .collect();
+                assert_eq!(read, expected, "{told} told as face {gone} went");
+            }
+        }
+    }
+
     /// A face that went before its lost link's tokens were retracted keeps its place, with its set
     /// and the tokens' rows in the session's pool, read by no lookup of the faces, and taken by no
     /// face that comes; the tokens are retracted from the places in their order, each face's in
@@ -4566,7 +4671,6 @@ mod tests {
         use wz_capi_port::LivelinessSink;
         use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
         use wz_session_core::session_tables::KeyForm;
-        use wz_session_core_test_support as fx;
 
         let mut held = held(3);
         put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
@@ -4595,28 +4699,11 @@ mod tests {
             add_in(&mut held.state, id, &SessionLimits::defaults()).expect("a free place");
         }
         for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
-            let delivery = &mut held.state.delivery;
-            let peer = &mut row_in(&mut held.state.faces, id).peer;
             for token in tokens {
-                let key = std::format!("demo/{id}/{token}");
-                let declare = fx::stamped(fx::declare(fx::decl_token(token, 0, Some(&key))));
-                let (_, mut subscribers) = held.state.app.tables.liveliness_mut();
-                let wz_session_core::peer_tables::PeerTablesMut {
-                    subscribers: aliases,
-                    remote,
-                    ..
-                } = peer.views_mut();
-                let mut tokens = remote.into_tokens();
-                tokens.dispatch_declare_historical(
-                    &mut subscribers,
-                    delivery,
-                    &declare.body,
-                    aliases.into_shared().mapping_spaces(),
-                    false,
-                );
+                token_in(&mut held.state, id, token);
             }
             assert_eq!(
-                peer.tokens().count(),
+                row_in(&mut held.state.faces, id).peer.tokens().count(),
                 2,
                 "face {id} holds its peer's tokens"
             );
@@ -4644,6 +4731,10 @@ mod tests {
         assert!(
             add_in(&mut held.state, 7, &SessionLimits::defaults()).is_none(),
             "no face takes a place kept for the tokens of the face that went"
+        );
+        assert!(
+            held.state.faces.next_before(1, FaceId::MAX).is_none(),
+            "a walk of the faces passes over the places of those that went"
         );
         assert!(
             !let_go_if_spent_in(&mut held.state, 1),
@@ -4700,6 +4791,12 @@ mod tests {
         let next =
             add_in(&mut held.state, 7, &SessionLimits::defaults()).expect("the place a face left");
         assert_eq!(next.at(), 1, "the first place a face left");
+        let stepped = |from, before| held.state.faces.next_before(from, before);
+        let place = |from, before| stepped(from, before).map(|(place, _)| place);
+        assert_eq!(place(0, next.id()), Some(0), "the dial role's face stood");
+        assert_eq!(place(1, FaceId::MAX), Some(1));
+        assert_eq!(place(1, next.id()), None, "numbered since, at a place left");
+        assert_eq!(place(2, FaceId::MAX), None, "past the last face held");
         assert_eq!(
             row_in(&mut held.state.faces, 7).peer.tokens().count(),
             0,
