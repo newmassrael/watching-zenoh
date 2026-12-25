@@ -427,6 +427,7 @@ quic = [
     "secure-stream",
     "endpoint-metadata",
     "wz-session-core/link-wire-reports",
+    "wz-session-core/quic-tuning-keys",
 ]
 
 # The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, and wz's own
