@@ -8,6 +8,7 @@
 //!     wz-verify [--root DIR] parity <gate> [-- ARGS...] | --all
 //!     wz-verify [--root DIR] trace <gate> [ARGS...]
 //!     wz-verify [--root DIR] change <tree> <parent>...
+//!     wz-verify [--root DIR] brings <base> [--but <gate>]...
 //!     wz-verify [--root DIR] counts <tree>...
 //!     wz-verify list
 //!
@@ -20,7 +21,7 @@
 //! (`gate::held_main`), and a pass is kept by the content it read (`kept.rs`), so the same content
 //! is not judged twice. `trace` runs a gate and prints what the run read, one read a line, and
 //! exits with the gate's exit code. `change` asks the gates that answer one what a change puts
-//! into the tree that no parent of it had (`change.rs`). `counts` prints what each gate that holds a
+//! into the tree that no parent of it had (`change.rs`). `brings` asks every gate a change can move the verdict of (`brings.rs`). `counts` prints what each gate that holds a
 //! count to main's counts in each tree named (`counts.rs`). `list` names every gate and the script it ports, and what a
 //! run of it reads where its port declares that (`gate::Reads`). The tree is the git
 //! top level of the current directory unless `--root` names one, which may be any directory: one
@@ -30,6 +31,7 @@
 #[cfg(test)]
 mod apart;
 mod base_tree;
+mod brings;
 mod change;
 mod counts;
 mod decl;
@@ -46,7 +48,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-use gate::{traced_main, Context, Gate, Origin, Report};
+use gate::{default_args, traced_main, Context, Gate, Origin, Report};
 use kept::KeptReports;
 use wz_corpus::Read;
 
@@ -55,6 +57,7 @@ const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
        wz-verify [--root DIR] parity <gate> [-- ARGS...] | --all
        wz-verify [--root DIR] trace <gate> [ARGS...]
        wz-verify [--root DIR] change <tree> <parent>...
+       wz-verify [--root DIR] brings <base> [--but <gate>]...
        wz-verify [--root DIR] counts <tree>...
        wz-verify list
        wz-verify sources
@@ -88,7 +91,7 @@ fn cli(args: Vec<String>) -> u8 {
     let Some(command) = args.next() else {
         return usage_error(
             "wz-verify",
-            "name a gate, run, parity, trace, change, counts, list or sources",
+            "name a gate, run, parity, trace, change, brings, counts, list or sources",
         );
     };
     if command == "-h" || command == "--help" {
@@ -122,6 +125,12 @@ fn cli(args: Vec<String>) -> u8 {
     if command == "run" {
         return run(&cx, &rest);
     }
+    if command == "brings" {
+        let reports = KeptReports::of_this_machine(&cx, SOURCES);
+        let code = emit(brings::command(&cx, gates::ALL, &rest, &reports));
+        reports.keep();
+        return code;
+    }
     if command == "parity" {
         return parity::command(&cx, gates::ALL, &rest);
     }
@@ -130,7 +139,7 @@ fn cli(args: Vec<String>) -> u8 {
     }
     match gate(&command) {
         Some(gate) => {
-            let mut reports = KeptReports::of_this_machine(&cx, SOURCES);
+            let reports = KeptReports::of_this_machine(&cx, SOURCES);
             let code = emit(reports.main(gate, &rest));
             reports.keep();
             code
@@ -198,7 +207,7 @@ fn run(cx: &Context, names: &[String]) -> u8 {
             None => return usage_error("wz-verify run", &format!("no gate is called {name}")),
         }
     }
-    let mut reports = KeptReports::of_this_machine(cx, SOURCES);
+    let reports = KeptReports::of_this_machine(cx, SOURCES);
     let code = gates
         .into_iter()
         .map(|gate| emit(reports.main(gate, &default_args(gate))))
@@ -232,14 +241,6 @@ fn trace(cx: &Context, args: &[String]) -> u8 {
     }
     let _ = std::io::stdout().lock().write_all(out.as_bytes());
     report.code
-}
-
-/// The arguments `run` gives a gate.
-fn default_args(gate: &dyn Gate) -> Vec<String> {
-    gate.check_args()
-        .iter()
-        .map(|arg| arg.to_string())
-        .collect()
 }
 
 /// Print a report; its exit code.
