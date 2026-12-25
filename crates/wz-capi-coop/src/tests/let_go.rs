@@ -130,6 +130,25 @@ fn a_peers_declaration_on_a_key_no_filter_meets_marks_nothing_written() {
     );
 }
 
+/// A peer that declares again an id it holds, on a key no filter meets, lets go of the key it named
+/// before, so the faces' tables are marked written for it and the filter that key opened is judged
+/// again. The CONTROL is the same key declared under an id the peer does not hold, which marks
+/// nothing. Turned red by a declaration answered by its new key alone (`Bound::held`).
+#[test]
+fn a_peers_id_declared_again_marks_the_key_it_named_before() {
+    const ELSEWHERE: &str = "demo/let-go/elsewhere";
+    assert_eq!(
+        writes_marked_with([Command::DeclareSubscriber(2, ELSEWHERE)]),
+        1,
+        "CONTROL: the declaration on the second filter's key alone"
+    );
+    assert_eq!(
+        writes_marked_with([Command::DeclareSubscriber(1, ELSEWHERE)]),
+        2,
+        "the id that opened the first filter names another key now"
+    );
+}
+
 /// A peer's declaration of a key alone moves no row its write filters' verdicts are read off, so
 /// it marks the faces' tables written no more than a subscriber on a key no filter meets, though
 /// the key is a filter's own. The CONTROL is the same declaration on the filter's key, of a

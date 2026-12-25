@@ -981,7 +981,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Bind `id` in the rows of `kind` to `resolved`, of completeness `complete`: a declaration of
-    /// an id already held replaces it, as zenoh-pico's does, but a token's: the first declaration
+    /// an id already held replaces it, as zenoh's session does
+    /// (`zenoh/src/api/session.rs` @ `state.remote_subscribers.insert(m.id, expr.clone());`), but a
+    /// token's: the first declaration
     /// of a token's id wins, as zenoh's session keeps it
     /// (`zenoh/src/api/session.rs` @ `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id)`),
     /// so its retraction, which carries the id alone, names the key it was declared on; a token's
@@ -1606,7 +1608,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             peer.count_refused(keys, kind);
             return self.missed(kind, peer, keys, local_matching);
         }
-        // A declaration of an id already held replaces it, as zenoh-pico's does. Past the room
+        // A declaration of an id already held replaces it (`RemoteDeclPeer::bind`). Past the room
         // or the quota it is refused and counted by the table, and announced to no observer, so
         // what they are told is what the table holds; the rows then miss it.
         let met = watches.meets(resolved);
