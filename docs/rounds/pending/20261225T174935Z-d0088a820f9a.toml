@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The values door kept one walk, which holds the payloads past one cursor. A reader that asked it in turn for two sets of fields, each from its own cursor, found the walk where the other had left it, so every message held was read again at every call. That is the other half of the defect the door had at its ceiling. A walk is now kept for each reader, known by its declarations, its selector and its paths. The caller says how many through the door that already sizes the selector memories, so no function is added; the default stays one.
+'''
+changes = '''
+- crates/wz-capture/src/field_values.rs: ValuesMemory holds its walks in the bounded slots the census and the selection door use; one node census and one buffer serve them all. A reader that is new takes a copy of a walk that can answer it, or the walk itself where that one's place is taken, so a changed path list still costs no walk with one kept. window.continued, document revision 10, is false when a call began its walk, which is what a reader whose walk was given up is told. A walk begun is given the key ids the newest walk knew. crates/wz-capi-dissect: wz_dissect_live_set_selector_memories sizes the values walks too, and the header says so.
+'''
+verification = '''
+- Three readers asked in turn over 30 steps of a list held to six rows: each message is folded once for each reader, two walks are begun for the two selectors, and the third reader's is a copy. With one walk kept, the same turn begins again and says so, through the C ABI as well; the records are the same. wz-capture (dissect,fixtures) 785 tests of the touched areas and its value_limit_allocations passed, and wz-capi-dissect 82 lib tests, the handle memory gate's 5 and value_copies' 2. Clippy of wz-capture in three forms, of wz-capi-dissect and of wz-replay is clean. Not run: the C consumer, the time of a call.
+'''
+carry = '''
+- A caller that asks in turn has to say how many readers it has; with fewer walks the one asked longest ago is given up, and its next call walks everything held. A walk no longer asked keeps the payloads past its cursor until others take its place. The selection and census doors, asked by a new selector at the ceiling, still do not know the key ids that only a trimmed row declared. Over a capture that declares keys again, asks queries and splits messages, five of the handle's doors held 38 to 174 KB more late in a run of 12,000 packets than early; what holds it is not known yet.
+'''
