@@ -4905,6 +4905,94 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 7514": {
+      "decision_summary": "ST-RX3-14. The fan of every message, the pin of every query and the verdict of a put's own subscribers read the facts of the key as they were made, whether a row's answer needed them or not. They keep the key now and read its facts where an answer first asks for them: a pattern that is the key's text, one that holds a wildcard and a row a plan names answer without them. The match that was handed the facts of both keys is deleted, so one rule matches a message, a token and a query, asked once after each kind of walk has said who hears it. The replacement ST-RX3 stays open.",
+      "changes_bullets": [
+        "wz-session-core session_tables.rs: PinnedFanOut keeps an AskedKey; PinReach::reaches asks each kind who hears it, then the one match (meets)",
+        "wz-session-core query.rs, query/pinned.rs, query/in_place.rs, pubsub.rs: QueryableRef::hears is the row's own part; no walk is handed a key's facts",
+        "wz-keyexpr-match lib.rs: keyexpr_intersects_text_with is deleted; keys_read counts the facts read, under walk-count",
+        "docs/size/steps/turn-work.md section 9.6 and the row ST-RX3-14 of deploy/size-steps"
+      ],
+      "verification_bullets": [
+        "at 89ae9874eb6 passed: 1 test of wz-keyexpr-match by the name asked, 316 of wz-session-core session_tables in the form that keeps plans",
+        "at 7dfdee86939, before main 74feb83c2f1 and a comment, passed: 92 tests of wz-session-core by the name quer in the default form, 342 of session_tables with the fixed backing, 24 of wz-capi-coop in_place in the wide form",
+        "clippy exit 0 at 7dfdee86939: wz-session-core in its default form and with --all-features, wz-keyexpr-match and wz-capi-coop with --all-features, and two forms the change reaches",
+        "the 18 static gates and the preflight of the tip exit 0 at 89ae9874eb6",
+        "images at 97e135b4a1d against main 16874c60cb5: nostd -32, pdef -80, api -128, RAM +0 in the three",
+        "not judged: wz-session-core session_tables with --all-features, which overflows a test thread's stack on main 16874c60cb5 too",
+        "not measured: the ship image, and the instructions of a receive at this tip",
+        "not run: the full suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A message on another key than the last still reads its Push whole: receive-keys and receive-gathered-keys lose in both forms until ST-RX3-15. A new key with threads still walks the whole relation of the two keys."
+      ]
+    },
+    "Round 7515": {
+      "decision_summary": "The packages under conformance/ that link upstream's crates are linted now, by Layer E18. Each is a workspace of its own outside crates/, so no lane read them, and the lint found a comparison of wz's OptionExt that had been comparing the standard library with itself.",
+      "changes_bullets": [
+        "scripts/run-ci.sh, Layer E18: a clippy leg for each of differential, differential-shm, differential-coop, patch-scenario and patch-control, every target, warnings denied",
+        "zenoh_core.rs: none_or calls the trait's is_none_or by its name; Option has a method of that name, which the call took in the trait's place",
+        "conformance/differential and differential-shm: formatted as the tree is, and off Layer 0's list of those that owe it",
+        "19 test files: imports nothing uses, a helper nothing calls, a no-op waker of its own and the lints' other findings"
+      ],
+      "verification_bullets": [
+        "clippy of the five packages, all targets: exit 0 each, before the last merge of main",
+        "wz-family-differential, 12 of the files changed: 107 passed, 0 failed",
+        "wz-family-differential-shm: zenoh_codec_shm_core 15 and zenoh_codec_shm_messages 6 passed",
+        "zenoh_api_admin_get_beside_declarations: 5 passed, 2 ignored",
+        "zenoh_api_session: 24 passed, 1 failed. what_a_session_with_a_clock_publishes_carries_its_stamps: upstream's session delivered 11 of 12, the one missing its 70000 byte put under congestion Drop; wz's delivered 12",
+        "land_preflight.py --tip: rc 0",
+        "Not run: Layer E18 itself, and the files that only rustfmt changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "zenoh_api_session, publications: the 70000 byte put is sent behind others under congestion Drop, so a busy host's transmit queue may drop it; the test is to wait for what it sent before"
+      ]
+    },
+    "Round 7516": {
+      "decision_summary": "What is left of the tokio engine after T7 is written down as deletions in the order their dependents fall, each with its size and what it waits on, in section 3.12 of docs/design/tokio-engine-exit.md. The two crates' 2,249 tests are read against the cooperative engine's before either crate goes. T8 holds no code: it owes readings and the deletion of the comparison tools.",
+      "changes_bullets": [
+        "docs/design/tokio-engine-exit.md: section 3.12 is new; steps 7, 9 and 11 state their measured sizes and point at it.",
+        "The rows demo-run-gateway-south and demo-run-group no longer name a blocker that is gone.",
+        "Two capabilities that only the tokio engine carries and upstream does not are listed for a ruling: the link-state mode of a peer, and the queries that close and open a node's sessions."
+      ],
+      "verification_bullets": [
+        "The counts of files, lines, tests and commands were read by script on a56fa1f4c4a. The row table, dependency prose, reason citation, prose feature and fact owner gates pass, and the landing preflight of the tip refuses nothing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The two capabilities listed in section 3.12 wait on the owner's ruling before the runs that carry them are deleted."
+      ]
+    },
+    "Round 7517": {
+      "decision_summary": "A build that refuses growable tables made its test tables with every row inside them, so a test in the debug profile moved the whole table set through several frames and overflowed its thread's stack. That build's tests now hold what the C library's session holds: handles, with the rows and the keys laid apart and standing where they were made. No product code changed; the tables a session opens were laid apart before and are now.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/built_tables.rs: the tables of a build with heap-tables-refused are of the region policy, and a test refuses a policy that keeps its rows inline",
+        "crates/wz-session-core/src/slot_observer.rs and session_state.rs: a test's observer and state take their tables from the one maker, and the observer's lists are lent their rows",
+        "crates/wz-session-core/src/session_tables/tests.rs: the placed key arena holds the build's bound; a new key's finds are counted by what its policy asks; held replies are counted through the lend",
+        "scripts/lib/nondefault_test_legs.toml: a leg on a build that exists runs the new test"
+      ],
+      "verification_bullets": [
+        "The preflight of 119cdb7055b onto main a56fa1f4c4a exits 0",
+        "wz-session-core with every feature, 0 failed: session_tables 361, slot_observer 49, session_state 12, link_life 80, pubsub 197, query::pinned 5, built_tables 1; the new leg's form, built_tables 1",
+        "clippy of wz-session-core with all targets, exit 0: default, every feature, no default feature, and bounded-heapless with heap-tables-refused",
+        "Fourteen static gates and facade_forward_gate, prose_feature_gate, deterministic_test_layer_gate and fact_owner_gate exit 0",
+        "Not run: a whole test suite, Layer C1g, and an image's size, as no product code changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
