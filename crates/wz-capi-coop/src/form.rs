@@ -420,6 +420,8 @@ unsafe impl ConfinedOwner for UnderCoreLock {
     // write (`Session::on_dial`).
     const LINKS_WAIT_FOR_ROOM: bool = cfg!(wz_links_wait);
     const SENDS_END_IN_CALL: bool = cfg!(wz_in_place);
+    // A build that tells each change as it is made hands its links no two at once.
+    const KEYS_GO_BESIDE: bool = cfg!(not(wz_told_at_once));
     // Every place of such a runtime is reached under the session's lock too, so its lock is the
     // flag of one holder at a time.
     type PlaceLock = OneHolderPlace;
@@ -463,6 +465,8 @@ unsafe impl ConfinedOwner for UnderFaceLocks {
     // the link by its read slot, which no send holds.
     const LINKS_WAIT_FOR_ROOM: bool = cfg!(wz_links_wait);
     const SENDS_END_IN_CALL: bool = cfg!(wz_in_place);
+    // A build that tells each change as it is made hands its links no two at once.
+    const KEYS_GO_BESIDE: bool = cfg!(not(wz_told_at_once));
 }
 
 /// The lock kind the form chooses ([`LockForm::SessionLock`]), made here once for the engine.

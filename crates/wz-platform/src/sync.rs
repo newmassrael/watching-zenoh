@@ -22,7 +22,7 @@
 //! every closure here leaves the state consistent before it can panic, and a C program must not
 //! lose its listeners or its pending legs because an earlier callback panicked.
 
-/// A value reached from any thread, one closure at a time.
+/// A value reached from any thread the library's calls come from, one closure at a time.
 pub struct Lock<T> {
     #[cfg(any(feature = "std", feature = "os-sys"))]
     inner: crate::os::Mutex<T>,
@@ -100,6 +100,35 @@ impl<T> Lock<T> {
 impl<T: Default> Default for Lock<T> {
     fn default() -> Self {
         Self::new(T::default())
+    }
+}
+
+/// A value the program's own threads reach at any moment, beside the library's calls: a [`Lock`]
+/// that keeps threads out in a build of one thread too ([`wz_host_sync::ONE_THREAD`]), where a
+/// host's `Lock` is a flag. In every other build of a host it is the same lock.
+#[cfg(any(feature = "std", feature = "os-sys"))]
+pub struct ThreadsLock<T> {
+    inner: wz_host_sync::in_place::Mutex<T, wz_host_sync::RawLock>,
+}
+
+/// A value the program's own threads reach at any moment, beside the library's calls: the critical
+/// section keeps every context out in every build of an image, so it is the image's [`Lock`].
+#[cfg(all(not(feature = "std"), not(feature = "os-sys")))]
+pub type ThreadsLock<T> = Lock<T>;
+
+#[cfg(any(feature = "std", feature = "os-sys"))]
+impl<T> ThreadsLock<T> {
+    /// `value`, behind the lock.
+    pub const fn new(value: T) -> Self {
+        Self {
+            inner: wz_host_sync::in_place::Mutex::const_new(wz_host_sync::RawLock::new(), value),
+        }
+    }
+
+    /// Run `f` on the value with the lock held, and hand back what it returns, which is released
+    /// after the lock is, as [`Lock::with`] does.
+    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        self.inner.with_called(f)
     }
 }
 
@@ -238,6 +267,31 @@ impl Drop for SessionHeld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lock the program's own threads reach keeps a thread out while another holds it, in every
+    /// schedule of the two and in a build of one thread too. Turned red by a `ThreadsLock` over the
+    /// build's lock, a flag in a build of one thread, whose take fails while another thread holds it.
+    #[cfg(any(feature = "std", feature = "os-sys"))]
+    #[test]
+    fn a_threads_lock_keeps_a_thread_out_in_every_build() {
+        use wz_host_sync::model::{check, scope, switch_point};
+
+        check(|| {
+            let lock = ThreadsLock::new(0_u32);
+            let count = || {
+                lock.with(|value| {
+                    let before = *value;
+                    switch_point();
+                    *value = before + 1;
+                });
+            };
+            scope(|threads| {
+                threads.spawn(count);
+                threads.spawn(count);
+            });
+            assert_eq!(lock.with(|value| *value), 2);
+        });
+    }
 
     /// A session marked held is held on its thread until its mark is dropped, another session may
     /// be held inside it, and a release build reads none.

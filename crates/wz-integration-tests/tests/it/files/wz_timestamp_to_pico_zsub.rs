@@ -11,8 +11,8 @@
 //! `build_push_literal_with_meta` -> `build_msg_put_with_meta`, which sets the
 //! `MsgPut.timestamp` field (`gated_timestamp_field`, gated `pubsub-timestamp`)
 //! AND the header T-flag `0x20` (`push_build.rs`), so a patched peer decodes it
-//! off `header & 0x20`. This test (and the wz<->wz `metadata_wire_e2e` backstop)
-//! prove the timestamp propagates.
+//! off `header & 0x20`. This test proves a foreign peer reads
+//! the timestamp; that wz reads it back is `wz-capi-coop`'s `tests::transport_mode`.
 //!
 //! ## Witness
 //!

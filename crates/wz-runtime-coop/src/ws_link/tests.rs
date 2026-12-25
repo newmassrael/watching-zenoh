@@ -62,7 +62,11 @@ impl StreamSocket for Pipe {
 
     fn wait_readable(&self, _timeout_ms: c_int) {}
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error> {
+    fn try_read_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, Self::Error> {
         let mut pieces = self.0.pieces.borrow_mut();
         let Some(piece) = pieces.front_mut() else {
             return Ok(None);

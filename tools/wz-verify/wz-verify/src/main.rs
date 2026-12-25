@@ -111,7 +111,12 @@ fn cli(args: Vec<String>) -> u8 {
         return emit(change::command(&root, gates::ALL, &rest));
     }
     if command == "counts" {
-        return emit(counts::command(&root, gates::ALL, &rest));
+        return emit(counts::command(
+            &root,
+            gates::ALL,
+            &rest,
+            counts::Kept::of_this_machine(SOURCES),
+        ));
     }
     let cx = Context::new(root).keeping();
     if command == "run" {

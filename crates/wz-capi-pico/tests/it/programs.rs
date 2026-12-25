@@ -225,7 +225,9 @@ pub(crate) fn admit() -> Permit<'static> {
 /// The permit of a test that holds `sessions` sessions open at once, more than one program holds:
 /// that of as many programs as hold them, so the programs beside it leave it their share. Refused
 /// past `MOST_SESSIONS`, which the share was not reserved for. Built where the test that asks for it
-/// is (`files/coop_accept_backlog.rs`), whose sessions dial from threads of their own.
+/// is (`files/coop_accept_backlog.rs`), whose sessions dial from threads of their own; the other
+/// executable this file is part of asks for none.
+#[allow(dead_code)]
 #[cfg(all(
     feature = "link-tcp",
     feature = "os-host",
@@ -483,7 +485,13 @@ fn a_test_of_more_sessions_than_one_program_holds_their_programs_places() {
 /// nothing.
 #[test]
 fn every_test_of_the_files_opens_with_its_programs_permit() {
-    let files = wz_codegen_build::data_dir("crates/wz-capi-pico/tests/it/files");
+    let files = match env!("CARGO_CRATE_NAME") {
+        "wz_capi_pico_it" => wz_codegen_build::data_dir("crates/wz-capi-pico/tests/it/files"),
+        "wz_capi_pico_system" => {
+            wz_codegen_build::data_dir("crates/wz-capi-pico/tests/system/files")
+        }
+        other => panic!("{other} is no test executable of this crate that shares its pools"),
+    };
     let mut tests = 0usize;
     let mut without = Vec::new();
     for entry in std::fs::read_dir(&files).expect("the files of the executable") {

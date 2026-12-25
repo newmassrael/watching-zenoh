@@ -20954,7 +20954,9 @@ async fn the_offloaded_callback_sees_what_the_inline_one_sees() {
             sample
                 .encoding
                 .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
-            sample.source_info.cloned(),
+            sample
+                .source_info
+                .map(wz_session_core::sample::SourceRef::to_info),
             sample.qos,
         )
     };

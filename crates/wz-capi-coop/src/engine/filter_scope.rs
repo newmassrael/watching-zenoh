@@ -362,6 +362,16 @@ impl<'k> Reach<'k> {
         }
     }
 
+    /// This reach with the nodes its write names put aside: every face its entity's writes go to,
+    /// which a take that sends the write to some of them keeps its entity's puts for.
+    #[cfg(wz_kept_lists)]
+    pub(super) fn to_every_node(self) -> Option<Self> {
+        self.nodes.is_some().then_some(Self {
+            nodes: None,
+            ..self
+        })
+    }
+
     /// Whether which face the write goes to turns on the node at the face's far end: the write is
     /// addressed to a node or a set, or a gate of its publisher's holds it. Where it does not, no
     /// face's peer is read for it (`FaceWires::reaches_node`).

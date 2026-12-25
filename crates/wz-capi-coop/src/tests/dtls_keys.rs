@@ -93,7 +93,7 @@ fn port_of(sim: &Sim, key: &[u8]) -> (HostPort<SimUdpSocket, SetClock>, SocketAd
 /// most [`TURNS`] turns: whether the dial said it was sealed within them, or why it failed.
 fn meet(
     sim: &Sim,
-    port: &HostPort<SimUdpSocket, SetClock>,
+    port: &mut HostPort<SimUdpSocket, SetClock>,
     dial: &Sealed,
 ) -> Result<bool, <Sealed as DatagramSocket>::Error> {
     let mut buf = [0u8; 2048];
@@ -111,7 +111,7 @@ fn meet(
 }
 
 /// What `socket` reads: the world delivers a datagram at once, so it is there to read.
-fn read_from<S: DatagramSocket>(socket: &S, buf: &mut [u8]) -> Received {
+fn read_from<S: DatagramSocket>(socket: &mut S, buf: &mut [u8]) -> Received {
     match socket.try_recv(buf) {
         Ok(Some(got)) => got,
         _ => panic!("the datagram sent is there to read"),
@@ -126,26 +126,26 @@ fn read_from<S: DatagramSocket>(socket: &S, buf: &mut [u8]) -> Received {
 fn a_dial_and_a_port_of_one_key_meet_and_carry_datagrams() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (port, at) = port_of(&sim, KEY);
+        let (mut port, at) = port_of(&sim, KEY);
         let dialler = host_of(
             vec![own(TlsRole::Dial, 0, DIALLED, keyed(KEY))],
             sim.clock(),
         );
-        let dial = dialler
+        let mut dial = dialler
             .dial(at, DialPeer::in_row(DIALLED, 0))
             .unwrap_or_else(|_| panic!("the dial begins"));
-        let met = meet(&sim, &port, &dial);
+        let met = meet(&sim, &mut port, &dial);
         assert!(matches!(met, Ok(true)), "the handshake is done: {met:?}");
         assert_eq!(port.sessions(), 1);
 
         let mut buf = [0u8; 2048];
         dial.send_to(at, b"hello").expect("a sealed datagram");
-        let got = read_from(&port, &mut buf);
+        let got = read_from(&mut port, &mut buf);
         assert_eq!(&buf[..got.len], b"hello");
         assert_eq!(got.from, dial.local());
         port.send_to(got.from, b"back")
             .expect("a reply sealed by the peer's session");
-        let back = read_from(&dial, &mut buf);
+        let back = read_from(&mut dial, &mut buf);
         assert_eq!(&buf[..back.len], b"back");
         assert_eq!(back.from, at);
     });
@@ -158,7 +158,7 @@ fn a_dial_and_a_port_of_one_key_meet_and_carry_datagrams() {
 fn a_dial_of_another_key_never_meets_the_port() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (port, at) = port_of(&sim, KEY);
+        let (mut port, at) = port_of(&sim, KEY);
         let dialler = host_of(
             vec![own(
                 TlsRole::Dial,
@@ -171,7 +171,7 @@ fn a_dial_of_another_key_never_meets_the_port() {
         let dial = dialler
             .dial(at, DialPeer::in_row(DIALLED, 0))
             .unwrap_or_else(|_| panic!("the dial begins"));
-        let met = meet(&sim, &port, &dial);
+        let met = meet(&sim, &mut port, &dial);
         assert!(!matches!(met, Ok(true)), "never sealed: {met:?}");
     });
 }

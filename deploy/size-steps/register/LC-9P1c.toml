@@ -1,0 +1,44 @@
+title = "a publisher's own encoding, attachment and source sent from its kept head, by one plain-write body"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-p1c-own-body-1225"
+change = "I20f4d151dec168cde48fe22eb0a093d56c9947c4"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# The third tip of LC-9's step after O-0. What a publisher sends each write with (its encoding, its
+# metadata, its session's time) is laid under what the call brings and goes from the plan, where it
+# made options and took the session. A list of nodes and a link report go from the same plan, by the
+# legs of LC-K, which this tip holds: an attachment beside them no longer turns the write away.
+# A write its filter holds back reads no schema and takes no time: the filter's word and the plan's
+# mark are asked before the body is made (SessionApi::holds_back, SessionApi::may_be_kept).
+# IMAGES of 2152643c969 against main 4eaeb3c1b3b, which has neither LC-9P1b nor LC-K, so of all three
+# steps, flash: pico-client-coop-nostd +4256, pico-default +7280, pico-api-coop-nostd +6800, the DLL
+# +7104; RAM +0 in each. LC-9P1b was measured at +2304, +4640, +4496 and +4864, its first tip's 16,
+# 32, 96 and 32 among them. It is the largest growth of this replacement.
+# THE BODIES THAT GO, by symbol in pico-default, bytes at 2152643c969:
+#   write_family 3,745, of which these steps made 2,084: the kept write laid in it beside the family's
+#     own reach of the publisher, its judgements and its body of what the write brings
+#   kept_write's two closures 634 and 152: the second making of a plain write
+#   PieceWalk's is_empty and len 135 and 129: the size of a payload added up again at each asking
+#   HeadPut::write_wire 220 beside HeadWrite::write_wire 90: two writers of a kept head
+#   PushForm::Head and HeadBody, two arms of PushWire::write_wire (351 whole), with no symbol of
+#     their own: the general way's writer of what the kept way writes
+# At most 3,354 with a figure of its own, so what they return is short of the growth by 3,926 there.
+# WHERE THE REST IS TO COME FROM, in the order it is looked for: put_own 938, the second body of
+# put_from_plan, beside publish_kept; WriteFilter::filled 631 and SendParts::body, brought and
+# options 362, 240 and 364, four readings of what a write carries; lay_body 501 and write_body 325
+# beside lay_push 504. The first is on the next branch, one door and one body for every write of a
+# publisher; its images are written in its own row.
+# MEASURED at 26e1c8c0de0, before LC-K and main were merged here, threads, sixteen writes in one
+# batch, instructions of the sending end, main 705ac2c67ac -> this (compared stack): source 71,333 ->
+# 37,907 (51,147), a delete's source 67,845 -> 34,611 (44,754).
+# MEASURED at 2152643c969, the same sixteen (compared stack): a publisher's own source 56,623 with
+# threads (51,180) and 55,604 with one (47,165), its own encoding 53,635 (47,685) and 52,616 (40,819).
+# Some 19,000 less than before, and all four LOSE still, as the values are laid at each put: the next
+# step writes them once. Of five scenes of one thread every write sent alone wins; sixteen in a batch
+# win with a report and lose by 2,732 with a priority, 11,962 in pieces, 12,197 in pieces with a time,
+# 12,565 express.
+deletes = ["WriteStatements::states_no_reach", "kept_write's own making of WriteOwn", "publish_stated's own making of WriteOwn", "the options made for a write of a publisher that sends its own encoding or metadata", "FilterFacts::lay_word"]
+after = ["LC-9P1b", "LC-K"]

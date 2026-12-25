@@ -3,8 +3,7 @@
 
 //! The one entry through which a door takes the memory of an object it makes for the program on
 //! the heap, and gives it back: a non-generic body over a layout, never inlined, which every typed
-//! maker of the doors calls (`crate::bytes::try_box_in`, a string array's entry, a channel's
-//! places, a link's texts), so an allocation site of a door is a call of this body and not a copy
+//! maker of the doors calls (`crate::bytes::try_box_in`, a channel's places, a link's texts), so an allocation site of a door is a call of this body and not a copy
 //! of the allocator's entry, and a full heap is answered as a value (`None`) at every one of
 //! them, as zenoh-pico answers its failed `malloc`, where an infallible maker would end the
 //! program. The pattern is `alloc::raw_vec`'s non-generic `finish_grow`, applied to the take

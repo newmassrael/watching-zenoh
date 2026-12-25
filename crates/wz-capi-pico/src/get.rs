@@ -303,7 +303,9 @@ impl ReplyMarshal {
         // A reply carries a source identity: `has_source_info` is computed off the shared
         // push-body `_commons` before the `_is_put` split
         // (`vendor/zenoh-pico/src/protocol/codec/message.c:259-261`).
-        sample.source_info = view.source_info;
+        sample.source_info = view
+            .source_info
+            .map(wz_session_core::sample::SourceInfo::view);
         #[cfg(feature = "link-peer")]
         {
             sample.link_peer = view.link_peer;
@@ -402,7 +404,7 @@ impl KeptReply {
         // once it lies where it is read. A part a take emptied out of `src` is empty in the copy,
         // as zenoh-pico's copy of a reply copies what the reply holds.
         unsafe {
-            SampleMarshal::write_over(core::ptr::addr_of_mut!((*marshal).sample), &mut *parts);
+            SampleMarshal::write_over(core::ptr::addr_of_mut!((*marshal).sample), &*parts);
             core::ptr::addr_of_mut!((*marshal).is_ok).write(src.is_ok);
             #[cfg(feature = "unstable-api")]
             core::ptr::addr_of_mut!((*marshal).replier).write(src.replier);
@@ -1779,18 +1781,15 @@ pub(crate) unsafe fn snapshot_on_session(
     // SAFETY: the caller's.
     let asked = or_answer!(unsafe { on.asked() });
     let wire = WireKey::literal();
+    let tokens = wz_capi_port::GetOf::tokens(
+        saturated_ms(standing_ms),
+        wz_session_core::reply_sink::DeadlineTold::Silent,
+    );
+    #[cfg(feature = "get-to-peer")]
+    let tokens = tokens.tokens_asked_of(asked.target_peer);
     let order = wz_capi_port::GetOrder {
         links: asked.links.set(),
-        ..wz_capi_port::GetOrder::plain(
-            asked.keyexpr,
-            &wire,
-            wz_capi_port::GetOf::Tokens {
-                timeout_ms: saturated_ms(standing_ms),
-                told: wz_session_core::reply_sink::DeadlineTold::Silent,
-                #[cfg(feature = "get-to-peer")]
-                target_peer: asked.target_peer,
-            },
-        )
+        ..wz_capi_port::GetOrder::plain(asked.keyexpr, &wire, tokens)
     };
     let then = Some(EngineHold::into_let_go(asked.engine.clone()));
     issue(

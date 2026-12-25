@@ -23,7 +23,9 @@
 use core::ffi::{c_char, c_void};
 use core::ptr::NonNull;
 
-use core::sync::atomic::{fence, AtomicUsize, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
+
+use wz_session_core::byte_cells::{CellHead, PayloadCell};
 
 use crate::prelude::*;
 
@@ -166,28 +168,6 @@ pub(crate) unsafe fn try_box_in<T>(make: impl FnOnce(NonNull<T>)) -> Result<Box<
     Ok(unsafe { Box::from_raw(at.as_ptr()) })
 }
 
-/// `value` put after the last of `items`, or [`NoRoom`] with `items` as they were and `value`
-/// let go of when the heap refuses the room: a push with no path that ends the program.
-pub(crate) fn try_push<T>(items: &mut Vec<T>, value: T) -> Result<(), NoRoom> {
-    items.try_reserve(1).map_err(|_| NoRoom)?;
-    push_within(items, value)
-}
-
-/// `value` put after the last of `items` in the room already reserved, or [`NoRoom`] with `items`
-/// as they were and `value` let go of when none is left: for a caller that reserved the room of
-/// every item it puts, whose pushes then carry no growth of their own.
-pub(crate) fn push_within<T>(items: &mut Vec<T>, value: T) -> Result<(), NoRoom> {
-    let len = items.len();
-    items
-        .spare_capacity_mut()
-        .first_mut()
-        .ok_or(NoRoom)?
-        .write(value);
-    // SAFETY: the place after the last item was written above, within the room reserved.
-    unsafe { items.set_len(len.saturating_add(1)) };
-    Ok(())
-}
-
 /// The head of a block of payload storage, which its contents follow.
 ///
 /// wz's payload model was an owning `Vec<u8>` with a deep-copying `Clone`, and
@@ -319,7 +299,7 @@ impl Block {
     /// same word later. Never inlined: every block a door makes is taken here, and the pools' lock
     /// and arena inlined at each door is several times the call.
     #[inline(never)]
-    fn with_room(room: usize, kind: usize) -> Option<Self> {
+    pub(crate) fn with_room(room: usize, kind: usize) -> Option<Self> {
         let (at, _) = take_block(HEAD.checked_add(room)?, kind)?;
         let head = at.cast::<BlockHead>();
         // SAFETY: the block is aligned to 16, its holders' word nobody else's; its room the arena
@@ -408,7 +388,6 @@ impl Block {
     /// # Safety
     /// `start` is where a block's own bytes start, of which the caller holds a share the answer
     /// takes over.
-    #[cfg(feature = "connectivity")]
     pub(crate) unsafe fn of_start(start: NonNull<u8>) -> Self {
         Self {
             // SAFETY: the caller's: the block's head lies right before its contents.
@@ -459,7 +438,7 @@ impl Block {
     }
 
     /// The bytes of the block after its head.
-    fn room(&self) -> usize {
+    pub(crate) fn room(&self) -> usize {
         self.room_word() & !(ALIAS | RECEIVE | TABLE | RESERVED | ARENA_BITS)
     }
 
@@ -534,7 +513,7 @@ impl Block {
     }
 
     /// Where the contents start.
-    fn contents(&self) -> *mut u8 {
+    pub(crate) fn contents(&self) -> *mut u8 {
         // SAFETY: the contents follow the head inside the block.
         unsafe { self.head.as_ptr().cast::<u8>().add(HEAD) }
     }
@@ -566,15 +545,30 @@ impl Block {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.contents().add(at), bytes.len());
     }
 
-    /// A holder of the receive buffer `cell` heads, which a payload lent from it is read in by a
-    /// holder that keeps it rather than copy it; `None` as [`Self::share`] answers it.
-    pub(crate) fn share_of_cell(cell: wz_session_core::byte_cells::PayloadCell) -> Option<Self> {
+    /// A holder of the receive buffer the payload at `at` lies in, which `cell` names, read there by
+    /// a holder that keeps it rather than copy it; `None` where the buffer is not to be shared
+    /// ([`PayloadCell::head`]) and as [`Self::share`] answers it: the holder copies.
+    // Out of line: one body for a clone and for a sample kept, neither of which a Push handed runs.
+    #[inline(never)]
+    pub(crate) fn share_of_cell(cell: PayloadCell<'_>, at: *const u8) -> Option<Self> {
+        // SAFETY: a table that names itself counts by the core's atomic, as `AtomicBool` does.
+        let head = unsafe { cell.head::<AtomicBool>(at) }?;
         // The cell is named while the read that lent it holds a count of the buffer, so the
         // borrowed head counts one more holder and is not let go of here.
-        core::mem::ManuallyDrop::new(Self {
-            head: cell.head().cast::<BlockHead>(),
-        })
-        .share()
+        core::mem::ManuallyDrop::new(Self { head: head.cast() }).share()
+    }
+
+    /// The receive buffer this holds a share of, as a sample that keeps the share names it.
+    pub(crate) fn payload_cell(&self) -> PayloadCell<'static> {
+        PayloadCell::of_head(self.head.cast::<CellHead<AtomicUsize>>())
+    }
+
+    /// The table this names a receive buffer by, where it is the word of a lent payload's cell and
+    /// no head ([`ByteBuf::lent_in`]).
+    fn by_table(&self) -> Option<PayloadCell<'_>> {
+        // SAFETY: a head is aligned to 16, so a word with a low bit set is a lent payload's cell,
+        // whose table stands while the payload is lent.
+        unsafe { PayloadCell::by_table(self.head.cast::<u8>()) }
     }
 
     /// Another holder of the block; `None` when its holders are past half the address space, a
@@ -698,6 +692,25 @@ const PIECE: usize = core::mem::size_of::<ByteBuf>();
 // or the block would be. A block is `Send` and `Sync` on its own.
 unsafe impl Send for ByteBuf {}
 unsafe impl Sync for ByteBuf {}
+
+/// The pieces of a payload, each a payload of one piece, as a run of bytes walks them
+/// ([`ByteBuf::lend_run`]).
+struct PieceWalk<'a>(&'a [ByteBuf]);
+
+impl wz_session_core::byte_run::RunWalk for PieceWalk<'_> {
+    fn len(&self) -> usize {
+        // The pieces of one payload, whose size is their sum.
+        self.0
+            .iter()
+            .fold(0, |sum: usize, piece| sum.saturating_add(piece.size()))
+    }
+
+    fn each(&self, mut f: wz_session_core::byte_run::WalkBytes<'_>) {
+        for piece in self.0 {
+            f.call(piece.one());
+        }
+    }
+}
 
 /// What one walk of a payload's pieces reads ([`ByteBuf::read`]): it passes `skip` pieces, or
 /// `skip` bytes, then copies up to `max` bytes to `out` piece after piece, or, with no `out`,
@@ -909,23 +922,24 @@ impl ByteBuf {
         }
     }
 
-    /// A lent payload ([`Self::lent`]) whose bytes lie in the receive buffer `cell` heads, when one
+    /// A lent payload ([`Self::lent`]) whose bytes lie in the receive buffer `cell` names, when one
     /// is named: its clone takes a share of that buffer ([`Self::try_clone`]) and copies no byte.
     /// The payload counts no share of its own, so it is never dropped: it is read where its marshal
-    /// holds it, as every lent payload is.
+    /// holds it, as every lent payload is. Its block word is the cell's, which is no head where it
+    /// names a table: only a clone reads it, and one of no bytes takes no share.
     ///
     /// # Safety
-    /// As [`Self::lent`]; and the bytes lie in the buffer `cell` heads, which the read that lent
-    /// them holds until the payload is let go.
+    /// As [`Self::lent`]; and the bytes lie in the buffer `cell` names, which the read that lent
+    /// them holds until the payload is let go, with the table the cell names in its place.
     pub(crate) unsafe fn lent_in(
         bytes: &[u8],
-        cell: Option<wz_session_core::byte_cells::PayloadCell>,
+        cell: Option<PayloadCell<'_>>,
     ) -> core::mem::ManuallyDrop<Self> {
         core::mem::ManuallyDrop::new(Self {
             start: NonNull::from(bytes).cast::<u8>(),
             extent: bytes.len(),
             block: cell.map(|cell| Block {
-                head: cell.head().cast::<BlockHead>(),
+                head: cell.word().cast::<BlockHead>(),
             }),
         })
     }
@@ -1002,6 +1016,23 @@ impl ByteBuf {
             None if self.size() == 0 => &[],
             None => core::slice::from_ref(self),
         }
+    }
+
+    /// Lend `f` the payload as one run read where its pieces lie, joining none of them.
+    #[inline(always)]
+    pub(crate) fn lend_run<R>(
+        &self,
+        f: impl FnOnce(&wz_session_core::byte_run::RunRef<'_>) -> R,
+    ) -> R {
+        use wz_session_core::byte_run::{Rest, RunRef};
+        // One piece is lent with no walker made of it.
+        if let Some(bytes) = self.flat() {
+            return f(&RunRef::of(bytes));
+        }
+        let walk = PieceWalk(self.piece_bufs());
+        let rest = Rest::walked(&walk);
+        // A put's run holds a rest in every build (`PUT_REST`).
+        f(&RunRef::along(&[], &rest).unwrap_or(RunRef::EMPTY))
     }
 
     /// How many bytes the payload is, over all its pieces (pico `z_bytes_len`).
@@ -1112,15 +1143,25 @@ impl ByteBuf {
 
     /// Another holder of the payload: one that SHARES its block, a chain's table and with it its
     /// pieces, as pico's `z_bytes_clone` shares the storage, the receive buffer of a lent payload
-    /// read where a link lent it among them ([`Self::lent_in`]), one that reads the bytes of a
-    /// standing payload where they lie ([`Self::standing`]), or for any other lent payload, whose
-    /// lender's bytes a clone may outlive, a copy.
+    /// read where a link lent it among them while its links have another ([`Self::lent_in`]), one
+    /// that reads the bytes of a standing payload where they lie ([`Self::standing`]), or for any
+    /// other lent payload, whose lender's bytes a clone may outlive, a copy.
     // Out of line in the builds the size cases measure (`query`): the door that clones a payload
     // and a chain's table made its own and its append each call it.
     #[cfg_attr(feature = "query", inline(never))]
     pub(crate) fn try_clone(&self) -> Result<Self, NoRoom> {
         let block = match &self.block {
-            Some(block) => Some(block.share().ok_or(NoRoom)?),
+            Some(block) => match block.by_table() {
+                // No byte is to be read where it lies, so none keeps a receive buffer from its
+                // link.
+                None if self.extent == 0 && block.is_receive() => return self.copied(),
+                None => Some(block.share().ok_or(NoRoom)?),
+                Some(_) if self.extent == 0 => return self.copied(),
+                Some(cell) => match Block::share_of_cell(cell, self.start.as_ptr()) {
+                    Some(share) => Some(share),
+                    None => return self.copied(),
+                },
+            },
             None if self.stands() => None,
             None => return self.copied(),
         };
@@ -3298,9 +3339,12 @@ pub(crate) mod block_tests {
     /// A lent payload read where a link lent it from a session's receive buffer clones as a share
     /// of that buffer: the clone reads the bytes where they lie, copying none, the buffer stays out
     /// of its pool after its link lets it go, and the clone's drop gives it back. CONTROL: the same
-    /// payload lent with no buffer named clones as a copy. Turned red by a clone that copies a
-    /// payload whose buffer is named (`ByteBuf::lent_in` keeping no block), or a drop that gives a
-    /// receive buffer to the process pool instead (`Block`'s drop not reading `RECEIVE`).
+    /// payload lent with no buffer named clones as a copy. While the pool has no other buffer for its
+    /// links to read into, a clone copies, and one of no bytes takes no share. Turned red by a clone
+    /// that copies a payload whose buffer is named (`ByteBuf::lent_in` keeping no block), by one that
+    /// shares the pool's last buffer (`ByteBuf::try_clone` not copying where none is to be shared),
+    /// by one that keeps a buffer for no byte, or by a drop that gives a receive buffer to the
+    /// process pool instead (`Block`'s drop not reading `RECEIVE`).
     #[cfg(target_has_atomic = "8")]
     #[test]
     fn a_clone_of_a_lent_payload_shares_its_receive_buffer_and_copies_no_byte() {
@@ -3325,8 +3369,8 @@ pub(crate) mod block_tests {
         link.as_mut_slice()[10..17].copy_from_slice(b"payload");
         let payload = &link.as_slice()[10..17];
         let at = payload.as_ptr();
-        let cell = pool.payload_cell(at);
-        assert!(cell.is_some(), "the payload lies in the pool");
+        let cell = pool.payload_cell();
+        assert!(cell.is_some(), "the pool's count is atomic");
 
         // SAFETY: `link` holds the buffer the bytes lie in while the lent payloads live.
         let control = unsafe { ByteBuf::lent_in(payload, None) };
@@ -3335,9 +3379,19 @@ pub(crate) mod block_tests {
 
         // SAFETY: as above.
         let lent = unsafe { ByteBuf::lent_in(payload, cell) };
+        let other = pool.claim().expect("the pool's other buffer");
+        let last = lent.try_clone().expect("room for a copy");
+        assert_ne!(start_of(&last), at, "the links have no buffer beside it");
+        assert_eq!(last.as_slice(), b"payload");
+        drop(other);
         let clone = lent.try_clone().expect("a share takes no room");
         assert_eq!(start_of(&clone), at, "read where the link lent it");
         assert_eq!(clone.as_slice(), b"payload");
+
+        // SAFETY: as above.
+        let none = unsafe { ByteBuf::lent_in(&payload[..0], cell) };
+        let empty = none.try_clone().expect("no byte takes no room");
+        assert!(empty.block.is_none() && empty.as_slice().is_empty());
 
         drop(link);
         assert_eq!(
@@ -3906,25 +3960,6 @@ pub(crate) mod block_tests {
         drop(chain);
         writer.write_all(b"d").expect("room");
         assert_eq!(walk(writer.finish()), [b"ab".to_vec(), b"cd".to_vec()]);
-    }
-
-    /// A push within the room reserved puts the value while there is room and refuses it, the items
-    /// as they were, once there is none, where a growing push would have taken more. Turned red by a
-    /// `push_within` that grows the items.
-    #[test]
-    fn a_push_within_the_room_reserved_never_grows() {
-        let mut items: Vec<u8> = Vec::new();
-        assert_eq!(push_within(&mut items, 1), Err(NoRoom));
-        assert!(items.is_empty());
-        items.try_reserve_exact(2).expect("the test's heap");
-        let room = items.capacity();
-        for value in 0..room {
-            assert_eq!(push_within(&mut items, value as u8), Ok(()));
-        }
-        assert_eq!(push_within(&mut items, 0), Err(NoRoom));
-        assert_eq!(items.len(), room);
-        assert_eq!(items.capacity(), room);
-        assert_eq!(items.first(), Some(&0));
     }
 
     /// A clone of a chain shares its table, and with it its pieces, and asks the heap for nothing.

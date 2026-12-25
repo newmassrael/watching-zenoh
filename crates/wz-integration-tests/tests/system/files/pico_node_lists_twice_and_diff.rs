@@ -5,14 +5,11 @@
 //! real `libzenohpico.so`.
 //!
 //! One program opens a session of the mode it is given to a peer and counts what
-//! `z_info_routers_zid` and `z_info_peers_zid` hand of it. The peer is this test: it holds the
-//! listener the program dials and answers the handshake, so the link is up when the open returns and
-//! nothing is waited for. A peer's two lists are held equal on both libraries. A client's are the
-//! cell `z_info_routers_zid 0 scene-client-of-a-peer` and the cell
-//! `z_info_peers_zid 0 scene-client-of-a-peer`, each library held to its own.
+//! `z_info_routers_zid` and `z_info_peers_zid` hand of it. The peer is this test, which answers
+//! the handshake, so the link is up when the open returns. A peer's two lists are held equal on both
+//! libraries. A client's are the cell `z_info_routers_zid 0 scene-client-of-a-peer` and the
+//! cell `z_info_peers_zid 0 scene-client-of-a-peer`, each library held to its own.
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -21,7 +18,8 @@ use wz_integration_tests::common::{
     zenoh_pico_shared_library,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
-use wz_session_wire_fixtures::{craft_initack_wire_with_caps, craft_openack_wire};
+
+use super::one_dialled_peer::run_dialling;
 
 /// A session of the mode and to the endpoint the command line gives.
 const PROBE: &str = r#"#include <stdio.h>
@@ -59,62 +57,38 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// The resolutions of a session's numbers and request ids (2 and 2, as an InitAck packs them) and
-/// the batch size the peer states: no more than either library asks for, which both refuse.
-const SN_RES: u8 = 2 | (2 << 2);
-const BATCH: u16 = 1024;
-
-/// Read one message of a stream link and answer it with `reply`, each behind its two bytes of length.
-fn answer(link: &mut TcpStream, reply: &[u8]) {
-    let mut len = [0; 2];
-    link.read_exact(&mut len).expect("the length of a message");
-    let mut message = vec![0; usize::from(u16::from_le_bytes(len))];
-    link.read_exact(&mut message).expect("the message");
-    let len = u16::try_from(reply.len()).expect("a handshake reply of two bytes of length");
-    let framed = [&len.to_le_bytes()[..], reply].concat();
-    link.write_all(&framed).expect("the reply is written");
-}
-
-/// The peer of one dial: it answers the InitSyn and the OpenSyn, and reads what follows to the end
-/// of the link.
-fn peer(listener: &TcpListener) {
-    let (mut link, _) = listener.accept().expect("the program dials");
-    answer(
-        &mut link,
-        &craft_initack_wire_with_caps(&[0xC0, 0x01], SN_RES, BATCH),
-    );
-    answer(&mut link, &craft_openack_wire(0));
-    let _ = link.read_to_end(&mut Vec::new());
-}
-
-/// What the program of the library in `libdir` lists of a session of `mode`, run to its end. A
-/// program that ends without dialling fails here: its exit is what is waited for, and not its dial.
-fn lists(probe: &Path, libdir: &Path, mode: &str) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
-    let address = listener.local_addr().expect("the port the kernel chose");
-    std::thread::spawn(move || peer(&listener));
-    let out = Command::new(probe)
-        .args([mode, &format!("tcp/{address}")])
-        .env("LD_LIBRARY_PATH", libdir)
-        .output()
-        .unwrap_or_else(|why| panic!("{} did not run: {why}", probe.display()));
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+/// The program `probe` of the library in `libdir`, run to its end with `argument` and the address of
+/// this test as the peer it dials: what it prints, and what its session said to the peer once open.
+pub(super) fn run(probe: &Path, libdir: &Path, argument: &str) -> (String, Vec<u8>) {
+    let (status, stdout, said) = run_dialling(|address| {
+        let mut command = Command::new(probe);
+        command
+            .args([argument, &format!("tcp/{address}")])
+            .env("LD_LIBRARY_PATH", libdir);
+        command
+    });
     assert!(
-        out.status.success(),
-        "{} failed as a {mode}, and said:\n{stdout}",
+        status.success(),
+        "{} failed for {argument}, and said:\n{stdout}",
         probe.display()
     );
-    stdout
+    (stdout, said)
 }
 
-/// The probe compiled against the library `name` of `libdir`, in a directory of its own in `dir`.
-fn compiled(dir: &Path, libdir: &Path, name: &str) -> PathBuf {
+/// What the program of the library in `libdir` lists of a session of `mode`.
+fn lists(probe: &Path, libdir: &Path, mode: &str) -> String {
+    run(probe, libdir, mode).0
+}
+
+/// The C program `source` compiled against the library `name` of `libdir`, in a directory of its own
+/// in `dir`.
+pub(super) fn compiled(dir: &Path, libdir: &Path, name: &str, source: &str) -> PathBuf {
     let dir = dir.join(name);
     std::fs::create_dir_all(&dir).expect("the build directory of one library");
-    let src = dir.join("wz_pico_node_lists.c");
-    std::fs::write(&src, PROBE).expect("write the probe source");
+    let src = dir.join("probe.c");
+    std::fs::write(&src, source).expect("write the probe source");
     compile_pico_source(&src, &dir, &zenoh_pico_include_dirs(), libdir, name)
-        .unwrap_or_else(|diag| panic!("the node lists probe does not link against {name}\n{diag}"))
+        .unwrap_or_else(|diag| panic!("the probe does not link against {name}\n{diag}"))
 }
 
 /// A client linked to a peer lists it under the peers on wz, as zenoh-pico's header promises, and
@@ -136,8 +110,8 @@ fn a_client_lists_the_peer_it_dialled_as_each_library_does() {
     let cdylib = wz_capi_pico_cdylib();
     let wz_libdir = cdylib.parent().expect("cdylib has a parent");
     let pico_libdir = zenoh_pico_library_dir();
-    let on_wz = compiled(dir.path(), wz_libdir, "wz_capi_pico");
-    let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico");
+    let on_wz = compiled(dir.path(), wz_libdir, "wz_capi_pico", PROBE);
+    let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico", PROBE);
 
     let answers = |routers: u8, peers: u8| format!("routers={routers}\npeers={peers}\n");
     each_its_own(
