@@ -4,7 +4,7 @@
 # wz-own -- the ownership kernel: the one place a count of a value's holders and a claim of a place
 # are taken and given back (docs/design/own-kernel.md). A value whose drop gives something back is
 # made here from the evidence that it was taken, a type no other crate constructs, so a holder made
-# on a path where nothing was taken does not compile. No `std`, nothing allocated, no feature.
+# on a path where nothing was taken does not compile. No `std`, nothing allocated.
 
 [package]
 name = "wz-own"
@@ -22,6 +22,18 @@ publish = false
 name = "wz_own"
 path = "src/lib.rs"
 
+[features]
+default = []
+# A build of one thread: every call of the library comes from one thread at a time, as
+# zenoh-pico's single-threaded build promises (`wz-capi-pico`'s `single-thread`), so a count is
+# read and written apart, with no read-modify-write. What the program's own threads reach beside
+# those calls takes no count and gives none back (`wz-session-core`'s `app_transport`).
+one-thread = []
+# A thread of the program's lets go of counts beside the library's calls, in a build of one thread
+# too: the counts stay read-modify-writes there. A crate whose door gives a count back on such a
+# thread turns it on (`wz-session-core`'s `app-link-lend`).
+threads-let-go = []
+
 # The words of a target without the native operation, as the cooperative runtime's are
 # (`wz-runtime-coop`'s `src/atomic.rs`): emulated under the critical section the image provides.
 [target.'cfg(any(not(target_has_atomic = "8"), not(target_has_atomic = "ptr")))'.dependencies]
@@ -31,6 +43,11 @@ portable-atomic = { version = "1", default-features = false, features = ["fallba
 # `--cfg loom` (`src/interleavings.rs`): every atomic of the kernel is then loom's (`src/sync.rs`).
 [target.'cfg(loom)'.dev-dependencies]
 loom = "0.7"
+
+# Where each feature comes from (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+one-thread = "upstream: zenoh-pico's single-threaded build guards nothing it shares, each of its mutex calls being nothing there (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `static inline z_result_t _z_transport_tx_mutex_lock(`)"
+threads-let-go = "use: A program whose stack receives into a buffer handed to it ahead gives that buffer back on the thread its stack runs on, whichever thread calls the library."
 
 [lints]
 workspace = true

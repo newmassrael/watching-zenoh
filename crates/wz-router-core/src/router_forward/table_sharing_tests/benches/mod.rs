@@ -401,9 +401,9 @@ const LOOKUP_WINDOWS: u64 = 6;
 /// What a delivery's lookups of its faces by id cost against the faces the router holds
 /// (`docs/router-table-snapshots.md`, section 6.9): `by_id` is a route that names its faces by id,
 /// whose every delivery finds each one in the version's face table and reads its tier, as the
-/// targeted fan-out did before its routes held their faces. `held_face` is the route as the client
-/// leg keeps it now ([`HeldFace`]), whose delivery reads each face's tier and its closed mark where
-/// the route holds them, as `fan_out_to_held_faces` and `egress_held` do.
+/// targeted fan-out did before its routes named seats. `seated` is the route as the client leg
+/// keeps it now ([`FaceSeat`]), whose delivery reads each face's tier in its seat, as
+/// `fan_out_to_held_faces` does.
 ///
 /// Client faces come up [`BAND`] at a time to [`ADMITTED`], and at each band a route of each fan-out
 /// in [`DELIVERY_FAN_OUTS`] is spread over the faces up. The two forms take turns over
@@ -415,7 +415,7 @@ const LOOKUP_WINDOWS: u64 = 6;
             held (docs/router-table-snapshots.md, section 6.9); run with --release --ignored \
             --nocapture on a build host"]
 fn the_face_lookups_of_a_delivery_measured_against_the_faces_held() {
-    const FORMS: [&str; 2] = ["by_id", "held_face"];
+    const FORMS: [&str; 2] = ["by_id", "seated"];
     let fwd = RouterForwarder::new(zid(0x01));
     let structure = fwd.table_sharing().id();
     let mut held = Vec::new();
@@ -433,11 +433,11 @@ fn the_face_lookups_of_a_delivery_measured_against_the_faces_held() {
             .filter(|fan_out| *fan_out <= up)
         {
             let ids: Vec<FaceId> = (0..fan_out).map(|n| FaceId(n * up / fan_out)).collect();
-            let faces: Vec<HeldFace<TestFace, TestLocks>> = ids
+            let seats: Vec<FaceSeat> = ids
                 .iter()
-                .map(|id| HeldFace::of(*id, &tables.faces[id]))
+                .map(|id| tables.faces.seat_of(id).expect("the face is held"))
                 .collect();
-            let tier = faces[0].tier;
+            let tier = tables.faces.held(ids[0]).runtime.tier;
             let deliveries = LOOKUPS_A_WINDOW / fan_out;
             let mut took: [Vec<Duration>; 2] = Default::default();
             for window in 0..LOOKUP_WINDOWS {
@@ -449,12 +449,17 @@ fn the_face_lookups_of_a_delivery_measured_against_the_faces_held() {
                         if form == 0 {
                             for id in std::hint::black_box(&ids) {
                                 found += u64::from(
-                                    tables.faces.get(id).is_some_and(|state| state.tier == tier),
+                                    tables
+                                        .faces
+                                        .get(id)
+                                        .is_some_and(|state| state.runtime.tier == tier),
                                 );
                             }
                         } else {
-                            for face in std::hint::black_box(&faces) {
-                                found += u64::from(face.tier == tier && !face.is_closed());
+                            for seat in std::hint::black_box(&seats) {
+                                // SAFETY: the seats were read of `tables`, held since.
+                                let face = unsafe { tables.faces.seated(*seat) };
+                                found += u64::from(face.tier == tier);
                             }
                         }
                     }

@@ -615,6 +615,8 @@ fn a_liveliness_get_to_one_peer_is_handed_that_peers_tokens_alone() {
     use wz_capi_pico::liveliness::{z_liveliness_declare_token, z_owned_liveliness_token_t};
     use wz_capi_pico::result::ZEXT_ERR_UNSUPPORTED;
 
+    let _program = crate::programs::admit();
+
     unsafe fn alive(session: &z_owned_session_t, key: &CStr) -> z_owned_liveliness_token_t {
         let mut view: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
@@ -631,7 +633,6 @@ fn a_liveliness_get_to_one_peer_is_handed_that_peers_tokens_alone() {
         token
     }
 
-    let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
     // SAFETY: fresh configs, sessions and handles, each closed before the test ends; every

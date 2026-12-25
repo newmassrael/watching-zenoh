@@ -972,8 +972,10 @@ fn a_step_after_the_sessions_own_declaration_is_as_short_as_before_it() {
 }
 
 /// A declaration its link had no room for is the reader's to tell: the step after it looks at the
-/// rows, and once the link takes bytes again the peer hears it. Turned red by a telling that leaves
-/// a change owed and counts no move of the links (`Replays::tell_owing`).
+/// rows, and once the link takes bytes again the peer hears it. The link still holds bytes to write
+/// here, which alone has the step look: that the telling counts its move is held by
+/// `a_declaration_the_link_left_is_counted_and_one_it_took_is_not`. Turned red by a step that
+/// passes over a link with bytes to write.
 #[cfg(all(feature = "liveliness", feature = "query", wz_owes_answers))]
 #[test]
 fn a_step_after_a_declaration_the_link_had_no_room_for_looks_at_the_rows() {
@@ -1427,7 +1429,7 @@ fn a_short_step_ends_at_a_life_made_due_beside_the_seat() {
     let _heard = world.subscribed();
     let _ = world.subject.step();
     assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
-    world.subject.engine.look_at_the_dial_role_next();
+    world.subject.engine.look_at_the_first_face_next();
     let (came, _) = counted(&world.subject, 1);
     assert!(came[2] > 0, "the step walks the rows");
 }

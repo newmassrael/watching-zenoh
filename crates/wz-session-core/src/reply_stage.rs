@@ -460,7 +460,6 @@ pub trait RequestFinals {
 pub struct Arrival<'f, F: RequestFinals + ?Sized> {
     finals: &'f mut F,
     rid: crate::wire_id::RequestId,
-    open: bool,
 }
 
 impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
@@ -469,11 +468,7 @@ impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
         if !finals.arrive(rid) {
             return None;
         }
-        Some(Self {
-            finals,
-            rid,
-            open: true,
-        })
+        Some(Self { finals, rid })
     }
 
     /// [`Self::of`] for a request whose `Final` would carry `qos`: one refused is told to
@@ -499,48 +494,42 @@ impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
             finals.refused(rid, qos);
             return None;
         }
-        Some(Self {
-            finals,
-            rid,
-            open: true,
-        })
+        Some(Self { finals, rid })
     }
 
     /// The request `rid`, of a body that takes nothing as it arrives, which its dispatch still
     /// leaves owing its `Final` or closed as one taken is.
     pub fn untaken(finals: &'f mut F, rid: crate::wire_id::RequestId) -> Self {
-        Self {
-            finals,
-            rid,
-            open: true,
-        }
+        Self { finals, rid }
     }
 
+    // Each of the three below ends the arrival with its drop left out, so a dispatch that ends
+    // every arrival it takes holds no body of one forgotten.
+
     /// The request owes its `Final`, carrying `qos`.
-    pub fn owe_final(mut self, qos: QosLevel) {
-        self.open = false;
-        self.finals.owe_final(self.rid, qos);
+    pub fn owe_final(self, qos: QosLevel) {
+        let mut ended = core::mem::ManuallyDrop::new(self);
+        let rid = ended.rid;
+        ended.finals.owe_final(rid, qos);
     }
 
     /// The request owes no `Final` after all.
-    pub fn close(mut self) {
-        self.open = false;
-        self.finals.close(self.rid);
+    pub fn close(self) {
+        let mut ended = core::mem::ManuallyDrop::new(self);
+        let rid = ended.rid;
+        ended.finals.close(rid);
     }
 
     /// The request leaves this dispatch still owing what it owes: to the walk of a query held
     /// past it, which owes the `Final` once the walk is over, or to the owned projection of a
     /// Request the lent form refused, which arrives again and owes it there.
-    pub fn hand_on(mut self) {
-        self.open = false;
+    pub fn hand_on(self) {
+        core::mem::forget(self);
     }
 }
 
 impl<F: RequestFinals + ?Sized> Drop for Arrival<'_, F> {
     fn drop(&mut self) {
-        if !self.open {
-            return;
-        }
         self.finals.forget(self.rid);
         // A drop while a panic unwinds is not the dispatch's defect, and a second panic would
         // abort the unwinding. Only `std` unwinds a panic, so where one can unwind `std` is there

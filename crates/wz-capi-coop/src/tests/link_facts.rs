@@ -247,7 +247,7 @@ fn two_peers_read_their_link_synced_only_once_the_remotes_final_arrived() {
 /// synced once the peer's Final arrived, which the router read: the end of the peer's initial
 /// declarations is read where it is held. CONTROL: the router is made before any link, and holds
 /// the one that comes. Turned red by a sync read off the session's record of a face the router
-/// holds (`Session::face_link_facts_at`).
+/// holds (`Session::face_link_facts_at`, `Session::count_routed`).
 #[cfg(feature = "router")]
 #[test]
 fn a_routing_listener_reads_its_link_synced_by_the_final_its_router_read() {
@@ -267,6 +267,12 @@ fn a_routing_listener_reads_its_link_synced_by_the_final_its_router_read() {
         sim.turns_until(
             &format!("seed {seed:#x}: the listener to read the link synced"),
             || synced(&listener),
+        );
+        let counts = wz_capi_port::SessionApi::session_link_counts(&*listener);
+        assert_eq!(
+            (counts.accepted, counts.accepted_synced, counts.dialled),
+            (1, 1, 0),
+            "seed {seed:#x}: the session counts it so too"
         );
         #[cfg(feature = "link-loss-detail")]
         assert_eq!(

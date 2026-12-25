@@ -304,11 +304,12 @@ def cmd_reference(out: pathlib.Path, sizes: list[int], engine: str) -> int:
         print(f"batch-control: NOT-MEASURED, {error}", flush=True)
         return 2
     asked = wz_config.pico_reference(decl, features)
+    env, _ = cost.build_env()
     builds = []
     pin = toolchain = ""
     for size in sizes:
         switches = {**asked, "BATCH_UNICAST_SIZE": size}
-        work, pin, toolchain = cost.pico_reference_tree(switches)
+        work, pin, toolchain = cost.pico_reference_tree(switches, env)
         header = (work / "build" / "include" / "zenoh-pico" / "config.h").read_text(encoding="utf-8")
         if f"#define Z_BATCH_UNICAST_SIZE {size}\n" not in header:
             print(f"batch-control: NOT-MEASURED, the zenoh-pico of {work} does not state a batch of {size}",
