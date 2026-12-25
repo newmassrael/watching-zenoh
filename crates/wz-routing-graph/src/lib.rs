@@ -1040,10 +1040,13 @@ impl LinkstateNetwork {
     }
 
     /// Number self's next entry after `last`, the last its node was told under by another speaker
-    /// for it: a neighbour takes no entry numbered before the one it holds.
+    /// for it: a neighbour takes no entry numbered before the one it holds. Nothing is written where
+    /// the entry is numbered so far already, as a write of the graph moves
+    /// [`Self::route_version`] and every route kept goes with it.
     pub fn number_after(&mut self, last: u64) {
-        let own = &mut self.graph[self.idx];
-        own.sn = own.sn.max(last);
+        if self.graph[self.idx].sn < last {
+            self.graph[self.idx].sn = last;
+        }
     }
 
     /// The nodes of this net that advertise themselves as region gateways,
@@ -3044,6 +3047,20 @@ mod tests {
             "the pruned node left the graph and the idx_by_zid index"
         );
         assert!(net.get_idx(&zid(0x08)).is_some(), "B remains a graph node");
+    }
+
+    /// The next entry is numbered after what another speaker told, and a number that is no news
+    /// moves no route. Turned red by a graph written for a number it holds, or by one set back.
+    #[test]
+    fn a_number_that_is_no_news_moves_no_route() {
+        let mut net = LinkstateNetwork::new(zid(0x01), WhatAmI::Peer);
+        net.number_after(5);
+        assert_eq!(net.graph[net.idx].sn, 5);
+        let before = net.route_version();
+        net.number_after(5);
+        net.number_after(3);
+        assert_eq!(net.route_version(), before);
+        assert_eq!(net.graph[net.idx].sn, 5, "nor is it set back");
     }
 
     /// R2908 — `route_version` moves on every change a route reads and on no

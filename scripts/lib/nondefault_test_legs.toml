@@ -3312,6 +3312,12 @@
 "wz-capi-coop:tests::node_heap:::3feac5e3 host-pages" = ""
 "wz-capi-coop:tests::node_heap:::3feac5e3 router" = ""
 
+# The same with gossip, whose lists the router numbers after the session's as it takes them over.
+"wz-capi-coop:tests::node_heap:::6ba8dde2" = "wz-capi-coop|hook|tests::node_heap::|"
+"wz-capi-coop:tests::node_heap:::6ba8dde2 gossip" = ""
+"wz-capi-coop:tests::node_heap:::6ba8dde2 host-pages" = ""
+"wz-capi-coop:tests::node_heap:::6ba8dde2 router" = ""
+
 # A build of the key-wire forms without `keyexpr-declare-on-use` refuses `on-use` at the open,
 # for the session and for an endpoint. NOT YET MEASURED.
 "wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1" = "wz-capi-coop|hook|tests::on_use_is_refused_in_a_build_of_the_forms_without_it|"
