@@ -1,0 +1,13 @@
+title = "a face's row begins with its rooms and ends with the parts a making writes"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.14"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# Step 1 of 4 of section 6.14. By itself it moves no page: it is what lets the first row end where the
+# heads of the block start. The row keeps its size; what it may move is the offsets the bodies of an
+# image reach its parts at, so its estimate is the bound the step is held to, not a count.
+estimate = [0, 0]
+deletes = ["the order of a face's row whose rooms lie past its written parts"]
+after = ["ALLOC-link-rows"]

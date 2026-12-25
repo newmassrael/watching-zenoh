@@ -1,0 +1,13 @@
+title = "the first queue ends the open's run, the receive cells end at a program's rows, and the build holds the run's bytes"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.14"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# Step 4 of 4 of section 6.14, and the one that brings the condition: one assertion over the parts of
+# the run in place of the two bounds of today, and the pages of two sessions held by place. The run
+# is one only once AO-engine-tail and AO-image-hot have taken the arrays out of it.
+estimate = [-64, 0]
+deletes = ["ArenaPlan::place_link_buffers, LINK_PAGE and the arena's place in the open's holds", "ArenaPart::LinkBufferRoom", "OPEN_ROWS_MOST and PROGRAM_ROW_MOST", "the arm that lays the links' buffers in one of two places"]
+after = ["ALLOC-pools-beside", "AO-engine-tail", "AO-image-hot"]

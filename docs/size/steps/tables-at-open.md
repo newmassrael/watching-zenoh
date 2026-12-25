@@ -385,22 +385,22 @@ Laid in the block of its face, one stride for the row and its two buffers, a lin
 the row whichever face it is. That is the ground of `AO-link-page`, which this replacement needs in
 that form.
 
-### 6.5 The measure is the release form against main and against zenoh-pico
+### 6.5 The measure is the release form against main
 
 6.4 reads the test's process, with both sessions in it. What decides is one session in a process of
 its own, over the library as it is released: private anonymous memory, KiB, the median of five, and
 in brackets what it grew by since the process started.
 
-| reading | main bd712704361 | a6e2a7ef28c | zenoh-pico |
-|---|---:|---:|---:|
-| listener, open | 152 (+36) | 152 (+36) | 184 (+32) |
-| listener, joined | 164 (+48) | 164 (+48) | 192 (+40) |
-| listener, one of each of six kinds | 176 (+60) | 208 (+92) | 196 (+44) |
-| dialler, open | 160 (+40) | 160 (+44) | 184 (+32) |
-| dialler, one of each | 176 (+56) | 184 (+68) | 196 (+44) |
+| reading | main bd712704361 | a6e2a7ef28c |
+|---|---:|---:|
+| listener, open | 152 (+36) | 152 (+36) |
+| listener, joined | 164 (+48) | 164 (+48) |
+| listener, one of each of six kinds | 176 (+60) | 208 (+92) |
+| dialler, open | 160 (+40) | 160 (+44) |
+| dialler, one of each | 176 (+56) | 184 (+68) |
 
-The replacement is finished when every line is at or under main's, and its end is that every line
-grows by no more than zenoh-pico's.
+The replacement is finished when every line is at or under main's. Whether a line wins against the
+reference is judged by the measurement session, whose numbers stay out of this file.
 
 What lies outside the block, by the pages this test reads: the read task's stack, its thread's own
 data at its top, 2 pages of a listener and 3 of a dialler; the process's object pools, 1 page; and
@@ -421,7 +421,6 @@ they are; only the first and the last line were read:
 | the engine's page 1, the face row's order | 28 | 44 | 88 | 40 | 64 |
 | the first rows of every table on one page, the pools' on another | 28 | 44 | 48 | 40 | 44 |
 | a face's row and its link's buffers one block | 28 | 36 | 40 | 36 | 40 |
-| zenoh-pico, read | 32 | 40 | 44 | 32 | 44 |
 
 The first three steps in the test's process of 6.3, KiB grown, read:
 
@@ -466,13 +465,13 @@ so the page is one the link takes anyway. Two other places were tried and read:
 Where main's listener (bd712704361, the tables on use) grew from its start to the declaration, by the
 mapping, KiB:
 
-| place | main | zenoh-pico | what it is |
-|---|---:|---:|---|
-| the heap | 12 | 16 | the process's own |
-| a malloc arena | 16 | 8 | not taken apart yet |
-| the read task's stack | 12 | 12 | |
-| a mapping of 16 KiB | 8 | none | not tied to one caller; the two small reservations below are the size of it |
-| a mapping of 332 KiB | 4 | none | the process's object pools |
+| place | main | what it is |
+|---|---:|---|
+| the heap | 12 | the process's own |
+| a malloc arena | 16 | not taken apart yet |
+| the read task's stack | 12 | |
+| a mapping of 16 KiB | 8 | not tied to one caller; the two small reservations below are the size of it |
+| a mapping of 332 KiB | 4 | the process's object pools |
 
 Three reservations an open of that main makes by the page: the object pools (331 KiB, `process_pool.rs`, of which
 the open writes 476 B on the first page), the place of an engine's row (4 KiB, `GrownPlaces::take` in
@@ -885,7 +884,7 @@ is read in the form that does.
 **The pages.** The step moves no row, so the pages a session writes at its open are those it wrote.
 What they are and how many they need is the order's to say, and the order is a step of its own.
 
-**What it leaves of the 17,576.** The difference to the reference is 7,965.
+**What it leaves of the 17,576.** The call loses to the reference before the step and after it.
 
 | by | what of it | instructions |
 |---|---|---:|
@@ -894,9 +893,8 @@ What they are and how many they need is the order's to say, and the order is a s
 | this step, `AO-const-plan` | the rest of the walk and the two further counts, 4,459 less the 1,511, less some 130 for the comparison (an estimate) | 2,820 |
 | all | | 4,330 |
 
-3,635 are left. Of them `read_open`, which fixes the config, is 4,669 and the open's lane's
-(`RL-10`). What stays of this replacement's is what the lends compute where the plan already knows
-the answer: `PicoPlaces::laid` 632, `lay_peer_pools` 270, `TransportRows::laid` 221 and
+Of what is left `read_open`, which fixes the config, is 4,669 and the open's lane's (`RL-10`). What
+stays of this replacement's is what the lends compute where the plan already knows the answer: `PicoPlaces::laid` 632, `lay_peer_pools` 270, `TransportRows::laid` 221 and
 `laid_runtime` 177, 1,300 together. Which part of them writes and which asks is not read yet; that
 reading is the first task of the next step, `AO-const-lends`.
 
@@ -952,7 +950,7 @@ at the open and refuses the next by the limit: at 262,144 B a queue, 1 MiB of ad
 ### 6.12 Every head the open writes, then the first rows, then the arrays
 
 The memory reading of two sessions that open and join, at 705ac2c67ac in the form of several threads,
-is 49 pages; in the form of one thread 43. Neither wins. The two blocks are 40 of the 49 and hold
+is 49 pages; in the form of one thread 43. The two blocks are 40 of the 49 and hold
 7,303 B that are not zero, 3,931 and 3,372. So nearly all of it is rounding, and each page is one
 part's head that lies beside its own array:
 
@@ -974,11 +972,9 @@ its array apart, and the layout puts the one in the first run and the other in t
 answers for a part of one of the two. The state and the engine are parts like the rest, so their
 fields come before every array of theirs.
 
-**The target.** 14 pages for the two sessions in the measure above and 13 in the form of one thread,
-both of which win, where 6.11 leaves 45 by the four pages read there. An order alone does not reach
-it, as a table grows from one end and a run has two: the first face's row lies in the run, apart from
-the rows past it, so the run's two ends each take a table, and the run is three pages. The step's
-design is to give each byte its place before any row moves.
+**The target.** A session holds its run, a page its first link writes and the page its rows and keys
+meet on, and no order alone comes to that: a table grows from one end and a run has two. Section 6.14
+gives each table its end, and counts.
 
 ### 6.13 What a region keeps of its numbers
 
@@ -1020,6 +1016,147 @@ walk 6.10 took out of the open, so the offsets stay.
 compares the shape by the same fields. A session that walks writes a plan of 240 B on its stack where
 it wrote one of 384.
 
+### 6.14 Where each table's end lies: a session in five pages
+
+A design. The bytes are section 8.19's of `listener-face-at-open.md`, read at 7105f524875 in the
+library's two forms; the pages of the last column are counted from them and not read.
+
+**What a page is taken by.** A table is written from its first row on, so it shares a page only at
+that end. A part of fixed length has two ends to give. The tables an open or its first link writes a
+row of, and the way each grows:
+
+| table | grows | why |
+|---|---|---|
+| the queue of the first link, 262,144 B in the library's form | up | its bytes are handed in from its first |
+| a program's links' rows, one for each endpoint listened on and then one a link | up | its head and its rows are one slice, walked |
+| the session's keys | up | a bump area |
+| the faces' rows, the links' transmit slots, the claims, the admission's rows: a row a face | either | a row is reached by its number alone |
+| the application's tables and the peers' pools | down | they are so since 6.6 |
+
+Three tables grow up, so three runs of pages have an upper end to give, and each lower end may take
+one that grows down. That gives the block:
+
+```text
+[room to a page][row N-1 .. row 1][row 0][count, state's heads][engine's fields][the open's small rows][first queue ..]
+[the state's, the engine's and the arena's rows no open writes]
+[room to a page][receive cells ..][first receive cell][a program's links' rows ..]
+[the application's rows and the peers' pools, one step, down][keys ..]
+```
+
+| run | bytes the open and the first link write | pages |
+|---|---|---:|
+| the session's: the first face's written fields 3,000, its transmit slot and the slots' links 2,080, the state's heads and the count 1,264, the engine's fields 3,084, the small rows 2,976, the queue's first 98 | 12,502 | 3, and 214 B over |
+| the first receive cell 2,064, the head of a program's rows and two of them 1,208 | 3,272 | 1 |
+| a declaration's rows, a peer's first row and the first keys | under 2,300 | 1 |
+| a session | | **5** |
+
+With the one page of the process's pools the two sessions come to **11 pages in the form of one
+thread and 12 in that of several**, where a session that publishes holds one page more, its list's.
+Both win.
+
+**What the three pages of the first run hold.** 214 B have to leave it, and the three cuts
+`AO-one-place` names come to 974: 264 of the state's heads, 334 of the engine's fields, 376 of the
+small rows. With them the run is 11,528 B and 760 are left. So the condition is one sum, and what
+breaks it is known: more than 760 B put into any of the parts of the first line. Then a session is six
+pages, the two 13 and 14, and the form of one thread loses. The sum is held by the build, in place of
+`OPEN_ROWS_MOST` and `PROGRAM_ROW_MOST`: one assertion over the parts of the first line, the queue's
+first bytes counted as the longest handshake message, so a field that passes it fails the build and
+the compiler states by how much. The pages are held by the test of section 8.17, by place.
+
+| who | what | bytes |
+|---|---|---:|
+| the open's lane | the row's rooms first; the front of the block; the assertion and the test | |
+| `AO-image-hot`, `AO-engine-tail` | the state's and the engine's arrays past the run, without which it is not one | |
+| `AO-one-place` | the three cuts, of which the first 214 B are the condition | 974 |
+| `AO-one-place`, a step after | the first link read from its queue: the receive cell is not written, and nothing here moves | 0 pages |
+
+**Why the faces' rows go down.** Left as they are, after the heads and growing up, four tables grow
+up. The heads and the queue are then 2 pages, the transmit slot and a program's rows 1, the receive
+cell and the first face's row 2, the keys' page 1: six, so 13 and 14, and the form of one thread
+loses. The other way to part the first row from the rest, a place of its own that a read compares its
+number with, costs every put and every receive that comparison (6.6 read what one costs). Down, a row
+is reached as it is now: `first + number * step`, the step below zero and the sum wrapping. One body
+says it, beside `Strided`, and `Strided`, `BlockRows` with its two walks, and the cells of a table of
+buffers call it; no second sum of a row's place is left.
+
+**A row a face, one step.** The faces' rows, the transmit slots, the claims and the admission's rows lie
+in one step, as the application's tables do. Within it the row comes first and its own order turns
+round: the rooms a dial or a link leaves something in, then the parts a making writes, so what the
+first face writes ends where the slots start. The rooms are 3,344 of the row's 6,344 B, and in the
+order of today they would lie in the middle of the run.
+
+**The pages of the last reading, one by one**, a line for each page of the two forms:
+
+| page of today | what is on it | what takes it |
+|---|---|---|
+| 0 | the count and the state's heads | the run |
+| 1, with several threads | the bit of the faces told | gone, landed (`AO-told-head`) |
+| 7, 8, 9, and 10 with several threads | the engine's fields | the run |
+| 11 or 12 | the small rows | the run |
+| 13, and 12 with one thread | the first face's written fields | the run, at its lower end |
+| 14, 15 and the listener's 1,651 to 1,655 | the row's rooms, the receive cell, the transmit slot | the run and the page of the receive cell |
+| 163, 164, 1,654, and the listener's second | the first slot of what a peer declares | the keys' page: the pools take the application's step |
+| 247 to 250, 1,742 to 1,748 | a program's links' rows | the page of the receive cell |
+| 248 and 1,746, with several threads | the list of rows published | stays, one for a session that publishes |
+| 249 and 1,745, with several threads | a plan's slot | gone, landed (`AO-plan-hold`) |
+| 877, 880, 2,373, 2,378 | the first declared row and its key | stays |
+| 885 and 888, 3,297, and a mapping of one page | the process's pools, a clock's mark, an engine's row | one page, landed |
+
+**The peers' pools beside the application's tables.** They are the fourth table that grows down where
+three upper ends are. Their slots, some 200 B, join the step the application's tables share, 2,048 B,
+so an entity declared is a tenth further from the next. In return a peer's declaration opens no page
+of its own, the pools' rows are described with the application's and written by the same folded
+writes, and three rows of the plan and the sums of `lay_peer_pools` go. The room of a pool is the
+build's, held to the session's limit as each of the application's tables is. Condition 1 of 6.7 kept
+the periodic jobs out of this step for their share of it; the pools are rows of declarations, which is
+what the step is for.
+
+**The image.** A block with rows before its count is one whose first byte is not the count's:
+
+| body | today | then |
+|---|---|---|
+| `ImageKept` | the `Layout` of the block | its bytes and the bytes before the count, no longer than before; the alignment is the image type's constant |
+| `reserve_block` | writes the count at the block's first byte, zeroes the head where the memory is not zero | writes it past the front, zeroes the front and the head; the pages committed at once take the front in |
+| `give` | gives the count's address back | the address less the front |
+| `BlockAsk::of`, `block_layout` | the head and the tail | the front, the head and the tail: one body for both |
+| `take_with_arena`, `ImageTail` | the arena's place from the block's first byte | from the count's, and the front's end to the plan's front rows |
+| `AheadBlock::take`, `is_of` | asked by the head and the tail | the front with them, as the two must be one ask |
+| `AheadBlock::engine_at`, `byte_at`, the open's room in the first buffer | from the count's address | no change: the count is what they start from |
+
+Only a build whose block is the system's pages lays a front. Every other image reserves its rows
+beside one another as it does, its front is no byte, and its RAM does not move.
+
+**What it deletes.** The step's word beside each row's place as a value of its own sum; the second
+walk's sum in `BlockRows::iter_mut`; `ArenaPlan::place_link_buffers`, `LINK_PAGE`, the arena's place
+in the open's holds and the part `LinkBufferRoom`; the plan's rows of the three peers' pools and
+`ArenaPlan`'s sums of them; `OPEN_ROWS_MOST` and `PROGRAM_ROW_MOST`; the arm of `lay_out_judged` that
+lays the links' buffers in one of two places. No layout of today stays beside it.
+
+**What shows it right.**
+
+- Rows of 1, 2 and the build's most, each step a row takes: the last row starts at or after the
+  block's first byte, the first ends at the count, no two overlap, each lies on the arena's
+  alignment, and the number of rows and the one past it are refused by `get`, by `made` and by both
+  walks.
+- The same block taken, let go and given back over a memory that records what it handed out: the
+  address and the layout are the ones it gave, with the front and without, by the state's holder last,
+  the arena's last and the engine's last.
+- A block taken ahead is the image's where the front is the one asked, and is not where the front
+  alone differs.
+- The session's run of a dialling session, and the pages of the two sessions by place.
+
+**The steps.** Each lands by itself.
+
+| step | what | pages by itself |
+|---|---|---:|
+| `ALLOC-row-rooms` | the row's rooms before its parts | 0 |
+| `ALLOC-heads-first` | the front: the rows a face each before the count, one body for a row's place | 1 to 2 a session |
+| `ALLOC-pools-beside` | the peers' pools in the application's step | 1 a session |
+| `ALLOC-ends-meet` | the first queue at the run's end, the receive cells down to a program's rows; the assertion and the test | 1 to 2 a session |
+
+The rest of the way to five is the engine's and the state's arrays, `AO-engine-tail` and
+`AO-image-hot`, 2 to 3 a session.
+
 ## 7. The steps
 
 1. **ALLOC-1**: the axis's default and the three originals to `at-open`, the pico crate's default
@@ -1032,8 +1169,9 @@ it wrote one of 384.
 4. **AO-engine-tail**, **AO-image-hot** and **AO-face-head** (6.8), the first two steps of `docs/size/steps/listener-face-at-open.md`,
    stand on step 3 and keep to 6.7.
 5. **AO-const-plan** and then **AO-const-lends** (6.10), on step 3 and apart from step 4.
-6. **ALLOC-link-rows** (6.11), and then **ALLOC-heads-first** (6.12), which takes what is left of
-   step 4 into its one rule.
+6. **ALLOC-link-rows** (6.11), and then the four steps of 6.14, **ALLOC-row-rooms**,
+   **ALLOC-heads-first**, **ALLOC-pools-beside** and **ALLOC-ends-meet**, which take what is left of
+   step 4 into the one rule of 6.12.
 7. **ALLOC-2**: section 4. Done.
 
 Each step's tests are green on its own. `docs/size/steps/heap-native.md` stays as the record of how

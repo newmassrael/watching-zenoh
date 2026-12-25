@@ -1,13 +1,16 @@
-title = "every head the open writes in one run, the first rows after it, and the arrays past them"
+title = "a row a face lies before the block's count, reached by a step below zero, so the open's heads are one run"
 design = "docs/size/steps/tables-at-open.md"
-section = "6.12"
+section = "6.14"
 status = "not-started"
 families = ["open-close"]
 cases = ["*"]
 owner = "alloc-open-1223"
-# The memory reading of two sessions is 49 pages at 705ac2c67ac, which does not win, and their two
-# blocks hold 7,303 B not zero over 40 pages: each head lies beside its own array (section 6.12 pairs
-# each page with its part). The target is 14 pages for the two, and 13 in the form of one thread.
-# No estimate of bytes yet: it comes with the design.
-deletes = ["the state's, the engine's and a face row's heads apart from each other in the block"]
-after = ["ALLOC-link-rows"]
+# Step 2 of 4 of section 6.14, whose target is 5 pages a session: 11 for the two in the form of one
+# thread and 12 in that of several, the process's pools and the list of rows published with them.
+# The run of the first face, its transmit slot, the heads and the open's small rows is 12,502 B, 214
+# past three pages; the cuts AO-one-place names take 974, and the build holds the sum from
+# ALLOC-ends-meet on. Only a build whose block is the system's pages lays a front, so an image that
+# has none reads 0 and no image takes RAM.
+estimate = [0, 0]
+deletes = ["the state's, the engine's and a face row's heads apart from each other in the block", "the sum of a row's place in each of Strided::at, BlockRows::at, the two walks of BlockRows and the cells of a table of buffers, but one", "the block's Layout in the image's head"]
+after = ["ALLOC-row-rooms"]

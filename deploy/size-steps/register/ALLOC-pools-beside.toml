@@ -1,0 +1,12 @@
+title = "the rows of a peer's declarations lie in the step the application's tables share"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.14"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# Step 3 of 4 of section 6.14: a page a session. A slot of the three pools is some 200 B, so the step of
+# the application's rows is a tenth longer. An estimate from what goes, not from a reading.
+estimate = [-128, 0]
+deletes = ["the plan's rows of the peers' three pools", "ArenaPlan::lay_peer_pools and the sums the lend makes of the pools' places"]
+after = ["ALLOC-heads-first"]
