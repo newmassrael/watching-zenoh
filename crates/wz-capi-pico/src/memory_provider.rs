@@ -21,7 +21,7 @@ use crate::lent::Lent;
 use wz_capi_coop::arena::ArenaMemory;
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::CommitDoor;
-use wz_platform::sync::Lock;
+use wz_platform::sync::ThreadsLock;
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_OK};
@@ -187,7 +187,9 @@ impl Provided {
 /// One area's memory: what the program provided for it, or the library's own.
 pub(crate) struct Area {
     own: &'static dyn ArenaMemory,
-    held: Lock<Held>,
+    /// Kept from threads in a build of one thread too: the last commit of a place the program's
+    /// stack was lent gives a session's block back here, on whichever thread makes it.
+    held: ThreadsLock<Held>,
 }
 
 /// What an area holds.
@@ -202,7 +204,7 @@ impl Area {
     pub(crate) const fn over(own: &'static dyn ArenaMemory) -> Self {
         Self {
             own,
-            held: Lock::new(Held {
+            held: ThreadsLock::new(Held {
                 provided: None,
                 blocks: 0,
             }),
@@ -290,9 +292,8 @@ impl ArenaMemory for Area {
         !self.is_provided() && self.own.takes_ahead()
     }
 
-    /// A program that provides the memory holds every byte of a session in it, so each link's
-    /// queues lie in the arena with the rows of its table; else they are the library's own
-    /// memory's to give.
+    /// A program that provides the memory holds every byte of a session in it, so each link's queue
+    /// lies in the arena; else those past the first link's are the library's own memory's to give.
     #[cfg(feature = "app-transport")]
     fn link_queues(&self) -> Option<&'static dyn wz_session_core::app_link_table::LinkQueueMemory> {
         if self.is_provided() {

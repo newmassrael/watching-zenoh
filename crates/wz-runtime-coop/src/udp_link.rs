@@ -58,6 +58,7 @@ use wz_session_core::runtime_cell::FlagCell;
 
 use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{Absent, Carry};
+use crate::read_right::ReadRight;
 #[cfg(test)]
 use crate::session_drive::Locator;
 use crate::session_drive::{
@@ -229,26 +230,20 @@ pub trait DatagramSocket: Sized {
     /// The address and port this socket is bound to.
     fn local(&self) -> SocketAddr;
 
-    /// The address and port this socket's end is named by toward `peer`: [`Self::local`], the
-    /// provided answer, unless the socket is bound on every address of a node of several, where a
-    /// stack that routes can name the address it reaches `peer` from. Asked for the link of each
+    /// The address and port this socket's end is named by toward `peer`: [`Self::local`], unless
+    /// the socket is bound on every address of a node of several, where a stack that routes can
+    /// name the address it reaches `peer` from. A socket over another names its own's answer. Asked for the link of each
     /// peer that reads a socket a listener holds (`crate::udp_lanes::LaneSocket`), whose ends are
     /// that peer's and the address the node answers it from.
-    fn local_toward(&self, peer: SocketAddr) -> SocketAddr {
-        let _ = peer;
-        self.local()
-    }
+    fn local_toward(&self, peer: SocketAddr) -> SocketAddr;
 
     /// Name to `each` the NICs that hold `address`, the end a link over this socket is named
     /// by, as the stack the socket lives in knows them, and answer whether the stack could say:
     /// asked once, when the link is made, for the subject the link reports (`link-interfaces`).
     /// A stack that answers `true` and names none says no NIC holds the address; `false` is
     /// undetermined, which a rule narrowed by `interfaces` reads as matching. A socket over
-    /// another names its own's answer. The provided answer is `false`.
-    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
-        let _ = (address, each);
-        false
-    }
+    /// another names its own's answer.
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool;
 
     /// Send one datagram to `to`, an address of the socket's family. A short or refused send is
     /// an error: UDP either takes the whole datagram or none of it.
@@ -259,7 +254,15 @@ pub trait DatagramSocket: Sized {
     /// reads and reports the error.
     fn wait_readable(&self, timeout_ms: c_int);
 
-    /// Whether [`Self::recv_waiting`] can wait: a blocking read of this socket gives up after
+    /// [`Self::wait_readable`] of the socket's reader, by its right: a receive it posted
+    /// ([`Self::recv_posted_by`]) is settled first, since what that receive takes never ends the
+    /// wait. The provided form is the wait of a socket that posts none.
+    fn wait_readable_by(&self, right: ReadRight<'_>, timeout_ms: c_int) {
+        let _ = right;
+        self.wait_readable(timeout_ms);
+    }
+
+    /// Whether [`Self::recv_waiting_by`] can wait: a blocking read of this socket gives up after
     /// [`SERVICE_WAIT_MS`].
     fn times_out(&self) -> bool;
 
@@ -325,38 +328,56 @@ pub trait DatagramSocket: Sized {
 
     /// Whether `error`, from a receive, says the link over the socket ended, and why: what
     /// [`SessionDatagramLink::lost`] tells the session. A socket of the platform's has no
-    /// connection to lose, so the provided answer is no and its peer's silence is the lease's to
-    /// judge; a socket over a transport that ends its links (the program's) says so, as the
-    /// stream twin does (`StreamSocket::lost_cause_of`).
-    fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
-        let _ = error;
-        None
-    }
+    /// connection to lose, so it answers no and its peer's silence is the lease's to judge; a
+    /// socket over a transport that ends its links (the program's) says so, as the stream twin
+    /// does (`StreamSocket::lost_cause_of`). No answer is provided, as for [`Self::lost_datagram`].
+    fn lost_cause_of(error: &Self::Error) -> Option<LostCause>;
 
     /// Whether `error`, from a send, lost that datagram alone, and why: the socket had no room
     /// for it now and takes the next once it has ([`LinkDropCause::NoRoom`]), or it was longer
     /// than the socket sends in one ([`LinkDropCause::Oversize`]). `None` is a send after which
-    /// the socket sends no more, which ends the link's writer ([`LinkDropCause::WriterGone`]). The
-    /// provided answer is `None`, as a socket that cannot tell the two apart answers.
-    fn lost_datagram(error: &Self::Error) -> Option<DatagramLoss> {
-        let _ = error;
-        None
-    }
+    /// the socket sends no more, which ends the link's writer ([`LinkDropCause::WriterGone`]), and
+    /// what a socket that cannot tell the two apart answers. No answer is provided: a socket over
+    /// another that left it out would end its link at every datagram the one below refused.
+    fn lost_datagram(error: &Self::Error) -> Option<DatagramLoss>;
 
     /// Wait up to the socket's receive timeout for a datagram and take it into `buf` in the same
     /// call: `Ok(None)` when the timeout ran out, else what it took ([`Received`], cut where it was
     /// longer than `buf`). Only for a socket whose [`Self::times_out`] is true: without the timeout
     /// the read would block for ever.
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error>;
+    fn recv_waiting_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, Self::Error>;
 
-    /// Take one queued datagram into `buf` without blocking: `Ok(None)` when nothing is queued,
-    /// else what it took ([`Received`], cut where it was longer than `buf`).
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error>;
+    /// [`Self::recv_waiting_by`] of a socket its caller holds alone.
+    fn recv_waiting(&mut self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
+        // SAFETY: the socket is borrowed alone for the receive, so no other right reads it.
+        let right = unsafe { ReadRight::of_one_socket() };
+        self.recv_waiting_by(right, buf)
+    }
+
+    /// Take one queued datagram into `buf` without blocking, by the socket's one right to be read:
+    /// `Ok(None)` when nothing is queued, else what it took ([`Received`], cut where it was longer
+    /// than `buf`).
+    fn try_recv_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, Self::Error>;
+
+    /// [`Self::try_recv_by`] of a socket its caller holds alone, which nothing reads beside it.
+    fn try_recv(&mut self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
+        // SAFETY: as in `Self::recv_waiting`.
+        let right = unsafe { ReadRight::of_one_socket() };
+        self.try_recv_by(right, buf)
+    }
 
     /// Whether a receive of this socket by its link is posted into the buffer it is given and
     /// completes there after the call returns, as a socket on a completion port does
     /// (docs/size/win-budget/win-io-structure.md section 4.1): the link then receives through
-    /// [`Self::recv_posted`], keeps its buffer where it is while a receive is posted
+    /// [`Self::recv_posted_by`], keeps its buffer where it is while a receive is posted
     /// ([`Self::posted_read`]), takes a completed datagram as the one a wait kept for the next
     /// receive, and makes no receive of its own while it waits. The provided answer is no; a build
     /// whose sockets all answer so leaves out the `posted-reads` feature and compiles none of it,
@@ -380,11 +401,25 @@ pub trait DatagramSocket: Sized {
     /// same `buf`, the same address and length, reads and writes none of its bytes, keeps them
     /// where they lie and lets them go only after the socket is dropped; the socket's drop ends a
     /// receive still posted before it returns.
-    unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
-        self.try_recv(buf)
+    unsafe fn recv_posted_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, Self::Error> {
+        self.try_recv_by(right, buf)
     }
 
-    /// Where the receive the socket last posted ([`Self::recv_posted`]) stands. The provided
+    /// [`Self::recv_posted_by`] by the socket's one holder, whose exclusive borrow is the right.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::recv_posted_by`].
+    unsafe fn recv_posted(&mut self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
+        // SAFETY: as in [`Self::recv_waiting`]; the caller keeps the contract for `buf`.
+        unsafe { self.recv_posted_by(ReadRight::of_one_socket(), buf) }
+    }
+
+    /// Where the receive the socket last posted ([`Self::recv_posted_by`]) stands. The provided
     /// answer is that none is, which a socket whose receives complete in the call answers always.
     fn posted_read(&self) -> PostedRead {
         PostedRead::None
@@ -604,11 +639,31 @@ impl DatagramSocket for NoDatagram {
         match *self {}
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn recv_waiting_by(
+        &self,
+        _right: ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         match *self {}
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(&self, _right: ReadRight<'_>, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        match *self {}
+    }
+
+    fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        match *self {}
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
         match *self {}
     }
 }
@@ -671,11 +726,31 @@ impl<U: DatagramSocket> DatagramSocket for NoDatagramOf<U> {
         match self.never {}
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn recv_waiting_by(
+        &self,
+        _right: ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         match self.never {}
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(&self, _right: ReadRight<'_>, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        match self.never {}
+    }
+
+    fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn lost_datagram(_: &()) -> Option<crate::datagram_loss::DatagramLoss> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        match self.never {}
+    }
+
+    fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
         match self.never {}
     }
 }
@@ -985,6 +1060,8 @@ pub struct UdpPort<
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 struct PortReads<R> {
     rx: R,
+    /// The right to read the port's socket: whoever sorts holds the reads, and so reads it alone.
+    right: ReadRight<'static>,
     /// Datagrams from a source with no link that were not an `InitSyn`.
     strays: u32,
     /// Datagrams dropped for a full backlog, for no row of the queue, or for no memory to hold
@@ -1513,6 +1590,8 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
             book: book.clone(),
             reads: N::new_local(PortReads {
                 rx,
+                // SAFETY: the port's socket is the port's own, read by its reads alone.
+                right: unsafe { ReadRight::of_one_socket() },
                 strays: 0,
                 overflows: 0,
                 cut: 0,
@@ -1654,7 +1733,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
                 return Ok(());
             }
             while self.has_room(reads) {
-                let Some(got) = self.socket.try_recv(reads.rx.read_into())? else {
+                let Some(got) = self
+                    .socket
+                    .try_recv_by(reads.right.lend(), reads.rx.read_into())?
+                else {
                     break;
                 };
                 self.sort(got, reads, reader);
@@ -1683,6 +1765,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
             strays,
             overflows,
             cut,
+            ..
         } = reads;
         let Received {
             len,
@@ -1875,6 +1958,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
         self.port.local()
     }
 
+    fn local_toward(&self, peer: SocketAddr) -> SocketAddr {
+        self.port.socket.local_toward(peer)
+    }
+
     fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
         self.port.socket.interfaces_of(address, each)
     }
@@ -1916,11 +2003,19 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
         self.port.socket.send_wait()
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
-        self.try_recv(buf)
+    fn recv_waiting_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, Self::Error> {
+        self.try_recv_by(right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
+    fn try_recv_by(
+        &self,
+        _right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, Self::Error> {
         let pumped = self.port.pump(Some(self.peer));
         if let Some(held) = self.port.take_for(self.peer) {
             let datagram = held.as_ref();
@@ -2009,6 +2104,11 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
     // port read, in the call (`recv_posted`).
     const COMPLETES_INTO_BUFFER: bool = S::COMPLETES_INTO_BUFFER;
 
+    // `CONNECTS` stays no: a share is never connected and one type holds either kind, so the link
+    // judges its sources, an own socket a dial connected among them.
+
+    const ROOM_IS_ASKED: bool = S::ROOM_IS_ASKED;
+
     // Both kinds lend over a socket that lends: the own socket its queue, a share what its port
     // sorted (`PortPeer`).
     const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
@@ -2069,6 +2169,29 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         }
     }
 
+    fn local_toward(&self, peer: SocketAddr) -> SocketAddr {
+        match self {
+            Self::Own(socket) => socket.local_toward(peer),
+            Self::Port(share) => share.local_toward(peer),
+        }
+    }
+
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        match self {
+            Self::Own(socket) => socket.interfaces_of(address, each),
+            Self::Port(share) => share.interfaces_of(address, each),
+        }
+    }
+
+    // The error is the share's type for either kind, so the share's reading is both's.
+    fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
+        PortPeer::<S, N, P>::lost_cause_of(error)
+    }
+
+    fn lost_datagram(error: &Self::Error) -> Option<DatagramLoss> {
+        PortPeer::<S, N, P>::lost_datagram(error)
+    }
+
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Self::Error> {
         match self {
             Self::Own(socket) => socket.send_to(to, bytes).map_err(PortPeerError::Socket),
@@ -2079,6 +2202,13 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
     fn wait_readable(&self, timeout_ms: c_int) {
         match self {
             Self::Own(socket) => socket.wait_readable(timeout_ms),
+            Self::Port(share) => share.wait_readable(timeout_ms),
+        }
+    }
+
+    fn wait_readable_by(&self, right: ReadRight<'_>, timeout_ms: c_int) {
+        match self {
+            Self::Own(socket) => socket.wait_readable_by(right, timeout_ms),
             Self::Port(share) => share.wait_readable(timeout_ms),
         }
     }
@@ -2123,25 +2253,43 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         }
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
+    fn recv_waiting_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, Self::Error> {
         match self {
-            Self::Own(socket) => socket.recv_waiting(buf).map_err(PortPeerError::Socket),
-            Self::Port(share) => share.recv_waiting(buf),
+            Self::Own(socket) => socket
+                .recv_waiting_by(right, buf)
+                .map_err(PortPeerError::Socket),
+            Self::Port(share) => share.recv_waiting_by(right, buf),
         }
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
+    fn try_recv_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, Self::Error> {
         match self {
-            Self::Own(socket) => socket.try_recv(buf).map_err(PortPeerError::Socket),
-            Self::Port(share) => share.try_recv(buf),
+            Self::Own(socket) => socket
+                .try_recv_by(right, buf)
+                .map_err(PortPeerError::Socket),
+            Self::Port(share) => share.try_recv_by(right, buf),
         }
     }
 
-    unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
+    unsafe fn recv_posted_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, Self::Error> {
         match self {
             // SAFETY: the caller's contract for this socket is the platform socket's, passed on.
-            Self::Own(socket) => unsafe { socket.recv_posted(buf) }.map_err(PortPeerError::Socket),
-            Self::Port(share) => share.try_recv(buf),
+            Self::Own(socket) => {
+                unsafe { socket.recv_posted_by(right, buf) }.map_err(PortPeerError::Socket)
+            }
+            Self::Port(share) => share.try_recv_by(right, buf),
         }
     }
 
@@ -2289,7 +2437,7 @@ mod tests {
             HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
         );
         queued(&port.socket, SYN);
-        let peer = UdpPort::take_fresh(&port)
+        let mut peer = UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .expect("the share of the peer whose InitSyn came");
         let mut buf = [0u8; 64];
@@ -2342,7 +2490,7 @@ mod tests {
         );
         assert_eq!((port.cut(), port.strays()), (1, 0));
         queued(&port.socket, SYN);
-        let peer = UdpPort::take_fresh(&port)
+        let mut peer = UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .expect("the share of the peer whose InitSyn came whole");
         let mut buf = [0u8; 64];
@@ -2373,14 +2521,14 @@ mod tests {
     #[test]
     fn a_link_socket_of_its_own_posts_as_its_platform_socket_and_a_share_does_not() {
         const { assert!(<LinkSocket<PostingUdp> as DatagramSocket>::COMPLETES_INTO_BUFFER) };
-        let own = LinkSocket::<PostingUdp>::Own(PostingUdp::default());
-        let LinkSocket::Own(platform) = &own else {
-            unreachable!("made as its own");
-        };
+        let mut own = LinkSocket::<PostingUdp>::Own(PostingUdp::default());
         let mut buf = [0u8; 16];
         // SAFETY: the same buffer at each call, untouched between them, outliving the socket.
         assert_eq!(unsafe { own.recv_posted(&mut buf) }, Ok(None), "CONTROL");
         assert_eq!(own.posted_read(), PostedRead::Pending);
+        let LinkSocket::Own(platform) = &own else {
+            unreachable!("made as its own");
+        };
         platform
             .inbound
             .borrow_mut()
@@ -2399,7 +2547,7 @@ mod tests {
             HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
         );
         queued(&port.socket, SYN);
-        let share = LinkSocket::Port(
+        let mut share = LinkSocket::Port(
             UdpPort::take_fresh(&port)
                 .expect("the socket reads")
                 .expect("the share of the peer whose InitSyn came"),
@@ -2526,7 +2674,7 @@ mod tests {
             HeapPort::new(Loop::default(), HeapPorts::sized(1, 2, 64)).expect("the heap has room"),
         );
         queued(&own.socket, SYN);
-        let peer = UdpPort::take_fresh(&own)
+        let mut peer = UdpPort::take_fresh(&own)
             .expect("the socket reads")
             .expect("the share of the peer");
         assert_eq!(
@@ -2552,7 +2700,7 @@ mod tests {
         let lent = shared(LentPort::in_book(Loop::default(), &book).expect("a slot to read into"));
         assert_eq!(table.in_use(), 1, "the slot read into");
         queued(&lent.socket, SYN);
-        let peer = UdpPort::take_fresh(&lent)
+        let mut peer = UdpPort::take_fresh(&lent)
             .expect("the socket reads")
             .expect("the share of the peer");
         assert_eq!(
@@ -2610,7 +2758,7 @@ mod tests {
             HeapPort::new(Loop::default(), HeapPorts::sized(2, 2, 64)).expect("the heap has room"),
         );
         queued(&port.socket, SYN);
-        let first = UdpPort::take_fresh(&port)
+        let mut first = UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .expect("the share of the first peer");
         assert_eq!(
@@ -2618,7 +2766,7 @@ mod tests {
             Ok(Some(Received::whole(SYN.len(), PEER)))
         );
         queued_from(&port.socket, SYN, Sender::Stranger);
-        let second = UdpPort::take_fresh(&port)
+        let mut second = UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .expect("the share of the second peer");
         assert_eq!(
@@ -2799,7 +2947,7 @@ mod tests {
 
         let mut buf = [0u8; 64];
         queued(&port.socket, SYN);
-        let peer = UdpPort::take_fresh(port)
+        let mut peer = UdpPort::take_fresh(port)
             .expect("the socket reads")
             .expect("the share of the peer whose InitSyn came");
         assert_eq!(
@@ -2870,7 +3018,7 @@ mod tests {
         let mut buf = [0u8; 64];
 
         queued(&first.socket, SYN);
-        let peer = UdpPort::take_fresh(&first)
+        let mut peer = UdpPort::take_fresh(&first)
             .expect("the socket reads")
             .expect("the one peer the rows hold");
         queued_from(&second.socket, SYN, Sender::Stranger);
@@ -2936,7 +3084,7 @@ mod tests {
         );
         assert!(!port.holds_fresh(), "nothing sorted yet");
         queued(&port.socket, SYN);
-        let peer = UdpPort::take_fresh(&port)
+        let mut peer = UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .expect("the share of the peer whose InitSyn came");
         assert!(
@@ -3015,8 +3163,8 @@ mod tests {
                 .expect("the socket reads")
                 .expect("the share of the source")
         };
-        let peer = take(PEER);
-        let stranger = take(STRANGER);
+        let mut peer = take(PEER);
+        let mut stranger = take(STRANGER);
         let mut buf = [0u8; 64];
         let wakes = std::sync::Arc::new(Wakes::default());
         let waker = core::task::Waker::from(wakes.clone());
@@ -3117,6 +3265,70 @@ mod tests {
             !port.socket.arms.borrow().contains(&8),
             "the port's socket is not armed for one peer"
         );
+    }
+
+    /// What the platform's socket says of a refused datagram is said through a link socket of
+    /// either kind (`LinkSocket`): one with no room or too long is lost alone and the next goes,
+    /// and only a failed send ends the writer. Turned red by a `LinkSocket` whose `lost_datagram`
+    /// is not its socket's.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn a_refused_datagram_is_lost_alone_through_a_link_socket_of_either_kind() {
+        fn refused(
+            link: &crate::stream_link::StreamFlow<
+                crate::erased_socket::OneDatagram<LinkSocket<Loop>>,
+            >,
+            platform: &Loop,
+        ) {
+            let mut said = Vec::new();
+            for why in [None, Some(Refused::Full), Some(Refused::TooLong)] {
+                platform.refusing.set(why);
+                said.push(link.send_blocking(b"put", Reliability::Reliable));
+            }
+            platform.refusing.set(None);
+            said.push(link.send_blocking(b"after", Reliability::Reliable));
+            platform.refusing.set(Some(Refused::Failed));
+            said.push(link.send_blocking(b"failed", Reliability::Reliable));
+            assert_eq!(
+                said,
+                [
+                    LinkSendOutcome::Sent,
+                    LinkSendOutcome::Dropped(LinkDropCause::NoRoom),
+                    LinkSendOutcome::Dropped(LinkDropCause::Oversize),
+                    LinkSendOutcome::Sent,
+                    LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+                ]
+            );
+        }
+        fn link(
+            socket: LinkSocket<Loop>,
+        ) -> crate::stream_link::StreamFlow<crate::erased_socket::OneDatagram<LinkSocket<Loop>>>
+        {
+            crate::stream_link::StreamFlow::initiator_with_buffers(
+                socket,
+                PEER,
+                64,
+                TxRegion::heap(2, 32),
+            )
+            .expect("the place holds the socket's type")
+        }
+
+        let own = link(LinkSocket::Own(Loop::default()));
+        let LinkSocket::Own(platform) = own.held::<LinkSocket<Loop>>() else {
+            panic!("an own socket");
+        };
+        refused(&own, platform);
+
+        let (ports, _slots) = leaked_ports(1, 4, 64);
+        let book = shared_book::<OneTask, Option<LentPorts>>(Some(ports))
+            .expect("the heap has room")
+            .expect("a book over what was lent");
+        let port = shared(LentPort::in_book(Loop::default(), &book).expect("a slot to read into"));
+        queued(&port.socket, SYN);
+        let share = UdpPort::take_fresh(&port)
+            .expect("the socket reads")
+            .expect("the share of the peer whose InitSyn came");
+        refused(&link(LinkSocket::Port(share)), &port.socket);
     }
 
     /// A link over a socket that lends each datagram where it queued it is lent its datagrams
@@ -3531,12 +3743,36 @@ mod tests {
             false
         }
 
-        fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+        fn recv_waiting_by(
+            &self,
+            _right: ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<Received>, Refused> {
             Ok(None)
         }
 
-        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+        fn try_recv_by(
+            &self,
+            _right: ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<Received>, Refused> {
             Ok(None)
+        }
+
+        fn lost_cause_of(_: &Refused) -> Option<wz_session_core::link::LostCause> {
+            None
+        }
+
+        fn lost_datagram(_: &Refused) -> Option<crate::datagram_loss::DatagramLoss> {
+            None
+        }
+
+        fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+            DatagramSocket::local(self)
+        }
+
+        fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+            false
         }
     }
 
@@ -3873,12 +4109,20 @@ mod tests {
             self.can_arm
         }
 
-        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+        fn recv_waiting_by(
+            &self,
+            _right: ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<Received>, Refused> {
             self.waiting_reads.set(self.waiting_reads.get() + 1);
             Ok(self.take(buf))
         }
 
-        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+        fn try_recv_by(
+            &self,
+            _right: ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<Received>, Refused> {
             Ok(self.take(buf))
         }
 
@@ -3906,6 +4150,18 @@ mod tests {
                 }
                 _ => (false, timeout_us),
             }
+        }
+
+        fn lost_cause_of(_: &Refused) -> Option<wz_session_core::link::LostCause> {
+            None
+        }
+
+        fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+            DatagramSocket::local(self)
+        }
+
+        fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+            false
         }
     }
 
@@ -3994,17 +4250,29 @@ mod tests {
             true
         }
 
-        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+        fn recv_waiting_by(
+            &self,
+            _right: ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<Received>, Refused> {
             self.waiting_reads.set(self.waiting_reads.get() + 1);
             Ok(self.take(buf))
         }
 
-        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+        fn try_recv_by(
+            &self,
+            _right: ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<Received>, Refused> {
             self.in_call.set(self.in_call.get() + 1);
             Ok(self.take(buf))
         }
 
-        unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+        unsafe fn recv_posted_by(
+            &self,
+            _right: ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<Received>, Refused> {
             let (at, len) = (buf.as_mut_ptr(), buf.len());
             if let Some((posted_at, posted_len, done)) = self.posted.get() {
                 if posted_at != at || posted_len != len {
@@ -4032,6 +4300,22 @@ mod tests {
                 Some((_, _, None)) => PostedRead::Pending,
                 Some((_, _, Some(_))) => PostedRead::Done,
             }
+        }
+
+        fn lost_cause_of(_: &Refused) -> Option<wz_session_core::link::LostCause> {
+            None
+        }
+
+        fn lost_datagram(_: &Refused) -> Option<crate::datagram_loss::DatagramLoss> {
+            None
+        }
+
+        fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+            DatagramSocket::local(self)
+        }
+
+        fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+            false
         }
     }
 
@@ -4385,11 +4669,19 @@ mod tests {
             false
         }
 
-        fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+        fn recv_waiting_by(
+            &self,
+            _right: ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<Received>, Refused> {
             Err(Refused::Failed)
         }
 
-        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+        fn try_recv_by(
+            &self,
+            _right: ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<Received>, Refused> {
             Err(Refused::Failed)
         }
 
@@ -4412,6 +4704,22 @@ mod tests {
 
         fn holds_datagram(&self) -> bool {
             !self.inbound.borrow().is_empty()
+        }
+
+        fn lost_cause_of(_: &Refused) -> Option<wz_session_core::link::LostCause> {
+            None
+        }
+
+        fn lost_datagram(_: &Refused) -> Option<crate::datagram_loss::DatagramLoss> {
+            None
+        }
+
+        fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+            DatagramSocket::local(self)
+        }
+
+        fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+            false
         }
     }
 
@@ -5428,12 +5736,32 @@ mod tests {
             self.0.times_out()
         }
 
-        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
-            self.0.recv_waiting(buf)
+        fn recv_waiting_by(
+            &self,
+            right: ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<Received>, Refused> {
+            self.0.recv_waiting_by(right, buf)
         }
 
-        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
-            self.0.try_recv(buf)
+        fn try_recv_by(
+            &self,
+            right: ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<Received>, Refused> {
+            self.0.try_recv_by(right, buf)
+        }
+
+        fn lost_cause_of(error: &Refused) -> Option<wz_session_core::link::LostCause> {
+            Loop::lost_cause_of(error)
+        }
+
+        fn local_toward(&self, peer: core::net::SocketAddr) -> core::net::SocketAddr {
+            self.0.local_toward(peer)
+        }
+
+        fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+            self.0.interfaces_of(address, each)
         }
     }
 
@@ -5789,11 +6117,27 @@ mod tests {
             fn set_receive_timeout(&self, ms: c_int) -> bool {
                 self.0 .0.set_receive_timeout(ms)
             }
-            fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
-                self.0 .0.recv_waiting(buf)
+            fn recv_waiting_by(
+                &self,
+                right: ReadRight<'_>,
+                buf: &mut [u8],
+            ) -> Result<Option<Received>, Refused> {
+                self.0 .0.recv_waiting_by(right, buf)
             }
-            fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
-                self.0 .0.try_recv(buf)
+            fn try_recv_by(
+                &self,
+                right: ReadRight<'_>,
+                buf: &mut [u8],
+            ) -> Result<Option<Received>, Refused> {
+                self.0 .0.try_recv_by(right, buf)
+            }
+
+            fn lost_cause_of(error: &Refused) -> Option<wz_session_core::link::LostCause> {
+                Loop::lost_cause_of(error)
+            }
+
+            fn lost_datagram(error: &Refused) -> Option<crate::datagram_loss::DatagramLoss> {
+                Loop::lost_datagram(error)
             }
         }
 
@@ -5824,6 +6168,16 @@ mod tests {
             "the NIC of the address the link answers its peer from: {subject:?}"
         );
         assert_eq!(dialled.held::<OnNic>().0 .1.get(), Some(TOWARD.ip()));
+
+        #[cfg(feature = "udp-listen")]
+        {
+            let own = LinkSocket::<OnNic>::Own(OnNic(Box::new((Loop::default(), Cell::new(None)))));
+            assert_eq!(own.local_toward(PEER), TOWARD, "through a link socket");
+            let mut named = Vec::new();
+            assert!(own.interfaces_of(TOWARD.ip(), &mut |name| named
+                .push(alloc::string::String::from(name))));
+            assert_eq!(named, ["eth1"], "through a link socket");
+        }
 
         let accepting = made(OnNic(Box::new((Loop::default(), Cell::new(None)))), None);
         assert_eq!(
@@ -5908,14 +6262,42 @@ mod tests {
             fn set_receive_timeout(&self, ms: c_int) -> bool {
                 self.0.set_receive_timeout(ms)
             }
-            fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
-                self.0.recv_waiting(buf)
+            fn recv_waiting_by(
+                &self,
+                right: ReadRight<'_>,
+                buf: &mut [u8],
+            ) -> Result<Option<Received>, Refused> {
+                self.0.recv_waiting_by(right, buf)
             }
-            fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
-                self.0.try_recv(buf)
+            fn try_recv_by(
+                &self,
+                right: ReadRight<'_>,
+                buf: &mut [u8],
+            ) -> Result<Option<Received>, Refused> {
+                self.0.try_recv_by(right, buf)
             }
             fn input_wait(&self) -> Option<WaitOn> {
                 Some(WaitOn::Socket(5))
+            }
+
+            fn lost_cause_of(error: &Refused) -> Option<wz_session_core::link::LostCause> {
+                Loop::lost_cause_of(error)
+            }
+
+            fn lost_datagram(error: &Refused) -> Option<crate::datagram_loss::DatagramLoss> {
+                Loop::lost_datagram(error)
+            }
+
+            fn local_toward(&self, peer: core::net::SocketAddr) -> core::net::SocketAddr {
+                self.0.local_toward(peer)
+            }
+
+            fn interfaces_of(
+                &self,
+                address: core::net::IpAddr,
+                each: &mut dyn FnMut(&str),
+            ) -> bool {
+                self.0.interfaces_of(address, each)
             }
         }
 

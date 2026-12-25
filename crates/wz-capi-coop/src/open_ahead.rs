@@ -119,13 +119,17 @@ impl<'a> ReadPlaces<'a> {
 /// `place` is called again with the places apart, so it may act on nothing an open refused for want of
 /// memory would leave.
 #[inline(always)]
-pub fn read_into<T>(ahead: Option<OpenAhead>, mut place: impl FnMut(ReadPlaces<'_>) -> T) -> T {
+pub fn read_into<T>(
+    ahead: &mut Option<OpenAhead>,
+    mut place: impl FnMut(ReadPlaces<'_>) -> T,
+) -> T {
     #[cfg(wz_open_ahead)]
-    if let Some(mut ahead) = ahead {
-        let placed = place(ahead.places());
-        if !ahead.asked_another() {
+    if let Some(taken) = ahead {
+        let placed = place(taken.places());
+        if !taken.asked_another() {
             return placed;
         }
+        *ahead = None;
     }
     #[cfg(not(wz_open_ahead))]
     let _ = ahead;

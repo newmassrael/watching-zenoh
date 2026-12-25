@@ -130,11 +130,24 @@ impl<T> ReaderSeat<T> {
         }
     }
 
+    /// Sit in the seat for a close that marked what a reader is to do as it stands up, `None` while a
+    /// reader sits there: either this sit finds the seat free, or that reader, once it stood up
+    /// ([`Seated`]'s drop, whose fence this one is paired with), reads the mark. A close that tried
+    /// the seat before it marked could find the reader in it, and the reader find no mark.
+    #[cfg(feature = "threads")]
+    pub(super) fn sit_after_a_mark<'a, M: SeatMonitor>(
+        &'a self,
+        monitor: &'a M,
+    ) -> Option<Seated<'a, T, M>> {
+        fence(Ordering::SeqCst);
+        self.sit(monitor)
+    }
+
     /// Whether the calling thread sits in the seat: the session's reader, whose sends, its
     /// callbacks' among them, may not wait for a link's room, as the read that makes the room on
     /// the other side of a link pair may be waiting for this reader's own. Read with no lock: only
     /// the sitter writes its own word here, so a thread that does not sit never finds its word.
-    #[cfg(any(all(test, feature = "std"), wz_behind_waiters))]
+    #[cfg(any(all(test, feature = "std"), wz_behind_waiters, feature = "threads"))]
     pub(super) fn sits_here(&self) -> bool {
         self.sitter.load(Ordering::Relaxed) == this_thread()
     }
@@ -570,11 +583,13 @@ mod tests {
     /// condition: a wake lost is a deadlock there.
     #[cfg(all(feature = "threads", feature = "model"))]
     mod searches {
-        use wz_host_sync::model::{check, scope};
+        use wz_host_sync::model::{check, check_with, scope, Search, PREEMPTIONS};
         use wz_host_sync::{Condvar, Mutex, MutexGuard};
 
         use super::super::SeatMonitor;
         use super::seat;
+        use crate::atomic::portable::AtomicU32;
+        use core::sync::atomic::Ordering;
 
         /// The session's lock and its condition as the engine makes them, which the checker runs.
         struct Monitor {
@@ -618,6 +633,42 @@ mod tests {
                     assert_eq!(waiter.join(), Some(3), "the waiter sat");
                 });
                 assert!(!seat.seated(), "the waiter stood up in turn");
+            });
+        }
+
+        /// A close that marks the session closed beside a reader that stands up leaves its rows to
+        /// one of the two: the close sits in the seat, or the reader, once it stood up, reads the
+        /// mark and closes them. Neither doing it would leave the peers of the links read by nobody
+        /// and their sockets open. Turned red by the close's fence made after its sit or left out
+        /// (`ReaderSeat::sit_after_a_mark`), by a close that marks after its sit, or by the
+        /// stand-up's fence left out (`Seated::drop`). The reader sits before the close starts, and
+        /// a run has one preemption more than a search's own: the close found the seat taken, the
+        /// reader stood up before the close's late fence, and the reader read the word it had
+        /// before the mark.
+        #[test]
+        fn a_close_beside_a_stand_up_leaves_the_rows_to_one_of_the_two() {
+            let search = Search {
+                preemptions: PREEMPTIONS + 1,
+                ..Search::default()
+            };
+            check_with(search, || {
+                let monitor = Monitor {
+                    lock: Mutex::new(()),
+                    changed: Condvar::new(),
+                };
+                let seat = seat(3);
+                let closed = AtomicU32::new(0);
+                let held = seat.sit(&monitor).expect("CONTROL: a free seat is sat in");
+                scope(|threads| {
+                    let close = threads.spawn(|| {
+                        closed.store(1, Ordering::Relaxed);
+                        seat.sit_after_a_mark(&monitor).is_some()
+                    });
+                    drop(held);
+                    let reads = closed.load(Ordering::Relaxed) != 0;
+                    let closes = close.join();
+                    assert!(closes || reads, "nobody closes the rows");
+                });
             });
         }
     }

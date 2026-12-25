@@ -15,6 +15,9 @@ use std::sync::Mutex;
 // The one wait of a test on the host for an event of the code under test.
 pub mod stall;
 
+// A stock zenohd read as up from the dial it makes once its listeners are bound.
+pub mod dial_back;
+
 // The time of a simulated world, which stands still until the test moves it.
 pub mod still_clock;
 
@@ -26,6 +29,9 @@ pub mod fed_input;
 
 // The tasks of a test, polled where it says or turned to their ends in the order of a seed.
 pub mod turns;
+
+// What the rounds of an operation allocate, over an allocator that counts.
+pub mod heap_count;
 
 // The kernel buffers of this process's own sockets, found by their port.
 #[cfg(unix)]
@@ -602,8 +608,8 @@ pub fn bind_unautoselected() -> (std::net::TcpListener, u16) {
 ///
 /// The one shared form of a shape two files had already written correctly
 /// for themselves (`wz-integration-tests`' `closed_port`, whose own
-/// discriminating test moved here with it, and `static_scout_open.rs`'
-/// `refused_locator`) and five had written the other way.
+/// discriminating test moved here with it, and a `refused_locator` of the
+/// tokio engine's tests) and five had written the other way.
 ///
 /// R2781 (open-debt item 810) — the socket also sets `SO_REUSEPORT`, which
 /// is what lets [`RefusingPort::listen`] put a LISTENER on the same number
@@ -632,10 +638,9 @@ pub fn bind_unautoselected() -> (std::net::TcpListener, u16) {
 /// answers a SYN to such a socket with a reset, but XNU drops a SYN that finds a
 /// socket in the CLOSED state without one, as 4.4BSD did
 /// (`bsd/netinet/tcp_input.c` @ `if (tp->t_state == TCPS_CLOSED) {`), so on
-/// macOS a connect to it waited out the kernel's connect timeout (75 s; the
-/// hosted macOS leg of run 37915005371 measured it in
-/// `link_pipeline::tests::dial_tcp_surfaces_connect_error`). A connection's
-/// port is refused alike on both.
+/// macOS a connect to it waited out the kernel's connect timeout (75 s, measured
+/// on the hosted macOS leg of run 37915005371). A connection's port is refused
+/// alike on both.
 pub fn refusing_port() -> RefusingPort {
     let peer = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener to connect to");
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
@@ -710,9 +715,8 @@ impl RefusingPort {
 
 /// R311of — the loopback TLS config pair: one self-signed `localhost` cert the
 /// server presents and the client trusts (added to a fresh root store). The
-/// SSOT for every wz-runtime-tokio TLS e2e — `tls_e2e`, the scouting
-/// `round3_tls` module, and the `session_reconnect_e2e` `tls_reconnect` module
-/// — which previously copy-pasted this 26-line cert-generation block. Both
+/// SSOT for every wz-runtime-tokio TLS e2e — `tls_e2e` and the
+/// `session_reconnect_e2e` `tls_reconnect` module — which previously copy-pasted this 26-line cert-generation block. Both
 /// configs pin the `ring` crypto provider explicitly so the test does not
 /// depend on a process-default provider being installed. Returns pure rustls
 /// types and touches no wz type, so it carries no wz-runtime-tokio feature;

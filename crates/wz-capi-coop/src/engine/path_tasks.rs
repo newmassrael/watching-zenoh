@@ -322,7 +322,7 @@ impl PathTasks {
     }
 
     /// The path the link in row `at` stands at, where it asks a task.
-    fn of_row(&self, at: usize) -> Option<u8> {
+    pub(super) fn of_row(&self, at: usize) -> Option<u8> {
         let path = self.of_row.get(at)?.load(Ordering::Acquire);
         (path != NO_PATH).then_some(path)
     }

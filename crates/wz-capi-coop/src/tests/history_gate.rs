@@ -35,7 +35,9 @@ const HISTORY: &str = "demo/gate/history/**";
 /// A key of the history, which a router's query asks.
 const ASKED: &str = "demo/gate/history/a";
 
-/// The publisher's wait: longer than the world's turns between two readings of a test.
+/// The publisher's wait: longer than the world's turns between two readings of a test. A gate is
+/// closed for the whole of it, so it is closed at the instant the wait ends and open a
+/// millisecond later, and a test of a gate the wait opens reads both.
 const WAIT_MS: u32 = 2_000;
 
 /// The second and the third router: other nodes, as a session holds one face for each zid.
@@ -241,6 +243,13 @@ fn only_the_link_the_history_answered_opens_and_the_wait_opens_the_rest() {
         put_sent(engine, filter);
         assert_eq!(
             pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            [1, 1, 0],
+            "seed {seed:#x}: the third is closed as its wait ends"
+        );
+        sim.advance_ms(1);
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [first, second, third]),
             [1, 1, 1],
             "seed {seed:#x}: the wait opened the third"
         );
@@ -425,6 +434,13 @@ fn a_second_link_to_a_node_is_closed_alone_until_its_history_is_answered_over_it
         put_sent(engine, filter);
         assert_eq!(
             pushes_after_a_barrier(&sim, engine, [&first, &three]),
+            [1, 0],
+            "seed {seed:#x}: closed as its wait ends"
+        );
+        sim.advance_ms(1);
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [&first, &three]),
             [1, 1],
             "seed {seed:#x}: the wait opened it"
         );
@@ -493,6 +509,13 @@ fn a_put_to_a_node_behind_a_closed_gate_reaches_none_until_it_opens() {
             );
         }
         sim.advance_ms(u64::from(WAIT_MS));
+        put_with(engine, filter, &to(SECOND_ZID));
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            [0, 0, 0],
+            "seed {seed:#x}: closed as its wait ends"
+        );
+        sim.advance_ms(1);
         put_with(engine, filter, &to(SECOND_ZID));
         assert_eq!(
             pushes_after_a_barrier(&sim, engine, [first, second, third]),
@@ -572,6 +595,22 @@ fn a_set_with_a_node_behind_a_closed_gate_is_sent_to_none_until_it_opens() {
             "seed {seed:#x}: sent to none"
         );
         sim.advance_ms(u64::from(WAIT_MS));
+        let ending = to(&set);
+        assert!(
+            matches!(
+                ending,
+                FilteredPut::Sent(Err(wz_capi_port::FanoutError::NotHonoured(
+                    StatementNotHonoured::NodesUnreached
+                )))
+            ),
+            "seed {seed:#x}: closed as its wait ends: {ending:?}"
+        );
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            [0, 0, 0],
+            "seed {seed:#x}: sent to none as its wait ends"
+        );
+        sim.advance_ms(1);
         to(&set);
         assert_eq!(
             pushes_after_a_barrier(&sim, engine, [first, second, third]),
