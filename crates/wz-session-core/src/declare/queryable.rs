@@ -1181,7 +1181,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     /// One Declare lent where its frame lies, through this kind's table with the session's own half
     /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
     /// Whether it moved what the session reads the peer's declarations for, its rows read against
-    /// `watches`.
+    /// `watches`, and whether they refused it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1190,7 +1190,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: super::remote::LocalMatch<'_>,
         watches: crate::declare::remote::Watches<'_>,
-    ) -> bool {
+    ) -> super::remote::DeclareCame {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
         self.0.dispatch_record_of_kind(

@@ -2164,11 +2164,11 @@ fn a_chain_table_steps_down_among_other_tables_slots() {
         ChainSlots::over(head, first, -(STEP as i32), 4)
     };
     for at in 0..4_u16 {
-        assert_eq!(chain.take(ROW), Some(at));
+        assert_eq!(chain.take(), Some(at));
         let place = rows + (3 - usize::from(at)) * STEP + MARK_BYTES;
         assert_eq!(chain.row(at, ROW).as_ptr() as usize, place, "row {at}");
     }
-    assert_eq!(chain.take(ROW), None, "its four rows are all it has");
+    assert_eq!(chain.take(), None, "its four rows are all it has");
     let (strides, []) = memory[CHAIN_HEAD_BYTES / 16..].as_chunks::<{ STEP / 16 }>() else {
         panic!("the rows are whole strides");
     };
@@ -2192,7 +2192,7 @@ fn a_run_noted_at_a_chains_row_goes_with_the_row() {
         let first = head.add(CHAIN_HEAD_BYTES);
         ChainSlots::over(head, first, slot_stride(ROW) as i32, 2)
     };
-    let (first, second) = (chain.take(ROW).unwrap(), chain.take(ROW).unwrap());
+    let (first, second) = (chain.take().unwrap(), chain.take().unwrap());
     chain.set_next(first, Some(second));
     // SAFETY: the slot is held whenever this is asked.
     let run = |at| unsafe { chain.run(at) };
@@ -2205,7 +2205,7 @@ fn a_run_noted_at_a_chains_row_goes_with_the_row() {
     );
     // SAFETY: the row is held, holds no item, and no chain links to it.
     unsafe { chain.release(first) };
-    assert_eq!(chain.take(ROW), Some(first), "the one free slot");
+    assert_eq!(chain.take(), Some(first), "the one free slot");
     assert_eq!((run(first), chain.next(first)), (0, None));
 }
 
@@ -2225,7 +2225,7 @@ fn an_emptied_chain_table_hands_its_slots_out_from_the_first() {
     };
     let take = |rows: u16| {
         (0..rows)
-            .map(|_| chain.take(ROW).expect("a slot"))
+            .map(|_| chain.take().expect("a slot"))
             .collect::<std::vec::Vec<_>>()
     };
     let release = |at: u16| {
@@ -2241,7 +2241,7 @@ fn an_emptied_chain_table_hands_its_slots_out_from_the_first() {
     assert_eq!(take(3), [0, 1, 2], "emptied: from the first");
     assert_eq!(chain.counts().untouched, 2, "touched before");
     assert_eq!(take(3), [3, 4, 5]);
-    assert_eq!((chain.take(ROW), chain.counts().untouched), (None, 0));
+    assert_eq!((chain.take(), chain.counts().untouched), (None, 0));
 }
 
 /// A table's one-call read (`SlotMap::get_in`) finds what a read through its lend finds, on every

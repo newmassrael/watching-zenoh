@@ -1,0 +1,13 @@
+title = "a row taken in one body"
+design = "docs/size/steps/decl-receive.md"
+section = "18"
+status = "branch"
+branch = "drx-row-take-1226"
+change = "Ie4516589fb47ebbb493cd31bd596639819430112"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-15-listeners"]
+# A step for instructions.
+estimate = [-64, 160]
+deletes = ["the handle, the cell writer and the place made for a row no handle names"]

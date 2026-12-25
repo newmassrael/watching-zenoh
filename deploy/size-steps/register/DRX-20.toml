@@ -1,0 +1,13 @@
+title = "a whole key answered and a row bound in one call"
+design = "docs/size/steps/decl-receive.md"
+section = "21"
+status = "branch"
+branch = "drx-refusal-1226"
+change = "I10e303ac829f818ebe42ec8aa0fe4731bf3fe625"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-19"]
+# A step for instructions.
+estimate = [-96, 160]
+deletes = ["the frame between a bind's entry and its body", "the resolver's call for a key that names no id"]
