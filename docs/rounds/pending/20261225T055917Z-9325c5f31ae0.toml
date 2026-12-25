@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session read by a driver of the program's executor is built with a reader that never waits.
+
+The driver's door promises that a turn steps the session with no wait, and that the turns of a closed session give their thread back whatever a peer does. A build without reader-never-waits sends in place: a put waits for its link's room under the session's send lock, and so does a reply the read itself makes. Such a build with driven-reader broke the promise in more than its close. Its close, which takes the send lock since the round before, waited behind a put for as long as the put's peer took nothing; its live turns waited wherever they had to answer on a full link.
+
+Splitting the close into tries of the lock would have mended the one turn and left the others. The feature now asks for what its promise needs, so the pair can no longer be built, and the driver's close takes no lock a put waits under. Every build and every test leg that names driven-reader had reader-never-waits already.
+'''
+changes = '''
+- crates/wz-capi-coop Cargo.toml: driven-reader names reader-never-waits
+- crates/wz-capi-coop engine/direct.rs: Session::driven_close reads a peer out with no send lock; Session::read_out_turn is built for the walk of a listener or a group alone
+- tests: owned_faces a_drivers_turn_beside_a_put_that_waits_for_room_waits_for_nothing, in the simulated world: the turn beside the put's wait, on the live session and once its links ended it, leaves the clock where it stood
+'''
+verification = '''
+- the new test before the edge, in a build with driven-reader and read-team and without reader-never-waits: failed at the send lock the put holds; after the edge, the same features: 1 passed
+- wz-capi-coop in the form of the leg of tests::owned_faces: 9 passed; tests::driven_host: 7 passed
+- clippy of wz-capi-coop, all targets and warnings denied, exit 0: the default form, driven-reader with listen and read-team, the pair's features with no default feature, and every feature
+- 18 static and ported gates: exit 0; the door's preflight on the tip merged onto main b25e30629e9: exit 0
+- not run: a size verdict, since no image that ships names driven-reader without reader-never-waits; whole suites; anything on Windows
+'''
+carry = '''
+- none
+'''
