@@ -322,7 +322,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/push/put.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/push/receive.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/push/repeats.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/push/repeats/names.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/push/rows_moved.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/push/statements.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/queries.rs` | S7 | |
@@ -1648,6 +1647,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/pubsub.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/alias_absorb.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/in_place.rs` | S2 | |
+| `crates/wz-session-core/src/pubsub/kept_names.rs` | S7 | |
 | `crates/wz-session-core/src/pubsub/repeated_push.rs` | S2 | |
 | `crates/wz-session-core/src/push_build.rs` | S2 | |
 | `crates/wz-session-core/src/push_routing_context.rs` | S2 | |

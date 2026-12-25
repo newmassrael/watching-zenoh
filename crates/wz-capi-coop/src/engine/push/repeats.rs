@@ -54,17 +54,14 @@ use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_session_core::callbacks::SampleStretch;
 use wz_session_core::link::UnitFrame;
+// The keys a link's peer named by an id alone that a read team's thread hands with no lock taken.
+#[cfg(wz_pushes_apart)]
+use wz_session_core::pubsub::KeptNames;
 use wz_session_core::pubsub::{FrameRepeat, RepeatedPush};
 use wz_session_core::qos::Priority;
 use wz_session_core::row_callback::{Listener, RowCall};
 use wz_session_core::session_tables::{PinReach, PinnedFanOut, PinnedSubscribers};
 use wz_session_core::wireexpr_resolve::ViewedParts;
-
-// The keys a link's peer named by an id alone that a read team's thread hands with no lock taken.
-#[cfg(wz_pushes_apart)]
-mod names;
-#[cfg(wz_pushes_apart)]
-use names::KeptNames;
 
 /// The records of a frame not read yet, and the frame they lie in.
 type Unread<'f> = (&'f [u8], UnitFrame<'f>);

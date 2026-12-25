@@ -2,23 +2,23 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The keys a link's peer named by an id alone in the Pushes read last, each with the one subscriber's
-//! row it reached (`docs/design/one-message-paths.md`, R1): what lets a read that takes no lock of the
-//! session (`wz_pushes_apart`) hand the Pushes of a peer whose keys take turns, where each would else
-//! have its key read again with the session held.
+//! row it reached (`docs/design/one-message-paths.md`, R1): what lets an engine's read that takes no
+//! lock of the session hand the Pushes of a peer whose keys take turns, where each would else have its
+//! key read again with the session held.
 //!
-//! What a name stands on is its holder's to ask (`repeats`): the peer's naming, and the count of the
-//! rows' moves, all of them standing on the same one.
+//! What a name stands on is its holder's to ask: the peer's naming, and that the rows did not move, all
+//! of them standing on the same one.
 
-use wz_session_core::wire_id::ExprId;
+use crate::wire_id::ExprId;
 
 /// How many names are kept. An id has one place, by its low bits, and a peer gives its keys ids that
 /// follow each other, so as many keys as this take turns with no name put out.
-pub(super) const NAMES: usize = 16;
+const NAMES: usize = 16;
 
 /// The bytes the names' texts share: as many as a place of one byte tells apart. The longest text a
 /// kept Push has room for fits twice at least; of more keys so long that take turns, each is read with
 /// the session held as one never kept is.
-pub(super) const TEXT_BYTES: usize = 1 << u8::BITS;
+const TEXT_BYTES: usize = 1 << u8::BITS;
 
 /// A key by its id: the place of its row in the list the rows are told to, and where its text lies.
 #[derive(Clone, Copy)]
@@ -47,7 +47,7 @@ impl Name {
 }
 
 /// The names a link's read keeps.
-pub(super) struct KeptNames {
+pub struct KeptNames {
     names: [Name; NAMES],
     /// The texts, written in turn from the start to the end and over again.
     text: [u8; TEXT_BYTES],
@@ -57,10 +57,16 @@ pub(super) struct KeptNames {
     any: bool,
 }
 
+impl Default for KeptNames {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl KeptNames {
     /// None kept.
     #[inline(always)]
-    pub(super) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             names: [Name::NONE; NAMES],
             text: [0; TEXT_BYTES],
@@ -71,7 +77,7 @@ impl KeptNames {
 
     /// Forget every name.
     #[inline]
-    pub(super) fn forget(&mut self) {
+    pub fn forget(&mut self) {
         if self.any {
             self.any = false;
             self.names = [Name::NONE; NAMES];
@@ -80,7 +86,7 @@ impl KeptNames {
 
     /// The key `id` names and the place of its row, where that is kept.
     #[inline(always)]
-    pub(super) fn of(&self, id: ExprId) -> Option<(&str, usize)> {
+    pub fn of(&self, id: ExprId) -> Option<(&str, usize)> {
         let name = self.names.get(usize::from(id) % NAMES)?;
         if id == 0 || name.id != id {
             return None;
@@ -95,7 +101,7 @@ impl KeptNames {
     /// Keep that `id` names `key`, heard by the row at place `row` alone, in the place of the name whose
     /// id has the same low bits and of those whose text lies where this one's is written. Nothing is
     /// kept of a key or a place more than a byte tells.
-    pub(super) fn keep(&mut self, id: ExprId, key: &str, row: usize) {
+    pub fn keep(&mut self, id: ExprId, key: &str, row: usize) {
         let (Ok(len), Ok(row)) = (u8::try_from(key.len()), u8::try_from(row)) else {
             return;
         };
@@ -134,8 +140,10 @@ impl KeptNames {
     }
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use std::format;
     use std::string::String;
