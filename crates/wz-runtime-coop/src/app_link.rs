@@ -3047,8 +3047,7 @@ mod tests {
     }
 
     impl AppLinks {
-        /// The links with a wake of the heap, as a session whose tables take their memory on use
-        /// lends them at its open: what the links a test drives with no session park on.
+        /// The links with a wake of the heap: what the links a test drives with no session park on.
         fn woken(mut self) -> Self {
             assert_eq!(self.lend_heap_wake(), Ok(()));
             self
@@ -5978,8 +5977,9 @@ mod tests {
             check(|| {
                 let (script, transport) = transport();
                 let waits = AppWaits::new(transport.clone());
-                let stream = AppStreamSocket::dial(&session(&transport, 64), &waits.clone(), PEER)
-                    .expect("the program answers up");
+                let mut stream =
+                    AppStreamSocket::dial(&session(&transport, 64), &waits.clone(), PEER)
+                        .expect("the program answers up");
                 let handle = stream.held.handle;
                 let ready = [LinkWait::input(
                     stream.input_wait().expect("a wait for the owner"),
@@ -6138,7 +6138,7 @@ mod tests {
             check(|| {
                 let (_script, transport) = transport();
                 let waits = AppWaits::new(transport.clone());
-                let socket =
+                let mut socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
                 let on = [LinkWait::input(
                     socket.input_wait().expect("a wait for the owner"),
@@ -6299,7 +6299,7 @@ mod tests {
                 use crate::session_drive::SessionWake;
                 let (_script, transport) = transport();
                 let waits = AppWaits::new(transport.clone());
-                let socket =
+                let mut socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
                 // The open's answer marks the link until a read finds it empty.
                 let unread = socket.try_recv(&mut [0u8; 8]);
