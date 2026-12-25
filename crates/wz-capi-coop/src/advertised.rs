@@ -85,11 +85,11 @@ fn expanded(port: PortLocator<'_>, local: &[IpAddr], exclude_loopback: bool) -> 
         .collect()
 }
 
-/// A digest of the ports `listening`, as bound and in their order: what says whether the list
-/// [`Advertised::of`] made of them last still stands, with no copy of them kept and nothing of the
-/// heap taken.
+/// A digest of the ports `listening`, as bound, with what their endpoints state, in their order:
+/// what says whether the list [`Advertised::of`] made of them last still stands, with no copy of
+/// them kept and nothing of the heap taken.
 #[cfg(feature = "router")]
-pub(crate) fn digest_of(listening: impl Iterator<Item = Locator>) -> u64 {
+pub(crate) fn digest_of<'a>(listening: impl Iterator<Item = PortLocator<'a>>) -> u64 {
     use core::fmt::Write;
     use core::hash::Hasher;
 
@@ -103,10 +103,10 @@ pub(crate) fn digest_of(listening: impl Iterator<Item = Locator>) -> u64 {
     }
 
     let mut digest = Digest(std::hash::DefaultHasher::new());
-    for locator in listening {
-        // A locator's text holds no line end, so no two lists run together. The writer above
+    for port in listening {
+        // A port's text holds no line end, so no two lists run together. The writer above
         // refuses nothing.
-        let _ = writeln!(digest, "{locator}");
+        let _ = writeln!(digest, "{port}");
     }
     digest.0.finish()
 }
@@ -197,6 +197,12 @@ mod tests {
         ] {
             assert_ne!(digest(&two), digest(other), "{other:?}");
         }
+        #[cfg(feature = "endpoint-metadata")]
+        assert_ne!(
+            digest_of([stated("192.0.2.7:7447", "tcp/192.0.2.7:0?prio=0-3")].into_iter()),
+            digest(&two[..1]),
+            "a port that states a band is another"
+        );
     }
 
     /// A text two ports expand to is listed once. Turned red by a list that appends each port's

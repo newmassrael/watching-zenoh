@@ -2543,7 +2543,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             };
             let transport = &held.0.engine.transport;
-            let ports = Some(crate::advertised::digest_of(transport.links.listening()));
+            let ports = Some(crate::advertised::digest_of(transport.port_locators()));
             if *told == ports {
                 return;
             }
