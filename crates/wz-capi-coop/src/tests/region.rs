@@ -149,25 +149,16 @@ impl ArenaMemory for Paged {
     }
 }
 
-/// The region of a session of `of`, laid out with its engine's places.
-#[cfg(wz_open_ahead)]
-fn laid_out(of: &crate::tests::Stated) -> &'static ShapeRegion {
-    Box::leak(Box::new(
-        IpEngine::open_region(region_of(of), HeldPlaces::NONE)
-            .expect("the engine's places lay out"),
-    ))
-}
-
 /// The block of a session of `guessed` that `memory` gives before its config is read.
 #[cfg(wz_open_ahead)]
-pub(crate) fn taken_ahead(
+pub(crate) fn taken_ahead<R>(
     guessed: &crate::tests::Stated,
     memory: &'static dyn ArenaMemory,
-) -> crate::open_ahead::OpenAhead {
+) -> crate::open_ahead::OpenAhead<R> {
     let storage = OpenStorage {
         memory,
         plan: PlanFrom::Regions {
-            regions: laid_out(guessed),
+            regions: region_of(guessed),
             at: 0,
         },
     };

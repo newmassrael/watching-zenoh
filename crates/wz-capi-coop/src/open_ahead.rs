@@ -210,7 +210,7 @@ mod tests {
     #[test]
     fn what_is_read_into_the_block_stands_there() {
         static PAGES: Paged = Paged::new();
-        let mut ahead = Some(taken_ahead(&client_config(), &PAGES));
+        let mut ahead = Some(taken_ahead::<()>(&client_config(), &PAGES));
         let written = read_into(&mut ahead, |places| {
             assert!(places.ahead.is_some());
             let at = (places.limits.as_ptr(), places.config.as_ptr());
@@ -233,6 +233,8 @@ mod tests {
         assert_eq!(written, read);
         drop(ahead);
         assert_eq!(PAGES.counts(), (1, 1), "one block, given back once");
-        assert!(read_into(&mut None, |places| places.ahead.is_none()));
+        assert!(read_into(&mut None::<OpenAhead<()>>, |places| places
+            .ahead
+            .is_none()));
     }
 }
