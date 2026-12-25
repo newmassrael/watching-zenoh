@@ -1860,7 +1860,8 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
     // publication's alone the compiler places it, as it did that delivery's own reading.
     #[cfg_attr(feature = "codec-response", inline(never))]
     pub(crate) fn lent(self) -> Result<Option<LentBody<'f>>, ()> {
-        match self {
+        // What the two say apart, and then what each says alike, read once for both.
+        let (payload, encoding, timestamp, attachment, source_info) = match self {
             #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
             Self::Put(put) => {
                 let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
@@ -1868,52 +1869,60 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                 else {
                     return Err(());
                 };
-                #[cfg(feature = "pubsub-timestamp")]
-                let timestamp = put.timestamp.as_option().map(timestamp_parts);
-                #[cfg(not(feature = "pubsub-timestamp"))]
-                let timestamp = None;
                 #[cfg(feature = "pubsub-encoding")]
                 let encoding = put.encoding.as_option().map(encoding_parts);
                 #[cfg(not(feature = "pubsub-encoding"))]
                 let encoding = None;
-                let payload = Some(payload.into_inner().as_slice());
-                Ok(Some(LentBody {
-                    #[cfg(feature = "pubsub-attachment")]
-                    attachment: crate::ext_view::kept_zbuf(
+                (
+                    Some(payload.into_inner().as_slice()),
+                    encoding,
+                    put.timestamp.as_option(),
+                    (
                         put.attachment.as_option(),
-                        crate::attachment::attachment_eid(
-                            crate::attachment::ATTACHMENT_EXT_ID_PUSH,
-                        ),
+                        crate::ext_header::body_ext_id::PUT_ATTACHMENT,
                     ),
-                    #[cfg(not(feature = "pubsub-attachment"))]
-                    attachment: None,
-                    #[cfg(wz_lent_source_info)]
-                    source_info: crate::sample::kept_source_info(put.source_info.as_option()),
-                    ..LentBody::new(payload, timestamp, encoding)
-                }))
+                    put.source_info.as_option(),
+                )
             }
+            // Encoding is Put-only on the wire.
             #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-            Self::Del(del) => {
-                #[cfg(feature = "pubsub-timestamp")]
-                let timestamp = del.timestamp.as_option().map(timestamp_parts);
-                #[cfg(not(feature = "pubsub-timestamp"))]
-                let timestamp = None;
-                Ok(Some(LentBody {
-                    #[cfg(feature = "pubsub-attachment")]
-                    attachment: crate::ext_view::kept_zbuf(
-                        del.attachment.as_option(),
-                        crate::attachment::attachment_eid(crate::attachment::ATTACHMENT_EXT_ID_DEL),
-                    ),
-                    #[cfg(not(feature = "pubsub-attachment"))]
-                    attachment: None,
-                    #[cfg(wz_lent_source_info)]
-                    source_info: crate::sample::kept_source_info(del.source_info.as_option()),
-                    // Encoding is Put-only on the wire.
-                    ..LentBody::new(None, timestamp, None)
-                }))
-            }
-            Self::Other => Ok(None),
-        }
+            Self::Del(del) => (
+                None,
+                None,
+                del.timestamp.as_option(),
+                (
+                    del.attachment.as_option(),
+                    crate::ext_header::body_ext_id::DEL_ATTACHMENT,
+                ),
+                del.source_info.as_option(),
+            ),
+            Self::Other => return Ok(None),
+        };
+        #[cfg(feature = "pubsub-timestamp")]
+        let timestamp = timestamp.map(timestamp_parts);
+        #[cfg(not(feature = "pubsub-timestamp"))]
+        let timestamp = {
+            let _ = timestamp;
+            None
+        };
+        #[cfg(feature = "pubsub-attachment")]
+        let attachment = {
+            let (entry, id) = attachment;
+            crate::ext_view::kept_zbuf(entry, crate::attachment::attachment_eid(id))
+        };
+        #[cfg(not(feature = "pubsub-attachment"))]
+        let attachment = {
+            let _ = attachment;
+            None
+        };
+        #[cfg(not(wz_lent_source_info))]
+        let _ = source_info;
+        Ok(Some(LentBody {
+            attachment,
+            #[cfg(wz_lent_source_info)]
+            source_info: crate::sample::kept_source_info(source_info),
+            ..LentBody::new(payload, timestamp, encoding)
+        }))
     }
 }
 
