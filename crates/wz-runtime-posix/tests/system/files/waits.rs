@@ -12,7 +12,7 @@ use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_runtime_posix::net::{PosixUdpSocket, PosixWaits};
 
-use super::LONG_US;
+use super::named::LONG_US;
 
 /// How many sockets one wait names to the system; a wait over more is the bounded look.
 const NAMED: usize = 64;

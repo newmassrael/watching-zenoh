@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The slot build of wz-runtime-posix runs the host's own tests that ask of no wait. Its test target built and ran none: one gate held every module to the heap profile, for the sockets' waits that two of them never name.
+'''
+changes = '''
+- tests/system/files/mod.rs: process (clock, entropy, wall clock) runs in every build and scouting wherever its features are; each module that asks of a socket by the wait it names, or of the links the waits drive, is gated by itself, since the slot profile's links have no owner's waits
+- tests/system/files/named.rs: the helpers over that wait in one module; no test's name changed
+'''
+verification = '''
+- wz_runtime_posix_system: --all-features 5 passed (0 before), session-slot alone 3 passed (0 before), default 71 passed, the heap profile with ws, host-multicast, scout-group-socket and the socket options 80 passed; 0 failed in each
+- clippy, all targets, warnings denied: exit 0 for default, --all-features, session-slot alone and that heap profile
+- cargo check --tests for x86_64-pc-windows-msvc: exit 0 by default
+- land_preflight.py --tip: rc 0
+- Not run: any of it on Windows
+'''
+carry = '''
+- wz-runtime-posix --all-features does not compile for x86_64-pc-windows-msvc: ten unused items of windows/completion.rs, windows_marks.rs and windows_packets.rs, which are gated by alloc and used by the heap profile alone
+'''
