@@ -51,6 +51,7 @@ fn times(node: &StandIn, payload: &[u8]) -> usize {
 
 /// The ids of the subscribers `node` holds of the hub, each it was told and not told the end of,
 /// each told once: an id told twice fails here.
+#[cfg(feature = "liveliness")]
 fn held_subscribers(node: &StandIn) -> Vec<u64> {
     node.seen(|seen| {
         let mut held = seen.subscribers.clone();
