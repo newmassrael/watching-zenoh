@@ -208,7 +208,7 @@ impl RequestWriter<'_> {
         if let Some(info) = carried.source_info {
             left = left.saturating_sub(1);
             out.byte(chained(body_eid::SOURCE_INFO, left));
-            out.identity(info.zid_prefix(), info.eid, Some(info.sn));
+            out.identity(info.zid, info.eid, Some(info.sn));
         }
         if let Some(attachment) = carried.attachment {
             out.byte(body_eid::QUERY_ATTACHMENT);
@@ -524,7 +524,7 @@ mod tests {
                                 consolidation: Some(ConsolidationMode::Latest),
                                 timeout_ms: 2_000,
                                 value,
-                                source_info,
+                                source_info: source_info.map(SourceInfo::view),
                                 attachment,
                                 ..QueryParts::PLAIN
                             },
@@ -602,7 +602,7 @@ mod tests {
         let long_schema = [b's'; 256];
         let refused = [
             QueryParts {
-                source_info: Some(&nobody),
+                source_info: Some(nobody.view()),
                 ..QueryParts::PLAIN
             },
             QueryParts {
@@ -692,7 +692,7 @@ mod tests {
                 target: Some(QueryTarget::All),
                 timeout_ms: 10_000,
                 qos: QOS_DECLARE,
-                source_info: Some(&short),
+                source_info: Some(short.view()),
                 attachment: b"att",
                 value: Some((
                     EncodingParts {

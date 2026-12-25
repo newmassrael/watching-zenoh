@@ -1966,7 +1966,7 @@ jobs:
   # measures, built by it: the row is graded beside them, so the compiler's part is told from the library's.
   # Where the table has a reading by this compiler for every row that asks, nothing is built.
   pico-size-recorded:
-    name: pico library sizes ${{ matrix.arch }} of the recorded commits, part ${{ matrix.part }} (windows-latest)
+    name: pico library recorded sizes ${{ matrix.arch }} part ${{ matrix.part }} (windows-latest)
     needs: [plan, pico-size-libraries]
     runs-on: windows-latest
     timeout-minutes: 120

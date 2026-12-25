@@ -28,7 +28,7 @@ use crate::policy::{ConsolidationTie, HeldRepliesAtDeadline};
 use crate::query_mode::ConsolidationMode;
 use crate::reply_sink::{ReplyKind, ReplyRef};
 use crate::reply_stage::TimestampParts;
-use crate::sample::{QosLevel, SourceInfo};
+use crate::sample::{QosLevel, SourceInfo, SourceRef};
 use core::ptr::NonNull;
 
 /// The row one held reply keeps its bytes in: the ids its stamp and its responder name, its key and
@@ -412,7 +412,7 @@ impl<P: Storage> HeldReply<P> {
         self.kind = reply.kind;
         self.whole = whole;
         self.qos = reply.qos;
-        self.source_info = reply.source_info.cloned();
+        self.source_info = reply.source_info.map(SourceRef::to_info);
         self.encoding = encoding.map(|(id, _)| id);
         #[cfg(feature = "pubsub-ts-stack")]
         {
@@ -493,7 +493,7 @@ impl<P: Storage> HeldReply<P> {
         ReplyRef {
             encoding,
             attachment: self.run(ATTACHMENT).map(ReplyRun::of),
-            source_info: self.source_info.as_ref(),
+            source_info: self.source_info.as_ref().map(SourceInfo::view),
             timestamp: self.stamp(),
             qos: self.qos,
             responder: self.run(RESPONDER_ID).map(|id| (id, self.eid)),
