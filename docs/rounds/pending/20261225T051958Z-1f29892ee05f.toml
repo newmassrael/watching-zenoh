@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The receive of a stream asked at eight places whether its input lies in a place the program lent it or
+in the link's buffer, and the bodies of both lay in one. A batch read where it lies takes no buffer,
+moves nothing and gives nothing back, so it has a receive of its own, and the buffer's has only what a
+buffer needs. A batch cut at a place's end goes to the buffer's receive with what its front answered.
+'''
+changes = '''
+- StreamFlow::receive_placed reads what a stream holds in places of its own (placed-reads)
+- StreamFlow::receive asks nothing of a place, and a build without placed-reads has neither the body nor an argument for it
+- HeldInput is compiled with placed-reads alone
+'''
+verification = '''
+- On the tip (main 2e0bf05d7b8), wz-runtime-coop:
+- stream_link tests with --all-features: 118 pass; the lent places' tests in the app-link-lend form: 75 pass
+- clippy -D warnings: default and app-link-lend; --all-features and the pipeline form at c3445b6719c, before the move onto this main
+- images at c3445b6719c over 7c6412f307f: nostd, pdef, api and ship 0 bytes, RAM 0
+- land_preflight.py --tip: rc 0
+- The instructions and the misses of a receive are not measured yet.
+'''
+carry = '''
+- measure the first-level misses of one message with an encoding and with a time, in one thread
+'''

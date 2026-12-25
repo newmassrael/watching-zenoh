@@ -15,6 +15,7 @@ M is measured, D derived from machine code, E an estimate. Every figure of a for
 | B4-2 | the sample's marshal and its cell written by two bodies | 10 to 15 (E) | not begun |
 | B2 | the questions and the moves between a lent unit and its frame | 63 to 93 by the count of section 4 (E) | not begun |
 | B4-3 | the two locked counts of a call begun and ended | - | not to be built (section 5) |
+| R1 | a batch read in its stream's place, by the receive that reads a buffer | 8 to 12 lines of code (E) | built, not measured (section 6) |
 
 A receive of one batch by the threaded library whose build keeps repeated Pushes, which is this path's best case (M):
 
@@ -101,3 +102,27 @@ written anew writes its latch whole, by no atomic store (`Latched::new`), so a r
 arrives late falls on the new row's latch, races with that write and takes from the new row's count. The latch
 would have to live in a place that is atomic for as long as the table is, which a few instructions do not pay
 for.
+
+## 6. R1: a batch in its stream's place has a receive of its own
+
+A program that lends its stack the place to receive into (`app-link-lend`) has its batches read there. The
+receive that read them was the buffer's: it asked at eight places whether the input lies in a place, and
+the rest of its body is what only a buffer has.
+
+| what the buffer's receive does | why a place has none of it |
+|---|---|
+| takes a buffer of its pool and reads the count of its holders | no buffer is taken |
+| moves the part of a batch to the front, or to another buffer where a payload is kept | nothing is moved |
+| asks where the room of the next read ends, and whether the read filled it | the place is as long as it is |
+| gives the buffer back | the place is let go of |
+| answers a unit too long, a peer's end inside the framing, and one that cannot be read | such a unit goes to the buffer, which answers it |
+
+`receive_placed` holds the place, lends each batch that lies whole in it and lets it go. A batch cut at the
+place's end goes to the buffer's receive with what its front answered, so it is read there in one read, as
+before. The end of a stream and its failure are answered in the place: a link of a pool that is dry would
+otherwise wait for a buffer to learn that its peer is gone.
+
+One thing is told later than before. A unit that cannot be read, behind a batch lent by the same receive,
+ends the link at the next receive and not at that one.
+
+What is deleted: the eight asks, and the place's hold, let-go and cut among the buffer's.
