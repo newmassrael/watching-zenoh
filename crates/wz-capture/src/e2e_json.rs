@@ -132,12 +132,6 @@ impl Source {
     }
 }
 
-fn push_hex(bytes: &[u8], out: &mut String) {
-    for b in bytes {
-        let _ = write!(out, "{b:02x}");
-    }
-}
-
 /// The key a refusal that is about the body carries, so a reader can tell it
 /// from one about the header: present on those only, absent on every other.
 const BODY_STAGE: &str = ",\"stage\":\"body\"";
@@ -470,7 +464,7 @@ fn wrap_frame(
         escape_into(message, &mut out);
     }
     out.push_str(",\"frame\":\"");
-    push_hex(&built.bytes, &mut out);
+    wz_session_core::doc_out::hex_onto(&built.bytes, &mut out);
     let _ = write!(
         out,
         "\",\"payload_offset\":{},\"payload_bytes\":{},",

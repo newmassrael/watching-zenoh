@@ -85,11 +85,11 @@
 # apart from this call (`scripts/lib/queue_forms.py`): items that merge without a conflict may not
 # compile together, and the integrator would say so only when the item's turn comes. A red takes no
 # item out of the queue. A wait for the item it is charged to ends with it, once, in 5; `--status` shows
-# what is known of every item. Most items land before their verdict: `queue_forms.py --watch` waits for
+# what is known of every open item. Most items land before their verdict: `queue_forms.py --watch` waits for
 # a red of any of them, landed or not, for who hands it to the lane it is of.
 #
 # The forms of main itself are compiled by bx after each landing (`[land] after` of bx.toml). What is red
-# there is printed here and in `--status`, with the items that may have broken it, and a main that got no
+# there is printed here and in `--status`, as one table with a line for each cause, and a main that got no
 # answer is printed as red (`scripts/lib/postsubmit_forms.py --show`).
 #
 # It never pushes `main`, and it passes nothing that turns a hook off.
@@ -218,7 +218,7 @@ if [[ -z "$bx_bin" ]]; then
     exit 2
 fi
 # queue_judge: queue_forms.py in the worktree the judge of the queue's tip runs in (`queue_forms.COPIES`), which wrote
-# what is known and which no session moves to another commit; this tree's before it made that worktree.
+# what a wait reads and which no session moves to another commit; this tree's before it made that worktree.
 queue_judge() {
     local copy
     copy="$(git rev-parse --path-format=absolute --git-common-dir)/../.claude/worktrees/queue-forms"
@@ -229,9 +229,10 @@ say_main_forms() {
     python3 -I -B scripts/lib/postsubmit_forms.py --show
 }
 if [[ $status -eq 1 ]]; then
-    "$bx_bin" --land-queue
+    # bx says each red unit of main in a line of its own and names every unit and item of a turn; the table after it
+    # holds the reds by cause.
+    "$bx_bin" --land-queue | sed -E -e '/^  red after a landing: /d' -e 's/^(.{300}).+$/\1 .../'
     status_rc=0
-    python3 -I -B "$(queue_judge)" --show || status_rc=$?
     say_main_forms || status_rc=$?
     exit "$status_rc"
 fi

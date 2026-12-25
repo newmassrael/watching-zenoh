@@ -7608,8 +7608,7 @@ class _Built(NamedTuple):
 
 
 #: What the closures of a tree's builds hold, and what they name, by the hash of the commit, the
-#: packages built, what is asked of each and, for what they name, the files the lane names
-#: itself: the parts of a lane, and many lanes, build alike. Those read last, up to 64 MB each,
+#: packages built and what is asked of each: the parts of a lane, and many lanes, build alike. Those read last, up to 64 MB each,
 #: each with what reading it asked of the tree's paths (`git_tree.kept`).
 _CLOSURES = git_tree.Bounded(64 << 20, lambda _key, pair: git_tree.held_bytes(pair))
 _BUILT = git_tree.Bounded(64 << 20, lambda _key, pair: git_tree.held_bytes(pair))
@@ -7637,14 +7636,13 @@ def _built(ctx: Ctx, builds: dict[str, set[str]], asks: dict[str, dict[str, lane
         return frozenset(paths), links, frozenset(lock), frozenset(paths - dropped), views
 
     paths, links, lock, kept, views = git_tree.kept(_CLOSURES, key, closure)
-    # A file the lane names itself is read whole, whatever else builds it.
-    whole = sorted(p for p in views if p in files)
-    if whole:
-        views = {p: v for p, v in views.items() if p not in files}
     # What the closure names outside its packages (an `include!` of a generated source, a build
     # script a manifest names) is read as the build reads it.
-    named, named_links = git_tree.kept(_BUILT, _sha(_canon([key, whole])),
+    named, named_links = git_tree.kept(_BUILT, key,
                                        lambda: _frozen(lane_graph.named_reach(tree, ctx.spaces, kept, views)))
+    # A file the lane names itself is listed whole, whatever else builds it.
+    if any(p in files for p in views):
+        views = {p: v for p, v in views.items() if p not in files}
     return _Built(paths, links, lock, kept, views, named, named_links)
 
 
@@ -11310,6 +11308,21 @@ def selftest() -> int:
         whole8 = moved8(reads_all)
         expect("a unit whose tool reads the table by itself reads it whole",
                all(said == moves for said in whole8.values()), whole8)
+    with Fixture() as fx9:
+        named9 = {**FIXTURE, "crates/core/src/b.rs": 'pub fn b() {}\n#[cfg(test)]\nmod t {\n'
+                                                     '    const T: &str = include_str!("../../../captures/far.txt");\n}\n',
+                  "captures/far.txt": "f\n",
+                  RUNCI: _RUNCI_FIXTURE.replace("layer_c_app() {\n", "layer_c_app() {\n    cat crates/core/src/b.rs\n")}
+        at9 = fx9.commit(named9, lane_graph.FIXTURE_LINKS)
+        got9 = {u: {row[0]: row[2] for row in record(fx9.root, at9, u, env_reader=reader)["inputs"]["files"]}
+                for u in ("C", "W")}
+        blob9 = GitTree(fx9.root, at9).entries["crates/core/src/b.rs"].oid
+        # Red if a dependency's source a lane names is listed without its test-only items, or if what
+        # those name is read by a lane that does not run them; the lane that does reads it.
+        expect("a dependency's source the lane names is held whole, and its tests' reads are not followed",
+               got9["C"].get("crates/core/src/b.rs") == blob9
+               and [("captures/far.txt" in got9[u]) for u in ("C", "W")] == [False, True],
+               {u: [p for p in held if "core/src" in p or "captures" in p] for u, held in got9.items()})
     # Red if a part of a lane parted by member (`runci_plan.CRATE_PARTED`) stops reading a source of
     # its crate (a link written there would land unjudged), or reads a package outside the crate's
     # closure (every member would run on any change). The fixture's lane W becomes C1bz.
