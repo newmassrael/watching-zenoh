@@ -63,7 +63,7 @@ impl TimeBase {
     }
 
     /// The hold the session's clock and its waits read, by the engine that carries it.
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     pub(crate) fn hold(&self) -> &TimeBaseHold {
         &self.0
     }
@@ -72,44 +72,5 @@ impl TimeBase {
 impl fmt::Debug for TimeBase {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TimeBase").finish_non_exhaustive()
-    }
-}
-
-#[cfg(all(test, feature = "engine-tokio"))]
-mod tests {
-    use zenoh_core::Wait;
-
-    use super::{ProgramTime, TimeBase, TimeBaseStorage};
-    use crate::api::config::Config;
-
-    /// A time that stands still.
-    struct Still;
-
-    impl ProgramTime for Still {
-        fn now_ns(&self) -> u64 {
-            1
-        }
-    }
-
-    /// A build that runs the tokio engine refuses an open handed a time base by the door's name,
-    /// before anything is bound or dialled: its timers would read the host's clock all the same.
-    /// Turned red by an open that leaves the time base aside and runs on the host's clock.
-    #[test]
-    fn the_tokio_engine_refuses_an_open_on_the_programs_time() {
-        let mut config =
-            Config::from_json5(r#"{ mode: "peer", scouting: { multicast: { enabled: false } } }"#)
-                .expect("a configuration zenoh reads");
-        static STORAGE: TimeBaseStorage = TimeBaseStorage::new();
-        config.set_time_base(TimeBase::new(&STORAGE, Still).expect("the storage is new"));
-        let refused = crate::open(config)
-            .wait()
-            .err()
-            .map(|error| error.to_string());
-        assert!(
-            refused
-                .as_deref()
-                .is_some_and(|refused| refused.contains("`Config::set_time_base`")),
-            "{refused:?}"
-        );
     }
 }

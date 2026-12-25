@@ -106,7 +106,7 @@ pub struct ReplyError {
 
 impl ReplyError {
     // A build with no engine has nothing that makes a reply.
-    #[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+    #[cfg_attr(not(wz_engine), allow(dead_code))]
     pub(crate) fn new(payload: impl Into<ZBytes>, encoding: Encoding) -> Self {
         Self {
             payload: payload.into(),

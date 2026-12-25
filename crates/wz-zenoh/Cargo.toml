@@ -55,8 +55,7 @@ doctest = false
 # Upstream's default features are the transports and the authentications; of them the two
 # transports below have meaning today, and the rest join the manifest with the slice that maps the
 # engine's capabilities onto them (the catalogue `deploy/wz-config.toml` declares).
-default = ["engine-tokio", "transport_tcp", "transport_udp"]
-engine-tokio = ["dep:wz-capi-core", "dep:wz-capi-port", "dep:wz-open-plan", "dep:wz-runtime-tokio", "dep:wz-session-core"]
+default = ["engine-coop", "transport_tcp", "transport_udp"]
 # The cooperative engine (`wz-capi-coop`) over the host's sockets and clock (`wz-runtime-posix`),
 # read by a task of the receive runtime and its keep-alives sent by one of the transmit runtime
 # (`wz-driver-tokio`, `driven-reader`) on a POSIX host, by a read task and a keep-alive thread
@@ -267,7 +266,6 @@ storage-placement = ["plugins"]
 # is. Both engines watch through the port's one door, each event naming its peer
 # (`remote-declaration-watch`), and a build with no engine refuses it (`build.rs`).
 declaration-watch = [
-    "wz-capi-core?/remote-declaration-watch",
     "wz-capi-coop?/remote-declaration-watch",
 ]
 # A wz-only door, not upstream's: `Config::state_policy` and `Config::state_profile`, the open's
@@ -324,7 +322,6 @@ test-support = [
 # Either engine names a link's keys by the dictionary, so it selects neither, and a build with no
 # engine refuses it (`build.rs`).
 shared-key-ids = [
-    "wz-capi-core?/shared-key-ids",
     "wz-capi-coop?/shared-key-ids",
     "wz-session-core?/shared-key-ids",
 ]
@@ -364,9 +361,8 @@ transport_quic_datagram = ["transport_quic", "wz-capi-coop?/quic-datagram"]
 # `transport_unixpipe` also turns on the plan's reader of `transport/link/unixpipe`, whose
 # `file_access_mask` a build without the link refuses.
 transport_ws = ["wz-runtime-posix?/ws"]
-transport_serial = ["wz-capi-core?/transport-link-serial", "wz-capi-coop?/serial-host"]
+transport_serial = ["wz-capi-coop?/serial-host"]
 transport_unixpipe = [
-    "wz-capi-core?/transport-link-unixpipe",
     "wz-capi-coop?/unixpipe-host",
     "wz-open-plan?/transport-link-unixpipe",
 ]
@@ -399,7 +395,6 @@ advanced-host = [
     "internal",
     "unstable",
     "dep:wz-node-time",
-    "wz-capi-core?/advanced",
     "wz-capi-coop?/advanced",
     "wz-capi-coop?/query",
     "wz-capi-coop?/ticker",
@@ -451,11 +446,9 @@ shared-memory = [
     "zenoh-protocol/shared-memory",
     # The engine's side of shared memory: the handshake offer and the buffers a message is sent
     # from and read into (`api::shm::transport`).
-    "wz-capi-core?/session-extshm",
     # The buffers and the one reader of the process (`wz_shm_host`), named by this crate's
     # adapter; the engine's data path that sends and reads them is stated beside it.
     "dep:wz-shm-host",
-    "wz-runtime-tokio?/transport-shm",
     "wz-capi-coop?/transport-shm",
     "dep:wz-session-core",
 ]
@@ -465,7 +458,6 @@ unstable = [
     "zenoh-config/unstable",
     "zenoh-keyexpr/unstable",
     "zenoh-protocol/unstable",
-    "wz-runtime-tokio?/pubsub-ts-stack",
     # The same records and a put's source info on the cooperative engine's session, which reads
     # them where the session core does.
     "wz-session-core?/pubsub-ts-stack",
@@ -488,14 +480,13 @@ tracing-instrument = [
     "zenoh-runtime/tracing-instrument",
     "zenoh-task/tracing-instrument",
     "wz-platform/tracing-instrument",
-    "wz-runtime-tokio?/tracing-instrument",
 ]
 # Upstream's `stats`, off by default as upstream's is (`zenoh/Cargo.toml` @
 # `stats = ["zenoh-stats", "zenoh-transport/stats"]`): the counts of each link and group, which
 # the admin space's metrics leg then writes from the registry of the session's transports on
 # either engine. Without it the leg answers the build's information alone, upstream's
 # `not(feature = "stats")` body (`zenoh/src/net/runtime/adminspace.rs` @ `fn metrics`).
-stats = ["wz-capi-coop?/transport-stats", "wz-capi-core?/transport-stats"]
+stats = ["wz-capi-coop?/transport-stats"]
 
 [dependencies]
 async-trait = "0.1.89"
@@ -518,7 +509,6 @@ uhlc = { version = "0.8.0", default-features = false, features = ["std"] }
 # replaces upstream's, names the same set: QoS and lowlatency, the endpoint's QoS band, and
 # fragmentation of what is larger than a batch. Compression and the user and password method are
 # capabilities of the engine that its default features carry.
-wz-capi-core = { path = "../wz-capi-core", optional = true, features = ["transport-qos", "routing-namespace", "router-node"] }
 # What the engine's shared-memory seams are spelled in: the buffer a message is sent from, the
 # resolver of a received descriptor and the bytes it is read into. Only a build with shared memory
 # names them. `original-zenoh` wherever the engine is: a session of this API opens at zenoh's own
@@ -548,26 +538,6 @@ wz-runtime-posix = { path = "../wz-runtime-posix", optional = true }
 # What the configuration document means for an open, read for the engine the build selects: the
 # one reader every engine's open shares.
 wz-open-plan = { path = "../wz-open-plan", optional = true, features = ["open-plan"] }
-wz-runtime-tokio = { path = "../wz-runtime-tokio", optional = true, default-features = false, features = [
-    "routing-accept",
-    "routing-router-hat",
-    "transport-fragmentation",
-    "zenoh-config",
-    "session-extqos",
-    "transport-lowlatency",
-    # The router node answers the admin space of its own: the root, the declarations it holds, the
-    # routes of its graph, the metrics and the permission to read them.
-    "adminspace-core",
-    "adminspace-introspection-handlers",
-    "adminspace-router-linkstate",
-    "adminspace-metrics",
-    # The metrics gzipped unless a GET states `compression=false`, as upstream's always are.
-    "metrics-gzip",
-    "adminspace-read",
-    # Upstream's `zenoh` always carries `tracing`, and its own test of regions counts the spans of
-    # its routing; the node opens the same ones, in a build of the facade only.
-    "tracing-spans",
-] }
 zenoh-buffers = { path = "../wz-zenoh-buffers", features = ["std"] }
 zenoh-codec = { path = "../wz-zenoh-codec" }
 zenoh-collections = { path = "../wz-zenoh-collections", features = ["std"] }
@@ -651,7 +621,7 @@ test-support = "use: The tests of a crate that stands on this API open its sessi
 
 [[package.metadata.wz.each-feature.needs]]
 when = ["admission-retry", "advanced-host", "atomic-publish", "declaration-watch", "link-restriction", "open-policies", "shared-key-ids", "targeted-query"]
-one-of = ["engine-tokio", "engine-coop"]
+one-of = ["engine-coop"]
 says = "is a door of an engine, and this build has none"
 
 [[package.metadata.wz.each-feature.needs]]

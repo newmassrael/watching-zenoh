@@ -67,8 +67,7 @@ pub(crate) mod queryable;
     any(test, feature = "test-support"),
     feature = "app-transport",
     feature = "program-driver",
-    feature = "time-base",
-    not(feature = "engine-tokio")
+    feature = "time-base"
 ))]
 pub(crate) mod sim_world;
 // R3706: the sample's remaining user, the reply, is slice Z3; until it lands the constructor from a

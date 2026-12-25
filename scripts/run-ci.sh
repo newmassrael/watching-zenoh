@@ -22910,10 +22910,6 @@ layer_msr_measurements() {
         --lib -- \
         router_forward::table_sharing_tests::benches::the_declarations_of_one_face_measured_against_their_count \
         --exact --ignored --nocapture --test-threads=1
-    _runci_leg client-declarations -- _runci_guarded_test "Msr client-declarations" \
-        cargo test --release -p zenoh --lib -- \
-        api::session::tests::router_session::the_declarations_a_client_brings_its_router_measured_end_to_end \
-        --exact --ignored --nocapture --test-threads=1
     _runci_leg unchanged-heads -- _runci_guarded_test "Msr unchanged-heads" \
         cargo test -p wz-capi-dissect --lib -- \
         tests::benches::what_leaving_out_the_unchanged_heads_saves \

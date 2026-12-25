@@ -997,8 +997,6 @@ impl CoopSession {
             suffix,
             destination,
             links,
-            retry: _,
-            atomic: _,
         } = publisher;
         let wire = port_glue::wire_key_of(scope, suffix.clone());
         let declared = SessionApi::declare_write_filter_on_link_set(
@@ -1177,7 +1175,6 @@ impl CoopSession {
             suffix,
             destination,
             links,
-            peer: _,
         } = querier;
         let wire = port_glue::wire_key_of(scope, suffix.clone());
         let declared = SessionApi::declare_write_filter_on_link_set(
