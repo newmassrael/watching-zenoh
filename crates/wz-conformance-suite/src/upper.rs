@@ -464,6 +464,11 @@ impl Count {
     /// The values the PICS answers give, each with what holds it: the messages that state it, or
     /// nothing but the source it was read from.
     fn values(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            f,
+            "A value beside a PIXIT item is the one of a session nobody configures; that item states \
+             it for one environment, whose test link may lower the batch size of an Init.\n"
+        )?;
         self.head(f, "PICS value | held to")?;
         for item in &self.values {
             let held = match item.stated_in.as_slice() {

@@ -8,6 +8,7 @@
 //! A message that leaves its sizes out states the protocol's defaults, and is read as that.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
 use wz_session_core::multicast_params::unpack_res_cbyte;
@@ -15,6 +16,37 @@ use wz_session_core::peer_init_caps::PeerInitCaps;
 
 /// Each value a session stated, by the PICS item that asks for it and the message that carried it.
 pub type Stated = BTreeMap<(&'static str, &'static str), String>;
+
+/// What an answer lets a session state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Allowed {
+    /// The value and no other.
+    Exactly(String),
+    /// The value, or less of it that is not nothing: a size the session is configured with, which
+    /// the link it is on may lower.
+    AtMost(u64),
+}
+
+impl Allowed {
+    /// Whether a session may state `said`.
+    pub fn takes(&self, said: &str) -> bool {
+        match self {
+            Self::Exactly(value) => said == value,
+            Self::AtMost(most) => said
+                .parse::<u64>()
+                .is_ok_and(|said| (1..=*most).contains(&said)),
+        }
+    }
+}
+
+impl fmt::Display for Allowed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exactly(value) => write!(f, "{value}"),
+            Self::AtMost(most) => write!(f, "at most {most}"),
+        }
+    }
+}
 
 /// The bits of a sequence number of the resolution whose code is `code`.
 fn bits(code: u8) -> u32 {
@@ -95,7 +127,7 @@ pub fn read_stream(stream: &[u8]) -> Stated {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_batch, read_stream, Stated};
+    use super::{read_batch, read_stream, Allowed, Stated};
 
     /// A client of protocol 9 whose id is one byte: an InitSyn's body up to its sizes, after the
     /// header.
@@ -111,6 +143,27 @@ mod tests {
         let mut stated = Stated::new();
         read_batch(&parts.concat(), &mut stated);
         stated
+    }
+
+    #[test]
+    fn a_value_is_stated_as_answered() {
+        let of = Allowed::Exactly("2048".into());
+        assert!(of.takes("2048"));
+        assert!(!of.takes("2047"));
+        assert!(!of.takes("nothing"));
+        assert_eq!(of.to_string(), "2048");
+    }
+
+    #[test]
+    fn a_ceiling_is_stated_or_lowered_and_not_to_nothing() {
+        let of = Allowed::AtMost(65535);
+        assert!(of.takes("65535"));
+        assert!(of.takes("65480"));
+        assert!(of.takes("1"));
+        assert!(!of.takes("65536"));
+        assert!(!of.takes("0"));
+        assert!(!of.takes("nothing"));
+        assert_eq!(of.to_string(), "at most 65535");
     }
 
     #[test]
