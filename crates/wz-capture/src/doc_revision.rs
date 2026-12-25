@@ -78792,7 +78792,8 @@ mod tests {
             // schema and the type hash.
             // To 7 when a body let go of was counted and named.
             // To 8 when a value read under a limit said whether it was cut.
-            (FIELD_VALUES, 8),
+            // To 9 when it said what a ceiling took before the reader had it.
+            (FIELD_VALUES, 9),
             // The field document's rows without their trees; to 5 with the
             // field document's 64, to 6 with its 65, to 7 with its 66, to 8
             // with its 67, to 9 with its 69, to 10 with its 70, to 11 with its

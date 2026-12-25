@@ -1605,12 +1605,8 @@ impl PayloadCensus {
         // together with the `ResponseFinal` that closes it, because only that
         // plane knows how the exchange turned out. What this plane keeps of a
         // `Request` is its payload, when it carries one; a `Query` or a `Del`
-        // has none, so there is nothing here for it. A walk that takes the
-        // payloads asks for no row's verdict, and one kept for every row it ever
-        // read would grow with the capture.
+        // has none, so there is nothing here for it.
         let judges_row = !matches!(message, NetworkMessage::Request(_));
-        #[cfg(feature = "dissect")]
-        let judges_row = judges_row && sink.is_none();
         if !judges_row && payload.is_none() {
             return;
         }

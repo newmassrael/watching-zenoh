@@ -520,6 +520,9 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
 
     fn settle(&mut self) {
         self.plane.settle();
+        // The payloads the selector picked are what is read here. The verdict of
+        // every row judged is not, and kept it would grow with the capture.
+        self.plane.forget_rows(&|_| false);
     }
 
     fn moving_facts(&self) -> crate::filter::MovingFacts {
@@ -1022,7 +1025,8 @@ impl ValuesMemory {
             wz_session_core::heap_account::vec_bytes(&fold.held)
                 + fold.held.iter().map(Held::heap_bytes).sum::<usize>()
         };
-        self.fold.copies().map(held).sum::<usize>()
+        self.fold.fold().map_or(0, |fold| fold.plane.memory())
+            + self.fold.copies().map(held).sum::<usize>()
     }
 }
 
