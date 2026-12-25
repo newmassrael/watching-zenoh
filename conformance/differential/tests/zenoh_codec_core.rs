@@ -254,8 +254,7 @@ macro_rules! codec_cases {
 
             use $b::{
                 buffer::Buffer,
-                reader::{DidntRead, Reader},
-                writer::{DidntWrite, HasWriter, Writer},
+                writer::{DidntWrite, HasWriter},
                 BBuf, ZBuf, ZSlice,
             };
             use $c::{
@@ -1045,10 +1044,10 @@ fn both_crates_read_integers_as_their_own_definition_and_differ_only_where_upstr
     assert!(truncated[1] > 0 && truncated[2] > 0, "{truncated:?}");
     assert_eq!(truncated[0], 0);
     assert_eq!(truncated[3], 0);
-    for bound in 0..5 {
-        for width in 0..5 {
+    for (bound, bound_max) in MAXES.into_iter().enumerate() {
+        for (width, width_max) in MAXES.into_iter().enumerate() {
             let i = 4 + bound * 5 + width;
-            let narrower = MAXES[width] < MAXES[bound];
+            let narrower = width_max < bound_max;
             assert_eq!(truncated[i] > 0, narrower, "bound {bound} width {width}");
         }
     }

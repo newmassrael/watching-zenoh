@@ -128,7 +128,7 @@ macro_rules! buffers {
         mod $name {
             use std::{
                 fmt::Write as _,
-                io::{Read as _, Seek as _, SeekFrom, Write as _},
+                io::{Seek as _, SeekFrom, Write as _},
                 num::NonZeroUsize,
             };
 

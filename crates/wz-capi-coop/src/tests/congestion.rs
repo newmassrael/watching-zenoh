@@ -3110,6 +3110,37 @@ mod stalled_link {
         });
     }
 
+    /// A row an operation made is owed to the one face whose link was not lent for it, whichever of
+    /// the two that is, and to no face that took it. Turned red by every face marked owed what one
+    /// was not told (`Replays::owe_made`): the operation's own write of what is owed would let go
+    /// of the mark again, so no peer would hear a difference.
+    #[cfg(all(feature = "listen", not(wz_told_at_once)))]
+    #[test]
+    fn a_row_a_link_was_not_lent_for_is_owed_to_its_face_alone() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _first = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let _second = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xd2);
+            sender
+                .attach_face(&format!("tcp/{SECOND_AT}"))
+                .expect("the second stand-in is dialled");
+            sim.steps_until(&sender, 0, "both faces to be up", || sender.faces_up() == 2);
+            let row = subscribe(&sender, "demo/stall/owed/one").expect("the subscriber");
+            sim.rest(&sender);
+            assert_eq!(
+                sender.marked_owed().0,
+                Vec::<usize>::new(),
+                "CONTROL: neither face is owed anything (seed {seed:#x})"
+            );
+            let owed = sender.owed_where_not_lent(row);
+            assert_eq!(owed.len(), 2, "CONTROL: both faces are asked for");
+            for (refuses, marked) in owed {
+                assert_eq!(marked, [refuses], "that face alone (seed {seed:#x})");
+            }
+        });
+    }
+
     /// A declaration made while its face still owes an earlier one goes after it, though the link
     /// has room again by then and the face was not read in between. CONTROL: the link had no room
     /// for the first. Turned red by a face that owes something told a new declaration straight
