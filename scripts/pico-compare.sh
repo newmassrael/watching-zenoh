@@ -2659,8 +2659,9 @@ subprofile_c() {
 #
 # THE READER AT REST. How often the op role's own read task turned was the host's too: an open's session was closed
 # before that task's first turn or after it, and a burst of declarations was read in the pieces the peer's sends made
-# of it. So over tcp both are bounded by events (op_probe.c): an open closes its session once the read task came to its
-# first wait, and declare-recv's peer is behind the relay, which holds the burst until it is whole and writes it in one
+# of it. So over tcp both are bounded by events (op_probe.c): an open reads each answer of its handshake past one look
+# and one wait, there early or not (THE ANSWERS OF A HANDSHAKE), and closes its session once the read task came to its
+# first wait; declare-recv's peer is behind the relay, which holds the burst until it is whole and writes it in one
 # send when op_probe asks, its read task at rest. What is counted of the two is a window (bench_window.h,
 # opprofile_window): the opens, and from the ask to the read task's rest past the last declaration.
 #
