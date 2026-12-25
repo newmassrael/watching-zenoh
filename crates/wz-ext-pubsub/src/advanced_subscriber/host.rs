@@ -1811,6 +1811,8 @@ fn issue_get<E: SubscriberHost>(
 
 /// A get's finish, walked through the machine unless the subscriber is closing: at once for a get
 /// that was not asked, as the engine walks the end of one it asked.
+// Out of line: a get no session sends and an owed history are ended by this one body.
+#[inline(never)]
 fn finish_get<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
     walk(shared.walker(), Entry::GetEnd { tag: finish.tag() });
 }
@@ -1938,13 +1940,13 @@ unsafe fn pay_history<E: SubscriberHost>(shared: &Shared<E>, last: bool) {
     if !unsafe { decide(shared, State::takes_owed_history) } {
         return;
     }
-    if last {
-        finish_get(shared, Finish::History);
     // SAFETY: the caller's.
-    } else if unsafe { ask_history(shared, GetOn::History, Finish::History, true) } {
+    if !last && unsafe { ask_history(shared, GetOn::History, Finish::History, true) } {
         return;
     }
-    finish_get(shared, Finish::History);
+    for _ in 0..1 + u8::from(last) {
+        finish_get(shared, Finish::History);
+    }
 }
 
 /// A late publisher's liveliness token, walked: on a `Put`, open a slot for the detected publisher
