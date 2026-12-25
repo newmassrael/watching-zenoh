@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A receive that blocks inside a callback waits as upstream's does, on the zenoh crate over the cooperative engine; it was refused by name, a reply that had already come among the rest. What has arrived is given at once. With nothing arrived the callback marks the owner it runs on, the pool's other owners read that owner's other faces, and the worker of the receive runtime is replaced, so more callbacks may wait at once than upstream's two workers. A get whose replies only the callback's own link brings ends at its timeout with the timeout reply, as upstream's does: the statement that upstream hangs there was wrong, since its timeout runs on another runtime than its receive, and the engine-exit note says so now. A wait that would leave no owner, or no shared receive buffer, to read with is refused, naming which it is and how many may wait. Four defects the case showed are fixed with it: a get was asked of peers known to have declared no queryable its key meets, and waited for the Final of the very peer whose callback was waiting; a send that found the topology list it stood behind already written by another thread was refused rather than asked again; a face whose read found its send place held, or no receive buffer free, was given back to the session's seat, where no callback may wait; and four tests asked a get before the peers' queryables were heard.
+'''
+changes = '''
+- callback-waits (wz-capi-coop, off by default): mark_wait_in_callback and its answer, which names an owner or a receive buffer as what is short and how many may wait
+- get-asks-answerers (wz-capi-coop, off by default): a query goes to no peer known to answer nothing on its key, as upstream's route holds the faces; the zenoh crate turns both on
+- fifo and ring handlers receive through one body, wait_for: what has arrived, else the mark, else the refusal
+- Session::ownable gives a face back to the seat for a reading stopped for room, a link that is over and a gated or port-sharing face alone; the owner keeps one that waits for its place or for a buffer
+- A send held behind a topology list asks once more where another thread wrote that list
+- The search over a face given back while a send is under way now holds the face to its owner; its twin over a waiting read task is deleted, since no face comes to that seat for that reason
+- The engine-exit note, 1.3, 2.3, 3.8 and decision 4 of section 6, and decision D4 of the API note, state what such a wait answers
+'''
+verification = '''
+- Size of f7c6ab65a9b against its merge base 787f13661d0, flash and RAM: nostd, pdef, api and ship +0 each; the commits after it change tests and leg rows and merge main
+- On the merged tree: the pool's owners 39 passed, the searches of its marks 4 passed with the model checker, the waits over loopback in tests/system/files/read_team.rs 9 passed, the two callback tests of the simulated world 2 passed
+- On f7c6ab65a9b: owned faces 11 passed, gossip rc 0, the cooperative engine's tests of the zenoh crate 93 passed
+- The waits over loopback were repeated 3,000 rounds once with the fixes in, all answered; the repeat is not in the tree
+- Mutations: with the old ownable both owned-face tests turn red; a let go that wakes no owner turns the owed write's test red
+- Clippy with warnings denied, rc 0: wz-capi-coop in its default and a wide form, zenoh in its default and its cooperative form
+- land_preflight on aa2ec7ea735 onto fb0674073ad: no gate refuses it
+'''
+carry = '''
+- A callback made in the seat's turn, as for a link whose reading stopped for room, may not wait and is refused by name
+- A put made in a callback meets the same want of room and is refused or dropped as its congestion control says
+- two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_room fails with wz-session-core/limits-zenoh on and passes without it; no leg builds that form
+- The refusal of a receive with a timeout or a deadline has no test of its own; it is the body the receive with no bound goes through
+'''
