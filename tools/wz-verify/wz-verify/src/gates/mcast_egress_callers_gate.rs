@@ -616,13 +616,13 @@ const CLASSIFY: &[(&str, &str, &str, Sites)] = &[
     (
         "a cfg of a statement whose brace opens on a later line is read",
         "crates/x/src/a.rs",
-        "fn run() {\n    #[cfg(feature = \"router-multicast-faces\")]\n    let (a, b) =\n        if let Some(group) = asked {\n            fwd.attach_mcast_group(tx);\n            (1, 2)\n        } else {\n            (0, 0)\n        };\n}\n",
+        "#[cfg(feature = \"transport-multicast\")]\nfn run() {\n    #[cfg(feature = \"router-multicast-faces\")]\n    let (a, b) =\n        if let Some(group) = asked {\n            fwd.attach_mcast_group(tx);\n            (1, 2)\n        } else {\n            (0, 0)\n        };\n}\n",
         &[(Scope::Prod, false)],
     ),
     (
         "a cfg of a function whose parameters take several lines is read",
         "crates/x/src/a.rs",
-        "#[cfg(feature = \"router-multicast-faces\")]\nfn run(\n    a: u8,\n    b: u8,\n) {\n    fwd.attach_mcast_group(tx);\n}\n",
+        "#[cfg(feature = \"transport-multicast\")]\nmod m {\n    #[cfg(feature = \"router-multicast-faces\")]\n    fn run(\n        a: u8,\n        b: u8,\n    ) {\n        fwd.attach_mcast_group(tx);\n    }\n}\n",
         &[(Scope::Prod, false)],
     ),
     (
