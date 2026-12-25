@@ -5789,6 +5789,29 @@
       "carry_forward_bullets": [
         "A red whose run kept no reason is one line of its lane, 46 units of one lane and 8 of another, until each is asked again."
       ]
+    },
+    "Round 7554": {
+      "decision_summary": "The log of a run of the conformance suite now says of a message the case sent and no link carried what kept it from leaving, beside the line of its message-sent. Until now such a line looked like any other, and only a separate list of faults told that nothing had left. A run whose test link the implementation never dialled is held to end as a failure of the test system. The row of TP-INIT-3 on wz's library of zenoh-pico's API is pass, since that library ends a refused handshake with a Close that says why.",
+      "changes_bullets": [
+        "wz-conformance-lt: a crossing that was not carried holds the fault that kept it (Crossed::unsent)",
+        "wz-conformance-run: LogRecord::unsent gives that reason of a message-sent; it is none for every other record and in a replay",
+        "wz-integration-tests: conformance_cases_netns.rs prints NOT SENT and the reason on the line of a case that did not pass; TP-INIT-3 on wz-pico is pass by the default of establishment-failure"
+      ],
+      "verification_bullets": [
+        "wz-integration-tests conformance_cases_netns: 2 passed over six libraries, the closing cases, TP-BATCH-1 and the router's two cases among them; the pico side failed before on the one row of TP-INIT-3, whose expected verdict was the old one",
+        "wz-conformance-run: live 11, log 18, interpreted 49, execute 1, records and replay 7 passed; wz-conformance-lt: adapter 21 passed",
+        "live gains a run whose link nobody dialled, which ends with no verdict; log holds the reason to the one send that was not carried",
+        "clippy with -D warnings of wz-conformance-lt, wz-conformance-run and wz-integration-tests is clean",
+        "not run: a build on Windows, Layer C1cc as a lane"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "SCE's ADR 0247 puts an unsent frame in the place of this reason; the field goes when our adapter takes that contract",
+        "A test link the implementation refuses during a run ends it as a failure of the test system here; by ADR 0247 it is conduct of the implementation, and that changes with the adapter",
+        "TP-LEASE-1 and TP-KA-1 wait for a timer whose duration is a module parameter, which our pin of SCE does not have"
+      ]
     }
   },
   "inventory_entries": {
