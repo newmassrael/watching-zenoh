@@ -2089,6 +2089,7 @@ mod routed_queries {
     #[cfg(feature = "key-matching-listener")]
     #[test]
     fn a_routing_sessions_matching_counts_a_queryable_as_its_policy_says() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use wz_capi_port::MatchingSink;
         use wz_session_core::policy::QuerierMatchingIncludes;
         const WIDE: &str = "demo/**";
@@ -2115,12 +2116,15 @@ mod routed_queries {
                 sim.turns_until("the hub to become a node", || {
                     hub.router_gated_faces().is_some()
                 });
-                let told = Arc::new(Mutex::new(Vec::<bool>::new()));
+                // How often the listener was told that nothing matches, and that something does.
+                let told = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
                 let into = told.clone();
                 hub.declare_matching_listener_in(
                     plane,
                     WIDE,
-                    MatchingSink::shared(move |matching: bool| into.lock().unwrap().push(matching)),
+                    MatchingSink::shared(move |matching: bool| {
+                        into[usize::from(matching)].fetch_add(1, Ordering::SeqCst);
+                    }),
                     Locality::Remote,
                 )
                 .expect("the session declares the listener");
@@ -2148,8 +2152,8 @@ mod routed_queries {
                 let status = |key: &str| hub.matching_status(plane, key, Locality::Remote);
                 assert_eq!(status(ASKED), Some(true), "CONTROL: on its own key");
                 assert_eq!(status(WIDE), Some(!includes), "includes {includes}");
-                let listened: &[bool] = if includes { &[] } else { &[true] };
-                assert_eq!(*told.lock().unwrap(), listened, "includes {includes}");
+                let told = [0, 1].map(|matching: usize| told[matching].load(Ordering::SeqCst));
+                assert_eq!(told, [0, usize::from(!includes)], "includes {includes}");
             });
         }
     }
