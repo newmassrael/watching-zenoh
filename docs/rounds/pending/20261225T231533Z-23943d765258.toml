@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two tests of the cooperative engine were red in lane forms while the engine was right. One asked for a paced replay in the build form of the C library, whose domain of declaration-sync-pacing holds no `on`: since the helper stopped passing by with no word it failed on the refusal it should judge. Those tests now judge it: the policy refuses `on` by its error and stays as it was, and the unpaced test shows the one lap in that form. The other expected a get to be named by a declaration where each face keeps its own send place and no plan is written; since a get's request there leaves after the take that decides it, as a put's does, it is named as the put before it in every form, and the test's exception went.
+'''
+changes = '''
+- tests/declaration_pace.rs: a paced test in a build that reaches no pace judges the policy's refusal of `on` instead of failing on it
+- tests/replay_names.rs: the exception for a get where faces keep places is removed; a get is compared with the put before it in every form
+'''
+verification = '''
+- Both reds were reproduced by name on main at c3b8e7c1d9b in the forms of their legs, wz-capi-coop:*:d49e6bfe and wz-capi-coop:*:ee1e8921
+- On the merged commit the pace tests pass in the first form (3) and the naming tests in the second (3), with query alone (3) and by default (2)
+- Before the merge the naming tests also passed with one lock, with one send lock and with one thread, 3 each
+- clippy of wz-capi-coop is clean in the default form, with query and in the second leg's form
+- Neither leg was run whole, and no size was measured: only test files changed
+'''
+carry = '''
+- The whole suites of the two legs are the lanes' to run
+'''
