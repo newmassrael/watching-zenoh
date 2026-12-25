@@ -94,6 +94,8 @@ faults! {
     EndsTwice,
     /// It answers a Close with none, which it need not.
     EndsUnsaid,
+    /// It holds nothing of what it declared for an Interest once it has read the one of mode final.
+    ForgetsTold,
     /// It indicates a reply that is an error as one that is a sample.
     GivesErrorAsSample,
     /// It gives every reply and every end to the first of its gets that has not ended.
@@ -1184,9 +1186,10 @@ impl Implementation {
             assert_eq!(message.len(), 2, "an id and nothing it asks for");
             if self.fault != Fault::KeepsInterest {
                 self.interests.retain(|(id, ..)| *id != message[1]);
-                let unasked = self.tells_unasked_too();
+            }
+            if self.fault == Fault::ForgetsTold {
                 for entity in &mut self.entities {
-                    entity.told = unasked;
+                    entity.told = false;
                 }
             }
             return;

@@ -620,6 +620,12 @@ because = "unwritten"
 why = "No case sends or judges one of them."
 
 [[unasked]]
+requirement = "B-INT-3"
+text = "and sends a peer none."
+because = "unwritten"
+why = "The lower tester of the cases is a client."
+
+[[unasked]]
 requirement = "B-INT-4"
 because = "unwritten"
 why = "No case sends an Interest whose option A is set."

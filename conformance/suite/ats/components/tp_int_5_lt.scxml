@@ -6,12 +6,12 @@
 <!--
   The lower tester of TP-INT-5, in CF-UC-LT-DIALS: the upper tester opens a session that listens, and
   the lower tester dials it, establishes a session and sends the Interest 9, of mode current and
-  future, in the
-  subscribers that match a/**. The upper tester declares a subscriber on a/b, which the implementation
-  must have declared before the ResponseFinal of a Request that no queryable answers. The lower
-  tester sends the Interest 9 of mode final and another such Request, whose ResponseFinal says that
-  it was read. The upper tester then undeclares the subscriber, and before the ResponseFinal of a
-  last such Request the implementation must have undeclared no subscriber.
+  future, in the subscribers that match a/**. The upper tester declares a subscriber on a/b, which the
+  implementation must have declared before the ResponseFinal of a Request that no queryable answers.
+  The lower tester sends the Interest 9 of mode final and another such Request, whose ResponseFinal
+  says that it was read. The upper tester then undeclares the subscriber, and before the ResponseFinal
+  of a last such Request the implementation must have undeclared the id it declared it under, with no
+  interest id.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -60,7 +60,9 @@
     <data id="unmatched" sce:type="string[256]" expr="'e/f'"/>
     <data id="ended" sce:type="bool" expr="false"/>
     <data id="told" sce:type="bool" expr="false"/>
-    <data id="late" sce:type="bool" expr="false"/>
+    <data id="subscriber_id" sce:type="uint32" expr="0"/>
+    <data id="undeclared" sce:type="bool" expr="false"/>
+    <data id="named" sce:type="bool" expr="false"/>
   </datamodel>
   <state id="greeting">
     <onentry>
@@ -217,6 +219,7 @@
             <if cond="network.arm.arm === network_message_arm_tag.declare">
               <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.decl_subscriber">
                 <assign location="told" expr="true"/>
+                <assign location="subscriber_id" expr="network.arm.declaration.arm.entity_id"/>
               </if>
             </if>
             <if cond="network.arm.arm === network_message_arm_tag.response_final">
@@ -296,10 +299,15 @@
             sce:template-args="sn request_id unmatched"/>
       <sce:start-timer timer="t_answer"/>
     </onentry>
-    <transition cond="late" target="resetting">
+    <transition cond="ended &amp;&amp; !undeclared" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="fail"
-                      reason="'it undeclared a subscriber after the Interest of mode final'"/>
+                      reason="'it did not undeclare the subscriber it had declared'"/>
+    </transition>
+    <transition cond="ended &amp;&amp; named" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail"
+                      reason="'it undeclared the subscriber under an interest id'"/>
     </transition>
     <transition cond="ended" target="resetting">
       <sce:stop-timer timer="t_answer"/>
@@ -311,7 +319,12 @@
           <foreach array="transport.arm.messages" item="network">
             <if cond="network.arm.arm === network_message_arm_tag.declare">
               <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.undecl_subscriber">
-                <assign location="late" expr="true"/>
+                <if cond="network.arm.declaration.arm.entity_id === subscriber_id">
+                  <assign location="undeclared" expr="true"/>
+                  <if cond="network.arm.interest_id !== null">
+                    <assign location="named" expr="true"/>
+                  </if>
+                </if>
               </if>
             </if>
             <if cond="network.arm.arm === network_message_arm_tag.response_final">

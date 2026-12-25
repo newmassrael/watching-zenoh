@@ -315,7 +315,7 @@ then = "Each time the LT reads a Declare of the subscriber and then a Declare of
 [[purpose]]
 id = "TP-INT-4"
 asks = [
-    { of = "B-INT-3", words = ["sends the matching declarations", "until it receives ... the same id."] },
+    { of = "B-INT-3", words = ["After an Interest of mode final ... for that Interest."] },
     { of = "B-INT-1", words = ["0b00 final"] },
 ]
 configuration = "CF-UC-LT-DIALS"
@@ -327,14 +327,14 @@ then = "Before the ResponseFinal of request id 8 the LT reads no declaration of 
 [[purpose]]
 id = "TP-INT-5"
 asks = [
-    { of = "B-INT-3", words = ["and undeclarations that follow", "until it receives ... the same id."] },
+    { of = "B-INT-3", words = ["After an Interest of mode final with the same id", "It still sends a client ... to it before"] },
     { of = "B-INT-1", words = ["0b00 final"] },
 ]
 configuration = "CF-UC-LT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE"]
 with = "The UT has opened a peer session that listens, the LT has established a session with it, sent an Interest for subscribers restricted to a/**, of mode current and future, with interest id 9, and read the declaration of the subscriber the UT then declared on a/b; the LT has sent an Interest of mode final with interest id 9, and the implementation has read it."
 when = "The UT undeclares the subscriber; the LT sends a Request on e/f with request id 8."
-then = "Before the ResponseFinal of request id 8 the LT reads no undeclaration of a subscriber."
+then = "Before the ResponseFinal of request id 8 the LT reads a Declare of the undeclaration of the id the subscriber was declared under, without an interest id."
 
 [[purpose]]
 id = "TP-KE-1"
