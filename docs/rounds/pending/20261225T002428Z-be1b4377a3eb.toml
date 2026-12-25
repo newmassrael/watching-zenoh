@@ -1,0 +1,32 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A program that asks a session how many messages its links lost pays more than the reference's own answer to the same question: 474 instructions against 427 with threads, and 440 against 263 in one thread. 177 of them were the walk of the faces, the release of the session's lock and the copy of the answer, none of them the counting itself.
+
+The walk stepped an iterator whose step and whose look for the next held place were each a call, made twice for a session of one link. It is now a loop in the count's own body, and each face's facts are read once where they were read twice.
+
+A hold of the session compares, as it is let go of, what the write filters' verdicts and the session's due are read off. A hold that only reads moves none of it, so it now lets the lock go and compares nothing. In a test build it asserts that nothing moved.
+
+The answer is written whole where the program's struct is this build's, and through the sized copy where it is not, so an older or a later program's struct is written as before.
+
+No public door is added and no answer changes.
+'''
+changes = '''
+- wz-session-core src/face_table.rs: each_held, the held places read in the caller's loop
+- wz-runtime-coop src/faces.rs: FacePlaces::each_placed over it
+- wz-capi-coop src/engine/told.rs, engine/router_role.rs: count_faces in one walk; a session that routes asks for the next face from a place
+- wz-capi-coop src/engine.rs: read_live and CoreGuard::let_go_read, a hold that only reads
+- wz-capi-pico src/link_facts.rs, src/sized.rs: the answer built once and written in line where the struct is this build's
+- tests: the two walks compared with the iterators, both writes of a sized struct, a count that leaves the session free, a read that asks for a publish refused
+'''
+verification = '''
+- on be1b4377a3: wz-capi-coop with link-loss-detail and listen, tests::link_facts, 6 passed; wz-runtime-coop with alloc, connectivity and session-unicast, the walk's test, 1 passed
+- on 3ce84ee595, the same change but for where two tests stand: wz-capi-coop with every feature, let_go, link_facts, multilink_join, tests::group and links_lost, 187 passed, 2 ignored; wz-capi-pico, sized and link_facts, 14 passed, and 1 in a test binary; wz-session-core face_table, 12 passed
+- on be1b4377a3: clippy of wz-capi-coop, all targets and warnings denied, exit 0 in the default form, with every feature, with link-facts, listen and router, and with link-loss-detail and listen. On 3ce84ee595: wz-capi-pico, wz-runtime-coop, wz-session-core and wz-capi-pico-ext, exit 0
+- on be1b4377a3: 18 static and ported gates, exit 0
+- sizes against main d930f3885d, the steps below this one included: nostd +112, api +880, pdef +856 bytes of flash, RAM 0. The same three totals as before the step: these images have link-facts off and pay nothing for it
+- not measured yet: the instructions of the question after the step
+- not run: whole suites, anything on Windows
+'''
+carry = '''
+- The instructions of the question are to be measured again on this commit. If it still loses to the reference, the reason goes in the judgement table.
+'''
