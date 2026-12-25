@@ -4673,8 +4673,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_prepared_puts)] reached: &DroppedOn,
         tx: LinkTxOf<'_, C, L>,
     ) {
-        // Where a link names a key its own way, each link up is asked how it names this one, and
-        // the way is planned only when every one names it alike and owes its peer nothing first
+        // Where a link names a key its own way, each link the put goes to is asked how it names this
+        // one, and the way is planned only when every one names it alike and owes its peer nothing first
         // (`put_key_known_on_link`): by the session's declaration its peer was told, by an id of
         // the dictionary or by one of the build's key table. Without the key-wire forms every link
         // names a key the table does not list as the session does, and without them or the table
@@ -4688,7 +4688,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "key-wire-forms", feature = "static-key-ids"))]
         let planned = if asks {
             let alike = core::cell::Cell::new(None);
-            let known = core.up_wires_at().all(|(_, wire)| {
+            let wires = core.up_wires_at();
+            // A kept put goes to the faces it was kept for, and a hold that moves which those are
+            // forgets it, so a link it does not reach, which may never be told its key, has no say.
+            #[cfg(wz_prepared_puts)]
+            let mut wires = wires.filter(|(at, _)| reached.contains(*at));
+            #[cfg(not(wz_prepared_puts))]
+            let mut wires = wires;
+            let known = wires.all(|(_, wire)| {
                 #[cfg(all(test, feature = "std"))]
                 core.engine.plan_links.set(core.engine.plan_links.get() + 1);
                 ask_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
