@@ -45,3 +45,42 @@ impl ReadRight<'_> {
         ReadRight(PhantomData)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ReadRight;
+    use core::cell::UnsafeCell;
+
+    /// A shared socket whose every read writes the one structure its system completes a receive in.
+    struct Line(UnsafeCell<[u8; 2]>);
+
+    impl Line {
+        /// Read `arrived` through the structure.
+        fn read_by(&self, _right: ReadRight<'_>, arrived: [u8; 2]) -> [u8; 2] {
+            // SAFETY: the line's one right is lent to this call, so no other read reaches the
+            // structure until it returns.
+            let receive = unsafe { &mut *self.0.get() };
+            *receive = arrived;
+            *receive
+        }
+    }
+
+    /// A socket's one right is of no bytes, is lent for a read and lent again after it, by whoever it
+    /// was moved to, and each read writes the structure through the shared socket alone. Turned red
+    /// by a right that takes a place, and, read by the interpreter, by a read whose place outlives
+    /// its right's loan.
+    #[test]
+    fn one_right_is_lent_for_each_read_by_whoever_holds_it() {
+        assert_eq!(core::mem::size_of::<ReadRight<'_>>(), 0);
+        let line = Line(UnsafeCell::new([0; 2]));
+        // SAFETY: the line is this test's own: no other right of it is made, and this one reads no
+        // other line.
+        let mut right = unsafe { ReadRight::of_one_socket() };
+        assert_eq!(line.read_by(right.lend(), [1, 2]), [1, 2]);
+        assert_eq!(line.read_by(right.lend(), [3, 4]), [3, 4]);
+        let mut moved = right;
+        assert_eq!(line.read_by(moved.lend(), [5, 6]), [5, 6]);
+        assert_eq!(line.read_by(moved, [7, 8]), [7, 8], "or given for the last");
+        assert_eq!(line.0.into_inner(), [7, 8]);
+    }
+}
