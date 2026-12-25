@@ -9296,16 +9296,12 @@ layer_c1c_cargo_test_codec_declare() {
 # R311nv: the lane now ALSO covers the host tty BACKEND
 # (`wz-runtime-tokio::serial_pipeline`, the 2nd layer of the SERIAL split):
 # the `serial_pipeline` lib unit tests (PTY-pair handshake + data-frame
-# round-trip), the `serial_link_e2e` integration test (wz<->wz over an
-# in-memory pair and an openpty pair: link handshake -> zenoh transport
-# Established -> Push byte-exact), and a clippy gate on the `transport-link-serial` cfg
+# round-trip) and a clippy gate on the `transport-link-serial` cfg
 # (NOT in default features, so the global clippy lane does not reach it).
-# Both serial test files gate `#![cfg(feature = "transport-link-serial")]`,
-# so Layer C1's `cargo test --workspace` skips them — this lane is where
-# the runtime serial backend is exercised.
 #
-# A put longer than one serial frame is the cooperative engine's test
-# (`wz-capi-coop` `tests::host_serial`), in the serial-host leg.
+# A session over a serial line, and a put longer than one serial frame, are the
+# cooperative engine's tests (`wz-capi-c` `files::serial::` and `wz-capi-coop`
+# `tests::host_serial`), in the hook's legs.
 #
 # R311y413 — HOSTED on ci.yml's feature-gates job (completes the link-kind
 # e2e family: all 10 transport-link-* kinds now gate hosted). openpty PTY
@@ -9320,8 +9316,6 @@ layer_c1t_cargo_test_serial() {
     _runci_leg test-session-core-nodefault.transport-link-serial -- \
         _runci_guarded_test "C1t test-session-core-nodefault.transport-link-serial" cargo test -p wz-session-core --no-default-features --features transport-link-serial --no-fail-fast --quiet
     _runci_leg serial-pipeline -- _runci_guarded_test "C1t serial_pipeline" cargo test -p wz-runtime-tokio --features transport-link-serial --lib serial_pipeline --quiet
-    wz_test_args wz-runtime-tokio serial_link_e2e
-    _runci_leg serial-link-e2e -- _runci_guarded_test "C1t serial_link_e2e" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio link_endpoints_pairing
     _runci_leg link-endpoints-pairing -- _runci_guarded_test "C1t link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-link-serial -- \
@@ -9338,10 +9332,9 @@ layer_c1t_cargo_test_serial() {
 #   1. runs the locator tests (the `Proto::Tls` parse is ungated parse-always
 #      in wz-session-core, but pin it here so a parse regression is caught
 #      even if the default workspace run's feature set shifts);
-#   2. runs the `tls_e2e` integration test (gated
-#      `all(transport-link-tls, transport-unicast)`: two nodes complete the
-#      rustls handshake over a loopback TCP link, reach Established, and a Put
-#      is delivered byte-exact through the TLS-wrapped stream);
+#   2. runs the reconnect and the mutual-TLS integration tests (below). A session
+#      over `tls/` is the cooperative engine's test (`wz-capi-c` `files::tls::`,
+#      `wz-capi-coop` `tests::host_tls`);
 #   3. clippy-gates the `transport-link-tls` cfg (`--all-targets`, defaults
 #      retained so the e2e + lib both lint);
 #   4. clippy-gates the LIB under `--no-default-features --features
@@ -9376,8 +9369,6 @@ layer_c1u_cargo_test_tls() {
     # invocation the module is empty and the cert-PEM/mTLS path is unexercised.
     #
     _runci_leg locator -- _runci_guarded_test "C1u locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
-    wz_test_args wz-runtime-tokio tls_e2e
-    _runci_leg tls-e2e -- _runci_guarded_test "C1u tls_e2e" cargo test -p wz-runtime-tokio --features transport-link-tls "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio session_reconnect_e2e
     _runci_leg session-reconnect-e2e -- _runci_guarded_test "C1u session_reconnect_e2e" cargo test -p wz-runtime-tokio --features transport-link-tls "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio tls_pem_mtls_e2e
@@ -9396,12 +9387,9 @@ layer_c1u_cargo_test_tls() {
 # WebSocketStream) gates on `transport-link-ws`, OFF in the default set, so
 # Layer C1's `cargo test --workspace` never reaches it. This lane:
 #   1. runs the locator tests (the `Proto::Ws` parse is ungated parse-always);
-#   2. runs the `ws_e2e` integration test (gated
-#      `all(transport-link-ws, transport-unicast)`: two nodes complete the WS
-#      handshake over loopback — the initiator via a `ws/...` LOCATOR, since WS
-#      dials from dial_locator unlike tls — reach Established, and a Put is
-#      delivered byte-exact through WS BINARY messages);
-#   3. R311oj — also runs session_reconnect_e2e: its `ws_reconnect` module
+#   2. a session over `ws/` is the cooperative engine's test (`wz-capi-c`
+#      `files::links::`);
+#   3. R311oj — runs session_reconnect_e2e: its `ws_reconnect` module
 #      (gated all(transport-link-ws, transport-unicast)) proves a WS session's
 #      reconnect re-dials the `ws/...` locator and re-runs the RFC6455 upgrade.
 #      Same gate-skew reasoning as C1u's tls_reconnect: defaults+ws carry
@@ -9425,8 +9413,6 @@ layer_c1v_cargo_test_ws() {
     # instance survived behind another lane's failure instead of being read off
     # its own message.
     _runci_leg locator -- _runci_guarded_test "C1v locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
-    wz_test_args wz-runtime-tokio ws_e2e
-    _runci_leg ws-e2e -- _runci_guarded_test "C1v ws_e2e" cargo test -p wz-runtime-tokio --features transport-link-ws "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio session_reconnect_e2e
     _runci_leg session-reconnect-e2e -- _runci_guarded_test "C1v session_reconnect_e2e" cargo test -p wz-runtime-tokio --features transport-link-ws "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-link-ws -- \
@@ -9453,12 +9439,8 @@ layer_c1v_cargo_test_ws() {
 #      close/drop both release the path, the measured reason wz retains the
 #      lock file where upstream's `del_listener` unlinks it, and the derived
 #      population guard over every path-addressed `bind_*` seam);
-#   3. runs the `unixsock_e2e` integration test (gated
-#      `all(transport-link-unixsock, transport-unicast)`: two nodes bring a
-#      session up over a loopback unix socket — the initiator via a
-#      `unixsock-stream/...` LOCATOR, dialed straight through dial_locator like
-#      ws/udp — reach Established, and a Put is delivered byte-exact over the
-#      StreamEnvelope-framed unix stream);
+#   3. a session over `unixsock-stream/` is the cooperative engine's test
+#      (`wz-capi-c` `files::links::`, `wz-capi-coop` `tests::router_links`);
 #   4. clippy-gates the `transport-link-unixsock` cfg (`--all-targets`);
 #   5. clippy-gates the LIB under `--no-default-features --features
 #      transport-link-unixsock` to prove `unixsock_pipeline` composes standalone
@@ -9477,8 +9459,6 @@ layer_c1aa_cargo_test_unixsock() {
     _runci_legs_open C1aa || return 1
     _runci_leg locator -- _runci_guarded_test "C1aa locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
     _runci_leg unixsock-pipeline -- _runci_guarded_test "C1aa unixsock_pipeline" cargo test -p wz-runtime-tokio --features transport-link-unixsock --lib unixsock_pipeline --quiet
-    wz_test_args wz-runtime-tokio unixsock_e2e
-    _runci_leg unixsock-e2e -- _runci_guarded_test "C1aa unixsock_e2e" cargo test -p wz-runtime-tokio --features transport-link-unixsock "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-link-unixsock -- \
         _c1aa_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-unixsock --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-nodefault.transport-link-unixsock -- \
@@ -9495,11 +9475,12 @@ layer_c1aa_cargo_test_unixsock() {
 # the optional `tokio-vsock` dep), OFF in the default set. This lane:
 #   1. runs the locator tests (the `vsock/<CID>:<PORT>` parse is ungated +
 #      platform-independent — the CID/port grammar, the genuinely-new logic);
-#   2. builds the lib tests and `vsock_e2e` (`--no-run`): the backend and the
-#      wz<->wz e2e compile and link. It runs none of them, since every one is
-#      `#[ignore]`: AF_VSOCK loopback (`VMADDR_CID_LOCAL`) needs the
-#      `vsock_loopback` kernel module, and a run that lists them only to ignore
-#      them passed no test. They RUN, under 2a below, on any host that has it;
+#   2. builds the lib tests (`--no-run`): the backend compiles and links. It runs
+#      none of them, since every one is `#[ignore]`: AF_VSOCK loopback
+#      (`VMADDR_CID_LOCAL`) needs the `vsock_loopback` kernel module, and a run
+#      that lists them only to ignore them passed no test. They RUN, under 2a
+#      below, on any host that has it. A session over `vsock/` is the cooperative
+#      engine's test (`wz-capi-c` `files::links::`, in `bx vsock-loopback`);
 #   3. clippy-gates the `transport-link-vsock` cfg (`--all-targets`, compiling
 #      the #[ignore] targets);
 #   4. clippy-gates the LIB under `--no-default-features --features
@@ -9527,15 +9508,14 @@ layer_c1aa_cargo_test_unixsock() {
 # The job that DOES is Layer Z's, which loads `vsock_loopback` as a hard step and
 # runs the zenohd->wz vsock interop and is no longer `WZ_Z_REQUIRE`-exempt
 # (R311y422). So the GUARANTEED vsock coverage is already armed, on the job that
-# earns it; these legs are the wz<->wz half, run wherever the kernel allows and
-# declared absent where it does not.
+# earns it; this leg is the backend's own round trip, run wherever the kernel allows
+# and declared absent where it does not.
 layer_c1ab_cargo_test_vsock() {
     # A leg ledger: each leg is judged whatever its siblings did, so a red in one does not leave
     # the legs after it unrun.
     _runci_legs_open C1ab || return 1
     _runci_leg locator -- _runci_guarded_test "C1ab locator" \
         cargo test -p wz-session-core --features alloc --lib locator --quiet
-    wz_test_args wz-runtime-tokio vsock_e2e
     _runci_leg build -- _c1ab_build_vsock_tests
     _runci_leg clippy -- _c1ab_clippy_vsock
     if [[ -c /dev/vsock ]]; then
@@ -9552,26 +9532,23 @@ layer_c1ab_cargo_test_vsock() {
             cargo test -p wz-runtime-tokio \
             --features transport-link-vsock,runtime-tokio-uring \
             --lib vsock_pipeline -- --ignored
-        _runci_leg e2e --after build -- _runci_guarded_test "Layer C1ab vsock wz<->wz e2e" \
-            cargo test -p wz-runtime-tokio --features transport-link-vsock \
-            "${WZ_TEST_ARGS[@]}" -- --ignored
     else
-        # The hosted job that runs C1ab has no /dev/vsock. What the two legs would
-        # have run is not measured here, and is said so: neither is counted a pass.
-        _runci_skip environment "  Layer C1ab SKIP: no /dev/vsock, so the legs round-trip and e2e are NOT-MEASURED"
-        echo "  (the vsock_pipeline and vsock_e2e tests, --ignored); load it with:"
+        # The hosted job that runs C1ab has no /dev/vsock. What the leg would have
+        # run is not measured here, and is said so: it is not counted a pass.
+        _runci_skip environment "  Layer C1ab SKIP: no /dev/vsock, so the leg round-trip is NOT-MEASURED"
+        echo "  (the vsock_pipeline tests, --ignored); load it with:"
         echo "  sudo modprobe vsock_loopback. The REQUIRED vsock coverage is Layer Z's"
         echo "  zenohd->wz interop, on the job that provisions the module."
     fi
     _runci_legs_close
 }
 
-# The backend and the wz<->wz e2e of Layer C1ab, compiled and linked with the link's feature: every
-# test of the two is `#[ignore]`, so this builds them and runs none.
+# The backend of Layer C1ab and its tests, compiled and linked with the link's feature: every test
+# of it is `#[ignore]`, so this builds them and runs none.
 _c1ab_build_vsock_tests() {
     (cd crates \
         && cargo test -p wz-runtime-tokio --features transport-link-vsock \
-            --lib "${WZ_TEST_TARGET[@]}" --no-run --quiet)
+            --lib --no-run --quiet)
 }
 
 # The `transport-link-vsock` cfg under `-D warnings`: every target with it, and the library with
@@ -9620,7 +9597,7 @@ layer_c1ac_cargo_test_quic() {
     _runci_legs_close
 }
 
-# ─── Layer C1ad — lowlatency transport: ext codec + lean tx/rx + e2e ─
+# ─── Layer C1ad — lowlatency transport: ext codec + lean tx/rx ─
 #
 # R311xl: transport-lowlatency is a transport MODE (not a link kind), the wz
 # mirror of zenoh's runtime-negotiated lowlatency unicast transport
@@ -9631,9 +9608,10 @@ layer_c1ac_cargo_test_quic() {
 # dependency. This lane:
 #   1. runs the extlowlatency ext-codec unit tests (the 0x5 unit ext + the
 #      peer-offer projector);
-#   2. runs the lowlatency_e2e integration test: a lean unit is read where it lies
-#      with no allocation. That the lean transport runs only when both ends offer
-#      it is the cooperative engine's test (`tests::transport_mode`);
+#   2. that a lean unit is read where it lies with no allocation is the session
+#      core's test (`files::handshake::lean_unit_in_place`), and that the lean
+#      transport runs only when both ends offer it the cooperative engine's
+#      (`tests::transport_mode`);
 #   3. clippy-gates the cfg under --all-targets (the lean tx/rx branches +
 #      the negotiation wiring);
 #   4. clippy-gates the LIB under --no-default-features --features
@@ -9648,16 +9626,14 @@ layer_c1ac_cargo_test_quic() {
 #      `open_initiator_with_offer` seam, and gating one mode's arm while leaving its
 #      sibling's ungated would be an asymmetry with no rationale behind it.
 #
-# R311y414 — the two test steps were BARE, so an `extlowlatency` rename or a
-# cfg-out of the e2e cases would have gone green by silence.
+# R311y414 — the test step was BARE, so an `extlowlatency` rename would have
+# gone green by silence.
 layer_c1ad_cargo_test_lowlatency() {
     _c1ad_cargo() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1ad || return 1
     _runci_leg extlowlatency -- _runci_guarded_test "C1ad extlowlatency" cargo test -p wz-session-core --features transport-lowlatency --lib extlowlatency --quiet
-    wz_test_args wz-runtime-tokio lowlatency_e2e
-    _runci_leg lowlatency-e2e -- _runci_guarded_test "C1ad lowlatency_e2e" cargo test -p wz-runtime-tokio --features transport-lowlatency,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-lowlatency.transport-unicast.transport-link-tcp -- \
         _c1ad_cargo clippy -p wz-runtime-tokio --all-targets --features transport-lowlatency,transport-unicast,transport-link-tcp --quiet -- -D warnings
     _runci_leg clippy-session-core-nodefault.transport-lowlatency -- \
@@ -10920,7 +10896,7 @@ layer_c1ak_cargo_test_transport_stats() {
     _runci_legs_close
 }
 
-# ─── Layer C1al — unixpipe: locator + FIFO e2e + accept seam + mesh-join ─
+# ─── Layer C1al — unixpipe: locator + pairing + mesh-join ─
 #
 # R311y10 / R311y380: the named-FIFO-pair sibling of C1aa (unixsock).
 # transport-link-unixpipe (OFF in the default set, Linux-only) carries a zenoh
@@ -10929,12 +10905,8 @@ layer_c1ak_cargo_test_transport_stats() {
 # This lane:
 #   1. runs the locator tests (the `unixpipe/<path>` parse is `AnyLocator::Unixpipe`
 #      — ungated + platform-independent, like unixsock/vsock);
-#   2. runs the `unixpipe_e2e` integration test (gated all(transport-link-unixpipe,
-#      unix, transport-unicast)): two nodes reach Established over a
-#      loopback FIFO pair — the initiator via a `unixpipe/...` LOCATOR — and a Put
-#      is delivered byte-exact. It ALSO carries the R311y380 accept-seam
-#      discriminator (`bind_endpoint("unixpipe/..")` -> BoundListener::accept_raw
-#      -> AcceptedLink::handshake), RED before the scheme-keyed bind arm lands;
+#   2. a session over `unixpipe/` is the cooperative engine's test (`wz-capi-c`
+#      `files::unixpipe::`);
 #   3. that two clients of one unixpipe listener are each held over FIFOs of their own is the
 #      cooperative engine's test (`wz-capi-coop` `tests::host_unixpipe`);
 #   4. clippy-gates `routing-accept,transport-link-unixpipe` `--all-targets`: `accept_loop`
@@ -10954,9 +10926,6 @@ layer_c1al_cargo_test_unixpipe() {
     }
     _runci_legs_open C1al || return 1
     _runci_leg locator -- _runci_guarded_test "C1al locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
-    wz_test_args wz-runtime-tokio unixpipe_e2e
-    _runci_leg unixpipe-e2e -- _runci_guarded_test "C1al unixpipe_e2e" \
-        cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio link_endpoints_pairing
     _runci_leg link-endpoints-pairing -- _runci_guarded_test "C1al link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg boundlistener-unixpipe-is-mesh-capable -- _runci_guarded_test "C1al boundlistener_unixpipe_is_mesh_capable" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-unixpipe --lib boundlistener_unixpipe_is_mesh_capable --quiet
@@ -25515,7 +25484,7 @@ layer_z_zenohd_interop() {
     # R311y398 — wz UNIXSOCK ACCEPTOR cross-impl (transport-link-unixsock zenohd->wz):
     # the AF_UNIX-stream sibling of the ws/tls acceptor legs above. A real zenohd
     # DIALS the wz `--listen unixsock-stream/<path>` acceptor (the
-    # BoundListener::Unixsock arm wired in R311y378, proven wz<->wz by unixsock_e2e),
+    # BoundListener::Unixsock arm wired in R311y378),
     # and a pico z_put routes through zenohd ACROSS the unixsock link into the wz
     # acceptor's subscriber. The existing wz_to_zenohd_router unixsock leg proves only
     # the wz unixsock DIALER (wz->zenohd); this is the reverse (acceptor) direction.
@@ -25572,7 +25541,7 @@ layer_z_zenohd_interop() {
     # the DATAGRAM sibling of the ws/tls/unixsock acceptor legs above, and the first
     # cross-impl proof of a structurally-datagram wz acceptor. A real zenohd DIALS
     # the wz `--listen udp/127.0.0.1:0` acceptor (bind_udp_demux -> BoundListener::Udp
-    # wired in R311y382, proven wz<->wz by udp_seam_e2e), and a pico z_put routes
+    # wired in R311y382), and a pico z_put routes
     # through zenohd ACROSS the udp link into the wz acceptor's subscriber. The
     # existing wz_to_zenohd_router udp leg proves only the wz udp DIALER (wz->zenohd);
     # this is the reverse (acceptor) direction. wz binds ONLY udp (no TCP listener),
@@ -25974,7 +25943,7 @@ layer_z_zenohd_interop() {
     # AF_VSOCK sibling of the ws/tls/unixsock/udp acceptor legs, closing the LAST
     # accept-direction cross-impl gap. A real zenohd DIALS the wz
     # `--listen vsock/VMADDR_CID_LOCAL:<port>` acceptor (BoundListener::Vsock /
-    # bind_vsock — direct wrap, proven wz<->wz by vsock_e2e), and a pico z_put routes
+    # bind_vsock — direct wrap), and a pico z_put routes
     # through zenohd ACROSS the AF_VSOCK loopback link into the wz acceptor's
     # subscriber. wz binds ONLY vsock (no TCP listener), so vsock is the sole
     # wz<->zenohd transport. zenoh-pico has no vsock client, so zenohd is the only
