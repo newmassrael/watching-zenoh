@@ -182,30 +182,16 @@ fn lent_reply_body<'r, 'f>(
         payload: body.payload,
         encoding: body.encoding.map(encoding_parts),
         attachment: body.attachment,
-        source_info: kept_source_info(body.source_info),
+        // Under the gate the owned path reads it under.
+        #[cfg(feature = "reply-source-info")]
+        source_info: crate::sample::kept_source_info(body.source_info),
+        #[cfg(not(feature = "reply-source-info"))]
+        source_info: {
+            let _ = body.source_info;
+            None
+        },
         timestamp: body.timestamp,
     }))
-}
-
-/// The source info of a reply body's chain, under the gate the owned path reads it under
-/// (`reply-source-info`), off the entry the body's view kept (`entry`).
-#[cfg(any(
-    feature = "pubsub-put",
-    feature = "pubsub-delete",
-    feature = "query-reply"
-))]
-fn kept_source_info<'r>(
-    entry: Option<&'r wz_codecs::ext_entry::ExtEntryView<'_>>,
-) -> Option<SourceRef<'r>> {
-    #[cfg(feature = "reply-source-info")]
-    {
-        crate::sample::source_info_of_entry(entry)
-    }
-    #[cfg(not(feature = "reply-source-info"))]
-    {
-        let _ = entry;
-        None
-    }
 }
 
 impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
@@ -398,7 +384,7 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
             time: ts.time,
             zid: ts.zid.into_inner().as_slice(),
         }),
-        responder: super::response_responder(view.responder.as_option()),
+        responder: super::kept_responder(view.responder.as_option()),
         qos: crate::sample::extract_qos_in(view.qos.as_option()),
         #[cfg(feature = "pubsub-ts-stack")]
         routed: true,

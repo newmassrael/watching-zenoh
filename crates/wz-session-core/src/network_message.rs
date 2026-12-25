@@ -1697,7 +1697,7 @@ pub(crate) struct LentBody<'s, 'f> {
     pub(crate) timestamp: Option<&'s wz_codecs::timestamp::Timestamp<'f>>,
     pub(crate) encoding: Option<&'s wz_codecs::encoding::Encoding<'f>>,
     pub(crate) attachment: Option<&'s [u8]>,
-    pub(crate) source_info: Option<&'s wz_codecs::ext_entry::ExtEntryView<'f>>,
+    pub(crate) source_info: Option<&'s wz_codecs::source_info_ext::SourceInfoExtView<'f>>,
 }
 
 #[cfg(all(
@@ -1871,11 +1871,11 @@ pub struct ResponseRead<'f> {
 ))]
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct ResponseExts<'f> {
-    pub(crate) responder: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+    pub(crate) responder: Option<(&'f [u8], u32)>,
     pub(crate) qos: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
     pub(crate) ts_stack: bool,
     pub(crate) attachment: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
-    pub(crate) source_info: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+    pub(crate) source_info: Option<crate::sample::SourceRef<'f>>,
 }
 
 #[cfg(all(
@@ -1903,11 +1903,13 @@ impl<'f> ResponseExts<'f> {
             ResponseViewVariant::CodecZenohErr(_) => None,
         };
         Self {
-            responder: view.responder.as_option().cloned(),
+            responder: crate::reply::kept_responder(view.responder.as_option()),
             qos: view.qos.as_option().cloned(),
             ts_stack: view.ts_stack.is_some(),
             attachment: body.and_then(|(attachment, _)| attachment.as_option().cloned()),
-            source_info: body.and_then(|(_, source_info)| source_info.as_option().cloned()),
+            source_info: body.and_then(|(_, source_info)| {
+                crate::sample::kept_source_info(source_info.as_option())
+            }),
         }
     }
 
@@ -1919,11 +1921,11 @@ impl<'f> ResponseExts<'f> {
         let own = || walked(view.extensions.as_option());
         let (attachment, source_info) = response_body_entries(view);
         Self {
-            responder: last_by_eid_in(own(), network_eid::RESPONDER),
+            responder: crate::reply::response_responder(own()),
             qos: last_by_eid_in(own(), network_eid::QOS),
             ts_stack: last_by_eid_in(own(), network_eid::TS_STACK).is_some(),
             attachment,
-            source_info,
+            source_info: crate::sample::extract_source_info_in(source_info),
         }
     }
 }

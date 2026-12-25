@@ -515,12 +515,24 @@ pub fn decode_responder_ext_body(body: &[u8]) -> Option<(&[u8], u32)> {
     Some((zid, u32::try_from(eid).ok()?))
 }
 
-/// The responder a `Response` names in its own extension chain, as a range of that chain: the
-/// zid with its own length and the entity id, or `None` when the chain holds no responder
-/// extension, or one that cannot be read. One reader for the owned chain and for the chain of
-/// a record read where its frame lies, so the two receive paths cannot disagree about which
-/// extension is the responder.
+/// The responder of the extension a Response's view kept as its read judged it (`ext`): what
+/// `response_responder` answers of the chain it was kept out of, with nothing read again.
 #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+#[cfg_attr(not(feature = "rx-response"), allow(dead_code))]
+pub(crate) fn kept_responder<'c>(
+    ext: Option<&wz_codecs::responder_ext::ResponderExtView<'c>>,
+) -> Option<(&'c [u8], u32)> {
+    let said = &ext?.responder;
+    Some((
+        said.zid.into_inner().as_slice(),
+        u32::try_from(said.eid).ok()?,
+    ))
+}
+
+/// The responder an owned `Response` names in its own extension chain, as a range of that chain:
+/// the zid with its own length and the entity id, or `None` when the chain holds no responder
+/// extension, or one that cannot be read. The last of its identity, as a view keeps it.
+#[cfg(all(feature = "codec-response", feature = "alloc"))]
 pub(crate) fn response_responder<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
     extensions: impl IntoIterator<Item = T>,
 ) -> Option<(&'c [u8], u32)> {

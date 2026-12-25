@@ -150,7 +150,7 @@ fn sample_of<'s, E>(
         None
     };
     #[cfg(feature = "pubsub-source-info")]
-    let source_info = crate::sample::source_info_of_entry(body.source_info);
+    let source_info = crate::sample::kept_source_info(body.source_info);
     #[cfg(not(feature = "pubsub-source-info"))]
     let source_info: Option<crate::sample::SourceRef<'s>> = {
         let _ = body.source_info;

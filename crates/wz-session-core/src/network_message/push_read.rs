@@ -242,7 +242,7 @@ mod tests {
         qos: Option<ExtEntryView<'f>>,
         ts_stack: bool,
         attachment: Option<ExtEntryView<'f>>,
-        source_info: Option<ExtEntryView<'f>>,
+        source_info: Option<crate::sample::SourceRef<'f>>,
     }
 
     /// The entries of a body's chain other than the shared-memory marker, walked from the frame
@@ -267,7 +267,7 @@ mod tests {
                 qos: view.qos.as_option().cloned(),
                 ts_stack: view.ts_stack.is_some(),
                 attachment: attachment.as_option().cloned(),
-                source_info: source_info.as_option().cloned(),
+                source_info: crate::sample::kept_source_info(source_info.as_option()),
             }
         }
 
@@ -308,7 +308,7 @@ mod tests {
                 qos: last_by_eid_in(own(), network_eid::QOS),
                 ts_stack,
                 attachment,
-                source_info,
+                source_info: crate::sample::extract_source_info_in(source_info),
             }
         }
     }
@@ -442,8 +442,12 @@ mod tests {
             "the Put's last attachment"
         );
         assert_eq!(
-            kept.source_info.as_ref().and_then(|e| e.plain_zbuf()),
-            Some(&[0x10u8, 0xa0, 2, 2, 2][..]),
+            kept.source_info,
+            Some(crate::sample::SourceRef {
+                zid: &[0xa0, 2],
+                eid: 2,
+                sn: 2
+            }),
             "the Put's last source info"
         );
         let del = repeated_del_exts();
@@ -454,8 +458,12 @@ mod tests {
             "the Del's own last attachment, not the Put's"
         );
         assert_eq!(
-            kept.source_info.as_ref().and_then(|e| e.plain_zbuf()),
-            Some(&[0x10u8, 0xa0, 1, 1, 1][..]),
+            kept.source_info,
+            Some(crate::sample::SourceRef {
+                zid: &[0xa0, 1],
+                eid: 1,
+                sn: 1
+            }),
             "the Del's source info"
         );
         assert!(!kept.ts_stack, "no record here carries a timestamp stack");
