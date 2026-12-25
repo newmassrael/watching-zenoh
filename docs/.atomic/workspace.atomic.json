@@ -5836,6 +5836,28 @@
         "no leg runs these tests with open-plan alone; the leg of every feature does",
         "of the 264 tests, 52 still wait for their verdict to be written or their twin to be made"
       ]
+    },
+    "Round 7556": {
+      "decision_summary": "A unit's key follows what a source's test-only items name only where a build of the unit compiles those tests. A source that only a declared run-time read names is read as text or handed to a build of its own, so it, and what it names in turn, is followed by its kept items alone; a source the build includes is followed whole. A dependency's source that a lane names itself is still listed whole, but what its tests name is not read for that lane.",
+      "changes_bullets": [
+        "scripts/lib/lane_graph.py: named_reach tells a place only a run-time read names from a compiled one",
+        "scripts/lib/lane_graph.py: a source named both ways is followed again, with its test-only items",
+        "scripts/lib/lane_digest.py: _built follows names by the build's own views, before a lane's names"
+      ],
+      "verification_bullets": [
+        "lane_graph selftest 193 cases and lane_digest selftest 577 cases pass",
+        "each of the four rules turned off reddens the case written for it",
+        "a comment in one script moves 572 units, 685 before; three keys lose only files named by tests they do not build",
+        "lanes A3, C1bf and Z hold the same files as before; no key gained a file",
+        "the static gates and land_preflight --tip end 0; no lane was run"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "572 units still move: formal_units.py and fixtures.py name their own directory by a literal, not a read",
+        "upstream_citation_anchor_gate.py names scripts/lib to put it on sys.path"
+      ]
     }
   },
   "inventory_entries": {
