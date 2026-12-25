@@ -545,7 +545,7 @@ pub(crate) fn print_usage() {
     eprintln!("                             zenoh transport/multicast/max_sessions");
     eprintln!("    --multicast-locator udp/<group>:<port>[#iface=<name>]");
     eprintln!("                             the group this ROUTER's data-plane multicast face");
-    eprintln!("                             joins (default udp/224.0.0.225:7452); the locator's");
+    eprintln!("                             joins (none without the flag); the locator's");
     eprintln!("                             iface, ttl and join options apply, and a value that");
     eprintln!("                             is not a udp/ locator fails the run. Requires");
     eprintln!("                             --router-hat and `router-multicast-faces`");

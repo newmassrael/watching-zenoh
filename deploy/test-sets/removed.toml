@@ -743,6 +743,7 @@
 "C1cq :: wz-capi-c|tests/it/main.rs|files::transport_events_roundtrip::a_peer_arriving_reaches_the_c_link_listener_with_a_real_locator" = "held in the simulated world by session::coop_engine::tests::connectivity, in Layer C1bnl"
 "C1cq :: wz-capi-c|tests/it/main.rs|files::transport_events_roundtrip::history_replays_the_transports_already_established" = "held in the simulated world by session::coop_engine::tests::connectivity, in Layer C1bnl"
 "C1cq :: wz-capi-c|tests/it/main.rs|files::transport_events_roundtrip::info_transports_enumerates_the_established_peer" = "held in the simulated world by session::coop_engine::tests::connectivity, in Layer C1bnl"
+"C1cq :: wz-capi-c|tests/peer_open_resident.rs|print_what_a_listening_and_a_dialling_peer_make_resident" = "a measurement, now of tests/system/peer_open_resident.rs"
 "C1d :: wz-session-core|src/lib.rs|byte_cells::tests::a_heap_table_of_the_atomic_form_keeps_its_count_across_two_threads" = "under the model checker, as byte_cells::tests::schedules"
 "C1d :: wz-session-core|src/lib.rs|byte_cells::tests::an_atomic_table_takes_back_a_cell_given_back_on_another_thread" = "under the model checker, as byte_cells::tests::schedules"
 "C1d :: wz-session-core|src/lib.rs|byte_cells::tests::threads_that_claim_and_drop_at_once_never_share_a_cell" = "under the model checker, as byte_cells::tests::schedules"

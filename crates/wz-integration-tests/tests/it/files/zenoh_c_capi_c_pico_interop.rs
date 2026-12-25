@@ -57,6 +57,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use wz_host_test_support::stall::until;
 use wz_integration_tests::bounded::{BoundedOutput as _, BoundedStatus as _};
 use wz_integration_tests::common::{
     compile_zenoh_c_example, graceful_terminate, read_captured, run_query_until_answered,
@@ -1314,33 +1315,33 @@ fn upstream_z_pull_on_wz_capi_c_pulls_a_real_pico_sample_out_of_a_ring() {
     );
 
     // Feed newlines until the sample surfaces: each one is a `getchar` that
-    // makes the program `z_try_recv` the ring. A single newline would race the
-    // sample's arrival, and a sleep-then-one-newline would only move the race —
-    // so the pull is REPEATED until the barrier or the timeout, which is what
-    // makes the leg a wait rather than a guess.
+    // makes the program `z_try_recv` the ring, and it says nothing of a pull that
+    // found the ring empty. So each look pulls once more.
     let mut stdin = puller
         .child_mut()
         .stdin
         .take()
         .expect("z_pull.c was spawned with a piped stdin");
-    let deadline = std::time::Instant::now() + EXCHANGE_TIMEOUT;
-    let captured = loop {
-        let _ = stdin.write_all(b"\n");
-        let _ = stdin.flush();
-        if let Ok(text) = wait_for_substring(&mut pull_out, payload, Duration::from_millis(300)) {
-            break text;
-        }
-        if std::time::Instant::now() >= deadline {
+    let captured = until("z_pull.c to pull the sample out of its ring", || {
+        let ended = puller
+            .child_mut()
+            .try_wait()
+            .expect("a child of this process is asked how it stands");
+        if let Some(status) = ended {
             panic!(
-                "upstream z_pull.c on wz never pulled the sample a REAL zenoh-pico \
-                 z_put published out of its ring channel.\nexpected substring: \
+                "upstream z_pull.c on wz ended ({status}) without pulling the sample a REAL \
+                 zenoh-pico z_put published out of its ring channel.\nexpected substring: \
                  {payload}\n--- z_pull.c (on wz) stdout+stderr ---\n{}\n\
                  --- REAL pico z_put stdout ---\n{}",
                 read_captured(&mut pull_out),
                 read_captured(&mut put_out),
             );
         }
-    };
+        let _ = stdin.write_all(b"\n");
+        let _ = stdin.flush();
+        let said = read_captured(&mut pull_out);
+        said.contains(payload).then_some(said)
+    });
     assert!(
         captured.contains(key),
         "the drop-in pulled a sample but rendered the wrong keyexpr, so the OWNED \

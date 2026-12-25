@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use sce_forge_runtime::codec::SceCursor;
 use sce_forge_runtime::portable::{Heap, SceString};
-use wz_conformance_suite::upper::UpperTesterFile;
+use wz_conformance_suite::upper::{UpperTester as Tester, UpperTesterFile};
 use wz_conformance_ut::executor::{text, Bytes, Confirm, Lower, Text, Upper, TMP_VERSION};
 use wz_conformance_ut::tmp::tmp_compound::TmpCompound;
 use wz_conformance_ut::tmp::tmp_ind_query::TmpIndQueryPayload;
@@ -86,7 +86,7 @@ use zenoh::{Config, Session, Wait};
 const NEVER: Duration = Duration::from_secs(24 * 3600);
 
 /// The program running, and the test's end of its connection.
-struct UpperTester {
+pub struct UpperTester {
     child: Child,
     stream: TcpStream,
     frames: Frames,
@@ -96,6 +96,13 @@ struct UpperTester {
 }
 
 impl UpperTester {
+    /// The program that the fixture of `tester` builds, started above its library.
+    pub fn of(tester: &Tester) -> Self {
+        let fixture = tester.fixture.as_deref();
+        let program = wz_codegen_build::ensure_fixture(fixture.expect("a tester that is written"));
+        Self::started(&program, &tester.implementation, tester.abi.as_deref())
+    }
+
     /// The program started above `implementation`, a hello of this version accepted.
     fn started(program: &Path, implementation: &str, abi: Option<&str>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
@@ -178,7 +185,7 @@ impl UpperTester {
     }
 
     /// The handle a request that must succeed made.
-    fn made(&mut self, request: TmpRequest<Heap>) -> u64 {
+    pub fn made(&mut self, request: TmpRequest<Heap>) -> u64 {
         let confirm = self.ask(request);
         assert_eq!(answer(&confirm), "Ok");
         confirm.handle.expect("the handle of what was made")
@@ -246,7 +253,7 @@ impl UpperTester {
     }
 
     /// Ends the connection, which ends the program.
-    fn end(mut self) {
+    pub fn end(mut self) {
         drop(self.stream);
         let status = until("the program's end", || {
             self.child.try_wait().expect("the program is this test's")
@@ -271,7 +278,7 @@ fn key(value: &str) -> SceString<1024, Heap> {
     SceString::from_text(value).expect("a key within the protocol's bound")
 }
 
-fn open(
+pub fn open(
     session_mode: TmpReqSessionOpenSessionMode,
     connect_to: Option<Text>,
     listen_on: Option<Text>,
@@ -357,15 +364,15 @@ fn end_of(query: u64) -> TmpRequest<Heap> {
 /// The node on the other end: a peer that looks for nobody, on a port the kernel chose, with a
 /// queryable that answers and one that answers an error, and a subscriber of what the upper tester
 /// puts.
-struct Node {
+pub struct Node {
     session: Session,
-    at: String,
+    pub at: String,
     samples: Subscriber<FifoChannelHandler<Sample>>,
 }
 
 impl Node {
     /// The node on the loopback, over the transport `link`.
-    fn listening(link: &str) -> Self {
+    pub fn listening(link: &str) -> Self {
         let config = Config::from_json5(&format!(
             r#"{{ mode: "peer",
                   listen: {{ endpoints: ["{link}/127.0.0.1:0"] }},
@@ -434,7 +441,7 @@ fn kept_address() -> (socket2::Socket, String) {
 /// number of the kernel's that nobody shares, and lets others share it once it has it: a session
 /// that joins the group binds beside it, and no socket that asks the kernel for a number is given
 /// this one.
-fn a_group() -> (UdpSocket, String) {
+pub fn a_group() -> (UdpSocket, String) {
     const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 233);
     let member = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)
         .expect("a UDP socket");
@@ -550,10 +557,7 @@ pub fn holds(of: &str) -> Vec<String> {
     let file = UpperTesterFile::committed().expect("the suite's file of the upper testers");
     let tester = file.tester(of).expect("a tester the suite's file names");
     let expected = file.rows_of(tester);
-    let fixture = tester.fixture.as_deref().expect("a tester that is written");
-    let program = wz_codegen_build::ensure_fixture(fixture);
-    let upper = UpperTester::started(&program, &tester.implementation, tester.abi.as_deref());
-    let seen = every_primitive(of, upper);
+    let seen = every_primitive(of, UpperTester::of(tester));
     for ((what, said), (held_what, held)) in seen.iter().zip(&expected) {
         assert_eq!(what, held_what);
         // A handle's number is the run's, so a handle nothing has is held by the result alone.
