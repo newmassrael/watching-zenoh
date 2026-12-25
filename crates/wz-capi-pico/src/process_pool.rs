@@ -99,25 +99,9 @@ use wz_capi_coop::arena::ArenaMemory;
 use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
-#[cfg(not(any(
-    feature = "e2e-sender",
-    feature = "e2e-receiver",
-    feature = "instance-key",
-    feature = "message-catalog",
-    feature = "message-payload",
-    feature = "segment-sender",
-    feature = "transfer-endpoint"
-)))]
+#[cfg(not(feature = "segment-sender"))]
 use wz_platform::sync::Lock as PoolsLock;
-#[cfg(any(
-    feature = "e2e-sender",
-    feature = "e2e-receiver",
-    feature = "instance-key",
-    feature = "message-catalog",
-    feature = "message-payload",
-    feature = "segment-sender",
-    feature = "transfer-endpoint"
-))]
+#[cfg(feature = "segment-sender")]
 use wz_platform::sync::ThreadsLock as PoolsLock;
 use wz_session_core::caps;
 #[cfg(any(test, feature = "object-pool"))]
@@ -1923,10 +1907,11 @@ unsafe impl Send for Reserved {}
 /// The library's context of the process: with the lock it is held behind, the one word the process
 /// writes for it. The lock is its once-word: the context is looked for and laid in one hold of it,
 /// so of two threads that make the first object at once one lays it and the other finds it laid. In
-/// a library with a handle several of the program's threads may call, it keeps threads out in a build
-/// of one thread too: the text of such a call's refusal lies in a block of here, taken by that call
-/// and given back by the thread that read it. No other library's pools are reached by two threads
-/// there, and their lock is the build's own.
+/// a build of one thread it is that build's own and keeps none out: a handle several threads may
+/// call takes nothing from here, its refusals told by sentences of the image
+/// (`crate::refusal_slot::tell_refusal`). The segment sender alone does, whose split joins each
+/// piece in a block of here under its own lock, not another sender's: a library with it keeps
+/// threads out in every build.
 static RESERVED: PoolsLock<Reserved> = PoolsLock::new(Reserved::NONE);
 
 /// A slot for a `T` of `kind`, from that kind's pool, or `None` when it has none free. The
