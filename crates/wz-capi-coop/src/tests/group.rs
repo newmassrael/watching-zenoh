@@ -1581,7 +1581,7 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 /// leaves it kept: its key, its way and the groups it goes to are the session's alone. Each
 /// member is stepped by its read task. Turned red by a write that moves none of the inputs the
 /// let-go compares (`VerdictInputs`), by a let-go that leaves the put kept after one
-/// (`Declarations::publish_verdicts_at`), or by a member's join or leave that forgets it; and by a
+/// (`Declarations::write_verdicts_at`), or by a member's join or leave that forgets it; and by a
 /// droppable put dropped at a hold of the group's place the session made itself
 /// (`Session::behind_held_place`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]

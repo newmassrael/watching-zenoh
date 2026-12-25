@@ -28,7 +28,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
@@ -123,13 +123,57 @@ fn declarations(text: &str) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// Whether the lint reads `rel`.
+fn in_scope(rel: &str) -> bool {
+    rel.ends_with(".rs") && !rel.split('/').any(|part| SKIP_PARTS.contains(&part))
+}
+
+/// The names `text` declares more than once at file scope, each with its lines.
+fn repeated(text: &str) -> Vec<(String, Vec<usize>)> {
+    let mut seen: Vec<(String, Vec<usize>)> = Vec::new();
+    for (name, line) in declarations(text) {
+        match seen.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, lines)) => lines.push(line),
+            None => seen.push((name, vec![line])),
+        }
+    }
+    seen.retain(|(_, lines)| lines.len() > 1);
+    seen
+}
+
+fn said(rel: &str, name: &str, lines: &[usize]) -> String {
+    let place: Vec<String> = lines.iter().map(|n| format!("{rel}:{n}")).collect();
+    format!(
+        "module `{name}` is declared {} times at file scope: {}",
+        lines.len(),
+        place.join(", ")
+    )
+}
+
+/// What the moved files declare twice: the rule reads one file at a time.
+fn changed(corpus: &Corpus, moved: &Moved) -> Result<Vec<Found>, String> {
+    let mut out = Vec::new();
+    for rel in moved.paths.iter().filter(|rel| in_scope(rel)) {
+        let Some(text) = corpus.text(rel).map_err(|e| format!("{rel}: {e}"))? else {
+            continue;
+        };
+        for (name, lines) in repeated(&py::universal_newlines(text)) {
+            out.push(Found {
+                key: format!("{rel}: {name}"),
+                text: said(rel, &name, &lines),
+            });
+        }
+    }
+    Ok(out)
+}
+
 fn lint(corpus: &Corpus, root_shown: &str, min_files: usize) -> Report {
     let mut report = Report::default();
     let mut failures = Vec::new();
     let mut scanned = 0;
-    for file in corpus.files() {
+    for file in corpus.files_in(&["**/*.rs"]) {
         let rel = file.path();
-        if !rel.ends_with(".rs") || rel.split('/').any(|part| SKIP_PARTS.contains(&part)) {
+        if !in_scope(rel) {
             continue;
         }
         scanned += 1;
@@ -137,22 +181,8 @@ fn lint(corpus: &Corpus, root_shown: &str, min_files: usize) -> Report {
             Ok(text) => py::universal_newlines(text),
             Err(e) => return Report::refused(format!("duplicate-module lint: {rel}: {e}")),
         };
-        let mut seen: Vec<(String, Vec<usize>)> = Vec::new();
-        for (name, line) in declarations(&text) {
-            match seen.iter_mut().find(|(n, _)| *n == name) {
-                Some((_, lines)) => lines.push(line),
-                None => seen.push((name, vec![line])),
-            }
-        }
-        for (name, lines) in seen {
-            if lines.len() > 1 {
-                let place: Vec<String> = lines.iter().map(|n| format!("{rel}:{n}")).collect();
-                failures.push(format!(
-                    "module `{name}` is declared {} times at file scope: {}",
-                    lines.len(),
-                    place.join(", ")
-                ));
-            }
+        for (name, lines) in repeated(&text) {
+            failures.push(said(rel, &name, &lines));
         }
     }
     if scanned < min_files {
@@ -211,6 +241,11 @@ impl Gate for DuplicateModuleLint {
 
     fn selftest(&self, cx: &Context) -> Report {
         self.check(cx)
+    }
+
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        let asked = moved.paths.iter().any(|rel| in_scope(rel));
+        asked.then(|| changed(tree, moved))
     }
 
     fn main(&self, cx: &Context, _argv: &[String]) -> Report {
@@ -298,5 +333,26 @@ mod tests {
             "duplicate-module lint: FAIL \u{2014} scanned 1 file(s) under /r, fewer than the 500 \
              this workspace has. A checker that found nothing to read must not report OK.\n"
         );
+    }
+
+    #[test]
+    fn duplicate_module_lint_answers_a_change_for_its_moved_files_alone() {
+        let twice = "mod a;\nmod a;\n";
+        let tree = Corpus::in_memory([
+            ("crates/a/src/lib.rs", twice),
+            ("crates/b/src/lib.rs", twice),
+            ("vendor/c.rs", twice),
+        ]);
+        let said = |paths: &[&str]| GATE.change(&tree, &Moved::of(paths));
+        let found = said(&["crates/a/src/lib.rs", "vendor/c.rs", "crates/gone.rs"])
+            .unwrap()
+            .unwrap();
+        // Red if a file that did not move is answered for, or a line is part of the key.
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].key, "crates/a/src/lib.rs: a");
+        assert!(found[0]
+            .text
+            .ends_with("crates/a/src/lib.rs:1, crates/a/src/lib.rs:2"));
+        assert!(said(&["vendor/c.rs", "docs/a.md"]).is_none());
     }
 }

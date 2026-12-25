@@ -119,11 +119,7 @@ fn check_executed(expected: &BTreeSet<String>, log_path: &str, log: &str) -> Vec
 const LOG: &str = "the test log --executed names";
 
 fn run(corpus: &Corpus, root: &std::path::Path, argv: &[String]) -> Report {
-    if !corpus
-        .files()
-        .iter()
-        .any(|f| f.path().starts_with(&format!("{SRC_ROOT}/")))
-    {
+    if !corpus.holds_under(SRC_ROOT) {
         return Report::refused(format!(
             "own-space-witness: FAIL -- {}/{SRC_ROOT} is not a directory",
             root.display()

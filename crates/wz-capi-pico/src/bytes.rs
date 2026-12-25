@@ -1779,15 +1779,11 @@ pub unsafe extern "C" fn z_bytes_take_from_loaned(
     dst: *mut z_owned_bytes_t,
     src: *mut z_loaned_bytes_t,
 ) -> ZResult {
-    if dst.is_null() || src.is_null() {
-        return Z_ERR_NULL;
-    }
-    crate::abi::take_block(
+    crate::abi::take_loaned(
         dst.cast(),
         src.cast(),
         core::mem::size_of::<z_owned_bytes_t>(),
-    );
-    Z_OK
+    )
 }
 
 // The slice ownership family is HAND-WRITTEN rather than emitted by
@@ -1892,7 +1888,7 @@ unsafe fn store_bytes(dst: *mut z_owned_bytes_t, made: Result<ByteBuf, NoRoom>) 
 // Out of line: each door that refuses one ends in it, as a call rather than a copy of the value.
 #[cold]
 #[inline(never)]
-unsafe fn refuse_owned(dst: *mut z_owned_bytes_t) -> ZResult {
+pub(crate) unsafe fn refuse_owned(dst: *mut z_owned_bytes_t) -> ZResult {
     *dst = z_owned_bytes_t::null_value();
     Z_ERR_NULL
 }
@@ -2236,17 +2232,14 @@ unsafe fn slice_from(
         };
         let makes = mode.makes;
         if matches!(makes, Makes::SliceView | Makes::StringView) {
-            // A view refused is left as the caller had it.
-            if refused {
-                return Z_ERR_NULL;
-            }
-            // A slice's view and a string's are one layout of a start and a length.
+            // A slice's view and a string's are one layout of a start and a length. A refusal is of
+            // a source that is null, so the view it leaves empty starts there.
             *out.cast::<z_view_slice_t>() = z_view_slice_t {
                 _start: data,
-                _len: len,
+                _len: if refused { 0 } else { len },
                 _pad: [0usize; 2],
             };
-            return Z_OK;
+            return if refused { Z_ERR_NULL } else { Z_OK };
         }
         if refused || len > LEN_MAX {
             // SAFETY: the caller's: `out` is not null, so writable as the value made.
@@ -2901,10 +2894,9 @@ pub unsafe extern "C" fn z_bytes_from_str(
 /// exists precisely so a caller can distinguish "I can read this in place" from
 /// "I must gather it", and returning a view over a copy would answer the
 /// question wrongly while looking like it worked. An empty payload's view
-/// starts at null. A payload of more than one slice is refused with `view`
-/// left as it was, as zenoh-pico refuses it; a null payload pointer, which
-/// zenoh-pico reads unchecked, is refused with `view` emptied, so a caller
-/// that reads the view after the refusal reads no bytes.
+/// starts at null. `view` is emptied by either refusal, so a caller that
+/// reads it after one reads no bytes: zenoh-pico leaves it as it was for a
+/// payload of more than one slice, and reads a null payload pointer unchecked.
 ///
 /// # Safety
 /// `bytes` must be null or a live loaned payload; `view` must be valid and
@@ -2919,15 +2911,10 @@ pub unsafe extern "C" fn z_bytes_get_contiguous_view(
         if view.is_null() {
             return Z_ERR_NULL;
         }
+        z_view_slice_empty(view);
         let Some(buf) = bytes_read(bytes) else {
-            // zenoh-pico has no answer to a null payload, so the view is not left as a caller may
-            // never have written it.
-            z_view_slice_empty(view);
             return Z_ERR_NULL;
         };
-        // A payload of more than one slice leaves the view as the caller had it, as zenoh-pico's
-        // refusal writes nothing (`vendor/zenoh-pico/src/api/api.c` @
-        // `_Z_ERROR_RETURN(_Z_ERR_INVALID);`).
         let Some(bytes) = buf.flat() else {
             return crate::result::Z_EINVAL;
         };
@@ -4463,13 +4450,12 @@ pub(crate) mod block_tests {
         }
     }
 
-    /// A contiguous view refused for a payload of more than one slice leaves the view as the caller
-    /// had it, as zenoh-pico's refusal writes nothing: a chain is refused with `Z_EINVAL`, the
-    /// view's start and length untouched. Turned red by the view emptied before that refusal
-    /// (`z_view_slice_empty` first).
+    /// A contiguous view refused for a payload of more than one slice is emptied: a chain is refused
+    /// with `Z_EINVAL`, and the view the caller had starts nowhere. Turned red by the view emptied
+    /// only for a payload it can view (`z_view_slice_empty` past `flat`).
     #[cfg(feature = "unstable-api")]
     #[test]
-    fn a_refused_contiguous_view_leaves_the_view_as_it_was() {
+    fn a_contiguous_view_refused_for_a_chain_is_emptied() {
         let mark = b"x";
         let mut chain = ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
         chain
@@ -4488,7 +4474,7 @@ pub(crate) mod block_tests {
                 z_bytes_get_contiguous_view(z_bytes_loan(&owned), &mut view),
                 crate::result::Z_EINVAL
             );
-            assert_eq!((view._start, view._len), (mark.as_ptr(), 7), "a chain");
+            assert_eq!((view._start, view._len), (core::ptr::null(), 0), "a chain");
             z_bytes_drop(z_bytes_move(&mut owned));
         }
     }
@@ -5587,7 +5573,7 @@ mod slice_from_tests {
                 z_view_string_from_substr(&mut view_string, text, 0),
                 Z_ERR_NULL
             );
-            assert_eq!(view_string._len, 7, "left as it was");
+            assert_eq!(view_string._len, 0, "a refused view is left empty");
 
             let runs = AtomicUsize::new(0);
             let context = core::ptr::from_ref(&runs).cast_mut().cast::<c_void>();
@@ -5769,11 +5755,11 @@ mod slice_from_tests {
         }
     }
 
-    /// A view string refused a null text is left as the caller had it, as a slice's view is: a
-    /// view is a plain out argument, which no refusal writes. Turned red by the string's view
-    /// emptied on the refusal (`z_view_string_empty` before the null test).
+    /// A view of a string or of a slice refused a null source is left empty, whatever the caller had
+    /// in it, a length it stated included. Turned red by a view written only once its source is
+    /// judged, or by one left with the length it was asked for (`slice_from`).
     #[test]
-    fn a_refused_view_string_is_left_as_it_was() {
+    fn a_refused_view_is_left_empty() {
         let mark = b"x";
         // SAFETY: views this test owns, read only as the words they hold.
         unsafe {
@@ -5784,9 +5770,14 @@ mod slice_from_tests {
                 _pad: [0; 2],
             };
             assert_eq!(z_view_string_from_str(&mut view, text), Z_ERR_NULL);
-            assert_eq!((view._start, view._len), (mark.as_ptr(), 7), "from_str");
+            assert_eq!((view._start, view._len), (core::ptr::null(), 0), "from_str");
+            view._start = mark.as_ptr();
             assert_eq!(z_view_string_from_substr(&mut view, text, 3), Z_ERR_NULL);
-            assert_eq!((view._start, view._len), (mark.as_ptr(), 7), "from_substr");
+            assert_eq!(
+                (view._start, view._len),
+                (core::ptr::null(), 0),
+                "from_substr"
+            );
             let mut slice_view = z_view_slice_t {
                 _start: mark.as_ptr(),
                 _len: 7,
@@ -5798,8 +5789,8 @@ mod slice_from_tests {
             );
             assert_eq!(
                 (slice_view._start, slice_view._len),
-                (mark.as_ptr(), 7),
-                "CONTROL: a slice's view"
+                (core::ptr::null(), 0),
+                "a slice's view"
             );
         }
     }

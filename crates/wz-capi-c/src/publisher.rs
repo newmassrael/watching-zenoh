@@ -993,6 +993,8 @@ pub(crate) unsafe fn declare_publisher_stated(
                 retracts: false,
                 announced: false,
                 gated: true,
+                needs_link: false,
+                owner: core::ptr::null(),
             },
             links,
             RowAsk::WriteFilter {

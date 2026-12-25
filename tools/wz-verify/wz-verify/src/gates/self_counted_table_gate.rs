@@ -279,7 +279,7 @@ fn scan<'s>(sources: impl IntoIterator<Item = (&'s str, &'s str)>) -> (usize, Ve
 /// The `.rs` files under `crates/` the scan reads, vendored and built trees aside.
 fn crate_sources(corpus: &Corpus) -> Result<Vec<(&str, &str)>, String> {
     let mut out = Vec::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&["crates/**/*.rs"]) {
         let path = file.path();
         if !path.starts_with("crates/") || !path.ends_with(".rs") {
             continue;
@@ -297,11 +297,7 @@ fn crate_sources(corpus: &Corpus) -> Result<Vec<(&str, &str)>, String> {
 
 fn check(corpus: &Corpus) -> Report {
     let mut report = Report::default();
-    if !corpus
-        .files()
-        .iter()
-        .any(|f| f.path().starts_with("crates/"))
-    {
+    if !corpus.holds_under("crates") {
         let root = corpus
             .root()
             .map_or_else(|| ".".to_string(), |r| r.display().to_string());

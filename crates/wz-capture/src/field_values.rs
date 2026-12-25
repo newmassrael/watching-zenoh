@@ -43,13 +43,26 @@
 //! last. What the fold keeps of a record is its payload's bytes (under a limit
 //! the first of them, the rest read from the row when a value needs it) and its
 //! declared encoding, not a reading of them, and the reading is made when the record is
-//! written, by the declarations of the call that writes it. So the walk is for
+//! written, by the declarations of the call that writes it. So a walk is for
 //! a SELECTOR: another declaration text or path list reads the same kept
-//! payloads, and only another selector, a cursor below the one the memory was
-//! last asked at, or a capture the fold cannot continue in begins the walk
-//! again, which costs a first call and is never a wrong answer. The records at
+//! payloads, and only another selector, a cursor below the ones the walks kept
+//! were last asked at, or a capture the fold cannot continue in begins a walk,
+//! which costs a first call and is never a wrong answer. The records at
 //! or below the cursor a call is asked at are given up: the caller has moved
 //! past them.
+//!
+//! And so a walk is kept for an ASKER, by its declarations, selector and paths:
+//! two that read one handle in turn, each from its own cursor, would each find
+//! the walk where the other left it. As many are kept as the caller says
+//! ([`ValuesMemory::set_capacity`]), and `window.continued` says whether this call
+//! went on with one or began.
+//!
+//! A ceiling that takes the oldest rows is not among what begins the walk again:
+//! the walk goes on with what it learnt from them (a key id declared in one, the
+//! first pieces of a message), and a walk begun for another selector is given the
+//! key ids the one before it knew. What went before a walk read it is said and not
+//! left out: `window.rows_trimmed` counts the window's rows no longer held, and a
+//! piece's `front_trimmed` says that its message may have begun in one.
 //!
 //! # A message moved by a transfer
 //!
@@ -79,6 +92,7 @@
 //! as it was before there was a limit.
 
 use alloc::borrow::Cow;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -159,16 +173,17 @@ impl<'a> From<&'a str> for Asked<'a> {
 }
 
 /// What a call asks for, read: each path once, with the keys it is asked of.
-struct Questions<'a> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Questions {
     /// Each path once, in the order first asked, which is what the document
     /// lists.
     paths: Vec<String>,
     /// The questions, a path without a key among them asked of every message.
-    asked: Vec<(usize, Option<&'a str>)>,
+    asked: Vec<(usize, Option<String>)>,
 }
 
-impl<'a> Questions<'a> {
-    fn read(asked: Asked<'a>) -> Result<Self, ValuesRefusal> {
+impl Questions {
+    fn read(asked: Asked<'_>) -> Result<Self, ValuesRefusal> {
         let questions = match asked {
             Asked::Paths(text) => {
                 let paths = read_paths(text)?;
@@ -202,7 +217,7 @@ impl<'a> Questions<'a> {
                     read.paths.len() - 1
                 }
             };
-            read.asked.push((at, question.keyexpr));
+            read.asked.push((at, question.keyexpr.map(String::from)));
         }
         Ok(read)
     }
@@ -221,7 +236,7 @@ impl<'a> Questions<'a> {
         self.asked
             .iter()
             .filter(move |(_, asked)| {
-                asked.is_none_or(|pattern| {
+                asked.as_deref().is_none_or(|pattern| {
                     wz_session_core::keyexpr_match::keyexpr_matches(pattern, keyexpr)
                 })
             })
@@ -348,6 +363,9 @@ struct HeldPiece {
     whole_bytes: u64,
     /// The ledger's verdict, the joined message on the piece that completed it.
     verdict: crate::segment_chain::Verdict,
+    /// Whether the message still misses its front on a list a ceiling took
+    /// messages or payloads of before this walk read them.
+    front_trimmed: bool,
 }
 
 /// The fold: the payload plane's walk ([`crate::payload::PayloadFold`]),
@@ -367,9 +385,37 @@ pub(crate) struct ValuesFold {
     kept: usize,
     held: Vec<Held>,
     segments: crate::segment_chain::SegmentLedger,
+    /// The lists a ceiling took messages or payloads of before this walk read
+    /// them: a message met first past its front may have begun in one of them.
+    trimmed: BTreeSet<usize>,
 }
 
 impl ValuesFold {
+    /// A fold that has taken nothing, of the payloads `filter` picks, reading
+    /// references by `map` and by the ids `known` declares.
+    fn begin(
+        dissection: &crate::Dissection,
+        filter: &crate::filter::Filter,
+        grouping: &crate::node::SessionGrouping,
+        map: &FormatMap<'_>,
+        known: Option<crate::agg::KeyexprSpaces>,
+    ) -> Self {
+        let mut plane = crate::payload::PayloadFold::begin(dissection, filter, grouping);
+        if let Some(known) = known {
+            plane.know(known);
+        }
+        plane.fix_key_ids(map.key_bindings());
+        let mut fold = Self {
+            plane,
+            kept: usize::MAX,
+            held: Vec::new(),
+            segments: crate::segment_chain::SegmentLedger::new(),
+            trimmed: BTreeSet::new(),
+        };
+        fold.keep(map);
+        fold
+    }
+
     /// Keep, in the walk that feeds the fold next, as much of each payload as a
     /// reader of its values under `map`'s limit begins with; the rest is read
     /// when a record's value needs it. A payload that may be a piece is joined
@@ -393,9 +439,17 @@ impl ValuesFold {
     /// piece may ride in (a request's put, an error's) is joined into nothing,
     /// as the field document joins nothing out of it.
     fn join(&mut self, map: &FormatMap<'_>) {
-        let Self { held, segments, .. } = self;
+        let Self {
+            held,
+            segments,
+            trimmed,
+            ..
+        } = self;
         for held in held.iter_mut().filter(|h| !h.fed) {
             held.fed = true;
+            if held.slot == Slot::Retired {
+                trimmed.insert(held.list);
+            }
             // A final lets go of its query's reply streams. This document
             // writes no record for it, so a reply message it left unfinished is
             // told only by its pieces, none of which completed it.
@@ -440,6 +494,8 @@ impl ValuesFold {
                 profile: String::from(matched.profile.name()),
                 transfer: verdict.values[matched.profile.transfer()],
                 whole_bytes: verdict.values[matched.profile.total()],
+                front_trimmed: crate::segment_chain::front_is_missing(&verdict.missing)
+                    && trimmed.contains(&held.list),
                 verdict,
             });
             held.bytes = Vec::new();
@@ -454,7 +510,9 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
             kept: _,
             held,
             segments,
+            trimmed,
         } = self;
+        *trimmed = trimmed.iter().map(|list| moves.list(*list)).collect();
         plane.relist(moves);
         for held in held {
             held.list = moves.list(held.list);
@@ -462,8 +520,16 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
         segments.renumber_lists(|list| moves.list(list));
     }
 
+    fn let_go(&mut self, list: usize) {
+        self.trimmed.insert(list);
+        self.plane.let_go(list);
+    }
+
     fn settle(&mut self) {
         self.plane.settle();
+        // The payloads the selector picked are what is read here. The verdict of
+        // every row judged is not, and kept it would grow with the capture.
+        self.plane.forget_rows(&|_| false);
     }
 
     fn moving_facts(&self) -> crate::filter::MovingFacts {
@@ -689,7 +755,7 @@ impl PayloadPieces for Rest<'_> {
 /// What a call reads its records with.
 struct Reading<'a> {
     map: &'a FormatMap<'a>,
-    questions: &'a Questions<'a>,
+    questions: &'a Questions,
     /// The lists of the capture, in the order the fold names them by.
     lists: &'a [crate::messages::Messages<'a>],
 }
@@ -890,27 +956,48 @@ impl Reading<'_> {
     }
 }
 
-/// What a live handle keeps between calls of the values door.
-#[derive(Debug, Default)]
-pub struct ValuesMemory {
+/// What a caller asks of the values door between one cursor and the next: what
+/// tells its calls from another's of the same handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Asker {
+    declarations: String,
+    selector: String,
+    questions: Questions,
+}
+
+/// The walk one asker's calls go on with.
+#[derive(Debug, Clone)]
+struct Walk {
     fold: crate::ordered_fold::Resumable<ValuesFold>,
-    /// The selector the fold is for.
-    selector: Option<String>,
-    /// That selector as the fold judges records by it: its `flow` terms read
+    /// The selector as the fold judges records by it: its `flow` terms read
     /// against the handle's list ids and its `row` terms against the places
     /// the rows had at the last call. Another reading is another walk.
-    read: Option<crate::filter::Filter>,
-    /// The cursor the memory was last asked at: the payloads held are the ones
-    /// after it, so a lower cursor cannot be answered from them.
-    asked_from: u64,
+    read: crate::filter::Filter,
     /// The declarations the fold keys and joins by
     /// ([`FormatMap::keying_text`]): the key ids it reads references under and
     /// the segment rules it joins pieces by. Other text there is another fold.
     keying: String,
+    /// The cursor it was last asked at: the payloads held are the ones after it,
+    /// so a lower cursor cannot be answered from them.
+    asked_from: u64,
+}
+
+/// What a live handle keeps between calls of the values door: the walk of each
+/// asker (its declarations, its selector and its paths, as given), up to a count,
+/// the one asked longest ago given up when another needs the place.
+///
+/// Two askers of one handle each keep a cursor, and a walk holds the payloads past
+/// ONE: with a walk between them, the one behind the other finds its payloads
+/// given up and every call of it reads the whole holding again. An asker that is
+/// new takes a copy of a walk that can answer it (the same selector and keying, a
+/// cursor not past its own), so another path list costs no walk.
+#[derive(Debug, Default)]
+pub struct ValuesMemory {
+    walks: crate::bounded_slots::BoundedSlots<Asker, Walk>,
     stats: crate::FoldStats,
     /// The node census the session grouping is read off, kept so that a call
-    /// folds the messages that arrived into it and not every message again. It
-    /// begins again at a front trim, as the fold does.
+    /// folds the messages that arrived into it and not every message again. One
+    /// for every walk: no selector narrows it.
     nodes: crate::node::NodeMemory,
     /// Where a payload that has to be read whole and came in pieces is put
     /// together, between calls.
@@ -918,9 +1005,16 @@ pub struct ValuesMemory {
 }
 
 impl ValuesMemory {
-    /// A memory that has folded nothing.
+    /// A memory that has folded nothing, and keeps one walk.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keep the walks of up to `n` askers, `n` held to
+    /// `1..=`[`crate::MAX_SELECTOR_MEMORIES`], and return the number in effect.
+    /// Lowering it gives up the least recently used first.
+    pub fn set_capacity(&mut self, n: usize) -> usize {
+        self.walks.set_capacity(n)
     }
 
     /// Read the next call's payloads through `buffer`
@@ -946,23 +1040,32 @@ impl ValuesMemory {
         self.nodes.stats()
     }
 
-    /// The payloads held, waiting to be written or passed by a cursor.
+    /// The payloads held, waiting to be written or passed by a cursor, of every
+    /// walk.
     pub fn held(&self) -> usize {
-        self.fold.fold().map_or(0, |fold| {
-            fold.held.iter().filter(|h| h.closes.is_none()).count()
-        })
+        self.walks
+            .values()
+            .filter_map(|walk| walk.fold.fold())
+            .map(|fold| fold.held.iter().filter(|h| h.closes.is_none()).count())
+            .sum()
     }
 
-    /// Bytes the memory holds that follow the row count, allocated: the
-    /// payloads the selector picked past the cursor (each one's bytes, key and
-    /// declared schema, and for a piece the verdict and the message it
-    /// completed), and the payload plane's verdict for every record it judged.
+    /// Bytes the memory holds that follow the row count, allocated, over every
+    /// walk: the payloads the selector picked past the cursor (each one's bytes,
+    /// key and declared schema, and for a piece the verdict and the message it
+    /// completed).
     ///
     /// The segment ledger is not counted. Its open transfers are bounded by its
     /// held-bytes bound; its verdict per judged piece is a B-tree, which a report
     /// does not model (`wz_session_core::heap_account` says why), so the figure
     /// is a lower bound wherever pieces were joined, as every report is.
     pub fn memory(&self) -> usize {
+        self.walks.values().map(Walk::memory).sum()
+    }
+}
+
+impl Walk {
+    fn memory(&self) -> usize {
         let held = |fold: &ValuesFold| {
             wz_session_core::heap_account::vec_bytes(&fold.held)
                 + fold.held.iter().map(Held::heap_bytes).sum::<usize>()
@@ -1070,39 +1173,58 @@ pub fn field_values_since(
     // the walk, as the selection doors read it. Places that moved since the
     // last call judge the payloads already walked differently: another walk.
     let read = crate::fields_json::read_against_the_documents(dissection, ask.filter, Some(ids));
-    if memory.selector.as_deref() != Some(ask.selector)
-        || memory.read.as_ref() != Some(&read)
-        || ask.after_seq < memory.asked_from
-        || memory.keying != keying
-    {
-        memory.fold = crate::ordered_fold::Resumable::default();
-    }
-    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes(dissection));
-    for copy in memory.fold.copies_mut() {
+    let ValuesMemory {
+        walks,
+        stats,
+        nodes,
+        buffer,
+    } = memory;
+    let grouping = crate::node::SessionGrouping::of(&nodes.nodes(dissection));
+    let asker = Asker {
+        declarations: String::from(ask.declarations),
+        selector: String::from(ask.selector),
+        questions,
+    };
+    let mut known = None;
+    let (walk, found) = walks.touch_from(
+        &asker,
+        |walk| {
+            walk.fold.fold().is_some()
+                && walk.read == read
+                && walk.keying == keying
+                && walk.asked_from <= ask.after_seq
+        },
+        Walk::clone,
+        |held| {
+            // What a walk before knew of the key ids is a fact about the capture
+            // and not about its selector: the row that declared one may be gone by
+            // now. The newest walk has read the furthest.
+            known = held.iter().rev().find_map(|(_, walk)| {
+                let (fold, moves) = walk.fold.fold_and_moves_since(dissection, &grouping)?;
+                Some(fold.plane.known(&moves))
+            });
+            Walk {
+                fold: crate::ordered_fold::Resumable::default(),
+                read: read.clone(),
+                keying: keying.clone(),
+                asked_from: ask.after_seq,
+            }
+        },
+    );
+    for copy in walk.fold.copies_mut() {
         copy.keep(&map);
     }
-    memory
-        .fold
-        .advance(dissection, &grouping, &mut memory.stats, progress, || {
-            let mut plane = crate::payload::PayloadFold::begin(dissection, &read, &grouping);
-            plane.fix_key_ids(map.key_bindings());
-            let mut fold = ValuesFold {
-                plane,
-                kept: usize::MAX,
-                held: Vec::new(),
-                segments: crate::segment_chain::SegmentLedger::new(),
-            };
-            fold.keep(&map);
-            fold
+    let begun = stats.restarts;
+    walk.fold
+        .advance(dissection, &grouping, stats, progress, || {
+            ValuesFold::begin(dissection, &read, &grouping, &map, known)
         })
         .ok_or(ValuesError::Cancelled)?;
-    memory.selector = Some(String::from(ask.selector));
-    memory.read = Some(read);
-    memory.asked_from = ask.after_seq;
-    memory.keying = keying;
+    let continued = found && stats.restarts == begun;
+    walk.asked_from = ask.after_seq;
     // Joined BEFORE the cursor gives payloads up: a piece at or below the
     // cursor still belongs to a message that may complete after it.
-    for copy in memory.fold.copies_mut() {
+    for copy in walk.fold.copies_mut() {
         copy.join(&map);
     }
     // Asked only for declarations that describe a transfer: the judgement of a
@@ -1114,26 +1236,29 @@ pub fn field_values_since(
     } else {
         E2eTable::default()
     };
-    // The payloads the cursor has passed are the caller's now.
+    // The payloads the cursor has passed are the caller's now. One whose row the
+    // caller holds no more has no number to be written under or passed by: the
+    // window counts it, and it goes, or a list a ceiling keeps full would leave
+    // every payload it let go of here.
     let after = ask.after_seq;
-    for copy in memory.fold.copies_mut() {
+    for copy in walk.fold.copies_mut() {
         copy.held.retain(|h| {
             ids.row_seq(h.list, h.produced)
-                .is_none_or(|seq| seq > after)
+                .is_some_and(|seq| seq > after)
         });
     }
-    let Some(fold) = memory.fold.fold() else {
+    let Some(fold) = walk.fold.fold() else {
         return Err(ValuesError::Cancelled);
     };
     let lists: Vec<_> = dissection.message_lists().map(|(_, list)| list).collect();
     let reading = Reading {
         map: &map,
-        questions: &questions,
+        questions: &asker.questions,
         lists: &lists,
     };
-    map.lend_buffer(core::mem::take(&mut memory.buffer));
-    let document = render(&reading, ids, &ask, &fold.held, &judged);
-    memory.buffer = map.take_buffer();
+    map.lend_buffer(core::mem::take(buffer));
+    let document = render(&reading, ids, &ask, fold, continued, &judged);
+    *buffer = map.take_buffer();
     Ok(document)
 }
 
@@ -1143,16 +1268,24 @@ fn render(
     reading: &Reading<'_>,
     ids: &dyn RowCoordinates,
     ask: &ValuesAsk<'_>,
-    held: &[Held],
+    fold: &ValuesFold,
+    continued: bool,
     judged: &E2eTable,
 ) -> String {
     let mut out = String::from("{");
     crate::doc_revision::envelope_into(crate::doc_revision::FIELD_VALUES, &mut out);
     let _ = write!(
         out,
-        ",\"window\":{{\"after_seq\":{},\"through_seq\":{}}},\"paths\":[",
+        ",\"window\":{{\"after_seq\":{},\"through_seq\":{},\"rows_trimmed\":",
         ask.after_seq, ask.through_seq
     );
+    match rows_trimmed(ids, ask) {
+        Some(rows) => {
+            let _ = write!(out, "{rows}");
+        }
+        None => out.push_str("null"),
+    }
+    let _ = write!(out, ",\"continued\":{continued}}},\"paths\":[");
     for (i, path) in reading.questions.paths.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -1160,7 +1293,8 @@ fn render(
         escape_into(path, &mut out);
     }
     out.push_str("],\"records\":[");
-    let mut rows: Vec<(u64, &Held)> = held
+    let mut rows: Vec<(u64, &Held)> = fold
+        .held
         .iter()
         .filter_map(|h| {
             let seq = ids.row_seq(h.list, h.produced)?;
@@ -1183,6 +1317,15 @@ fn render(
     }
     out.push_str("]}");
     out
+}
+
+/// How many rows numbered in the window the caller holds no more, or `None` where
+/// it cannot say what it holds. A record of one is not in the document, whether or
+/// not a walk read it before it went.
+fn rows_trimmed(ids: &dyn RowCoordinates, ask: &ValuesAsk<'_>) -> Option<u64> {
+    let held = ids.held_rows_between(ask.after_seq, ask.through_seq)?;
+    let numbered = ask.through_seq.saturating_sub(ask.after_seq);
+    Some(numbered.saturating_sub(held))
 }
 
 fn push_record(
@@ -1327,7 +1470,7 @@ fn push_piece(piece: &HeldPiece, out: &mut String) {
         Some(why) => escape_into(why.word(), out),
         None => out.push_str("null"),
     }
-    push_joining(&verdict.missing, &verdict.ended, out);
+    push_joining(&verdict.missing, piece.front_trimmed, &verdict.ended, out);
     out.push('}');
 }
 
@@ -1349,7 +1492,8 @@ fn push_moved(moved: &Moved<'_>, out: &mut String) {
     push_opt_text(message.fault.map(|fault| fault.word()), out);
     out.push_str(",\"place\":");
     push_opt_text(message.taken.place.map(|place| place.word()), out);
-    push_joining(&message.taken.missing, &message.taken.ended, out);
+    let taken = &message.taken;
+    push_joining(&taken.missing, message.front_trimmed, &taken.ended, out);
     out.push_str(",\"joined\":");
     match &message.whole {
         Some(whole) => {
@@ -1371,9 +1515,15 @@ fn push_moved(moved: &Moved<'_>, out: &mut String) {
     out.push('}');
 }
 
-/// What joining has of a message and what it gave up: the ranges still missing
-/// and the transfers ended before they were whole.
-fn push_joining(missing: &[(u64, u64)], ended: &[crate::segment_chain::Ended], out: &mut String) {
+/// What joining has of a message and what it gave up: the ranges still missing,
+/// whether its front may have gone with rows or payloads a ceiling took before
+/// they were read, and the transfers ended before they were whole.
+fn push_joining(
+    missing: &[(u64, u64)],
+    front_trimmed: bool,
+    ended: &[crate::segment_chain::Ended],
+    out: &mut String,
+) {
     let integer = push_piece_integer;
     out.push_str(",\"missing_ranges\":[");
     for (i, (from, to)) in missing.iter().enumerate() {
@@ -1386,7 +1536,10 @@ fn push_joining(missing: &[(u64, u64)], ended: &[crate::segment_chain::Ended], o
         integer(*to, out);
         out.push(']');
     }
-    out.push_str("],\"ended_transfers\":[");
+    let _ = write!(
+        out,
+        "],\"front_trimmed\":{front_trimmed},\"ended_transfers\":["
+    );
     for (i, ended) in ended.iter().enumerate() {
         if i > 0 {
             out.push(',');

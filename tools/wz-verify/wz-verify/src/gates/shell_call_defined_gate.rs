@@ -295,10 +295,14 @@ fn some<T: ToString>(items: &[T]) -> String {
 }
 
 fn judge(corpus: &Corpus, programs: &[(&str, &str)]) -> Result<Judged, String> {
-    let entries = corpus.entries();
-    let holds = |path: &str| entries.contains_key(path) && corpus.file(path).is_some();
+    let holds = |path: &str| corpus.file(path).is_some();
     let mut scripts: BTreeMap<String, Script> = BTreeMap::new();
-    let mut ahead: Vec<String> = entries.keys().filter(|p| is_script(p)).cloned().collect();
+    let mut ahead: Vec<String> = corpus
+        .entries_in(&["**/*.sh", &format!("{HOOKS}**")])
+        .map(|(path, _)| path)
+        .filter(|path| is_script(path))
+        .cloned()
+        .collect();
     while let Some(path) = ahead.pop() {
         if scripts.contains_key(&path) {
             continue;

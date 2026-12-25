@@ -21,6 +21,12 @@ tree that holds the action's declared inputs and nothing else, as bx runs it. So
 of the program it runs, a file the declaration misses is missing here too, and what is written goes with
 the copy. The programs run side by side.
 
+No derive compiles: what one runs is a product another action made (bx.toml, the programs of
+regen-codegen), so its time is its own and it holds no build's memory. The `cargo` of a rehearsal passes
+on what reads or fetches a workspace (`READS`) and refuses the rest, and a derive that asked it for more
+is refused whatever it made of that refusal. The two that take laid programs are held to the same by
+crates/wz-codegen-build/tests/system/files/products.rs, which runs their scripts, and the filing of a round.
+
 An action is rehearsed unless `LEFT` names it with the reason, so one that joins the landing is asked with
 no word here. A name there that the landing does not derive is a finding.
 
@@ -32,6 +38,8 @@ from __future__ import annotations
 import concurrent.futures
 import os
 import pathlib
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,21 +47,34 @@ import time
 from typing import Callable, Iterable, NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from derive_outputs_gate import covers  # noqa: E402 -- after the path insert
+from bx_patterns import covers  # noqa: E402 -- after the path insert
 from derived_merge import _input_files, read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BX_TOML = "bx.toml"
 #: The derives not rehearsed, each with why.
 LEFT = {
-    "regen-codegen": "it builds the generator; land_preflight.py asks whether a kept run took the item",
-    "formal-transport-models": "it builds the generator; land_preflight.py asks whether a kept run took the item",
+    "regen-codegen": "its generators are laid by other actions; scripts/land.sh has a machine run it",
+    "formal-transport-models": "its generator is laid by another action; scripts/land.sh has a machine run it",
     "abi-file": "gate `abi` says what its records add",
     "file-round": "land.sh runs file-round.sh --check over the round it writes",
     "feature-models": "gate `model` asks it",
 }
 #: The variable bx names the action by to its run: a filing that no hand may run asks for it.
 BX_ACTION = "BX_ACTION"
+#: The commands of cargo that compile nothing.
+READS = ("metadata", "fetch", "tree", "locate-project")
+#: The `cargo` a rehearsal finds first: $1 is the command of it, after what a toolchain names (`+stable`).
+CARGO = """#!/bin/sh
+first=$1
+case "$first" in +*) first=$2 ;; esac
+case "$first" in
+    {reads} | --version | -V) PATH={path} exec {cargo} "$@" ;;
+esac
+echo "cargo $*" >>{asked}
+echo "cargo $*: refused, a derive of the landing compiles nothing" >&2
+exit 97
+"""
 #: How many of the last lines of a refusal are shown.
 SAID_LINES = 12
 
@@ -103,10 +124,21 @@ def rehearse(root: pathlib.Path, action: Action) -> tuple[int, str]:
             (tree / rel).chmod((root / rel).stat().st_mode & 0o777)
         tree.mkdir(exist_ok=True)
         # No variable of a hook's git: the copy is no checkout, and would be read as the one they name.
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {BX_ACTION: action.name}
+        path = os.environ.get("PATH", os.defpath)
+        asked = pathlib.Path(held, "asked")
+        cargo = pathlib.Path(held, "bin", "cargo")
+        cargo.parent.mkdir()
+        cargo.write_text(CARGO.format(reads=" | ".join(READS), path=shlex.quote(path), asked=shlex.quote(str(asked)),
+                                      cargo=shlex.quote(shutil.which("cargo", path=path) or "false")), encoding="utf-8")
+        cargo.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env |= {BX_ACTION: action.name, "PATH": f"{cargo.parent}{os.pathsep}{path}"}
         done = subprocess.run(["bash", "-c", action.run], cwd=tree, env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", check=False)
-        return done.returncode, done.stdout.replace(f"{tree}/", "")
+        said = done.stdout.replace(f"{tree}/", "")
+        if asked.exists():
+            return done.returncode or 97, f"{said}\nit compiles, and no derive of the landing does:\n" + asked.read_text(encoding="utf-8")
+        return done.returncode, said
 
 
 def told(ran: list[tuple[Action, str, Ran]], stray: list[str]) -> tuple[int, list[str]]:
@@ -189,6 +221,13 @@ def selftest() -> int:
         expect("and what it writes is gone", (root / "a/b.txt").read_text(encoding="utf-8") == "b")
         got = rehearse(root, one._replace(run="cat hidden"))
         expect("a file its inputs miss is missing", got[0] != 0, got)
+        # Red if a derive can compile, also where it goes on without what it asked for.
+        got = rehearse(root, one._replace(run="cargo +stable build --release || true"))
+        expect("a derive that compiles is refused", got[0] == 97 and got[1].endswith("cargo +stable build --release\n"), got)
+        got = rehearse(root, one._replace(run="cargo --config x=1 run; echo went on"))
+        expect("whatever stands before the command", got[0] == 97, got)
+        got = rehearse(root, one._replace(run="cargo --version >/dev/null 2>&1; test $? -ne 97"))
+        expect("one that asks cargo what compiles nothing is not", got == (0, ""), got)
     print(f"derive-rehearsal selftest: {cases} cases pass")
     return 0
 

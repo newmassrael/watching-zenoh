@@ -929,10 +929,14 @@ impl KeyMaker<KeyRef> for LentKeys {
     }
 
     /// The arena's one block for `text` ([`KeySpace::key`]), under the bound the arena was lent
-    /// with. Out of line: the walk of the blocks and the new block's making are one body for every
-    /// table that keeps a key, which each reaches by one call.
+    /// with: `beside`'s where that is its text, as a text of the arena is of one block. Out of line:
+    /// the walk of the blocks and the new block's making are one body for every table that keeps a
+    /// key, which each reaches by one call.
     #[inline(never)]
-    fn key(&self, text: &str) -> Result<KeyRef, KeyUnkept> {
+    fn key_beside(&self, text: &str, beside: Option<&KeyRef>) -> Result<KeyRef, KeyUnkept> {
+        if let Some(beside) = beside.filter(|beside| beside.as_str() == text) {
+            return Ok(beside.clone());
+        }
         let Some(keys) = &self.0 else {
             return Err(KeyUnkept::NoRoom);
         };

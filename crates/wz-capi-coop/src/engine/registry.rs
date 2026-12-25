@@ -505,9 +505,6 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, 'f>,
         room: &'s mut wz_session_core::reply::ReplyRoom,
     ) -> wz_session_core::reply::LentResponse<'s> {
-        let Some(response) = record.response_read() else {
-            return Ok(None);
-        };
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&*self.tables);
         let spaces = self
             .set
@@ -515,7 +512,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
             .subscribers()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
-        wz_session_core::reply::lend_response(response, spaces, room)
+        wz_session_core::reply::lend_response(record, spaces, room)
     }
 
     /// The owned projection of the Response `record` lends, which the lent form does not
@@ -524,7 +521,6 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         &mut self,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) -> Option<wz_session_core::reply::InboundReply> {
-        let response = record.response()?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&*self.tables);
         let spaces = self
             .set
@@ -532,7 +528,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
             .subscribers()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
-        self.set.replies.project_response(response, spaces)
+        self.set.replies.project_record(record, spaces)
     }
 
     /// The stack `reply` is admitted to its get with (`Dispatch::arrived_stack`).
@@ -2808,7 +2804,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         );
         // A Response is counted where its face is looked up (`Self::reply_face`).
         #[cfg(all(test, feature = "std"))]
-        if record.response().is_none() {
+        if record.response_id().is_none() {
             self.state.delivery.counts.replies_alone += 1;
         }
     }

@@ -94,14 +94,14 @@ impl<'a> NamedKey<'a> {
         Self::under(text, Prefix::of(id, text))
     }
 
-    /// `text` named by the declaration `head` writes its Put for, with nothing after it: for a
-    /// write filter's row that found the session names its key so
-    /// ([`crate::session_tables::WriteFilterRow::keep_plan`]). `None` for an empty text.
+    /// `text` named by `id` with nothing after it: for a holder that found every link names the
+    /// text so (`crate::session_tables::WriteFilterRow::keep_plan`, a put a take kept).
+    /// `None` for an empty text.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    pub(crate) fn by_head(text: &'a str, head: &crate::lent_push::PutHead) -> Option<Self> {
+    pub(crate) fn by_id(text: &'a str, id: MappedId) -> Option<Self> {
         Some(Self {
             text: KeyText::new(text)?,
-            wire: WireKey::Id(MappedId::new(head.id())?),
+            wire: WireKey::Id(id),
         })
     }
 

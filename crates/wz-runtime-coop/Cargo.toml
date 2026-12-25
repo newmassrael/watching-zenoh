@@ -427,6 +427,7 @@ quic = [
     "secure-stream",
     "endpoint-metadata",
     "wz-session-core/link-wire-reports",
+    "wz-session-core/quic-tuning-keys",
 ]
 
 # The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, and wz's own
@@ -522,7 +523,7 @@ interest-answer = ["dep:wz-session-core", "wz-session-core/interest-future"]
 # drawn for the handshake, so a link is not accepted while the session's source is dry. Named
 # beside `session-unicast-accept` by a node whose acceptor mints its cookies (the facade's accepting
 # role, the cooperative engine's own build), and left out by the zenoh-pico preset's peer, whose
-# acceptor holds each accept and draws nothing for it.
+# acceptor holds each accept and mints nothing for it.
 accept-cookie = ["dep:wz-session-core", "wz-session-core/accept-cookie"]
 # A handshake message longer than a stream link's buffer read through, the extensions the session
 # does not run passed over as their bytes arrive (`wz_session_core::handshake_sieve`), as zenoh's
