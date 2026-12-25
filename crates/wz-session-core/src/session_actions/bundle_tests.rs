@@ -15233,8 +15233,8 @@ mod group_tx_tests {
                     reserved: false,
                     #[cfg(not(feature = "transport-qos"))]
                     express: false,
-                    #[cfg(wz_loss_reads_message)]
-                    loss: crate::send_place::MessageLoss::of(false, false),
+                    #[cfg(feature = "link-loss-detail")]
+                    control: false,
                     #[cfg(feature = "transport-lowlatency")]
                     lean: false,
                 },
@@ -15487,8 +15487,8 @@ mod conduit_sender_mark {
                 reserved: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
-                #[cfg(wz_loss_reads_message)]
-                loss: crate::send_place::MessageLoss::of(false, false),
+                #[cfg(feature = "link-loss-detail")]
+                control: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
@@ -20012,8 +20012,10 @@ mod ring_lend {
                 reserved: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
-                #[cfg(wz_loss_reads_message)]
-                loss: crate::send_place::MessageLoss::of(false, false),
+                #[cfg(feature = "link-loss-detail")]
+                control: false,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
