@@ -13533,6 +13533,65 @@
         "pdef's 192 and api's 32 bytes, and the 40 bytes of RAM, are judged where AO-one-place ends.",
         "Left of AO-one-place: a plan's words in the room's head, the engine's and the state's tables past their heads, the limits' copies, and the first face's row and queue with the open's lane."
       ]
+    },
+    "Round 7381": {
+      "decision_summary": "The tests of wz-integration-tests that run a program to its end are in the place of tests whose subject is the host",
+      "changes_bullets": [
+        "19 modules moved from tests/it and tests/it_zenoh_pico_sys to tests/system, their bodies unchanged: each runs a program of upstream, of a C toolchain or of wz to its end and compares what it printed, with no port, no session and no wait",
+        "the addresses of the config documents and of the demo that ends before it dials name port 0, as none is opened",
+        "the seven of their tests a layer's record names have a row in deploy/test-sets/removed.toml that says where each is now",
+        "the 27 rows of docs/crossimpl/links.toml that name the old paths are out, for the landing to write anew"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-integration-tests --test wz_integration_tests_system: 14 passed (layer3_keyexpr_canon, bsd_af_tcpdump_adjudicator, ip_protocol_opinion_split)",
+        "the same target with --ignored on a host with the upstream programs: 11 passed, of ten of the modules",
+        "wz-verify over_this_repository: host_test_rule_gate, deterministic_test_layer_gate, armed_oracle_census, completeness_gate, atom_test_graph, upstream_citation_anchor_gate pass; the count owed a move goes from 582 to 565",
+        "zenoh_c_config_document_oracle and r300_outbound_keyexpr_gate against the real library: 8 passed",
+        "clippy of wz-integration-tests clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the modules that run a process beside the test, open a session or read a clock are still owed: the waits of the harness come first"
+      ]
+    },
+    "Round 7382": {
+      "decision_summary": "Three stems of Layer B were red and none of them is a fault of a document. The C++ test sidecar SCE writes now hands the line of a failed row to its caller's report, a form in which the comparison did not mask the line: the wz document and SCE's own fixture hold the row on different lines, so equal bodies read as different. The comparison now masks it as it does every other form. A build without the request-query feature crosses the arm of a Request's Query, and SCE's C++ printer prints no crossing yet, so it refuses request and the network message that imports it. Both are now listed with the words of that refusal, and an entry fails the day SCE lowers the construct.",
+      "changes_bullets": [
+        "scripts/verify-codegen.sh: normalize_tree masks the line in report.differs and report.failed of a C++ sidecar",
+        "scripts/verify-codegen.sh: request and network_message are listed as refused on C++, with the words of the refusal"
+      ],
+      "verification_bullets": [
+        "Read in the pinned SCE: the C++ sidecar's template, the two test vectors' lines (51 and 47), and the sentence of the refusal and of an import that carries it",
+        "The new expression run by itself on three lines: it masks the two of a report and leaves another call alone",
+        "Not run: Layer B and the script itself, which need the pinned generator"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7383": {
+      "decision_summary": "A publisher's put of a null payload, an empty value or a payload an earlier put spent is sent as one of no bytes and answers 0 again, as zenoh-pico sends it and as the cells of z_publisher_put say. The one write door of a publisher had refused it with Z_ERR_NULL since its writes went by a body of their own; a session's put and an advanced publisher's were not affected.",
+      "changes_bullets": [
+        "wz-capi-pico: publisher_write reads a put of no payload, and a delete, as the static null payload",
+        "a unit test asks every put door of a session and of a publisher, the zext one included, with a null pointer, a null value and a spent payload"
+      ],
+      "verification_bullets": [
+        "the runner test of the cells: 1 passed, 922 cells, 626 equal, 241 differ as their rows say, 55 unmade",
+        "wz-capi-pico unit tests of the touched modules: 117 passed with the publication options, the retry and the step doors",
+        "clippy of the 5 forms the change selects: no warning",
+        "flash against the merge base: nostd -32, pdef -32, api -32, ship -88 bytes; RAM +0 in all four"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
