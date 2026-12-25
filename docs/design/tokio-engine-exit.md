@@ -46,7 +46,7 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 | A4 | the pattern, yes | `TOKIO_ENGINE` is forbidden and required by no case (`scripts/lib/capability_cost_gate.py:762`, `:793`); the budgets are not judged here |
 | A5 | not for the Rust API | its four cells are not measured; zenoh-c's client and peer cells and the router's five read ones are won, and the router's other five are debts (section 6, decision 5) |
 | A6 | for the C ABIs | `zenoh` still has 2 features that activate the tokio crates and 9 that forward to them (`deploy/tokio_exit_ratchet.json:37`) |
-| A7 | no | on `35c7438519` (run 51002003320) the Windows C ABI job (`.github/workflows/platform.yml:781`) fails `wz-capi-c`'s unit, integration and shared-memory tests; the observed cooperative shared-memory step passes 268 tests and fails 5 |
+| A7 | not read on this tree | the Windows C ABI job builds `wz-capi-c`'s default, which is the cooperative engine. On `23e5612545` (run 51463411527) it passes the unit tests (333) and the shared-memory arm (392) and fails 2 of the 116 integration tests it ran, both of `connect_retry_open`, whose facts the simulated world holds since (`deploy/test-sets/removed.toml`). No Platform run reads a later commit |
 | A8 | not judged here | it is read row by row, in section 4 |
 
 **The router's cells of A5** (`deploy/engine_swap_perf.json`, cooperative over tokio; heap is won below 1).
@@ -85,7 +85,7 @@ The five read are of run 20261212T151641Z, five repetitions, on the tree `af6018
 | 7 | T7: `zenoh`'s default onto `engine-coop`, its tokio arm and its forwards deleted | about 50 files, 16,000 lines out | Z8 and E18 hold their tables; the ratchet reads 0 for `zenoh` |
 | 8 | the capability model moved from `wz-capi-core` to `wz-capi-coop` | about 10 files | `wz_config.py --check` |
 | 9 | `wz-capi-core` deleted | about 90 files, 42,000 lines out | A1 |
-| 10 | the Windows C ABI tests that fail, whichever step they belong to | the tests' causes, not read | A7 |
+| 10 | read the Windows C ABI job of a Platform run on the tip: no `wz-capi-c` or `wz-capi-core` test the last run failed stands as it failed | the run, and a fix for each name it fails | A7 |
 | 11 | T9's rows, then `wz-runtime-tokio` | 3.11 | A2 |
 
 Steps 4, 5 and 10 wait on no other step.
@@ -1602,14 +1602,10 @@ The steps the exit waits on:
   dequeue at a look of a millisecond until W8 posts the send. The faces-scaling cells are to measure
   on pc3-win (`win-io-structure.md` section 6); only pico's cells are measured on Windows today
   (`deploy/pico_perf_ceiling_windows.json`, `deploy/pico_perf_ceiling_windows_x86.json`).
-- **zenoh-c's shared-memory arm is built and tested on Windows** (`platform.yml:792-809`). T4's shared
-  memory must map on Windows before T6. The cooperative engine's arm runs on the Windows row of
-  `capi-coop` (`the zenoh-c library's shared memory on the cooperative engine (observed)`): the
-  library's unit tests with `os-host`, `peer` and `zenoh-c-shared-memory`, a pass only when its
-  shared-memory tests ran. It is observed until two main runs read it green (`deploy/soft_jobs.json`),
-  then joins the tokio engine's arm in the gated `capi` step. The library of that feature set
-  type-checks for `x86_64-pc-windows-msvc` on Linux; its tests had not run on Windows when the step
-  was added.
+- **zenoh-c's shared-memory arm is built and tested on Windows**, on the cooperative engine, which the
+  library's default runs on: the gated `capi` step (`the C ABI crates on this host`) runs the
+  library's unit tests with `zenoh-c-shared-memory` beside the default. Its segment is the named file
+  mapping `wz-shm-host` makes through `zenoh-shm`.
 - **Links with no Windows form.** Unix sockets, vsock and unixpipe have none. Their zenoh-c features
   stay inert there, as the tokio engine's are.
 - **Form C over tokio is Unix-only** (2.5). Windows programs get form B.
