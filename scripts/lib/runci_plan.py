@@ -1985,6 +1985,10 @@ def selftest() -> int:
             (failed + ".F\nfailures:\n\n---- t::a stdout ----\nError: no such row\n\nfailures:\n    t::a\nerror: test failed, to rerun pass `--lib`\n" + over,
              "t::a: Error: no such row"),
             (failed + "---- t::a stdout ----\nquiet\n---- t::b stdout ----\nError: later\n" + over, "test t::a ... FAILED"),
+            (failed + "---- t::a stdout ----\nquiet\nerror: test failed, to rerun pass `--lib`\n" + over, "test t::a ... FAILED"),
+            # Red if that a build failed stands for why.
+            (failed + "error: could not compile `p` (lib) due to 1 previous error\nerror[E1]: this\n  --> its place\nerror[E2]: later\n  --> later\n"
+             + over, "error[E1]: this --> its place"),
             # Red if a program that died says no more than how to run it again.
             (failed + "running 2 tests\nerror: test failed, to rerun pass `--lib`\n\nCaused by:\n  process didn't exit successfully: "
              "`its program t:: --quiet` (signal: 11, SIGSEGV: invalid memory reference)\n" + over,
