@@ -5667,7 +5667,6 @@ mod kept_request_tests {
     #[test]
     fn a_reply_is_handed_as_what_it_says_to_a_host_that_takes_one_so() {
         use crate::driver_loop::{AskPlace, AskRoom, InPlaceRecord};
-        use wz_codecs_test_support::TestWire;
 
         struct Answered {
             place: Option<AskPlace>,
