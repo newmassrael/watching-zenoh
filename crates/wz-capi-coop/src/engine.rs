@@ -23928,7 +23928,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .allows_remote()
             .then(|| self.routed_matching(plane_of(plane), keyexpr))
             .flatten();
-        let guard = self.live()?;
+        let Some(guard) = self.live() else {
+            return Some(false);
+        };
         let core = &guard.0;
         let own = counts_own(plane, locality.allows_local(), &core.engine.policy)
             && tables(&core.app).local_matches(plane_of(plane), keyexpr);
@@ -24071,7 +24073,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub fn write_filter_active(&self, id: FilterId) -> bool {
         let Some(core) = self.live() else {
-            return false;
+            return true;
         };
         Self::filter_active_in(&core.0, id)
     }

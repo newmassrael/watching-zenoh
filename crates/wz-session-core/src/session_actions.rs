@@ -2418,11 +2418,14 @@ impl<R: SessionRuntime> LinkState<R> {
     }
 }
 
-/// The bit of a session's end cause word (`SessionLinkActions::end_cause`) that marks the end as
-/// the peer's Close, apart from a link its peer let go of, which ends as the peer's too: above the
-/// cause's own bits (`LinkCause::to_bits`, its number and kind below bit 40) and below its mark
-/// (bit 63).
-const PEER_CLOSE_MARK: u64 = 1 << 40;
+/// Where a session's end cause word (`SessionLinkActions::end_cause`) holds how a handshake the
+/// end came to ended (`HandshakeLoss`, its number), which the cause does not say: a peer's Close is
+/// told apart from a link its peer let go of, and an answer this end refused by what it refused.
+/// Above the cause's own bits (`LinkCause::to_bits`, its number and kind below bit 40) and below
+/// its mark (bit 63).
+const HANDSHAKE_LOSS_SHIFT: u32 = 40;
+/// The bits of an end cause word the loss is held in.
+const HANDSHAKE_LOSS_MASK: u64 = 0b111 << HANDSHAKE_LOSS_SHIFT;
 
 /// R311il / R311y205 — the runtime-agnostic session action bundle one logical
 /// FSM instance drives. Consumers hold it as
@@ -11435,7 +11438,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Why the session's link ended is `cause`, unless a cause was told already: the first is
     /// kept, so a teardown that follows a loss does not tell over it.
     pub fn note_end_cause(&self, cause: crate::link::LinkCause) {
-        self.note_end(cause, false);
+        self.note_end(cause, crate::transport_refusal::HandshakeLoss::LinkLost);
     }
 
     /// The link's peer went quiet past its lease: told as why the link ended
@@ -11452,14 +11455,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// [`Self::note_end_cause`], with the end marked as the Close its peer sent where
-    /// `peer_close`: the one record of why the link ended, which the cause and how a handshake
-    /// ended ([`Self::handshake_loss`]) are both read from.
-    pub(crate) fn note_end(&self, cause: crate::link::LinkCause, peer_close: bool) {
-        let mark = if peer_close { PEER_CLOSE_MARK } else { 0 };
+    /// [`Self::note_end_cause`], with how a handshake that end came to ended: the one record of
+    /// why the link ended, which the cause and that loss ([`Self::handshake_loss`]) are both read
+    /// from.
+    pub(crate) fn note_end(
+        &self,
+        cause: crate::link::LinkCause,
+        how: crate::transport_refusal::HandshakeLoss,
+    ) {
         let _ = self.end_cause.compare_exchange(
             0,
-            cause.to_bits() | mark,
+            cause.to_bits() | (u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT),
             Ordering::AcqRel,
             Ordering::Acquire,
         );
@@ -11468,23 +11474,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Why the session's link ended ([`Self::note_end_cause`]); unstated while nothing was told.
     pub fn end_cause(&self) -> crate::link::LinkCause {
         let word = self.end_cause.load(Ordering::Acquire);
-        crate::link::LinkCause::from_bits(word & !PEER_CLOSE_MARK)
+        crate::link::LinkCause::from_bits(word & !HANDSHAKE_LOSS_MASK)
             .unwrap_or(crate::link::LinkCause::UNSTATED)
     }
 
-    /// How the handshake of the session's link ended that this end did not close, read off the
-    /// one record of why its link ended (`Self::note_end`): the peer's Close where the end is
-    /// marked so, its link lost where another cause was told, and unanswered where none was, as
-    /// nothing ended it before the deadline it was given up at.
+    /// How the handshake of the session's link ended, read off the one record of why its link
+    /// ended (`Self::note_end`): as the end was told, its link lost where it was told a cause
+    /// alone, and unanswered where nothing was told, as nothing ended it before the deadline it was
+    /// given up at.
     pub fn handshake_loss(&self) -> crate::transport_refusal::HandshakeLoss {
         use crate::transport_refusal::HandshakeLoss;
+        const CLOSED_BY_PEER: u8 = HandshakeLoss::ClosedByPeer as u8;
+        const SIZES_REFUSED: u8 = HandshakeLoss::SizesRefused as u8;
+        const MESSAGE_REFUSED: u8 = HandshakeLoss::MessageRefused as u8;
         let word = self.end_cause.load(Ordering::Acquire);
-        if word & PEER_CLOSE_MARK != 0 {
-            HandshakeLoss::ClosedByPeer
-        } else if word != 0 {
-            HandshakeLoss::LinkLost
-        } else {
-            HandshakeLoss::Unanswered
+        if word == 0 {
+            return HandshakeLoss::Unanswered;
+        }
+        match ((word & HANDSHAKE_LOSS_MASK) >> HANDSHAKE_LOSS_SHIFT) as u8 {
+            CLOSED_BY_PEER => HandshakeLoss::ClosedByPeer,
+            SIZES_REFUSED => HandshakeLoss::SizesRefused,
+            MESSAGE_REFUSED => HandshakeLoss::MessageRefused,
+            _ => HandshakeLoss::LinkLost,
         }
     }
 
@@ -20786,10 +20797,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
         &self.inner.params
     }
 
-    /// Tell the bundle this binding acts on why the session's link ended, marked as its peer's
-    /// Close where `peer_close` ([`SessionLinkActions::note_end`]).
-    pub(crate) fn note_end(&self, cause: crate::link::LinkCause, peer_close: bool) {
-        self.inner.note_end(cause, peer_close);
+    /// Tell the bundle this binding acts on why the session's link ended, and how a handshake that
+    /// end came to ended ([`SessionLinkActions::note_end`]).
+    pub(crate) fn note_end(
+        &self,
+        cause: crate::link::LinkCause,
+        how: crate::transport_refusal::HandshakeLoss,
+    ) {
+        self.inner.note_end(cause, how);
     }
 
     /// Have the due of the link this binding drives read anew at its next step

@@ -1,0 +1,22 @@
+title = "the refusals and causes the judged answers of the C ABI added, folded into the walks beside them"
+design = "docs/capi-pico-differential.md"
+section = "9.2"
+status = "not-started"
+families = ["text", "open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "fix-c-answers-1223"
+# To repay: defects repaired, their bytes stated and not judged. RAM 0 in each image.
+# fd062f7c6e7 over 45bacab8d9b: nostd +112, pdef +152, api +8, ship +4. By answer, in nostd:
+#   an array of strings that a string added by alias or by copy finds full: HeldArray::push +37 and
+#   z_string_array_push_by_alias and _by_copy +34 (pdef: +29 of push);
+#   a buffer of a length with no address refused: slice_from +33;
+#   the matching status of a closed session: z_publisher_get_matching_status +35 (pdef: the
+#   querier's +35 too). Taken back in part since, the engine answering it: -16 of each door.
+# e745fe536e8 over 50cb40bbcc9: nostd +144, pdef +128, api +128, ship +64. By answer, in nostd:
+#   the cause of a refused answer of a peer kept to its open: control_unit +25,
+#   read_control_in_place +31, coop_open_refusal +6;
+#   the peer of a failed handshake told why by default, whose end now waits the Close out:
+#   DirectIo's turn +61, TransportTimers::read_due +32.
+# What can go: push and slice_from each judge a length a caller beside them judged already, and the
+# cause is written at two exits of one refusal.
+estimate = [60, 150]

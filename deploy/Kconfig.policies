@@ -4710,14 +4710,15 @@ config WZ_POLICY_LINK_REFUSAL_ALLOWS_FIN
 
 choice WZ_POLICY_ESTABLISHMENT_FAILURE
 	prompt "establishment-failure"
-	default WZ_POLICY_ESTABLISHMENT_FAILURE_FIN
+	default WZ_POLICY_ESTABLISHMENT_FAILURE_CLOSE_WITH_REASON
 	help
 	  What a session tells its peer when the establishment of a unicast link fails:
 	  a message out of its step, sizes or extensions it refuses, or an answer that
 	  does not come in time. `close-with-reason` is zenoh's: the peer is sent a
 	  Close with the reason, then the link is closed. `fin`, as zenoh-pico's dial
-	  and accept do, writes nothing and closes the link, and the peer reads the end
-	  of the stream. The session's own record of why the link ended is the same
+	  and accept do, writes nothing and closes the link: the peer reads the end of
+	  the stream, and the peer of a link over datagrams reads nothing and holds its
+	  place until its own deadline. The session's own record of why the link ended is the same
 	  under either value. An established session that closes tells its peer under
 	  either value, and a peer a full listener has no room for, or a link the link
 	  admission refuses for another to the same node, is answered by link-refusal.
