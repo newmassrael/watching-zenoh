@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- wz-capi-c: two declarations of a barrier that is no longer there are gone
+Two system tests of the C library declared the line of a stock program they waited on. Both now read what the program wrote once it is over, so nothing waits on either line and the gate on barriers calls the declarations stale. The upstream citation of each line stays, as documentation.
+'''
+changes = '''
+- wz-capi-c tests/system: config_verdict_zenohd_interop and router_node_zenoh_ext_group_interop declare no barrier
+'''
+verification = '''
+- clippy of wz-capi-c, all targets, warnings denied: exit 0
+- the door's judgement of the tip: exit 0
+- not run: the gate over the tree, which the lane runs
+'''
+carry = '''
+- none
+'''
