@@ -11392,14 +11392,16 @@
 # The cooperative engine's ws/, serial/, unixpipe/ and unixsock-stream/ links beside the host's IP
 # sockets (`files::links`): a put crosses each both ways, and a unixpipe listener's FIFO is made
 # with the document's mode. The legs without them run the refusals of their endpoints instead. The
-# `vsock/` link needs the kernel's loopback transport and runs in `bx vsock-loopback`.
-"zenoh:links:::85e92d7d" = "zenoh|hook|links::|"
-"zenoh:links:::85e92d7d -default" = ""
-"zenoh:links:::85e92d7d engine-coop" = ""
-"zenoh:links:::85e92d7d transport_serial" = ""
-"zenoh:links:::85e92d7d transport_tcp" = ""
-"zenoh:links:::85e92d7d transport_udp" = ""
-"zenoh:links:::85e92d7d transport_unixpipe" = ""
-"zenoh:links:::85e92d7d transport_unixsock-stream" = ""
-"zenoh:links:::85e92d7d transport_ws" = ""
-"zenoh:links:::85e92d7d unstable" = ""
+# `vsock/` link's put is built here and reported as ignored: it needs the kernel's loopback
+# transport and runs in `bx vsock-loopback`.
+"zenoh:links:::2043d774" = "zenoh|hook|links::|"
+"zenoh:links:::2043d774 -default" = ""
+"zenoh:links:::2043d774 engine-coop" = ""
+"zenoh:links:::2043d774 transport_serial" = ""
+"zenoh:links:::2043d774 transport_tcp" = ""
+"zenoh:links:::2043d774 transport_udp" = ""
+"zenoh:links:::2043d774 transport_unixpipe" = ""
+"zenoh:links:::2043d774 transport_unixsock-stream" = ""
+"zenoh:links:::2043d774 transport_vsock" = ""
+"zenoh:links:::2043d774 transport_ws" = ""
+"zenoh:links:::2043d774 unstable" = ""

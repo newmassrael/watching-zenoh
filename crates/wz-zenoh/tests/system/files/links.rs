@@ -204,11 +204,12 @@ fn vsock_endpoint() -> String {
     format!("vsock/VMADDR_CID_LOCAL:{port}")
 }
 
-/// It runs over the kernel's loopback transport (`vsock_loopback`), without which the peer's open fails
-/// by its name. Turned red by links without the vsock links beside them, which refuse the endpoint by
-/// its scheme.
+/// It runs over the kernel's loopback transport, and a host without the module is told as one the
+/// test did not run on, never as one it passed on. Turned red by links without the vsock links beside
+/// them, which refuse the endpoint by its scheme.
 #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
 #[test]
+#[ignore = "needs the vsock_loopback kernel module; run by bx vsock-loopback"]
 fn a_put_crosses_a_vsock_link_each_way() {
     let endpoint = vsock_endpoint();
     carries(&endpoint, Some(&endpoint));

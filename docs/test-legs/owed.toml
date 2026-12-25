@@ -137,4 +137,3 @@
 "wz-capi-pico tls_config::tests::a_socket_buffer_of_a_tls_locator_ends_no_reading_of_its_material" = "listed: asks link-settings, link-tls, tls-mbedtls"
 "wz-runtime-posix vsock::tests::a_dial_reaches_a_listener_over_the_local_context" = "unlisted: asks !session-slot, vsock"
 "wz-runtime-posix vsock::tests::one_listener_holds_a_port_and_a_dial_to_none_is_refused" = "unlisted: asks !session-slot, vsock"
-"zenoh files::links::a_put_crosses_a_vsock_link_each_way" = "unlisted: asks !engine-tokio, engine-coop, transport_tcp, transport_vsock, unstable"
