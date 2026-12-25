@@ -78,9 +78,10 @@ pub struct TransportTx<R: SessionRuntime> {
     /// query and once more when the session closes
     /// ([`crate::stats_registry::StatsRegistry::set_transport_metrics`]), so no message ever
     /// takes a node-wide lock. `None` for a session whose host keeps no registry
-    /// (`crate::session_actions::MadeIn::unregistered`): a link it opens takes no memory here.
+    /// (`crate::session_actions::MadeIn::unregistered`): a link it opens takes no memory here, and
+    /// no count takes a lock to find that nothing is kept.
     #[cfg(feature = "transport-stats")]
-    metrics: R::OwnLock<Option<crate::stats_registry::TransportMetrics>>,
+    metrics: Option<R::OwnLock<crate::stats_registry::TransportMetrics>>,
     /// Fixed-memory step S4 — the sends a lend-only transport refused for want of a slot
     /// (`TxRefusalCounts::no_slot`) and as past its budget (`TxRefusalCounts::oversize`): a word
     /// each, counted where the refusal is raised and read by a host whenever it asks.
@@ -159,7 +160,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             #[cfg(feature = "transport-stats")]
             stats: crate::stats::TransportStats::default(),
             #[cfg(feature = "transport-stats")]
-            metrics: R::own_lock(metrics),
+            metrics: metrics.map(R::own_lock),
             #[cfg(feature = "tx-lend-only")]
             refused_no_slot: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(feature = "tx-lend-only")]
@@ -289,7 +290,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         &self,
         f: impl FnOnce(&mut crate::stats_registry::TransportMetrics) -> U,
     ) -> Option<U> {
-        R::with_own_lock(&self.metrics, |metrics| metrics.as_mut().map(f))
+        let metrics = self.metrics.as_ref()?;
+        Some(R::with_own_lock(metrics, f))
     }
 
     /// R2825 — record on `link`'s cells in this transport's partition. A link without a slot
@@ -3546,21 +3548,25 @@ impl<R: SessionRuntime> GroupTx<R> {
         &self.tx.stats
     }
 
-    /// The group's registry partition and its link's cells in it, `None` for a group made with
-    /// none ([`Self::new`]), lent to `f` under the partition's lock, which each count of a send
-    /// takes too. `f` takes no other lock.
+    /// The group's registry partition and its link's cells in it, lent to `f` under the
+    /// partition's lock, which each count of a send takes too; `None` for a group made with none
+    /// ([`Self::new`]), which has no such lock. `f` takes no other lock.
     #[cfg(feature = "transport-stats")]
     pub fn partition<U>(
         &self,
         f: impl FnOnce(
-            &mut crate::stats_registry::TransportMetrics,
-            Option<crate::stats_registry::LinkSlot>,
+            Option<(
+                &mut crate::stats_registry::TransportMetrics,
+                crate::stats_registry::LinkSlot,
+            )>,
         ) -> U,
     ) -> U {
-        let slot = self.link.stats_slot();
-        R::with_own_lock(&self.tx.metrics, |metrics| {
-            f(metrics.get_or_insert_with(Default::default), slot)
-        })
+        match (self.tx.metrics.as_ref(), self.link.stats_slot()) {
+            (Some(metrics), Some(slot)) => {
+                R::with_own_lock(metrics, |metrics| f(Some((metrics, slot))))
+            }
+            _ => f(None),
+        }
     }
 
     /// Take the group's registry partition back, leaving an empty one: what the holder of the

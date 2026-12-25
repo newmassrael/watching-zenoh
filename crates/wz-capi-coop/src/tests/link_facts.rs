@@ -167,18 +167,18 @@ fn links_lost_count_each_link_that_came_up_and_went() {
             });
             assert_eq!(
                 lost(),
-                Some(life - 1),
+                life - 1,
                 "CONTROL, seed {seed:#x}: the link up counts no loss"
             );
             SessionDrive::close(&*client);
             sim.turns_until("the listener to lose the link", || {
                 facts(&listener).is_none()
             });
-            assert_eq!(lost(), Some(life), "seed {seed:#x}: life {life}");
+            assert_eq!(lost(), life, "seed {seed:#x}: life {life}");
             #[cfg(feature = "link-loss-detail")]
             assert_eq!(
-                declared().map(u64::from),
-                Some(life),
+                u64::from(declared()),
+                life,
                 "seed {seed:#x}: life {life}, whose peer was told the declarations"
             );
         }
@@ -209,7 +209,7 @@ fn declared_links_lost_are_those_whose_peer_was_being_told() {
             let counts = SessionApi::session_link_counts(&*listener);
             (counts.links_lost, counts.declared_links_lost)
         };
-        assert_eq!(lost(), (Some(0), Some(0)), "seed {seed:#x}");
+        assert_eq!(lost(), (0, 0), "seed {seed:#x}");
         let first = dialling(&sim, 0xc1, |_| {});
         sim.turns_until("the first link to come up", || {
             synced(&listener) && synced(&first)
@@ -220,7 +220,7 @@ fn declared_links_lost_are_those_whose_peer_was_being_told() {
         });
         assert_eq!(
             lost(),
-            (Some(1), Some(1)),
+            (1, 1),
             "CONTROL, seed {seed:#x}: a link told the session's declarations"
         );
         let at_once = Arc::new(Mutex::new(None));
@@ -245,7 +245,7 @@ fn declared_links_lost_are_those_whose_peer_was_being_told() {
         sim.turns_until("the listener to lose the second link", || {
             facts(&listener).is_none()
         });
-        assert_eq!(lost(), (Some(2), Some(1)), "seed {seed:#x}");
+        assert_eq!(lost(), (2, 1), "seed {seed:#x}");
     });
 }
 

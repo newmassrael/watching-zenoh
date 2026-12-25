@@ -10,7 +10,7 @@
 //! wz->zenohd`). The REVERSE — a foreign peer DIALING a wz `udp/...` acceptor — had
 //! no cross-impl proof: wz's UDP acceptor (`bind_udp_demux` -> `BoundListener::Udp`,
 //! the pump-task demux that routes each datagram to its SOURCE's per-face channel)
-//! landed in R311y382 and is proven wz<->wz (`udp_seam_e2e`), but no INDEPENDENT
+//! landed in R311y382, but no INDEPENDENT
 //! impl had ever dialed it. This is that proof — the datagram sibling of the stream
 //! acceptor cross-impl legs `wz_ws_acceptor_zenohd_interop` /
 //! `wz_tls_acceptor_zenohd_interop` / `wz_unixsock_acceptor_zenohd_interop`.
