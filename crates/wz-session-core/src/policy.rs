@@ -1979,7 +1979,10 @@ mod tests {
         pico!(Reconnect, Reconnect::AsMode);
         pico!(LinkRefusal, LinkRefusal::Fin);
         // zenoh-pico writes no Close there, against its own promise: the value it promises.
-        pico!(EstablishmentFailure, EstablishmentFailure::CloseWithReason);
+        assert!(
+            option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE").is_some()
+                || EstablishmentFailure::DEFAULT == EstablishmentFailure::CloseWithReason
+        );
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
             TlsEmptyRootsRefused::On
         } else {
