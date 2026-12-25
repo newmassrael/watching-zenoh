@@ -164,6 +164,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &news,
                 #[cfg(feature = "liveliness-to-self")]
                 holders,
+                #[cfg(feature = "advanced")]
+                false,
                 true,
             );
         }
@@ -176,6 +178,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// room is pinned again under a hold of its own, which a closed session refuses unless
     /// `past_close`: the retractions of a link whose loss ended the session. A row that hears the key alive
     /// through one of `holders` is passed over (`EngineState::key_holders`).
+    ///
+    /// `missed` hands a token the face's rows refused, to the column alone of each row it reaches.
     // Out of line: the caller that reads a token (`DirectSink::declare_token`) dispatches it before
     // it is handed, and that chain of calls is not to carry the places of this one.
     #[cfg(feature = "liveliness")]
@@ -185,6 +189,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: LiveCore<'_, L, C, Abi>,
         news: &TokenNews,
         #[cfg(feature = "liveliness-to-self")] holders: KeyHolders,
+        #[cfg(feature = "advanced")] missed: bool,
         past_close: bool,
     ) {
         let sample = news.sample();
@@ -192,20 +197,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "liveliness-to-self")]
         let fan = fan.beside(holders);
         let mut fan = fan;
-        self.pin_and_call(held, Walk::Token(sample, Some(&mut fan)), past_close);
-    }
-
-    /// Hand the token `news` holds, which the face's rows refused, to the column of each liveliness
-    /// subscriber it reaches, by the walk a token held takes ([`Self::hand_peer_token`]). A row that
-    /// hears its key alive through another face is told of it as well: a column takes the word for a
-    /// history to ask, which one get answers however many are told.
-    #[cfg(all(feature = "liveliness", feature = "advanced"))]
-    #[inline(never)]
-    pub(super) fn hand_missed_token(&self, held: LiveCore<'_, L, C, Abi>, news: &TokenNews) {
-        let sample = news.sample();
-        let mut fan =
-            PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
-        self.pin_and_call(held, Walk::TokenMissed(sample, &mut fan), false);
+        #[cfg(feature = "advanced")]
+        let walk = if missed {
+            Walk::TokenMissed(sample, &mut fan)
+        } else {
+            Walk::Token(sample, Some(&mut fan))
+        };
+        #[cfg(not(feature = "advanced"))]
+        let walk = Walk::Token(sample, Some(&mut fan));
+        self.pin_and_call(held, walk, past_close);
     }
 
     /// Hand the session's own token `sample` tells of, declared or retracted on this thread, to each

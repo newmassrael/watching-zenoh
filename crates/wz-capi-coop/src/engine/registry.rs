@@ -621,11 +621,12 @@ pub(super) enum TokenLent {
     },
     /// A peer token bound or unbound in the face's peer table, what the liveliness subscribers
     /// are told of it written into the news the caller lent.
-    News,
-    /// A peer token the face's rows refused, held in the news the caller lent for the columns of
-    /// the liveliness subscribers alone.
-    #[cfg(feature = "advanced")]
-    Missed,
+    News {
+        /// The face's rows refused the token, so the columns of the liveliness subscribers alone
+        /// are told of it.
+        #[cfg(feature = "advanced")]
+        missed: bool,
+    },
 }
 
 /// Where the Declare's own entry lends a peer's token (`ControlParts::dispatch_declare_record`),
@@ -1977,18 +1978,22 @@ fn lend_token<Abi: EngineCallbacks>(
         composed,
         &mut room.news,
     );
-    if told {
-        return TokenLent::News;
-    }
     #[cfg(feature = "advanced")]
-    if tokens.shared().refusals() != refusals
+    let missed = !told
+        && tokens.shared().refusals() != refusals
         && room
             .news
-            .hold_refused(&declare.body, spaces, historical, link, composed)
-    {
-        return TokenLent::Missed;
+            .hold_refused(&declare.body, spaces, historical, link, composed);
+    #[cfg(feature = "advanced")]
+    let told = told || missed;
+    if told {
+        TokenLent::News {
+            #[cfg(feature = "advanced")]
+            missed,
+        }
+    } else {
+        TokenLent::Nothing
     }
-    TokenLent::Nothing
 }
 
 /// The node each face's peer is, as the face's link said when it came up: what the faces of a

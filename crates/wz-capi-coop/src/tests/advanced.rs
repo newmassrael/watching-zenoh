@@ -317,7 +317,7 @@ fn late_publishers_past_the_table_of_gets_have_every_cache_recovered() {
 /// get of every publisher's while another is out and one more after it, however many there are; a
 /// liveliness subscriber of the program is told of the token held and of none of the rest. The
 /// CONTROL is the caches before their tokens, which nothing asks. Turned red by a refused token told
-/// to nobody (`TokenLent::Missed`), by one told to the program's subscriber
+/// to nobody (`TokenLent::News`), by one told to the program's subscriber
 /// (`Session::tell_missed_token`), or by a get for each one missed.
 #[cfg(feature = "advanced")]
 #[test]
