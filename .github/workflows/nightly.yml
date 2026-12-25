@@ -4366,25 +4366,22 @@ jobs:
 
       - name: cargo test — a REAL wz<->wz session over loopback TCP
         # THE LOAD-BEARING STEP, and the reason the two above are not enough: it
-        # drives an actual four-way handshake between a wz acceptor and a wz
-        # initiator over a real loopback TCP socket, to Established, on this
-        # host's own network stack. That is the property `platform-macos` /
+        # opens both ends of a session through the C ABI's doors, over a real
+        # loopback TCP socket, and carries a put across it, on this host's own
+        # network stack. That is the property `platform-macos` /
         # `platform-windows` assert, and it is the first time either has been
         # asserted rather than inferred from a clean compile.
         #
-        # Both fixtures are in-process and socket-only: no spawned binary, no
+        # The fixture is in-process and socket-only: no spawned binary, no
         # foreign implementation, no tmpfs path — so they are portable by
         # construction, unlike the pico / zenohd interop corpus, which needs
         # provisioned foreign binaries this job has none of.
         shell: bash
         run: |
           source scripts/lib/guarded-test.sh
-          # One leg a fixture: each must list and pass its own tests, which one leg
-          # over both would not ask of either.
-          _runci_guarded_test "portability accept_and_open_session on ${{ runner.os }}" \
-            cargo test -p wz-runtime-tokio --test accept_and_open_session
-          _runci_guarded_test "portability connect_and_open_session on ${{ runner.os }}" \
-            cargo test -p wz-runtime-tokio --test connect_and_open_session
+          _runci_guarded_test "portability a session over tcp on ${{ runner.os }}" \
+            cargo test -p wz-capi-c --test wz_capi_c_system \
+            files::links::a_client_reaches_a_peer_over_tcp -- --exact
 
       # ── R2973 — every link upstream serves on this host, not only TCP ────
       #
@@ -4392,10 +4389,10 @@ jobs:
       # claim wz runs on these hosts, and TCP is one of the eleven links wz has.
       # `scripts/lib/platform_surface_matrix.py` derives, from the pin, which
       # links and host-restricted features upstream serves on each host, and
-      # declares the leg this host is owed: the integration-test targets that
-      # exercise each link wz serves here, each package's built once under its
-      # union feature set and run one target at a time on its own deadline, each required to
-      # pass at least one test.
+      # declares the leg this host is owed: the tests that exercise each link wz
+      # serves here, each package's built once under its union feature set and run
+      # one target at a time on its own deadline, each required to pass every test
+      # it was asked for by name, or at least one.
       #
       # It is `--run`, not `--check`: the static arms run on the Linux jobs (Layer
       # C0 and Layer Z), and this step is the one thing only these two hosts can
