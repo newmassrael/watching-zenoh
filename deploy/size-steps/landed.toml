@@ -2538,3 +2538,31 @@ change = "I23dd0546fd6518208cb772ab68248972e0a4c318"
 [[landed]]
 step = "one-read-5a"
 change = "Ibfcfcd6e6c4246ade64bf5c9e4d83cff7ee7921e"
+
+[[landed]]
+step = "ALLOC-2"
+change = "I5f3017762612e4927451bce8a628360720df35cb"
+
+[[landed]]
+step = "AO-region-words"
+change = "I295102228438dd2e0ae368037bd7ba97381ba801"
+
+[[landed]]
+step = "LC-9P1f"
+change = "I0a8900bc26ffdd30b83ecb99425d8faf0547f5b9"
+
+[[landed]]
+step = "LC-9P1g"
+change = "I1fcdf381b4ce086a3cb4e310ff501a33c30062c6"
+
+[[landed]]
+step = "ST-8j6"
+change = "I90965fb540aeced82bc859c1c54ced6dbecfd4a3"
+
+[[landed]]
+step = "ST-RX3-12"
+change = "Ic13cbaff7e2b7607fbf40ffae00a5278554aca05"
+
+[[landed]]
+step = "ST-RX3-13"
+change = "I575fe21531c19ff78934d083524e53ec5a5bb46d"

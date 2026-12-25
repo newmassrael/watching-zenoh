@@ -1676,20 +1676,6 @@ register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:KindRows"
-count = 2
-bytes = 178
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-capi-port/src/abi_places.rs:110",
-  "crates/wz-session-core/src/on_use.rs:1197",
-]
-source = "crates/wz-session-core/src/on_use.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:LentBytes"
 count = 2
 bytes = 343
@@ -7416,20 +7402,6 @@ register = []
 why = "3 field(s) copied by ze_closure_miss_loan"
 
 [[second_form]]
-key = "form:wz-capi-pico::session_counts::zext_session_counts_t~wz-capi-port::link_facts::SessionCounts"
-count = 2
-bytes = 1675
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-pico/src/session_counts.rs:24",
-  "crates/wz-capi-port/src/link_facts.rs:132",
-]
-source = "crates/wz-capi-port/src/link_facts.rs"
-register = []
-why = "9 field(s) copied by of"
-
-[[second_form]]
 key = "form:wz-capi-pico::session_groups::GroupOptions~wz-capi-pico::session_groups::zext_group_options_t"
 count = 2
 bytes = 456
@@ -8479,20 +8451,6 @@ sites = [
 source = "crates/wz-session-core/src/session_init_params.rs"
 register = []
 why = "3 field(s) copied by of"
-
-[[second_form]]
-key = "form:wz-session-core::key_arena::KeyCounts~wz-session-core::on_use::KeyBudget"
-count = 2
-bytes = 589
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-session-core/src/key_arena.rs:358",
-  "crates/wz-session-core/src/on_use.rs:1272",
-]
-source = "crates/wz-session-core/src/on_use.rs"
-register = []
-why = "4 field(s) copied by counts"
 
 [[second_form]]
 key = "form:wz-session-core::lent_push::BodyParts~wz-session-core::metadata::PushMetadata"

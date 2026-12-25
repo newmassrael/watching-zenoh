@@ -875,3 +875,47 @@ fn bytes_written_into_a_buffer_are_the_bytes_encoded() {
     assert_eq!(p.encode_into(&mut short), Ok(encoded.len()));
     assert_eq!(short[..], encoded[..2]);
 }
+
+/// Every rule a call on a payload refuses by has a sentence of its own. Turned red by two rules
+/// told alike.
+#[test]
+fn each_rule_a_payload_refuses_by_has_a_sentence_of_its_own() {
+    let (path, reason) = (String::new, String::new);
+    let wire = crate::proto_decode::WireError {
+        offset: 0,
+        field: None,
+        reason: String::new(),
+    };
+    let told = [
+        Refusal::Path {
+            path: path(),
+            reason: reason(),
+        },
+        Refusal::Type {
+            path: path(),
+            reason: reason(),
+        },
+        Refusal::Range {
+            path: path(),
+            reason: reason(),
+        },
+        Refusal::Absent {
+            path: path(),
+            at: path(),
+        },
+        Refusal::Schema {
+            path: path(),
+            reason: reason(),
+        },
+        Refusal::Wire(wire),
+        Refusal::Full {
+            path: path(),
+            reason: reason(),
+        },
+    ]
+    .map(|why| why.sentence());
+    for (at, one) in told.iter().enumerate() {
+        assert!(!one.is_empty(), "rule {at}");
+        assert!(!told[..at].contains(one), "told twice: {one:?}");
+    }
+}

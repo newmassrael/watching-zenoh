@@ -302,6 +302,7 @@ mod settle_tests {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::vec::Vec;
 
+    use wz_host_sync::model;
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
     };
@@ -363,7 +364,7 @@ mod settle_tests {
             "tcp/192.0.2.1:7447",
             Quota::at_most(64),
         );
-        std::thread::scope(|scope| {
+        model::scope(|scope| {
             scope.spawn(|| transport.release(link));
         });
         link
@@ -374,17 +375,20 @@ mod settle_tests {
     /// of no wait or a refused one does not make.
     #[test]
     fn a_step_makes_the_close_another_thread_left_due() {
-        let (closes, transport) = bindable();
-        let drive = DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
-        let link = released_elsewhere(&transport);
-        assert!(
-            closes.made().is_empty(),
-            "CONTROL: another thread may not call the program"
-        );
-        drive.step(|| ());
-        assert_eq!(closes.made(), [link]);
-        drive.step(|| ());
-        assert_eq!(closes.made(), [link], "made once");
+        model::check(|| {
+            let (closes, transport) = bindable();
+            let drive =
+                DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
+            let link = released_elsewhere(&transport);
+            assert!(
+                closes.made().is_empty(),
+                "CONTROL: another thread may not call the program"
+            );
+            drive.step(|| ());
+            assert_eq!(closes.made(), [link]);
+            drive.step(|| ());
+            assert_eq!(closes.made(), [link], "made once");
+        });
     }
 
     /// The body of a step starts with what another thread left due already made, so no wait or
@@ -392,14 +396,17 @@ mod settle_tests {
     /// on its way out.
     #[test]
     fn a_step_body_starts_with_nothing_due() {
-        let (closes, transport) = bindable();
-        let drive = DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
-        let link = released_elsewhere(&transport);
-        assert_eq!(drive.step(|| closes.made()), [link], "made before the body");
-        assert!(
-            !transport.with(|table| table.owes_calls()),
-            "the transport owes nothing after"
-        );
+        model::check(|| {
+            let (closes, transport) = bindable();
+            let drive =
+                DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
+            let link = released_elsewhere(&transport);
+            assert_eq!(drive.step(|| closes.made()), [link], "made before the body");
+            assert!(
+                !transport.with(|table| table.owes_calls()),
+                "the transport owes nothing after"
+            );
+        });
     }
 
     /// A step that fails, as one of a closed session does, and one that unwinds each make the
@@ -407,25 +414,28 @@ mod settle_tests {
     /// way out with its answer.
     #[test]
     fn a_step_that_fails_or_unwinds_still_makes_what_is_due() {
-        let (closes, transport) = bindable();
-        let drive = DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
-        let mut failed = None;
-        let answer = drive.step(|| {
-            failed = Some(released_elsewhere(&transport));
-            Err::<(), _>("closed")
+        model::check(|| {
+            let (closes, transport) = bindable();
+            let drive =
+                DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
+            let mut failed = None;
+            let answer = drive.step(|| {
+                failed = Some(released_elsewhere(&transport));
+                Err::<(), _>("closed")
+            });
+            assert_eq!(answer, Err("closed"));
+            let failed = failed.expect("the step ran");
+            assert_eq!(closes.made(), [failed], "made by a failed step");
+            let mut unwound = None;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                drive.step(|| -> u8 {
+                    unwound = Some(released_elsewhere(&transport));
+                    panic!("a callback of the step unwinds")
+                })
+            }));
+            let unwound = unwound.expect("the step ran");
+            assert!(result.is_err());
+            assert_eq!(closes.made(), [failed, unwound], "made by an unwound step");
         });
-        assert_eq!(answer, Err("closed"));
-        let failed = failed.expect("the step ran");
-        assert_eq!(closes.made(), [failed], "made by a failed step");
-        let mut unwound = None;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drive.step(|| -> u8 {
-                unwound = Some(released_elsewhere(&transport));
-                panic!("a callback of the step unwinds")
-            })
-        }));
-        let unwound = unwound.expect("the step ran");
-        assert!(result.is_err());
-        assert_eq!(closes.made(), [failed, unwound], "made by an unwound step");
     }
 }

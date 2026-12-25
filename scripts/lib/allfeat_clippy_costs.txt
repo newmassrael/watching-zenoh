@@ -139,7 +139,6 @@ wz-runtime-posix heap 10 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b6
 wz-runtime-posix slot 7 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)
 wz-runtime-tokio all 89 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)
 wz-runtime-tokio default 45 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)
-wz-runtime-tokio-multicast-tests all 9 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)
 wz-runtime-tokio-test-support all 16 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)
 wz-runtime-tokio-test-support default 8 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)
 wz-runtime-zephyr default 0 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)

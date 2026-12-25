@@ -15,8 +15,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_capi_coop::arena::{
-    admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenStorage,
-    PlanFrom, PlanShape, ShapeRegion,
+    admitted_faces, admitted_handshakes, ArenaMemory, HeldPlaces, OpenStorage, PlanFrom, PlanShape,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
 use wz_capi_coop::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
@@ -134,11 +133,12 @@ impl ArenaMemory for NoMemory {
 /// An open of [`config`] by the region its config lays out, its arena from `memory`.
 fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenError> {
     let config = config();
-    let rows = ArenaRegion::of(PlanShape::of(&config, &[]), SessionLimits::defaults())
-        .expect("the build lays the config out");
-    let region: &'static ShapeRegion = Box::leak(Box::new(
-        Engine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),
-    ));
+    let regions = Engine::open_regions(
+        SessionLimits::defaults(),
+        [Ok(PlanShape::of(&config, &[]))],
+        HeldPlaces::NONE,
+    );
+    assert_eq!(regions.refused(), None, "the build lays the config out");
     Engine::assemble(
         host::Links::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<wz_capi_coop::LinkCount>()
@@ -159,7 +159,7 @@ fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenE
         OpenStorage {
             memory,
             plan: PlanFrom::Regions {
-                regions: region,
+                regions: Box::leak(Box::new(regions)),
                 at: 0,
             },
         },
