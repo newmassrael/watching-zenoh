@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The first turn of the gates' set answered two of its five units within eleven minutes and the three that run the lane's own ledger after more than twenty. bx keeps when a unit was answered and not when it began, so whether that was the wait for a machine or the run could not be read. Each unit now says in the line bx keeps how long it ran, how much of it went before its first leg, and which leg took longest.
+'''
+changes = '''
+- gate_turn.py: Times reads when each leg of the ledger begins and ends as its lines come, or the seconds wz-verify ask gives of each gate; last_line carries what it says, and the log names the ten longest legs.
+- gate_turn.py: read_last reads the line with and without the seconds, so the lines of earlier turns still read.
+'''
+verification = '''
+- gate_turn.py --selftest passes 35 cases, and --check says the lane divides into its five units.
+- No unit was run at this change; its first turn after the landing is the first reading.
+'''
+carry = '''
+- The number of units the lane's own legs are divided into is chosen from the seconds the first turn says.
+'''
