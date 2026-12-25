@@ -10,7 +10,7 @@
 use super::*;
 use wz_session_core::declare::remote::DeclKind;
 use wz_session_core::driver_loop::LentDeclare;
-use wz_session_core::dropped::{Dropped, DroppedLog};
+use wz_session_core::dropped::Dropped;
 #[cfg(wz_group_senders)]
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::text_out::hexadecimal;
@@ -168,7 +168,7 @@ pub(super) fn tell_unasked<
     #[cfg(wz_group_senders)] sender: Option<SessionZid>,
     record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
 ) {
-    if !DroppedLog::WRITES {
+    if !wz_session_core::dropped::DroppedLog::WRITES {
         return;
     }
     let (request, what) = if let Some(end) = record.response_final() {
