@@ -45,6 +45,9 @@
 //! which is what a keylog or a pcapng Decryption Secrets Block carries), key
 //! update, TLS 1.2, and QUIC. Each of those is its own decision.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod capture;
 pub mod keylog;
 pub mod pass;

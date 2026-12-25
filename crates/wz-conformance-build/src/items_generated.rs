@@ -958,8 +958,8 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "handshake-cookie",
         "WZ_POLICY_HANDSHAKE_COOKIE",
-        &["stateless", "fixed", "unchecked"],
-        "unchecked",
+        &["stateless", "fixed", "unchecked", "drawn"],
+        "drawn",
     ),
     (
         "key-wire-form",
@@ -1356,7 +1356,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "close-tells-peers",
         "WZ_POLICY_CLOSE_TELLS_PEERS",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "initial-final-every-peer-link",
@@ -1510,7 +1510,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_CONSOLIDATION_NUMBERING", "zenoh-session-rules"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh-session-rules"),
     ("WZ_POLICY_CLOSED_ENTITY_KEY", "zenoh-session-rules"),
-    ("WZ_POLICY_CLOSE_TELLS_PEERS", "close-tells-peers"),
     (
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
         "initial-final-every-peer-link",

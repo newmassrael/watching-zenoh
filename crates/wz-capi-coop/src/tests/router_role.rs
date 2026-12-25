@@ -59,7 +59,7 @@ fn hub_config() -> crate::tests::Stated {
 }
 
 /// What a node states where a document states nothing of it.
-fn node_ask() -> crate::NodeAsk {
+pub(super) fn node_ask() -> crate::NodeAsk {
     crate::NodeAsk {
         south: wz_session_core::region_partition::SouthPartition::Auto,
         timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
@@ -453,7 +453,7 @@ fn an_interest_asked_before_the_router_is_made(sim: &Sim, (hub, hub_at): (Handed
 /// bare put is not plain, and goes with options, which the router routes by its own tables
 /// (`Session::route_own_put`). CONTROL: before the router is made, a bare put after the first two
 /// is sent as prepared. Turned red by a make of the router whose let-go leaves the put kept
-/// (`Declarations::publish_verdicts_at` and the inputs' `speaks`), or by a prepared put read
+/// (`Declarations::write_verdicts_at` and the inputs' `speaks`), or by a prepared put read
 /// before the router's case (`Session::put_on_links`).
 #[cfg(wz_prepared_puts)]
 #[test]
@@ -5414,6 +5414,60 @@ mod node_autoconnect {
             );
         });
     }
+
+    /// A node whose port another socket held at its open, bound by the engine a while later
+    /// (`listen-in-background`), is named where the port is reached in the list it gives the peer
+    /// that dials it there, A, which passes it on to B, whose dial then reaches the node. The
+    /// CONTROL is the open, which leaves the node no port. Turned red by a router told its node's
+    /// ports at the open alone (`Session::advertise_ports`).
+    #[cfg(feature = "listen-in-background")]
+    #[test]
+    fn a_peer_dials_the_node_at_a_port_bound_after_its_open() {
+        use wz_runtime_coop::stream_link::{StreamDial, StreamListen};
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let holder = super::super::sim::SimTcpDial::on(host(3))
+                .listen(SocketAddr::new(host(3), 0))
+                .unwrap_or_else(|_| panic!("the host has a port free"));
+            let at = holder.local();
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xc3),
+                    gossip: Some(crate::GossipAsk::of(dials_nobody())),
+                    node: Some(node_ask()),
+                    persistence: crate::OpenPersistence {
+                        listen: wz_session_core::link_life::OpenRetry::For { ms: 60_000 },
+                        listen_required: false,
+                        ..Default::default()
+                    },
+                    ..config
+                })
+                .listen(vec![format!("tcp/{at}")]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_listen_in_background(wz_session_core::policy::ListenInBackground::On)
+                .expect("a build carrying listen-in-background admits it");
+            let node = sim
+                .open_ip_keyed(host(3), config, policy, crate::OpenKeyIds::none())
+                .expect("the open goes on without the port");
+            assert!(crate::tests::listened(&node).is_empty(), "CONTROL");
+            let p = sim.hand(node);
+            drop(holder);
+            // The first wait before the port is listened on again.
+            sim.advance_ms(100);
+            sim.turns_until("the port to be bound", || {
+                crate::tests::listened(&p).len() == 1
+            });
+            let (a, a_at) = peer(&sim, 2, 0xa1, Some(&format!("tcp/{at}")), shipped(), false);
+            let (b, _) = peer(&sim, 4, 0xb2, Some(&a_at), shipped(), false);
+            sim.turns_until("B to dial the node", || {
+                p.faces_up() >= 2 && b.faces_up() >= 2
+            });
+            sim.turns_to_rest();
+            assert_eq!((a.faces_up(), p.faces_up(), b.faces_up()), (2, 2, 2));
+        });
+    }
 }
 
 /// A routing node's declarations under an aggregate (`Session::set_declaration_aggregation`):
@@ -5927,6 +5981,230 @@ fn a_client_node_refuses_a_second_north_bound_remote() {
             }
         }
     });
+}
+
+/// A peer two gateways hold, whose links reach the two at different times.
+#[cfg(all(feature = "gossip", feature = "query", feature = "queryable"))]
+mod two_gateways {
+    use super::*;
+    use wz_router_core::gossip::GossipPolicy;
+
+    /// The port each gateway listens on.
+    const PORT: u16 = 7447;
+
+    /// The hosts of the first gateway, the second and the peer.
+    const HOSTS: [u8; 3] = [3, 4, 5];
+
+    fn at(last: u8) -> SocketAddr {
+        SocketAddr::new(host(last), PORT)
+    }
+
+    /// Turn the world to rest past the time the routers compute their trees after.
+    fn settle(sim: &Sim) {
+        for _ in 0..3 {
+            sim.turns_to_rest();
+            sim.advance_ms(TREES_MS);
+        }
+        sim.turns_to_rest();
+    }
+
+    /// A router node on the first port of its host, the node `id`, dialling `north`.
+    fn gateway(sim: &Sim, last: u8, id: u8, north: &str) -> HandedSession {
+        sim.open_handed(
+            host(last),
+            node_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(id),
+                    ..config
+                })
+                .dial(vec![north.to_owned()])
+                .listen(vec![format!("tcp/{}", at(last))]),
+        )
+    }
+
+    /// The port the peer listens on.
+    const PEER_PORT: u16 = 7448;
+
+    /// What routes for the peer.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Peer {
+        /// Nothing: it is no node.
+        Plain,
+        /// Its node, made as it opened.
+        Node,
+        /// The node it becomes at its first client.
+        NodeAtSouth,
+    }
+
+    /// A peer that dials both gateways, each a peer of its own.
+    fn peer(sim: &Sim, kind: Peer) -> HandedSession {
+        let [one, two, last] = HOSTS;
+        sim.open_handed(
+            host(last),
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xc5),
+                    gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
+                    node: (kind == Peer::Node).then(node_ask),
+                    node_at_south: (kind == Peer::NodeAtSouth).then(node_ask),
+                    dial_set: crate::DialSet::Every,
+                    persistence: crate::OpenPersistence {
+                        connect: crate::OpenRetry::For { ms: 10_000 },
+                        ..crate::OpenPersistence::default()
+                    },
+                    ..config
+                })
+                .dial([one, two].map(|to| format!("tcp/{}", at(to))).to_vec())
+                .listen(vec![format!("tcp/{}:{PEER_PORT}", host(last))]),
+        )
+    }
+
+    /// A peer up on both gateways, with a subscriber on [`KEY`] the first holds, and nothing of what
+    /// it told the first since it dialled the second read there yet.
+    struct Late {
+        sim: Sim,
+        north: HandedSession,
+        one: Option<HandedSession>,
+        _two: HandedSession,
+        peer: HandedSession,
+        hears: Heard,
+    }
+
+    impl Late {
+        /// The CONTROL is that the peer heard a put before the second gateway was there once.
+        fn new(seed: u64, kind: Peer) -> Self {
+            let sim = Sim::new(seed);
+            let [first, second, last] = HOSTS;
+            let (north, north_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+            let one = gateway(&sim, first, 0xb3, &north_at);
+            let two = gateway(&sim, second, 0xb4, &north_at);
+            sim.end_dials_unanswered(host(last), at(second));
+            let peer = peer(&sim, kind);
+            let hears = hearing(&peer, KEY);
+            sim.turns_until("the first gateway to hold the peer", || one.faces_up() == 2);
+            settle(&sim);
+            put(&north, KEY, b"one gateway");
+            sim.turns_to_rest();
+            assert_eq!(heard(&hears), [b"one gateway".to_vec()], "CONTROL");
+
+            sim.hold_input_at(at(first));
+            sim.answer_dials(host(last), at(second));
+            sim.turns_with_time(10, "the second gateway to hold the peer", || {
+                two.faces_up() == 2
+            });
+            sim.turns_to_rest();
+            Self {
+                sim,
+                north,
+                one: Some(one),
+                _two: two,
+                peer,
+                hears,
+            }
+        }
+
+        /// How often the peer hears a put made in the north now.
+        fn times(&self) -> usize {
+            let before = heard(&self.hears).len();
+            put(&self.north, KEY, b"now");
+            self.sim.turns_to_rest();
+            heard(&self.hears).len() - before
+        }
+
+        /// The first gateway goes, and the peer hears by the second alone.
+        fn lose_the_first(&mut self) {
+            drop(self.one.take());
+            settle(&self.sim);
+        }
+
+        /// How often the peer hears a put made while the first gateway reads late, one made once it
+        /// has read, and one made once it is gone, which only a second gateway the peer declared to
+        /// carries.
+        fn heard(mut self) -> [usize; 3] {
+            let between = self.times();
+            self.sim.carry_input_at(at(HOSTS[0]));
+            settle(&self.sim);
+            let after = self.times();
+            self.lose_the_first();
+            [between, after, self.times()]
+        }
+    }
+
+    /// A put from the north reaches a peer of two gateways once, though the first has not read yet
+    /// that the peer holds the second: for that time the first reads itself the peer's one gateway,
+    /// and the second, which read the peer's list as their link came up, reads both. Which of them
+    /// carries a message down is what each knows of the peer's links
+    /// (`zenoh/src/net/routing/dispatcher/tables.rs` @ `// NOTE(regions): in this case, we cannot have a link with`).
+    /// Turned red by a peer that declares to a new gateway while an older one has not read of it.
+    #[test]
+    fn a_put_reaches_a_peer_once_while_its_older_gateway_has_not_read_of_the_newer() {
+        each_seed(|seed| {
+            assert_eq!(Late::new(seed, Peer::Plain).heard(), [1; 3]);
+        });
+    }
+
+    /// The test above of a peer that is a node, whose router declares for it.
+    #[test]
+    fn a_put_reaches_a_peer_node_once_while_its_older_gateway_has_not_read_of_the_newer() {
+        each_seed(|seed| {
+            assert_eq!(Late::new(seed, Peer::Node).heard(), [1; 3]);
+        });
+    }
+
+    /// The same of a peer that becomes a node, at its first client, while the first gateway reads
+    /// late: the router goes on waiting where its session waited. Turned red by a router told
+    /// nothing of the wait (`HeldByPeer::waits`).
+    #[test]
+    fn a_put_reaches_a_peer_once_that_becomes_a_node_while_its_older_gateway_reads_late() {
+        each_seed(|seed| {
+            let late = Late::new(seed, Peer::NodeAtSouth);
+            assert!(!late.peer.router_made(), "CONTROL");
+            let last = HOSTS[2];
+            let client = late.sim.tcp_stand_in_dialling(
+                host(6),
+                SocketAddr::new(host(last), PEER_PORT),
+                0xd6,
+                WhatAmI::Client,
+            );
+            late.sim.turns_until("the peer to become a node", || {
+                client.established() && late.peer.router_made()
+            });
+            late.sim.turns_to_rest();
+            assert_eq!(late.heard(), [1; 3]);
+        });
+    }
+
+    /// A gateway that never says it has handled the list is waited for a second and no longer, by a
+    /// session and by a node's router: from then on it carries what the first does, which reads itself
+    /// the peer's one gateway. Turned red by a wait with no end, or by one that ends at once.
+    #[test]
+    fn a_new_gateway_is_told_after_a_second_where_the_older_answers_nothing() {
+        for kind in [Peer::Plain, Peer::Node] {
+            each_seed(|seed| {
+                let late = Late::new(seed, kind);
+                late.sim.advance_ms(900);
+                late.sim.turns_to_rest();
+                assert_eq!(late.times(), 1, "a second is not over");
+                late.sim.advance_ms(100);
+                settle(&late.sim);
+                assert_eq!(late.times(), 2, "a second is over");
+            });
+        }
+    }
+
+    /// A gateway that goes while it is waited for is waited for no more, by a session and by a
+    /// node's router. Turned red by a wait that only an answer or the second ends.
+    #[test]
+    fn a_new_gateway_is_told_at_once_where_the_older_goes() {
+        for kind in [Peer::Plain, Peer::Node] {
+            each_seed(|seed| {
+                let mut late = Late::new(seed, kind);
+                late.lose_the_first();
+                assert_eq!(late.times(), 1);
+            });
+        }
+    }
 }
 
 /// The spans of upstream's routing that a session that is no node opens round what its link

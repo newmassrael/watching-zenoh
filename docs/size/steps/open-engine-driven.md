@@ -486,6 +486,31 @@ grows by it: nostd -16, api -96, pdef -32, static RAM 0 **M**. What it takes off
 measured yet; the engine's assembly and the tables' declaration follow where a table of the taken
 branches says they are met.
 
+### 8.4 OE-R: a link's replay leaves as one frame
+
+An open that returned before its link was up declares into a session with no link, and the link's
+replay tells its router every one of those declarations once it comes up. The replay sent each in a
+frame of its own, where the open that waits sends them as the program makes them; each send is about
+1,094 instructions **M**, of which the message is the smaller part. So the returning open paid at its
+link what it saved in its call, for every declaration made before the link.
+
+| what | how |
+|---|---|
+| a replay of one turn, and the final of the initial interest | gathered in the window a session already has for a burst (`ResponseSink::begin_burst`), sent when the turn ends (`ResponseSink::close_burst`) |
+| more than one batch holds | the send place sends the full frame and opens the next: the boundary and the order are its own |
+| a frame its link lost | a refusal of what it held (`Reach::scatter`): the replay is refused as it is by a declaration's own refusal |
+| a paced replay | as before, a frame a declaration: what its link refuses is tried again one by one |
+| a call that cannot keep the face's place to the end of the turn | gathers nothing, since no one would close the window |
+| what does not move | what is told, its order, and what a refusal does |
+
+It opens no second door for a burst. The hold a query's answers join (`hold_replies`) is joined by
+replies alone and is in no build without `query-replies-with-final`; widening it would have given the
+session two windows for one thing. A session's own window is the one under both, so an answer of
+several declarations to an interest can be sent through the same two calls.
+
+Both opens tell a router the same set of declarations, held by a test. The peer reads several
+declarations of one frame as it reads any frame of several messages, so nothing is told apart by peer.
+
 ## 9. Completion
 
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);

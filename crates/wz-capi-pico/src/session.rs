@@ -656,14 +656,12 @@ const _: () = assert!(
         || opening_policy().tx_expiry_keeps_session(),
     "a session of the pico ABI opens at zenoh-pico's own tx-expiry-keeps-session, `on`"
 );
+// zenoh-pico's own value here is a defect: cell `z_open 0 scene-foreign-cookie`.
 const _: () = assert!(
     HandshakeCookie::STATED
         || HandshakeCookie::own_allowance_stated(STANDS_IN_FOR)
-        || matches!(
-            opening_policy().handshake_cookie(),
-            HandshakeCookie::Unchecked
-        ),
-    "a session of the pico ABI opens at zenoh-pico's own handshake-cookie, `unchecked`"
+        || matches!(opening_policy().handshake_cookie(), HandshakeCookie::Drawn),
+    "a session of the pico ABI compares the cookie it drew for the link, `drawn`"
 );
 const _: () = assert!(
     AggregateFilterMatch::STATED
@@ -776,25 +774,17 @@ pub(crate) fn resolve_policy(
 }
 
 /// The wire this ABI's sessions write where zenoh and zenoh-pico write an act apart: zenoh-pico's,
-/// which no configuration moves. Its session's queue is built in it (`pico_link_policy`).
+/// which no configuration moves.
 const PICO_WIRE_DIALECT: wz_session_core::wire_dialect::WireDialect =
     wz_session_core::wire_dialect::WireDialect::Pico;
 
 /// pico's transmit model and the width of the sequence numbers its handshake advertises, under
 /// `policy` and `limits`, the two snapshots of the open: what both engines' opens are given.
-/// The queue is built in this ABI's dialect, so a link's end says nothing to its peer, as
-/// zenoh-pico's close writes nothing on its transport. A session whose `close-tells-peers` is on,
-/// which only a build with the capability admits, tells the peer of each link with a Close as the
-/// link ends, as zenoh's close tells every link
-/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
-/// `let msg: TransportMessage = Close {`); the rest of its wire stays zenoh-pico's.
 fn pico_link_policy(policy: &SessionPolicy, limits: &SessionLimits) -> (TxQueueConf, SnResolution) {
-    let mut queue = TxQueueConf::pico_of_snapshot_in(policy, limits, PICO_WIRE_DIALECT);
-    // A build whose domain of the policy is off alone reads a constant here and writes nothing.
-    if policy.close_tells_peers() {
-        queue.tells_its_end = true;
-    }
-    (queue, policy.sn_resolution())
+    (
+        TxQueueConf::pico_of_snapshot(policy, limits),
+        policy.sn_resolution(),
+    )
 }
 
 // --- ABI structs (session owned = pico rc `{ void* _val; void* _cnt }`) ----
@@ -1188,9 +1178,15 @@ impl Told {
         }
     }
 
-    /// The code the declaration of this kind answers where nothing can be sent, the key declared
-    /// whole on the session where `whole`: `None` for a send it does not make.
-    const fn unsent(self, whole: bool) -> Option<ZResult> {
+    /// The code the declaration of this kind on the key `declared` keeps (`None` for a view)
+    /// answers where nothing can be sent on the session of `engine`: `None` for a send it does not
+    /// make.
+    pub(crate) fn unsent(
+        self,
+        declared: Option<&crate::keyexpr::DeclaredKeyexpr>,
+        engine: &Engine,
+    ) -> Option<ZResult> {
+        let whole = declared.is_some_and(|declared| declared.declared_whole_on(engine));
         match (self, whole) {
             (Self::Key, true) => None,
             (Self::Filter, true) => Some(Z_ERR_GENERIC),
@@ -1204,7 +1200,8 @@ impl Told {
 /// place, in that order: the session as [`session_of`] reads it, a closed one refused as
 /// `on_closed` says, then the key as [`crate::keyexpr::key_of`] reads it, then a declaration the
 /// session cannot tell its links
-/// (`wz_capi_coop::Session::declaration_unlinked`) refused as `told` says; and, in a build
+/// (`wz_capi_coop::Session::declaration_unlinked`) refused as `told` says, `None` where the
+/// session asks it under the declaration's own take (`KeyStated::needs_link`); and, in a build
 /// whose closed key set names an entity's set (`entity-link-table`), the set the entity is
 /// declared on: `entity` holds its kind (`None` for one the key set declares no row of) and the
 /// set its door stated, which a door that stated none finds replaced by the set its own row names
@@ -1219,7 +1216,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     zs: *const z_loaned_session_t,
     keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     on_closed: OnClosed,
-    told: Told,
+    told: Option<Told>,
     #[cfg(feature = "entity-link-table")] entity: (
         Option<wz_session_core::key_gate::EntityKind>,
         &mut wz_session_core::link_restriction::LinkRestriction,
@@ -1230,12 +1227,12 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
         return Err(Z_ERR_SESSION_CLOSED);
     }
     let key = crate::keyexpr::key_of(keyexpr)?;
-    let engine: &Engine = engine_held(handle);
-    if engine.declaration_unlinked() {
-        let whole = crate::keyexpr::declared_of(keyexpr)
-            .is_some_and(|declared| declared.declared_whole_on(engine));
-        if let Some(code) = told.unsent(whole) {
-            return Err(code);
+    if let Some(told) = told {
+        let engine: &Engine = engine_held(handle);
+        if engine.declaration_unlinked() {
+            if let Some(code) = told.unsent(crate::keyexpr::declared_of(keyexpr), engine) {
+                return Err(code);
+            }
         }
     }
     #[cfg(feature = "entity-link-table")]
@@ -2231,7 +2228,7 @@ unsafe fn prologue_of_no_entity<'a, 'k>(
             zs,
             keyexpr,
             on_closed,
-            Told::Declaration,
+            Some(Told::Declaration),
             #[cfg(feature = "entity-link-table")]
             (
                 None,
@@ -3215,7 +3212,7 @@ mod open_persistence_tests {
         let judged_on = |listen: &str| {
             let mut cfg = config(&[(Z_CONFIG_LISTEN_KEY, listen)]);
             cfg.policies
-                .state_policy("listen-port-zero", "on")
+                .state_policy(b"listen-port-zero", b"on")
                 .expect("a policy of the build at a value of its domain");
             let open = open_config(&cfg).expect("a mode pico takes");
             let mut stated = crate::config_limits::Stated::OPENING;
@@ -3906,7 +3903,7 @@ mod read_open_tests {
         };
         assert_eq!(open(&cfg), Err(OpenRefused::UnpinnedGroup), "CONTROL");
         cfg.policies
-            .state_policy("multicast-link-requires-iface", "off")
+            .state_policy(b"multicast-link-requires-iface", b"off")
             .expect("a policy of the build at a value of its domain");
         #[cfg(feature = "multicast-transport")]
         assert_eq!(open(&cfg), Ok(true));
@@ -6486,10 +6483,9 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         listed,
     );
     let endpoints = unicast_endpoints(&reading.endpoints.dials, &reading.endpoints.listens, groups);
-    let judged = endpoints.judge(
-        #[cfg(feature = "link-settings")]
+    let judged = endpoints.judge(wz_capi_coop::open_source::TextBatch::of(
         pico_unicast_batch(limits),
-    );
+    ));
     let write_config = |at: *mut CoopConfig| {
         wz_session_core::write_fields!(at, CoopConfig {
             endpoints: *dial_list,
@@ -6606,22 +6602,20 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         });
     };
     dial_from.keep();
+    // The engine's config, written where the caller gave it a place: the session's own, or one the
+    // open moves it to the session from.
+    // SAFETY: `write_config` names every field, or it does not compile, and writes each at the
+    // pointer it is given; the one it leaves was written there and kept.
+    let config = unsafe { config_at.write_with(write_config) };
     Ok(place.write(wz_capi_coop::open_source::OpenInput {
-        // The engine's config, written where the caller gave it a place: the session's own, or one
-        // the open moves it to the session from.
-        // SAFETY: `write_config` names every field, or it does not compile, and writes each at the
-        // pointer it is given; the one it leaves was written there and kept.
-        config: unsafe { config_at.write_with(write_config) },
-        // The session limits the config states, which the engine's tables are held to, where
-        // the reading stated them: the open writes them once, into the session.
-        limits,
-        endpoints,
         // What each link states apart from the session's, which the session holds and reads
         // where it makes each link and joins each group.
         #[cfg(feature = "link-settings")]
         link_settings: reading.link_settings.take(),
-        judged,
         ahead,
+        // Under the session limits the config states, which the engine's tables are held to, where
+        // the reading stated them: the open writes them once, into the session.
+        ..wz_capi_coop::open_source::OpenInput::judged(config, limits, endpoints, judged)
     }))
 }
 
@@ -8810,6 +8804,13 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 ///   (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_TRANSPORT_RX_FAILED;`;
 ///   [`Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`], [`Z_NO_DATA_PROCESSED`]).
 ///
+/// A single read (`single_read`) takes one transport message, a link's batch or a datagram, and
+/// leaves what came behind it to the next read, as the header states it
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+/// `Read a single packet instead of the whole buffer`). Of several links that hold input it takes
+/// the first's in the order the links were given places, and zenoh-pico's reads its first peer
+/// alone (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_Z_RETURN_IF_ERR(_z_unicast_recv_t_msg(ztu, &t_msg));`).
+///
 /// A null session answers `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 ///
 /// A session has one reader at a time. A `zp_read` made while another reads it (a second
@@ -8829,7 +8830,7 @@ pub unsafe extern "C" fn zp_read(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_SESSION_CLOSED;
         };
-        let read = match driven(handle, || engine_ref(handle).read_took()) {
+        let read = match driven(handle, || engine_ref(handle).read_took(single)) {
             Ok(read) => read,
             Err(code) => return code,
         };
@@ -10113,35 +10114,28 @@ mod build_numbers {
     }
 
     /// What an open is given of its links follows the snapshot it is handed and not the build:
-    /// the width its handshake advertises and the two policies its transmit queue carries. The
-    /// queue is built in this ABI's dialect whatever the snapshot, so a link's end says nothing to
-    /// its peer, unless the snapshot's `close-tells-peers` is on, which only a build with the
-    /// capability admits. Turned red by a queue built in no dialect, or one that tells the peer
-    /// whatever the snapshot (`pico_link_policy`).
+    /// the width its handshake advertises and the policies its transmit queue carries. A session
+    /// that states nothing tells the peer of each link its end, and one that states
+    /// `close-tells-peers` off, where the build admits it, tells none, as zenoh-pico's close.
+    /// Turned red by a queue that reads the build and not the snapshot (`pico_link_policy`).
     #[test]
     fn the_links_of_an_open_follow_the_snapshot_it_is_handed() {
-        let tells = SessionPolicy::defaults().close_tells_peers();
-        assert_eq!(
+        assert!(
             pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults())
                 .0
                 .tells_its_end,
-            tells,
-            "a link's end tells its peer only where the snapshot says so, zenoh-pico's close nothing"
+            "a close is told unless the session states otherwise"
         );
-        let mut telling = SessionPolicy::defaults();
-        let admitted = telling
-            .select_close_tells_peers(wz_session_core::policy::CloseTellsPeers::On)
+        let mut silent = SessionPolicy::defaults();
+        let admitted = silent
+            .select_close_tells_peers(wz_session_core::policy::CloseTellsPeers::Off)
             .is_ok();
-        assert!(
-            !admitted || cfg!(feature = "close-tells-peers"),
-            "a build without the capability admits off alone"
-        );
         assert_eq!(
-            pico_link_policy(&telling, &SessionLimits::defaults())
+            pico_link_policy(&silent, &SessionLimits::defaults())
                 .0
                 .tells_its_end,
-            admitted,
-            "a snapshot that turns the policy on tells the peer of each link its end"
+            !admitted,
+            "a snapshot that turns the policy off tells no peer"
         );
         let build = SessionPolicy::defaults();
         let other = if build.sn_resolution() == SnResolution::Bits16 {
@@ -10157,13 +10151,7 @@ mod build_numbers {
         let limits = SessionLimits::defaults();
         let (queue, width) = pico_link_policy(&handed, &limits);
         assert_eq!(width, other);
-        assert_eq!(
-            queue,
-            TxQueueConf {
-                tells_its_end: tells,
-                ..TxQueueConf::pico_of_snapshot_in(&handed, &limits, PICO_WIRE_DIALECT)
-            }
-        );
+        assert_eq!(queue, TxQueueConf::pico_of_snapshot(&handed, &limits));
         // Control: the open that resolves its own snapshot is given the build's width.
         let config = ConfigState::default();
         let resolved = resolve_policy(&config.policies).unwrap();

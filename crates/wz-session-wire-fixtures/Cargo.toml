@@ -49,5 +49,8 @@ path = "src/lib.rs"
 default = ["alloc"]
 alloc = []
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

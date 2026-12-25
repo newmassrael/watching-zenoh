@@ -54,5 +54,8 @@ path = "src/lib.rs"
 # arms (a Request's Query among them) that a form of that crate leaves out.
 wz-codecs = { path = "../wz-codecs", default-features = false, features = ["alloc", "codec-declare"] }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

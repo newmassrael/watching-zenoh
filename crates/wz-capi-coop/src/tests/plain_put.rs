@@ -761,7 +761,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
         assert_eq!(put(), FilteredPut::Sent(Ok(0)), "stated again");
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
+            (true, true),
             "and planned by the put"
         );
         #[cfg(wz_prepared_puts)]
@@ -1003,8 +1003,8 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
         assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
-            "(the way keeps a head, the first put planned it, the head names the key)"
+            (true, true),
+            "(the way is kept, the first put planned it)"
         );
         let before = engine.epoch_parts();
         for _ in 0..3 {
@@ -1017,7 +1017,7 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
         );
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
+            (true, true),
             "the plan stands after the puts"
         );
     });
@@ -1086,7 +1086,7 @@ fn the_sessions_own_token_judges_no_write_again_and_keeps_the_put() {
 /// names its key once and is kept again. CONTROL: a
 /// peer's declaration, which a plan stands on (`PlanInputs`), forgets it, and the put after it
 /// names its key and plans again. Turned red by a walk of the words that forgets the plans when
-/// any of its inputs moved (`Declarations::publish_verdicts_at`), not only those a plan stands on.
+/// any of its inputs moved (`Declarations::write_verdicts_at`), not only those a plan stands on.
 #[test]
 fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
     each_seed(|seed| {
@@ -1097,7 +1097,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
         assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
+            (true, true),
             "CONTROL: the first put planned its way"
         );
         let before = engine.epoch_parts();
@@ -1120,7 +1120,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
         );
         assert_eq!(
             engine.plan_state(filter),
-            (true, !cfg!(wz_prepared_puts), Some(true)),
+            (true, !cfg!(wz_prepared_puts)),
             "a plan stands past another filter's declaration and undeclaration, a put kept does not"
         );
         let named = namings(&engine);
@@ -1130,7 +1130,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
             usize::from(cfg!(wz_prepared_puts)),
             "written from the plan, its key named no more, or named once to be kept again"
         );
-        assert_eq!(engine.plan_state(filter), (true, true, Some(true)));
+        assert_eq!(engine.plan_state(filter), (true, true));
 
         let written = before.1;
         router.send(Command::DeclareSubscriber(2, "demo/x"));
@@ -1148,7 +1148,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
             1,
             "CONTROL: the put after it names its key, and plans again"
         );
-        assert_eq!(engine.plan_state(filter), (true, true, Some(true)));
+        assert_eq!(engine.plan_state(filter), (true, true));
         sim.reads_until(&engine, "the router to receive every put", || {
             router.seen(|s| s.pushes) == 3
         });
@@ -1541,7 +1541,7 @@ fn a_namespaced_sessions_bare_puts_are_never_sent_as_prepared() {
 /// session. One row a kind of write, each made through the engine as a program makes it. Turned
 /// red by a kind whose write moves none of the counts a plan stands on (`PlanInputs`: the faces'
 /// links, their peers' declarations, the session's own subscribers), or by a let-go of such a hold
-/// that leaves the prepared puts kept (`Declarations::publish_verdicts_at`).
+/// that leaves the prepared puts kept (`Declarations::write_verdicts_at`).
 #[cfg(wz_prepared_puts)]
 #[test]
 fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
@@ -1639,7 +1639,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
 /// forgotten with the put prepared from it as that hold lets go, so the next bare put is neither
 /// sent as prepared nor from the plan. A put decided under the same hold after the write does not
 /// compile: a decision reads only a take that has read and written nothing (`Fresh`). Turned red
-/// by a let-go of a hold that wrote that leaves the plan (`Declarations::publish_verdicts_at`'s
+/// by a let-go of a hold that wrote that leaves the plan (`Declarations::write_verdicts_at`'s
 /// `forget`) or the prepared put (`HeldPuts::forget_all`).
 #[cfg(wz_prepared_puts)]
 #[test]
@@ -3079,7 +3079,7 @@ mod searches {
     /// go, before it let the lock go, so the put, which reads the slot after, finds none and takes
     /// the session rather than send what was prepared before the write. Turned red by a prepared
     /// put forgotten after the lock is let go of, or not at all, by a hold of another thread
-    /// (`Declarations::publish_verdicts_at`).
+    /// (`Declarations::write_verdicts_at`).
     #[test]
     fn a_put_after_another_threads_hold_that_wrote_takes_the_session() {
         every_schedule(|sim| {

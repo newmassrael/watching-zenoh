@@ -174,6 +174,9 @@ pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// by the call that hands them over.
     #[cfg(feature = "group")]
     routes_groups: AtomicBool,
+    /// The digest (`advertised::digest_of`) of the ports the router was told this node is reached
+    /// at last (`Session::advertise_ports`): `None` before it was told any.
+    ports_told: Mutex<Option<u64>>,
     /// Whether a read hands out what the router handed the session now
     /// (`Session::hand_routed`), and whether another read came for it meanwhile.
     handing: HandOut,
@@ -384,6 +387,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
             dials: None,
             #[cfg(feature = "group")]
             routes_groups: AtomicBool::new(false),
+            ports_told: Mutex::new(None),
             handing: HandOut::default(),
         }
     }
@@ -2098,7 +2102,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the router's wake rang since its last turn: what the session's own entry is read
-    /// as owed by besides its due (`direct::Session::session_came`), since a ring from another
+    /// as owed by besides its due (`direct::Session::session_due_us`), since a ring from another
     /// thread writes no due of the session's.
     pub(super) fn router_rang(&self) -> bool {
         self.router
@@ -2394,9 +2398,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         up: bool,
         brought_up: bool,
     ) {
-        let Some(router) = self.router() else {
+        let Some(role) = self.router.get() else {
             return;
         };
+        let router = &*role.router;
         #[cfg(wz_face_joins)]
         if self.hold_joined_in_router(router, face) {
             return;
@@ -2413,7 +2418,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if Self::refused_by(router, id, &held) {
                 return;
             }
-            self.advertise_ports(router);
+            self.advertise_ports(role);
             #[cfg(wz_router_resource_snapshot)]
             face.forget_reading();
             let said = self.hand_peer_over(face);
@@ -2524,17 +2529,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have the router's link-state name this node where its ports are reached from another host,
-    /// as bound now (the list a Hello names), before it holds another face: the list it tells a
-    /// face then names the ports bound since the last, as upstream's network asks its runtime for
-    /// them at each list it builds. The list is the link-state's own to keep: a list the same as
-    /// the last leaves it as it was. Called with nothing of the session held.
-    fn advertise_ports(&self, router: &CoopRouter<L, C, Abi>) {
-        let Some(listening) = self.live().map(|held| {
-            crate::advertised::Advertised::of(held.0.engine.transport.links.listening()).remote
+    /// as bound now (the list a Hello names), as the session's ports are bound and before it holds
+    /// another face: the list it tells a face then names the ports bound since the last. The host's
+    /// addresses are read, for a port on the unspecified one, where the ports changed and nowhere
+    /// else, as upstream reads them as it binds one
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `fn print_locators(&self) {`), so a face that
+    /// comes up beside ports that stand costs a comparison. Called with nothing of the session held.
+    fn advertise_ports(&self, role: &RouterRole<L, C, Abi>) {
+        // Held until the router is told, so a face another read brings up meanwhile is told of them.
+        let mut told = role.ports_told.lock();
+        let reached = {
+            let Some(held) = self.live() else {
+                return;
+            };
+            let transport = &held.0.engine.transport;
+            let ports = Some(crate::advertised::digest_of(transport.port_locators()));
+            if *told == ports {
+                return;
+            }
+            *told = ports;
+            crate::advertised::Advertised::of(transport.port_locators()).remote
+        };
+        role.router.set_self_locators(reached);
+    }
+
+    /// Have the router name the ports the open bound: the session's own where it is a node already,
+    /// and otherwise, for a session that becomes one (`CoopConfig::node_at_south`) and listens, the
+    /// router it becomes that node with, made here with no face (`EngineHalf::role_ahead`). A client
+    /// dials and never listens, so none comes to a session with no port, which makes none.
+    pub(super) fn ports_bound(&self) {
+        if let Some(role) = self.router.get() {
+            self.advertise_ports(role);
+            return;
+        }
+        let zid = wz_routing_graph::Zid::from_slice(&wz_capi_port::SessionApi::zid(self));
+        let Some(role) = self.live().and_then(|held| {
+            let engine = &held.0.engine;
+            let becomes = engine.config.node_at_south.is_some() && engine.config.listen.count > 0;
+            becomes.then(|| self.role_of(engine, zid))
         }) else {
             return;
         };
-        router.set_self_locators(listening);
+        self.advertise_ports(&role);
+        if let Some(mut held) = self.live() {
+            held.0.engine.role_ahead = Some(role);
+        }
     }
 
     /// Dial each node the router named since the last turn (`RouterRole::autoconnect`), as the

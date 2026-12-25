@@ -1,6 +1,6 @@
 # A session becomes a node at its first client
 
-Status: steps 1 to 3 and 4a of section 10 are built, 4b is not. Replacement `node-on-first-client`.
+Status: steps 1 to 3, 4a and the first part of 4b of section 10 are built. Replacement `node-on-first-client`.
 Figures marked "in a face" and "in a
 declaration" were not read apart: section 3 gives the whole they are part of. Figures marked
 "target" are of rows not written yet.
@@ -342,7 +342,9 @@ peers declared, and is made outside the session's lock, between two holds of it:
    is read. What the program declares from here is owed.
 4. No lock of the session's held: a router no other thread knows takes the faces, each with what its
    peer holds of the session, and goes on from the numbers the session gave out (its declarations',
-   its interests', its queries', its gossip lists').
+   its interests', its queries', its gossip lists'). A gateway the session told nothing yet, as an
+   older one has not handled the list that names it, is told nothing by the router until it has
+   (`docs/design/gossip-fixed-rows.md` 4.8).
 5. Second hold, the critical section of this section: the gets the session has out go to the router,
    and its cell is set. Before it every send is the session's whole, and after it the router's whole.
 6. The session's entities are hosted: one its peers hold is not told again, one declared since the
@@ -363,8 +365,14 @@ such a peer reaches that peer alone, as before.
 as the peers tell their lists again. A key expression the session declared stays declared to the peer
 that was told it, under an id no message names from here.
 
-**Until step 4b it takes heap at the first client**, 89 blocks and 9,084 bytes and the faces' own
-(section 10). A session no client comes to takes none.
+**The router is made at the open** (4b, part 1): a session that listens and states what node it
+becomes makes it once its ports are bound (`Session::ports_bound`), with no face, and nothing speaks
+through it until the first client. Its node's ports are told it there and again only where they
+changed, as upstream reads the host's addresses where it binds a port. Becoming the node with no face
+then takes nothing of the heap. A session with no port makes none, as no client comes to it; one no
+client comes to holds a router it never uses until its rows lie in pages it does not touch.
+
+**Until step 4b is whole the faces still take heap at the first client** (section 10).
 
 Its proofs are `tests::router_role::becomes` of `wz-capi-coop`, the two of this section among them.
 
@@ -389,7 +397,7 @@ Its proofs are `tests::router_role::becomes` of `wz-capi-coop`, the two of this 
 
 Each lands alone, its tests green, its bytes recorded in the register row. The rows come first: a
 session that is a node from its open gains by each. Memory is taken at the open alone once step 4b
-is built: between 4a and 4b a session takes heap at its first client.
+is built: between the two a session takes heap at its first client, less of it by each part of 4b.
 
 1. Faces: the face row in place of `RouterFaceState` and `FaceRuntime`; the four holders
    outside a guard answered as section 5 says. In parts, each read by
@@ -503,4 +511,17 @@ is built: between 4a and 4b a session takes heap at its first client.
      7.1 says and its two proofs.
    - 4b, the rows at the open: the rows and the key texts over the reservation in the plan (the
      peers' pools and a key arena of the router's own) with the resident-page test, the copy of 4a
-     deleted, and the heap test of section 7 at 0. Then the cells of section 8.
+     deleted, and the heap test of section 7 at 0. Then the cells of section 8. In parts, each read by
+     `what_a_first_client_takes_of_the_heap_by_the_peers_beside_it` (`router` and `host-pages`):
+
+     | What the first client takes, over a session that becomes no node | Blocks | Bytes held |
+     |---|---:|---:|
+     | 1. the router made at the open, beside 0 peers | 19 | 3,828 |
+     | beside 1 | 85 | 4,568 |
+     | beside 2 | 137 | 4,672 |
+     | beside 8 | 590 | 15,972 |
+
+     Before part 1 the router's own came on top: 124 blocks and 12,988 bytes, which are taken at the
+     open now. What is left held is the first run of seats and the first leaves of the face
+     tables; what is left and not held is the peer mesh's lists, built and copied for each face, and
+     the route memos a write of the tables makes again.

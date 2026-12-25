@@ -206,9 +206,13 @@ typedef uint8_t zext_transfer_has_t;
  * A refusal string is the program's to drop.
  *
  * THREADS. One endpoint may be called from several threads, each function
- * under its lock. In the single-threaded arm a call of a session's functions
- * on another thread meanwhile, another endpoint's drive among them, is a
- * second call at once (session.h). */
+ * under its lock.
+ * @arm(single-threaded)
+ * In the single-threaded arm a call of a session's functions on another thread
+ * meanwhile, another endpoint's drive among them, is a second call at once
+ * (session.h).
+ * @arm-end
+ */
 
 typedef struct zext_owned_transfer_endpoint_t {
   void *_handle;
@@ -511,6 +515,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_send_keyed(
     uint32_t *out_message, z_owned_string_t *refusal);
 
 /* Give up the message sent numbered message, telling its receivers reason.
+ * Each receiver that may hold some of it is owed that word, a sample put as
+ * any other is (zext_transfer_endpoint_next_put): the message's
+ * ZEXT_TRANSFER_EVENT_OVER comes once none is owed one, and at once where
+ * nothing of the message was put or the word cannot be (the protocol has
+ * none, the receiver's node is not known, reason does not fit its place).
  * Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint; ZEXT_ERR_NOT_FOUND for
  * no message of that number, or one that is over. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_cancel(

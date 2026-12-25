@@ -78,6 +78,16 @@ pub const DEFERRED: &[(&str, &str)] = &[
         ),
     ),
     (
+        "lock_resolve.py",
+        concat!(
+            "It is a library and grades nothing: how a Cargo.lock is read and resolved ",
+            "from the crates it pins. The two programs that resolve by it, ",
+            "`scripts/lib/derived_merge.py` and `scripts/lib/cargo_locks.py`, run it in their ",
+            "`--selftest` and `--check`, each a leg of Layer C0. It names `Cargo.lock`, which ",
+            "a round may move, so it is fed by what a round changes.",
+        ),
+    ),
+    (
         "rocksdb_engine.py",
         concat!(
             "R2806 -- it provisions and verifies the native RocksDB engine the ",
@@ -560,8 +570,7 @@ fn module_name(path: &str) -> Option<&str> {
 /// Every Python gate directly under `scripts/lib`.
 fn modules(corpus: &Corpus) -> Modules {
     let files: Vec<&SourceFile> = corpus
-        .files()
-        .iter()
+        .files_in(&[format!("{LIB_REL}/*.py")])
         .filter(|file| module_name(file.path()).is_some())
         .collect();
     corpus

@@ -616,7 +616,7 @@ wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 wz-admin = { path = "../wz-admin", default-features = false, features = ["metrics-gzip"] }
 # The certificates the cooperative engine's `tls/` and `quic/` tests issue for the loopback.
 rcgen = "0.13"
-tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.47.1", default-features = false, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 # The seeds the simulated worlds run under, and, for the tests whose subject is the host, the one wait
 # for what the code tells and a multicast group of a test's own on the loopback.
 wz-host-test-support = { path = "../wz-host-test-support" }
@@ -632,6 +632,7 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 # The witness of `tracing-instrument` over an open: a subscriber that knows the parents of the
 # spans the engine opens. The registry is the smallest; the family's other crates take the same.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The serial wire of the cooperative engine's `serial/` tests: two pty pairs whose masters the
 # test pumps.

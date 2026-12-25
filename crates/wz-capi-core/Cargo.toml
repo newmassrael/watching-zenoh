@@ -522,7 +522,7 @@ query-replies-with-final = []
 # (`wz-capi-pico/multicast-send-hold`): this engine's group writes from a task of its own whatever
 # is named, so the feature only carries the capability's name.
 multicast-send-hold = []
-# A session's close that tells the peer of each link with a Close (`wz-capi-pico/close-tells-peers`)
+# A link's Close kept behind a frame its stream took part of (`wz-capi-pico/close-tells-peers`)
 # and every peer link told the Final of the initial interest
 # (`wz-capi-pico/initial-final-every-peer-link`): what the pico ABI states to the cooperative
 # engine it opens its sessions on, which this engine is not, so each feature only carries the
@@ -1255,6 +1255,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "publish-fallback",
     "link-report",
 ] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

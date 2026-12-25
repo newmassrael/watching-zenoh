@@ -33,7 +33,11 @@ The static gates (Layer C0) are judged whole at every turn of a set of their own
 `gate_turn.py`, so that a gate a landing broke is named within minutes of it. That plan reads no digest and asks no unit what moved.
 
 The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved. A lane is one of them when a landing can break it and nothing else on the way of that
-landing runs it: zenoh on the cooperative engine (E19), C0s, and the tests of the static gates with what each reads (C0wv).
+landing runs it: zenoh on the cooperative engine (E19), C0s, the tests of the static gates with what each reads (C0wv), the
+programs of zenoh-pico and of the conformance suite's upper tester against wz's pico library (E), the suite's upper
+testers above every library, zenoh-c among them (C1ut), upstream's own tests over that engine (Z8c), whose hosted night
+has no hour of its own, and the two shards of Layer C1 that its run leaves out: the tests of `zenoh` and `zenoh-ext` (C1zen)
+and those of `wz-capture` (C1cap), which the change run alone judged.
 The forms' set (`--plan`) compiles and runs no test, so whether main compiles waits for no leg; the legs' (`--plan-legs`) are
 those of the lanes of `LEG_LANES` and the parts of those of `WAITING_LANES`. Each of the two judges:
 
@@ -139,7 +143,10 @@ SETS = (GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET)
 #: The option that prints the plan of each set planned here.
 PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates"}
 #: The lanes a set of their own judges.
-LANES = ("E19", "C0s", "C0wv")
+LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8c", "C1zen", "C1cap")
+#: What a unit of such a lane leaves beside its answer, by lane: a pass of Z8c says that no file of the suite did less than
+#: its row, and how many tests of each passed stands in the report alone.
+LEFT = {"Z8c": ["target/z8-suite-coop/report.tsv"]}
 #: The lanes a unit of which is a leg of a table, by the table: a landing asks for the legs of the forms it asks for.
 LEG_LANES = {"C1bnl": row_table.LEGS_TABLE}
 #: The lanes whose parts, `<package>.<feature>`, no landing asks for: each is judged when it has waited longest.
@@ -161,8 +168,8 @@ NEVER = -1.0
 #: many units a turn answers in an hour: turns 28 to 31 answered 907, 954, 906 and 982 each in 6.6 to 6.8 hours of the day of
 #: 2026-12-25, side by side, so a turn of its own adds that many.
 NIGHT, NIGHT_ZONE_SECS, NIGHT_AN_HOUR = (1, 7), 9 * 3600, 140
-#: Where bx's account of the sets is kept in this clone once fetched, and the format of it this reads.
-ACCOUNT_REF, ACCOUNT_FORMAT = "refs/wz/postsubmit/after", 2
+#: Where the queue's remote holds bx's account of the sets, and the format of it this reads.
+ACCOUNT_REF, ACCOUNT_FORMAT = f"refs/bx-land/{preflight.TARGET}/after", 2
 #: How many units one call of the lanes' reader names: they are one argument of its command line, which Linux holds to
 #: 128 KB, and an id is some 40 bytes.
 NAMED_AT_ONCE = 1000
@@ -380,7 +387,13 @@ def plan_lanes(tip: str, known: dict[str, Last], lanes: Callable[[list[str]], li
     judged = to_judge(known, {i: ledger.split_id(i)[0] for i in rows}, list(rows),
                       lambda units: {u: str(rows[u]["digest"]) for u in units}, 0)
     tell(f"{len(judged)} of {len(rows)} unit(s) of {', '.join(LANES)} moved since their last answer")
-    return [{**rows[u]["unit"], "stamp": stamp} for u, stamp in judged]
+    return [lane_line(rows[u], stamp) for u, stamp in judged]
+
+
+def lane_line(row: dict, stamp: str) -> dict:
+    """The line of a bx plan that asks a unit of a lane."""
+    left = LEFT.get(ledger.split_id(row["id"])[0])
+    return {**row["unit"], "stamp": stamp, **({"artifacts": left} if left else {})}
 
 
 def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callable[[list[str]], list[dict]],
@@ -504,7 +517,7 @@ def lane_alone(tip: str, unit: str, lanes: Callable[[list[str]], list[dict]], pa
 
 
 def line_alone(tip: str, unit: str, lanes: Callable[[list[str]], list[dict]]) -> list[dict]:
-    return [{**row["unit"], "stamp": str(row["digest"])} for row in rows_of(lanes, [unit], tip)]
+    return [lane_line(row, str(row["digest"])) for row in rows_of(lanes, [unit], tip)]
 
 
 def memory_budget() -> int:
@@ -791,10 +804,11 @@ def came_with(red: dict, items_of: Callable[[str], str]) -> str:
 def gates_of(root: Path, red: Red, marks: dict, items_of: Callable[[str], str]) -> list[Red]:
     """The red of each gate that the last line of a unit of the static gates names, with the landings it came in with: those
     after the last answer of the unit that did not name it, of the reds bx's account keeps (`marks`), the oldest first."""
-    named = gate_turn.read_last(red.said)
+    legs = gate_turn.legs_here(root, red.unit)
+    named = gate_turn.read_last(red.said, legs)
     if named is None:
         return [red]
-    history = [(mark["commit"], gate_turn.read_last(mark.get("said") or "") or {}) for mark in marks.get("red") or []]
+    history = [(mark["commit"], gate_turn.read_last(mark.get("said") or "", legs) or {}) for mark in marks.get("red") or []]
 
     def came(leg: str) -> str:
         since = list(itertools.takewhile(lambda one: leg in one[1], reversed(history)))
@@ -875,10 +889,11 @@ def queue_here(root: Path) -> tuple[dict | None, str]:
 
 def account_here(root: Path) -> dict:
     """bx's account of the sets judged after the landings, off the queue's remote: `bx --land-queue --json` gives its reds
-    and not when a unit that is none was answered."""
-    git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE,
-        f"+refs/bx-land/{preflight.TARGET}/after:{ACCOUNT_REF}")
-    return json.loads(git(root, "show", f"{ACCOUNT_REF}:after.json"))
+    and not when a unit that is none was answered. The commit is fetched by its id and no ref of the clone is written: its
+    worktrees land side by side, and of two that write one ref git refuses one."""
+    held = git(root, "ls-remote", "--exit-code", preflight.REMOTE, ACCOUNT_REF).decode().split()[0]
+    git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE, held)
+    return json.loads(git(root, "show", f"{held}:after.json"))
 
 
 def answers_of(marks: dict) -> list[dict]:
@@ -1093,6 +1108,22 @@ def selftest() -> int:
                out.getvalue().splitlines()] == [unit, "gates:1", "gates:1", unit, "gates:1", unit], out.getvalue())
         expect("a set no turn was taken of is red", show(root, {"after": {"turns": [], "red": []}}, chain, 0.0)
                == [f"RED: no turn of {name} was taken" for name in SETS])
+        # Red if the account is read through a ref of the clone, which another landing of it may hold.
+        with Fixture() as far:
+            for said in ("one", "two"):
+                git(far.root, "update-ref", ACCOUNT_REF, far.commit({"after.json": json.dumps({"said": said})}))
+                if said == "one":
+                    git(root, "remote", "add", preflight.REMOTE, str(far.root))
+                before = git(root, "for-each-ref")
+                got = account_here(root)
+                expect("the account is the remote's own, and no ref is written", got == {"said": said} and git(root, "for-each-ref") == before, got)
+            git(far.root, "update-ref", "-d", ACCOUNT_REF)
+            try:
+                got = account_here(root)
+            except GitError as err:
+                got = str(err)
+            expect("a remote that holds none is not read as an empty one", isinstance(got, str), got)
+            git(root, "remote", "remove", preflight.REMOTE)
         git(root, "update-ref", f"refs/remotes/{preflight.REMOTE}/{preflight.TARGET}", filed)
         for queue, want in (((None, "bx ended 2"), "was not read (bx ended 2)"), (({"after": None, "unread": {"the sets": "no ref"}}, ""), "the sets: no ref"),
                             (({}, ""), "it holds none"), (({"after": {}}, ""), "does not read"), (({"after": {"turns": both, "red": []}}, ""), "is red;")):
@@ -1258,6 +1289,10 @@ def selftest() -> int:
         expect("with nothing known the lanes' turn asks for every part", sorted(lanes_of("")[0]) == every_lane, lanes_of(""))
         expect("a line of it is the lane's unit with its digest, and says nothing of a cache", plan_lanes(tip, {}, lane_rows)[0]
                == {"name": done, "argv": ["run", done], "stamp": f"d{done}"}, plan_lanes(tip, {}, lane_rows)[0])
+        # Red if the report of upstream's tests stays on the machine that made it, or another lane's unit is asked for one.
+        expect("a unit of the lane whose pass says no number leaves its report, and no other does",
+               {u["name"]: u["artifacts"] for u in plan_lanes(tip, {}, lane_rows) if "artifacts" in u}
+               == {f"Z8c:{part}": ["target/z8-suite-coop/report.tsv"] for part in ("one", "two")}, plan_lanes(tip, {}, lane_rows))
         some = {**answered_all, moved_on: line(moved_on, **pass_at(9, "older")),
                 unanswered: line(unanswered, asked={"commit": based, "state": "unanswered", "stamp": f"d{unanswered}"}),
                 late: line(late, last={"verdict": "fail", "commit": based, "at": 9, "stamp": f"d{late}"}, red_since="x")}

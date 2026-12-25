@@ -437,8 +437,8 @@ impl Count {
         Ok(out)
     }
 
-    /// The requests that are not built and hold back a purpose the PICS does not leave out, the
-    /// one that holds back most first.
+    /// The requests no upper tester builds yet that hold back a purpose the PICS does not leave
+    /// out, the one that holds back most first.
     pub fn owed(&self) -> Result<Vec<Owed>, String> {
         let mut out: Vec<Owed> = Vec::new();
         for row in self.standings()? {
@@ -1080,6 +1080,7 @@ mod tests {
             [
                 ("CF-UC-IUT-DIALS", one("client connect-to")),
                 ("CF-UC-LT-DIALS", one("peer listen-on")),
+                ("CF-UC-FOUR-DIAL", one("peer listen-on")),
                 ("CF-UC-DGRAM", one("client connect-to datagram")),
                 ("CF-MC-GROUP", one("peer listen-on group")),
                 ("CF-ROUTER-TWO", one("router listen-on")),

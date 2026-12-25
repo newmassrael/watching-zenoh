@@ -192,7 +192,7 @@ for _codec_package in ("libsnappy-dev", "liblz4-dev", "libzstd-dev", "zlib1g-dev
           # Layer C1ef checks wz-runtime-tokio's `rocksdb` feature, so its job restores the engine.
           "each-feature",
           "capi-c-arms", "e2e-demo", "e2e-demo-pico",
-          "e2e-router-scale",
+          "e2e-router-scale", "upper-testers",
           # Layer C1bf clippies every member at its largest feature sets, which turns
           # on wz-runtime-tokio's `rocksdb`, so its job restores the engine.
           "allfeat-clippy"])
@@ -362,6 +362,7 @@ _add(
         "e2e-demo",
         "e2e-demo-pico",
         "e2e-router-scale",
+        "upper-testers",
         "dissect",
     ],
 )
@@ -444,6 +445,7 @@ _add(
         "e2e-demo",
         "e2e-demo-pico",
         "e2e-router-scale",
+        "upper-testers",
         "dissect",
     ],
 )
@@ -520,6 +522,7 @@ _add(
         "e2e-demo",
         "e2e-demo-pico",
         "e2e-router-scale",
+        "upper-testers",
         "dissect",
     ],
 )
@@ -623,7 +626,7 @@ _add(
      "feature-gates-peel-2",
      "transport-modes", "isolated-crates", "analyzer-docs", "capi-c-arms",
      "e2e-demo",
-     "e2e-demo-pico", "e2e-router-scale", "dissect", "defaults-off", "gate-provenance"],
+     "e2e-demo-pico", "e2e-router-scale", "upper-testers", "dissect", "defaults-off", "gate-provenance"],
 )
 _add(
     "cmake",
@@ -759,6 +762,7 @@ _add(
         "e2e-demo",
         "e2e-demo-pico",
         "e2e-router-scale",
+        "upper-testers",
         "dissect",
     ],
 )
@@ -1230,6 +1234,18 @@ def followed_scripts(name: str, source: str) -> list[str]:
     """The scripts the followed file `name` runs."""
     return SCRIPT_PATH.findall(run_text(name, source))
 
+@functools.lru_cache(maxsize=None)
+def script_run(rel: str) -> tuple[str, tuple[str, ...]] | None:
+    """What `scripts/<rel>` runs, as text, and the scripts that text names; None for no file.
+    Kept for the process: nearly every job of every workflow reaches the same scripts."""
+    path = ROOT / "scripts" / rel
+    if not path.is_file():
+        return None
+    body = run_text(rel, path.read_text())
+    return body, tuple(SCRIPT_PATH.findall(body))
+
+
+@functools.lru_cache(maxsize=None)
 def with_helpers(fn: str) -> str:
     """A layer's body plus every `run-ci.sh` helper it calls, transitively.
 
@@ -1339,13 +1355,13 @@ def job_reachable_text(path: Path | None = None) -> dict[str, str]:
             if rel in seen:
                 continue
             seen.add(rel)
-            path = ROOT / "scripts" / rel
-            if not path.is_file():
+            ran = script_run(rel)
+            if ran is None:
                 continue
-            body = run_text(rel, path.read_text())
+            body, named = ran
             parts.append(body)
             parts.append(resolved_members(body, rel))
-            pending.extend(SCRIPT_PATH.findall(body))
+            pending.extend(named)
         out[j] = "\n".join(parts)
     return out
 
@@ -1435,6 +1451,7 @@ def _metadata(graph: str = "crates") -> dict:
     return cargo_workspaces.metadata(graph)
 
 
+@functools.lru_cache(maxsize=None)
 def probed_by_graph() -> dict[str, dict[str, set[str]]]:
     """workspace -> pkg-config module -> the crates whose build scripts ask for it.
 
@@ -1753,6 +1770,7 @@ def _builds_member(text: str, graph: str, members: set[str]) -> bool:
     return any(m in text for m in members)
 
 
+@functools.lru_cache(maxsize=None)
 def native_need() -> dict[tuple[str, str], dict[str, str]]:
     """(workflow, job) -> {package -> the evidence that the job needs it}.
 
@@ -1761,7 +1779,12 @@ def native_need() -> dict[tuple[str, str], dict[str, str]]:
     job needs none of them. Derived from the resolved graphs and from what the
     job runs, never from a list of jobs.
     """
-    probed_graphs = probed_by_graph()
+    probes = [
+        (graph, module, crates, pkg, members_reaching(crates, graph))
+        for graph, modules in sorted(probed_by_graph().items())
+        for module, crates in sorted(modules.items())
+        if (pkg := MODULE_APT.get(module)) is not None
+    ]
     workflows = sorted(WORKFLOWS.glob("*.yml"))
     need: dict[tuple[str, str], dict[str, str]] = {}
     for wf in workflows:
@@ -1769,16 +1792,11 @@ def native_need() -> dict[tuple[str, str], dict[str, str]]:
         for job in sorted(linux_jobs(wf)):
             text = reach.get(job, "")
             row: dict[str, str] = {}
-            for graph, modules in sorted(probed_graphs.items()):
-                for module, crates in sorted(modules.items()):
-                    pkg = MODULE_APT.get(module)
-                    if pkg is None:
-                        continue
-                    members = members_reaching(crates, graph)
-                    if _builds_member(text, graph, members):
-                        why = f"builds a member of `{graph}` reaching {'/'.join(sorted(crates))}"
-                        row.setdefault(pkg, why)
-                        row.setdefault(PKG_CONFIG_TOOL, f"the tool the `{module}` probe runs ({why})")
+            for graph, module, crates, pkg, members in probes:
+                if _builds_member(text, graph, members):
+                    why = f"builds a member of `{graph}` reaching {'/'.join(sorted(crates))}"
+                    row.setdefault(pkg, why)
+                    row.setdefault(PKG_CONFIG_TOOL, f"the tool the `{module}` probe runs ({why})")
             need[(wf.name, job)] = row
     return need
 
@@ -1912,7 +1930,7 @@ COMPILE_VERB = re.compile(
 
 # What reaches a bindgen consumer without naming a crate.
 SCE_OR_XTASK_REACH = re.compile(
-    r"build-sce\.sh|sce_codegen_ensure|--manifest-path\s+xtask/Cargo\.toml"
+    r"build-sce\.sh|sce_codegen_(?:ensure|take)|--manifest-path\s+xtask/Cargo\.toml"
 )
 
 
@@ -2312,6 +2330,7 @@ def selftest() -> int:
     if any(m in ran for m in ("wz-said", "wz-noted", "wz-echo")) or not all(
             m in ran for m in ("wz-argv", "wz-cmd")):
         failures.append(f"a Python file's members read as {ran!r}")
+    failures += _selftest_reach()
     failures += _selftest_recorder()
     if failures:
         for f in failures:
@@ -2323,6 +2342,40 @@ def selftest() -> int:
           "the measurement's cargo lets only an exempt script compile; a Python file "
           "reaches the scripts it runs, not those its prose names")
     return 0
+
+
+def _selftest_reach() -> list[str]:
+    """Two jobs that run one script each hold what it and what it names run, and it is read once."""
+    import tempfile
+    from unittest import mock
+
+    read: list[str] = []
+
+    def reads(name: str, source: str) -> str:
+        read.append(name)
+        return run_text_was(name, source)
+
+    run_text_was = run_text
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "scripts" / "lib").mkdir(parents=True)
+        (root / "scripts" / "one.sh").write_text("bash scripts/lib/two.sh\nbash scripts/gone.sh\n")
+        (root / "scripts" / "lib" / "two.sh").write_text("echo two-ran\n")
+        workflow = root / "w.yml"
+        workflow.write_text("jobs:\n  a:\n    - run: bash scripts/one.sh\n  b:\n    - run: bash scripts/one.sh\n"
+                            "  c:\n    - run: echo alone\n")
+        script_run.cache_clear()
+        try:
+            with mock.patch.dict(globals(), ROOT=root, run_text=reads):
+                got = job_reachable_text(workflow)
+        finally:
+            script_run.cache_clear()
+    failures = []
+    if [j for j, text in sorted(got.items()) if "two-ran" in text] != ["a", "b"]:
+        failures.append(f"the jobs that reach a script through another read as {got!r}")
+    if sorted(read) != ["lib/two.sh", "one.sh"]:
+        failures.append(f"the scripts two jobs reach were read as {read!r}, wanted each once")
+    return failures
 
 
 def _selftest_recorder() -> list[str]:

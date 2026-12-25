@@ -427,6 +427,7 @@ quic = [
     "secure-stream",
     "endpoint-metadata",
     "wz-session-core/link-wire-reports",
+    "wz-session-core/quic-tuning-keys",
 ]
 
 # The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, and wz's own
@@ -522,7 +523,7 @@ interest-answer = ["dep:wz-session-core", "wz-session-core/interest-future"]
 # drawn for the handshake, so a link is not accepted while the session's source is dry. Named
 # beside `session-unicast-accept` by a node whose acceptor mints its cookies (the facade's accepting
 # role, the cooperative engine's own build), and left out by the zenoh-pico preset's peer, whose
-# acceptor holds each accept and draws nothing for it.
+# acceptor holds each accept and mints nothing for it.
 accept-cookie = ["dep:wz-session-core", "wz-session-core/accept-cookie"]
 # A handshake message longer than a stream link's buffer read through, the extensions the session
 # does not run passed over as their bytes arrive (`wz_session_core::handshake_sieve`), as zenoh's
@@ -844,6 +845,7 @@ wz-platform = { path = "../wz-platform" }
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection", "tcp-mss-batch", "test-doors"] }
 # A program's time base the tests count the links' waits on, in every build of them.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-base"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

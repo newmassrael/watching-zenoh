@@ -1266,6 +1266,35 @@ all. The names of a policy's values are passed over a word at a time. A limit's 
 over the words. The expected gain is 1,200 of the second session's open call (E), which loses by 114
 (M) where the open returns before its links.
 
+#### 7.3.7 A stated policy judged alone, in place (OD-2)
+
+At `64b3542ba49` `zext_config_set_policy` takes 1,525 in each session's prepare, 1,529 in the build
+of several threads (M), to write one byte. It copied what the config states of its policies, stated
+the one in the copy, composed the whole of the copy as the open does and moved it back:
+
+| what the call held | instructions there (M) | after |
+|---|---:|---|
+| `ValueNames::place_of` | 277 | stays: the value's name found |
+| `compose_snapshots` | 273 | goes |
+| the check of UTF-8 | 225 | goes: bytes are compared with bytes |
+| copies | 202 | go |
+| the statements of the document cloned | 183 | goes |
+| `PolicyEntry::place_by` | 172 | stays: the policy's name found |
+
+The composition selects each policy by that policy's row alone: whether a stage after the build
+decides it, and whether the build's domain has the value. No statement changes what is said of
+another, and every door keeps what composes, so the composition said again what the last door had
+said of all the rest. `PolicySet::admit` asks the two questions of the one row before it writes, so
+a refusal has nothing to put back and the config stays as it was byte for byte.
+
+A profile states limits as well, which the key ids of a document are counted against, so
+`zext_config_set_profile` still composes; it does so where the statements lie, and puts back the
+profile that was named, one word.
+
+One answer moves: a policy that is no UTF-8 beside a null value is `Z_ERR_NULL`, where the policy
+was judged first and answered `Z_ERR_CONFIG_INVALID_VALUE`. The expected gain is 880 of the call (E),
+in the prepare of every session.
+
 ### 7.4 The rest of the cell, by owner
 
 | Item | Bytes | Owner, structure |

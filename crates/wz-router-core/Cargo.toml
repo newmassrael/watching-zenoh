@@ -79,6 +79,8 @@ gossip = [
     "dep:wz-codecs",
     "wz-session-core/alloc",
     "wz-session-core/codec-linkstate",
+    # The Final a gateway answers a question behind its list with (`handled_lists`).
+    "wz-session-core/codec-declare",
     # The parts and the sink a table of rows writes its lists with (`gossip::rows`).
     "dep:sce-forge-runtime",
 ]
@@ -316,6 +318,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "session-unicast-open",
     "transport-tx-lend",
 ] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

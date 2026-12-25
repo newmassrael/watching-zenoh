@@ -1392,12 +1392,14 @@ impl Default for HandshakeStrayMessage {
 /// empty value), and holds what it negotiated on its own side until the OpenSyn, so a peer
 /// that echoes no cookie can open. `unchecked` is zenoh-pico's: it sends and holds as
 /// `fixed` does and admits the OpenSyn of the accept it holds whatever cookie that OpenSyn
-/// carries. A held accept is one handshake in flight, so it is bounded by the bound on
-/// accepts in their handshake and is let go when the OpenAck goes out or the accept times
-/// out; under either held value an OpenSyn with no accept held opens nothing. Under `fixed`
-/// the cookie binds nothing to the handshake: a peer that knows the value can open, as one
-/// that echoes the cookie can under `stateless`, and under `unchecked` any peer whose
-/// InitSyn was answered can.
+/// carries. `drawn` sends eight bytes drawn for the link from the session's entropy source,
+/// holds as `fixed` does, and admits an OpenSyn only when its cookie is exactly those
+/// bytes; where the source gives none, no OpenSyn is admitted. A held accept is one
+/// handshake in flight, so it is bounded by the bound on accepts in their handshake and is
+/// let go when the OpenAck goes out or the accept times out; under every held value an
+/// OpenSyn with no accept held opens nothing. Under `fixed` the cookie binds nothing to the
+/// handshake: a peer that knows the value can open, as one that echoes the cookie can under
+/// `stateless`, and under `unchecked` any peer whose InitSyn was answered can.
 /// Upstream: Puts what an acceptor negotiated into its InitAck cookie, sealed and bound to
 /// the handshake, keeps nothing of the accept until the OpenSyn, and admits an OpenSyn only
 /// when it echoes that cookie.
@@ -1409,6 +1411,8 @@ pub enum HandshakeCookie {
     Fixed,
     /// `unchecked`.
     Unchecked,
+    /// `drawn`.
+    Drawn,
 }
 
 impl HandshakeCookie {
@@ -1418,15 +1422,16 @@ impl HandshakeCookie {
             Self::Stateless => "stateless",
             Self::Fixed => "fixed",
             Self::Unchecked => "unchecked",
+            Self::Drawn => "drawn",
         }
     }
 
-    const CHOICES: [&str; 3] = ["stateless", "fixed", "unchecked"];
-    const ALL: [Self; 3] = [Self::Stateless, Self::Fixed, Self::Unchecked];
+    const CHOICES: [&str; 4] = ["stateless", "fixed", "unchecked", "drawn"];
+    const ALL: [Self; 4] = [Self::Stateless, Self::Fixed, Self::Unchecked, Self::Drawn];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_HANDSHAKE_COOKIE");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Unchecked)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Drawn)
     }
 }
 
@@ -2718,23 +2723,23 @@ impl Default for DeclaredKeyRetire {
 }
 
 /// `retraction-naming`: What a session's retraction of a subscriber, a queryable or a
-/// liveliness token names beside the entity's id. `none` is zenoh's: no key, beside an
-/// empty key for a subscriber and a queryable and the id alone for a token. `declared`, as
-/// zenoh-pico, names the key as the declaring library names the entity's own key: the id of
-/// the key expression declared for it and the rest of the key, or the whole key where none
-/// was declared; an entity that library retracts by its id alone, as zenoh-pico does a
-/// client's subscribers and queryables, is retracted so. `package` names what the package's
-/// crate the build links answers for the entity's kind (CONFIG_WZ_PACKAGE_SLOT, the item
-/// RETRACTION_NAME): no key, the key as `declared` names it, or the whole key as one text,
-/// which a peer reads without the declaration. Every peer finds the entity by its id under
-/// each value, and a key that cannot be composed within the bound of a key goes by the id
-/// alone. The retraction of a key expression and the end of an Interest carry no key under
-/// any value. A session opens at the value its document or profile states, else at the
-/// build's; a build that keeps one value has no other.
-/// Upstream: Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @
-/// `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id
-/// beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @
-/// `wire_expr: WireExpr::empty(),`).
+/// liveliness token names beside the entity's id. `none` is zenoh's: no key, the id alone.
+/// `declared`, as zenoh-pico, names the key as the declaring library names the entity's own
+/// key: the id of the key expression declared for it and the rest of the key, or the whole
+/// key where none was declared; an entity that library retracts by its id alone, as
+/// zenoh-pico does a client's subscribers and queryables, is retracted so. `package` names
+/// what the package's crate the build links answers for the entity's kind
+/// (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the key as `declared` names
+/// it, or the whole key as one text, which a peer reads without the declaration. Every peer
+/// finds the entity by its id under each value, and a key that cannot be composed within
+/// the bound of a key goes by the id alone. The retraction of a key expression and the end
+/// of an Interest carry no key under any value. A session opens at the value its document
+/// or profile states, else at the build's; a build that keeps one value has no other.
+/// Upstream: Names no key when a session's subscriber, queryable or liveliness token goes
+/// (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `ext_wire_expr: WireExprType::null(),`):
+/// a subscriber's retraction is its id alone (`commons/zenoh-codec/src/network/declare.rs`
+/// @ `if !ext_wire_expr.is_null() {`), and the codec writes the key extension of a
+/// queryable's and a token's all the same, empty, which every peer reads as no key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetractionNaming {
     /// `none`.
@@ -4090,10 +4095,12 @@ pub struct SessionPolicy {
     /// last holder lets go of it (`zenoh/src/api/session.rs` @
     /// `body: DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id: expr_id }),`).
     declared_key_retire: DeclaredKeyRetireBound,
-    /// `retraction-naming`. Upstream: Retracts a liveliness token by its id alone
-    /// (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`), and a
-    /// subscriber and a queryable by the id beside an empty key, which every peer reads as
-    /// no key (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`).
+    /// `retraction-naming`. Upstream: Names no key when a session's subscriber, queryable
+    /// or liveliness token goes (`zenoh/src/net/routing/hat/client/pubsub.rs` @
+    /// `ext_wire_expr: WireExprType::null(),`): a subscriber's retraction is its id alone
+    /// (`commons/zenoh-codec/src/network/declare.rs` @ `if !ext_wire_expr.is_null() {`),
+    /// and the codec writes the key extension of a queryable's and a token's all the same,
+    /// empty, which every peer reads as no key.
     retraction_naming: RetractionNamingBound,
     /// `entity-key-declaration`. Upstream: Declares a subscriber's and a queryable's key up
     /// to its first wild chunk and announces the entity on that declaration
@@ -10191,14 +10198,15 @@ type HandshakeCookieBound = Bound<HandshakeCookie, { HandshakeCookie::HELD }>;
 
 impl PolicyValue for HandshakeCookie {
     const POLICY: &'static str = "handshake-cookie";
-    const ALL: &'static [Self] = &[Self::Stateless, Self::Fixed, Self::Unchecked];
-    const IDS: &'static [&'static str] = &["stateless", "fixed", "unchecked"];
-    const NAMES: &'static str = "handshake-cookie\0stateless\0fixed\0unchecked";
+    const ALL: &'static [Self] = &[Self::Stateless, Self::Fixed, Self::Unchecked, Self::Drawn];
+    const IDS: &'static [&'static str] = &["stateless", "fixed", "unchecked", "drawn"];
+    const NAMES: &'static str = "handshake-cookie\0stateless\0fixed\0unchecked\0drawn";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_STATELESS"),
             option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_FIXED"),
             option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_UNCHECKED"),
+            option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_DRAWN"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
@@ -10215,7 +10223,7 @@ impl PolicyValue for HandshakeCookie {
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Unchecked,
+        None => Self::Drawn,
     };
     const SCOPE: Scope = Scope::Link;
     const BINDING: Binding = Binding::Open;
@@ -18144,7 +18152,7 @@ impl CloseTellsPeers {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_CLOSE_TELLS_PEERS");
-        policy_bool(stated, false)
+        policy_bool(stated, true)
     }
 }
 
@@ -18175,18 +18183,17 @@ impl PolicyValue for CloseTellsPeers {
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
     const NAMES: &'static str = "close-tells-peers\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+    const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_OFF"),
             option_env!("WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
-        cfg!(feature = "carries-close-tells-peers"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -18199,20 +18206,6 @@ impl PolicyValue for CloseTellsPeers {
     }
 }
 
-impl CloseTellsPeers {
-    /// The domain the build states of `close-tells-peers`, read as though it carried
-    /// `carries-close-tells-peers`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, which runs none of that code, alone.
-    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-    );
-}
-
 const _: () = assert!(
     CloseTellsPeers::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -18223,7 +18216,6 @@ const _: () = assert!(
     "the default of close-tells-peers is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
-#[cfg(feature = "carries-close-tells-peers")]
 impl PolicyField for CloseTellsPeers {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::CloseTellsPeers);
 
@@ -19535,7 +19527,7 @@ impl PolicyField for KeepAlivePace {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 55] = [
+const CARRIED: [bool; 54] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19587,7 +19579,6 @@ const CARRIED: [bool; 55] = [
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
-    cfg!(feature = "carries-close-tells-peers"),
     cfg!(feature = "carries-initial-final-every-peer-link"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-keep-alive-after-send"),
@@ -19770,7 +19761,6 @@ pub enum SnapshotField {
     DeclaredKeyRetire,
     RetractionNaming,
     EntityKeyDeclaration,
-    #[cfg(feature = "carries-close-tells-peers")]
     CloseTellsPeers,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink,
@@ -19966,7 +19956,6 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(DeclaredKeyRetire, declared_key_retire),
     field_held!(RetractionNaming, retraction_naming),
     field_held!(EntityKeyDeclaration, entity_key_declaration),
-    #[cfg(feature = "carries-close-tells-peers")]
     field_held!(CloseTellsPeers, close_tells_peers),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     field_held!(InitialFinalEveryPeerLink, initial_final_every_peer_link),
@@ -20147,7 +20136,6 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     DeclaredKeyRetire::NAMES,
     RetractionNaming::NAMES,
     EntityKeyDeclaration::NAMES,
-    #[cfg(feature = "carries-close-tells-peers")]
     CloseTellsPeers::NAMES,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink::NAMES,
@@ -20180,7 +20168,7 @@ const POLICY_NAME_ENDS: [u16; POLICY_COUNT] = joined_names::ends_of(&NAME_PARTS)
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 67 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 68 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -20344,7 +20332,6 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DeclaredKeyRetire>(),
     PolicyEntry::of::<RetractionNaming>(),
     PolicyEntry::of::<EntityKeyDeclaration>(),
-    #[cfg(feature = "carries-close-tells-peers")]
     PolicyEntry::of::<CloseTellsPeers>(),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     PolicyEntry::of::<InitialFinalEveryPeerLink>(),
@@ -20545,7 +20532,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("query-unanswerable-final", "none"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
-        Statement::new("handshake-cookie", "unchecked"),
+        Statement::new("handshake-cookie", "drawn"),
         Statement::new("key-wire-form", "declared"),
         #[cfg(feature = "carries-declaration-sync-lose-link")]
         Statement::new("declaration-sync-timeout", "give-up-interest"),
@@ -20650,8 +20637,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("declared-key-retire", "at-undeclare"),
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
-        #[cfg(feature = "carries-close-tells-peers")]
-        Statement::new("close-tells-peers", "off"),
+        Statement::new("close-tells-peers", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "zero"),
@@ -20669,7 +20655,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 61 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 62 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -20728,7 +20714,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("query-unanswerable-final", "none"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
-        Statement::new("handshake-cookie", "unchecked"),
+        Statement::new("handshake-cookie", "drawn"),
         Statement::new("key-wire-form", "declared"),
         #[cfg(feature = "carries-declaration-sync-lose-link")]
         Statement::new("declaration-sync-timeout", "give-up-interest"),
@@ -20833,7 +20819,6 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("declared-key-retire", "at-close"),
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
-        #[cfg(feature = "carries-close-tells-peers")]
         Statement::new("close-tells-peers", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "on"),
@@ -20852,7 +20837,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 61 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 62 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
@@ -21073,7 +21058,7 @@ const OWN_ZENOH_PICO: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "handshake-cookie",
-        "unchecked",
+        "drawn",
         <HandshakeCookie as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21398,7 +21383,7 @@ const OWN_ZENOH_PICO: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "close-tells-peers",
-        "off",
+        "on",
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21516,7 +21501,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("query-unanswerable-final", "none"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
-        Statement::new("handshake-cookie", "unchecked"),
+        Statement::new("handshake-cookie", "drawn"),
         Statement::new("key-wire-form", "declared"),
         Statement::new("declaration-sync-timeout", "give-up-interest"),
         Statement::new("key-declaration-demand", "every-link"),
@@ -21578,7 +21563,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("declared-key-retire", "at-undeclare"),
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
-        Statement::new("close-tells-peers", "off"),
+        Statement::new("close-tells-peers", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "zero"),
         Statement::new("initial-push-remote", "any-role"),
@@ -22133,7 +22118,7 @@ const OWN_ZENOH_C: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "close-tells-peers",
-        "off",
+        "on",
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -22313,7 +22298,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("declared-key-retire", "at-undeclare"),
         Statement::new("retraction-naming", "none"),
         Statement::new("entity-key-declaration", "zenoh"),
-        Statement::new("close-tells-peers", "off"),
+        Statement::new("close-tells-peers", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "none"),
         Statement::new("initial-push-remote", "north-bound-peer"),
@@ -22868,7 +22853,7 @@ const OWN_ZENOH: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "close-tells-peers",
-        "off",
+        "on",
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -23048,7 +23033,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("declared-key-retire", "at-undeclare"),
         Statement::new("retraction-naming", "none"),
         Statement::new("entity-key-declaration", "zenoh"),
-        Statement::new("close-tells-peers", "off"),
+        Statement::new("close-tells-peers", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "none"),
         Statement::new("initial-push-remote", "north-bound-peer"),

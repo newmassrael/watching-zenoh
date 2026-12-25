@@ -6680,6 +6680,33 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: FIELD_VALUES_R7_CARRIES,
     },
+    // Revision 9: WHAT A CEILING TOOK IS SAID. `window` says how many of its rows
+    // the handle no longer holds (`rows_trimmed`), whose records are not written,
+    // and a piece says whether the front its message misses may have gone with
+    // rows or payloads taken before the walk read them (`front_trimmed`, in
+    // `segment` and in `transfer_message`). Two keys arrive; nothing retires.
+    DocumentShape {
+        document: FIELD_VALUES,
+        revision: 9,
+        keys: FIELD_VALUES_R9_KEYS,
+        retiring: &[],
+        families: FIELD_VALUES_R7_FAMILIES,
+        planes: &[],
+        carries: FIELD_VALUES_R7_CARRIES,
+    },
+    // Revision 10: `window.continued` says whether the call went on with a walk an
+    // earlier one left, or began one over the messages held: what tells a reader
+    // that the memory it was going on with was given up to another asker. One key
+    // arrives; nothing retires.
+    DocumentShape {
+        document: FIELD_VALUES,
+        revision: 10,
+        keys: FIELD_VALUES_R10_KEYS,
+        retiring: &[],
+        families: FIELD_VALUES_R7_FAMILIES,
+        planes: &[],
+        carries: FIELD_VALUES_R7_CARRIES,
+    },
     // A ZONE THAT CHANGES ITS CLOCK JOINS THE LANGUAGE, and no key moves on
     // either document.
     //
@@ -14536,6 +14563,111 @@ pub const FIELD_VALUES_R4_CARRIES: &[KeyCarries] = &[
         key: "unjoined",
         shape: CarriesShape::Passenger,
     },
+];
+
+/// The keys the `field_values` document carries at revision 10: revision 9's PLUS
+/// whether the walk went on from an earlier call's.
+pub const FIELD_VALUES_R10_KEYS: &[&str] = &[
+    "after_seq",
+    "chosen_by",
+    "continued",
+    "cut",
+    "declared",
+    "document",
+    "encoding_schema",
+    "ended_transfers",
+    "enum_number",
+    "evicted",
+    "fault",
+    "front_trimmed",
+    "id",
+    "joined",
+    "keyexpr",
+    "keyexpr_source",
+    "missing_ranges",
+    "name",
+    "path",
+    "paths",
+    "place",
+    "profile",
+    "protocol",
+    "received_bytes",
+    "record",
+    "records",
+    "revision",
+    "rows_trimmed",
+    "schema",
+    "segment",
+    "seq",
+    "state",
+    "target",
+    "target_cause",
+    "target_keyexpr",
+    "through_seq",
+    "time_ns",
+    "transfer",
+    "transfer_message",
+    "type",
+    "type_hash",
+    "typed",
+    "typed_value",
+    "unjoined",
+    "values",
+    "whole_bytes",
+    "why",
+    "window",
+];
+
+/// The keys the `field_values` document carries at revision 9: revision 8's PLUS
+/// what a ceiling took before the reader had it.
+pub const FIELD_VALUES_R9_KEYS: &[&str] = &[
+    "after_seq",
+    "chosen_by",
+    "cut",
+    "declared",
+    "document",
+    "encoding_schema",
+    "ended_transfers",
+    "enum_number",
+    "evicted",
+    "fault",
+    "front_trimmed",
+    "id",
+    "joined",
+    "keyexpr",
+    "keyexpr_source",
+    "missing_ranges",
+    "name",
+    "path",
+    "paths",
+    "place",
+    "profile",
+    "protocol",
+    "received_bytes",
+    "record",
+    "records",
+    "revision",
+    "rows_trimmed",
+    "schema",
+    "segment",
+    "seq",
+    "state",
+    "target",
+    "target_cause",
+    "target_keyexpr",
+    "through_seq",
+    "time_ns",
+    "transfer",
+    "transfer_message",
+    "type",
+    "type_hash",
+    "typed",
+    "typed_value",
+    "unjoined",
+    "values",
+    "whole_bytes",
+    "why",
+    "window",
 ];
 
 /// The keys the `field_values` document carries at revision 8: revision 7's PLUS
@@ -78726,7 +78858,9 @@ mod tests {
             // schema and the type hash.
             // To 7 when a body let go of was counted and named.
             // To 8 when a value read under a limit said whether it was cut.
-            (FIELD_VALUES, 8),
+            // To 9 when it said what a ceiling took before the reader had it.
+            // To 10 when it said whether the walk went on.
+            (FIELD_VALUES, 10),
             // The field document's rows without their trees; to 5 with the
             // field document's 64, to 6 with its 65, to 7 with its 66, to 8
             // with its 67, to 9 with its 69, to 10 with its 70, to 11 with its

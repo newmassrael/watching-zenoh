@@ -43,5 +43,8 @@ wz-session-core = { path = "../wz-session-core", default-features = false }
 # defaults and unification turns std back on for AP builds.
 sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime", default-features = false }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

@@ -88,6 +88,10 @@
 //! `DEP_WZ_CAPI_COOP_ENGINE_ROWS`. A feature of the dependent cannot say it, since Cargo unifies
 //! this crate's features across the graph and any crate in it can turn the table on.
 //!
+//! And, for the same reason, of whether a session is stepped by a read task (`threads`) or by the
+//! program, as the key `threads` (`DEP_WZ_CAPI_COOP_THREADS`): a library that is the drop-in for
+//! one of the two arms builds over an engine of that arm alone.
+//!
 //! It also states whether the session core answers a peer's Interest, as the cfg
 //! `wz_interest_answer` the engine's half of that answer reads. This crate's `interest-answer`
 //! asks the core for it, but Cargo unifies the core's features across the graph, so another crate
@@ -332,8 +336,8 @@ fn main() {
     if set("CARGO_FEATURE_HOST_PAGES") && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS")) {
         println!("cargo:rustc-cfg=wz_open_ahead");
     }
-    // Whether a session keeps the rows its open reserved its arena by, for its report of its memory
-    // (`memory-rows`).
+    // Whether a session keeps what the plan of its arena is read again from, for its report of its
+    // memory (`memory-rows`).
     println!("cargo:rustc-check-cfg=cfg(wz_rows_held)");
     if set("CARGO_FEATURE_MEMORY_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_held");
@@ -862,6 +866,7 @@ fn main() {
         "cargo:engine_rows={}",
         u8::from(set("CARGO_FEATURE_ENGINE_ROWS"))
     );
+    println!("cargo:threads={}", u8::from(set("CARGO_FEATURE_THREADS")));
     println!("cargo:rustc-check-cfg=cfg(wz_interest_answer)");
     println!("cargo:rerun-if-env-changed={INTEREST_ANSWER}");
     let interest_answer = std::env::var(INTEREST_ANSWER).is_ok_and(|answers| answers == "1");

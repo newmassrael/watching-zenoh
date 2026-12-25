@@ -308,7 +308,8 @@ from typing import Callable
 # The repository's reader of TOML for the floor interpreter, as round_descriptor.py reads it.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_tree import GitError, GitTree  # noqa: E402
-from wz_config import ZEXT_INCLUDE, read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
+from wz_config import ZEXT_INCLUDE  # noqa: E402
 import capi_c_wz_door_header  # noqa: E402  the reader of wz_capi_c.h's declared functions
 import shipped_names  # noqa: E402  the names no package library may hold
 from upstream_citation_anchor_gate import UPSTREAM_ROOTS  # noqa: E402  the directories of zenoh's sources
@@ -1267,13 +1268,19 @@ def notes_fs(root: Path, family: Family | None = None) -> list[str]:
     return found
 
 
+def told_documents_fs(root: Path, family: Family) -> list[str]:
+    """The files a filing reads beside the register (check 6b): the package headers of 'family', what its
+    package holds beside them and its baselines. No source is among them, so a filing is the same
+    whatever the bodies of the library say."""
+    return sorted({path.relative_to(root).as_posix() for directory, suffix in _documents(family)
+                   for path in (root / directory).rglob(f"*{suffix}") if path.is_file()})
+
+
 def documents_fs(root: Path, family: Family | None = None) -> list[str]:
-    """The files checks 6b to 6d read beside the register: the package headers of 'family', what its
-    package holds beside them, its baselines, the sources that may name a thread and those of its
-    library that define what a program calls."""
+    """The files checks 6b to 6d read beside the register: those a filing reads (told_documents_fs), the
+    sources that may name a thread and those of its library that define what a program calls."""
     family = family or PICO
-    found = [path for directory, suffix in _documents(family)
-             for path in (root / directory).rglob(f"*{suffix}") if path.is_file()]
+    found = [root / path for path in told_documents_fs(root, family)]
     found += [path for directory in family.thread_sources for path in (root / directory).glob("*/src/**/*.rs")
               if path.is_file() and any(word in path.read_text(encoding="utf-8", errors="replace")
                                         for word in THREAD_WORDS)]
@@ -1586,7 +1593,7 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
         return []
     added = [finding for family in families if (mine := [r for r in records if r["family"] == family.name])
              for finding in filing_findings(trees[family.name]["register"], mine, family,
-                                            {path: read(Path(path)) or "" for path in documents_fs(root, family)})]
+                                            {path: read(Path(path)) or "" for path in told_documents_fs(root, family)})]
     if added:
         raise Refusal("; ".join(added))
     writes: dict[Path, str] = {}

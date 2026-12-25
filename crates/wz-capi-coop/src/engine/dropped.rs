@@ -116,8 +116,8 @@ pub(super) fn tell_unasked<
     }
     let (request, what) = if let Some(end) = record.response_final() {
         (end.request_id, Dropped::RepliesEnd(end.request_id))
-    } else if let Some(reply) = record.response() {
-        (reply.request_id, Dropped::Reply(reply.request_id))
+    } else if let Some(request) = record.response_id() {
+        (request, Dropped::Reply(request))
     } else {
         return;
     };

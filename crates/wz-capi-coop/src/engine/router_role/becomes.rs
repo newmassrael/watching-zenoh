@@ -129,7 +129,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let mut held = self.live()?;
             let core = &mut held.0;
-            role = self.role_of(&core.engine, zid);
+            role = match core.engine.role_ahead.take() {
+                Some(made) => made,
+                None => self.role_of(&core.engine, zid),
+            };
             core.engine.hushed = true;
             // The router tells each face its own list as it takes it.
             #[cfg(feature = "gossip")]
@@ -191,7 +194,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         taken: &mut Vec<TakenFace<'_, L, C, Abi>>,
     ) {
         let router = &*role.router;
-        self.advertise_ports(router);
+        self.advertise_ports(role);
         taken.retain(|(face, handed)| {
             let held = CoopFace::of(face);
             if Self::refused_by(router, handed.id, &held) {
@@ -203,6 +206,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             router.go_on_from(handed.id, &handed.held);
             true
         });
+        for (_, handed) in taken.iter().filter(|(_, handed)| handed.held.waits) {
+            router.wait_for_gateways(handed.id);
+        }
         for (face, handed) in taken.iter() {
             RouterInbound::adopt(router, handed.id, &handed.said);
             face.routed().store(true, Ordering::Relaxed);

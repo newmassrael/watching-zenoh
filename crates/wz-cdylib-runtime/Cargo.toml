@@ -70,5 +70,8 @@ features = [
 [target.'cfg(all(windows, target_env = "msvc", panic = "abort"))'.dependencies]
 wz-msvc-runtime = { path = "../wz-msvc-runtime" }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

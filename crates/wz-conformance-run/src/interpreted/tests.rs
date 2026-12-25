@@ -10,8 +10,10 @@ use sce_rust_runtime::json;
 use sce_rust_runtime::test::{
     Instant, RecordingAdapter, SystemAdapter, TestCaseResult, TestCaseRun, TestLogEvent,
 };
+use wz_codegen_build::data_dir;
 use wz_conformance_lt::clock::instant_of;
 use wz_conformance_lt::stream_link::Closed;
+use wz_conformance_suite::expected;
 
 use crate::catalog::tests::{environment, pics};
 use crate::catalog::{cases, prepare};
@@ -25,175 +27,240 @@ mod router;
 use member::Member;
 use router::Router;
 
-/// What a made implementation, or its upper tester, does otherwise than the protocol says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fault {
-    /// It does as the protocol says.
-    None,
-    /// The same, in another way the protocol has: the lease in seconds.
-    LeaseInSeconds,
-    /// Its InitSyn is of a peer.
-    DialsAsPeer,
-    /// Its InitSyn is of another version.
-    OtherVersion,
-    /// Its InitSyn states sizes the PICS does not.
-    OtherSizes,
-    /// It dials and says nothing.
-    Silent,
-    /// It takes an OpenSyn of another cookie than its InitAck's.
-    TakesOtherCookie,
-    /// It sends a message of a session on a link that has none.
-    SpeaksUnopened,
-    /// Its cookie is the one a test case holds for another.
-    GivesHeldCookie,
-    /// It declares to an Interest what the Interest does not match, too.
-    DeclaresUnmatched,
+/// The faults, by name: a test case's file of `conformance/suite/ats/expected` names those the case
+/// is run over.
+macro_rules! faults {
+    ($($(#[$says:meta])+ $name:ident,)+) => {
+        /// What a made implementation, or its upper tester, does otherwise than the protocol says.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Fault {
+            /// It does as the protocol says.
+            None,
+            $($(#[$says])+ $name,)+
+        }
+
+        /// Each fault after its name, in the order of the names.
+        const FAULTS: &[(&str, Fault)] = &[$((stringify!($name), Fault::$name)),+];
+    };
+}
+
+faults! {
     /// It answers no Interest.
     AnswersNoInterest,
-    /// It sends a Push back on the face it came from.
-    RoutesBack,
-    /// It sends a Push on to a face that declared nothing the Push matches.
-    RoutesUnmatched,
-    /// It opens over an InitAck wider than its InitSyn.
-    TakesWider,
-    /// Its OpenSyn states a lease the PICS does not.
-    OtherLease,
-    /// Its OpenSyn gives back another cookie.
-    OtherCookie,
-    /// It refuses an optional extension it does not know.
-    RefusesOptional,
-    /// It steps over a mandatory extension it does not know.
-    TakesMandatory,
-    /// It makes no entity beside a session.
-    MakesNoEntity,
-    /// Its subscriber gets no sample.
-    GivesNoSample,
-    /// It takes a Frame of a sequence number it had.
-    TakesRepeated,
-    /// It takes no Frame of a smaller sequence number than the last.
-    NeverBeginsAgain,
-    /// It holds that sequence numbers of 8 bits begin again after 255.
-    CountsEveryBit,
-    /// It holds the sequence numbers of all its peer's channels for those of one.
-    SharesNumbers,
-    /// It rejoins the Fragments of all its peer's channels as those of one.
-    SharesFragments,
-    /// It rejoins what came of a message a Fragment of which is missing.
-    JoinsOverGap,
-    /// It ends the session over rejoined bytes that are no message.
-    EndsOverUnread,
-    /// It does so too, and does nothing a marker of a Fragment asks.
-    IgnoresMarkers,
-    /// It takes what it had of a message its peer gave up.
-    TakesGivenUp,
-    /// It leaves the last Fragment out of the message its Fragments carry.
-    CutsFragments,
-    /// It takes what the first write of a batch held for the whole batch.
-    TakesFirstWrite,
-    /// It gives the messages of a Frame from the last to the first.
-    GivesLastFirst,
-    /// It drops what it had of a message at its last Fragment.
-    DropsFragments,
-    /// A chunk `**` of its key expressions matches at least one chunk.
-    MatchesNotNone,
-    /// A chunk `**` of its key expressions ends them.
-    MatchesAnyEnd,
-    /// It names a key expression whole, which is as good as after a declared one.
-    NamesWhole,
-    /// It names a key expression after one it declared before its last.
-    NamesOneOfSeveral,
-    /// It names a key expression after one it did not declare.
-    NamesUndeclared,
-    /// It names another key expression than the user's.
-    NamesOther,
-    /// It confirms and sends nothing.
-    SendsNothing,
-    /// It sends another payload than the user's.
-    SendsOther,
-    /// Its puts carry no quality of service.
-    StatesNoQos,
-    /// Its puts carry the default priority.
-    StatesOtherQos,
-    /// It sends a message of its own beside a put that carries no quality of service.
-    SharesBatch,
-    /// It sends a message larger than its peer takes in one Frame.
-    IgnoresSize,
-    /// Its Fragments are larger than its peer takes.
-    WidensFragments,
-    /// It ends the Fragments of a message before the last of it.
-    EndsFragmentsEarly,
-    /// It does not hold what its peer declared.
-    LosesDeclared,
-    /// It indicates no query and no reply.
-    GivesNothing,
     /// It answers under another id than the Request's.
     AnswersOtherId,
     /// It answers one reply twice.
     AnswersTwice,
-    /// It ends a Request before it answers it.
-    EndsFirst,
-    /// It ends a Request twice.
-    EndsTwice,
-    /// It does not end a Request, or a get.
-    NeverEnds,
-    /// It indicates one sample, or one reply, twice.
-    GivesTwice,
+    /// It answers a Request that reaches none of its queryables before it ends it.
+    AnswersUnmatched,
     /// It sends its Close before the last put it was given.
     ClosesFirst,
-    /// It closes with the last put it was given not sent.
-    LosesLastPut,
-    /// It closes the session and sends no Close.
-    ClosesUnsaid,
     /// Its Close is of another reason than generic.
     ClosesOtherReason,
-    /// It sends a message after its Close.
-    SpeaksClosed,
-    /// It sends no KeepAlive.
-    KeepsNothing,
-    /// Its KeepAlive has a reserved bit set.
-    KeepsReserved,
+    /// It closes the session and sends no Close.
+    ClosesUnsaid,
+    /// It holds that sequence numbers of 8 bits begin again after 255.
+    CountsEveryBit,
     /// It counts a KeepAlive as a Frame.
     CountsKeepAlive,
-    /// It goes on with a session its peer closed.
-    KeepsSession,
-    /// It is done with a session its peer closed, and leaves the link.
-    LeavesLink,
+    /// It leaves the last Fragment out of the message its Fragments carry.
+    CutsFragments,
+    /// It declares every entity under two ids to a peer that did not ask, and undeclares both.
+    DeclaresTwice,
+    /// It declares every entity to a peer that did not ask, which it may.
+    DeclaresUnasked,
+    /// It declares to an Interest what the Interest does not match, too.
+    DeclaresUnmatched,
+    /// It declares each key expression whole and names it by its id alone, which is as good as
+    /// after a declared one.
+    DeclaresWhole,
+    /// Its InitSyn is of a peer.
+    DialsAsPeer,
+    /// It takes nothing of the best-effort channel.
+    DropsBestEffort,
+    /// It indicates no reply that is an error.
+    DropsErrors,
+    /// It drops a Fragment marked as the first of its message where one before it is missing.
+    DropsFirstAfterGap,
+    /// It drops what it had of a message at its last Fragment.
+    DropsFragments,
+    /// It ends a Request before it answers it.
+    EndsFirst,
+    /// It ends the Fragments of a message before the last of it.
+    EndsFragmentsEarly,
+    /// It ends the session over rejoined bytes that are no message.
+    EndsOverUnread,
+    /// It ends a Request twice.
+    EndsTwice,
     /// It answers a Close with none, which it need not.
     EndsUnsaid,
-    /// It names an undeclared subscriber by no key expression, which it need not.
-    UndeclaresById,
-    /// It names an undeclared subscriber by the key expression that names no key.
-    UndeclaresEmptyKey,
-    /// It undeclares another subscriber than its user did.
-    UndeclaresOther,
-    /// It undeclares a subscriber with the key expression of another.
-    UndeclaresOtherKey,
-    /// It undeclares a subscriber and does not say so.
-    UndeclaresUnsaid,
-    /// It undeclares every subscriber it has.
-    UndeclaresAll,
-    /// It gives every subscriber the id of its first.
-    RepeatsId,
+    /// It indicates a reply that is an error as one that is a sample.
+    GivesErrorAsSample,
+    /// It gives every reply and every end to the first of its gets that has not ended.
+    GivesFirstGet,
+    /// Its cookie is the one a test case holds for another.
+    GivesHeldCookie,
+    /// It gives the messages of a Frame from the last to the first.
+    GivesLastFirst,
+    /// Its subscriber gets no sample.
+    GivesNoSample,
+    /// It indicates no query and no reply.
+    GivesNothing,
+    /// It indicates one sample, or one reply, twice.
+    GivesTwice,
+    /// It indicates a query that none of its queryables matches.
+    GivesUnmatched,
+    /// It ends the session over rejoined bytes that are no message, and does nothing a marker of a
+    /// Fragment asks.
+    IgnoresMarkers,
+    /// It sends a message larger than its peer takes in one Frame.
+    IgnoresSize,
+    /// It rejoins what came of a message a Fragment of which is missing.
+    JoinsOverGap,
+    /// It keeps a link with Frames of its own, and sends no KeepAlive.
+    KeepsByFrames,
+    /// It sends a KeepAlive before its Join.
+    KeepsFirst,
+    /// It sends no KeepAlive.
+    KeepsNothing,
+    /// It keeps the last link it took, and no other.
+    KeepsOneLink,
+    /// Its KeepAlive has a reserved bit set.
+    KeepsReserved,
+    /// It goes on with a session its peer closed.
+    KeepsSession,
     /// It goes on with a subscriber that was undeclared.
     KeepsUndeclared,
+    /// It states its lease in seconds, which the protocol has as well.
+    LeaseInSeconds,
+    /// It leaves what follows a KeepAlive in its batch.
+    LeavesAfterKeepAlive,
+    /// It is done with a session its peer closed, and leaves the link.
+    LeavesLink,
+    /// It does not hold what its peer declared.
+    LosesDeclared,
+    /// It closes with the last put it was given not sent.
+    LosesLastPut,
+    /// It does not hold the key expressions it declared itself.
+    LosesNamed,
+    /// The upper tester could not hold what it observed.
+    LosesObservations,
+    /// It makes no entity beside a session.
+    MakesNoEntity,
+    /// A chunk `**` of its key expressions ends them.
+    MatchesAnyEnd,
+    /// A chunk `**` of its key expressions matches at least one chunk.
+    MatchesNotNone,
+    /// It names a key expression after one it declared before its last.
+    NamesOneOfSeveral,
+    /// It names another key expression than the user's.
+    NamesOther,
+    /// It names a key expression after one it did not declare.
+    NamesUndeclared,
+    /// It names a key expression whole, which is as good as after a declared one.
+    NamesWhole,
     /// It takes no undeclaration without a key expression.
     NeedsUndeclaredKey,
-    /// Its Join states no sizes, which is as good as the default ones.
-    StatesNoSizes,
-    /// Its Join states the next sequence numbers of its priorities, too.
-    StatesPriorities,
+    /// It takes no Frame of a smaller sequence number than the last.
+    NeverBeginsAgain,
+    /// It does not end a Request, or a get.
+    NeverEnds,
+    /// The upper tester does not answer.
+    NoUpperTester,
+    /// Its first Frame is not of the sequence number its OpenSyn states.
+    NumbersFromOther,
+    /// It goes on after the largest sequence number of 8 bits.
+    NumbersPastLast,
+    /// Its OpenSyn states an initial sequence number past the largest of 8 bits.
+    OpensPastLast,
+    /// Its OpenSyn gives back another cookie.
+    OtherCookie,
+    /// Its OpenSyn states a lease the PICS does not.
+    OtherLease,
+    /// Its InitSyn states sizes the PICS does not.
+    OtherSizes,
+    /// Its InitSyn is of another version.
+    OtherVersion,
     /// A next sequence number of its Join is past the resolution.
     PassesResolution,
     /// The next sequence number of a priority of its Join is past the resolution.
     PriorityPassesResolution,
-    /// It sends a KeepAlive before its Join.
-    KeepsFirst,
+    /// It takes the first transport message of a batch and leaves the others.
+    ReadsFirstMessage,
+    /// It refuses an optional extension it does not know.
+    RefusesOptional,
+    /// It gives every entity the id of its first.
+    RepeatsId,
+    /// It gives every Frame the sequence number of its first.
+    RepeatsNumber,
+    /// It gives every Request the id of its first.
+    RepeatsRequestId,
+    /// It sends a Push back on the face it came from.
+    RoutesBack,
+    /// It sends a Push on to a face that declared nothing the Push matches.
+    RoutesUnmatched,
+    /// It confirms and sends nothing.
+    SendsNothing,
+    /// It sends another payload than the user's.
+    SendsOther,
+    /// It sends a message of its own beside a put that carries no quality of service.
+    SharesBatch,
+    /// It rejoins the Fragments of all its peer's channels as those of one.
+    SharesFragments,
+    /// It holds the sequence numbers of all its peer's channels for those of one.
+    SharesNumbers,
+    /// It dials and says nothing.
+    Silent,
+    /// It sends a message after its Close.
+    SpeaksClosed,
+    /// It sends a message of a session on a link that has none.
+    SpeaksUnopened,
+    /// Its puts carry no quality of service.
+    StatesNoQos,
+    /// Its Join states no sizes, which is as good as the default ones.
+    StatesNoSizes,
+    /// Its puts carry the default priority.
+    StatesOtherQos,
+    /// Its Join states the next sequence numbers of its priorities, too.
+    StatesPriorities,
     /// It takes the sender of any Join as a member.
     TakesAnyMember,
-    /// The upper tester could not hold what it observed.
-    LosesObservations,
-    /// The upper tester does not answer.
-    NoUpperTester,
+    /// It takes a Frame of every sequence number but the last one it took.
+    TakesBehind,
+    /// It takes what the first write of a batch held for the whole batch.
+    TakesFirstWrite,
+    /// It takes what it had of a message its peer gave up.
+    TakesGivenUp,
+    /// It takes a Frame half of the sequence numbers on from the last one.
+    TakesHalfOn,
+    /// It gives a reply that comes after the end of its get.
+    TakesLateReply,
+    /// It steps over a mandatory extension it does not know.
+    TakesMandatory,
+    /// It takes an OpenSyn of another cookie than its InitAck's.
+    TakesOtherCookie,
+    /// It takes no Frame more than a quarter of the sequence numbers on from the last one.
+    TakesQuarterOn,
+    /// It takes a Frame of a sequence number it had.
+    TakesRepeated,
+    /// It opens over an InitAck wider than its InitSyn.
+    TakesWider,
+    /// It undeclares every entity it has.
+    UndeclaresAll,
+    /// It names an undeclared entity by no key expression, which it need not.
+    UndeclaresById,
+    /// It names an undeclared entity by the key expression that names no key.
+    UndeclaresEmptyKey,
+    /// It undeclares another entity than its user did.
+    UndeclaresOther,
+    /// It undeclares an entity with the key expression of another.
+    UndeclaresOtherKey,
+    /// It undeclares an entity and does not say so.
+    UndeclaresUnsaid,
+    /// It undeclares an entity it had not declared to its peer.
+    UndeclaresUntold,
+    /// Its Fragments are larger than its peer takes.
+    WidensFragments,
 }
 
 /// A client of a pico-family build that dials when it is told to, or a peer of one that listens,
@@ -209,21 +276,25 @@ struct Implementation {
     handle: u8,
     /// Whether it listens, and the lower tester opens the session.
     listens: bool,
-    /// Its subscribers.
-    subscribers: Vec<Subscriber>,
-    /// The key expression of each subscriber it made before its peer opened the session.
-    before: Vec<String>,
-    /// The sequence number of the last Frame or Fragment it sent.
+    /// Its subscribers, queryables and tokens.
+    entities: Vec<Entity>,
+    /// The sequence number of the next Frame or Fragment it sends.
     numbered: u8,
+    /// The largest sequence number of its session.
+    largest: u64,
     /// The largest batch its peer takes.
     peer_takes: usize,
     /// The key expression its peer declared, after its id.
     declared: Option<(u8, String)>,
+    /// The key expressions it declared, each after its id.
+    named: Vec<(u8, String)>,
     /// The id of the Request of each query it indicated, after the handle of the query.
     queries: Vec<(u8, u8)>,
+    /// Its gets, in the order it made them.
+    gets: Vec<Get>,
     /// The sequence number of the last Frame or Fragment it took on each channel, the best-effort
     /// one and the reliable one.
-    taken: [u8; 2],
+    taken: [u64; 2],
     /// The bytes of the Fragments of a message that has not ended, on each channel.
     fragments: [Vec<u8>; 2],
     /// The key expression and the payload of the last put, not sent yet, of one that closes over it.
@@ -234,12 +305,26 @@ struct Implementation {
     closed: bool,
 }
 
-/// A subscriber of the made implementation.
-struct Subscriber {
+/// A subscriber, a queryable or a token of the made implementation.
+struct Entity {
     handle: u8,
+    /// The id of its declaration's kind, after which comes that of its undeclaration.
+    kind: u8,
     /// The id it declared it under.
     id: u8,
     key: String,
+}
+
+const SUBSCRIBER: u8 = 0x02;
+const QUERYABLE: u8 = 0x04;
+const TOKEN: u8 = 0x06;
+
+/// A get of the made implementation.
+struct Get {
+    handle: u8,
+    /// The first of the two bytes of its Request's id.
+    id: u8,
+    ended: bool,
 }
 
 const ZID: [u8; 4] = [1, 2, 3, 4];
@@ -305,12 +390,27 @@ impl Implementation {
         self.answers(now, "indication", &[&octets]);
     }
 
+    /// The sequence number of what it sends now, as its octets.
+    fn number(&mut self) -> Vec<u8> {
+        let number = self.numbered;
+        self.numbered = match self.fault {
+            Fault::RepeatsNumber => number,
+            Fault::NumbersPastLast => number + 1,
+            _ => (number + 1) & 0x7f,
+        };
+        match number {
+            0..0x80 => vec![number],
+            // Past the largest of 8 bits, as the integer it is.
+            _ => vec![number, 1],
+        }
+    }
+
     /// Sends `messages` in a Frame, or in Fragments where its peer takes no batch that large.
     fn frames(&mut self, now: Instant, messages: &[u8]) {
         let head = 2;
         if head + messages.len() <= self.peer_takes || self.fault == Fault::IgnoresSize {
-            self.numbered += 1;
-            return self.puts(now, &[&[0x25, self.numbered], messages].concat());
+            let number = self.number();
+            return self.puts(now, &[&[0x25], &number[..], messages].concat());
         }
         let wider = usize::from(self.fault == Fault::WidensFragments);
         let mut parts: Vec<&[u8]> = messages.chunks(self.peer_takes - head + wider).collect();
@@ -318,9 +418,9 @@ impl Implementation {
             parts.pop();
         }
         for (at, part) in parts.iter().enumerate() {
-            self.numbered += 1;
+            let number = self.number();
             let more = if at + 1 < parts.len() { 0x40 } else { 0 };
-            self.puts(now, &[&[0x26 | more, self.numbered], *part].concat());
+            self.puts(now, &[&[0x26 | more], &number[..], part].concat());
         }
     }
 
@@ -338,6 +438,10 @@ impl Implementation {
         let Some((before, _)) = key.split_once('/') else {
             return (0x20, of_text(0, key));
         };
+        let before = match self.fault {
+            Fault::DeclaresWhole => key,
+            _ => before,
+        };
         // One id for one text, whichever key expressions it named before.
         let id = before.as_bytes()[0] & 0x0f;
         let after = &key[before.len()..];
@@ -345,6 +449,10 @@ impl Implementation {
             return (0x20, of_text(0, key));
         }
         self.frames(now, &declares(id, before));
+        self.named.push((id, before.to_owned()));
+        if after.is_empty() {
+            return (0x40, vec![id]);
+        }
         let scope = match self.fault {
             Fault::NamesUndeclared => 0x10,
             Fault::NamesOneOfSeveral => {
@@ -465,22 +573,32 @@ impl Implementation {
         }
     }
 
-    /// Takes the Fragment `message` of the channel `channel`, which `follows` the last one there.
-    fn takes_fragment(&mut self, message: &[u8], channel: usize, follows: bool, now: Instant) {
+    /// Takes the Fragment of the header `header` and the channel `channel`, which `follows` the last
+    /// one there: `carried` is what stands after its sequence number.
+    fn takes_fragment(
+        &mut self,
+        header: u8,
+        carried: &[u8],
+        channel: usize,
+        follows: bool,
+        now: Instant,
+    ) {
         const MORE: u8 = 0x40;
         const EXTENDED: u8 = 0x80;
         const FIRST: u8 = 0x02;
         const DROP: u8 = 0x03;
-        let (marker, bytes) = match message[0] & EXTENDED {
-            0 => (None, &message[2..]),
-            _ => (Some(message[2]), &message[3..]),
+        let (marker, bytes) = match header & EXTENDED {
+            0 => (None, carried),
+            _ => (Some(carried[0]), &carried[1..]),
         };
         let channel = match self.fault {
             Fault::SharesFragments => 0,
             _ => channel,
         };
         let held = &mut self.fragments[channel];
-        if !follows && !held.is_empty() && self.fault != Fault::JoinsOverGap {
+        let starts = marker == Some(FIRST) && self.fault != Fault::IgnoresMarkers;
+        let judged = !starts || self.fault == Fault::DropsFirstAfterGap;
+        if !follows && !held.is_empty() && judged && self.fault != Fault::JoinsOverGap {
             return held.clear();
         }
         match marker {
@@ -496,7 +614,7 @@ impl Implementation {
             }
             Some(other) => panic!("{other} is no marker of a Fragment"),
         }
-        let ends = message[0] & MORE == 0;
+        let ends = header & MORE == 0;
         if !ends || self.fault != Fault::CutsFragments {
             held.extend_from_slice(bytes);
         }
@@ -506,15 +624,22 @@ impl Implementation {
         }
     }
 
-    /// Whether the sequence number `number` comes after `last`, as it holds: both are of one byte,
-    /// so what a wider resolution than 8 bits has beyond 127 is not seen here.
-    fn comes_after(&self, number: u8, last: u8) -> bool {
+    /// Whether the sequence number `number` comes after `last`, as it holds.
+    fn comes_after(&self, number: u64, last: u64) -> bool {
         let further = number.wrapping_sub(last);
+        let on = further & self.largest;
+        let half = self.largest / 2 + 1;
         match self.fault {
             Fault::TakesRepeated => true,
+            Fault::TakesBehind => on != 0,
             Fault::NeverBeginsAgain => number > last,
-            Fault::CountsEveryBit => (1..0x80).contains(&further),
-            _ => (1..0x40).contains(&(further & 0x7f)),
+            // What it holds for the largest number is the largest of one bit more.
+            Fault::CountsEveryBit => {
+                (1..=self.largest).contains(&(further & (self.largest << 1 | 1)))
+            }
+            Fault::TakesHalfOn => (1..=half).contains(&on),
+            Fault::TakesQuarterOn => (1..=half / 2).contains(&on),
+            _ => (1..half).contains(&on),
         }
     }
 
@@ -548,9 +673,9 @@ impl Implementation {
         let (keyexpr, of) = (text("keyexpr"), text("payload"));
         let (subscriber, kind) = (text("subscriber"), text("sample_kind"));
         let matching: Vec<u8> = self
-            .subscribers
+            .entities
             .iter()
-            .filter(|of| self.matches(&of.key, key))
+            .filter(|of| of.kind == SUBSCRIBER && self.matches(&of.key, key))
             .map(|of| of.handle)
             .collect();
         let key = text(key);
@@ -627,27 +752,24 @@ impl Implementation {
             }
         } else if holds("SUBSCRIBER_DECLARE") {
             let keyexpr = after("keyexpr").map(read_text).unwrap();
-            let made = self.makes(now, number);
-            let id = match self.fault {
-                Fault::RepeatsId => 1,
-                _ => u8::try_from(self.subscribers.len()).unwrap() + 1,
-            };
-            if self.listens {
-                self.before.push(keyexpr.clone());
-            } else if made && self.fault != Fault::SendsNothing {
-                let (flags, key) = self.names(now, &keyexpr);
-                self.frames(now, &[&[0x1e, 0x02 | flags, id], &key[..]].concat());
-            }
-            self.subscribers.push(Subscriber {
-                handle: self.handle,
-                id,
-                key: keyexpr,
-            });
+            self.declares(now, number, SUBSCRIBER, keyexpr);
+        } else if holds("QUERYABLE_DECLARE") {
+            let keyexpr = after("keyexpr").map(read_text).unwrap();
+            self.declares(now, number, QUERYABLE, keyexpr);
+        } else if holds("TOKEN_DECLARE") {
+            let keyexpr = after("keyexpr").map(read_text).unwrap();
+            self.declares(now, number, TOKEN, keyexpr);
+        } else if holds("KEYEXPR_DECLARE") {
+            self.makes(now, number);
         } else if holds("SUBSCRIBER_UNDECLARE") {
             self.undeclares(after("subscriber").unwrap()[0], now);
             self.confirms(now, number, 0);
-        } else if holds("QUERYABLE_DECLARE") {
-            self.makes(now, number);
+        } else if holds("QUERYABLE_UNDECLARE") {
+            self.undeclares(after("queryable").unwrap()[0], now);
+            self.confirms(now, number, 0);
+        } else if holds("TOKEN_UNDECLARE") {
+            self.undeclares(after("token").unwrap()[0], now);
+            self.confirms(now, number, 0);
         } else if holds("PUBLISHER_DECLARE") {
             if self.makes(now, number) {
                 // Its Interest, current and future, in the subscribers on the key expression.
@@ -700,20 +822,23 @@ impl Implementation {
         } else if holds("QUERY_END") {
             self.confirms(now, number, 0);
             let request = self.request_of(after("query").unwrap()[0]);
-            let ends = match (self.fault, request) {
-                (Fault::NeverEnds | Fault::EndsFirst, 5) => 0,
-                (Fault::EndsTwice, 5) => 2,
-                _ => 1,
-            };
-            for _ in 0..ends {
-                self.frames(now, &[0x1a, request]);
-            }
+            self.ends_request(now, request);
         } else if holds("GET") {
             let selector = after("selector").map(read_text).unwrap();
             if self.makes(now, number) && self.fault != Fault::SendsNothing {
                 let (flags, key) = self.names(now, &selector);
-                // An id of two bytes: 300.
-                let head = [0x1c | flags, 0xac, 0x02];
+                // Ids of two bytes, from 300 on.
+                let after = match self.fault {
+                    Fault::RepeatsRequestId => 0,
+                    _ => u8::try_from(self.gets.len()).unwrap(),
+                };
+                let id = 0xac + after;
+                self.gets.push(Get {
+                    handle: self.handle,
+                    id,
+                    ended: false,
+                });
+                let head = [0x1c | flags, id, 0x02];
                 self.frames(now, &[&head[..], &key, &[0x03]].concat());
             }
         } else if holds("reset") {
@@ -721,34 +846,93 @@ impl Implementation {
         }
     }
 
-    /// Undeclares the subscriber of the handle `handle`.
+    /// Declares an entity of the kind `kind` on `keyexpr`, which the command `number` asked for.
+    fn declares(&mut self, now: Instant, number: u8, kind: u8, keyexpr: String) {
+        let made = self.makes(now, number);
+        let id = match self.fault {
+            Fault::RepeatsId => 1,
+            _ => u8::try_from(self.entities.len()).unwrap() + 1,
+        };
+        if !self.listens && made && self.fault != Fault::SendsNothing {
+            self.tells(now, kind, id, &keyexpr);
+        }
+        self.entities.push(Entity {
+            handle: self.handle,
+            kind,
+            id,
+            key: keyexpr,
+        });
+    }
+
+    /// Sends the declaration of an entity.
+    fn tells(&mut self, now: Instant, kind: u8, id: u8, keyexpr: &str) {
+        let (flags, key) = self.names(now, keyexpr);
+        self.frames(now, &[&[0x1e, kind | flags, id], &key[..]].concat());
+    }
+
+    /// Whether it tells a peer that opened its session what it declared without being asked.
+    fn tells_unasked_too(&self) -> bool {
+        matches!(self.fault, Fault::DeclaresUnasked | Fault::DeclaresTwice)
+    }
+
+    /// Tells the peer that opened its session what it declared before.
+    fn tells_unasked(&mut self, now: Instant) {
+        if !self.tells_unasked_too() {
+            return;
+        }
+        let entities = self.entities.iter();
+        let told: Vec<_> = entities
+            .map(|of| (of.kind, of.id, of.key.clone()))
+            .collect();
+        for (kind, id, key) in told {
+            self.tells(now, kind, id, &key);
+            if self.fault == Fault::DeclaresTwice {
+                self.tells(now, kind, id + 0x10, &key);
+            }
+        }
+    }
+
+    /// Undeclares the entity of the handle `handle`.
     fn undeclares(&mut self, handle: u8, now: Instant) {
-        let its = |of: &Subscriber| of.handle == handle;
-        let at = self.subscribers.iter().position(its).expect("a subscriber");
-        let other = self.subscribers.iter().find(|of| !its(of));
-        let (its_id, its_key) = (self.subscribers[at].id, &self.subscribers[at].key);
+        let its = |of: &Entity| of.handle == handle;
+        let at = self.entities.iter().position(its).expect("an entity");
+        let other = self.entities.iter().find(|of| !its(of));
+        let (its_id, its_key) = (self.entities[at].id, &self.entities[at].key);
         let (id, key) = match (self.fault, other) {
             (Fault::UndeclaresOther, Some(other)) => (other.id, its_key),
             (Fault::UndeclaresOtherKey, Some(other)) => (its_id, &other.key),
             _ => (its_id, its_key),
         };
+        let undoes = self.entities[at].kind + 1;
         // The wire expression extension, whose body is the flag N, no scope and the text.
         let length = u8::try_from(key.len()).unwrap() + 2;
-        let keyed = [&[0x1e, 0x83, id, 0x5f, length, 0x01, 0], key.as_bytes()].concat();
-        let ids: Vec<u8> = self.subscribers.iter().map(|of| of.id).collect();
+        let keyed = [
+            &[0x1e, 0x80 | undoes, id, 0x5f, length, 0x01, 0],
+            key.as_bytes(),
+        ]
+        .concat();
+        let ids: Vec<u8> = self.entities.iter().map(|of| of.id).collect();
         if self.fault != Fault::KeepsUndeclared {
-            self.subscribers.remove(at);
+            self.entities.remove(at);
         }
         match self.fault {
+            Fault::UndeclaresUntold => self.frames(now, &[0x1e, undoes, id]),
+            // The peer that asked for nothing was told of nothing.
+            _ if self.listens && !self.tells_unasked_too() => {}
             Fault::UndeclaresUnsaid => {}
-            Fault::UndeclaresById => self.frames(now, &[0x1e, 0x03, id]),
+            Fault::UndeclaresById => self.frames(now, &[0x1e, undoes, id]),
+            Fault::DeclaresTwice => {
+                for id in [id, id + 0x10] {
+                    self.frames(now, &[0x1e, undoes, id]);
+                }
+            }
             // The flag M, no scope and no text.
             Fault::UndeclaresEmptyKey => {
-                self.frames(now, &[0x1e, 0x83, id, 0x5f, 0x02, 0x02, 0]);
+                self.frames(now, &[0x1e, 0x80 | undoes, id, 0x5f, 0x02, 0x02, 0]);
             }
             Fault::UndeclaresAll => {
                 for id in ids {
-                    self.frames(now, &[0x1e, 0x03, id]);
+                    self.frames(now, &[0x1e, undoes, id]);
                 }
             }
             _ => self.frames(now, &keyed),
@@ -773,20 +957,112 @@ impl Implementation {
         self.says("ac", now, Vec::new());
     }
 
+    /// Sends the ResponseFinal of the Request `request`.
+    fn ends_request(&mut self, now: Instant, request: u8) {
+        let ends = match (self.fault, request) {
+            (Fault::NeverEnds | Fault::EndsFirst, 5) => 0,
+            (Fault::EndsTwice, 5) => 2,
+            _ => 1,
+        };
+        for _ in 0..ends {
+            self.frames(now, &[0x1a, request]);
+        }
+    }
+
+    /// The key expression of the Request `message`, whose scope is of what it declared itself, as
+    /// the lower tester names none of its own in one. `None` for a scope it declared nothing under.
+    fn key_of_request(&self, message: &[u8]) -> Option<String> {
+        const NAMED: u8 = 0x20;
+        const SENDERS: u8 = 0x40;
+        assert_eq!(message[0] & SENDERS, 0, "a scope of the lower tester's");
+        let before = match message[2] {
+            0 => "",
+            _ if self.fault == Fault::LosesNamed => return None,
+            id => &self.named.iter().find(|(of, _)| *of == id)?.1,
+        };
+        let after = match message[0] & NAMED {
+            0 => "",
+            _ => std::str::from_utf8(&message[4..][..usize::from(message[3])]).unwrap(),
+        };
+        Some([before, after].concat())
+    }
+
+    /// The handle of the queryable a Request on `key` reaches.
+    fn reached(&self, key: &str) -> Option<u8> {
+        let mut queryables = self.entities.iter().filter(|of| of.kind == QUERYABLE);
+        let last = queryables.next_back()?;
+        let reaches = self.matches(&last.key, key) || self.fault == Fault::GivesUnmatched;
+        reaches.then_some(last.handle)
+    }
+
+    /// The handle of the get a Response is of whose Request's id starts with the byte `id`.
+    fn asked(&self, id: u8) -> Option<u8> {
+        let of = self.gets.iter().find(|get| match self.fault {
+            Fault::GivesFirstGet => !get.ended,
+            Fault::TakesLateReply => get.id == id,
+            _ => get.id == id && !get.ended,
+        });
+        of.map(|get| get.handle)
+    }
+
+    /// Takes the Response `message`, whose body is a Reply or an Err.
+    fn takes_response(&mut self, message: &[u8], now: Instant) {
+        const NAMED: u8 = 0x20;
+        const ERR: u8 = 0x05;
+        const REPLY: u8 = 0x04;
+        const PUT: u8 = 0x01;
+        assert_eq!(message[2], 0x02, "the id of a Request");
+        let Some(handle) = self.asked(message[1]) else {
+            return;
+        };
+        let (key, body) = match message[0] & NAMED {
+            0 => (None, &message[4..]),
+            _ => {
+                let (key, body) = message[5..].split_at(usize::from(message[4]));
+                (Some(String::from_utf8(key.to_vec()).unwrap()), body)
+            }
+        };
+        let (failed, payload) = match body {
+            [ERR, payload @ ..] => (self.fault != Fault::GivesErrorAsSample, payload),
+            [REPLY, PUT, payload @ ..] => (false, payload),
+            other => panic!("{other:?} is no body of a Response"),
+        };
+        if body[0] == ERR && self.fault == Fault::DropsErrors {
+            return;
+        }
+        let mut record = vec![0xa3 + u8::from(key.is_some())];
+        record.extend([text("get"), vec![handle]].concat());
+        if let Some(key) = key {
+            record.extend([text("keyexpr"), text(&key)].concat());
+        }
+        record.extend([text("payload"), vec![0x40 | payload[0]]].concat());
+        record.extend(&payload[1..]);
+        record.extend([text("is_error"), vec![0xf4 + u8::from(failed)]].concat());
+        self.indicates(now, "REPLY", &[&record]);
+        if self.fault == Fault::GivesTwice {
+            self.indicates(now, "REPLY", &[&record]);
+        }
+    }
+
     fn request_of(&self, query: u8) -> u8 {
         let of = self.queries.iter().find(|(handle, _)| *handle == query);
         of.expect("a query it indicated").1
     }
 
-    /// Answers the Interest `message`, current and future, in the subscribers on `a/**`.
+    /// Answers the Interest `message`, current and future, in the subscribers or the queryables on
+    /// `a/**`.
     fn answers_interest(&mut self, message: &[u8], now: Instant) {
         const CURRENT_AND_FUTURE: u8 = 0x79;
         const SUBSCRIBERS_ON_A_KEY: u8 = 0x32;
+        // With the key expressions, whose declarations `names` makes as it needs them.
+        const QUERYABLES_ON_A_KEY: u8 = 0x35;
         assert_eq!(message[0], CURRENT_AND_FUTURE);
-        assert_eq!(
-            message[2..],
-            [SUBSCRIBERS_ON_A_KEY, 0, 4, b'a', b'/', b'*', b'*']
-        );
+        assert_eq!(message[3..], [0, 4, b'a', b'/', b'*', b'*']);
+        let asked = match message[2] {
+            SUBSCRIBERS_ON_A_KEY => SUBSCRIBER,
+            QUERYABLES_ON_A_KEY => QUERYABLE,
+            other => panic!("{other} is no kind a case asks for"),
+        };
         if self.fault == Fault::SendsNothing {
             return;
         }
@@ -798,13 +1074,13 @@ impl Implementation {
         if self.fault == Fault::EndsFirst {
             self.frames(now, &ends);
         }
-        for (id, key) in (1..).zip(self.before.clone()) {
+        let entities = self.entities.iter().filter(|of| of.kind == asked);
+        let held: Vec<_> = entities.map(|of| (of.id, of.key.clone())).collect();
+        for (id, key) in held {
             if key.starts_with("a/") || self.fault == Fault::DeclaresUnmatched {
                 let (flags, key) = self.names(now, &key);
-                self.frames(
-                    now,
-                    &[&[0x3e, interest, 0x02 | flags, id], &key[..]].concat(),
-                );
+                let head = [0x3e, interest, asked | flags, id];
+                self.frames(now, &[&head[..], &key].concat());
             }
         }
         if !matches!(self.fault, Fault::EndsFirst | Fault::NeverEnds) {
@@ -817,6 +1093,7 @@ impl Implementation {
         const INIT_SYN: u8 = 0xc1;
         const OPEN_SYN: u8 = 0x42;
         const FRAME: u8 = 0x25;
+        const INTEREST: u8 = 0x19;
         let cookie = match self.fault {
             Fault::GivesHeldCookie => HELD_COOKIE,
             _ => &[7; COOKIE],
@@ -836,6 +1113,7 @@ impl Implementation {
                 assert_eq!(message[1..4], [100, 1, COOKIE as u8]);
                 if message[4..] == cookie[..] || self.fault == Fault::TakesOtherCookie {
                     self.puts(now, &[0x62, 0x0a, 0x05]);
+                    self.tells_unasked(now);
                 } else if self.fault == Fault::SpeaksUnopened {
                     self.puts(now, &[0x04]);
                 } else if self.fault != Fault::SendsNothing {
@@ -843,8 +1121,11 @@ impl Implementation {
                 }
             }
             FRAME => {
-                assert_eq!(message[1], 1, "the initial sequence number");
-                self.answers_interest(&message[2..], now);
+                assert!(matches!(message[1], 1 | 2), "from the initial number on");
+                match message[2] & 0x1f {
+                    INTEREST => self.answers_interest(&message[2..], now),
+                    _ => self.takes(&message[2..], now),
+                }
             }
             other => panic!("{other} is not sent to a node that listens"),
         }
@@ -856,7 +1137,7 @@ impl Implementation {
         const REQUEST: u8 = 0x1c;
         const RESPONSE: u8 = 0x1b;
         const RESPONSE_FINAL: u8 = 0x1a;
-        // The key of a Request or a Response, whose ids are of one byte and of two.
+        // The key of a Declare or a Request, whose id is of one byte.
         let key = |at: usize| {
             let (length, rest) = (usize::from(message[at + 1]), &message[at + 2..]);
             let key = String::from_utf8(rest[..length].to_vec()).unwrap();
@@ -869,46 +1150,79 @@ impl Implementation {
             DECLARE => {}
             REQUEST if self.fault == Fault::GivesNothing => {}
             REQUEST => {
+                let Some(key) = self.key_of_request(message) else {
+                    return self.ends_request(now, message[1]);
+                };
+                let Some(reached) = self.reached(&key) else {
+                    if self.fault == Fault::AnswersUnmatched {
+                        self.answers_request(now, message[1], &key, b"none");
+                    }
+                    return self.ends_request(now, message[1]);
+                };
                 self.handle += 1;
                 self.queries.push((self.handle, message[1]));
                 let (query, selector) = (text("query"), text("selector"));
-                let (queryable, key) = (text("queryable"), text(&key(2).0));
-                let handle = [self.handle];
+                let (queryable, key) = (text("queryable"), text(&key));
+                let (handle, of) = ([self.handle], [reached]);
                 let record: [&[u8]; 7] =
-                    [&[0xa3], &query, &handle, &selector, &key, &queryable, &[2]];
+                    [&[0xa3], &query, &handle, &selector, &key, &queryable, &of];
                 self.indicates(now, "QUERY", &record);
             }
             RESPONSE if self.fault == Fault::GivesNothing => {}
-            RESPONSE => {
-                assert_eq!(message[1..3], [0xac, 0x02], "the id of its Request");
-                let (key, body) = key(3);
-                assert_eq!(body[..2], [0x04, 0x01]);
-                let (get, keyexpr) = (text("get"), text("keyexpr"));
-                let (of, is_error) = (text("payload"), text("is_error"));
-                let (key, count) = (text(&key), [0x40 | body[2]]);
-                let record: [&[u8]; 10] = [
-                    &[0xa4],
-                    &get,
-                    &[2],
-                    &keyexpr,
-                    &key,
-                    &of,
-                    &count,
-                    &body[3..],
-                    &is_error,
-                    &[0xf4],
-                ];
-                self.indicates(now, "REPLY", &record);
-                if self.fault == Fault::GivesTwice {
-                    self.indicates(now, "REPLY", &record);
-                }
-            }
+            RESPONSE => self.takes_response(message, now),
             RESPONSE_FINAL if self.fault == Fault::NeverEnds => {}
             RESPONSE_FINAL => {
-                assert_eq!(message[1..], [0xac, 0x02], "the id of its Request");
-                self.indicates(now, "REPLY_END", &[&[0xa1], &text("get"), &[2]]);
+                assert_eq!(message[2..], [0x02], "the id of a Request");
+                if let Some(handle) = self.asked(message[1]) {
+                    let mut gets = self.gets.iter_mut();
+                    let get = gets.find(|get| get.handle == handle).unwrap();
+                    get.ended = true;
+                    self.indicates(now, "REPLY_END", &[&[0xa1], &text("get"), &[handle]]);
+                }
             }
             _ => self.takes_push(message, now),
+        }
+    }
+
+    /// The octets of the first transport message of `batch`, which stands before others only where it
+    /// is a KeepAlive or a Frame of Pushes.
+    fn length_of_message(batch: &[u8]) -> usize {
+        const KEEP_ALIVE: u8 = 0x04;
+        const FRAME: u8 = 0x05;
+        const PUSH: u8 = 0x1d;
+        if batch[0] == KEEP_ALIVE {
+            return 1;
+        }
+        if batch[0] & 0x1f != FRAME {
+            return batch.len();
+        }
+        let first = batch.len() - read_number(&batch[1..]).1.len();
+        let mut at = first;
+        while batch.get(at).is_some_and(|header| header & 0x1f == PUSH) {
+            at += Self::length_of_push(&batch[at..]);
+        }
+        if at == first {
+            batch.len()
+        } else {
+            at
+        }
+    }
+
+    fn receives_batch(&mut self, batch: &[u8], now: Instant) {
+        const KEEP_ALIVE: u8 = 0x04;
+        let mut rest = batch;
+        while !rest.is_empty() {
+            let (message, after) = rest.split_at(Self::length_of_message(rest));
+            self.receives(message, now);
+            let leaves = match self.fault {
+                Fault::ReadsFirstMessage => true,
+                Fault::LeavesAfterKeepAlive => message[0] == KEEP_ALIVE,
+                _ => false,
+            };
+            if leaves {
+                return;
+            }
+            rest = after;
         }
     }
 
@@ -943,7 +1257,8 @@ impl Implementation {
             _ if message[0] & 0x3f == OPEN_ACK => {
                 self.handle = 1;
                 // The lease is of one byte, and the first number is the one after `taken`.
-                self.taken = [message[2].wrapping_sub(1) & 0x7f; 2];
+                let (first, _) = read_number(&message[2..]);
+                self.taken = [first.wrapping_sub(1) & self.largest; 2];
                 self.confirms_made(now, 1, 1);
                 return match self.fault {
                     Fault::KeepsNothing => {}
@@ -954,19 +1269,21 @@ impl Implementation {
             of @ (FRAME | FRAGMENT) => {
                 let channel = match message[0] & RELIABLE {
                     _ if self.fault == Fault::SharesNumbers => 0,
+                    0 if self.fault == Fault::DropsBestEffort => return,
                     0 => 0,
                     _ => 1,
                 };
-                let last = std::mem::replace(&mut self.taken[channel], message[1]);
-                if !self.comes_after(message[1], last) {
+                let (number, carried) = read_number(&message[1..]);
+                let last = std::mem::replace(&mut self.taken[channel], number);
+                if !self.comes_after(number, last) {
                     self.taken[channel] = last;
                 } else if of == FRAGMENT {
-                    let follows = message[1] == (last + 1) & 0x7f;
-                    self.takes_fragment(message, channel, follows, now);
+                    let follows = number == (last + 1) & self.largest;
+                    self.takes_fragment(message[0], carried, channel, follows, now);
                 } else if self.first_write.is_some() {
-                    self.takes_two(&message[2..], now);
+                    self.takes_two(carried, now);
                 } else {
-                    self.takes(&message[2..], now);
+                    self.takes(carried, now);
                 }
                 return;
             }
@@ -977,6 +1294,11 @@ impl Implementation {
         let resolution = message[zid];
         let cookie = zid + 4;
         self.peer_takes = usize::from(u16::from_le_bytes([message[zid + 1], message[zid + 2]]));
+        self.largest = (1 << [7, 14, 28, 63][usize::from(resolution & 0x03)]) - 1;
+        if self.largest == 0x7f {
+            // Near the largest, so that a few Frames pass it.
+            self.numbered = 120;
+        }
         assert_eq!(usize::from(message[cookie - 1]), COOKIE);
         let extension = message.get(cookie + COOKIE);
         let wider = resolution & 0x03 > SIZES[0] & 0x03 || resolution >> 2 > SIZES[0] >> 2;
@@ -992,14 +1314,32 @@ impl Implementation {
         if self.fault == Fault::OtherCookie {
             cookie[0] ^= 1;
         }
-        // 10000 in milliseconds, 10 in seconds, 3 in milliseconds; then the sequence number.
+        // 10000 in milliseconds, 10 in seconds, 3 in milliseconds.
         let open: &[u8] = match self.fault {
-            Fault::LeaseInSeconds => &[0x42, 0x0a, 0x05],
-            Fault::OtherLease => &[0x02, 0x03, 0x05],
-            _ => &[0x02, 0x90, 0x4e, 0x05],
+            Fault::LeaseInSeconds => &[0x42, 0x0a],
+            Fault::OtherLease => &[0x02, 0x03],
+            _ => &[0x02, 0x90, 0x4e],
         };
-        self.puts(now, &[open, &[COOKIE as u8], &cookie].concat());
+        let first: &[u8] = match self.fault {
+            Fault::OpensPastLast => &[self.numbered | 0x80, 1],
+            _ => &[self.numbered],
+        };
+        self.puts(now, &[open, first, &[COOKIE as u8], &cookie].concat());
+        if self.fault == Fault::NumbersFromOther {
+            self.numbered += 1;
+        }
     }
+}
+
+/// The variable-length integer of at most 63 bits that begins `octets`, and what follows it.
+fn read_number(octets: &[u8]) -> (u64, &[u8]) {
+    let last = octets.iter().position(|octet| octet & 0x80 == 0).unwrap();
+    let (number, rest) = octets.split_at(last + 1);
+    let value = number
+        .iter()
+        .rev()
+        .fold(0, |value, octet| value << 7 | u64::from(octet & 0x7f));
+    (value, rest)
 }
 
 /// The text of fewer than 24 bytes that begins `octets`, in CBOR.
@@ -1044,7 +1384,7 @@ impl SystemAdapter for Implementation {
         };
         match system_port {
             "ut" => self.told(octets, now),
-            "link" => self.receives(&octets[2..], now),
+            "link" => self.receives_batch(&octets[2..], now),
             other => panic!("{other} is no port of the case"),
         }
     }
@@ -1101,12 +1441,14 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         sent: Vec::new(),
         handle: 0,
         listens: false,
-        subscribers: Vec::new(),
-        before: Vec::new(),
-        numbered: 0,
+        entities: Vec::new(),
+        named: Vec::new(),
+        numbered: 5,
+        largest: 0,
         peer_takes: 0,
         declared: None,
         queries: Vec::new(),
+        gets: Vec::new(),
         taken: [0; 2],
         fragments: [Vec::new(), Vec::new()],
         staged: None,
@@ -1116,6 +1458,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
         "CF-ROUTER-TWO" => Box::new(Router::above(implementation)),
+        "CF-UC-FOUR-DIAL" => Box::new(Router::peer_above(implementation)),
         "CF-MC-GROUP" => Box::new(Member::above(implementation)),
         _ => Box::new(implementation),
     };
@@ -1138,506 +1481,39 @@ fn run(id: &str, fault: Fault) -> TestCaseResult {
     recorded(id, fault).0
 }
 
-/// The verdict of each test case over each implementation it judges.
-const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
-    (
-        "TP-INIT-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::DialsAsPeer, Verdict::Fail),
-            (Fault::OtherVersion, Verdict::Fail),
-            (Fault::Silent, Verdict::Fail),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-INIT-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::OtherSizes, Verdict::Fail),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-INIT-3",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::TakesWider, Verdict::Fail),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-OPEN-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::LeaseInSeconds, Verdict::Pass),
-            (Fault::OtherLease, Verdict::Fail),
-            (Fault::OtherCookie, Verdict::Fail),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-OPEN-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::SendsNothing, Verdict::Pass),
-            (Fault::TakesOtherCookie, Verdict::Fail),
-            (Fault::SpeaksUnopened, Verdict::Fail),
-            (Fault::GivesHeldCookie, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-EXT-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::RefusesOptional, Verdict::Fail),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-EXT-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::TakesMandatory, Verdict::Fail),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-BATCH-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::TakesFirstWrite, Verdict::Fail),
-            (Fault::GivesLastFirst, Verdict::Fail),
-            (Fault::GivesTwice, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-BATCH-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NamesWhole, Verdict::Pass),
-            (Fault::IgnoresSize, Verdict::Fail),
-            (Fault::WidensFragments, Verdict::Fail),
-            (Fault::EndsFragmentsEarly, Verdict::Fail),
-            (Fault::SendsNothing, Verdict::Fail),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-KA-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::KeepsNothing, Verdict::Fail),
-            (Fault::KeepsReserved, Verdict::Fail),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-KA-3",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::CountsKeepAlive, Verdict::Fail),
-            (Fault::RefusesOptional, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-CLOSE-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::ClosesUnsaid, Verdict::Fail),
-            (Fault::ClosesOtherReason, Verdict::Fail),
-            (Fault::SpeaksClosed, Verdict::Fail),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-CLOSE-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NamesWhole, Verdict::Pass),
-            (Fault::ClosesFirst, Verdict::Fail),
-            (Fault::LosesLastPut, Verdict::Fail),
-            (Fault::ClosesUnsaid, Verdict::Pass),
-            (Fault::SendsNothing, Verdict::Fail),
-            (Fault::SendsOther, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Inconclusive),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-CLOSE-3",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::EndsUnsaid, Verdict::Pass),
-            (Fault::KeepsSession, Verdict::Fail),
-            (Fault::LeavesLink, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Inconclusive),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-SN-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::TakesRepeated, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-SN-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NeverBeginsAgain, Verdict::Fail),
-            (Fault::CountsEveryBit, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-FRAG-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::CutsFragments, Verdict::Fail),
-            (Fault::DropsFragments, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-FRAG-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::JoinsOverGap, Verdict::Fail),
-            (Fault::EndsOverUnread, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-FRAG-3",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::IgnoresMarkers, Verdict::Fail),
-            (Fault::TakesGivenUp, Verdict::Fail),
-            (Fault::DropsFragments, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-FRAG-4",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::SharesNumbers, Verdict::Fail),
-            (Fault::SharesFragments, Verdict::Fail),
-            (Fault::GivesTwice, Verdict::Fail),
-            (Fault::DropsFragments, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-JOIN-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::LeaseInSeconds, Verdict::Pass),
-            (Fault::StatesPriorities, Verdict::Pass),
-            (Fault::KeepsFirst, Verdict::Pass),
-            (Fault::OtherSizes, Verdict::Fail),
-            (Fault::StatesNoSizes, Verdict::Fail),
-            (Fault::OtherLease, Verdict::Fail),
-            (Fault::PassesResolution, Verdict::Fail),
-            (Fault::PriorityPassesResolution, Verdict::Fail),
-            (Fault::SendsNothing, Verdict::Fail),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-JOIN-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::TakesAnyMember, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Inconclusive),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-PUSH-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NamesWhole, Verdict::Pass),
-            (Fault::NamesOther, Verdict::Fail),
-            (Fault::NamesUndeclared, Verdict::Fail),
-            (Fault::SendsOther, Verdict::Fail),
-            (Fault::SendsNothing, Verdict::Fail),
-            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
-            (Fault::GivesNoSample, Verdict::Inconclusive),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-PUSH-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NamesWhole, Verdict::Pass),
-            (Fault::StatesNoQos, Verdict::Fail),
-            (Fault::StatesOtherQos, Verdict::Fail),
-            (Fault::SendsNothing, Verdict::Fail),
-            (Fault::SharesBatch, Verdict::Inconclusive),
-            (Fault::GivesNoSample, Verdict::Inconclusive),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-DECL-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NamesWhole, Verdict::Pass),
-            (Fault::NamesOther, Verdict::Fail),
-            (Fault::NamesUndeclared, Verdict::Fail),
-            (Fault::SendsNothing, Verdict::Fail),
-            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-DECL-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::LosesDeclared, Verdict::Fail),
-            (Fault::GivesTwice, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-DECL-3",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NamesWhole, Verdict::Pass),
-            (Fault::UndeclaresById, Verdict::Pass),
-            (Fault::UndeclaresEmptyKey, Verdict::Pass),
-            (Fault::UndeclaresOther, Verdict::Fail),
-            (Fault::UndeclaresOtherKey, Verdict::Fail),
-            (Fault::UndeclaresUnsaid, Verdict::Fail),
-            (Fault::UndeclaresAll, Verdict::Fail),
-            (Fault::RepeatsId, Verdict::Fail),
-            (Fault::NamesOther, Verdict::Inconclusive),
-            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
-            (Fault::SendsNothing, Verdict::Inconclusive),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-DECL-4",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::KeepsUndeclared, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::UndeclaresUnsaid, Verdict::Pass),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-REQ-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NamesWhole, Verdict::Pass),
-            (Fault::GivesNothing, Verdict::Fail),
-            (Fault::SendsNothing, Verdict::Fail),
-            (Fault::AnswersOtherId, Verdict::Fail),
-            (Fault::AnswersTwice, Verdict::Fail),
-            (Fault::EndsFirst, Verdict::Fail),
-            (Fault::EndsTwice, Verdict::Fail),
-            (Fault::NeverEnds, Verdict::Fail),
-            (Fault::NamesOther, Verdict::Fail),
-            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-REQ-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NamesWhole, Verdict::Pass),
-            (Fault::SendsNothing, Verdict::Fail),
-            (Fault::NamesOther, Verdict::Fail),
-            (Fault::NamesUndeclared, Verdict::Fail),
-            (Fault::GivesNothing, Verdict::Fail),
-            (Fault::GivesTwice, Verdict::Fail),
-            (Fault::NeverEnds, Verdict::Fail),
-            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-INT-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NamesWhole, Verdict::Pass),
-            (Fault::NamesOther, Verdict::Fail),
-            (Fault::NamesUndeclared, Verdict::Fail),
-            (Fault::DeclaresUnmatched, Verdict::Fail),
-            (Fault::AnswersOtherId, Verdict::Fail),
-            (Fault::EndsFirst, Verdict::Fail),
-            (Fault::NeverEnds, Verdict::Fail),
-            (Fault::SendsNothing, Verdict::Fail),
-            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-KE-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::MatchesNotNone, Verdict::Fail),
-            (Fault::MatchesAnyEnd, Verdict::Fail),
-            (Fault::GivesNoSample, Verdict::Fail),
-            (Fault::MakesNoEntity, Verdict::Inconclusive),
-            (Fault::LosesObservations, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-ROUTE-1",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NamesWhole, Verdict::Pass),
-            (Fault::RoutesBack, Verdict::Fail),
-            (Fault::RoutesUnmatched, Verdict::Fail),
-            (Fault::SendsNothing, Verdict::Fail),
-            (Fault::SendsOther, Verdict::Fail),
-            (Fault::NamesOther, Verdict::Fail),
-            (Fault::NamesUndeclared, Verdict::Fail),
-            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
-            (Fault::AnswersNoInterest, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-ROUTE-2",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NamesWhole, Verdict::Pass),
-            (Fault::SendsNothing, Verdict::Fail),
-            (Fault::SendsOther, Verdict::Fail),
-            (Fault::NamesOther, Verdict::Fail),
-            (Fault::NamesUndeclared, Verdict::Fail),
-            (Fault::AnswersOtherId, Verdict::Fail),
-            (Fault::AnswersTwice, Verdict::Fail),
-            (Fault::EndsFirst, Verdict::Fail),
-            (Fault::EndsTwice, Verdict::Fail),
-            (Fault::NeverEnds, Verdict::Fail),
-            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
-            (Fault::AnswersNoInterest, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-    (
-        "TP-ROUTE-3",
-        &[
-            (Fault::None, Verdict::Pass),
-            (Fault::NamesWhole, Verdict::Pass),
-            (Fault::KeepsUndeclared, Verdict::Fail),
-            (Fault::NeedsUndeclaredKey, Verdict::Fail),
-            (Fault::RoutesUnmatched, Verdict::Fail),
-            (Fault::SendsNothing, Verdict::Fail),
-            (Fault::SendsOther, Verdict::Fail),
-            (Fault::AnswersNoInterest, Verdict::Inconclusive),
-            (Fault::Silent, Verdict::Inconclusive),
-            (Fault::NoUpperTester, Verdict::Inconclusive),
-        ],
-    ),
-];
+/// A test case, and the verdict it has over the made implementation without a fault and with each of
+/// the faults its file names.
+type Judged = (String, Vec<(Fault, Verdict)>);
+
+/// The verdicts of every test case, from the files of `conformance/suite/ats/expected`.
+fn verdicts() -> Vec<Judged> {
+    let fault = |name: &str| {
+        let of = FAULTS.iter().find(|(of, _)| *of == name);
+        of.unwrap_or_else(|| panic!("{name} is no fault")).1
+    };
+    let verdict = |name: &str| {
+        let mut words = [Verdict::Pass, Verdict::Fail, Verdict::Inconclusive].into_iter();
+        words.find(|of| of.name() == name).expect("a verdict")
+    };
+    let expected = expected::read(&data_dir("conformance/suite/ats/expected")).unwrap();
+    let judged = expected.into_iter().map(|(id, of)| {
+        let faulty = of.faults.iter();
+        let faulty = faulty.map(|(name, word)| (fault(name), verdict(word)));
+        let all = [(Fault::None, Verdict::Pass)].into_iter().chain(faulty);
+        (id, all.collect())
+    });
+    judged.collect()
+}
 
 #[test]
 fn every_case_passes_what_conforms_and_not_what_does_not() {
     let listed = cases(&answers()).unwrap();
-    let judged: Vec<&str> = VERDICTS.iter().map(|(id, _)| *id).collect();
+    let verdicts = verdicts();
+    let judged: Vec<&str> = verdicts.iter().map(|(id, _)| id.as_str()).collect();
     let listed: Vec<&str> = listed.iter().map(|case| case.id.as_str()).collect();
     assert_eq!(judged, listed, "every case of the suite is judged here");
-    for (id, faults) in VERDICTS {
-        assert!(
-            faults.iter().any(|(_, verdict)| *verdict == Verdict::Fail),
-            "{id}"
-        );
-        for (fault, verdict) in *faults {
+    for (id, faults) in &verdicts {
+        for (fault, verdict) in faults {
             let result = run(id, *fault);
             assert_eq!(
                 result.verdict, *verdict,
@@ -1648,9 +1524,20 @@ fn every_case_passes_what_conforms_and_not_what_does_not() {
     }
 }
 
+/// The order keeps two test cases that each bring a fault from writing them at one place.
+#[test]
+fn every_fault_is_judged_by_a_case_and_stands_in_the_order_of_the_names() {
+    assert!(FAULTS.windows(2).all(|two| two[0].0 < two[1].0));
+    let verdicts = verdicts();
+    for (name, fault) in FAULTS {
+        let mut judged = verdicts.iter().flat_map(|(_, faults)| faults);
+        assert!(judged.any(|(of, _)| of == fault), "{name}");
+    }
+}
+
 #[test]
 fn a_run_asks_the_upper_tester_to_reset_before_it_ends() {
-    for (id, _) in VERDICTS {
+    for (id, _) in &verdicts() {
         let result = run(id, Fault::None);
         let mut sent = result
             .records
@@ -1668,13 +1555,13 @@ fn a_run_asks_the_upper_tester_to_reset_before_it_ends() {
 #[test]
 fn a_case_sends_on_a_link_it_does_not_dial_once_something_arrived_on_it() {
     let mut sent_on = 0;
-    for (id, faults) in VERDICTS {
+    for (id, faults) in &verdicts() {
         let prepared = prepared(id);
         let links = prepared.links().iter();
         let accepted = links.filter(|link| link.end == ComponentEnd::Accepts);
         // A component names its port as the configuration names the link's.
         let accepted: Vec<&str> = accepted.map(|link| link.name.as_str()).collect();
-        for (fault, _) in *faults {
+        for (fault, _) in faults {
             let result = run(id, *fault);
             for link in &accepted {
                 let mut heard = false;
@@ -1746,6 +1633,21 @@ fn a_join_without_sizes_states_the_default_ones() {
 }
 
 #[test]
+fn a_lease_longer_than_the_case_watches_a_link_is_judged_in_no_way() {
+    let mut pics = pics("pico");
+    let mut verdict = |lease: &str| {
+        let lease = PicsAnswer::Value(lease.to_string());
+        pics.insert("T-LEASE".to_string(), lease);
+        let prepared = prepare("TP-KA-4", &pics, &environment()).unwrap();
+        recorded_of(&prepared, Fault::KeepsNothing).0
+    };
+    for (lease, expected) in [("11000", Verdict::Fail), ("11001", Verdict::Inconclusive)] {
+        let result = verdict(lease);
+        assert_eq!(result.verdict, expected, "{lease}: {:#?}", result.log);
+    }
+}
+
+#[test]
 fn an_id_of_a_request_past_the_agreed_resolution_fails() {
     let mut pics = pics("pico");
     let mut verdict = |bits: &str| {
@@ -1782,8 +1684,8 @@ fn the_record_of_a_run_replays_to_its_verdict() {
         );
         (outcome, records)
     };
-    for (id, faults) in VERDICTS {
-        for (fault, _) in *faults {
+    for (id, faults) in &verdicts() {
+        for (fault, _) in faults {
             let (result, record) = recorded(id, *fault);
             let (outcome, records) = replay(id, &record);
             let Outcome::Judged {

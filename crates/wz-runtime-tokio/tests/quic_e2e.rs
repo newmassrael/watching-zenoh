@@ -29,6 +29,8 @@
 //! observed; the `select!` tears the drives down once it fires, bounded by a
 //! stall guard (`STALL`) that is no verdict.
 
+use wz_test_panics as _;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;

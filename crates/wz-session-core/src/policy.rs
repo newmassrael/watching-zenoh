@@ -884,7 +884,6 @@ mod tests {
         carried!(ExtBodyRules, "carries-ext-body-rules");
         carried!(TlsMaterialAtLink, "carries-tls-material-at-link");
         carried!(TlsEmptyRootsRefused, "carries-tls-empty-roots-refused");
-        carried!(CloseTellsPeers, "carries-close-tells-peers");
         carried!(
             InitialFinalEveryPeerLink,
             "carries-initial-final-every-peer-link"
@@ -1088,11 +1087,11 @@ mod tests {
     /// An ABI that stands in for an original opens its sessions at that original's own value of a
     /// policy (its `original_default` in deploy/wz-config.toml) where the build's environment states
     /// none and the build's domain holds it, and at the build default otherwise; every other policy
-    /// is the build's. zenoh-pico's acceptor keeps what it negotiated (`fixed`, the default),
-    /// zenoh's and zenoh-c's seal it into the cookie (`stateless`). The leg with
+    /// is the build's. zenoh-pico's own value of the cookie is a defect (cell
+    /// `z_open 0 scene-foreign-cookie`), so its sessions open at the default (`drawn`); zenoh's and
+    /// zenoh-c's acceptors seal what they negotiated into the cookie (`stateless`). The leg with
     /// `policy-selection` holds both values, so zenoh's value is read there; the default build
-    /// keeps the default alone. Turned
-    /// red by an `of_original` that ignores its original, or opens at a value outside the domain.
+    /// keeps the default alone. Turned red by an `of_original` that ignores its original, or opens at a value outside the domain.
     #[test]
     fn a_session_of_an_original_opens_at_that_originals_own_values() {
         assert_eq!(
@@ -1457,7 +1456,7 @@ mod tests {
         for (original, own) in [
             (Original::Zenoh, HandshakeCookie::Stateless),
             (Original::ZenohC, HandshakeCookie::Stateless),
-            (Original::ZenohPico, HandshakeCookie::Unchecked),
+            (Original::ZenohPico, HandshakeCookie::Drawn),
         ] {
             let opened = SessionPolicy::of_original(original);
             let value = if unstated && HandshakeCookie::DOMAIN.contains(own) {
@@ -1555,10 +1554,10 @@ mod tests {
                 assert!(SessionPolicy::of_original(pico).tx_expiry_keeps_session());
             }
             if !HandshakeCookie::STATED && !HandshakeCookie::own_allowance_stated(pico) {
-                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Unchecked));
+                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Drawn));
                 assert_eq!(
                     SessionPolicy::of_original(pico).handshake_cookie(),
-                    HandshakeCookie::Unchecked
+                    HandshakeCookie::Drawn
                 );
             }
             if !AggregateFilterMatch::STATED && !AggregateFilterMatch::own_allowance_stated(pico) {
@@ -1956,7 +1955,7 @@ mod tests {
         pico!(TxExpiryKeepsSession, TxExpiryKeepsSession::On);
         pico!(MulticastLinkRequiresIface, MulticastLinkRequiresIface::On);
         pico!(CrossingLinks, CrossingLinks::KeepEach);
-        pico!(HandshakeCookie, HandshakeCookie::Unchecked);
+        pico!(HandshakeCookie, HandshakeCookie::Drawn);
         pico!(HeldPublishDrop, HeldPublishDrop::EveryFace);
         pico!(AggregateFilterMatch, AggregateFilterMatch::Equals);
         pico!(LookupAfterLoss, LookupAfterLoss::On);

@@ -58,6 +58,9 @@
 //! the vectors are never a copy that could lag the declaration, and reproduces each through
 //! [`of_build`], from the same features and environment a build script would see.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
@@ -645,7 +648,7 @@ mod tests {
     /// in for where its domain holds it, as its sessions open at it: zenoh-c's
     /// `handshake-cookie` in every zenoh-c build, one that keeps only its defaults among them
     /// (`WZ_POLICY_DOMAINS=defaults`) too, since the ABI's build keeps its original's value beside
-    /// the defaults; and the declared default, zenoh-pico's, in every pico build and in a zenoh-c
+    /// the defaults; and the declared default in every pico build and in a zenoh-c
     /// build whose allowance leaves the value out. A statement of either value is read as stated.
     /// Turned red by a statement that ignores the original, drops its value from a build that
     /// keeps only its defaults, or states it outside the build's domain.
@@ -663,7 +666,7 @@ mod tests {
             .find(|(of, _, _, _)| *of == id)
             .map(|(_, _, _, default)| *default)
             .expect("declared");
-        assert_eq!(declared, "unchecked");
+        assert_eq!(declared, "drawn");
         let selecting = |name: &str| name == "os-host" || name == "config-policy";
         assert_eq!(policy_of(&of_build("c", |_| false, |_| None), id), own);
         assert_eq!(

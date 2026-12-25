@@ -46,6 +46,11 @@ use wz_capi_pico::{
     zp_batch_flush, zp_batch_start, zp_batch_stop, zp_config_insert, ZResult, Z_CONFIG_MODE_KEY,
     Z_OK,
 };
+#[cfg(not(feature = "multi-thread"))]
+use wz_capi_pico::{
+    z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
+    z_owned_closure_sample_t, z_owned_subscriber_t, z_subscriber_move, z_undeclare_subscriber,
+};
 #[cfg(all(
     feature = "link-udp",
     feature = "udp-listen",
@@ -435,6 +440,74 @@ fn a_listeners_keep_alive_reaches_the_node_that_dialled_it() {
         );
         assert_eq!(read(), Z_OK, "the dialler takes it");
         assert_eq!(read(), NO_DATA_PROCESSED, "and it alone");
+        world.close(dialer);
+        world.close(listener);
+    }
+}
+
+/// The samples a subscriber was handed, counted in `ctx`.
+#[cfg(not(feature = "multi-thread"))]
+unsafe extern "C" fn count_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_void) {
+    (*ctx.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
+}
+
+/// A single read hands out one message of three that came apart, as the options say it reads
+/// ("Read a single packet instead of the whole buffer", `include/zenoh-pico/api/types.h` @
+/// `} zp_read_options_t;`), and leaves the others to the reads after it. The CONTROL is the whole
+/// read, which hands out all three. Turned red by a read that takes no more of `single_read` than
+/// the code it answers.
+#[cfg(not(feature = "multi-thread"))]
+#[test]
+fn a_single_read_hands_out_one_message_of_those_that_came() {
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+    let heard = AtomicUsize::new(0);
+    unsafe {
+        let (listener, dialer) = listening_and_dialling(&world, &streams);
+        let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+        let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
+        assert_eq!(
+            z_closure_sample(&mut closure, Some(count_sample), None, ctx),
+            Z_OK
+        );
+        let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+        assert_eq!(
+            z_declare_subscriber(
+                z_session_loan(&*dialer),
+                &mut subscriber,
+                z_view_keyexpr_loan(&demo_key()),
+                z_closure_sample_move(&mut closure),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+        world.every_until(
+            "the subscriber to hear",
+            1,
+            || assert_eq!(put(&listener, c"first"), Z_OK),
+            || heard.load(Ordering::SeqCst) > 0,
+        );
+        let session = z_session_loan(&*dialer);
+        let drain = || (0..80).any(|_| zp_read(session, std::ptr::null()) != Z_OK);
+        assert!(drain(), "CONTROL: a whole read of nothing left");
+        let single = zp_read_options_t { single_read: true };
+        for (options, handed) in [
+            (core::ptr::from_ref(&single), [1, 2, 3]),
+            (std::ptr::null(), [3; 3]),
+        ] {
+            heard.store(0, Ordering::SeqCst);
+            for _ in 0..3 {
+                assert_eq!(put(&listener, c"apart"), Z_OK);
+            }
+            let after = [(); 3].map(|()| {
+                let _ = zp_read(session, options);
+                heard.load(Ordering::SeqCst)
+            });
+            assert_eq!(after, handed, "single: {}", !options.is_null());
+            assert!(drain(), "nothing is left");
+        }
+        z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
         world.close(dialer);
         world.close(listener);
     }

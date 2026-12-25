@@ -5,5 +5,7 @@
 //! of the sockets opened here, how its waits end, and the process's clock and entropy. A test of a
 //! file is `files::<name>::<test>`.
 
+use wz_test_panics as _;
+
 #[cfg(any(unix, windows))]
 mod files;

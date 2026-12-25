@@ -106,7 +106,6 @@ pub(crate) unsafe fn token_order(
 pub(crate) const TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Token,
     retraction: crate::door::Retraction::NamingKey,
-    lends_key: false,
     door: Door::Token,
     encoding_at: None,
 };
@@ -138,6 +137,8 @@ pub(crate) fn declare_token(
         false,
         crate::session::RowAsk::Listener(&mut Some(crate::session::Order::token(()))),
         links,
+        core::ptr::null(),
+        false,
     )
     .map(|(row, _)| row)
 }
@@ -387,7 +388,6 @@ pub(crate) unsafe fn liveliness_subscriber_order(
 pub(crate) const LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::LivelinessSubscriber,
     retraction: crate::door::Retraction::ById,
-    lends_key: true,
     door: Door::Entity,
     encoding_at: None,
 };
@@ -432,6 +432,8 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
             history, sink,
         ))),
         wz_session_core::link_restriction::EntityLinks::ANY,
+        crate::keyexpr::row_owner(engine),
+        false,
     )
     .map(|(row, _)| row)
 }
