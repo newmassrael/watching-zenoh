@@ -14,8 +14,9 @@
 # the requirements whose selection or whose value the item decides. `stated_in` names the messages
 # of a session's opening that carry the value of a value item, by which an answer to it is held to
 # what the implementation sends; `shown_by` says what the implementation does that shows the value
-# where no message states it; the answer to a value item with neither is read from a source and held
-# by nothing sent. A profile adds selections and values to this proforma; it never removes an item.
+# where no message states it, and `shown_of` names the one implementation that is seen of, where it
+# is not of each. The answer to a value item with neither, and the answer of an implementation it is
+# not shown of, is read from a source and held by nothing sent. A profile adds selections and values to this proforma; it never removes an item.
 
 format = "wz-conformance-pics-proforma"
 format_version = 1
@@ -210,6 +211,10 @@ question = "How many keepalives does the implementation send in one lease on an 
 status = "m"
 answer = "value"
 min = 1
+# The others keep a lease by the host's clock, on which a busy host delays what is timed: the one
+# bound a delay does not break, that a keepalive comes, holds for any number.
+shown_by = "the time between two keepalives of an idle link, on a clock the test alone moves"
+shown_of = "wz"
 reference = ["B-KA-2"]
 
 [[item]]

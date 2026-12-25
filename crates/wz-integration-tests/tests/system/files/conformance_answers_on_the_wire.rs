@@ -8,15 +8,15 @@
 //! (`stated_in`) are held here to the Init and the Open of a session each upper tester dials over a
 //! stream, and to the Join of one it opens on a group. These sessions are opened with no size and no
 //! lease, so a value read from the configuration is the one taken when nothing is configured. A value
-//! no message states and nothing shows is printed as read from the source, which is all that is said
-//! of it here.
+//! no message states and nothing shows of a library is printed as read from the source, which is all
+//! that is said of it here.
 //!
 //! The batch size of an Init is the one such value a link lowers, so it is held to be no more than
 //! the answer, and what holds the number is the other library: each of wz's states, message by
 //! message, what upstream's library of the same API states over a link of the same kind.
 //!
-//! The one item something else shows (`shown_by`) is the longest message a library rejoins from
-//! fragments, T-FRAG-MAX: a message of that length is delivered and one a byte longer is not. A
+//! The one item something else shows of every library (`shown_by`) is the longest message it rejoins
+//! from fragments, T-FRAG-MAX: a message of that length is delivered and one a byte longer is not. A
 //! library that is configured with the limit is told a short one as its session opens, since the one
 //! it takes unconfigured is past any payload the test management protocol carries; a library whose
 //! build fixes the limit is held to its answer. Both lengths are read off the fragments the node
@@ -203,7 +203,12 @@ fn every_library_states_on_the_wire_what_its_pics_answers() {
                 panic!("{}: {id} has no value", tester.id);
             };
             let answer = allowed(id, &answers[id], value);
-            if item.stated_in.is_empty() && item.shown_by.is_none() {
+            let shown = item.shown_by.is_some()
+                && item
+                    .shown_of
+                    .as_ref()
+                    .is_none_or(|one| *one == tester.implementation);
+            if item.stated_in.is_empty() && !shown {
                 println!("{} | {id} | {value} | read from the source", tester.id);
             }
             for message in &item.stated_in {
@@ -238,9 +243,13 @@ fn every_library_rejoins_a_message_as_long_as_its_limit_and_no_longer() {
     let suite = Suite::committed().expect("the suite");
     let file = UpperTesterFile::committed().expect("the suite's file of the upper testers");
     let shown = suite.pics.items.iter();
-    let shown = shown.filter(|item| item.shown_by.is_some());
+    let shown = shown.filter(|item| item.shown_by.is_some() && item.shown_of.is_none());
     let shown: Vec<&str> = shown.map(|item| item.id.as_str()).collect();
-    assert_eq!(shown, [REJOINED], "the items something shows");
+    assert_eq!(
+        shown,
+        [REJOINED],
+        "the items something shows of every library"
+    );
     let mut all = Vec::new();
     let mut apart = Vec::new();
     for tester in &file.testers {

@@ -444,6 +444,8 @@ fn check_pics(suite: &Suite, out: &mut Vec<String>) {
                     "{at}: is stated in a message, and shown by something else"
                 ));
             }
+        } else if item.shown_of.is_some() {
+            out.push(format!("{at}: is shown of an implementation by nothing"));
         }
         if item.reference.is_empty() {
             out.push(format!("{at}: names no requirement it decides"));
@@ -1358,6 +1360,12 @@ why = "The fixture says so."
                 "stated_in = [\"Init\"]\nshown_by = \"what it does\"",
             ),
             "T-VAL: is stated in a message, and shown by something else",
+        );
+        let of_one = "shown_by = \"what it does\"\nshown_of = \"wz\"";
+        assert_eq!(shown("T-VAL", of_one), plain);
+        refused(
+            &shown("T-VAL", r#"shown_of = "wz""#),
+            "T-VAL: is shown of an implementation by nothing",
         );
     }
 

@@ -1101,6 +1101,8 @@ wz-shm-host = { path = "../wz-shm-host", optional = true }
 # library's: the library's `segment-sender` links `wz-app-frame` alone. Named as
 # the optional dependency above is, for the reason given there.
 wz-capture = { path = "../wz-capture", default-features = false, features = ["reassembly"] }
+# What the conformance suite's PICS answers this library with, which a test holds a session to.
+wz-conformance-suite = { path = "../wz-conformance-suite" }
 # The waits of a test that has another program or thread beside it (`stall`), and the stock
 # programs it starts (`dial_back`).
 # `tls-fixtures` for the self-signed `localhost` certificate the `tests/system` files hand a
