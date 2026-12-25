@@ -234,20 +234,20 @@ pub struct StreamLink {
     /// How many writes were made.
     written: u64,
     cancel: Cancel,
-    /// Lets the reader begin, where nothing did yet.
-    begin: Sender<()>,
+    /// Ends a reader that has not begun.
+    begin: Sender<bool>,
     reader: Option<JoinHandle<()>>,
     _shut_by_cancel: Wake,
 }
 
 /// The reading of a link made to be handed on ([`StreamLink::unread`]), which has not begun.
 #[must_use = "the link reads nothing until its reading is begun"]
-pub struct Unbegun(Sender<()>);
+pub struct Unbegun(Sender<bool>);
 
 impl Unbegun {
     /// Let the link read: what the implementation writes, and its end, are heard from here on.
     pub fn begin(self) {
-        let _ = self.0.send(());
+        let _ = self.0.send(true);
     }
 }
 
@@ -301,7 +301,7 @@ impl StreamLink {
         });
         let (begin, begun) = mpsc::channel();
         let reader = thread::spawn(move || {
-            if begun.recv().is_ok() {
+            if begun.recv() == Ok(true) {
                 read_messages(reading, framing, key, &events);
             }
         });
@@ -392,9 +392,9 @@ impl StreamLink {
 impl Drop for StreamLink {
     fn drop(&mut self) {
         // The reader is blocked in a read of the same socket, which shutting it down ends, or waits
-        // to begin.
+        // to begin, which it then never does.
         let _ = self.stream.shutdown(Shutdown::Both);
-        let _ = self.begin.send(());
+        let _ = self.begin.send(false);
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -911,30 +911,25 @@ mod tests {
     }
 
     /// What the implementation writes on a link made to be handed on is heard once its reading is
-    /// begun and not before. Turned red by a reader that reads as it is made.
+    /// begun, and a link let go of before that heard nothing and ends its reader. Turned red by a
+    /// reader that reads as it is made, whose link let go of heard at least its end.
     #[test]
     fn a_link_made_unread_hears_nothing_until_its_reading_is_begun() {
-        let (_link, unbegun, arrivals, mut peer) = unread();
         let message = batch(&[7; 10]);
+        let (_link, unbegun, arrivals, mut peer) = unread();
         peer.write_all(&message).expect("a batch");
-        assert!(
-            arrivals.recv_timeout(NOTHING_FOR).is_err(),
-            "heard before its reading began"
-        );
         unbegun.begin();
         match next(&arrivals) {
             LinkEvent::Message { octets, .. } => assert_eq!(octets, message),
             other => panic!("the batch was {other:?}"),
         }
-    }
 
-    /// A link let go of before its reading began ends its reader. Turned red by a drop that waits
-    /// for a reader nothing begins, which hangs here.
-    #[test]
-    fn a_link_let_go_of_unread_ends_its_reader() {
-        let (link, unbegun, _arrivals, _peer) = unread();
+        let (link, unbegun, arrivals, mut peer) = unread();
+        peer.write_all(&message).expect("a batch");
         drop(link);
         unbegun.begin();
+        let heard: Vec<Heard> = arrivals.iter().collect();
+        assert_eq!(heard, [], "of a link whose reading never began");
     }
 
     #[test]
