@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The pico library's test of a declaration's order of refusals reads the code a null key is refused by.
+
+A null pointer and a key of no text are refused by two codes since the change that split them, and the test still asked one of both. The product is as meant: upstream reads the pointer without asking, so it states no answer, and the table of differences holds the cell as a stronger promise.
+'''
+changes = '''
+- crates/wz-capi-pico/src/session.rs: the test asks _Z_ERR_NULL of a null key at its two places and Z_EINVAL of a key of no text; the doc of declaration_prologue says the same
+'''
+verification = '''
+- Before it the test failed on main in the default form and in the one with unstable-api; after it passes in both
+- clippy of wz-capi-pico with every target and warnings denied exits 0 in the default form
+- land_preflight.py --tip refused nothing and ended 2: five checks were not judged in that clone, whose gate binary was not built
+'''
+carry = '''
+- None
+'''
