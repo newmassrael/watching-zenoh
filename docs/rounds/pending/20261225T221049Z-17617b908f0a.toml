@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A routing session that goes away while its program still keeps a query the router handed it now goes with nothing of itself held. The drop of the engine's session took the router and the router made ahead of its role in one statement, and the second is reached through a value that marks the session's lock held until the statement ends; the router was let go of inside it. As it goes, it lets go of the kept query, sends that query's Final, and the send waits for the asking face's place, which is taken before the session's lock everywhere else. A debug build refuses that order and ended the program. The mark stands for no taken lock there, since the drop is the only reference left to the session, so a release build was read to be in no danger of a wait at this place; the statement is taken apart so that the order holds in both. The conformance case TP-REQ-7 found it, on wz's zenoh crate, once the upper tester closed its sessions before it let go of what was declared on them.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs: the drop of a session takes the router made ahead first, and lets go of both routers with nothing of the session held
+- crates/wz-capi-coop/src/tests/router_role.rs: a routing session goes with a query its program keeps
+- deleted: the one statement that let the routers go under the mark of the session's lock, and a test's own copy of the queryable that keeps its query
+'''
+verification = '''
+- the new test failed first, under the first seed, with the refusal the conformance case had: a lock is waited on under a lock of a later rank, SendPlace
+- wz-capi-coop with router, query and queryable: the 43 tests of the router role pass
+- clippy with all targets of wz-capi-coop, with router, query and queryable and in its default form: no warning
+'''
+carry = '''
+- the size of the images was not measured: the change is of the router role, which none of the four judged images has
+- the tasks of a session's set and its faces are still let go of under the same mark; no send was seen there
+'''
