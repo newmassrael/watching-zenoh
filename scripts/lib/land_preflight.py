@@ -229,6 +229,9 @@ SAYS_FAIL = re.compile(r"\b(?:FAIL|FAILED|ERROR)\b")
 SAYS_PASS = re.compile(r"\s*\[?ok\b|.*: ok$")
 #: How a gate that passes says of a file the item leaves behind that the landing's derive writes it.
 LANDING_WRITES = "the landing writes "
+#: How a gate that passes says what a part of it took, and the seconds from which that is shown.
+PART_TOOK = re.compile(r"[ ,:](\d+\.\d) s$")
+PART_SHOWN_SECS = 1.0
 #: The seconds after which the gates, the merges or a question of the fleet are given up. Nothing they do takes
 #: them where the machine is not stuck: the longest wait is bx making a missing binary of tools/wz-verify. What
 #: is given up is not judged, and nothing is submitted.
@@ -1288,6 +1291,9 @@ class Gates:
                 self.notes += [line for line in words.splitlines() if line.startswith(LANDING_WRITES)]
                 self.notes += [f"gate {name}: {' '.join(line.split())}" for line in words.splitlines()
                                if one.gate.tells and line.startswith("  ")]
+                parts = ((PART_TOOK.search(line), line) for line in words.splitlines() if not line.startswith("  "))
+                self.notes += [f"gate {name}: {line}" for took, line in parts
+                               if took and float(took[1]) >= PART_SHOWN_SECS]
                 continue
             if status == 2 or status >= 126 or status < 0:
                 why = " | ".join(why_shown(words, WHY_SHOWN))
@@ -2387,6 +2393,10 @@ def selftest() -> int:
             gate("tells", "echo '  ok     a.py --selftest (0.1 s)'; echo one arm", tells=True), gate("quiet", "echo '  ok'")))
         expect("a gate that tells says what it ran where it passes, and another does not",
                (got, said, unknown) == ([], ["gate tells: ok a.py --selftest (0.1 s)"], []), (got, said, unknown))
+        said = gates_say(start, judged, (
+            gate("parts", "echo 'one: 2 of 3 counted anew, 1.0 s'; echo 'two: 0.9 s'; echo 'in 7 s'; exit 0"),))[1]
+        # Red when a gate that takes long leaves unsaid which of its parts did.
+        expect("a gate that passes says each part that took a second", said == ["gate parts: one: 2 of 3 counted anew, 1.0 s"], said)
         with tempfile.TemporaryDirectory(prefix="wz-land-fixture-") as held:
             tree = Path(held, "tree")
             begun = Gates(tree, start, candidate(root, start, judged, tree), (gate("slow", "sleep 600 & wait"),))

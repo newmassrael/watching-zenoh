@@ -329,9 +329,15 @@ def compare(root: Path, base: str, head: str,
 
 
 def every_count(base: str, head: str) -> tuple[dict[str, Held], dict[str, Held]]:
+    def of_the_gates() -> tuple[dict[str, Held], dict[str, Held]]:
+        began = time.monotonic()
+        found = rust_counts(base, head)
+        print(f"held-counts: the gates of tools/wz-verify, their binary found or made: {time.monotonic() - began:.1f} s")
+        return found
+
     # The one thread waits on the gates' program while this one counts.
     with concurrent.futures.ThreadPoolExecutor(1) as beside:
-        asked = beside.submit(rust_counts, base, head)
+        asked = beside.submit(of_the_gates)
         here = module_counts(((base, False), (head, True)))
         rust = asked.result()
     return {**here[0], **rust[0]}, {**here[1], **rust[1]}
