@@ -109,7 +109,6 @@ impl Tap {
     }
 
     /// [`Self::ask`] of the records `selector` picks.
-    /// Each asker by its selector and paths.
     fn ask_of(
         &mut self,
         text: &str,
@@ -277,6 +276,94 @@ fn a_walk_begun_again_knows_the_keys_the_one_before_it_read() {
         KEPT - 2,
         "{again}"
     );
+}
+
+/// The keys the records of `doc` were read under, in their order.
+fn keys(doc: &str) -> Vec<&str> {
+    doc.split("\"keyexpr\":")
+        .skip(1)
+        .map(|rest| rest.split(',').next().expect("a value"))
+        .collect()
+}
+
+/// A sender that declares its one id anew for every message: a walk begun at any
+/// moment reads every row still held under the key it was sent under, the oldest
+/// one's declaration being gone with the ceiling and the next one's not, and the
+/// keys nobody can read any more are let go of.
+#[test]
+fn an_id_declared_again_and_again_names_the_key_of_each_row_held_and_no_more_is_kept() {
+    const NAMES: [&str; 3] = ["demo/a", "demo/b", "demo/c"];
+    let text = declarations();
+    let mut tap = Tap::new();
+    // The key each row was sent under, none for a declaration.
+    let mut sent: Vec<Option<&str>> = Vec::new();
+    let mut edges = [0, 0];
+    let mut most = 0;
+    for step in 0..1_200usize {
+        let name = NAMES[step % 3];
+        tap.send(&declare_kexpr(7, name));
+        sent.push(None);
+        // One message or two, so that the ceiling falls now before a declaration
+        // and now after it.
+        for _ in 0..1 + step % 2 {
+            tap.pose(step as i64);
+            sent.push(Some(name));
+        }
+        // Another selector than the last call's, so every call begins its walk.
+        let selector = ["", "kind == put"][step % 2];
+        let doc = tap.ask_of(&text, selector, "1", (0, tap.packets as u64));
+        assert!(doc.contains("\"continued\":false}"), "{doc}");
+        let held = &sent[sent.len().saturating_sub(KEPT)..];
+        let read: Vec<String> = held
+            .iter()
+            .flatten()
+            .map(|name| alloc::format!("\"{name}\""))
+            .collect();
+        assert_eq!(keys(&doc), read, "step {step}");
+        edges[usize::from(held[0].is_some())] += 1;
+        most = most.max(tap.values.superseded_key_ids());
+    }
+    assert!(edges[0] > 100 && edges[1] > 100, "{edges:?}");
+    assert!((200..=300).contains(&most), "{most} bindings were kept");
+}
+
+/// The selection and the census doors, asked under a selector they were not asked
+/// under before, know the id a gone row declared.
+#[test]
+fn a_new_selector_of_the_other_doors_knows_the_key_a_gone_row_declared() {
+    let mut tap = Tap::new();
+    tap.send(&declare_kexpr(7, "demo/pose"));
+    let mut census = crate::CensusMemory::new();
+    let mut said = crate::selection_json::SelectionMemories::default();
+    let selectors = ["key == demo/pose", "key == demo/**", "", "kind == put"];
+    for (step, selector) in selectors.iter().cycle().take(40).enumerate() {
+        tap.pose(step as i64);
+        let filter = match *selector {
+            "" => Filter::any(),
+            text => Filter::parse(text).expect("parses"),
+        };
+        let doc = crate::census_json::census_json_where_resumable(&tap.d, &filter, &mut census);
+        assert!(doc.contains("\"unresolved\":[]"), "step {step}: {doc}");
+        assert!(doc.contains("\"demo/pose\""), "step {step}: {doc}");
+        let doc = crate::selection_json::selection_since_json_coordinated(
+            &tap.d,
+            &filter,
+            None,
+            &Handle::of(&tap.d),
+            crate::selection_json::SelectionWindow {
+                after_seq: 0,
+                through_seq: tap.packets as u64,
+            },
+            said.for_selector(selector, None),
+        );
+        let poses = (step + 1).min(KEPT);
+        let named = doc.matches("\"selected\":\"yes\"").count();
+        assert_eq!(
+            named,
+            if selector.is_empty() { 0 } else { poses },
+            "step {step}: {doc}"
+        );
+    }
 }
 
 /// Two readers of one handle, each its own paths, selector and cursor, asked in

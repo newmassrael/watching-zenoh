@@ -1566,6 +1566,12 @@ impl<'a> CaptureOrder<'a> {
         self.keys.len()
     }
 
+    /// The capture packet and the list of each message of the walk, in its order,
+    /// and no message read.
+    pub(crate) fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.keys.iter().map(|(packet, list, _)| (*packet, *list))
+    }
+
     /// The capture packet the first message among `taken` of the walk resolves
     /// to, and the last one's; `None` where there are none.
     pub(crate) fn packet_range(&self, taken: core::ops::Range<usize>) -> Option<(usize, usize)> {

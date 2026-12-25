@@ -791,16 +791,40 @@ struct BindingHistory(Vec<(usize, Option<String>)>);
 
 impl BindingHistory {
     /// Put what happened to the id at `at` after everything that happened up to
-    /// there. A walk in capture order appends. One that reads again rows a table
-    /// it was handed knows already finds their bindings there, and says nothing
-    /// twice.
-    fn put(&mut self, at: usize, binding: Option<String>) {
+    /// there, and say whether the history grew by it beyond one entry. A walk in
+    /// capture order appends. One that reads again rows a table it was handed
+    /// knows already finds their bindings there, and says nothing twice.
+    fn put(&mut self, at: usize, binding: Option<String>) -> bool {
         let place = self.0.partition_point(|(anchor, _)| *anchor <= at);
         let before = place.checked_sub(1).map(|last| &self.0[last]);
         if before.is_some_and(|(anchor, held)| *anchor == at && *held == binding) {
-            return;
+            return false;
         }
         self.0.insert(place, (at, binding));
+        self.0.len() > 1
+    }
+
+    /// Keep what the id names now and what it named wherever `reads(from, to)`
+    /// says a packet in `from..to` is still read at, and say how many entries
+    /// that is beyond one. A stretch nobody reads at is said to name NOTHING, and
+    /// not left to the binding before it: a row found there after all is then
+    /// unresolved, where it would have been given another time's key.
+    fn forget_unread(&mut self, reads: impl Fn(usize, usize) -> bool) -> usize {
+        let mut kept: Vec<(usize, Option<String>)> = Vec::new();
+        let mut entries = core::mem::take(&mut self.0).into_iter().peekable();
+        while let Some((anchor, binding)) = entries.next() {
+            let ends = entries.peek().map(|(next, _)| *next);
+            if ends == Some(anchor) {
+                continue;
+            }
+            let binding = binding.filter(|_| ends.is_none_or(|ends| reads(anchor, ends)));
+            // Nothing before the first entry, and nothing after nothing, is said already.
+            if binding.is_some() || kept.last().is_some_and(|(_, held)| held.is_some()) {
+                kept.push((anchor, binding));
+            }
+        }
+        self.0 = kept;
+        self.0.len().saturating_sub(1)
     }
 
     /// What the id was bound to at `at`: the last thing that happened to it up to
@@ -810,6 +834,53 @@ impl BindingHistory {
         binding.as_deref()
     }
 }
+
+/// Where in the capture the messages held read key ids: the packets of the rows
+/// each id space is read by, and for a stream with a message still to be read,
+/// everything from where that one stands. What a table that outlives the rows it
+/// was made from keeps its bindings for ([`KeyexprSpaces::forget_unread`]).
+pub(crate) struct IdReaders {
+    /// Per space, ascending.
+    rows: BTreeMap<SpaceOwner, Vec<usize>>,
+    from: BTreeMap<SpaceOwner, usize>,
+}
+
+impl IdReaders {
+    /// Of the messages `d` holds, their lists' spaces named by `grouping`.
+    pub(crate) fn of(d: &crate::Dissection, grouping: &crate::node::SessionGrouping) -> Self {
+        let mut rows: BTreeMap<SpaceOwner, Vec<usize>> = BTreeMap::new();
+        for (packet, list) in d.message_frames_in_capture_order().places() {
+            for owner in grouping.owners(list) {
+                let packets = rows.entry(owner).or_default();
+                if packets.last() != Some(&packet) {
+                    packets.push(packet);
+                }
+            }
+        }
+        let mut from: BTreeMap<SpaceOwner, usize> = BTreeMap::new();
+        for (packet, list, _) in d.unread_places() {
+            for owner in grouping.owners(list) {
+                let first = from.entry(owner).or_insert(packet);
+                *first = packet.min(*first);
+            }
+        }
+        Self { rows, from }
+    }
+
+    /// Whether `owner`'s ids are read at a packet in `from..to`.
+    fn read(&self, owner: SpaceOwner, from: usize, to: usize) -> bool {
+        self.from.get(&owner).is_some_and(|unread| *unread < to)
+            || self.rows.get(&owner).is_some_and(|rows| {
+                let next = rows.partition_point(|packet| *packet < from);
+                rows.get(next).is_some_and(|packet| *packet < to)
+            })
+    }
+}
+
+/// The bindings an id may have had before the one it has, over every id, past
+/// which a table is asked to give up the ones no held row reads: below it a pass
+/// over what is held costs more than the bindings do.
+const SUPERSEDED_FLOOR: usize = 256;
 
 #[derive(Debug, Default, Clone)]
 pub struct KeyexprSpaces {
@@ -861,6 +932,10 @@ pub struct KeyexprSpaces {
     /// counts what the wire did not say. A reader that applies a binding asks
     /// for it by name after the wire's answer was no, and says that it did.
     fixed: BTreeMap<u64, String>,
+    /// How many bindings the histories hold beyond one for each id, and how many
+    /// they held after they were last cut down.
+    superseded: usize,
+    superseded_after_forget: usize,
 }
 
 impl KeyexprSpaces {
@@ -874,6 +949,8 @@ impl KeyexprSpaces {
             sides,
             at: _,
             fixed: _,
+            superseded: _,
+            superseded_after_forget: _,
         } = self;
         *tables = core::mem::take(tables)
             .into_iter()
@@ -882,6 +959,45 @@ impl KeyexprSpaces {
         for side in sides.iter_mut().flatten() {
             *side = moves.owner(*side);
         }
+    }
+
+    /// Begin knowing what `known` read on the wire, each binding from the packet
+    /// that made it on: the declarations whose rows a ceiling took are in no list
+    /// this table will be read over. The ids a declaration text fixed are this
+    /// table's own.
+    pub(crate) fn know(&mut self, known: &Self) {
+        self.tables = known.tables.clone();
+        self.superseded = known.superseded;
+        self.superseded_after_forget = known.superseded_after_forget;
+    }
+
+    /// The bindings kept that others came after.
+    #[cfg(test)]
+    pub(crate) fn superseded(&self) -> usize {
+        self.superseded
+    }
+
+    /// Whether the bindings that others came after have doubled since they were
+    /// last cut down, past a floor: what a reader that keeps the table while a
+    /// ceiling takes the rows asks before it pays a pass over what is held.
+    pub(crate) fn outgrown(&self) -> bool {
+        self.superseded > 2 * self.superseded_after_forget + SUPERSEDED_FLOOR
+    }
+
+    /// Give up the bindings that no message held was read under, and the ids that
+    /// name nothing now and named nothing for one: a sender that declares an id
+    /// again and again would otherwise have every key it ever had kept. What an id
+    /// names now stays, whoever declared it and however long ago.
+    pub(crate) fn forget_unread(&mut self, readers: &IdReaders) {
+        let mut superseded = 0;
+        for (owner, table) in &mut self.tables {
+            table.retain(|_, history| {
+                superseded += history.forget_unread(|from, to| readers.read(*owner, from, to));
+                !history.0.is_empty()
+            });
+        }
+        self.superseded = superseded;
+        self.superseded_after_forget = superseded;
     }
 
     /// Two empty spaces, on an anonymous flow.
@@ -1200,12 +1316,14 @@ impl KeyexprSpaces {
                     // than overwriting. See `tables`: with no anchor set this is
                     // last-write-wins, which is what the map did.
                     let at = self.at;
-                    self.tables
+                    let over = self
+                        .tables
                         .entry(self.side(direction))
                         .or_default()
                         .entry(wz_session_core::wire_id::declared_peer_key(d.id))
                         .or_default()
                         .put(at, Some(literal));
+                    self.superseded += usize::from(over);
                 }
             }
             DeclareOwnedVariant::CodecZenohUndeclKexpr(u) => {
@@ -1223,7 +1341,7 @@ impl KeyexprSpaces {
                     if let Some(history) =
                         table.get_mut(&wz_session_core::wire_id::declared_peer_key(u.id))
                     {
-                        history.put(at, None);
+                        self.superseded += usize::from(history.put(at, None));
                     }
                 }
             }
@@ -3020,6 +3138,14 @@ impl AggFold {
 }
 
 impl crate::ordered_fold::OrderedFold for AggFold {
+    fn key_ids_mut(&mut self) -> Vec<&mut KeyexprSpaces> {
+        alloc::vec![&mut self.spaces]
+    }
+
+    fn key_ids(&self) -> Option<&KeyexprSpaces> {
+        Some(&self.spaces)
+    }
+
     fn moving_facts(&self) -> crate::filter::MovingFacts {
         self.filter.moving_facts()
     }
@@ -3276,6 +3402,61 @@ pub(crate) mod tests {
         }
         .try_into_owned_in::<wz_codecs::Heap>()
         .expect("fixture fits the owned form")
+    }
+
+    /// What is given up of an id's history: the names no held row was read under. A
+    /// row on each side of the stretch still has its own, and one that turns up
+    /// inside it has none, which is not the name the id had before.
+    #[test]
+    fn a_name_no_held_row_reads_is_unresolved_there_and_never_anothers() {
+        let mut spaces = KeyexprSpaces::new();
+        for (at, name) in [(10, "a"), (20, "b"), (30, "c"), (40, "d")] {
+            spaces.at_packet(at);
+            spaces.absorb(Direction::A, &declared(4, 0, Some(name)));
+        }
+        // An id of the same space whose only name no held row reads.
+        spaces.at_packet(15);
+        spaces.absorb(Direction::A, &declared(5, 0, Some("e")));
+        let owner = SpaceOwner::Flow { list: 0, side: 0 };
+        let named = |spaces: &mut KeyexprSpaces, id, at| {
+            spaces.at_packet(at);
+            spaces.resolve_parts(Direction::A, id, None).ok()
+        };
+        // The rows held stand at 19, the last under `a`, and at 30, the first under `c`.
+        spaces.forget_unread(&IdReaders {
+            rows: BTreeMap::from([(owner, alloc::vec![19, 30])]),
+            from: BTreeMap::new(),
+        });
+        for (at, name) in [
+            (9, None),
+            (10, Some("a")),
+            (19, Some("a")),
+            (20, None),
+            (29, None),
+            (30, Some("c")),
+            (39, Some("c")),
+            (40, Some("d")),
+            (99, Some("d")),
+        ] {
+            let name = name.map(String::from);
+            assert_eq!(named(&mut spaces, 4, at), name, "at {at}");
+        }
+        assert_eq!(named(&mut spaces, 5, 99).as_deref(), Some("e"));
+        assert_eq!(spaces.superseded(), 3, "a, nothing, c and d");
+
+        // A stream that has read up to 25 still reads what stood there and after.
+        let mut spaces = KeyexprSpaces::new();
+        for (at, name) in [(10, "a"), (20, "b"), (30, "c"), (40, "d")] {
+            spaces.at_packet(at);
+            spaces.absorb(Direction::A, &declared(4, 0, Some(name)));
+        }
+        spaces.forget_unread(&IdReaders {
+            rows: BTreeMap::new(),
+            from: BTreeMap::from([(owner, 25)]),
+        });
+        assert_eq!(named(&mut spaces, 4, 19), None);
+        assert_eq!(named(&mut spaces, 4, 20).as_deref(), Some("b"));
+        assert_eq!(named(&mut spaces, 4, 30).as_deref(), Some("c"));
     }
 
     /// R2385 — an observer resolves a scoped declaration out of EITHER flow
