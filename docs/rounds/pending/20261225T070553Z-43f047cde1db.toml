@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two gates were red on main for one line each. The package tool fetched a recorded commit with a plain fetch, which moves the remote-tracking refs every worktree of a clone shares, so two tools fetching at once race on them. The job that builds the recorded commits' libraries had a name of more than 100 characters: the jobs API gives such a name cut short, which is no job's name, so a run of it was read as none.
+
+The fetch says an empty refmap, as every other tool's does. The job is named within the length.
+'''
+changes = '''
+- pico_windows_package.py: the fetch of a recorded commit has --refmap=
+- platform.yml: pico-size-recorded is named "pico library recorded sizes ARCH part N (windows-latest)"
+'''
+verification = '''
+- pico_windows_package.py --selftest: OK
+- No other file of the tree names the job by its old name
+- The static gates run by hand exit 0; land_preflight --tip exits 0, every gate judged
+- Not run: fetch_ref_gate and lane_verdicts themselves, which Layer C0 runs
+'''
+carry = '''
+- Nothing is carried
+'''
