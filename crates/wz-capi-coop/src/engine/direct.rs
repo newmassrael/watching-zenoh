@@ -19271,6 +19271,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 match row.site.try_hold_send() {
                     Lend::Lent(send) => return Ok(Some(send)),
                     Lend::Empty => return Ok(None),
+                    // The send that holds it is below on this thread: room changes nothing.
+                    Lend::Held if self.is_in_program_call() => return Err(true),
                     Lend::Held => {}
                 }
                 match self.behind_held_place(row, at) {
@@ -19282,6 +19284,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(feature = "push"))]
         let _ = (at, droppable);
+        // A put refused inside a call of its own link's is told so (`Self::on_dial_unheld`).
+        self.place_for_door(row).map_err(|_| true)
+    }
+
+    /// The send place of the face whose row is `row`, waited for by a door of the program's:
+    /// `Ok(None)` while it holds no link, and `Err` where another send holds it and this thread is
+    /// inside a call the session's links make into the program (`Session::shut`), whose frames below
+    /// may be that send. Asked only where the door would wait.
+    #[cfg(any(wz_dial_alone, wz_face_writes))]
+    #[inline(always)]
+    fn place_for_door<'f>(
+        &self,
+        row: &'f DirectFace<L, C, Abi>,
+    ) -> Result<Option<DirectSend<'f, L, C, Abi>>, super::Shut> {
+        #[cfg(feature = "app-transport")]
+        match row.site.try_hold_send() {
+            Lend::Lent(send) => return Ok(Some(send)),
+            Lend::Empty => return Ok(None),
+            Lend::Held if self.is_in_program_call() => return Err(super::Shut::InCall),
+            Lend::Held => {}
+        }
         Ok(row.site.hold_send())
     }
 
@@ -19661,7 +19684,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_dial_alone)]
     #[inline(never)]
     fn hold_dial(&self) -> Option<DialHeld<'_, L, C, Abi>> {
-        let mut send = self.direct.dial().site.hold_send();
+        let mut send = self.place_for_door(self.direct.dial()).ok()?;
         // Found here, once, so an operation's body reads the wire and walks no hold.
         let wire = send
             .as_mut()
@@ -19779,6 +19802,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut held = match self.leg_place_of(face, 0, droppable && first_pass) {
                 Ok(Some(held)) => held,
                 Ok(None) => return Ok(0),
+                Err(_) if self.is_in_program_call() => return Err(FanoutError::NoRoom),
                 Err(told) => return dropped.take().map_or(Ok(0), |dropped| dropped(told)),
             };
             let _put = PutOnRow::enter(&face.words.put_holds);
@@ -19808,13 +19832,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// chain goes on within it fragment by fragment, nothing kept for the sender to come back for.
     /// A sender that waits for no room (`Self::waits_for_no_room`) asks once (`RoomAsk::Tries`),
     /// and a refusal is its caller's to settle. A place that holds no link is handed to `put` as
-    /// one whose link has no wire, which decides the put and sends it nowhere.
+    /// one whose link has no wire, which decides the put and sends it nowhere. `Err` with `put` not
+    /// run where the place is not to be waited for (`Self::place_for_door`).
     #[cfg(all(feature = "push", wz_one_link))]
     #[inline(always)]
-    pub(super) fn on_dial<U>(&self, put: impl FnOnce(LinkTxOf<'_, C, L>) -> U) -> (U, bool) {
+    pub(super) fn on_dial<U>(
+        &self,
+        put: impl FnOnce(LinkTxOf<'_, C, L>) -> U,
+    ) -> Result<(U, bool), super::Shut> {
         use wz_session_core::session_actions::RoomAsk;
 
-        let mut held = self.direct.dial().site.hold_send();
+        let mut held = self.place_for_door(self.direct.dial())?;
         let tx = FaceTx {
             wire: held
                 .as_mut()
@@ -19822,7 +19850,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .and_then(|tx| tx.wire()),
         };
         let Some(alone) = tx.alone_wire() else {
-            return (put(tx), false);
+            return Ok((put(tx), false));
         };
         // The way is named under the face's place, which every send on the link takes, and named
         // back before the place is let go of.
@@ -19843,7 +19871,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let answered = put(tx);
         let refused = cfg!(not(wz_in_place)) && actions.take_room_refused();
         actions.set_room_ask(before);
-        (answered, refused)
+        Ok((answered, refused))
     }
 
     /// `f` on the session's state where an operation writes no plan and takes more than the dial

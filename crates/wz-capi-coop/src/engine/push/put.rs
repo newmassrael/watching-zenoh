@@ -1794,6 +1794,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// What came of a put the session took no part of (`ToPublish::Closed`): nothing sent, and on a
+    /// session open and not to be waited for, its caller inside a call of its links' into the program
+    /// (`Session::shut`), no room.
+    #[cold]
+    fn taken_by_no_session(&self) -> Result<usize, FanoutError> {
+        if self.is_in_program_call() {
+            Err(FanoutError::NoRoom)
+        } else {
+            Ok(0)
+        }
+    }
+
     /// The answer to `put` on a closed session, which holds nothing back, as
     /// `wz_capi_port::SessionApi::write_filter_holds_back` answers, for a publish its caller
     /// names; a write of a filter's entity on one has no row to name its key, and sends nothing.
@@ -1976,9 +1988,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
         remote: bool,
     ) -> (Answer<'p>, Result<usize, FanoutError>) {
-        let ((answer, sent), refused) = self.on_dial(|tx: LinkTxOf<'_, C, L>| {
+        let on_dial = self.on_dial(|tx: LinkTxOf<'_, C, L>| {
             let Some(fresh) = Fresh::live(self) else {
-                return (self.closed_answer(put), Ok(0));
+                return (self.closed_answer(put), self.taken_by_no_session());
             };
             let (core, goes) = fresh.decide(|state| {
                 Self::decide_put(
@@ -2070,6 +2082,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             (answer, sent.failed.map_or(Ok(0), Err))
         });
+        let Ok(((answer, sent), refused)) = on_dial else {
+            return (self.closed_answer(put), self.taken_by_no_session());
+        };
         // A face with no room for a sender that waits for none (`Self::waits_for_no_room`) drops
         // the put, or refuses one that may not be dropped.
         let sent = if !refused {
@@ -2227,7 +2242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ToPublish::Live(fresh) => fresh,
             ToPublish::Closed => {
                 asked.answer_first(self.closed_answer(put));
-                return Ok(0);
+                return self.taken_by_no_session();
             }
             ToPublish::DroppedOn {
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -2868,7 +2883,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let leg_place = deciding.leg_place();
         let fresh = match Fresh::to_publish(self, droppable, leg_place) {
             ToPublish::Live(fresh) => fresh,
-            ToPublish::Closed => return (None, Ok(0)),
+            ToPublish::Closed => return (None, self.taken_by_no_session()),
             ToPublish::DroppedOn { told, .. } => {
                 self.count_unsent_drop();
                 let answer = Some(Self::dropped_answer(put));
@@ -3115,7 +3130,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let send = if remote {
             match self.send_to_publish(droppable) {
                 ToPublish::Live(send) => Some(send),
-                ToPublish::Closed => return (None, Ok(0)),
+                ToPublish::Closed => return (None, self.taken_by_no_session()),
                 ToPublish::DroppedOn { told, .. } => {
                     self.count_unsent_drop();
                     let answer = Some(Self::dropped_answer(put));
@@ -3132,7 +3147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The session's lock after the send lock, waited for: a holder of it sends nothing with it
         // held but under the send lock, and lets it go once its step is done.
         let Some(fresh) = Fresh::live(self) else {
-            return (None, Ok(0));
+            return (None, self.taken_by_no_session());
         };
         let (core, goes) = fresh.decide(|state| {
             #[cfg(any(test, feature = "filter-room"))]

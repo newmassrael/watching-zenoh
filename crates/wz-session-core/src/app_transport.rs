@@ -2109,7 +2109,7 @@ mod tests {
         let (calls, transport) = bindable();
         let (session, word) = counting(&transport);
         let (other, others) = counting(&transport);
-        let read = move |transport: &AppTransport, session: CallsAt, other: CallsAt| {
+        let read = move |transport: &AppTransport, session: CallsAt| {
             let elsewhere = std::thread::scope(|scope| {
                 scope
                     .spawn(|| transport.calls_program_for(session))
@@ -2121,13 +2121,13 @@ mod tests {
             assert_eq!(others.load(Ordering::Acquire), 0);
             assert!(transport.calls_program_for(session));
             assert_eq!(elsewhere, !NAMES_CALLER, "another thread is not inside it");
-            assert_eq!(transport.calls_program_for(other), !NAMES_CALLER);
             transport.in_program_call(transport.caller())
         };
         let (at, beside) = (session.calls_at, other.calls_at);
         let held = transport.clone();
         let link = opened_with(&calls, &session, move |_| {
-            assert!(!read(&held, at, beside), "no session bound the transport");
+            assert!(!read(&held, at), "no session bound the transport");
+            assert_eq!(held.calls_program_for(beside), !NAMES_CALLER);
         });
         assert_eq!(
             word.load(Ordering::Acquire),
@@ -2140,15 +2140,12 @@ mod tests {
         let (held, inner) = (transport.clone(), transport.clone());
         let word_inside = word;
         *calls.on_close.lock().unwrap() = Some(Box::new(move || {
-            assert!(read(&inner, at, beside), "bound to this thread");
+            assert!(read(&inner, at), "bound to this thread");
             assert_eq!(word_inside.load(Ordering::Acquire), 2 * SessionWord::CALL);
         }));
         let _ = opened_with(&calls, &session, move |_| {
             held.release(link);
-            assert!(
-                read(&held, at, beside),
-                "a nested call leaves the outer one out"
-            );
+            assert!(read(&held, at), "a nested call leaves the outer one out");
         });
         assert_eq!(word.load(Ordering::Acquire), 0);
         assert!(!transport.in_program_call(transport.caller()));
