@@ -204,7 +204,7 @@ impl OpenCounts {
         }
     }
 
-    const fn from_dial(self) -> bool {
+    const fn is_from_dial(self) -> bool {
         #[cfg(feature = "link-times")]
         let from_dial = self.from_dial;
         #[cfg(not(feature = "link-times"))]
@@ -1861,7 +1861,7 @@ impl UnicastLink {
             }
             LinkInput::DialMade if stage != DialStage::Made => {
                 // Of a dial answered at once the two are one instant.
-                if stage == DialStage::Owed || !self.data.times.counts.from_dial() {
+                if stage == DialStage::Owed || !self.data.times.counts.is_from_dial() {
                     self.data.deadline_us = self.data.deadline_from(now_us);
                 }
                 self.data.stage = DialStage::Made;
