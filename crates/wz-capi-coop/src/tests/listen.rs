@@ -6560,16 +6560,27 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
                 refused, 0,
                 "CONTROL: seed {seed:#x}: {side}: an answer was refused"
             );
-            // What the open and the declarations left owed is settled by the first trips: the
-            // first that turns no face whole begins the steady run.
+            // What the open and the declarations left owed is settled by the first trips, and the key
+            // the peer's Pushes are on is told by one more of them: the first steady one begins the
+            // steady run.
             let Some(settled) = trips[..SETTLING]
                 .iter()
-                .position(|(work, _)| work.turns == 0)
+                .position(|(work, _)| *work == ONE_TRIP)
             else {
+                let unsteady: Vec<Work> = trips.iter().map(|(work, _)| *work).collect();
                 panic!(
-                    "seed {seed:#x}: {side}: each of {SETTLING} round trips turned a face whole"
+                    "seed {seed:#x}: {side}: none of {SETTLING} round trips was steady: \
+                     {unsteady:?}"
                 );
             };
+            let telling = trips[..settled]
+                .iter()
+                .filter(|(work, _)| work.turns == 0)
+                .count();
+            assert!(
+                telling <= 1,
+                "seed {seed:#x}: {side}: {telling} trips that turned no face whole were not steady"
+            );
             for (n, (work, rest)) in trips[settled + 1..settled + 1 + TRIPS].iter().enumerate() {
                 assert_eq!(*work, ONE_TRIP, "seed {seed:#x}: {side}: trip {n}");
                 assert_eq!(
