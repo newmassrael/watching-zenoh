@@ -166,28 +166,6 @@ pub(crate) unsafe fn try_box_in<T>(make: impl FnOnce(NonNull<T>)) -> Result<Box<
     Ok(unsafe { Box::from_raw(at.as_ptr()) })
 }
 
-/// `value` put after the last of `items`, or [`NoRoom`] with `items` as they were and `value`
-/// let go of when the heap refuses the room: a push with no path that ends the program.
-pub(crate) fn try_push<T>(items: &mut Vec<T>, value: T) -> Result<(), NoRoom> {
-    items.try_reserve(1).map_err(|_| NoRoom)?;
-    push_within(items, value)
-}
-
-/// `value` put after the last of `items` in the room already reserved, or [`NoRoom`] with `items`
-/// as they were and `value` let go of when none is left: for a caller that reserved the room of
-/// every item it puts, whose pushes then carry no growth of their own.
-pub(crate) fn push_within<T>(items: &mut Vec<T>, value: T) -> Result<(), NoRoom> {
-    let len = items.len();
-    items
-        .spare_capacity_mut()
-        .first_mut()
-        .ok_or(NoRoom)?
-        .write(value);
-    // SAFETY: the place after the last item was written above, within the room reserved.
-    unsafe { items.set_len(len.saturating_add(1)) };
-    Ok(())
-}
-
 /// The head of a block of payload storage, which its contents follow.
 ///
 /// wz's payload model was an owning `Vec<u8>` with a deep-copying `Clone`, and
@@ -319,7 +297,7 @@ impl Block {
     /// same word later. Never inlined: every block a door makes is taken here, and the pools' lock
     /// and arena inlined at each door is several times the call.
     #[inline(never)]
-    fn with_room(room: usize, kind: usize) -> Option<Self> {
+    pub(crate) fn with_room(room: usize, kind: usize) -> Option<Self> {
         let (at, _) = take_block(HEAD.checked_add(room)?, kind)?;
         let head = at.cast::<BlockHead>();
         // SAFETY: the block is aligned to 16, its holders' word nobody else's; its room the arena
@@ -408,7 +386,6 @@ impl Block {
     /// # Safety
     /// `start` is where a block's own bytes start, of which the caller holds a share the answer
     /// takes over.
-    #[cfg(feature = "connectivity")]
     pub(crate) unsafe fn of_start(start: NonNull<u8>) -> Self {
         Self {
             // SAFETY: the caller's: the block's head lies right before its contents.
@@ -459,7 +436,7 @@ impl Block {
     }
 
     /// The bytes of the block after its head.
-    fn room(&self) -> usize {
+    pub(crate) fn room(&self) -> usize {
         self.room_word() & !(ALIAS | RECEIVE | TABLE | RESERVED | ARENA_BITS)
     }
 
@@ -534,7 +511,7 @@ impl Block {
     }
 
     /// Where the contents start.
-    fn contents(&self) -> *mut u8 {
+    pub(crate) fn contents(&self) -> *mut u8 {
         // SAFETY: the contents follow the head inside the block.
         unsafe { self.head.as_ptr().cast::<u8>().add(HEAD) }
     }
@@ -698,6 +675,25 @@ const PIECE: usize = core::mem::size_of::<ByteBuf>();
 // or the block would be. A block is `Send` and `Sync` on its own.
 unsafe impl Send for ByteBuf {}
 unsafe impl Sync for ByteBuf {}
+
+/// The pieces of a payload, each a payload of one piece, as a run of bytes walks them
+/// ([`ByteBuf::lend_run`]).
+struct PieceWalk<'a>(&'a [ByteBuf]);
+
+impl wz_session_core::byte_run::RunWalk for PieceWalk<'_> {
+    fn len(&self) -> usize {
+        // The pieces of one payload, whose size is their sum.
+        self.0
+            .iter()
+            .fold(0, |sum: usize, piece| sum.saturating_add(piece.size()))
+    }
+
+    fn each(&self, mut f: wz_session_core::byte_run::WalkBytes<'_>) {
+        for piece in self.0 {
+            f.call(piece.one());
+        }
+    }
+}
 
 /// What one walk of a payload's pieces reads ([`ByteBuf::read`]): it passes `skip` pieces, or
 /// `skip` bytes, then copies up to `max` bytes to `out` piece after piece, or, with no `out`,
@@ -1002,6 +998,23 @@ impl ByteBuf {
             None if self.size() == 0 => &[],
             None => core::slice::from_ref(self),
         }
+    }
+
+    /// Lend `f` the payload as one run read where its pieces lie, joining none of them.
+    #[inline(always)]
+    pub(crate) fn lend_run<R>(
+        &self,
+        f: impl FnOnce(&wz_session_core::byte_run::RunRef<'_>) -> R,
+    ) -> R {
+        use wz_session_core::byte_run::{Rest, RunRef};
+        // One piece is lent with no walker made of it.
+        if let Some(bytes) = self.flat() {
+            return f(&RunRef::of(bytes));
+        }
+        let walk = PieceWalk(self.piece_bufs());
+        let rest = Rest::walked(&walk);
+        // A put's run holds a rest in every build (`PUT_REST`).
+        f(&RunRef::along(&[], &rest).unwrap_or(RunRef::EMPTY))
     }
 
     /// How many bytes the payload is, over all its pieces (pico `z_bytes_len`).
@@ -3906,25 +3919,6 @@ pub(crate) mod block_tests {
         drop(chain);
         writer.write_all(b"d").expect("room");
         assert_eq!(walk(writer.finish()), [b"ab".to_vec(), b"cd".to_vec()]);
-    }
-
-    /// A push within the room reserved puts the value while there is room and refuses it, the items
-    /// as they were, once there is none, where a growing push would have taken more. Turned red by a
-    /// `push_within` that grows the items.
-    #[test]
-    fn a_push_within_the_room_reserved_never_grows() {
-        let mut items: Vec<u8> = Vec::new();
-        assert_eq!(push_within(&mut items, 1), Err(NoRoom));
-        assert!(items.is_empty());
-        items.try_reserve_exact(2).expect("the test's heap");
-        let room = items.capacity();
-        for value in 0..room {
-            assert_eq!(push_within(&mut items, value as u8), Ok(()));
-        }
-        assert_eq!(push_within(&mut items, 0), Err(NoRoom));
-        assert_eq!(items.len(), room);
-        assert_eq!(items.capacity(), room);
-        assert_eq!(items.first(), Some(&0));
     }
 
     /// A clone of a chain shares its table, and with it its pieces, and asks the heap for nothing.

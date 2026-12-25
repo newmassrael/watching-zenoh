@@ -926,6 +926,7 @@ wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_t
 wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 0  # wz-session-core --features <5> session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life
 wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 0  # wz-session-core --features <4> session_actions::bundle_tests::paced_window::
 wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 0  # wz-session-core --features <3> session_actions::bundle_tests::reply_egress_gate::
+wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 0  # wz-session-core --features <14> session_actions::bundle_tests::retraction_naming::
 wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 0  # wz-session-core --features <13> session_actions::bundle_tests::ring_lend::
 wz-session-core:session_actions::bundle_tests::sent_whole_lend:::55e26e6b 0  # wz-session-core --features <7> session_actions::bundle_tests::sent_whole_lend::
 wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:b4d063ab 0  # wz-session-core --features <3> session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says
@@ -1051,4 +1052,4 @@ zenoh:files:::9c18b97a 5  # zenoh --features <6> files::
 zenoh:files::spans:::04183806 0  # carried from zenoh:api::session::span_witness:::95a1ff24 (the leg before it was renamed)
 zenoh:files::spans:::e90a09c9 0  # carried from zenoh:api::session::span_witness:::e90a09c9 (the leg before it was renamed)
 zenoh:links:::1b663ecf 6  # carried from zenoh:api::session::coop_engine::links:::17453042 (the leg before it was renamed)
-zenoh:links:::85e92d7d 0  # carried from zenoh:api::session::coop_engine::links:::323764d9 (the leg before it was renamed)
+zenoh:links:::2043d774 0  # carried from zenoh:api::session::coop_engine::links:::323764d9 (the leg before it was renamed)
