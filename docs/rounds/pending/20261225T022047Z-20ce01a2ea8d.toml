@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a dial names of its endpoint beside its life's row is written once and read where it lies. Settling a dial moved the name out of the dial and into the link held for its handshake, and beginning the handshake moved it once more into its frame, each a copy of an endpoint's whole text whether or not the dial named one. The name now stays in the row's dial until a link is put in the face; a made link carries where it came from alone, and the transport is handed the endpoint's text. A read of a face asks its dial only while the face's link is that dial. This is the second step of OE-2b. It pays the api's 544 bytes and 688 of the pdef's 808 that ST-8 owed, and none of the nostd's 186. No cell is claimed won, and no stack or instruction count was read on this tip.
+'''
+changes = '''
+- crates/wz-runtime-coop/src/faces.rs: DialEndpoint, Dial::take_endpoint and Dial::end_in are gone; settle_dial ends the stack's dial alone; hold_made takes the link made; DialNamed::dialled_for reads the node; an accepted link carries its port's endpoint row
+- crates/wz-runtime-coop/src/transport.rs, transport/state.rs: the key forms, the offer and the link settings of a link are read of the endpoint's text
+- crates/wz-capi-coop/src/engine.rs, engine/direct.rs: MadeLink is a word; Session::made_on reads a made link's endpoint and node off its face's row; dialled_for is gone
+- crates/wz-capi-coop/src/tests/node_dial.rs: the rule's test moves to wz-runtime-coop; deploy/test-sets/removed.toml says so
+- deploy/size-steps: the row OE-2b2 and its landing record, OE-2b1's values on one thread; docs/size/steps/open-engine-driven.md 8.2, open-in-place.md 4.3, session2-stack.md 9.3
+'''
+verification = '''
+- Sizes of the branch against main 0d401aa54e, ST-8j3 and OE-2b1 with it: nostd -1,904, api -1,712, pdef -1,616, by scripts/size-verdict.sh, exit 0
+- This step alone, by subtraction of the two steps' own measures: nostd +32, api -688, pdef -688
+- settle_dial's frame in the api image 368 to 48
+- wz-runtime-coop faces:: 150 passed with listen and 109 without; transport 21 passed; endpoint 9 passed in the heapless slot form
+- wz-capi-coop dial 93 passed with listen, node 6 passed in the form of leg 329fc648, walk_lookup 9 passed with lookup-walk
+- clippy with warnings denied exit 0: wz-runtime-coop default, all features, slot form and leg aa58615d; wz-capi-coop default, legs 329fc648 and 2a1042a8; wz-capi-pico and wz-capi-c default
+- Static gates on the tip exit 0
+- Not run: the ship image, the package's stack and instruction runs, the scouted open over sockets of wz-capi-pico, the other test legs
+'''
+carry = '''
+- ST-8 still owes nostd 186 and pdef 120, by the measures of ST-8j2, ST-8j3 and OE-2b2 together
+- OE-2b still owes what the redial's dial cost: OE-2b1 and OE-2b2 are its first two steps
+- The open's stack on one thread is above every reference scene; the table of its frames and the steps that reach the target are the next commit's
+'''
