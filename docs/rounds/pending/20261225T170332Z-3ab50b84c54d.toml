@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A selftest that needs a repository makes one of its own, commits a few files and removes it seconds later. It was made in the system's temporary directory, which on a workstation is the disk. git waits for the disk at every object it writes, so the selftest of land_preflight.py alone wrote 1.1 GB for repositories nobody keeps.
+
+git_tree.py now makes them in memory (PassingDir): in a directory of the user's own under /dev/shm, or under XDG_RUNTIME_DIR, and in the old place where neither has a gigabyte free or lets a file run. WZ_PASSING_DIR names another. land_preflight.py runs its selftest in a scope (temporaries_passing) that has every script it runs make its temporaries there too.
+
+That these are small is held and not said: one that holds more than 64 MiB as it goes fails the test that made it. What a killed run leaves in memory is removed by a later one once it is a day old.
+'''
+changes = '''
+- git_tree.py has PassingDir and temporaries_passing, and Fixture makes its repository in one
+- land_preflight.py runs its selftest with every temporary in memory
+'''
+verification = '''
+- git_tree.py --selftest passes its 68 cases, four of them new: the place, the size refused and the reader's own error kept; what was left removed; a child's temporary; the place the user's alone
+- land_preflight.py --selftest passes its 284 cases with the repositories in memory and on the disk
+- write_bytes of /proc/self/io of land_preflight.py --selftest: 1,148 MB on the disk, 354 MB with the repositories in memory, 0.1 MB with every temporary there
+- Its seconds on a machine with a load near 45: 149 on the disk, 122 to 144 in memory
+- land_preflight.py --tip exits 0 with every gate judged
+- Not run: Layer C0, and the selftests of the other modules that use Fixture but for those the door asked
+'''
+carry = '''
+- The door still writes its trees to the disk: the merge it judges, and main's beside it where an arm is asked of both
+'''
