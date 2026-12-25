@@ -13157,6 +13157,69 @@
         "reliable udp needs an implementation on the cooperative engine, and the multicast and interface planes a target of it, before the tokio engine goes",
         "the tls, quic, vsock and multicast targets of wz-runtime-tokio, and its modules that reach the host, are taken in later items"
       ]
+    },
+    "Round 7364": {
+      "decision_summary": "The open judged every endpoint under frames that held what few opens state: a lookup's ask, the row a made text is judged in and the reading of a link config an endpoint states. The first of the two steps gives each a body of its own, so an open that states none of them holds none of them. The second writes the lookup's ask once, in the config's own place, where the first still returned it through a frame: a field's place is lent before the rest of the value is written, so the lookup's refusal stays the first of its stage and a config with two faults is answered the code it was.",
+      "changes_bullets": [
+        "the lookup's ask (look_ask), a made text's judgement (made_refusal) and the judgement of a stated link config stand out of line, apart from the frames of every open",
+        "ValuePlace::part lends the place of one field; look_ask writes the ask there and state_input keeps it when the config is written",
+        "deleted: the ask inlined into state_input and its second copy there, the made text's row held for every endpoint, the link config's reading inlined into the judging",
+        "docs/size/steps/open-in-place.md 4.4 holds the open's chains with their frames, their lines and what one open does twice; docs/size/steps/open-engine-driven.md 7.3 holds the five lost cells of the open with what each step is expected to move",
+        "the import of a close's drain stands only where a build uses it"
+      ],
+      "verification_bullets": [
+        "against main 20b3055ce65: nostd +16, api -192, pdef -192, RAM 0. nostd's is 5 bytes of state_input and the alignment behind them",
+        "on one thread the open's peak was 4,344 for session 1 and 4,168 for session 2 at main 4eaeb3c1b3 and is 3,936 and 4,080 with the first step; session 2's is under its limit of 4,152, session 1's is not under its 2,840",
+        "no executed instruction of the open's cells moves: no scene looks a node up, and the first step is of the frames",
+        "at the merge with main 20b3055ce65: clippy exit 0 for wz-capi-coop by default and in the form of leg 329fc648, wz-capi-pico by default and in the form of leg a33780ce, wz-capi-c and wz-session-core; tests passed: open_source 15, scout 36, open_ahead_tests 4, link_settings 33, placed 50",
+        "not run: the ship image, mutation, the package's stack gate at this tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "session 1's open is over its limit: the reading and the assembling stand on place_in, whose values are to go where the session keeps them",
+        "wz-session-core's tests do not compile with every feature on main 20b3055ce65 (session_tables/tests.rs reads a QoS level as an option twice); not of this change"
+      ]
+    },
+    "Round 7365": {
+      "decision_summary": "Two tests of the night's legs are brought back to what their crates do.\n\nThe plan with every row of the build is held to the count of its rows. The rows of the link admission were taken apart from its place, and the open lays both; the test laid the place alone, so in a build with link-admission it counted a row too few. It lays both now, and says which rows were laid when the count differs.\n\nA dial the fixed-memory host makes for a node ends at an InitAck of another one. The default of establishment-failure became zenoh-pico's fin, which writes nothing to the peer of an open that failed, and the test went on waiting for a Close. It reads the reason the session recorded, INVALID in every build, and holds what the far end reads to the policy the build's sessions take: the Close and its reason, or nothing, and in no case an OpenSyn.\n\nThe other legs of the same shard pass on main as it stands: zenoh from_outside, link_settings of the pico library, and the core's tests.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/arena.rs lays the admission's rows beside its place and names the rows laid where their count differs",
+        "crates/wz-session-lwip/tests/it/files/session_dial_for_a_node.rs reads the recorded reason and the build's establishment-failure"
+      ],
+      "verification_bullets": [
+        "On main both failed in the forms of legs 7ceb4a1c and 4fe77093: 29 rows for 30, and no datagram after the InitAck",
+        "After: 1 passed and 2 passed, 0 failed, in those forms; clippy of the two crates there, all targets, warnings denied: exit 0",
+        "Read green on main c0d9ff4a4ea: tests:: of leg 6836c700 of wz-session-core, and link_settings:: of leg b81a045f of wz-capi-pico, whose failure of the night did not show in one run",
+        "Not run: leg 298af32d of zenoh, whose build error main has a fix of"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7366": {
+      "decision_summary": "The compile of the queue's open items runs main's own copy of its code, as the after-landing turn does. It ran the working tree that submitted an item, which the next submission moves while a judgment waits for its turn.",
+      "changes_bullets": [
+        "The process that waits for its turn moves a worktree of the judge's own to main (.claude/worktrees/queue-forms, detached, locked) and starts the copy's queue_forms.py --judge. A main that moved while the queue was read ends that judging with 7, and it is asked again at the new main, at most five times.",
+        "A judgment started apart says when it is loaded, and scripts/land.sh goes on only then, so its tree may be moved.",
+        "queue_forms.py holds the copy, the fetch and the start for both judges; postsubmit_forms.py calls them.",
+        "scripts/land.sh asks each judge's copy for --show and --watch, and its own tree before a judge made one."
+      ],
+      "verification_bullets": [
+        "queue_forms.py --selftest (25 cases), postsubmit_forms.py --selftest (149) and land_preflight.py --selftest pass; shellcheck is clean on scripts/land.sh.",
+        "Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify.",
+        "Not run: a judgment of the repository's own queue."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A worktree on an older commit still starts the older code, until it merges main."
+      ]
     }
   },
   "inventory_entries": {
