@@ -809,5 +809,5 @@ it and a build of no table grows by nothing.
 | gathered, two, four, eight, fourteen keys, and each beside a wildcard | 44,871 to 72,785 | 15,000 to 17,500 | 19,040, 19,168, 19,424, 19,808 |
 | a read each, the same eight | 6,019 to 6,474 | 3,000 to 3,400 | 4,315, 4,320, 4,336, 4,358 |
 
-Estimates of this kind have come out 11 to 17 in a hundred low (9.8). RAM: 49 B a link in a build that carries the table and hands
+Estimates of this kind have come out 11 to 17 in a hundred low (9.8). RAM: 48 B a link in a build that carries the table and hands
 runs, in one thread; none elsewhere.

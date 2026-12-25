@@ -11,7 +11,8 @@
 //! | the key the peer's id names | the same |
 //! | the rows or the key of an id kept beside the last | `a_kept_name_is_not_read_past_what_it_stands_on` |
 //! | a Push that says more than the last, or another key's between | the same as the first |
-//! | the time or the attachment a Push says, or that it says one | `the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says` |
+//! | the rows or the naming of an id of the build's key table | `key_table::the_tables_ids_take_turns_with_each_key_told_once` |
+//! | the time or the attachment a Push says, or that it says one | `the_pushes_of_a_frame_are_handed_each_with_the_parts_it_says` |
 //! | its encoding | `a_publishers_changing_encodings_repeat_one_kept_push` |
 //! | its source, or that it says one | `nodes_that_publish_on_one_key_repeat_one_kept_push` |
 //! | whether it is a Put or a Del | `the_puts_and_deletions_of_a_key_repeat_one_kept_push` |
@@ -42,10 +43,10 @@ use super::{CatchAll, Command, Said};
 use crate::EngineHandle;
 
 /// What the subscribers of a test heard, in order: the subscriber, the key and the payload.
-type Heard = Arc<Mutex<Vec<(u8, String, Vec<u8>)>>>;
+pub(super) type Heard = Arc<Mutex<Vec<(u8, String, Vec<u8>)>>>;
 
 /// Declare subscriber `name` on `key`, which puts what it hears in `heard`.
-fn hear(engine: &IpEngine, heard: &Heard, name: u8, key: &str) -> EntityRow {
+pub(super) fn hear(engine: &IpEngine, heard: &Heard, name: u8, key: &str) -> EntityRow {
     let into = heard.clone();
     engine
         .declare_entity_on_wire(
@@ -68,7 +69,7 @@ fn hear(engine: &IpEngine, heard: &Heard, name: u8, key: &str) -> EntityRow {
 }
 
 /// The Pushes handed as repeats.
-fn repeats(engine: &IpEngine) -> usize {
+pub(super) fn repeats(engine: &IpEngine) -> usize {
     engine.takes.repeats.load(Ordering::SeqCst)
 }
 

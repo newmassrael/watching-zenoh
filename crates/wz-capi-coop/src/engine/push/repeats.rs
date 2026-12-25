@@ -55,9 +55,12 @@ use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_session_core::callbacks::SampleStretch;
 use wz_session_core::link::UnitFrame;
-// The keys a link's peer named by an id alone that a read team's thread hands with no lock taken.
+// The keys a link's peer named by an id alone: every one, where a read team's thread hands them with no
+// lock taken, and elsewhere those of the build's key table, which no plan of the peer's names.
 #[cfg(wz_pushes_apart)]
 use wz_session_core::pubsub::KeptNames;
+#[cfg(all(wz_names_kept, not(wz_pushes_apart)))]
+use wz_session_core::pubsub::TableNames as KeptNames;
 use wz_session_core::pubsub::{FrameRepeat, RepeatedPush};
 use wz_session_core::qos::Priority;
 use wz_session_core::row_callback::{Listener, RowCall};
@@ -128,7 +131,7 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     /// The count (`Session::rows_moves`) the row was reached at, and the rows of `names`.
     reached_at: usize,
     /// The keys named by an id alone that were told of the Push kept last.
-    #[cfg(wz_pushes_apart)]
+    #[cfg(wz_names_kept)]
     names: KeptNames,
     /// The node at the link's far end, read with the key.
     #[cfg(feature = "link-peer")]
@@ -153,7 +156,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             push: RepeatedPush::new(),
             row: None,
             reached_at: 0,
-            #[cfg(wz_pushes_apart)]
+            #[cfg(wz_names_kept)]
             names: KeptNames::new(),
             #[cfg(feature = "link-peer")]
             link_peer: None,
@@ -194,8 +197,9 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         #[cfg(wz_pushes_apart)]
         {
             self.heard = None;
-            self.names.forget();
         }
+        #[cfg(wz_names_kept)]
+        self.names.forget();
     }
 
     /// Keep the Push read last, `wire`, off a frame of `reliable` and `priority`
@@ -342,9 +346,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(named) = repeats.push.renamed_by(left, reliable, priority) else {
                     break;
                 };
-                #[cfg(wz_pushes_apart)]
+                #[cfg(wz_names_kept)]
                 let known = runs && self.name_known(repeats, &mut run, &named);
-                #[cfg(not(wz_pushes_apart))]
+                #[cfg(not(wz_names_kept))]
                 let known = false;
                 if !known {
                     let Some(after) =
@@ -371,10 +375,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The Push kept is on the key `parts` name from here, the record's beginning with `front`, where that
-    /// is an id whose name is kept, and `run`'s call is begun on the row it reaches: nothing of the
-    /// session is held. Whether it is; the key is else to be told by [`Self::name_repeat`], and no row
-    /// is kept until it is.
-    #[cfg(wz_pushes_apart)]
+    /// is an id whose name is kept, and `run`'s call is begun on the row it reaches
+    /// ([`Self::begin_named`]). Whether it is; the key is else to be told by [`Self::name_repeat`], and
+    /// no row is kept until it is.
+    #[cfg(wz_names_kept)]
     #[inline(never)]
     fn name_known(
         &self,
@@ -393,20 +397,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !repeats.push.rename(key, front) {
             return false;
         }
-        let reading = self.published.read();
-        if reading.moves() != repeats.reached_at {
-            cold_path();
-            return false;
-        }
-        // Begun while the list is held, which keeps the row until the call does.
-        let Some(call) = reading.row_at(at).and_then(|row| row.callback().begin()) else {
+        let Some(call) = self.begin_named(at, repeats.reached_at) else {
             cold_path();
             return false;
         };
-        drop(reading);
         repeats.row = Some(call.place().cast());
         run.call = Some(call);
         true
+    }
+
+    /// Begin a call on the subscriber's row at place `at` of the list the rows are told to, told when the
+    /// rows had moved `reached_at` times, with nothing of the session held: `None` where they moved since
+    /// and where the row begins no more calls.
+    #[cfg(wz_pushes_apart)]
+    #[inline(always)]
+    fn begin_named(&self, at: usize, reached_at: usize) -> Option<SubscriberCall<Abi>> {
+        // Begun while the list is held, which keeps the row until the call does.
+        let reading = self.published.read();
+        if reading.moves() != reached_at {
+            return None;
+        }
+        let call = reading.row_at(at)?.callback().begin();
+        drop(reading);
+        call
+    }
+
+    /// Begin a call on the subscriber's row at place `at` of the tables, told when the rows had moved
+    /// `reached_at` times, in a hold of the session that changes nothing of it: `None` where they moved
+    /// since, where the row begins no more calls, and for a session that closed.
+    #[cfg(all(wz_names_kept, not(wz_pushes_apart)))]
+    #[inline(always)]
+    fn begin_named(&self, at: usize, reached_at: usize) -> Option<SubscriberCall<Abi>> {
+        let live = self.live()?;
+        let mut next = at;
+        let call = (self.rows_moves() == reached_at)
+            .then(|| tables(&live.0.app).next_entity(&mut next))
+            .flatten()
+            .and_then(|(_, row)| row.callback().begin());
+        live.into_guard().let_go_read();
+        call
     }
 
     /// Keep that `id` names `key`, which the row of `call` alone hears, reached when the rows had moved
@@ -423,12 +452,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if reading.moves() != reached_at {
             return;
         }
-        let at = reading.rows().and_then(|mut rows| {
-            rows.position(|(_, row)| NonNull::from(row.callback()).cast() == call.place())
+        names.keep(id, key, || {
+            reading
+                .rows()?
+                .position(|(_, row)| NonNull::from(row.callback()).cast() == call.place())
         });
-        if let Some(at) = at {
-            names.keep(id, key, at);
-        }
+    }
+
+    /// Keep that `id` names `key`, which the row of `call` alone hears, reached when the rows had moved
+    /// `reached_at` times ([`Self::name_known`]): an id of the build's key table alone, whose row is
+    /// looked for in a hold of the session that changes nothing of it.
+    #[cfg(all(wz_names_kept, not(wz_pushes_apart)))]
+    fn keep_name(
+        &self,
+        names: &mut KeptNames,
+        (id, key): (wz_session_core::wire_id::ExprId, &str),
+        call: &SubscriberCall<Abi>,
+        reached_at: usize,
+    ) {
+        names.keep(id, key, || {
+            let live = self.live()?;
+            let mut next = 0;
+            let mut at = None;
+            if self.rows_moves() == reached_at {
+                while let Some((_, row)) = tables(&live.0.app).next_entity(&mut next) {
+                    if NonNull::from(row.callback()).cast() == call.place() {
+                        at = next.checked_sub(1);
+                        break;
+                    }
+                }
+            }
+            live.into_guard().let_go_read();
+            at
+        });
     }
 
     /// The Push kept is on the key the record at the front of `rest` names from here, where it says all
@@ -509,7 +565,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         call: SubscriberCall<Abi>,
         reached_at: usize,
     ) {
-        #[cfg(wz_pushes_apart)]
+        #[cfg(wz_names_kept)]
         {
             if repeats.reached_at != reached_at {
                 repeats.names.forget();
@@ -519,7 +575,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.keep_name(&mut repeats.names, named, &call, reached_at);
             }
         }
-        #[cfg(not(wz_pushes_apart))]
+        #[cfg(not(wz_names_kept))]
         let _ = parts;
         repeats.row = Some(call.place().cast());
         repeats.reached_at = reached_at;
@@ -760,14 +816,15 @@ mod tests {
         let all = size_of::<PushRepeats<PortCallbacks>>();
         std::println!("a link's kept Push: {all} B, {push} B of them the Push");
         let joins = if cfg!(wz_face_joins) { word } else { 0 };
-        #[cfg(not(wz_pushes_apart))]
-        let heard = 0;
-        #[cfg(wz_pushes_apart)]
-        let heard = 2 * word + size_of::<KeptNames>().next_multiple_of(word);
+        #[cfg(not(wz_names_kept))]
+        let names = 0;
+        #[cfg(wz_names_kept)]
+        let names = size_of::<KeptNames>().next_multiple_of(word);
+        let heard = if cfg!(wz_pushes_apart) { 2 * word } else { 0 };
         #[cfg(not(feature = "link-peer"))]
         let peer = 0;
         #[cfg(feature = "link-peer")]
         let peer = size_of::<Option<SessionZid>>().next_multiple_of(word);
-        assert!(all <= push.next_multiple_of(word) + 2 * word + joins + heard + peer);
+        assert!(all <= push.next_multiple_of(word) + 2 * word + joins + names + heard + peer);
     }
 }

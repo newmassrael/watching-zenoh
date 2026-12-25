@@ -270,6 +270,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
+    println!("cargo:rustc-check-cfg=cfg(wz_names_kept)");
     println!("cargo:rustc-check-cfg=cfg(wz_push_runs)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
@@ -836,6 +837,13 @@ fn main() {
             println!("cargo:rustc-cfg=wz_pushes_apart");
             pushes_apart = true;
         }
+    }
+    // A link's read keeps the keys its peer's ids name, each with the row it reached, where asking the
+    // session again costs what the name does not: of every id where a team's threads would meet on its
+    // lock, and of the build's key table's alone elsewhere, a key its peer declared having its plan in
+    // the peer's row of it (`src/engine/push/repeats.rs`).
+    if pushes_apart || (push_runs && set("CARGO_FEATURE_STATIC_KEY_IDS")) {
+        println!("cargo:rustc-cfg=wz_names_kept");
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
     // answers owed, the periodic jobs, the queries waited for, the lists published, the plans and the

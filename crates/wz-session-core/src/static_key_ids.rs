@@ -42,6 +42,10 @@ use crate::wire_id::ExprId;
 pub struct KeySlot(u16);
 
 impl KeySlot {
+    /// A place past the end of every table, which holds no entry: no table is of more entries than
+    /// there are ids, and none of them is `0`.
+    pub const PAST: Self = Self(u16::MAX);
+
     /// The place, below the table's length.
     pub const fn index(self) -> usize {
         self.0 as usize
