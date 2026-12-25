@@ -879,7 +879,8 @@ mod tests {
 
     /// A `tout` of no end is refused of a dial whose session the program reads itself, and taken
     /// where a thread of the library reads it, or where zenoh-pico's link does not wait by it: a
-    /// listener, and a peer added beside one. Turned red by a session whose read never returns, or
+    /// listener, and a peer added beside one. The two are compared by the cell
+    /// `z_open 0 scene-endless-link-timeout`. Turned red by a session whose read never returns, or
     /// by a refusal of one that is read all the same.
     #[cfg(feature = "link-tcp")]
     #[test]
