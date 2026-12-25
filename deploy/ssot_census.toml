@@ -1,12 +1,13 @@
 # The single-source census: every fact the tree states in more than one place, by kind.
 #
-# Written by the gates that hold it, one section each, and held by them both ways
-# (`bash scripts/wz-verify.sh ssot_<kind>_gate --no-new`): an item this file does not list, a row
-# no item matches, and an item stated in more places than its row counts each fail. An item
-# stated in fewer places passes its row, so a step that removes one copy leaves the row; the step
-# that removes the last copy removes the row. A landing brings no red item (one no `allow` names)
-# and none of those differences that main does not have, though it takes another away, and raises
-# the bytes of their copies by none (`scripts/lib/held_counts.py`): no number is written here. `--check` lists every item
+# Written by the gates that hold it, one section each, and held to the tree by them
+# (`bash scripts/wz-verify.sh ssot_<kind>_gate --no-new`): an item this file does not list and one
+# stated in more places than its row counts each fail. An item stated in fewer places passes its
+# row, and a row no item matches is named and fails nothing: a step that removes a copy, or the
+# last one, leaves this file as it is, and the next change of the file takes the rows left behind
+# out. No such row lets anything back in: a landing brings no place main's tree does not state, though
+# it takes another away, but for an item whose `allow` it writes, and raises the bytes of the red copies
+# by none (`scripts/lib/held_counts.py`): no number is written here. `--check` lists every item
 # still red; `--table` prints a section as the tree computes it, to replace the one here;
 # `--fold <entity>` fails while an item whose `folds` names the entity is left.
 #
@@ -2998,6 +2999,7 @@ count = 2
 bytes = 585
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
+allow = "two concepts named alike: the types share no member"
 sites = [
   "crates/wz-capi-coop/src/engine/direct.rs:7350",
   "crates/wz-capture/src/fields_json.rs:3933",
@@ -7400,20 +7402,6 @@ register = []
 why = "3 field(s) copied by ze_closure_miss_loan"
 
 [[second_form]]
-key = "form:wz-capi-pico::session_counts::zext_session_counts_t~wz-capi-port::link_facts::SessionCounts"
-count = 2
-bytes = 1675
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-pico/src/session_counts.rs:24",
-  "crates/wz-capi-port/src/link_facts.rs:132",
-]
-source = "crates/wz-capi-port/src/link_facts.rs"
-register = []
-why = "9 field(s) copied by of"
-
-[[second_form]]
 key = "form:wz-capi-pico::session_groups::GroupOptions~wz-capi-pico::session_groups::zext_group_options_t"
 count = 2
 bytes = 456
@@ -10337,20 +10325,6 @@ sites = [
   "crates/wz-tls-record/src/quic.rs:78",
 ]
 source = "crates/wz-quic/src/protect.rs"
-register = []
-why = "one name and one value in 2 files"
-
-[[value_table]]
-key = "const:SCOUT_CYCLE_MS=1000"
-count = 2
-bytes = 27
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-ap-demo/src/runner.rs:953",
-  "crates/wz-capi-core/src/scouting.rs:59",
-]
-source = "crates/wz-capi-core/src/scouting.rs"
 register = []
 why = "one name and one value in 2 files"
 

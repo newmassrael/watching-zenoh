@@ -32,6 +32,14 @@ most features (`80ccec16`, A) and with none of the defaults (`a33780ce`, B):
 | holds a put, the sender's | 16 | 16 | 16 |
 | holds a get, both sessions' | 67 | 66 | 67 |
 
+The three forms leave out `session-counts` (`zext_session_get_counts`), which brings the session
+core's `transport-stats`. A build with it counted 51 a get and 6 a put where the bounds of the test
+were 46 and 8, as each send, each receipt and each batch took the stats' lock whether or not the
+runtime kept any: it now takes none where nothing is kept. Counted after that, a get and a put: 43
+and 4 in the widest form (`session-counts` in or out), 29 and 3 in A, 34 and 4 in B, which are what
+the bounds hold. The widest form's holds beyond B's are mostly the session's facts read by a send:
+the link's QoS (6) and its key form (4).
+
 The comparison lane's cost harness counts more (put 24 against 12, query 84 against 52 on the
 scoreboard of `c961f33eae`): it adds the link settings' lease reads, which the drive lane turns
 into a word and this note leaves out, and the harness's own.

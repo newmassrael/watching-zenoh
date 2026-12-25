@@ -3987,7 +3987,7 @@ fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() 
         crate::policy::HeldRepliesAtDeadline::Deliver,
         &mut Ender::default(),
     ) {
-        let reply = taken.timeout_reply();
+        let reply = taken.timeout_reply(request_of(taken.handle));
         if let Some(reply) = &reply {
             assert_eq!(reply.payload, b"Timeout");
         }
@@ -4425,7 +4425,7 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     ) {
         assert!(get.callback.is_some(), "no call runs");
         assert!(
-            get.timeout_reply().is_none(),
+            get.timeout_reply(request_of(get.handle)).is_none(),
             "a pick's take hands no timeout"
         );
         assert!(get.call.is_none(), "and begins no call");
@@ -4831,7 +4831,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
         let keys = lent_keys(&get.held);
         // What zenoh's reply of a timeout carries: the text, under `zenoh/string` with no schema.
         let timeout = get
-            .timeout_reply()
+            .timeout_reply(request_of(get.handle))
             .map(|reply| reply.payload == b"Timeout" && reply.encoding == Some((2, None)));
         taken.push((get.handle, get.end, get.told, keys, timeout, get.more));
         tables.give_held_back(get.held);
@@ -4932,7 +4932,10 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
         taken.callback.is_none(),
         "a call runs, so the get leaves after its calls"
     );
-    assert!(taken.timeout_reply().is_some(), "a get told by reply");
+    assert!(
+        taken.timeout_reply(request_of(get)).is_some(),
+        "a get told by reply"
+    );
     assert!(!taken.more, "the claim's one get");
     // A build whose domain leaves `deliver` out lends nothing a timed out get held, so no row
     // stays lent past it: what follows reads lent rows.
@@ -5047,7 +5050,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
             "{at_deadline:?}: what is handed before the timeout"
         );
         assert!(
-            taken.timeout_reply().is_some(),
+            taken.timeout_reply(request_of(get)).is_some(),
             "{at_deadline:?}: the timeout is owed under either value"
         );
         assert!(taken.callback.is_some());
@@ -12129,6 +12132,36 @@ fn one_pin_takes_the_rows_of_its_records_kind_alone() {
     );
 }
 
+/// The fan of the session's own token, pinned under a later hold than the one that declared it,
+/// reaches the liveliness subscribers that stood then and none declared since, whose history reads
+/// it. The CONTROL is the fan of a token declared after both rows, which reaches both. Turned red
+/// by a fan that is not fenced at the token's id (`PinnedFanOut::declared_as`).
+#[cfg(feature = "liveliness-by-key")]
+#[test]
+fn an_own_tokens_fan_reaches_no_subscriber_declared_since_the_token() {
+    let mut tables = latched_tables();
+    let declare = |tables: &mut LatchedTables, number| {
+        tables
+            .declare_liveliness_subscriber("demo/t", true, KeyForm::default(), latched(number))
+            .unwrap();
+    };
+    declare(&mut tables, 1);
+    let token = tables.take_entity_id().unwrap();
+    assert_eq!(tables.last_entity_id(), token);
+    declare(&mut tables, 2);
+    let since = tables.take_entity_id().unwrap();
+    let reached = |tables: &mut LatchedTables, id| {
+        let mut calls = BoundedVec::<_, 8, Static>::new_static();
+        let mut fan = PinnedFanOut::token("demo/t", false).declared_as(id);
+        assert!(tables.pin_subscribers(&mut fan, &mut calls));
+        let rows = numbers(&calls);
+        assert!(!end_all(&mut calls));
+        rows
+    };
+    assert_eq!(reached(&mut tables, since), std::vec![1, 2], "CONTROL");
+    assert_eq!(reached(&mut tables, token), std::vec![1]);
+}
+
 /// A peer token's fan is the same one walk as a message's, over the same table: it pins, in one
 /// hold and in the table's order, each liveliness subscriber whose pattern meets its key, and of a
 /// historical token only the rows that asked for history, each call of the liveliness kind; a
@@ -13190,8 +13223,19 @@ fn a_write_filters_plain_way_is_read_off_the_levels_its_word_keeps() {
     assert_eq!(row.filter_facts().encoding(), Some(7), "encoding");
     assert!(row.plain_params().is_some(), "CONTROL: a way kept");
     assert_eq!(row.plain_params(), levels.plain_params(), "the way");
+    let own = QosLevels {
+        priority: crate::qos::Priority::from_wire(6),
+        ..levels
+    };
+    assert_ne!(own.plain_params(), levels.plain_params(), "CONTROL: apart");
+    assert_eq!(
+        row.plain_params_by(Some(own)),
+        own.plain_params(),
+        "the levels a write states"
+    );
     tables.keep_write_filter_plain(filter, None);
     assert_eq!(row.plain_params(), None, "the general way");
+    assert_eq!(row.plain_params_by(Some(own)), None, "whatever it states");
 }
 
 /// A write filter's row keeps the bytes its entity's ABI asks for, zero at the ask, at one address

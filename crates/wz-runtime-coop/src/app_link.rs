@@ -1472,6 +1472,10 @@ impl LinkWaits for AppWaits {
         self.transport.marks()
     }
 
+    fn calls_program_here(&self, alone: bool) -> bool {
+        self.transport.calls_program_here(alone)
+    }
+
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
     // has no thread to park, and no wake to give.
     fn wake(&self) -> Option<StackWake> {

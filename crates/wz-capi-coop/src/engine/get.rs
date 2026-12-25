@@ -202,7 +202,7 @@ pub(crate) fn hand_ended<Abi: EngineCallbacks>(taken: &TakenGet<Abi>, call: Opti
             .held
             .each(|reply| hand_taken::<Abi>(taken, call, &reply.record(rid)))
     };
-    if let Some(reply) = taken.timeout_reply() {
+    if let Some(reply) = taken.timeout_reply(rid) {
         hand_taken::<Abi>(taken, call, &reply);
     }
 }

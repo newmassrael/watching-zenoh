@@ -37,11 +37,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The block of a session of the region `storage` names, taken of its memory before the open
     /// reads a config (`crate::open_ahead`), with `rows` past its arena; `None` where the memory takes
     /// none ahead or has none to give, or the storage names no region, and the open then reads its
-    /// config apart and answers for its memory where it always does.
-    pub fn take_ahead<S: RegionSet + ?Sized>(
+    /// config apart and answers for its memory where it always does. The block lends the open the room
+    /// of an `R` too, in the session's first buffer: a session none of whose holds one is given no
+    /// block ahead.
+    pub fn take_ahead<S: RegionSet + ?Sized, R>(
         storage: &OpenStorage<S>,
         rows: AheadRows,
-    ) -> Option<OpenAhead> {
+    ) -> Option<OpenAhead<R>> {
         #[cfg(wz_open_ahead)]
         let ahead = {
             let plan = match storage.plan {
@@ -53,6 +55,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let reserved = plan.reserved_over(storage.memory.link_queues().is_some())?;
             #[cfg(not(wz_queues_parted))]
             let reserved = plan.reserved_bytes()?;
+            #[cfg(wz_links_lent)]
+            let room_at = {
+                const {
+                    assert!(
+                        core::mem::align_of::<R>() <= wz_session_core::byte_cells::CELL_HEAD,
+                        "a buffer lies on its head's alignment"
+                    )
+                };
+                Self::arena_at().saturating_add(plan.first_buffer(core::mem::size_of::<R>())?)
+            };
             let block = crate::image::AheadBlock::take::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>(
                 rows.past,
                 reserved,
@@ -61,11 +73,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 storage.memory,
             )?;
             let engine = block.engine_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>();
+            #[cfg(not(wz_links_lent))]
+            let room = core::marker::PhantomData;
+            #[cfg(wz_links_lent)]
+            // SAFETY: the plan the block was taken by lays the buffer out that far into its arena,
+            // which lies there in the block.
+            let room = unsafe { block.byte_at(room_at) }.cast();
             // SAFETY: the engine's place lies in the block, aligned for an engine, so the places of
             // its fields lie in it and are not null; no reference to what is not written is made.
             unsafe {
                 let core = Self::state_place(engine).as_ptr();
                 Some(OpenAhead {
+                    room,
                     limits: NonNull::new_unchecked(addr_of_mut!((*core).engine.limits)),
                     config: NonNull::new_unchecked(addr_of_mut!((*core).engine.config)),
                     block,

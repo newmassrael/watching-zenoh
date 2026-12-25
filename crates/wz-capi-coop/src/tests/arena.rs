@@ -644,8 +644,7 @@ fn a_users_extension_widens_the_buffers_of_a_session_that_presents_it() {
         "CONTROL: no user"
     );
 
-    let region = SimEngine::open_region(dialer_rows(), crate::arena::HeldPlaces::NONE)
-        .expect("the engine's places lay out");
+    let region = dialer_region(crate::arena::HeldPlaces::NONE);
     assert_eq!(
         region.admit_credentials(&dialer_client(1)),
         Ok(()),
@@ -1550,33 +1549,61 @@ fn limits_that_lay_another_plan_out_are_told_from_the_builds() {
 /// leaves one of them out (`LaidFrom::is`).
 #[test]
 fn a_region_is_a_sessions_only_where_both_are_laid_out_from_the_same() {
-    use crate::arena::{ArenaRegion, HeldPlaces, LaidFrom};
+    use crate::arena::{HeldPlaces, LaidFrom, LaidOver, RegionSet};
 
-    let from = |config: &crate::tests::Stated| {
-        LaidFrom::of(
-            config.shape(),
+    let from = |config: &crate::tests::Stated| LaidFrom {
+        shape: config.shape(),
+        over: LaidOver::of(
             wz_runtime_coop::session_drive::LinksShape::of_type::<SimLinks, crate::LinkCount>(),
             #[cfg(feature = "lookup-walk")]
             None,
             &config.limits,
-        )
+        ),
     };
     let own = dialer_client(1);
-    let region = ArenaRegion::of(own.shape(), own.limits)
-        .and_then(|rows| SimEngine::open_region(rows, HeldPlaces::NONE))
-        .expect("the build lays a client out");
-    assert!(region.from.is(&from(&own)));
+    let set = SimEngine::open_regions(own.limits, [Ok(own.shape())], HeldPlaces::NONE);
+    let taken = |asked: &LaidFrom| {
+        asked.takes(
+            set.region_at(0).expect("the build lays a client out"),
+            set.laid_over(),
+        )
+    };
+    assert!(taken(&from(&own)));
     let unread = lowered(|l| l.select_pico_socket_timeout_ms(1));
     assert_ne!(unread, SessionLimits::BUILD, "CONTROL: a limit is stated");
-    assert!(region.from.is(&from(&dialer_client(1).under(unread))));
+    assert!(taken(&from(&dialer_client(1).under(unread))));
     let two = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
     let lowered = from(&dialer_client(1).under(two));
-    assert!(!region.from.is(&lowered));
-    assert!(!lowered.is(&lowered), "no region is of limits of its own");
-    assert!(!region.from.is(&from(&dialer_client(2))));
+    assert!(!taken(&lowered));
+    let own_limits = SimEngine::open_regions(two, [Ok(own.shape())], HeldPlaces::NONE);
+    assert!(
+        !lowered.takes(
+            own_limits.region_at(0).expect("two subscribers lay out"),
+            own_limits.laid_over()
+        ),
+        "no region is of limits of its own"
+    );
+    assert!(!taken(&from(&dialer_client(2))));
     let mut other = from(&own);
-    other.links.take_cells = !other.links.take_cells;
-    assert!(!region.from.is(&other));
+    other.over.links.take_cells = !other.over.links.take_cells;
+    assert!(!taken(&other));
+}
+
+/// A region of a set costs an image no more than its offsets, its counts and its shape in 32 bits
+/// each: a build carries one for each shape of session over each stack it opens. Turned red by a
+/// region that keeps a wider word, a refusal it never has, or what its set holds once.
+#[cfg(all(
+    feature = "runtime-plan",
+    not(wz_rows_held),
+    target_pointer_width = "64"
+))]
+#[test]
+fn a_region_keeps_its_numbers_in_the_width_of_an_offset() {
+    assert!(
+        core::mem::size_of::<crate::arena::ShapeRegion>() <= 288,
+        "{} bytes",
+        core::mem::size_of::<crate::arena::ShapeRegion>()
+    );
 }
 
 /// The key arena is the `KEY_ARENA_BYTES` the session's limits state, one area with its state: a
@@ -3511,9 +3538,7 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     #[cfg(feature = "app-transport")]
     {
         let queue = wz_session_core::limit_binding::Quota::at_most(64);
-        plan.lay_program_rows(crate::arena::ProgramLinks::of(
-            wz_session_core::app_link_table::QueueRows::of(2, 1, queue),
-        ));
+        plan.lay_program_rows(wz_session_core::app_link_table::QueueRows::of(2, 1, queue));
     }
     #[cfg(wz_queues_parted)]
     plan.lay_program_queues();
@@ -3995,22 +4020,28 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
 /// The rows of a client at the build's limits, the ones a session opens at, that dials as many
 /// endpoints as the build admits, each a datagram link's, and advertises a batch of 1024 bytes, as
 /// a build of fixed limits lays them out when it is compiled.
-const fn dialer_rows() -> crate::arena::ArenaRegion {
-    match crate::arena::ArenaRegion::of(
-        crate::arena::PlanShape::dial_only(
-            caps::MAX_STATIC_CONNECT,
-            1024,
-            &SessionPolicy::defaults(),
-        )
-        .datagrams_only(),
-        SessionLimits::BUILD,
-    ) {
-        Ok(region) => region,
-        Err(_) => panic!("the build lays a client out"),
-    }
+const fn dialer_shape() -> crate::arena::PlanShape {
+    crate::arena::PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults())
+        .datagrams_only()
 }
 
-/// A client of [`dialer_rows`]' shape and limits that dials `dials` endpoints.
+/// The region of [`dialer_shape`] under the build's limits with the places `held`.
+fn dialer_region(held: crate::arena::HeldPlaces) -> crate::arena::ShapeRegion {
+    SimEngine::open_region_over::<SimLinks>(dialer_shape(), &SessionLimits::BUILD, held)
+        .expect("the engine's places lay out")
+}
+
+/// A set of the one region of `shape` under `limits`, kept for as long as an open may read it.
+fn region_alone(
+    shape: crate::arena::PlanShape,
+    limits: SessionLimits,
+) -> &'static crate::arena::OpenRegions {
+    let set = SimEngine::open_regions(limits, [Ok(shape)], crate::arena::HeldPlaces::NONE);
+    assert_eq!(set.refused(), None, "the engine's places lay out");
+    Box::leak(Box::new(set))
+}
+
+/// A client of [`dialer_shape`]' shape and limits that dials `dials` endpoints.
 pub(super) fn dialer_client(dials: usize) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
@@ -4049,8 +4080,8 @@ fn other_than(limits: SessionLimits) -> SessionLimits {
 }
 
 /// `plan` in the form a region keeps it and an open by the region reads it where it lies
-/// (`arena::RegionPlan`): where the open lays its plans out, a plan that lists no row.
-fn as_an_open_reads(plan: ArenaPlan) -> crate::arena::RegionPlan {
+/// (`arena::OpenRows`): where the open lays its plans out, one that lists no row.
+fn as_an_open_reads(plan: ArenaPlan) -> crate::arena::OpenPlan {
     #[cfg(feature = "runtime-plan")]
     {
         let mut open = crate::arena::OpenPlan::blank();
@@ -4069,11 +4100,10 @@ fn as_an_open_reads(plan: ArenaPlan) -> crate::arena::RegionPlan {
 /// (`PlanShape::handles`), by which an open's waits would keep too few.
 #[test]
 fn a_region_states_the_handles_of_its_shape() {
-    use crate::arena::{ArenaRegion, HeldPlaces};
+    use crate::arena::HeldPlaces;
 
     let region_of = |config: &super::Stated| {
-        ArenaRegion::of(config.shape(), config.limits)
-            .and_then(|rows| SimEngine::open_region(rows, HeldPlaces::NONE))
+        SimEngine::open_region_over::<SimLinks>(config.shape(), &config.limits, HeldPlaces::NONE)
             .expect("the config lays a region out")
             .handles()
     };
@@ -4117,7 +4147,7 @@ fn engine_places() -> crate::arena::HeldPlaces {
 fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     let held = engine_places();
     let config = dialer_client(caps::MAX_STATIC_CONNECT);
-    let region = SimEngine::open_region(dialer_rows(), held).expect("the engine's places lay out");
+    let region = dialer_region(held);
     let at_open = plan_over::<SimLinks, SetClock>(&config).expect("the build lays a client out");
     // The tables of the region's own shape, a client of datagrams alone: a shape that may open a
     // stream lays out the Requests its reader keeps too, which the region holds none of.
@@ -4135,7 +4165,7 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
         region.reserved_bytes() > tables.reserved_bytes(),
         "CONTROL: the engine's places take bytes past the tables"
     );
-    assert_eq!(*region.plan(), as_an_open_reads(at_open.clone()));
+    assert_eq!(region.plan(), &*as_an_open_reads(at_open.clone()));
     assert_eq!(region.reserved_bytes(), at_open.reserved_bytes());
 }
 
@@ -4205,7 +4235,7 @@ fn the_tables_the_engines_types_size_lie_first_where_its_constants_say() {
 /// config the other reads apart.
 #[test]
 fn the_walk_of_a_config_lays_out_the_region_of_its_shape() {
-    use crate::arena::{admitted_faces, admitted_handshakes, ArenaRegion};
+    use crate::arena::{admitted_faces, admitted_handshakes};
 
     let held = engine_places();
     let listener = |dials: usize, listen: &str| {
@@ -4241,13 +4271,12 @@ fn the_walk_of_a_config_lays_out_the_region_of_its_shape() {
     );
     configs.push(over);
     for config in &configs {
-        let region = ArenaRegion::of(config.shape(), config.limits)
-            .and_then(|rows| SimEngine::open_region(rows, held));
+        let region = SimEngine::open_region_over::<SimLinks>(config.shape(), &config.limits, held);
         let walked = plan_over::<SimLinks, SetClock>(config);
         match (region, walked) {
             (Ok(region), Ok(walked)) => {
                 assert_eq!(region.reserved_bytes(), walked.reserved_bytes());
-                assert_eq!(*region.plan(), as_an_open_reads(walked));
+                assert_eq!(region.plan(), &*as_an_open_reads(walked));
             }
             (Err(by_region), Err(by_walk)) => assert_eq!(by_region, by_walk),
             (region, walked) => panic!(
@@ -4269,16 +4298,19 @@ fn a_region_whose_places_the_arena_cannot_hold_is_refused() {
     use wz_session_core::bounded::ARENA_ALIGN;
 
     let over = core::alloc::Layout::from_size_align(8, ARENA_ALIGN * 2).expect("a layout");
-    let looking = || {
-        crate::arena::ArenaRegion::of(dialer_rows().shape().looking_up(), SessionLimits::BUILD)
-            .expect("the build lays a client that looks its node up out")
+    let looking = |held| {
+        SimEngine::open_region_over::<SimLinks>(
+            dialer_shape().looking_up(),
+            &SessionLimits::BUILD,
+            held,
+        )
     };
     assert_eq!(
-        SimEngine::open_region(looking(), HeldPlaces::NONE.with_lookup(over)).err(),
+        looking(HeldPlaces::NONE.with_lookup(over)).err(),
         Some(ArenaRefused::TooLarge)
     );
     assert!(
-        SimEngine::open_region(looking(), HeldPlaces::NONE).is_ok(),
+        looking(HeldPlaces::NONE).is_ok(),
         "CONTROL: the region of no place of the lookup's lays out"
     );
 }
@@ -4289,34 +4321,23 @@ fn a_region_whose_places_the_arena_cannot_hold_is_refused() {
 /// region apart from the config, or that dials an endpoint it has no row for.
 #[test]
 fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
-    use crate::arena::{ArenaRegion, HeldPlaces, OpenStorage, PlanFrom, ShapeRegion};
+    use crate::arena::{OpenRegions, OpenStorage, PlanFrom};
 
-    let laid = |rows: ArenaRegion| -> &'static ShapeRegion {
-        Box::leak(Box::new(
-            SimEngine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),
-        ))
-    };
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let open_by = |config: crate::tests::Stated, region: &'static ShapeRegion| {
+        let open_by = |config: crate::tests::Stated, regions: &'static OpenRegions| {
             sim.try_open_made_in(
                 sim.entropy(),
                 config,
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: &AllocatorMemory,
-                    plan: PlanFrom::Regions {
-                        regions: region,
-                        at: 0,
-                    },
+                    plan: PlanFrom::Regions { regions, at: 0 },
                 },
             )
         };
-        let own = laid(
-            ArenaRegion::of(sim.config().shape(), sim.config().limits)
-                .expect("the build's limits lay an arena out"),
-        );
+        let own = region_alone(sim.config().shape(), sim.config().limits);
         let engine = open_by(sim.config(), own).expect("the session opens");
         let plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
         assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
@@ -4328,7 +4349,7 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
                     ..config
                 })
                 .dial(vec![format!("udp/{NOBODY_AT}"); asked]),
-            laid(dialer_rows()),
+            region_alone(dialer_shape(), SessionLimits::BUILD),
         )
         .err();
         assert_eq!(
@@ -4480,9 +4501,9 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
 
 /// A set of regions answers the region at the place asked, whether its type states their number (an
 /// array, as a build's set is) or not (a slice): a place whose shape the build could not lay out
-/// refuses under that refusal, and a place past the set as of a shape the build holds none of; a
-/// region alone is the set of its one place. Turned red by a set that answers another place's
-/// region or refusal, or by a form that answers by another rule than the others.
+/// refuses under that refusal, and a place past the set as of a shape the build holds none of.
+/// Turned red by a set that answers another place's region or refusal, or by a form that answers by
+/// another rule than the other.
 #[test]
 fn a_set_of_regions_answers_the_region_at_the_place_asked() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet};
@@ -4490,9 +4511,12 @@ fn a_set_of_regions_answers_the_region_at_the_place_asked() {
     let client =
         |batch| PlanShape::dial_only(caps::MAX_STATIC_CONNECT, batch, &SessionPolicy::defaults());
     let alone = |batch| {
-        crate::arena::ArenaRegion::of(client(batch), SessionLimits::BUILD)
-            .and_then(|rows| SimEngine::open_region(rows, HeldPlaces::NONE))
-            .expect("the build lays a client out")
+        SimEngine::open_region_over::<SimLinks>(
+            client(batch),
+            &SessionLimits::BUILD,
+            HeldPlaces::NONE,
+        )
+        .expect("the build lays a client out")
     };
     let sized = SimEngine::open_regions(
         SessionLimits::BUILD,
@@ -4519,8 +4543,6 @@ fn a_set_of_regions_answers_the_region_at_the_place_asked() {
         assert_eq!(sized.region_at(at), expected, "{at}");
         assert_eq!(unsized_set.region_at(at), expected, "{at} of a slice");
     }
-    assert_eq!(wide.region_at(0), Ok(&wide));
-    assert_eq!(wide.region_at(1), Err(none_there), "one place");
 }
 
 /// Each region of a set holds what the region of its shape alone holds: the same arena, so a set
@@ -4532,8 +4554,7 @@ fn a_set_of_regions_holds_what_each_region_alone_holds() {
 
     let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults())
         .datagrams_only();
-    let alone = SimEngine::open_region(dialer_rows(), HeldPlaces::NONE)
-        .expect("the engine's places lay out");
+    let alone = dialer_region(HeldPlaces::NONE);
     let set: &OpenRegions =
         &SimEngine::open_regions(SessionLimits::BUILD, [Ok(shape)], HeldPlaces::NONE);
     match set.regions() {
@@ -4637,11 +4658,10 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
 #[cfg(feature = "runtime-plan")]
 #[test]
 fn an_open_takes_the_region_laid_out_from_its_config_and_walks_any_other() {
-    use crate::arena::{ArenaRegion, HeldPlaces, OpenStorage, PlanFrom, ShapeRegion};
+    use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, RegionSet};
 
     let of = |config: &crate::tests::Stated| {
-        ArenaRegion::of(config.shape(), config.limits)
-            .and_then(|rows| SimEngine::open_region(rows, HeldPlaces::NONE))
+        SimEngine::open_region_over::<SimLinks>(config.shape(), &config.limits, HeldPlaces::NONE)
             .expect("the build lays a client out")
     };
     each_seed(|seed| {
@@ -4649,13 +4669,15 @@ fn an_open_takes_the_region_laid_out_from_its_config_and_walks_any_other() {
         let config = || sim.config().under(SessionLimits::BUILD);
         let own = of(&config());
         let mut wider = of(&config().dial(vec![format!("udp/{STAND_IN_AT}"); 2]));
-        wider.from = own.from;
+        wider.shape = own.shape;
         assert_ne!(
             wider.reserved_bytes(),
             own.reserved_bytes(),
             "CONTROL: the two regions are told by their bytes"
         );
-        let wider: &'static ShapeRegion = Box::leak(Box::new(wider));
+        let over = *region_alone(config().shape(), SessionLimits::BUILD).laid_over();
+        let set: &'static OpenRegions = Box::leak(Box::new(OpenRegions::laid(over, [Ok(wider)])));
+        let wider = set.region_at(0).expect("laid out above");
         let opened = |config: crate::tests::Stated| {
             let _router = sim.stand_in(CatchAll::None);
             sim.try_open_made_in(
@@ -4665,7 +4687,7 @@ fn an_open_takes_the_region_laid_out_from_its_config_and_walks_any_other() {
                 OpenStorage {
                     memory: &AllocatorMemory,
                     plan: PlanFrom::Regions {
-                        regions: wider,
+                        regions: set,
                         at: 0,
                     },
                 },

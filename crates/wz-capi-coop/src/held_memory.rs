@@ -24,7 +24,7 @@ use wz_session_core::session_memory::MemoryRow;
 
 #[cfg(feature = "app-transport")]
 use crate::arena::ArenaPart;
-use crate::arena::{ArenaRow, ListedRows, RegionPlan, ARENA_ROWS, ROWS_BESIDE};
+use crate::arena::{ArenaRow, ListedRows, OpenRows, ARENA_ROWS, ROWS_BESIDE};
 use crate::engine::{app_table, AfterArena};
 use core::ptr::addr_of_mut;
 use wz_session_core::byte_cells::LentByteCells;
@@ -140,7 +140,7 @@ impl HeldMemory {
     pub(crate) unsafe fn write_at(
         at: *mut Self,
         block: usize,
-        plan: &RegionPlan,
+        plan: &OpenRows,
         keys: usize,
         #[cfg(wz_queues_parted)] apart: bool,
         #[cfg(wz_rows_late)] late: Option<wz_heap::late_commit::LateRef>,

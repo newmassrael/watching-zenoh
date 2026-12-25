@@ -51,7 +51,7 @@ use crate::pubsub::{
     z_loaned_publisher_t, z_publisher_put, z_publisher_put_options_default,
     z_publisher_put_options_t, z_timestamp_t,
 };
-use crate::refusal_slot::{clear_refusal, write_refusal};
+use crate::refusal_slot::{clear_refusal, tell_refusal, write_refusal};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -341,7 +341,7 @@ unsafe fn split_reporting(
             },
         ),
         Err(SplitError::Refused(why)) => {
-            write_refusal(refusal, &sentence![why]);
+            tell_refusal(refusal, why.sentence());
             return Z_EINVAL;
         }
         Err(SplitError::Emit {
@@ -350,19 +350,10 @@ unsafe fn split_reporting(
             sent,
             pieces,
         }) => {
-            write_refusal(
+            tell_refusal(
                 refusal,
-                &sentence![
-                    "piece ",
-                    sent.saturating_add(1),
-                    " of ",
-                    pieces,
-                    " of transfer ",
-                    transfer,
-                    " was not sent (code ",
-                    error,
-                    "); the transfer number is used"
-                ],
+                c"a piece was not sent: the code returned says why, and the result how many went \
+                  before it; the transfer number is used",
             );
             (
                 error,
