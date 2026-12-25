@@ -11910,8 +11910,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The marks a step turns rows by with nothing gathered, and until when what the last look read
     /// stands, where the step's door found that look standing but for them
     /// (`Session::stands_quiet`): its entries and dues are this step's as well. `None` where the
-    /// step gathers its wait: nothing came of a face's input, or a port or a dial is marked too,
-    /// which a gathered wait alone tells.
+    /// step waits (`Self::pump_wait`): nothing came of a face's input, or a port or a dial is marked
+    /// too, which a wait alone tells. That one is made on the entries as they lie, `at` left how
+    /// long the look stands: a dial answered since they were put names no entry of its own again.
     ///
     /// The look is read anew in the seat, where no other read moves it: one that sat since the door
     /// let it go, or left a later one.
@@ -11925,7 +11926,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<(u32, u64)> {
         use wz_runtime_coop::session_drive::LinkWaits;
         let waits = self.rooms.waits();
-        if !tells_what_is_held(waits) || at.left_us.take().is_none() || most_us != 0 {
+        let left_us = at.left_us.take();
+        if !tells_what_is_held(waits) || left_us.is_none() || most_us != 0 {
             return None;
         }
         #[cfg(test)]
@@ -11936,11 +11938,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let bits = waits.marks() & marks;
         if !own.waits.any(SessionWaits::MARKED)
             || bits == 0
-            || bits & own.others != 0
             || stands_us <= at.now_us
             || self.closed.load(Ordering::Acquire)
         {
             cold_path();
+            return None;
+        }
+        if bits & own.others != 0 {
+            cold_path();
+            at.left_us = core::num::NonZeroU64::new(stands_us.wrapping_sub(at.now_us));
             return None;
         }
         // What the last look left is this read's to move.
@@ -12196,23 +12202,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut awaited_us = None;
         #[cfg(test)]
         let held_input = self.takes.held_input_reads.load(Ordering::Relaxed);
-        // Before anything is read: what is moved from here on is the next step's to ask.
-        if asks {
-            self.stirred.begin_look();
-        }
-        let Some((bound, quiet)) = self.seat_wait(
-            own,
-            lent,
-            most_us,
-            #[cfg(feature = "group")]
-            &mut awaited_us,
-            &mut at.now_us,
-        ) else {
+        // The entries of a look that stands are waited on as they lie (`Self::rows_named`).
+        let stands = tells_what_is_held(self.rooms.waits())
+            .then(|| at.left_us.take())
+            .flatten();
+        let gathered = if let Some(left_us) = stands {
+            cold_path();
+            Some((Some(0), Some(left_us.get())))
+        } else {
+            // Before anything is read: what is moved from here on is the next step's to ask.
+            if asks {
+                self.stirred.begin_look();
+            }
+            self.seat_wait(
+                own,
+                lent,
+                most_us,
+                #[cfg(feature = "group")]
+                &mut awaited_us,
+                &mut at.now_us,
+            )
+        };
+        let Some((bound, quiet)) = gathered else {
             return ControlFlow::Break(Err(SessionClosed));
         };
         // How many rows the links' stack told of, no wait made. Input found held already is read at
         // once, with nothing asked.
-        let asks = asks && (bound.is_some() || quiet.is_some()) && own.asks_links();
+        let looks_anew = stands.is_none() && own.asks_links();
+        let asks = asks && (bound.is_some() || quiet.is_some()) && looks_anew;
         let told = if asks {
             self.links_tell(own, quiet, ready, at.now_us)
         } else {
@@ -12222,7 +12239,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (told, stands_us) = told.unzip();
         let stands_us = stands_us.unwrap_or(0);
         #[cfg(test)]
-        if asks {
+        if asks || stands.is_some() {
             self.takes.links_asked.fetch_add(1, Ordering::Relaxed);
         }
         let now_us = &mut at.now_us;

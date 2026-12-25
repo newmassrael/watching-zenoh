@@ -1765,8 +1765,9 @@ fn a_step_serves_a_due_once_it_came_and_walks_no_row_before() {
 /// While a dial the program has not answered is under way, a step gathers no wait and walks no row,
 /// and the one after the program answers takes the link. The CONTROLs are the dial asked and the
 /// link down until then. Turned red by a step that gathers its wait anew for the dial's entry
-/// (`SessionWaits::DIALS_NAMED`), and by one that passes the entry over, whose dial is asked only at
-/// its own time, on a clock that stands still here.
+/// (`SessionWaits::DIALS_NAMED`), by one that passes the entry over, whose dial is asked only at its
+/// own time, on a clock that stands still here, and by one that puts the entries anew once the dial is
+/// answered (`Session::rows_named`).
 #[test]
 fn a_step_beside_a_dial_not_answered_gathers_no_wait_and_takes_the_answer() {
     const STEPS: usize = 50;
