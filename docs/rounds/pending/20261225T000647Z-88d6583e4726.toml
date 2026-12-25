@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test build of the C library without the engine's own tables compiles again
+'''
+changes = '''
+- `crates/wz-capi-coop/src/engine/table_rows.rs`: the rows a test makes one table over are built only where a table whose test asks for them is
+'''
+verification = '''
+- main c1f7a59a090 fails the form wz-capi-coop.151f5b26 with `for_a_test` never used; the tests that call it are of the replay cache, the plans, the pushes apart and the rows apart
+'''
+carry = '''
+- none
+'''
