@@ -85,7 +85,8 @@
 # apart from this call (`scripts/lib/queue_forms.py`): items that merge without a conflict may not
 # compile together, and the integrator would say so only when the item's turn comes. A red takes no
 # item out of the queue. A wait for the item it is charged to ends with it, once, in 5; `--status` shows
-# what is known of every item.
+# what is known of every item. Most items land before their verdict: `queue_forms.py --watch` waits for
+# a red of any of them, landed or not, for who hands it to the lane it is of.
 #
 # The forms of main itself are compiled by the same call in the fleet's lowest band, also apart from it
 # (`scripts/lib/postsubmit_forms.py`). What it knows is printed here and in `--status`, and a main whose
