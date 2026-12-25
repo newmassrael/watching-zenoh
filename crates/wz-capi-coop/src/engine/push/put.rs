@@ -4739,6 +4739,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_prepared_puts)] reached: &DroppedOn,
         tx: LinkTxOf<'_, C, L>,
     ) {
+        // What refuses the way whatever the links answer is read before any is asked: a put of no
+        // filter, a key the links name by no one id (`HeldPuts::name_apart`), and a session that
+        // rewrites the keys it originates, which writes its Puts from the owned message and keeps
+        // none (`SessionLinkActions::rewrites_originated_keys`).
+        #[cfg(wz_prepared_puts)]
+        let Some(filter) = put
+            .filter()
+            .and_then(row_of)
+            .filter(|filter| !self.prepared.named_apart(*filter))
+        else {
+            return;
+        };
+        #[cfg(all(wz_prepared_puts, feature = "routing-namespace"))]
+        if core
+            .engine
+            .config
+            .link_namespace(&core.engine.namespace)
+            .is_some()
+        {
+            return;
+        }
         // Where a link names a key its own way, each link the put goes to is asked how it names this
         // one, and the way is planned only when every one names it alike and owes its peer nothing first
         // (`put_key_known_on_link`): by the session's declaration its peer was told, by an id of
@@ -4754,6 +4775,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "key-wire-forms", feature = "static-key-ids"))]
         let planned = if asks {
             let alike = core::cell::Cell::new(None);
+            // Whether two links name the key apart, or the one asked names it by no id alone: an
+            // answer that stands as long as the links do.
+            #[cfg(wz_prepared_puts)]
+            let apart = core::cell::Cell::new(false);
             let wires = core.up_wires_at();
             // A kept put goes to the faces it was kept for, and a hold that moves which those are
             // forgets it, so a link it does not reach, which may never be told its key, has no say.
@@ -4770,10 +4795,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     };
                     let first: NamedKey<'_> = alike.get().unwrap_or(known);
                     alike.set(Some(first));
-                    first.wire() == known.wire()
+                    let one = first.wire() == known.wire();
+                    #[cfg(wz_prepared_puts)]
+                    let one =
+                        one && matches!(known.wire(), wz_session_core::wire_key::WireKey::Id(_));
+                    #[cfg(wz_prepared_puts)]
+                    apart.set(!one);
+                    one
                 }) == Some(true)
             });
             if !known {
+                #[cfg(wz_prepared_puts)]
+                if apart.get() {
+                    self.prepared.name_apart(filter);
+                }
                 return;
             }
             alike.get().unwrap_or(named)
@@ -4789,20 +4824,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             row.keep_plan(planned);
         }
         #[cfg(wz_prepared_puts)]
-        if let Some(filter) = put.filter().and_then(row_of) {
+        {
             // Every link of the session writes a plain Put alike, so the head is judged once, by
-            // the Push's form; a session that rewrites the keys it originates writes its Puts from
-            // the owned message and keeps none (`SessionLinkActions::rewrites_originated_keys`).
-            #[cfg(feature = "routing-namespace")]
-            if core
-                .engine
-                .config
-                .link_namespace(&core.engine.namespace)
-                .is_some()
-            {
-                return;
-            }
-            // The kept head states the entity's QoS, so it is judged by the entity's metadata.
+            // the Push's form. The kept head states the entity's QoS, so it is judged by the entity's metadata.
             let entitys;
             let mut meta = &record.body.meta;
             let mut send = record.body.send;

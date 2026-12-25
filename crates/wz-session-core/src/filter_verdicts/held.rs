@@ -219,6 +219,9 @@ pub struct HeldPuts<const WORDS: usize> {
     kept: Places,
     /// Odd while a slot is written, and two more after each keep.
     turn: AtomicU32,
+    /// The places whose key the links name by no one id ([`Self::name_apart`]), read and written
+    /// under the session's lock alone.
+    apart: Places,
     slots: [MaybeUninit<Slot<WORDS>>; FILTER_ROWS],
 }
 
@@ -238,6 +241,7 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         Self {
             kept: Places::new(),
             turn: AtomicU32::new(0),
+            apart: Places::new(),
             // Zero and not left as they lie: the model checker reads what a word holds before the
             // first store of it.
             slots: [const { MaybeUninit::zeroed() }; FILTER_ROWS],
@@ -337,10 +341,27 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         unsafe { self.put(filter, key, rides, mapping_id, 0, &FaceSlots::none(0)) };
     }
 
-    /// Forget every put kept: what a plan stands on, a row's way or its node, or a verdict moved.
-    /// Under the session's lock, before it is let go of.
+    /// Forget every put kept, and every key said to be named apart ([`Self::name_apart`]): what a
+    /// plan stands on, a row's way or its node, or a verdict moved. Under the session's lock, before
+    /// it is let go of.
     pub fn forget_all(&self) {
         self.kept.clear();
+        self.apart.clear();
+    }
+
+    /// Say that the links the puts of the row `filter` names go to name its key by no one id, so no
+    /// put of it is kept until every one is forgotten: how a link names a key stands for as long as
+    /// the link does, so the next put need not ask each of them again. Not for a link that was not
+    /// asked, or owes its peer the key's declaration, which the next put finds otherwise. Under the
+    /// session's lock.
+    pub fn name_apart(&self, filter: WriteFilterHandle) {
+        self.apart.set(filter.place(), true, Ordering::Relaxed);
+    }
+
+    /// Whether the key of the row `filter` names is said to be named apart
+    /// ([`Self::name_apart`]). Under the session's lock.
+    pub fn named_apart(&self, filter: WriteFilterHandle) -> bool {
+        self.apart.contains(filter.place(), Ordering::Relaxed)
     }
 
     /// Whether a put may be kept for the row `filter` names: a row whose place is not marked keeps
@@ -565,6 +586,24 @@ mod tests {
         assert!(!puts.marked(row), "forgotten");
     }
 
+    /// A key said to be named apart is until every put is forgotten, and no other row's is; it marks
+    /// no put as kept. Turned red by a forget that leaves it said (`HeldPuts::forget_all`), which
+    /// would keep no put of the row again.
+    #[test]
+    fn a_key_named_apart_is_until_every_put_is_forgotten() {
+        let puts = HeldPuts::<WORDS>::new();
+        let row = handle(3);
+        let other = NonZeroU32::new(3 << 16 | 2)
+            .and_then(WriteFilterHandle::from_bits)
+            .expect("an index of two");
+        assert!(!puts.named_apart(row), "nothing said yet");
+        puts.name_apart(row);
+        assert!(puts.named_apart(row) && !puts.named_apart(other));
+        assert!(!puts.marked(row), "no put is kept by it");
+        puts.forget_all();
+        assert!(!puts.named_apart(row), "forgotten");
+    }
+
     /// A slot of a set of one word is seven words, no more than its parts and no padding, on a
     /// target of 64-bit words: a session reserves one for each filter it may declare, whether or
     /// not a put is ever kept there. Turned red by a fact given a word of its own that the slot's
@@ -607,6 +646,7 @@ mod tests {
         let slots = core::mem::offset_of!(Puts, slots);
         assert!(core::mem::offset_of!(Puts, kept) < slots);
         assert!(core::mem::offset_of!(Puts, turn) < slots);
+        assert!(core::mem::offset_of!(Puts, apart) < slots);
         let end = slots + size_of::<[MaybeUninit<Slot<WORDS>>; FILTER_ROWS]>();
         assert!(size_of::<Puts>() - end < core::mem::align_of::<Puts>());
     }
