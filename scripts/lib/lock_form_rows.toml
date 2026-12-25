@@ -235,7 +235,6 @@
 "gap handshake-regions one-thread" = ""
 "gap handshake-regions send-lock" = ""
 "gap handshake-sieve send-lock" = ""
-"gap host-pages face-places" = ""
 "gap host-pages send-lock" = ""
 "gap lease-expiry-close face-places" = ""
 "gap lease-expiry-close one-thread" = ""
