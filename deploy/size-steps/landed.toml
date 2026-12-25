@@ -2578,3 +2578,11 @@ change = "I4281634de3652c2a6a6835c98846bc5f8848df63"
 [[landed]]
 step = "rxs-K1"
 change = "If14226bdac5ec09a12ff1f9fafb6ff64960b3931"
+
+[[landed]]
+step = "AO-plan-hold"
+change = "I6c401332c70e3480ae949a3f6d1b004a7cc51802"
+
+[[landed]]
+step = "AO-told-head"
+change = "I412e758d84871e6bc005e9b6c511e64a90a19f29"
