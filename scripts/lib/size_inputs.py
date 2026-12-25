@@ -15,7 +15,7 @@ the fleet built an image whose bytes it held already.
 `scripts/size-verdict.sh` names to bx the commit this prints and not the one it measures: a
 projection (`derive_inputs.Projection`), whose tree holds
 
-- of the packages, what a build of `PACKAGE` with any of its features compiles, by the package graph
+- of the packages, what a build of those `BUILT` with any of their features compiles, by the package graph
   of the commit (`lane_graph.inputs`, `lane_graph.test_free`), so a base with other crates is
   projected on its own;
 - of every other Rust source below `crates`, one that does not compile, `UNREAD`: cargo looks every
@@ -46,8 +46,11 @@ import derived_merge  # noqa: E402
 import git_tree  # noqa: E402
 import lane_graph  # noqa: E402
 
-#: The package every image is a build of.
+#: The package whose features every image names.
 PACKAGE = "wz-capi-pico"
+#: The packages whose artifacts a build of an image asks cargo for, those that the commit has: the library the
+#: package is linked as, the library beside it in the split form, and the program that lays a library's code out.
+BUILT = (PACKAGE, "wz-capi-pico-lib", "wz-capi-pico-ext", "wz-cdylib-build")
 #: What a Rust source no image compiles holds in a projection.
 UNREAD = b'compile_error!("no image of the size verdict was thought to compile this file (scripts/lib/size_inputs.py)");\n'
 #: The modules of scripts/lib an image's build starts from: size_image.py's programs, the generator the
@@ -79,12 +82,13 @@ def modules(tree: git_tree.GitTree, names: tuple[str, ...]) -> set[str]:
 
 
 def compiled(tree: git_tree.GitTree) -> set[str]:
-    """The tracked files a build of `PACKAGE` reads of the packages it compiles, whatever its features."""
+    """The tracked files a build of the packages `BUILT` reads of those it compiles, whatever their features."""
     spaces = lane_graph.workspaces(tree)
     found = {root: keys for root, ws in spaces.items() if (keys := ws.find(PACKAGE)) and ws.packages[keys[0]].member}
     if len(found) != 1:
         raise ValueError(f"{PACKAGE} is a member of {len(found)} workspace(s) that read, not of one")
-    (root, keys), = found.items()
+    root, = found
+    keys = [key for name in BUILT for key in spaces[root].find(name) if spaces[root].packages[key].member]
     ask = {key: lane_graph.Ask(None, True, None, dev=False) for key in keys}
     paths, _links, _lock = lane_graph.inputs(tree, spaces[root], keys, ask)
     unread, _views = lane_graph.test_free(tree, {root: spaces[root]}, {root: set(keys)}, paths, {root: ask})
@@ -128,11 +132,15 @@ def selftest() -> int:
         return f'[[package]]\nname = "{name}"\nversion = "0.1.0"\n{deps}'
 
     base = {
-        "Cargo.toml": '[workspace]\nmembers = ["crates/a", "crates/b", "crates/pico"]\n',
-        "Cargo.lock": "version = 4\n\n" + "\n".join((locked("a"), locked("b"), locked(PACKAGE, 'dependencies = [\n "a",\n]\n'))),
+        "Cargo.toml": '[workspace]\nmembers = ["crates/a", "crates/b", "crates/linked", "crates/pico"]\n',
+        "Cargo.lock": "version = 4\n\n" + "\n".join((locked("a"), locked("b"), locked(PACKAGE, 'dependencies = [\n "a",\n]\n'),
+                                                      locked("wz-capi-pico-lib", 'dependencies = [\n "wz-capi-pico",\n]\n'))),
         "crates/pico/Cargo.toml": package(PACKAGE, '[dependencies]\na = { path = "../a", optional = true }\n'),
         "crates/pico/src/lib.rs": "pub fn door() {}\n",
         "crates/pico/tests/doors.rs": "fn t() {}\n",
+        "crates/linked/Cargo.toml": package("wz-capi-pico-lib", '[dependencies]\nabi = { package = "wz-capi-pico", path = "../pico" }\n'),
+        "crates/linked/build.rs": "fn main() {}\n",
+        "crates/linked/src/lib.rs": "pub fn linked() {}\n",
         "crates/a/Cargo.toml": package("a"),
         "crates/a/src/lib.rs": "#[cfg(test)]\nmod proof;\nmod kept;\n",
         "crates/a/src/kept.rs": "fn k() {}\n",
@@ -164,7 +172,8 @@ def selftest() -> int:
     for path in ("crates/pico/tests/doors.rs", "crates/a/src/proof.rs", "crates/b/src/lib.rs", "scripts/lib/other.py", "deploy/size-steps/register/s.toml"):
         expect(f"a change of {path} is no other product", of({path: base[path] + "\n"}).tree == whole.tree)
     # Red if an image is taken for another's: what it is built from moved.
-    for path in ("Cargo.toml", "Cargo.lock", "crates/pico/src/lib.rs", "crates/a/src/lib.rs", "crates/a/src/kept.rs",
+    for path in ("Cargo.toml", "Cargo.lock", "crates/pico/src/lib.rs", "crates/linked/build.rs", "crates/linked/src/lib.rs",
+                 "crates/a/src/lib.rs", "crates/a/src/kept.rs",
                  "crates/b/Cargo.toml", "crates/b/DEFAULT.json5", "scripts/lib/capability_cost_gate.py", "scripts/lib/reached.py",
                  "scripts/provision-kconfiglib.sh", "deploy/wz-config.toml"):
         expect(f"a change of {path} is another product", of({path: base[path] + "\n"}).tree != whole.tree)
