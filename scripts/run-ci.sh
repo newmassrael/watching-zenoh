@@ -28714,7 +28714,7 @@ layer_c1cc_api_compat_c() {
     _runci_leg a-first-after-a-gap-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a First after a gap is kept or lost as its original does" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_first_after_a_gap_is_kept_or_lost_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_first_after_a_gap_is_lost_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
     _runci_leg a-message-at-and-past-the-rejoin-bound --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a message past the rejoin bound is kept as its original does" \
         cargo test -p wz-integration-tests \
