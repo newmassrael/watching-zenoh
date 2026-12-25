@@ -5,17 +5,11 @@
 //! the session's handle, the place of the value its entities reach, a table of places for each kind of
 //! entity whose object keeps one (an advanced publisher's, an advanced subscriber's), as many as the
 //! session's limit of the kind admits, and the place of the memory the session's advanced caches
-//! keep their samples in. The engine lends them from the session's arena at its open,
-//! or counts them where the session's tables take their memory on use, keeps them with the
-//! session's state under its one lock, and drops them after every other part of that state, the
+//! keep their samples in. The engine lends them from the session's arena at its open, keeps them
+//! with the session's state under its one lock, and drops them after every other part of that state, the
 //! watchers of its faces among them. This ABI reaches them through
 //! [`wz_capi_coop::Session::with_places`] alone, so one session's objects take no memory of the
 //! process's and none of another session's.
-//!
-//! Where the session's tables take their memory on use (`tables-on-use`, which turns the engine's
-//! on) each place is an allocation of its own, taken as it is claimed and given back with it, its
-//! table's address in the span before it, so a place is taken back by the table that lent it
-//! alone.
 
 use core::alloc::Layout;
 use core::ptr::NonNull;
@@ -82,136 +76,13 @@ pub(crate) const fn engine_places() -> wz_capi_coop::arena::HeldPlaces {
     }
 }
 
-/// One row's table of places.
-struct Table {
-    /// The places lent from the session's arena, of the one form its tables are lent in; a table
-    /// of none where the session's tables take their memory on use.
-    cells: LentByteCells<wz_capi_coop::arena::LinkCellFlag>,
-    /// The places taken of the allocator where the session's tables take their memory on use.
-    #[cfg(feature = "tables-on-use")]
-    own: OwnTable,
-}
-
-impl Table {
-    /// A place of the table's own, taken of the allocator, `owner` recorded before it; none where
-    /// the session's places are lent from its arena.
-    fn take_own(&mut self, owner: *const u8, zeroed: bool) -> Option<NonNull<[u8]>> {
-        #[cfg(feature = "tables-on-use")]
-        {
-            self.own.take(owner, zeroed)
-        }
-        #[cfg(not(feature = "tables-on-use"))]
-        {
-            let _ = (owner, zeroed);
-            None
-        }
-    }
-
-    /// Give back `at`, a place of the table's own that `owner` took; `false`, changing nothing,
-    /// for a place another table took, and where the session's places are lent from its arena.
-    fn give_back_own(&mut self, owner: *const u8, at: NonNull<u8>) -> bool {
-        #[cfg(feature = "tables-on-use")]
-        {
-            self.own.give_back(owner, at)
-        }
-        #[cfg(not(feature = "tables-on-use"))]
-        {
-            let _ = (owner, at);
-            false
-        }
-    }
-
-    /// How many of the table's places are lent, and how many it may lend at once.
-    #[cfg(all(test, feature = "tables-on-use", feature = "advanced"))]
-    fn counts(&self) -> (usize, usize) {
-        (
-            self.cells.in_use() + self.own.lent,
-            self.cells.capacity() + self.own.count(),
-        )
-    }
-}
-
-/// One row's places where the session's tables take their memory on use: the bytes of each, how
-/// many the session's rows admit at once, and how many are lent.
-#[cfg(feature = "tables-on-use")]
-#[derive(Clone, Copy, Debug)]
-struct OwnTable {
-    bytes: usize,
-    rows: usize,
-    lent: usize,
-}
-
-#[cfg(feature = "tables-on-use")]
-impl OwnTable {
-    /// No place: the table of a form that lends its places from the arena.
-    const NONE: Self = Self {
-        bytes: 0,
-        rows: 0,
-        lent: 0,
-    };
-
-    /// How many places may be lent at once: none of a row of no bytes, as the arena's form lays
-    /// out no table of it.
-    fn count(&self) -> usize {
-        if self.bytes == 0 {
-            return 0;
-        }
-        self.rows
-    }
-
-    /// The allocation of a place of `bytes`, with its owner's address in the span before it.
-    fn layout(bytes: usize) -> Option<Layout> {
-        let align = wz_session_core::bounded::ARENA_ALIGN;
-        Layout::from_size_align(bytes.checked_add(align)?, align).ok()
-    }
-
-    /// A place, `owner` written before it, aligned as a span of the arena starts; `None` when as
-    /// many as the rows admit are lent, or the allocator refuses it.
-    fn take(&mut self, owner: *const u8, zeroed: bool) -> Option<NonNull<[u8]>> {
-        if self.lent >= self.count() {
-            return None;
-        }
-        let block = wz_heap::take_block(Self::layout(self.bytes)?, zeroed)?;
-        // SAFETY: the block is aligned to `ARENA_ALIGN`, which a pointer's alignment divides, and
-        // the place starts `ARENA_ALIGN` bytes in, inside the block and aligned as it is.
-        let place = unsafe {
-            block.cast::<*const u8>().as_ptr().write(owner);
-            NonNull::new_unchecked(block.as_ptr().add(wz_session_core::bounded::ARENA_ALIGN))
-        };
-        // Below the count, so below `usize::MAX`.
-        self.lent = self.lent.wrapping_add(1);
-        Some(NonNull::slice_from_raw_parts(place, self.bytes))
-    }
-
-    /// Give back `at` when `owner` took it; `false`, changing nothing, otherwise.
-    fn give_back(&mut self, owner: *const u8, at: NonNull<u8>) -> bool {
-        let Some(layout) = Self::layout(self.bytes) else {
-            return false;
-        };
-        // SAFETY: where the session's tables take their memory on use every place a session lends
-        // this ABI is an allocation of its own, which records its owner in the span before it.
-        let block = unsafe { at.as_ptr().sub(wz_session_core::bounded::ARENA_ALIGN) };
-        // SAFETY: as above: the word before the place is its owner's address.
-        let taken_by = unsafe { block.cast::<*const u8>().read() };
-        if taken_by != owner || self.lent == 0 {
-            return false;
-        }
-        // SAFETY: the block is the one `take` took for this layout, so not null, and goes back
-        // once, here: its holder gave the place up with this call.
-        unsafe { wz_heap::give_block(NonNull::new_unchecked(block), layout) };
-        self.lent = self.lent.saturating_sub(1);
-        true
-    }
-}
+/// One row's table of places, lent from the session's arena.
+type Table = LentByteCells<wz_capi_coop::arena::LinkCellFlag>;
 
 /// This ABI's places in one session: a table of each row ([`ROWS`]), and what was made in the
 /// session's own places.
 pub(crate) struct PicoPlaces {
     tables: [Table; ROWS.len()],
-    /// The place of the session's handle, once claimed, given back as the places go where it is
-    /// an allocation of its own.
-    #[cfg(feature = "tables-on-use")]
-    handle: Option<NonNull<u8>>,
     /// The session's value, once made in its place.
     #[cfg(wz_session_value)]
     value: Option<NonNull<crate::session_value::SessionValue>>,
@@ -225,7 +96,7 @@ pub(crate) struct PicoPlaces {
     standing: Option<NonNull<crate::object_slot::Lender>>,
 }
 
-// SAFETY: the places are addresses in the session's region, or allocations the places took, which
+// SAFETY: the places are addresses in the session's region, which
 // nothing but this ABI reaches; the engine hands the value out only under the session's lock
 // (`Session::with_places`), through `&mut`, and drops it with the session's state.
 unsafe impl Send for PicoPlaces {}
@@ -237,8 +108,6 @@ impl PicoPlaces {
     fn of(tables: [Table; ROWS.len()]) -> Self {
         Self {
             tables,
-            #[cfg(feature = "tables-on-use")]
-            handle: None,
             #[cfg(wz_session_value)]
             value: None,
             #[cfg(feature = "advanced")]
@@ -255,65 +124,42 @@ impl PicoPlaces {
             .position(|row| row.per == PlacesPer::RowOf(kind) && row.layout.size() != 0)
     }
 
-    /// The address a place taken of the allocator records its table by.
-    fn owner(&self) -> *const u8 {
-        core::ptr::from_ref(self).cast()
-    }
-
     /// A free place of `row`, the claimant's until it gives it back; `None` when every one is lent
     /// or the row holds none.
     fn claim(&mut self, row: usize) -> Option<NonNull<u8>> {
         self.claim_span(row).map(NonNull::cast)
     }
 
-    /// [`Self::claim`], with the place's length. A place of the session's own is taken zero, as
-    /// the arena's are at the open: what is made there reads its own zero.
+    /// [`Self::claim`], with the place's length. A place of the session's own is zero, as the arena
+    /// is at the open.
     fn claim_span(&mut self, row: usize) -> Option<NonNull<[u8]>> {
-        let owner = self.owner();
-        let zeroed = !matches!(ROWS.get(row)?.per, PlacesPer::RowOf(_));
-        let table = self.tables.get_mut(row)?;
-        if let Some(buffer) = table.cells.claim() {
-            let (base, len) = buffer.raw();
-            // The claim is held by the place from here and ended by `give_back`, not by the
-            // buffer's drop.
-            core::mem::forget(buffer);
-            return NonNull::new(base).map(|base| NonNull::slice_from_raw_parts(base, len));
-        }
-        table.take_own(owner, zeroed)
+        let buffer = self.tables.get_mut(row)?.claim()?;
+        let (base, len) = buffer.raw();
+        // The claim is held by the place from here and ended by `give_back`, not by the
+        // buffer's drop.
+        core::mem::forget(buffer);
+        NonNull::new(base).map(|base| NonNull::slice_from_raw_parts(base, len))
     }
 
     /// Give back `at`, a place of `row` this claimant gives up with this call, what it kept
     /// there let go of; `false`, changing nothing, for a place these places did not lend.
     fn give_back(&mut self, row: usize, at: NonNull<u8>) -> bool {
-        let owner = self.owner();
         let Some(table) = self.tables.get_mut(row) else {
             return false;
         };
         // SAFETY: the claimant gives the place up with this call, so nothing uses its bytes after.
-        if unsafe { table.cells.release_at(at) } {
-            return true;
-        }
-        table.give_back_own(owner, at)
+        unsafe { table.release_at(at) }
     }
 
     /// The place of the session's handle, once: `None` when it was claimed, or the session holds
     /// none.
     pub(crate) fn claim_handle(&mut self, (): ()) -> Option<NonNull<u8>> {
-        let at = self.claim(HANDLE)?;
-        #[cfg(feature = "tables-on-use")]
-        {
-            self.handle = Some(at);
-        }
-        Some(at)
+        self.claim(HANDLE)
     }
 
     /// A place for the object of one of the session's entities of `kind`: `None` when as many as
     /// the session's limit of the kind admits are lent, or the kind keeps none.
-    #[cfg(any(
-        feature = "advanced",
-        all(test, feature = "peer", feature = "query", feature = "link-tcp"),
-        all(test, not(feature = "tables-on-use"))
-    ))]
+    #[cfg(any(feature = "advanced", test))]
     pub(crate) fn claim_object(&mut self, kind: EntityKind) -> Option<NonNull<u8>> {
         self.claim(Self::row_of(kind)?)
     }
@@ -415,14 +261,6 @@ impl PicoPlaces {
         // SAFETY: the memory stands while the places do.
         Some(unsafe { CacheMemoryAt::new(memory) })
     }
-
-    /// How many places of `kind`'s objects are lent, and how many may be at once.
-    #[cfg(all(test, feature = "tables-on-use", feature = "advanced"))]
-    fn object_counts(&mut self, kind: EntityKind) -> (usize, usize) {
-        Self::row_of(kind)
-            .and_then(|row| self.tables.get(row))
-            .map_or((0, 0), Table::counts)
-    }
 }
 
 impl AbiPlaces for PicoPlaces {
@@ -442,42 +280,13 @@ impl AbiPlaces for PicoPlaces {
     }
 
     fn laid(laid: &Laid, mut at: PlacesAt, rows: &KindRows) -> Self {
-        Self::of(ROWS.map(|row| Table {
-            cells: row.lend(laid, &mut at, rows),
-            #[cfg(feature = "tables-on-use")]
-            own: OwnTable::NONE,
-        }))
-    }
-
-    /// Where the session's tables take their memory on use, each row counted by the session's
-    /// rows and nothing taken. A build that lends its places from the arena (no `tables-on-use`)
-    /// takes none of its own, so a session counted so is lent no place.
-    fn counted(rows: &KindRows) -> Self {
-        #[cfg(feature = "tables-on-use")]
-        {
-            Self::of(ROWS.map(|row| Table {
-                cells: LentByteCells::none(),
-                own: OwnTable {
-                    bytes: row.bytes(rows),
-                    rows: row.count(rows),
-                    lent: 0,
-                },
-            }))
-        }
-        #[cfg(not(feature = "tables-on-use"))]
-        {
-            let _ = rows;
-            Self::of(ROWS.map(|_| Table {
-                cells: LentByteCells::none(),
-            }))
-        }
+        Self::of(ROWS.map(|row| row.lend(laid, &mut at, rows)))
     }
 }
 
 impl Drop for PicoPlaces {
     fn drop(&mut self) {
-        // The value and the caches' memory first, then the places of the session's own that were
-        // allocations of their own: every cache went with its publisher before the places.
+        // The value and the caches' memory: every cache went with its publisher before the places.
         #[cfg(wz_session_value)]
         if let Some(value) = self.value {
             // SAFETY: the value made at its place (`Self::make_value`), dropped once, here;
@@ -489,16 +298,6 @@ impl Drop for PicoPlaces {
             // SAFETY: the memory made at its place (`Self::cache_memory`), dropped once, here;
             // nothing reaches it once the session's engine went.
             unsafe { core::ptr::drop_in_place(memory.as_ptr()) };
-            #[cfg(feature = "tables-on-use")]
-            let _ = self.give_back(CACHE, memory.cast());
-        }
-        #[cfg(all(feature = "tables-on-use", wz_session_value))]
-        if let Some(value) = self.value.take() {
-            let _ = self.give_back(VALUE, value.cast());
-        }
-        #[cfg(feature = "tables-on-use")]
-        if let Some(handle) = self.handle.take() {
-            let _ = self.give_back(HANDLE, handle);
         }
     }
 }
@@ -554,114 +353,66 @@ mod tests {
         }
     }
 
-    /// A build that lends its places from the session's arena takes none of its own: places
-    /// counted as the tables on use count them lend nothing, the handle's among them. Turned red by
-    /// such a build taking a place of the allocator.
-    #[cfg(not(feature = "tables-on-use"))]
+    /// The places of a session that keeps `rows`, lent as its open lends them, over memory of the
+    /// test's own that is never given back.
+    fn lent(rows: &KindRows) -> PicoPlaces {
+        use wz_session_core::bounded::{Arena, At, CellsAt};
+
+        let past = |opened: bool, from: CellsAt| {
+            ROWS.iter()
+                .filter(|row| row.per.with_the_open() == opened && row.count(rows) != 0)
+                .fold(from, |at, row| at.past(row.bytes(rows), row.count(rows)))
+        };
+        let opened = past(true, CellsAt::START);
+        let end = past(false, opened);
+        let head = end.record.offset();
+        let bytes = head + end.cells.offset();
+        let words = std::vec![0_u128; bytes.div_ceil(16)];
+        let base = NonNull::from(Box::leak(words.into_boxed_slice())).cast::<u8>();
+        // SAFETY: the memory is zero, aligned as an arena's spans start, and the test's for good.
+        let arena = unsafe { Arena::over_zeroed(base, bytes) };
+        // SAFETY: the cursors lay each table apart, inside the arena's two sections.
+        let laid = unsafe { Laid::over(&arena, head) };
+        let at = PlacesAt {
+            record: At::START,
+            opened: At::BODY,
+            kept: opened.cells,
+        };
+        PicoPlaces::laid(&laid, at, rows)
+    }
+
+    /// A session's places are as many as its rows say, each lent once until it is given back: one
+    /// for its handle, and in a build with the advanced plane as many for a kind's objects as the
+    /// session keeps rows of the kind. Turned red by a place lent twice, or by one past the rows.
     #[test]
-    fn a_build_that_lends_its_places_takes_none_of_its_own() {
-        let mut places =
-            PicoPlaces::counted(&KindRows::NONE.with(EntityKind::AdvancedPublisher, 2));
+    fn a_sessions_places_are_as_many_as_its_rows_and_no_more() {
+        let mut places = lent(&KindRows::NONE.with(EntityKind::AdvancedPublisher, 2));
+        let handle = places.claim_handle(()).expect("the handle's place");
         assert_eq!(places.claim_handle(()), None);
-        assert_eq!(places.claim_object(EntityKind::AdvancedPublisher), None);
+        assert!(places.give_back(HANDLE, handle));
+        assert_eq!(places.claim_handle(()), Some(handle));
+        let objects: std::vec::Vec<_> =
+            core::iter::from_fn(|| places.claim_object(EntityKind::AdvancedPublisher)).collect();
+        assert_eq!(objects.len(), 2 * usize::from(cfg!(feature = "advanced")));
     }
 
     /// The memory of a session's caches is made once, in its place, over the bytes the session
     /// gives them, every one free, and the one a later call answers; a session that gives its caches
-    /// no byte, or that has no place to make it in, keeps none. Turned red by a memory made again
+    /// no byte keeps none. Turned red by a memory made again
     /// at each call, one laid over its own head, or one made for no byte.
     #[cfg(feature = "advanced")]
     #[test]
     fn the_caches_memory_is_made_once_over_the_bytes_the_session_gives_them() {
         use wz_session_core::cache_arena::CacheTable;
         let given = KindRows::NONE.holding_cache(512);
-        assert!(PicoPlaces::counted(&KindRows::NONE)
-            .cache_memory(())
-            .is_none());
-        let mut places = PicoPlaces::counted(&given);
-        let made = places.cache_memory(());
-        assert_eq!(made.is_some(), cfg!(feature = "tables-on-use"));
-        if let (Some(made), Some(again)) = (made, places.cache_memory(())) {
-            assert!(core::ptr::eq(made.get(), again.get()), "made once");
-            assert_eq!(made.get().free(), 512 - CacheTable::control_bytes(512));
-            let mut other = PicoPlaces::counted(&given);
-            let theirs = other.cache_memory(()).expect("a session's own");
-            assert!(!core::ptr::eq(made.get(), theirs.get()));
-        }
-    }
-
-    /// Where the session's tables take their memory on use, each place of an object's is an
-    /// allocation of its own, as many lent at once as the session's rows of the kind admit and
-    /// none past them, a kind of no rows lent none; a place given back is lent again, and one of
-    /// another session's places is handed back untouched, its own count unchanged. The handle's
-    /// place is lent once, zero, aligned as a span of the arena starts. Turned red by a count read
-    /// from the build's bound rather than the session's rows, a place shared between sessions, or
-    /// a place given back to the wrong one.
-    #[cfg(all(feature = "tables-on-use", feature = "advanced"))]
-    #[test]
-    fn the_places_on_use_are_counted_by_the_sessions_rows_and_its_own() {
-        let kind = EntityKind::AdvancedPublisher;
-        let rows = KindRows::NONE.with(kind, 2);
-        let (mut one, mut other) = (PicoPlaces::counted(&rows), PicoPlaces::counted(&rows));
-        assert_eq!(one.object_counts(kind), (0, 2));
-        assert_eq!(
-            one.claim_object(EntityKind::AdvancedSubscriber),
-            None,
-            "a kind the session keeps no row of"
-        );
-
-        let first = one.claim_object(kind).expect("a place for the first row");
-        let second = one.claim_object(kind).expect("a place for the second row");
-        assert_ne!(first, second);
-        assert_eq!(one.claim_object(kind), None, "none past the session's rows");
-        assert_eq!(one.object_counts(kind), (2, 2));
-
-        let theirs = other
-            .claim_object(kind)
-            .expect("the other session's places are its own");
-        assert!(
-            !one.give_back_object((kind, theirs)),
-            "a session takes back no place another lent"
-        );
-        assert_eq!(one.object_counts(kind), (2, 2));
-        assert!(other.give_back_object((kind, theirs)));
-        assert_eq!(other.object_counts(kind), (0, 2));
-
-        assert!(one.give_back_object((kind, first)));
-        assert_eq!(one.object_counts(kind), (1, 2));
-        let again = one
-            .claim_object(kind)
-            .expect("a place given back is lent again");
-        assert!(one.give_back_object((kind, again)));
-        assert!(one.give_back_object((kind, second)));
-        assert_eq!(one.object_counts(kind), (0, 2));
-
-        let handle = one.claim_handle(()).expect("the handle's place");
-        assert_eq!(
-            handle.as_ptr() as usize % wz_session_core::bounded::ARENA_ALIGN,
-            0
-        );
-        // SAFETY: the place holds the handle's layout, taken zero, and stands while `one` does.
-        let bytes = unsafe {
-            core::slice::from_raw_parts(
-                handle.as_ptr(),
-                crate::session::SessionPlace::LAYOUT.size(),
-            )
-        };
-        assert!(bytes.iter().all(|byte| *byte == 0), "taken zero");
-        assert_eq!(one.claim_handle(()), None, "one handle's place");
-
-        #[cfg(wz_session_value)]
-        {
-            #[cfg(feature = "publisher-settings")]
-            assert_eq!(one.value(()), None, "no value before one is made");
-            let made = one.make_value(()).expect("the value's place");
-            assert_eq!(one.make_value(()), None, "one value's place");
-            #[cfg(feature = "publisher-settings")]
-            assert_eq!(one.value(()), Some(made), "the value made is kept");
-            // SAFETY: made just above, standing while `one` does.
-            let time = crate::session_value::TimeHold::of(unsafe { made.as_ref() });
-            assert_eq!(time.give(3), Some(3), "made with no time given");
-        }
+        assert!(lent(&KindRows::NONE).cache_memory(()).is_none());
+        let mut places = lent(&given);
+        let made = places.cache_memory(()).expect("the caches' memory");
+        let again = places.cache_memory(()).expect("the one made");
+        assert!(core::ptr::eq(made.get(), again.get()), "made once");
+        assert_eq!(made.get().free(), 512 - CacheTable::control_bytes(512));
+        let mut other = lent(&given);
+        let theirs = other.cache_memory(()).expect("a session's own");
+        assert!(!core::ptr::eq(made.get(), theirs.get()));
     }
 }

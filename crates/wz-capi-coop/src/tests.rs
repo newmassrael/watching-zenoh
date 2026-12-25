@@ -345,11 +345,6 @@ fn levels_to(destination: Locality) -> wz_session_core::qos::QosLevels {
 
 /// The id of the declaration the loan at `words` is lent with; `0` for none.
 // Every loan a test reads is of a record that test holds standing past the read.
-#[cfg(any(
-    not(wz_on_use),
-    feature = "link-sets",
-    all(feature = "push", feature = "threads")
-))]
 fn lent_id(
     words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
 ) -> wz_session_core::wire_id::ExprId {
@@ -362,7 +357,6 @@ fn lent_id(
 /// declaration it is lent with, read at the row it names (`0` for none), and how many bytes of
 /// the key the declaration covers, read there too ([`Session::key_covers`]).
 // Every loan a test reads is of a record that test holds standing past the read.
-#[cfg(not(wz_on_use))]
 fn lent_of(
     words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
 ) -> (String, wz_session_core::wire_id::ExprId, usize) {
@@ -3425,7 +3419,6 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
         sink.tx_slot_abort(second.grant.slot);
     }
 
-    #[cfg(not(wz_on_use))]
     assert!(
         matches!(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).open_acceptor(0),
@@ -6257,10 +6250,9 @@ fn the_peers_are_read_one_at_a_time_and_handed_on_with_the_session_free() {
 }
 
 /// The places of an ABI over the engine in these tests: a table of one place for the session and
-/// one of a place for each publisher the session keeps, lent at the open, or counted where the
-/// tables take their memory on use.
+/// one of a place for each publisher the session keeps, lent at the open.
 struct TwoPlaces {
-    lent: [Option<wz_session_core::byte_cells::LentByteCells<core::sync::atomic::AtomicBool>>; 2],
+    lent: [wz_session_core::byte_cells::LentByteCells<core::sync::atomic::AtomicBool>; 2],
     counts: [usize; 2],
 }
 
@@ -6282,14 +6274,7 @@ impl wz_capi_port::AbiPlaces for TwoPlaces {
         rows: &wz_capi_port::KindRows,
     ) -> Self {
         Self {
-            lent: TWO_PLACES.map(|row| Some(row.lend(laid, &mut at, rows))),
-            counts: TWO_PLACES.map(|row| row.count(rows)),
-        }
-    }
-
-    fn counted(rows: &wz_capi_port::KindRows) -> Self {
-        Self {
-            lent: [None, None],
+            lent: TWO_PLACES.map(|row| row.lend(laid, &mut at, rows)),
             counts: TWO_PLACES.map(|row| row.count(rows)),
         }
     }
@@ -6339,8 +6324,7 @@ fn open_over<Abi: wz_capi_port::EngineCallbacks>(
 /// after every other row: a table of one place for the session and one of a place for each
 /// publisher the session's limit admits, the arena of an open over the port's callbacks, which
 /// keep none, larger by those tables exactly; and the ABI reaches them through the session alone,
-/// a place claimed lying in the arena. Where the tables take their memory on use the arena is the
-/// same and the tables are counted alike, nothing lent. Turned red by the ABI's rows left out of
+/// a place claimed lying in the arena. Turned red by the ABI's rows left out of
 /// the plan the open reserves by, a row counted by another kind or limit, tables lent from
 /// anywhere else, or a lend whose tables the ABI never receives.
 #[test]
@@ -6354,7 +6338,6 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
         .expect("under the build's")
         .of_kind(EntityKind::Publisher);
     assert!(publishers > 0, "the session keeps rows of publishers");
-    #[cfg(not(wz_on_use))]
     let place_bytes = {
         use wz_session_core::bounded::Arena;
         let body = |size, count| Arena::cells_body_bytes(size, count).and_then(Arena::span);
@@ -6363,36 +6346,24 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
             .zip(body(24, publishers))
             .map(|(session, rows)| 2 * crate::arena::RECORD_SLOT + session + rows)
     };
-    #[cfg(wz_on_use)]
-    let place_bytes = Some(0);
     assert_eq!(
         Some(placed.arena_bytes()),
         place_bytes.map(|bytes| without.arena_bytes() + bytes),
-        "the ABI's tables are rows of the arena, or none of it on use"
+        "the ABI's tables are rows of the arena"
     );
 
     let (counts, lent) = placed.with_places((), |places, ()| {
-        (
-            places.counts,
-            places.lent.map(|table| table.map(|table| table.capacity())),
-        )
+        (places.counts, places.lent.map(|table| table.capacity()))
     });
     assert_eq!(counts, [1, publishers]);
-    #[cfg(not(wz_on_use))]
-    assert_eq!(lent, [Some(1), Some(publishers)]);
-    #[cfg(wz_on_use)]
-    assert_eq!(lent, [None, None], "nothing is lent on use");
+    assert_eq!(lent, [1, publishers]);
 
     // The arena's place for the session, claimed through the session, is a place of its arena.
-    #[cfg(not(wz_on_use))]
-    {
-        let at = placed.with_places((), |places, ()| {
-            let table = places.lent[0].expect("the session's table");
-            let place = table.claim().expect("its one place");
-            place.raw().0.cast_const()
-        });
-        assert!(placed.arena_holds(at), "the place lies in the arena");
-    }
+    let at = placed.with_places((), |places, ()| {
+        let place = places.lent[0].claim().expect("its one place");
+        place.raw().0.cast_const()
+    });
+    assert!(placed.arena_holds(at), "the place lies in the arena");
 }
 
 /// The ABI's places are reached under the session's lock: a reach made on the thread that holds it
@@ -6450,10 +6421,6 @@ impl wz_capi_port::AbiPlaces for OrderedPlaces {
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
     ) -> Self {
-        Self
-    }
-
-    fn counted(_: &wz_capi_port::KindRows) -> Self {
         Self
     }
 }
@@ -6565,10 +6532,6 @@ impl wz_capi_port::AbiPlaces for HoldPlaces {
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
     ) -> Self {
-        Self
-    }
-
-    fn counted(_: &wz_capi_port::KindRows) -> Self {
         Self
     }
 }
@@ -7099,17 +7062,10 @@ fn a_cookie_key_on_the_channels_sha256_macs_as_one_on_sha2s() {
 #[test]
 fn the_opens_refusals_of_memory_are_the_values_its_steps_answered() {
     use crate::arena::ArenaRefused;
-    use crate::engine::{heap_refused, lend_exhausted};
+    use crate::engine::heap_refused;
     use crate::OpenError;
     use wz_session_core::bounded::LendRefused;
 
-    assert_eq!(
-        lend_exhausted(96),
-        ArenaRefused::Lend(LendRefused::Exhausted {
-            asked: Some(96),
-            left: 0
-        })
-    );
     assert_eq!(heap_refused(40), ArenaRefused::NoMemory { bytes: 40 });
     let over = ArenaRefused::Lend(LendRefused::OverCeiling {
         rows: 3,
@@ -7807,7 +7763,7 @@ mod dial_set;
 mod direct_receive;
 #[cfg(all(feature = "push", feature = "threads", feature = "std"))]
 mod direct_receive_host;
-#[cfg(all(not(wz_on_use), feature = "runtime-plan"))]
+#[cfg(feature = "runtime-plan")]
 mod open_walk_time;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
 mod direct_runtime;
@@ -8037,9 +7993,7 @@ mod two_groups;
 // the test's turns.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "interceptors"))]
 mod group_rules;
-// The keys the program's objects hold in the session's key arena, counted as its blocks: a session
-// whose tables take their memory on use keeps none and hands copies of their own (`on_use`).
-#[cfg(not(wz_on_use))]
+// The keys the program's objects hold in the session's key arena, counted as its blocks.
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
@@ -8280,12 +8234,6 @@ mod local;
 mod column;
 #[cfg(feature = "local-queryable")]
 mod local_query;
-// A session whose tables take their memory at their first row.
-#[cfg(wz_on_use)]
-mod on_use;
-// The same session listening on the host, against raw connections of the host's.
-#[cfg(all(wz_on_use, feature = "listen"))]
-mod on_use_listen;
 // Two links to one node that went opposite ways, kept each or tied by zid (`crossing-links`).
 #[cfg(all(
     feature = "listen",
@@ -8432,9 +8380,7 @@ mod push_runs;
 mod queryable;
 pub(crate) mod redial_heap;
 mod redial_wait;
-// The state of a session whose shape the build fixes: a build that plans at the open has none,
-// and one whose tables take their memory on use holds a state of its own instead (`on_use`).
-#[cfg(not(wz_on_use))]
+// The state of a session whose shape the build fixes: a build that plans at the open has none.
 mod region;
 // The rows of a session's tables committed as they are first used, over a memory that faults where
 // they were not.

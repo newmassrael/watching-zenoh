@@ -3356,9 +3356,9 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Ok(())
     }
 
-    /// Make the stack's wake of the heap, as [`Self::lend_wake`] makes it in a place: the wake of a
-    /// session whose tables take their memory on use. `Err` with the bytes the wake takes when
-    /// the heap has no room for it. The default makes none.
+    /// Make the stack's wake of the heap, as [`Self::lend_wake`] makes it in a place: the wake of
+    /// the second of two stacks over the one place a session lends them. `Err` with the bytes the
+    /// wake takes when the heap has no room for it. The default makes none.
     #[cfg(feature = "app-link")]
     fn lend_heap_wake(&mut self) -> Result<(), usize> {
         Ok(())
@@ -3463,15 +3463,13 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// Where every udp port the stack opens from now on keeps its peers and the datagrams it
     /// sorted for them, and reads and holds those datagrams until the links of their peers take
-    /// them, for the session the ports serve
-    /// ([`CountKind::Ports`](crate::link_cells::CountKind::Ports)): the rows and the slots the
-    /// session lent, or the heap's memory counted to what it stated. A
-    /// peer or a datagram past the rows is dropped and counted, and a port that finds no memory to
-    /// read into is not opened; a stack whose session gave its ports nothing opens none. The bytes
+    /// them, for the session the ports serve: the rows and the slots the session lent. A peer or a
+    /// datagram past the rows is dropped and counted, and a port that finds no slot free to read
+    /// into is not opened; a stack whose session lent its ports nothing opens none. The bytes
     /// the heap refused when the stack cannot hold the ports' book, which refuses the session's
     /// open. The default ignores them, as a stack that opens no udp port does.
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(&mut self, ports: crate::udp_link::LentPorts<N::Flag>) -> Result<(), usize> {
         let _ = ports;
         Ok(())
     }
