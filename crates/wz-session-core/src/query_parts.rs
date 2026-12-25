@@ -77,6 +77,12 @@ impl<'a> QueryParts<'a> {
     /// (`QueryOptionsOf::query_parts`): what a door that fills the slots itself passes them
     /// through, its own crate having no name for those features.
     pub const fn composed(mut self) -> Self {
+        self.compose();
+        self
+    }
+
+    /// [`Self::composed`] of a query where it lies.
+    pub const fn compose(&mut self) {
         if cfg!(not(feature = "query-target")) {
             self.target = None;
         }
@@ -86,7 +92,6 @@ impl<'a> QueryParts<'a> {
         if cfg!(not(feature = "query-timeout")) {
             self.timeout_ms = 0;
         }
-        self
     }
 
     /// Which replies the query accepts, read in `dialect`, the one the session that asks it
