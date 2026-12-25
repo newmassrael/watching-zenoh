@@ -56,8 +56,9 @@ const MOST_SENT_ALONE: usize = 8 * PUTS;
 
 /// The most `PUTS` puts of one open window may run whose bytes the library copies: the block the copy
 /// lies in is taken from the process's pools and given back, each under the pools' lock, which keeps
-/// the program's threads out of them in every build (a take and a let-go, twice).
-const MOST_COPIED: usize = 4 * PUTS;
+/// the program's threads out of them in every build (a take and a let-go, twice), and its one count
+/// ends.
+const MOST_COPIED: usize = 5 * PUTS;
 
 /// The most a run keeps the places of.
 const MOST_KEPT: usize = 1024;
@@ -172,24 +173,37 @@ fn stepped(f: impl FnOnce()) -> (usize, Vec<(usize, Option<Backtrace>)>) {
     (STEPS.with(Cell::get), locked)
 }
 
+/// One function the thread was in, and the source file its line lies in.
+struct Frame {
+    name: String,
+    file: String,
+}
+
 /// The functions the thread was in at `trace`'s trap, the innermost first, without the atomic
 /// operations themselves.
-fn frames(trace: &Backtrace) -> Vec<String> {
-    let text = trace.to_string();
-    let names: Vec<String> = text
-        .lines()
-        .filter_map(|line| line.trim().split_once(": "))
-        .map(|(_, name)| without_arguments(name))
-        .collect();
+fn frames(trace: &Backtrace) -> Vec<Frame> {
+    let mut frames: Vec<Frame> = Vec::new();
+    for line in trace.to_string().lines().map(str::trim) {
+        if let Some(file) = line.strip_prefix("at ") {
+            if let Some(frame) = frames.last_mut() {
+                frame.file = file.to_owned();
+            }
+        } else if let Some((_, name)) = line.split_once(": ") {
+            frames.push(Frame {
+                name: without_arguments(name),
+                file: String::new(),
+            });
+        }
+    }
     // The handler's own frames, and the kernel's return from it, come before the thread's.
-    let past = names
+    let past = frames
         .iter()
-        .position(|name| name.rsplit("::").next() == Some("trapped"))
+        .position(|frame| frame.name.rsplit("::").next() == Some("trapped"))
         .map_or(0, |handler| handler + 2);
-    names
+    frames
         .into_iter()
         .skip(past)
-        .filter(|name| !name.contains("atomic_") && !name.contains("sync::atomic::"))
+        .filter(|frame| !frame.name.contains("atomic_") && !frame.name.contains("sync::atomic::"))
         .collect()
 }
 
@@ -199,8 +213,11 @@ fn place((at, trace): &(usize, Option<Backtrace>)) -> String {
     trace.as_ref().map_or_else(
         || format!("{at:#x}, outside this executable"),
         |trace| {
-            let mut names = frames(trace);
-            names.truncate(5);
+            let names: Vec<String> = frames(trace)
+                .into_iter()
+                .take(5)
+                .map(|frame| frame.name)
+                .collect();
             names.join(" <- ")
         },
     )
@@ -209,18 +226,21 @@ fn place((at, trace): &(usize, Option<Backtrace>)) -> String {
 /// Whether the library ran the instruction for its own work: not the program, its transport and
 /// its time base among it, and not a debug build's check, which takes a flag with an exchange to
 /// refuse a second thread where a build without its checks takes it with a store
-/// (`wz_host_sync::Flag`).
+/// (`wz_host_sync::Flag`). Told by the innermost source file of this workspace, not by a name: a
+/// function the compiler inlined may be named without its crate, and the first name with one is then
+/// a caller's.
 fn is_the_librarys((_, trace): &(usize, Option<Backtrace>)) -> bool {
     let Some(trace) = trace else {
         return true;
     };
-    let names = frames(trace);
-    let ours = names.iter().find(|name| name.contains("wz_"));
-    !(ours.is_some_and(|name| name.contains("wz_capi_pico_it::"))
-        || (cfg!(debug_assertions)
-            && names
-                .iter()
-                .any(|name| name.starts_with("<wz_host_sync::raw::Flag>::"))))
+    let frames = frames(trace);
+    let ours = frames
+        .iter()
+        .find(|frame| frame.file.contains("crates/wz-"));
+    !ours.is_some_and(|frame| {
+        frame.file.contains("crates/wz-capi-pico/tests/")
+            || (cfg!(debug_assertions) && frame.file.contains("crates/wz-host-sync/src/raw.rs"))
+    })
 }
 
 /// Each place locked instructions ran at, with how many a message, the most first.
@@ -265,10 +285,12 @@ fn a_window_counts_its_locked_instructions_alone() {
     assert_eq!(locked.len(), 0, "{}", places(&locked));
 }
 
-/// The library's locked instructions in `run`, a window of the pair's sender.
+/// The library's locked instructions in `run`, a window of this thread's. The places of the ones left
+/// out as the program's are written out, so that one of the library's among them is seen.
 fn sender_locks(run: impl FnOnce()) -> (usize, Vec<(usize, Option<Backtrace>)>) {
-    let (steps, mut locked) = stepped(run);
-    locked.retain(is_the_librarys);
+    let (steps, locked) = stepped(run);
+    let (locked, left_out): (Vec<_>, Vec<_>) = locked.into_iter().partition(is_the_librarys);
+    println!("left out as the program's:\n{}", places(&left_out));
     (steps, locked)
 }
 
