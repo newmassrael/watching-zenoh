@@ -3,7 +3,7 @@
 
 //! What a gate is, what it is handed and what it gives back.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -197,6 +197,14 @@ pub trait Gate: Sync {
         None
     }
 
+    /// What the gate holds to no more than main holds: each count of `tree` by its name, by the one
+    /// rule the gate counts by. `wz-verify counts` asks it of the tree a landing puts on main and of
+    /// main's tip, and `scripts/lib/held_counts.py` compares the two, so no source states a number
+    /// that two landings meet in. None for a gate that holds none.
+    fn counts(&self, _tree: &Corpus) -> Option<Result<Tallies, String>> {
+        None
+    }
+
     /// Print what the gate finds, of `which` or of everything when it is empty. Only a gate
     /// that [`Gate::lists`] is asked.
     fn list(&self, _cx: &Context, _which: &str) -> Report {
@@ -247,6 +255,28 @@ pub struct Found {
     /// calls): a parent that has a finding of this key has this finding.
     pub key: String,
     pub text: String,
+}
+
+/// One count of [`Gate::counts`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// What holds it, and how many each holds.
+    pub held: BTreeMap<String, usize>,
+    /// What a change does in place of raising it.
+    pub repair: String,
+}
+
+/// The counts of a gate by their names.
+pub type Tallies = BTreeMap<String, Tally>;
+
+/// What a check of one tree says beside a count: the tree alone neither holds it nor breaks it.
+pub const NO_BASE: &str = "one tree has no base to compare a count with: a landing is held to \
+    main's (scripts/lib/held_counts.py)";
+
+impl Tally {
+    pub fn total(&self) -> usize {
+        self.held.values().sum()
+    }
 }
 
 /// What a gate prints, and its exit code.
@@ -594,8 +624,10 @@ pub fn lane_file(scratch: &Path, name: &str, text: &str) -> String {
 /// every run, and the selftest alone is held to `SELFTEST_READS` too ([`declared_reads`]). A run
 /// that exits other than 0 fails, as does a read a declaration does not cover, and a port that
 /// declares no `READS`, each with the declaration that covers what the runs read ([`covering`]),
-/// of every run and of the selftest alone. A run whose pass is kept is made again over a tree that
-/// holds nothing else as it is ([`crate::apart`]), and says the same there.
+/// of every run and of the selftest alone. A gate that holds a count ([`Gate::counts`]) counts the
+/// commit this tree stands on too, which no lane but a landing's asks of it. A run whose pass is
+/// kept is made again over a tree that holds nothing else as it is ([`crate::apart`]), and says the
+/// same there.
 #[cfg(test)]
 pub fn hold_over_this_repository(gate: &'static dyn Gate) {
     // Beside the build's products, on the disk of the checkout where it holds them, so a tree is
@@ -763,6 +795,13 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
                  (`Gate::takes_selftest`): a lane may run that form, so its hold must"
             ));
         }
+    }
+    let counts = crate::counts::command(&this_repository(), &[gate], &["HEAD".to_string()]);
+    if counts.code != 0 {
+        found.push(format!(
+            "it cannot count the commit this tree stands on, so a landing on it is refused:\n{}",
+            counts.stderr
+        ));
     }
     if !red.is_empty() {
         found.push(format!(
