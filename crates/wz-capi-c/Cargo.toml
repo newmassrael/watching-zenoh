@@ -67,11 +67,11 @@ name = "wz_capi_c"
 path = "src/lib.rs"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
-# The node that `client_only_dials_a_listener` dials: a build that cannot listen needs one of the
-# full build to talk to.
-[[example]]
-name = "hold_a_listener"
-required-features = ["peer"]
+# What a put of a declared publisher costs, for a profiler: a program, since no test judges it.
+[[bench]]
+name = "put_cost"
+harness = false
+required-features = ["os-host", "peer"]
 
 # R2103 (open-debt item 521) — build.rs gives the cdylib its SONAME. Without
 # one, a consumer that links this artifact by path records that absolute
@@ -1116,8 +1116,8 @@ wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 # The member of a session's scouting group that reads the TTL of its Scouts
 # (`tests/system/files/groups.rs`) shares the group's port, which std binds no socket to.
 socket2 = { version = "0.6", features = ["all"] }
-# `listener_auth_zenohd_interop` makes the RSA identities a node and a zenohd state
-# (`generate_keypair` and the PKCS#1 encoders it re-exports). Dev-only; already in the graph.
+# `listener_auth_zenohd_interop` makes the RSA identities a node and a zenohd state (the `rsa`
+# it re-exports). Dev-only; already in the graph.
 wz-auth = { path = "../wz-auth" }
 # R2300 (open-debt item 631) — for `config_verdict_zenohd_interop`, which has to
 # hand a real zenohd a config FILE: zenoh dispatches its parser on the file

@@ -63,7 +63,8 @@ pub struct SampleRef<'a> {
     /// Payload bytes. Empty for a Del sample.
     pub payload: &'a [u8],
     /// The head of the receive buffer `payload` lies in, when it lies in one a holder that keeps
-    /// the payload may take a share of rather than copy it; `None` for every other payload.
+    /// the payload may take a share of rather than copy it; `None` for every other payload. One
+    /// of no bytes may name the buffer its record lies in, which its keeper has nothing to keep of.
     pub payload_cell: Option<crate::byte_cells::PayloadCell>,
     /// Put vs Del discriminant.
     pub kind: SampleKind,
@@ -82,7 +83,7 @@ pub struct SampleRef<'a> {
     pub attachment: Option<&'a [u8]>,
     /// Body-level source identification, if present.
     #[cfg(feature = "storage-profile")]
-    pub source_info: Option<&'a crate::sample::SourceInfo>,
+    pub source_info: Option<crate::sample::SourceRef<'a>>,
     /// Whether the message came in over a link, and so was routed to this node, as against one
     /// this session published itself.
     #[cfg(feature = "pubsub-ts-stack")]
@@ -734,7 +735,7 @@ mod tests {
         SampleRef {
             qos: Some(crate::sample::QosLevel::from_raw(0x1a)),
             attachment: Some(&b"att"[..]),
-            source_info: Some(source),
+            source_info: Some(source.view()),
             encoding: Some((3, Some(&b"sch"[..]))),
             timestamp: Some((7, zid)),
             ..SampleRef::new("demo/every", b"pay", SampleKind::Put, Reliability::Reliable)
@@ -753,10 +754,10 @@ mod tests {
     ) {
         (false, _, false) => 112,
         (false, _, true) => 128,
-        (true, false, false) => 176,
-        (true, true, false) => 184,
-        (true, false, true) => 192,
-        (true, true, true) => 208,
+        (true, false, false) => 192,
+        (true, true, false) => 200,
+        (true, false, true) => 208,
+        (true, true, true) => 224,
     } + VERDICT_BYTES;
 
     /// The pointer to the verdict a judged record carries, in the one form that keeps it.

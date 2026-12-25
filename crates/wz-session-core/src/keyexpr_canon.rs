@@ -184,7 +184,8 @@ pub enum CanonStop {
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
 /// `zp_keyexpr_canon_status_t __zp_canon_prefix(const char *start, size_t *len) {`). Its bytes are
 /// any, as zenoh-pico reads them, each judged as the canon pass judges it; nothing is bounded or
-/// written. `Ok` exactly where the canonizer, with no bound, writes the text back as it is.
+/// written. `Ok` exactly where the canonizer, with no bound, writes the text back as it is, with what
+/// the walk read of its bytes, each of which it reads once.
 ///
 /// Two steps of zenoh-pico's walk are not taken: they are zenoh-pico defects, and upstream zenoh
 /// 1.10.2 answers as this walk and the canon pass do. A chunk of one byte other than `*` is judged
@@ -200,29 +201,67 @@ pub enum CanonStop {
 /// `**/a/*` is in canon form, as upstream judges a `**` chunk against the chunk right after it
 /// alone (line 829, `commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @
 /// `Some(&b'/') if matches!(bytes.get(i + 3), Some(b'*')) => {`).
-pub fn canon_status(text: &[u8]) -> Result<(), CanonStop> {
+pub fn canon_status(text: &[u8]) -> Result<CanonBytes, CanonStop> {
     let mut after_double = false;
-    for chunk in text.split(|&byte| byte == b'/') {
-        match chunk {
-            [] => return Err(CanonStop::Refused(KeyexprCanonError::EmptyChunk)),
-            b"*" if after_double => return Err(CanonStop::SingleStarAfterDoubleStar),
-            b"**" if after_double => return Err(CanonStop::DoubleStarAfterDoubleStar),
-            b"**" => after_double = true,
-            b"*" => {}
-            b"$*" => return Err(CanonStop::LoneDollarStar),
-            _ => {
-                let mut in_dollar = 0;
-                for &byte in chunk {
-                    in_dollar = pass::judge(in_dollar, byte).map_err(CanonStop::Refused)?;
+    let mut read = 0;
+    let mut rest = text;
+    loop {
+        let chunk = rest;
+        if let [b'*', past @ ..] = chunk {
+            let (double, past) = match past {
+                [b'*', past @ ..] => (true, past),
+                _ => (false, past),
+            };
+            if !matches!(past, [] | [b'/', ..]) {
+                return Err(CanonStop::Refused(KeyexprCanonError::StarsInChunk));
+            }
+            if after_double {
+                return Err(if double {
+                    CanonStop::DoubleStarAfterDoubleStar
+                } else {
+                    CanonStop::SingleStarAfterDoubleStar
+                });
+            }
+            after_double = double;
+            rest = past;
+        } else {
+            let mut in_dollar = 0;
+            while let [byte, past @ ..] = rest {
+                if *byte == b'/' {
+                    break;
                 }
-                if in_dollar == 1 {
-                    return Err(CanonStop::Refused(KeyexprCanonError::ContainsUnboundDollar));
-                }
-                after_double = false;
+                read |= *byte;
+                in_dollar = pass::judge(in_dollar, *byte).map_err(CanonStop::Refused)?;
+                rest = past;
+            }
+            match (in_dollar, chunk.len().wrapping_sub(rest.len())) {
+                (_, 0) => return Err(CanonStop::Refused(KeyexprCanonError::EmptyChunk)),
+                (1, _) => return Err(CanonStop::Refused(KeyexprCanonError::ContainsUnboundDollar)),
+                // Two bytes that end a `$*` are it.
+                (3, 2) => return Err(CanonStop::LoneDollarStar),
+                _ => after_double = false,
+            }
+        }
+        match rest {
+            [_, past @ ..] => rest = past,
+            [] => {
+                return Ok(if read.is_ascii() {
+                    CanonBytes::Ascii
+                } else {
+                    CanonBytes::PastAscii
+                })
             }
         }
     }
-    Ok(())
+}
+
+/// What [`canon_status`] read of a text in canon form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanonBytes {
+    /// ASCII bytes alone, so the text is UTF-8.
+    Ascii,
+    /// A byte past ASCII, which the walk does not read as UTF-8.
+    PastAscii,
 }
 
 /// The canonical form of `input` written into `out` from its first byte, and its length: the
@@ -814,7 +853,7 @@ mod tests {
             ("a/?/$*", Err(Refused(E::ContainsSharpOrQmark))),
         ];
         for (text, status) in cases {
-            assert_eq!(canon_status(text.as_bytes()), status, "{text}");
+            assert_eq!(canon_status(text.as_bytes()).map(|_| ()), status, "{text}");
             assert_eq!(
                 status.is_ok(),
                 canonize_keyexpr_in(text, KeyexprDialect::Pico)
@@ -824,7 +863,7 @@ mod tests {
         }
         assert_eq!(
             canon_status(b"a/\xff"),
-            Ok(()),
+            Ok(CanonBytes::PastAscii),
             "any bytes, as zenoh-pico reads them"
         );
     }
@@ -2274,6 +2313,70 @@ mod tests {
             writers_agree_on(&text);
         }
         walk_alphabet(writers_agree_on);
+    }
+
+    /// The status of a text's walk is the one each chunk judged apart gives, and one in canon
+    /// form is told ASCII exactly where every byte of it is: over every text of up to five bytes of
+    /// an alphabet holding each byte the grammar names, a two-byte character's halves and a byte no
+    /// UTF-8 text has. Turned red by a wild chunk told by its first bytes alone,
+    /// by a run of wild chunks kept open across a literal one, or by a byte past ASCII the walk
+    /// passes unread.
+    #[test]
+    fn a_text_is_judged_by_its_chunks_and_its_bytes_in_one_walk() {
+        fn by_chunks(text: &[u8]) -> Result<(), CanonStop> {
+            let mut after_double = false;
+            for chunk in text.split(|&byte| byte == b'/') {
+                match chunk {
+                    [] => return Err(CanonStop::Refused(KeyexprCanonError::EmptyChunk)),
+                    b"*" if after_double => return Err(CanonStop::SingleStarAfterDoubleStar),
+                    b"**" if after_double => return Err(CanonStop::DoubleStarAfterDoubleStar),
+                    b"**" => after_double = true,
+                    b"*" => {}
+                    b"$*" => return Err(CanonStop::LoneDollarStar),
+                    _ => {
+                        let in_dollar = chunk
+                            .iter()
+                            .try_fold(0, |in_dollar, &byte| pass::judge(in_dollar, byte))
+                            .map_err(CanonStop::Refused)?;
+                        if in_dollar == 1 {
+                            let unbound = KeyexprCanonError::ContainsUnboundDollar;
+                            return Err(CanonStop::Refused(unbound));
+                        }
+                        after_double = false;
+                    }
+                }
+            }
+            Ok(())
+        }
+        const BYTES: [u8; 8] = [b'a', b'/', b'*', b'$', b'#', 0xc3, 0xa9, 0xff];
+        let (mut canon, mut past_ascii) = (0_usize, 0_usize);
+        for len in 0..=5_u32 {
+            for nth in 0..BYTES.len().pow(len) {
+                let mut left = nth;
+                let mut text = std::vec::Vec::new();
+                for _ in 0..len {
+                    text.push(BYTES[left % BYTES.len()]);
+                    left /= BYTES.len();
+                }
+                let status = by_chunks(&text);
+                let read = if text.is_ascii() {
+                    CanonBytes::Ascii
+                } else {
+                    CanonBytes::PastAscii
+                };
+                assert_eq!(
+                    canon_status(&text),
+                    status.clone().map(|()| read),
+                    "{text:x?}"
+                );
+                canon += usize::from(status.is_ok());
+                past_ascii += usize::from(status.is_ok() && read == CanonBytes::PastAscii);
+            }
+        }
+        assert!(
+            canon > past_ascii && past_ascii > 0,
+            "CONTROL: both kinds are met"
+        );
     }
 
     /// A text is judged its own canonical form exactly when the canonizer writes it back as it is,

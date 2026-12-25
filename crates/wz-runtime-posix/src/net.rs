@@ -1417,6 +1417,14 @@ impl DatagramSocket for PosixUdpSocket {
         }
 
     }
+
+    fn lost_cause_of(_: &PosixNetError) -> Option<wz_session_core::link::LostCause> {
+        None
+    }
+
+    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
+        DatagramSocket::local(self)
+    }
 }
 
 wz_runtime_coop::with_heap_link_seams! {
