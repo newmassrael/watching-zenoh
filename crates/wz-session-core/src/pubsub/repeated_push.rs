@@ -82,9 +82,6 @@ pub struct RepeatedPush {
     priority: Priority,
     /// The QoS among its extensions, all they say of a sample.
     qos: Option<QosLevel>,
-    /// The node at the link's far end, which whoever keeps the Push names ([`Self::heard_from`]).
-    #[cfg(feature = "link-peer")]
-    link_peer: Option<crate::session_zid::SessionZid>,
 }
 
 impl Default for RepeatedPush {
@@ -106,8 +103,6 @@ impl RepeatedPush {
             reliable: false,
             priority: Priority::DEFAULT,
             qos: None,
-            #[cfg(feature = "link-peer")]
-            link_peer: None,
         }
     }
 
@@ -115,12 +110,6 @@ impl RepeatedPush {
     #[inline(always)]
     pub fn unname(&mut self) {
         self.key_len = 0;
-    }
-
-    /// The Push kept, and each that repeats it, was sent by the node `peer` at the link's far end.
-    #[cfg(feature = "link-peer")]
-    pub fn heard_from(&mut self, peer: Option<crate::session_zid::SessionZid>) {
-        self.link_peer = peer;
     }
 
     /// Whether a Push is kept, its key told or not.
@@ -264,10 +253,6 @@ impl RepeatedPush {
         #[cfg(feature = "pubsub-ts-stack")]
         {
             sample.routed = true;
-        }
-        #[cfg(feature = "link-peer")]
-        {
-            sample.link_peer = self.link_peer;
         }
         sample
     }
@@ -1601,8 +1586,6 @@ mod tests {
     #[test]
     fn a_push_kept_takes_one_room_and_little_beside_it() {
         let beside = core::mem::size_of::<usize>() + 16;
-        #[cfg(feature = "link-peer")]
-        let beside = beside + core::mem::size_of::<Option<crate::session_zid::SessionZid>>();
         let kept = core::mem::size_of::<RepeatedPush>();
         assert!(
             kept <= (KEPT_BYTES + beside).next_multiple_of(core::mem::align_of::<RepeatedPush>()),

@@ -117,6 +117,9 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     row: Option<NonNull<EntityLatched<Abi>>>,
     /// The count (`Session::rows_moves`) the row was reached at.
     reached_at: usize,
+    /// The node at the link's far end, read with the key.
+    #[cfg(feature = "link-peer")]
+    link_peer: Option<SessionZid>,
     /// The class the face's peer is gated by and the link it is heard through, once a Push's key was
     /// read with the session held: what a key is walked by with nothing of it held.
     #[cfg(wz_pushes_apart)]
@@ -137,6 +140,8 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             push: RepeatedPush::new(),
             row: None,
             reached_at: 0,
+            #[cfg(feature = "link-peer")]
+            link_peer: None,
             #[cfg(wz_pushes_apart)]
             heard: None,
             #[cfg(wz_face_joins)]
@@ -379,7 +384,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return None;
             }
             #[cfg(feature = "link-peer")]
-            push.heard_from(link_peer_of(&live.0.faces, face));
+            {
+                repeats.link_peer = link_peer_of(&live.0.faces, face);
+            }
             #[cfg(wz_pushes_apart)]
             {
                 repeats.heard = Some((came.1, came.2));
@@ -387,6 +394,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held = Some(live);
         }
         let mut sample = push.sample();
+        #[cfg(feature = "link-peer")]
+        {
+            sample.link_peer = repeats.link_peer;
+        }
         let (plan, class, link) = came;
         let mut fan = PinnedFanOut::of_peer(sample.keyexpr, class, plan).through(link);
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
@@ -456,6 +467,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.stretches.fetch_add(1, Ordering::Relaxed);
         let mut sample = repeats.push.sample();
+        #[cfg(feature = "link-peer")]
+        {
+            sample.link_peer = repeats.link_peer;
+        }
         let Some((frame, after)) = repeats.push.first(left, &mut sample) else {
             cold_path();
             return None;
@@ -592,6 +607,10 @@ mod tests {
         std::println!("a link's kept Push: {all} B, {push} B of them the Push");
         let joins = if cfg!(wz_face_joins) { word } else { 0 };
         let heard = if cfg!(wz_pushes_apart) { 2 * word } else { 0 };
-        assert!(all <= push.next_multiple_of(word) + 2 * word + joins + heard);
+        #[cfg(not(feature = "link-peer"))]
+        let peer = 0;
+        #[cfg(feature = "link-peer")]
+        let peer = size_of::<Option<SessionZid>>().next_multiple_of(word);
+        assert!(all <= push.next_multiple_of(word) + 2 * word + joins + heard + peer);
     }
 }
