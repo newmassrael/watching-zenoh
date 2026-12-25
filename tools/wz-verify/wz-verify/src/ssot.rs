@@ -20,8 +20,9 @@
 //!   one committed.
 //! - `--selftest` drives the kind's rule over fixtures in both directions.
 //!
-//! The red items and the bytes of their copies are counts ([`counts`]): a landing raises neither
-//! past main's, and the census states no number of them.
+//! The red items, the bytes of their copies and each difference `--no-new` refuses are counts
+//! ([`counts`]): a landing brings no red item and no difference main does not have, though it takes
+//! another away, and raises the bytes past main's sum by none. The census states no number of them.
 //!
 //! Every kind reads the crates of the workspace outside a test build (the module tree
 //! [`wz_corpus::type_graph`] reads) and outside the test layer of `deploy/crate_layers.toml`, so a
@@ -190,7 +191,29 @@ fn items_of(kind: &dyn Kind, corpus: &Corpus) -> Result<Vec<Item>, String> {
     }
 }
 
-/// What a landing does not raise of `kind`: its red items, and the bytes of their copies.
+/// The items stated in more places than their rows count, each with how many and with its row, which
+/// an item the census does not list has not.
+fn past_rows<'i>(items: &'i [Item], census: &'i Census) -> Vec<(&'i Item, Option<&'i Row>, usize)> {
+    let of = items.iter().filter_map(|item| {
+        let row = census.rows.get(&item.key);
+        let more = item
+            .places
+            .len()
+            .saturating_sub(row.map_or(0, |row| row.count));
+        (more > 0).then_some((item, row, more))
+    });
+    of.collect()
+}
+
+/// The keys of the rows no item matches.
+fn rows_of_none<'c>(items: &[Item], census: &'c Census) -> Vec<&'c str> {
+    let computed: BTreeSet<&str> = items.iter().map(|item| item.key.as_str()).collect();
+    let keys = census.rows.keys().map(String::as_str);
+    keys.filter(|key| !computed.contains(key)).collect()
+}
+
+/// What a landing does not raise of `kind`: its red items, the bytes of their copies, and what
+/// `--no-new` refuses, so a landing that would turn it red is told before it lands.
 pub fn counts(kind: &dyn Kind, tree: &Corpus) -> Result<Tallies, String> {
     let items = items_of(kind, tree)?;
     Ok(tallies(&items, &census(tree, kind.section())?))
@@ -198,20 +221,40 @@ pub fn counts(kind: &dyn Kind, tree: &Corpus) -> Result<Tallies, String> {
 
 fn tallies(items: &[Item], census: &Census) -> Tallies {
     let red = census.red(items);
-    let of = |count: fn(&Item) -> usize| Tally {
+    let once = format!(
+        "state the fact in one place and read it from there; where its places are two facts, \
+         the item's row in {TABLE} says why as its `allow`"
+    );
+    let of = |count: fn(&Item) -> usize, summed: bool| Tally {
         held: red
             .iter()
             .map(|item| (item.key.clone(), count(item)))
             .filter(|(_, n)| *n > 0)
             .collect(),
-        repair: format!(
-            "state the fact in one place and read it from there; where its places are two facts, \
-             the item's row in {TABLE} says why as its `allow`"
-        ),
+        repair: once.clone(),
+        summed,
+    };
+    let past = Tally {
+        held: past_rows(items, census)
+            .into_iter()
+            .map(|(item, _, more)| (item.key.clone(), more))
+            .collect(),
+        repair: once.clone(),
+        summed: false,
+    };
+    let gone = Tally {
+        held: rows_of_none(items, census)
+            .into_iter()
+            .map(|key| (key.to_string(), 1))
+            .collect(),
+        repair: format!("take the row out of {TABLE}: one place states its fact now"),
+        summed: false,
     };
     Tallies::from([
-        ("red items".to_string(), of(|_| 1)),
-        ("bytes of copies".to_string(), of(|item| item.bytes)),
+        ("red items".to_string(), of(|_| 1, false)),
+        ("bytes of copies".to_string(), of(|item| item.bytes, true)),
+        ("places past the rows".to_string(), past),
+        ("rows of no item".to_string(), gone),
     ])
 }
 
@@ -353,32 +396,29 @@ pub fn check(
 pub fn no_new(label: &str, items: &[Item], census: &Census) -> Report {
     let rows = &census.rows;
     let mut findings = Vec::new();
-    let computed: BTreeMap<&str, &Item> =
-        items.iter().map(|item| (item.key.as_str(), item)).collect();
-    for (key, item) in &computed {
-        match rows.get(*key) {
-            None => {
-                findings.push(format!(
-                "{key}: stated in {} places ({}) and not in {TABLE}: a new copy, or a row to add",
-                item.places.len(),
-                item.places.iter().map(Place::at).collect::<Vec<_>>().join(", ")
-            ))
-            }
-            Some(row) if item.places.len() > row.count => findings.push(format!(
-                "{key}: stated in {} places, the census counts {}: a copy was added",
-                item.places.len(),
+    for (item, row, _) in past_rows(items, census) {
+        let (key, places) = (&item.key, item.places.len());
+        findings.push(match row {
+            None => format!(
+                "{key}: stated in {places} places ({}) and not in {TABLE}: a new copy, or a row \
+                 to add",
+                item.places
+                    .iter()
+                    .map(Place::at)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Some(row) => format!(
+                "{key}: stated in {places} places, the census counts {}: a copy was added",
                 row.count
-            )),
-            Some(_) => {}
-        }
+            ),
+        });
     }
-    for key in rows.keys() {
-        if !computed.contains_key(key.as_str()) {
-            findings.push(format!(
-                "{key}: a row of {TABLE} no item of the tree matches: one place states it now, so \
-                 the row goes"
-            ));
-        }
+    for key in rows_of_none(items, census) {
+        findings.push(format!(
+            "{key}: a row of {TABLE} no item of the tree matches: one place states it now, so \
+             the row goes"
+        ));
     }
     if census.totals {
         findings.push(format!(
@@ -928,7 +968,7 @@ pub fn print_census<G: Gate + ?Sized>(gate: &G, kind: &dyn Kind) {
     );
 }
 
-const SHARED_CASES: usize = 12;
+const SHARED_CASES: usize = 14;
 
 /// The shared machinery over fixtures: the census held both ways, a count that rises, a row
 /// left over, what is counted, an allow, a fold, a table read back, and the words of
@@ -956,7 +996,7 @@ fn shared_selftest_failures() -> Vec<String> {
     }
     let mut three = item.clone();
     three.places.push(place("crates/c/src/z.rs"));
-    if no_new("t", &[three], &held).code == 0 {
+    if no_new("t", std::slice::from_ref(&three), &held).code == 0 {
         failures.push("an item in more places than its row counts passes --no-new".to_string());
     }
     if no_new("t", &[], &held).code == 0 {
@@ -973,11 +1013,28 @@ fn shared_selftest_failures() -> Vec<String> {
     let is = |bytes: usize, red: usize| {
         vec![
             ("bytes of copies".to_string(), bytes),
+            ("places past the rows".to_string(), 0),
             ("red items".to_string(), red),
+            ("rows of no item".to_string(), 0),
         ]
     };
     if counted(&held) != is(7, 1) {
         failures.push(format!("a red item is counted as {:?}", counted(&held)));
+    }
+    // What --no-new refuses and what is counted are one list, so a landing is told what would fail.
+    let unlisted = tallies(&[three.clone()], &Census::default());
+    let grown = tallies(&[three], &held);
+    let left = tallies(&[], &held);
+    let of = |of: &Tallies, count: &str| of[count].held.get("FaceUp").copied();
+    if of(&unlisted, "places past the rows") != Some(3)
+        || of(&grown, "places past the rows") != Some(1)
+        || of(&grown, "rows of no item").is_some()
+        || of(&left, "rows of no item") != Some(1)
+    {
+        failures.push("a difference --no-new refuses is not counted".to_string());
+    }
+    if unlisted["red items"].summed || !unlisted["bytes of copies"].summed {
+        failures.push("a red item may take the place of another".to_string());
     }
     let stated = read("[totals.k]\nitems = 1\n[[k]]\nkey = \"FaceUp\"\ncount = 2\n");
     if no_new("t", std::slice::from_ref(&item), &stated).code == 0 {

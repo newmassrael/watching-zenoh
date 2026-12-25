@@ -8,7 +8,7 @@
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
-       sce:kind="codec" sce:default-endian="little" name="del">
+       sce:kind="codec" sce:default-endian="little" name="msg_del">
   <sce:import src="timestamp.scxml" kind="codec" as="timestamp"/>
   <sce:import src="ext_entry.scxml" kind="codec" as="ext_entry"/>
   <datamodel>

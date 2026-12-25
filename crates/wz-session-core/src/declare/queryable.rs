@@ -941,6 +941,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         self.0.limit_observers_to(quota);
     }
 
+    /// The holder's own observer of the queryables declared ([`DeclSink::Own`]), which takes no row
+    /// of the installed ones.
+    pub fn own_observer_mut(&mut self) -> &mut D::Own {
+        self.0.own_observer_mut()
+    }
+
     /// Install an explicit [`DeclSink`] observer (the seam-native entry point; works on every
     /// profile). The `alloc`-only
     /// `on_queryable_declared` wrapper funnels
@@ -1992,9 +1998,12 @@ mod tests {
     /// conjunct is held fixed.
     ///
     /// Gated on `keyexpr-includes`, which owns the directional matcher the
-    /// positive arm needs; `session-matching` forwards it, so every build
-    /// that can ask this question runs this test.
-    #[cfg(feature = "keyexpr-includes")]
+    /// positive arm needs, and on the wildcards its keys are written with.
+    #[cfg(all(
+        feature = "keyexpr-includes",
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double"
+    ))]
     #[test]
     fn an_all_complete_criterion_demands_inclusion_not_intersection() {
         let mut reg = RemoteQueryableRegistry::new();

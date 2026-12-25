@@ -14,7 +14,9 @@ use std::ptr;
 use std::sync::Arc;
 
 use sce_forge_runtime::portable::{Heap, SceBytes, SceString};
-use wz_conformance_ut::executor::{text, Adapter, Bytes, Failure, Identity, Kept, Observation};
+use wz_conformance_ut::executor::{
+    text, timestamp_id, Adapter, Bytes, Failure, Identity, Kept, Observation,
+};
 use wz_conformance_ut::tmp::tmp_ind_reply::TmpIndReplyPayload;
 use wz_conformance_ut::tmp::tmp_ind_sample::TmpIndSamplePayload;
 use wz_conformance_ut::tmp::tmp_ind_sample_sample_kind::TmpIndSampleSampleKind;
@@ -90,7 +92,8 @@ pub struct WzutPublisherPut {
     pub payload: WzutBytes,
     pub encoding: *const c_char,
     pub attachment: WzutBytes,
-    pub sample_timestamp: WzutBytes,
+    pub timestamp_time: u64,
+    pub timestamp_id: WzutBytes,
 }
 
 /// `wzut_session_put`.
@@ -145,7 +148,8 @@ pub struct WzutSample {
     pub payload: WzutBytes,
     pub encoding: WzutBytes,
     pub attachment: WzutBytes,
-    pub sample_timestamp: WzutBytes,
+    pub timestamp_time: u64,
+    pub timestamp_id: WzutBytes,
     pub priority: i32,
 }
 
@@ -552,7 +556,8 @@ impl Adapter for CAdapter {
             payload: c_bytes(&request.payload),
             encoding: pointer_of(&encoding),
             attachment: c_optional_bytes(&request.attachment),
-            sample_timestamp: c_optional_bytes(&request.sample_timestamp),
+            timestamp_time: request.timestamp_time.unwrap_or_default(),
+            timestamp_id: c_optional_bytes(&request.timestamp_id),
         };
         let context = self.functions.context;
         // SAFETY: the program's function; every pointer lives for the call.
@@ -808,6 +813,7 @@ unsafe fn sample_of(subscriber: u64, sample: &WzutSample) -> Option<TmpIndSample
     };
     // SAFETY: the caller's, for every field.
     unsafe {
+        let stamped = optional(bytes_of(sample.timestamp_id), timestamp_id)?;
         Some(TmpIndSamplePayload {
             subscriber,
             sample_kind,
@@ -815,7 +821,8 @@ unsafe fn sample_of(subscriber: u64, sample: &WzutSample) -> Option<TmpIndSample
             payload: bounded_bytes(bytes_of(sample.payload).unwrap_or_default())?,
             encoding: optional(bytes_of(sample.encoding), bounded_text)?,
             attachment: optional(bytes_of(sample.attachment), bounded_bytes)?,
-            sample_timestamp: optional(bytes_of(sample.sample_timestamp), bounded_bytes)?,
+            timestamp_time: stamped.is_some().then_some(sample.timestamp_time),
+            timestamp_id: stamped,
             priority: match sample.priority {
                 -1 => None,
                 priority => Some(u64::try_from(priority).ok()?),
@@ -1306,7 +1313,8 @@ mod tests {
             payload: bytes(b"xy"),
             encoding: bytes(b"text/plain"),
             attachment: ABSENT,
-            sample_timestamp: ABSENT,
+            timestamp_time: 7,
+            timestamp_id: bytes(&[1, 0, 2, 0, 0]),
             priority: 5,
         };
         // SAFETY: the observer and the sample live for the call.
@@ -1323,7 +1331,10 @@ mod tests {
             seen.encoding.as_ref().map(|e| e.as_str()),
             Some("text/plain")
         );
-        assert!(seen.attachment.is_none() && seen.sample_timestamp.is_none());
+        assert!(seen.attachment.is_none());
+        // The zeros at the id's end are the width of the API's id and none of the node's.
+        let id = seen.timestamp_id.as_ref().map(|id| id.as_slice());
+        assert_eq!((seen.timestamp_time, id), (Some(7), Some(&[1, 0, 2][..])));
         assert_eq!(seen.priority, Some(5));
         assert_eq!(drained.lost, 0);
     }
@@ -1337,7 +1348,8 @@ mod tests {
             payload: ABSENT,
             encoding: ABSENT,
             attachment: ABSENT,
-            sample_timestamp: ABSENT,
+            timestamp_time: 7,
+            timestamp_id: ABSENT,
             priority: -1,
         };
         let no_kind = WzutSample {
@@ -1351,7 +1363,12 @@ mod tests {
             payload: bytes(&past),
             ..not_text
         };
-        for sample in [&not_text, &no_kind, &too_long] {
+        let of_no_node = WzutSample {
+            keyexpr: bytes(b"a"),
+            timestamp_id: bytes(&[0; 16]),
+            ..not_text
+        };
+        for sample in [&not_text, &no_kind, &too_long, &of_no_node] {
             // SAFETY: the observer and the sample live for the call.
             unsafe { wzut_observe_sample(pointer(&observer), 1, sample) };
         }
@@ -1362,7 +1379,7 @@ mod tests {
         }
         let drained = observer.drain();
         assert!(drained.observations.is_empty());
-        assert_eq!(drained.lost, 4);
+        assert_eq!(drained.lost, 5);
     }
 
     #[test]

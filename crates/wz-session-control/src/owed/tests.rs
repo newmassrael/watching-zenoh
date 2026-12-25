@@ -3,10 +3,11 @@
 
 extern crate std;
 
+use std::boxed::Box;
 use std::vec::Vec;
 
 use super::*;
-use wz_session_core::bounded::Static;
+use wz_session_core::bounded::{Static, ZeroEmpty};
 use wz_session_core::caps;
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::session_tables::told::ToldRows;
@@ -53,10 +54,17 @@ fn owe(tables: &mut Tables, row: DeclaredRow) {
     tables.owe_declared(row, &up);
 }
 
+/// An empty value at zero bytes in memory of its own, never a value on a stack: tables that hold
+/// the build's whole bound of rows in themselves outgrow a test thread's.
+fn placed<T: ZeroEmpty>() -> Box<T> {
+    // SAFETY: `ZeroEmpty`: a value of all zero bytes is a valid one, and empty.
+    unsafe { Box::<T>::new_zeroed().assume_init() }
+}
+
 /// Tables of the build's bound, whose faces at places 0 and 1 came up, with a key expression and
 /// a subscriber named by it, each owed to those faces as the engine marks a declaration it makes.
-fn tables() -> (Tables, DeclaredRow) {
-    let mut tables = Tables::new();
+fn tables() -> (Box<Tables>, DeclaredRow) {
+    let mut tables = placed::<Tables>();
     tables.limit_to(&TableRows {
         keyexprs: caps::MAX_DECLARED_KEYEXPRS,
         subscribers: caps::MAX_SUBSCRIPTIONS,

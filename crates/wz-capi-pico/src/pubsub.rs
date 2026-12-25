@@ -266,13 +266,13 @@ mod publish_code_tests {
 
 // --- opaque loaned sample --------------------------------------------------
 
-/// Loaned sample (pico `z_loaned_sample_t`): a [`SampleCell`], the cell of an owned sample or the
+/// Loaned sample (pico `z_loaned_sample_t`): a `SampleCell`, the cell of an owned sample or the
 /// one a callback is lent. Most C callbacks only ever hold a pointer to it and pass it back to
 /// `z_sample_keyexpr` / `z_sample_payload`, so the cell does not reproduce all ~224 B of pico's
 /// concrete `_z_sample_t`.
 ///
 /// The exception is upstream's `z_pong.c`, which reads `sample->payload` as a struct field, so
-/// the cell holds pico's layout up to and including that member; see [`SampleShape`].
+/// the cell holds pico's layout up to and including that member; see `SampleShape`.
 #[repr(C)]
 pub struct z_loaned_sample_t {
     _opaque: [u8; 0],
@@ -5652,14 +5652,12 @@ pub(crate) unsafe fn publisher_write(
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
         }
-        let none = ByteBuf::new();
-        let payload = match write.kind {
-            SampleKind::Put => match held_payload(payload) {
-                Some(held) => held,
-                None => return Z_ERR_NULL,
-            },
-            SampleKind::Del => &none,
+        // A put of no payload is one of no bytes, as a session's is ([`write_family`]).
+        let held = match write.kind {
+            SampleKind::Put => held_payload(payload),
+            SampleKind::Del => None,
         };
+        let payload = held.unwrap_or(&crate::bytes::NULL_PAYLOAD);
         let retry = match retry.admitted() {
             Ok(retry) => retry,
             Err(code) => return code,
