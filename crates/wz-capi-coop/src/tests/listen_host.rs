@@ -1962,7 +1962,10 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
     let stop = AtomicBool::new(false);
     let churning = AtomicBool::new(true);
     let hands = || listener.takes.record_hands[RecordKind::Push as usize].load(Ordering::SeqCst);
-    let aparts = || listener.takes.pushes_without_the_session();
+    let aparts = || {
+        listener.takes.repeats.load(Ordering::SeqCst)
+            - listener.takes.keys_named.load(Ordering::SeqCst)
+    };
     let (mut pushes, mut apart) = (0, 0);
     std::thread::scope(|scope| {
         for _ in 0..readers {
@@ -2049,7 +2052,7 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
 
 /// Two program threads read a listener's two client links at once while a subscriber on the key
 /// the clients put on is declared and undeclared over and over, each Push handed with nothing of
-/// the session held (`pinned`'s `hand_push_apart`) over the rows its tables tell
+/// the session held (`Session::name_repeat`) over the rows its tables tell
 /// (`published`): every put is heard once and in each peer's order by the steady subscriber, and
 /// no churned subscriber's call begins after its undeclaration returned. The session's lock is not
 /// handed from Push to Push: a link's Pushes after the first that keeps what they are read by are
@@ -2386,7 +2389,7 @@ fn two_peers_puts_heard_a_second() {
 /// Where the faces go to the pool's owners (`owners`), the puts two peers flood a listener with
 /// take the session's lock at most once a put, for its dispatch where the face's turn hands the
 /// Push to its subscribers under the session's lock (zenoh-pico takes its session's mutex to hand a
-/// sample on, upstream reads its tables) and not apart from it (`pinned`'s `hand_push_apart`),
+/// sample on, upstream reads its tables) and not apart from it (`repeats`),
 /// and at no site of the read's own once a put: the reader's seat
 /// waits on the session's own entries alone, an owner's pass ends in no turn of the session's,
 /// its wait is its own set's, gathered by no read of the session's, and the takes through `live`

@@ -457,7 +457,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed={WALK_REPEATS}");
     let steps_free = !threads || face_places || send_lock;
     let walk_repeats = std::env::var(WALK_REPEATS).is_ok_and(|hands| hands == "1");
-    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && steps_free && walk_repeats {
+    let push_runs = pushes && set("CARGO_FEATURE_PUSH_RUNS") && steps_free && walk_repeats;
+    if push_runs {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the last take of its filter's kept it, with nothing of the session taken but
@@ -819,12 +820,11 @@ fn main() {
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads && host {
             println!("cargo:rustc-cfg=wz_owners");
         }
-        // A read team's threads hand a link's Pushes with nothing of the session held, over the
-        // subscribers' rows the tables publish (`src/engine/push/published.rs`): the team steps faces
-        // side by side on every message, where a lock taken for each Push makes a convoy. A
-        // program's read beside one read task meets the session's lock seldom, and its build
-        // keeps the one hand of a Push under the lock and no second copy of the lend.
-        if set("CARGO_FEATURE_READ_TEAM") && set("CARGO_FEATURE_PUSH") {
+        // A read team's threads hand the Pushes they know by their bytes with nothing of the session
+        // held, over the subscribers' rows the tables publish (`src/engine/push/published.rs`): the
+        // team steps faces side by side on every message, where a lock taken for each Push makes a
+        // convoy. A program's read beside one read task meets the session's lock seldom.
+        if set("CARGO_FEATURE_READ_TEAM") && push_runs {
             println!("cargo:rustc-cfg=wz_pushes_apart");
             pushes_apart = true;
         }

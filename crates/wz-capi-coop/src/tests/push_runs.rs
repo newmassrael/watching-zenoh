@@ -363,10 +363,12 @@ fn a_key_of_no_row_alone_between_repeats_reaches_its_own() {
         hear(&engine, &heard, b'b', "demo/two");
         let one = (0, Some("demo/one"));
         let mut told = Vec::new();
-        for (between, reached) in [
-            ((0, Some("demo/two")), &[b'a', b'b'][..]),
-            ((0, Some("none/of/them")), &[]),
-            ((9, None), &[]),
+        // The first frame's first is read to be kept, and what comes behind the key of two is read
+        // through.
+        for (between, reached, handed) in [
+            ((0, Some("demo/two")), &[b'a', b'b'][..], 0),
+            ((0, Some("none/of/them")), &[], 2),
+            ((9, None), &[], 2),
         ] {
             let before = repeats(&engine);
             router.send(Command::PushNamed(vec![one, between, one]));
@@ -379,9 +381,6 @@ fn a_key_of_no_row_alone_between_repeats_reaches_its_own() {
                 heard.lock().unwrap().len() >= told.len()
             });
             assert_eq!(*heard.lock().unwrap(), told, "{between:?}");
-            // The first frame's first is read to be kept, and what comes behind the key of two is read
-            // through.
-            let handed = if before == 0 { 0 } else { 2 };
             assert_eq!(repeats(&engine) - before, handed, "{between:?}");
         }
     });

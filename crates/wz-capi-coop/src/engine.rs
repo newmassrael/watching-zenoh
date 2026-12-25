@@ -3838,14 +3838,12 @@ pub(crate) struct Takes {
     /// Of the samples handed one row at a time, those read where their frame lies.
     #[cfg(feature = "push")]
     pub(crate) pinned_lent: core::sync::atomic::AtomicUsize,
-    /// The lent Pushes handed with nothing of the session held (`pinned`'s `hand_push_apart`),
-    /// each to the subscribers' plane alone with no lookup of its face.
-    #[cfg(wz_pushes_apart)]
-    pub(crate) pushes_apart: core::sync::atomic::AtomicUsize,
-    /// The Pushes handed as repeats of one their link's read kept (`repeats`), each to its one
-    /// subscriber.
+    /// The Pushes handed as repeats of one their link's read kept (`repeats`).
     #[cfg(wz_push_runs)]
     pub(crate) repeats: core::sync::atomic::AtomicUsize,
+    /// How often the key of such a Push was read with the session held (`Session::name_repeat`).
+    #[cfg(wz_push_runs)]
+    pub(crate) keys_named: core::sync::atomic::AtomicUsize,
     /// The deliveries those repeats were handed in, one for each stretch of them handed with the
     /// thread's delivery entered once (`repeats`).
     #[cfg(wz_push_runs)]
@@ -4479,33 +4477,6 @@ impl Takes {
                     left.checked_sub(1)
                 })
                 .is_ok()
-    }
-
-    /// The lent Pushes handed with nothing of the session read: those a read team read over what
-    /// it kept of the face, and those a link's read knew by their bytes. Built where a test of two
-    /// links that churn, or of two links of one face, counts them.
-    #[cfg(all(
-        test,
-        feature = "std",
-        any(
-            all(wz_pushes_apart, feature = "query", feature = "queryable"),
-            all(
-                wz_face_joins,
-                feature = "connectivity",
-                any(wz_pushes_apart, wz_push_runs)
-            )
-        )
-    ))]
-    pub(crate) fn pushes_without_the_session(&self) -> usize {
-        #[cfg(wz_pushes_apart)]
-        let read_apart = self.pushes_apart.load(Ordering::SeqCst);
-        #[cfg(not(wz_pushes_apart))]
-        let read_apart = 0;
-        #[cfg(wz_push_runs)]
-        let repeated = self.repeats.load(Ordering::SeqCst);
-        #[cfg(not(wz_push_runs))]
-        let repeated = 0;
-        read_apart + repeated
     }
 
     /// Note why a face's link session ended (`link_ends`), the first [`LINK_ENDS_KEPT`] kept.
@@ -6614,7 +6585,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     // rows a run stands on moved (`repeats`).
     #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
     type Published<Row> = push::rows_moved::MovedTo;
-    #[cfg(not(any(wz_pushes_apart, wz_push_runs)))]
+    #[cfg(not(wz_push_runs))]
     type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
 
@@ -9426,12 +9397,7 @@ const _: () = assert!(
 /// the entity's record, its kind the variant, beside the latch its calls are counted on. Named
 /// where a call is begun on one row the caller names (a column's walk, a queryable's call, a Push
 /// handed apart or in a run); the pins of a record begin theirs through the tables.
-#[cfg(any(
-    feature = "advanced",
-    feature = "queryable",
-    wz_pushes_apart,
-    wz_push_runs
-))]
+#[cfg(any(feature = "advanced", feature = "queryable", wz_push_runs))]
 pub(crate) type EntityLatched<Abi> =
     wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>;
 
@@ -15302,7 +15268,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         let hold = Self::assemble_by(links, clock, entropy, input, policy, key_ids, storage)?;
-        #[cfg(any(wz_pushes_apart, wz_push_runs))]
+        #[cfg(wz_push_runs)]
         hold.publish_rows();
         Ok(hold)
     }
@@ -16875,9 +16841,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have the session's tables tell their subscribers' rows to the engine's lists, from which a
-    /// Push's read hands it with nothing of the session held (`pinned`'s `hand_push_apart`), or
+    /// Push's read hands it with nothing of the session held (`Session::pin_told`), or
     /// that they moved to the engine's count, which a run of Pushes stands on (`repeats`).
-    #[cfg(any(wz_pushes_apart, wz_push_runs))]
+    #[cfg(wz_push_runs)]
     fn publish_rows(&self) {
         let mut held = self.lock();
         #[cfg(wz_pushes_apart)]
@@ -18125,8 +18091,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "push", all(test, feature = "std")))]
     pub(crate) fn push_dispatches(&self) -> (usize, usize, usize) {
         let (alone, lookups, fanned) = self.lock().0.delivery.counts.push_dispatches();
-        #[cfg(wz_pushes_apart)]
-        let alone = alone + self.takes.pushes_apart.load(Ordering::Relaxed);
         #[cfg(wz_push_runs)]
         let alone = alone + self.takes.repeats.load(Ordering::Relaxed);
         (alone, lookups, fanned)
@@ -19202,7 +19166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        self.pin_and_hand(held, pinned::Walk::Verdict(false), false);
+        self.pin_and_call(held, pinned::Walk::Verdict(false), false);
     }
 
     /// Tell the faces' watchers the changes a hold of this thread made (a link a look brought up

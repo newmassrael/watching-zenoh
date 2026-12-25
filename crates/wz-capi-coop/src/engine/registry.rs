@@ -2323,6 +2323,14 @@ pub(super) type PushCame = (
     wz_session_core::link_restriction::FaceLink,
 );
 
+/// What [`PushCame`] says before a Push is read.
+#[cfg(feature = "push")]
+pub(super) const NOTHING_CAME: PushCame = (
+    None,
+    None,
+    wz_session_core::link_restriction::FaceLink::UNNAMED,
+);
+
 /// The set of face `face` in `faces`, looked up to be handed out, which the tests count
 /// (`counts`). It marks no write of the face's peer tables (`MatchingRead::written`): a caller
 /// that moves what the write filters read of them marks it where it does (`ControlParts`).
@@ -2807,9 +2815,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// (`SubscriberPeer::lend_in_place_apart`), for a walk that hands it to one subscriber at a
     /// time with the session let go of (`pinned`): the sample borrows nothing of the face's peer,
     /// whose row another hold of the session writes meanwhile. A face the face
-    /// table no longer holds lends nothing. Where `kept` is named, what the lend read of the
-    /// peer's naming is kept there, for the Pushes of the face's link read after it with nothing of
-    /// the session held (`KeptNaming::lend`). `came` is written, for the walk of the subscribers
+    /// table no longer holds lends nothing. `came` is written, for the walk of the subscribers
     /// after it: what the delivery plan of the Push's key named, where the Push names a key its
     /// peer declared by its id alone (`SessionTables::read_plan`); the class the face's peer is
     /// gated by and the link it is heard through, read in the one lookup of the face the lend
@@ -2821,18 +2827,13 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, '_>,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
         came: &mut PushCame,
-        #[cfg(wz_pushes_apart)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
     ) -> LentPush<'r> {
         let Some((set, tables)) = self.push_face(face, came) else {
             return Ok(None);
         };
-        let plan = &mut came.0;
-        let side = set.peer.subscribers_mut();
-        #[cfg(wz_pushes_apart)]
-        if let Some(kept) = kept {
-            return side.lend_in_place_kept(tables, record, key, plan, kept);
-        }
-        side.lend_in_place_apart(tables, record, key, plan)
+        set.peer
+            .subscribers_mut()
+            .lend_in_place_apart(tables, record, key, &mut came.0)
     }
 
     /// The key `parts` name on the link of face `face`, as [`Self::lend_push`] reads a Push's, `came`
