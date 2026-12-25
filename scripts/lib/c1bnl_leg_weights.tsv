@@ -923,6 +923,7 @@ wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_t
 wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 0  # wz-session-core --features <5> session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life
 wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 0  # wz-session-core --features <4> session_actions::bundle_tests::paced_window::
 wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 0  # wz-session-core --features <3> session_actions::bundle_tests::reply_egress_gate::
+wz-session-core:session_actions::bundle_tests::retraction_naming:::edf83294 0  # wz-session-core --features <14> session_actions::bundle_tests::retraction_naming::
 wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 0  # wz-session-core --features <13> session_actions::bundle_tests::ring_lend::
 wz-session-core:session_actions::bundle_tests::sent_whole_lend:::55e26e6b 0  # wz-session-core --features <7> session_actions::bundle_tests::sent_whole_lend::
 wz-session-core:session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says:b4d063ab 0  # wz-session-core --features <3> session_actions::bundle_tests::the_close_of_an_established_sessions_last_link_names_what_the_build_says

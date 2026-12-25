@@ -53,7 +53,7 @@ one edit in a shared helper can cover a whole file's fixtures (R311y840's
 `spawn_wz_router`), so the FILE count is what predicts edit cost while the
 FIXTURE count is what states exposure.
 
-## The three classes, each DERIVED and each budgeted
+## The three classes, each DERIVED and each counted
 
 `subject`  the demo must come UP and the fixture's verdict depends on what it
            then does. A stale build makes the awaited effect absent, and absence
@@ -72,14 +72,14 @@ Note what the `probe` derivation found. R311y839 declared that exemption in PROS
 for ONE file, and the structural form finds 24 fixtures in exactly the same
 position -- and, more usefully, that the tree does NOT agree about them: 16 of
 the 24 carry the freshness check anyway, on the opposite reasoning. See
-`EXEMPT_ROUTE_CHECKED` for both quotations. A declared exemption does not scale
+`EXEMPT_CHECKED` for both quotations. A declared exemption does not scale
 and it does not notice being contradicted, which is the standing reason this gate
 derives its populations instead of listing them.
 
-Both `probe` and `refusal` carry their own budget rather than being subtracted and
+Both `probe` and `refusal` have a count of their own rather than being subtracted and
 forgotten. A fixture that SLIDES into either class -- a readiness wait deleted, a
-subject fixture rewritten as one-shot -- moves that budget and reds, so the
-exemption cannot be reached by editing the fixture into it quietly.
+subject fixture rewritten as one-shot -- raises that count, so the exemption cannot
+be reached by editing the fixture into it quietly.
 
 The ROUTE is read with the freshness call's own argument masked out, which is not
 a nicety: `assert_demo_binary_newer_than_sources(&wz_ap_demo_binary())` is the
@@ -89,11 +89,11 @@ reclassifying four fixtures from subject to probe when the call was removed
 instead of moving them from asserting to carried. A fixture whose only route IS
 the call is not a class at all but a check with no subject, and it FAILS.
 
-The `subject` budget is watched in BOTH directions, exactly as the Layer C1bz doc
-budget is: a new unchecked subject fixture RAISES it (add the call, or say which
-class it is really in), and fixing one LOWERS it (write the smaller number in the
-same commit, or the gate quietly stops measuring). A subject fixture that arrives
-WITH the check moves nothing, which is the freedom worth having.
+Each count is of the fixtures by name (`counted`), and a landing that raises one of main's
+is refused (`held_counts.py`): a new unchecked subject fixture is one, and the repair is
+the call. One tree alone says its numbers and holds them to nothing. A subject fixture that
+arrives WITH the check raises none, which is the freedom worth having. A population of zero
+and a check with no subject fail the tree that holds them.
 
 ## The population comes from the corpus SSOT, not a grep
 
@@ -117,6 +117,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import crossimpl_corpus as corpus  # noqa: E402
 import test_sources  # noqa: E402
+from held_counts import NO_BASE, Counts, tallied  # noqa: E402
 
 # The binary whose staleness has actually cost a wrong diagnosis. The other wz
 # e2e binaries (`wz-e2e-*`) have the same hole and are deliberately NOT counted
@@ -144,135 +145,12 @@ SPAWN_CALL = "spawn"
 # spellings, since `status.code()` and `status.success()` are both in the corpus.
 REFUSAL_TOKENS = frozenset({"code", "success"})
 
-# MEASURED at R2325, at FIXTURE resolution (R311y779's `110` was 131 files minus
-# the 21 that carry the call; the same corpus holds 293 fixtures that reach the
-# demo, of which 45 carry it).
-#
-#   293 reach the demo = 232 carried subject + 29 asserting subject
-#                      + 24 probe + 8 refusal
-#
-# The 29 asserting subject fixtures are the zenohd-adjudicated witnesses grown
-# from R311y774-y778 plus R311y840's `spawn_wz_router` file, which is not a
-# coincidence: they are the ones whose red was actually misdiagnosed, so they are
-# where the check got written.
-# 232 -> 228 (R2394). R2393 added two fixtures to
-# `wz_router_hat_connect_reconcile.rs` without the freshness call and this budget
-# went 232 -> 234, which is the direction that means "a new fixture needs the
-# demo ALIVE and does not check it". The repair this file prescribes for that
-# direction is the CALL, not a higher number, so R2394 added it -- and the call
-# is per FILE, so all SIX of that fixture's test fns left the carried bucket at
-# once, the four that predate R2393 included. Hence a move of four rather than
-# the two the red was about: 234 measured, 228 after the call, and this number
-# follows it DOWN in the same commit.
-# 228 -> 225 (R2622), by the same route and with the same shape as R2394 above.
-# R2622 added three OBSERVER legs to `wz_group_membership_zenoh_ext_interop.rs`
-# with no freshness call and this budget went 228 -> 231 -- the direction that
-# means a new fixture needs the demo ALIVE and does not check it. The repair is
-# the CALL: it went into `spawn_wz_group_member`, which every leg in that file
-# spawns through, so all SIX left the carried bucket at once, the three that
-# predate this round included. 231 measured, 225 after the call.
-#
-# That file is where the check earns its keep rather than satisfies a rule: the
-# round's controls damage the LIBRARY and read the verdict out of the DEMO's
-# log, so a demo not rebuilt between the damage and the run reports the
-# undamaged product -- a control returning green, which is a finding about the
-# control, read as a pass.
-# 225 -> 222 (R2623), the same route a third time. R2623 added one fully-foreign
-# leg to `wz_router_hlc_stamp_to_pico_zsub.rs` with no freshness call and this
-# budget went 225 -> 226; the repair is the CALL, and it went into
-# `relay_a_bare_put_from`, which every leg in that file spawns the router
-# through, so all FOUR left the carried bucket at once. 226 measured, 222 after.
-#
-# That file is the sharpest case for the check in the tree: three of its four
-# legs are attribution twins that vary the ROUTER BUILD (`time-hlc` in or out)
-# and read their verdict from a foreign subscriber's stdout, so a demo not
-# rebuilt between the two builds makes a twin agree with the wrong binary.
-#
-# 222 -> 221 (R2686), by the R2623 route a FOURTH time, and the repetition is
-# the argument for where the call goes. R2684 added a second fixture to
-# `wz_router_hat_adminspace_linkstate_interop.rs` with no freshness call and
-# this budget went 222 -> 223. Putting the call in the new test BODY would have
-# returned it to 222 and left the file's older fixture unchecked; putting it
-# where the file RESOLVES the binary -- a `demo_binary()` both spawners route
-# through -- took both legs out of the carried bucket at once. 223 measured,
-# 221 after.
-#
-# ⚠ THE ROUND THAT RAISED THIS IS NOT THE ROUND LOWERING IT. R2684 never
-# pushed, so no gate graded its tree and nobody saw the 223; R2686 adopted its
-# commits and pays the ratchet. That is the cost the stopped-round class
-# imposes, and it is invisible to every instrument except this one -- `cargo
-# test` cannot fail on a missing freshness call.
-# 221 -> 220 (R2687), the R2623 route a FIFTH time and the cheapest instance of
-# it yet. R2687 added a second fixture to `wz_peer_adminspace_introspection.rs`
-# and put the freshness call in a `demo_binary()` helper both tests route
-# through, so the NEW fixture never entered the carried bucket and the file's
-# existing one left it: +1 and -1 net to -1, rather than the +1-then-repair the
-# budget usually records.
-#
-# ⚠ THE CHECK EARNED ITS KEEP IN THE SAME ROUND IT WAS ADDED HERE, which is why
-# this note is longer than the number deserves. R2687's control probe damaged
-# the product and re-ran the e2e WITHOUT rebuilding the demo; both fixtures
-# failed in 0.00s on this assert instead of reporting a bucketing verdict. A
-# control that reds for the wrong reason is a dead probe wearing a pass's
-# clothes -- it would have been read as "reverting the fix reds the gate", which
-# is exactly the sentence the control exists to earn.
-# 221 -> 218 (R2820), the R2686 placement again. R2820 added a third leg to
-# `wz_plugin_dynamic_loading_pico.rs` and this number went 220 -> 221; the
-# call went into `spawn_plugin_host`, where every leg of that file resolves the
-# demo, so the new leg and the file's two older ones left the carried bucket
-# at once. 221 measured, 218 after.
-# 219 -> 217 (R3413), the same placement. Item 920 added the statically linked
-# leg to `zenoh_c_examples_on_wz_capi_c_dropin.rs` and this number went 218 ->
-# 219; the call went into `run_arm`, where both legs of that file resolve the
-# demo, so the new leg and the older one left the carried bucket at once. 219
-# measured, 217 after.
-# 218 -> 214 (R3845), the same placement. The fourth leg added to
-# `wz_peer_interest_pending_gc_pico_interop.rs` by the retirement of the
-# single-net peer forwarder took this number to 218; the call went into `spawn`,
-# where all four legs of that file resolve the demo, so the new leg and the three
-# older ones left the carried bucket at once. 218 measured, 214 after.
-# 218 -> 213 (R4502), the same placement four times over. Four legs entered
-# after R3845 with no call and no gate graded them, because hosted C0 stopped
-# at Layer 0 on every run between: both legs of `pico_nofrag_patch_answer.rs`
-# (call in `relayed_handshake`), the QUIC mixed-reliability leg, and the
-# hot-reload volume leg, whose call went into `start_storage_host`, where the
-# file's state-flip leg resolves the demo too. 218 measured, 213 after.
-# 213 -> 200, the reader made to see a leg that stands on a `DemoRun`. Eight legs
-# moved onto `(run.demo)()` and left the population unseen, the number falling
-# to 205 as if paid; read again, with their coop twins and the four coop legs of
-# the storage plane, it was 225. The call went into each file's run helper
-# (`round_trip`, `times_out`, `spawn_storage_host_with`), where every leg of the
-# file resolves the demo: 225 measured, 200 after.
-CARRIED_SUBJECT = 200
-# 24 -> 25 (item 900): `wz_client_and_multicast_peer_sessions_in_one_process_zenohd.rs`
-# reaches `wz-ap-demo` only through `spawn_zenohd*`, whose readiness probe execs
-# it; the sessions under test are in the test process, so the demo is the probe
-# and not the subject, which is what this bucket derives, not a claim written here.
-# 25 -> 27 (step T5 of L6): two legs of `pico_c_examples_on_wz_capi_dropin.rs` reach
-# `wz-ap-demo` only through `spawn_zenohd*`; the subject is a subscriber on wz and
-# zenohd is the router it hears through, so the demo is the probe here as well.
-# 27 -> 29 (R4502): the two legs of `zenoh_c_declaration_aggregation_twice_and_diff.rs`
-# hand one document to wz's C library and to libzenohc and read what each declares
-# through a zenohd; the subjects are the two libraries, and the demo is that
-# zenohd's readiness probe.
-# 29 -> 28: the coop client's form of `wz_fragment_tx_zenohd_interop.rs` dropped the leg
-# that had wz abandon an over-budget chain toward zenohd; the file's two probe-route legs
-# stay. A leg gone, not a leg that turned subject, so the subject budget does not move.
-# 28 -> 30: the batch axis of `wz_negotiated_axes_zenohd_interop.rs` added two legs that reach
-# `wz-ap-demo` only through `spawn_zenohd*`, as the file's seven older legs do: the subject is
-# what wz adopts from the zenohd it dialled, and the demo is that zenohd's readiness probe.
-PROBE_ROUTE = 30
-# 8 -> 9: `wz_reconnect_with_listen_is_rejected` runs to its exit on either engine,
-# so its coop twin is a refusal too; the pair reaches the demo through its run.
-# 9 -> 6: `r300_outbound_keyexpr_gate.rs` holds one refusal where it held four: a key judged
-# where it is made leaves the demo one flag to refuse, a text that is no key expression. Legs
-# gone, none turned subject, so the subject budget does not move.
-REFUSAL_ONLY = 6
-
-# THE LIVE POLICY SPLIT, budgeted so it cannot go back to being invisible.
-#
-# 16 of the 24 probe-route fixtures carry the freshness check anyway, and the two
-# rounds that decided that wrote OPPOSITE reasons into the tree:
+# What each count of [`Triage`] holds, and what a change does in place of raising it.
+SUBJECT_CARRIED = "subject fixtures with no freshness check"
+PROBE_ROUTE = "probe-route fixtures"
+REFUSAL_ONLY = "one-shot refusals"
+# THE LIVE POLICY SPLIT, counted so it cannot go back to being invisible. The two rounds that
+# decided whether a probe-route fixture carries the check wrote OPPOSITE reasons into the tree:
 #
 #   R311y839 (`close_scope_zenohd_witness.rs`) — exempt. "A stale demo can make
 #     the probe fail to detect readiness, which surfaces as a connect or read
@@ -282,24 +160,28 @@ REFUSAL_ONLY = 6
 #     then panics with 'wz did not reach Established against zenohd', pointing
 #     the investigation at the session layer for a defect that is in the build."
 #
-# Both are in the tree right now, 8 fixtures to 16. This gate does NOT adjudicate
-# them -- picking a side is a decision about the harness, not a counting fix, and
-# item 9 asked for the triage that makes the disagreement legible. What the budget
-# buys is that the next round to touch a probe-route fixture has to move a number
-# and say which side it took.
-#
-# 16 -> 18: the two batch legs of `wz_negotiated_axes_zenohd_interop.rs` take R2200's side, as
-# the file's seven older legs do, through the file's one dial helper (`dial_zenohd`), which
-# checks the demo before every arm: a stale demo there fails to reach Established and points the
-# investigation at the session layer, which is R2200's reason.
-EXEMPT_ROUTE_CHECKED = 18
+# This gate does NOT adjudicate them -- picking a side is a decision about the harness, not a
+# counting fix. What the count buys is that a landing which takes R2200's side once more says so.
+EXEMPT_CHECKED = "exempt-route fixtures that check anyway"
+REPAIR = {
+    SUBJECT_CARRIED: f"call `{FRESHNESS_CALL}` where the fixture resolves the demo, in the helper its file's "
+                     "legs share: that takes the older ones out as well",
+    PROBE_ROUTE: "the demo there is only the readiness probe of a zenohd: where it is the subject, resolve it in "
+                 "the fixture and check it",
+    REFUSAL_ONLY: "the fixture runs the demo to its exit: where it held the demo up, the waits it lost are why",
+    EXEMPT_CHECKED: "the route is one a stale demo does not mislead: take the check out, or settle the split for "
+                    "the whole class",
+}
+#: Where the fixtures and their harness are.
+TESTS = "crates/wz-integration-tests/tests/"
+HARNESS = "crates/wz-integration-tests/src/lib.rs"
 
 
 # The check's own argument is not a use of the demo. `assert_demo_binary_newer_
 # than_sources(&wz_ap_demo_binary())` is the only place four fixtures name the
 # resolver at all, and reading that as "the demo is this fixture's subject" makes
 # the ROUTE depend on whether the fixture checks -- so removing the check would
-# reclassify the fixture instead of reddening the budget. MEASURED at R2325: the
+# reclassify the fixture instead of raising the count. MEASURED at R2325: the
 # control group did exactly that, moving four fixtures from subject to probe
 # rather than from asserting to carried.
 FRESHNESS_CALL_EXPR = re.compile(
@@ -332,10 +214,15 @@ class Triage:
         return (len(self.subject_carried) + len(self.subject_asserting)
                 + len(self.probe) + len(self.refusal))
 
+    def counts(self) -> Counts:
+        held = {SUBJECT_CARRIED: self.subject_carried, PROBE_ROUTE: self.probe, REFUSAL_ONLY: self.refusal,
+                EXEMPT_CHECKED: self.exempt_route_checked}
+        return {name: (tallied(labels), REPAIR[name]) for name, labels in held.items()}
+
 
 # A `DemoRun` value carries the resolver its run spawns (`demo: wz_ap_demo_binary`), and a leg
 # that stands on both engines reaches the demo as `(run.demo)()`: it names the run, never the
-# resolver. Read without this, every leg of that shape left the population unseen, the budgets
+# resolver. Read without this, every leg of that shape left the population unseen, the counts
 # falling as if the debt had been paid.
 DEMO_RUN_CONST_RE = re.compile(
     r"\b(?:const|static)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*DemoRun\s*=\s*DemoRun\s*\{"
@@ -409,12 +296,12 @@ def classify(idents: frozenset[str], demo_routes: frozenset[str],
     return "subject"
 
 
-def triage(tests_dir: Path | None = None) -> Triage:
-    by_helper, pkgs_by_helper = corpus.helper_classes()
-    helper_reach = corpus.helper_idents()
-    resolvers = demo_resolvers(
-        corpus._helper_chunks(), helper_reach, corpus.strip_code(corpus.LIB_RS.read_text())
-    )
+def triage(tests_dir: Path | None = None, harness: str | None = None) -> Triage:
+    """The fixtures under `tests_dir`, over the harness whose text is `harness`: the checkout's by default."""
+    lib = corpus.strip_code(corpus.LIB_RS.read_text() if harness is None else harness)
+    by_helper, pkgs_by_helper = corpus.helper_classes(lib)
+    helper_reach = corpus.helper_idents(lib)
+    resolvers = demo_resolvers(corpus._helper_chunks(lib), helper_reach, lib)
     demo_routes = frozenset(
         resolvers
         | {h for h, p in pkgs_by_helper.items() if WATCHED_BINARY in p}
@@ -489,12 +376,21 @@ def retired_file_count(tests_dir: Path | None = None) -> tuple[int, int]:
     return len(files), len(missing)
 
 
-def _budget_report(label: str, measured: int, carried: int, up: str, down: str) -> None:
-    print(
-        f"  binary-freshness FAIL: {label} is {measured}, carried number says {carried}",
-        file=sys.stderr,
-    )
-    print(up if measured > carried else down, file=sys.stderr)
+def counted(tree) -> Counts:
+    """What a landing of `tree` (`git_tree.py`) is held to: the fixtures of each count, by name."""
+    harness = tree.text(HARNESS)
+    if harness is None:
+        raise ValueError(f"{HARNESS} is not in the tree")
+    with tempfile.TemporaryDirectory(prefix="wz-freshness-") as tmp:
+        for path in tree.under(TESTS):
+            if path.endswith(".rs"):
+                into = Path(tmp, path)
+                into.parent.mkdir(parents=True, exist_ok=True)
+                into.write_bytes(tree.read(path) or b"")
+        found = triage(Path(tmp, TESTS), harness)
+    if found.total == 0:
+        raise ValueError(f"no fixture reaches {WATCHED_BINARY}")
+    return found.counts()
 
 
 def check() -> int:
@@ -503,80 +399,13 @@ def check() -> int:
         print(
             "  binary-freshness FAIL: NO fixture reaches "
             f"{WATCHED_BINARY}. The corpus resolution has broken -- a population of "
-            "zero would report every budget met, which is the shape of a gate that "
+            "zero would report every count at none, which is the shape of a gate that "
             "has stopped measuring rather than of a corpus that got clean.",
             file=sys.stderr,
         )
         return 1
 
-    ok = True
-    if len(t.subject_carried) != CARRIED_SUBJECT:
-        ok = False
-        _budget_report(
-            "subject fixtures without the freshness check",
-            len(t.subject_carried), CARRIED_SUBJECT,
-            "  A new fixture needs the demo ALIVE and does not check it. Add\n"
-            f"    {FRESHNESS_CALL}(&demo);\n"
-            "  right after the binary is resolved -- or, if the demo is only a\n"
-            "  readiness probe there, or the fixture asserts a REFUSAL and runs it to\n"
-            "  completion, it belongs in the probe / refusal budget instead, and that\n"
-            "  is a structural fact this gate derives rather than a claim to write.",
-            "  A fixture gained the check -- good. Lower the carried number in this\n"
-            "  file in the SAME commit, or the gate quietly stops measuring (the drift\n"
-            "  catch Layer C1bz's doc budget applies for the same reason).",
-        )
-        for label in sorted(t.subject_carried)[:5]:
-            print(f"    - {label}", file=sys.stderr)
-        if len(t.subject_carried) > 5:
-            print(f"    ... and {len(t.subject_carried) - 5} more", file=sys.stderr)
-    if len(t.probe) != PROBE_ROUTE:
-        ok = False
-        _budget_report(
-            "fixtures reaching the demo only as a readiness probe",
-            len(t.probe), PROBE_ROUTE,
-            "  A fixture stopped naming the demo directly and now reaches it only\n"
-            "  through a `spawn_zenohd*` helper. If that is what the fixture means,\n"
-            "  raise this number; if the demo is still its subject, it has lost the\n"
-            "  route it was testing.",
-            "  A probe-route fixture now names the demo directly, so it is a subject\n"
-            "  again and owes the freshness check. Lower this number and raise the\n"
-            "  subject budget in the same commit.",
-        )
-        for label in sorted(t.probe):
-            print(f"    - {label}", file=sys.stderr)
-    if len(t.refusal) != REFUSAL_ONLY:
-        ok = False
-        _budget_report(
-            "one-shot fixtures asserting a refusal",
-            len(t.refusal), REFUSAL_ONLY,
-            "  A fixture now runs the demo to completion and asserts its exit status.\n"
-            "  That is the class staleness cannot silently mislead, so raise this\n"
-            "  number -- but check it is not a subject fixture that LOST its readiness\n"
-            "  wait, which reads identically here and is a defect.",
-            "  A one-shot refusal fixture now holds the demo alive, so it is exposed\n"
-            "  again. Lower this number and account for it in the subject budget.",
-        )
-        for label in sorted(t.refusal):
-            print(f"    - {label}", file=sys.stderr)
-    if len(t.exempt_route_checked) != EXEMPT_ROUTE_CHECKED:
-        ok = False
-        _budget_report(
-            "exempt-route fixtures that carry the check anyway",
-            len(t.exempt_route_checked), EXEMPT_ROUTE_CHECKED,
-            "  Another exempt-route fixture took R2200's side of the split: it checks a\n"
-            "  binary its own route says cannot silently mislead it. Raise this number\n"
-            "  and say why staleness reaches it there -- or, if the split is being\n"
-            "  SETTLED, settle it for the whole class and retire this budget with the\n"
-            "  reason. Half of a class each way is not an answer.",
-            "  An exempt-route fixture dropped the check, taking R311y839's side. Lower\n"
-            "  this number and say why staleness cannot reach it there. Silently is the\n"
-            "  one way this must not happen: the same route is read the other way by\n"
-            "  the fixtures still in this budget.",
-        )
-        for label in sorted(t.exempt_route_checked):
-            print(f"    - {label}", file=sys.stderr)
     if t.orphan_check:
-        ok = False
         print(
             f"  binary-freshness FAIL: {len(t.orphan_check)} fixture(s) assert the "
             "demo's freshness and never use the demo. The check has no subject there "
@@ -586,8 +415,6 @@ def check() -> int:
         )
         for label in sorted(t.orphan_check):
             print(f"    - {label}", file=sys.stderr)
-
-    if not ok:
         return 1
 
     n_files, n_files_missing = retired_file_count()
@@ -597,7 +424,8 @@ def check() -> int:
         f"freshness, {len(t.subject_carried)} carried (a stale binary there reads as a "
         f"broken feature), {len(t.probe)} probe-route ({len(t.exempt_route_checked)} of "
         f"them checking anyway, the unsettled split), {len(t.refusal)} one-shot refusal. "
-        f"Edit cost, not exposure: {n_files_missing} file(s) carry no call."
+        f"Edit cost, not exposure: {n_files_missing} file(s) carry no call. "
+        f"{NO_BASE}."
     )
     return 0
 
@@ -941,7 +769,7 @@ def selftest() -> bool:
                 file=sys.stderr,
             )
 
-        # A population of zero must FAIL rather than report every budget met.
+        # A population of zero must FAIL rather than report every count at none.
         empty = Path(tmp) / "empty"
         empty.mkdir()
         if triage(empty).total != 0:
@@ -951,6 +779,28 @@ def selftest() -> bool:
                 "non-empty population",
                 file=sys.stderr,
             )
+
+    # What a landing is held to, of a tree that is not on disk. Red if a fixture is counted under another
+    # class, or a tree with no harness or no fixture counts as one with none.
+    import git_tree
+
+    files = {TESTS + name: body for name, body in _SELFTEST_FILES.items()}
+    files[HARNESS] = corpus.LIB_RS.read_text()
+    held = {name: set(of) for name, (of, _) in counted(git_tree.MemoryTree(files)).items()}
+    want = {name: {label for label, cls in _SELFTEST_EXPECTED.items() if cls == classed}
+            for name, classed in ((SUBJECT_CARRIED, "subject-carried"), (PROBE_ROUTE, "probe"),
+                                  (REFUSAL_ONLY, "refusal"))}
+    want[EXEMPT_CHECKED] = _SELFTEST_EXEMPT_ROUTE_CHECKED
+    if held != want:
+        ok = False
+        print(f"  binary-freshness selftest FAIL: a tree counts {held}, expected {want}", file=sys.stderr)
+    for what, bare in (("no harness", {TESTS + "a.rs": ""}), ("no fixture", {HARNESS: files[HARNESS]})):
+        try:
+            counted(git_tree.MemoryTree(bare))
+        except ValueError:
+            continue
+        ok = False
+        print(f"  binary-freshness selftest FAIL: a tree with {what} was counted", file=sys.stderr)
 
     if ok:
         print(

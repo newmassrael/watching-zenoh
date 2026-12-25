@@ -4326,6 +4326,10 @@ layer_c0_test_discipline() {
     # crates and the libraries' features that reach them, read off the manifests, only falling.
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
     _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
+    # What compares the counts of a landing with main's tip (scripts/lib/held_counts.py, gate 1o of the push
+    # hook): the comparison, the rows that allow a rise and their filing, on fixture trees.
+    _runci_leg held_counts.selftest -- python3 scripts/lib/held_counts.py --selftest
+    _runci_leg held_counts --after held_counts.selftest -- python3 scripts/lib/held_counts.py --check
     # Each value wz declares has a basis beside it or a row of the owed table, which only shrinks
     # (docs/design/neutral-basis.md): the gate's own cases, then the tree.
     _runci_leg neutral_basis_gate.selftest -- python3 scripts/lib/neutral_basis_gate.py --selftest
@@ -6380,11 +6384,8 @@ layer_c0_test_discipline() {
     # It needs a GATE rather than a sweep because a sweep fixes today's count
     # and the next lane wired starts it again: the claim is prose in a JSON
     # store, the fact it asserts lives in a YAML workflow, and nothing read
-    # both. Ships with a ratchet (a COUNT, not a per-atom allowance table) that
-    # fails in BOTH directions -- above admits a new leak, below leaves the
-    # ratchet up after a repair. Enforcement MEASURED, three probes: budget one
-    # low reds the "rose" arm, one high reds the "left up" arm, and an empty
-    # claim population reds the subject-moved guard.
+    # both. It says the claims that are false and a landing that adds one is
+    # refused (held_counts.py); an empty claim population is a failure.
     _runci_leg lane_locality_claim_gate -- bash scripts/wz-verify.sh lane_locality_claim_gate
     # R2241 (unregistered open-debt item 581) — an upstream claim must still
     # MEAN something after upstream moves. `CLAUDE.md` asks for `file:line` on
@@ -6402,9 +6403,9 @@ layer_c0_test_discipline() {
     # Three buckets, every occurrence in exactly one, and anything the scanner
     # cannot place is a FAIL rather than a skip: ANCHORED (`path` @ `needle`,
     # both halves resolved against the pinned checkout), LINE (the old form,
-    # ratcheted), BARE (a path with neither, ratcheted separately). Both
-    # ratchets are checked in BOTH directions, so a commit that adds one reds
-    # and a commit that removes one has to lower the budget with it.
+    # counted), BARE (a path with neither, counted separately). A
+    # landing that adds one of either is refused (held_counts.py); no number of
+    # them is written.
     #
     # ⛔ It refuses rather than passing when it cannot measure: no pinned
     # checkout, a population of zero, or an ANCHORED population of zero (which
@@ -6413,8 +6414,7 @@ layer_c0_test_discipline() {
     # Enforcement MEASURED by mutation on the real tree, and the first attempt
     # FOUND A DEFECT: breaking an anchor's needle came back green because the
     # anchor spanned two comment lines and the separator could not step over
-    # `/// `. With that fixed, breaking a needle reds and names it, and adding
-    # a single new `path:line` citation reds on the budget.
+    # `/// `. With that fixed, breaking a needle reds and names it.
     #
     # ⚠ THE FORM ARM ONLY, and the split is measured rather than chosen. The
     # hosted C0 jobs (`ci`, `validate-codegen`) provision no zenoh source --
@@ -6423,7 +6423,7 @@ layer_c0_test_discipline() {
     # every hosted run under its own "cannot measure" rule. R2241 wired it that
     # way and R2242 split it. Scanning this tree against the pin and against an
     # empty directory gives IDENTICAL counts and 6 findings versus 385: the
-    # classification and the budgets need no upstream source, every finding
+    # classification and the counts need no upstream source, every finding
     # needs one. The resolution arm runs in Layer Z, which builds zenohd; this
     # run PRINTS that deferral so a green form arm cannot be read as "every
     # citation resolves".
@@ -6587,8 +6587,8 @@ layer_c0s_test_lane_discipline() {
     _runci_leg lane_feature_membership_gate --after lane_feature_membership_gate.selftest -- bash scripts/wz-verify.sh lane_feature_membership_gate
     _runci_leg nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --selftest
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
-    # The modules of unsafe code the interpreter reads none of may only fall (Layer Vmiri's units
-    # are made from the same reading).
+    # Every module of unsafe code is read (Layer Vmiri's units are made from the same reading), and those the
+    # interpreter reads none of are said; a landing that adds one is refused (held_counts.py).
     _runci_leg miri_inventory.selftest -- python3 scripts/lib/miri_inventory.py --selftest
     _runci_leg miri_inventory --after miri_inventory.selftest -- python3 scripts/lib/miri_inventory.py --check
     # No combinator that may drop its argument unkept (`then_some`, `unwrap_or`, ...) builds a holder,
@@ -10236,7 +10236,7 @@ layer_c1ay_cargo_test_router_hat() {
     # late subscriber is given the cached history (`advanced`).
     _runci_leg sessions-driver-roles -- _runci_guarded_test "C1AY sessions_driver roles" \
         cargo test -p wz-ap-demo --features engine-coop,advanced,group,scouting-active \
-        --bin wz-ap-demo "${WZ_TEST_TARGET[@]}" --quiet -- sessions_driver coop_demo::
+        --bin wz-ap-demo "${WZ_TEST_TARGET[@]}" --no-fail-fast --quiet -- sessions_driver coop_demo::
     # R2087 (open-debt item 506) — the same argv -> exit status seam, for the qos
     # x lowlatency exclusivity that wiring `--qos` into `initiator_offer` made
     # this binary responsible for. Run at the feature set where BOTH modes are
@@ -14594,12 +14594,14 @@ layer_c1p32_pico_i686() {
 # allocations a Rust test cannot see, in each of zenoh-pico's threading arms the package carries a
 # library of (`nostd-mt-` the multi-threaded one, whose read task runs on a thread of the library).
 #
-# The build measured is the all-doors library's: the cargo arguments and the limits of the profile the
-# Windows package is built from (configs/profiles/host-peer-ext-admin.conf), resolved as the
-# packager resolves them (`wz_config.py --resolve-features`, `--resolve-env`), so the lane holds
-# what is packaged and no list here can drift from it. A family whose capability the build lacks
-# prints `not-built`, which the gate reads as NOT-MEASURED and the lane fails on: a family the
-# package has is always measured, and one it has not is a failure to look at, never a quiet pass.
+# The Rust test is built from the profile that turns every extension on
+# (configs/profiles/host-peer-all.conf), resolved as the packager resolves a profile
+# (`wz_config.py --resolve-build`), so a path that takes the heap under any capability is read and
+# no list here can drift from the profile. A family whose capability the build lacks prints
+# `not-built`, which the gate reads as NOT-MEASURED and the lane fails on, never a quiet pass. The
+# capabilities the gate holds a row for each of are those the same profile turns on, so one it
+# gains with no row reads NOT-MEASURED. The C program is built from that profile and from the
+# all-doors library's (configs/profiles/host-peer-ext-admin.conf), in both arms.
 # One test, `#[ignore]`d so that no default sweep counts a process it shares. A leg ledger: the
 # gate's own fixtures do not wait on the build, and the reading is judged only after both passed.
 # The feature list the C program's library without `std` is built with by scripts/pico-c-program.sh,
@@ -14656,7 +14658,9 @@ layer_c1nh_no_heap_after_open() {
     # The package's single-threaded library, whose features and limits the C program's leg of
     # that arm is built with, as the multi-threaded leg is with the profile above's.
     local st_profile="configs/profiles/host-peer-ext-admin-st.conf" st_resolved
-    local -a args=() limit_env=()
+    # The profile that turns every extension on, which the Rust test is built from.
+    local all_profile="configs/profiles/host-peer-all.conf"
+    local -a limit_env=()
     # The profile is read by the one pinned Kconfig interpreter, provisioned as Layer C1p32 does.
     bash scripts/provision-kconfiglib.sh || return 1
     if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico "$profile")"; then
@@ -14667,7 +14671,6 @@ layer_c1nh_no_heap_after_open() {
     # the limits and policies after.
     local -a build_lines=()
     mapfile -t build_lines <<<"$resolved"
-    read -r -a args <<<"${build_lines[0]}"
     limit_env=("${build_lines[@]:1}")
     # The table holds the package form, whose tables take their memory at the open: a profile
     # that resolved to the on-use form (it lost its `at-open` line over the zenoh-pico defconfig)
@@ -14681,8 +14684,8 @@ layer_c1nh_no_heap_after_open() {
     # and the policies its own build carries, never the library's whole environment, whose
     # statements of those capabilities its build would refuse.
     local coop_resolved
-    if ! coop_resolved="$(python3 scripts/lib/wz_config.py --resolve-linked-env pico wz-runtime-coop app-link "$profile")"; then
-        echo "  C1nh FAIL: profile $profile gave no environment for wz-runtime-coop's link test" >&2
+    if ! coop_resolved="$(python3 scripts/lib/wz_config.py --resolve-linked-env pico wz-runtime-coop app-link "$all_profile")"; then
+        echo "  C1nh FAIL: profile $all_profile gave no environment for wz-runtime-coop's link test" >&2
         return 1
     fi
     local -a coop_env=()
@@ -14737,9 +14740,12 @@ layer_c1nh_no_heap_after_open() {
     all_st_resolved="$(_c1nh_arm_build configs/profiles/host-peer-all-st.conf single-threaded)" ||
         return 1
     mapfile -t all_st <<<"$all_st_resolved"
-    all_mt_resolved="$(_c1nh_arm_build configs/profiles/host-peer-all.conf multi-threaded)" ||
-        return 1
+    all_mt_resolved="$(_c1nh_arm_build "$all_profile" multi-threaded)" || return 1
     mapfile -t all_mt <<<"$all_mt_resolved"
+    # The Rust test takes the features and the limits of the C program's library of that profile,
+    # on the engine that list leaves to the script that builds it.
+    local -a args=(--no-default-features --features "os-host,${all_mt[0]}")
+    local -a test_env=("${all_mt[@]:1}")
     local all_features
     for all_features in "${all_st[0]}" "${all_mt[0]}"; do
         case ",$all_features," in
@@ -14767,16 +14773,16 @@ layer_c1nh_no_heap_after_open() {
     _runci_legs_open C1nh || return 1
     _runci_leg no_heap_ratchet_gate.selftest -- bash scripts/wz-verify.sh no_heap_ratchet_gate --selftest
     _runci_leg measure -- _runci_guarded_test "C1nh no heap after open" \
-        env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" \
+        env "${test_env[@]}" cargo test -p wz-capi-pico "${args[@]}" \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
-    # The package's batches are wider than zenoh-pico's own, so this is the build whose program
+    # The profile's batches are wider than zenoh-pico's own, so this is the build whose program
     # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
     # from the two batches, holds a whole batch of either kind, and a put of whole-batch frames
     # crosses links a session states down to that least bound.
     wz_test_args wz-capi-pico no_heap_after_open \
         frames_of_a_whole_batch_cross_links_held_to_the_least_bound
     _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh frames at the least bound" \
-        env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
+        env "${test_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
         -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" \
         env "${coop_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
@@ -14798,7 +14804,7 @@ layer_c1nh_no_heap_after_open() {
         WZ_PICO_FORM=nostd WZ_PICO_PROGRAM_ROLES="listen dial" \
         bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c \
         "what the pico C ABI without std allocates after open, multi-threaded" "$mt_features"
-    _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest,measure,measure_nostd,measure_nostd_mt -- python3 scripts/lib/no_heap_ratchet_gate.py --check "$reading" "$nostd_reading" "$nostd_mt_reading" --profile "$profile"
+    _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest,measure,measure_nostd,measure_nostd_mt -- python3 scripts/lib/no_heap_ratchet_gate.py --check "$reading" "$nostd_reading" "$nostd_mt_reading" --profile "$all_profile"
     local all_st_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd-all-st.txt"
     local all_mt_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd-all.txt"
     rm -f "$all_st_reading" "$all_mt_reading"
@@ -23965,11 +23971,8 @@ layer_z_zenohd_interop() {
     # form-only mode on purpose -- a store citation that merely parses tells you
     # nothing the census did not already say.
     #
-    # The budgets it carries are INHERITED debt seeded at what the command
-    # printed, the shape LINE_BUDGET was seeded in above. Seven of the ten
-    # unresolved claims are STALE GRADINGS rather than citation defects: five
-    # atoms graded against 1.5.0 while the tree pins 1.10.0, whose subjects
-    # upstream has since restructured away. Those are re-graded a round each.
+    # A claim that does not resolve is red here; the claims with no anchor are
+    # said, and a landing that adds one is refused (held_counts.py).
     _runci_leg store-reason-citation.selftest -- bash scripts/wz-verify.sh store_reason_citation_gate --selftest
     _z_store_reason_citation() {
         if ! bash scripts/wz-verify.sh store_reason_citation_gate --check; then
@@ -25051,13 +25054,12 @@ layer_z_zenohd_interop() {
     # A C session whose config names a usrpwd dictionary authenticates a REAL zenohd's credential.
     # `listener_auth` (a default lane) proves the config reaches the session with a peer wz wrote
     # itself; this is the other direction, a peer wz did not write computing its own HMAC from
-    # `transport/auth/usrpwd/{user,password}`, read where a C program reads it
-    # (`z_info_routers_zid`). 2 legs on one listener configuration: the right password becomes a
-    # router of the listener, and a zenohd whose ONLY difference is the password never does (after
-    # the right one proved it connects at all). In this crate for the reason the legs above give.
-    # A differential leg: the same dictionary file handed to a zenohd listener first (it must
-    # admit the right password and refuse the wrong one) and then to the C listener, held to the
-    # same two answers.
+    # `transport/auth/usrpwd/{user,password}`. A differential leg: the same dictionary file handed
+    # to a zenohd listener first and then to a C listener, which must admit and refuse the same
+    # three zenohds, the admitted read where a C program reads it (`z_info_routers_zid`). A leg for
+    # the client's credential, and the same two for a pubkey identity. Each answer is read off the
+    # link by a relay, so none waits for something not to come. In this crate for the reason the
+    # legs above give.
     # Run on the default build, then on the default's features as `wz_config.py
     # --default-on-engine c coop` words them, the form the drop-in's oracle builds are made from.
     wz_test_args wz-capi-c listener_auth_zenohd_interop
@@ -29487,15 +29489,11 @@ layer_c1ce_api_compat_c_unstable_oracle() {
 # in the default's features as `wz_config.py --default-on-engine c coop` words them, the form the
 # oracle builds are made from. Its ignored legs that need zenohd are Layer Z's.
 #
-# Then the build without `peer`: it cannot listen, so the node it dials is the `hold_a_listener`
-# example of the cooperative build, run as a process
-# (`crates/wz-capi-c/tests/it/files/client_only_dials_a_listener.rs`). A feature set is one per
-# build, so the example and the test are two invocations.
+# Then the build without `peer`: it cannot listen, so its client dials the test, in the simulated
+# world (`crates/wz-capi-c/src/session/coop_engine/tests/client_alone.rs`). The features beside
+# `os-host` are the world's: a transport the program supplies, and a session it steps.
 layer_c1cq_capi_c_on_the_coop_engine() {
     local coop
-    _c1cq_cargo() {
-        (cd crates && cargo "$@")
-    }
     _c1cq_coop() {
         coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
         echo "  Layer C1cq: wz-capi-c on the cooperative engine ($coop)"
@@ -29505,14 +29503,10 @@ layer_c1cq_capi_c_on_the_coop_engine() {
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
     _runci_leg wz-capi-c-on-the-coop-engine --after coop-features -- _runci_guarded_test "C1cq wz-capi-c on the coop engine" \
         cargo test -p wz-capi-c $coop --no-fail-fast --quiet
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    _runci_leg build-capi-c-hold-a-listener --after coop-features -- _c1cq_cargo build -p wz-capi-c $coop --example hold_a_listener
-    local listener="$WZ_ARTIFACTS/target/debug/examples/hold_a_listener"
-    wz_test_args wz-capi-c client_only_dials_a_listener
-    _runci_leg client-only-build-on-a-listener --after build-capi-c-hold-a-listener -- _runci_guarded_test "C1cq client-only build on a listener" \
-        env WZ_CAPI_C_LISTENER_BIN="$listener" \
-        cargo test -p wz-capi-c --no-default-features --features os-host \
-        "${WZ_TEST_ARGS[@]}"
+    _runci_leg client-only-build-on-a-listener -- _runci_guarded_test "C1cq client-only build on a listener" \
+        cargo test -p wz-capi-c --no-default-features \
+        --features os-host,app-transport,config-drive,session-step --lib \
+        session::coop_engine::tests::client_alone::
     _runci_legs_close
 }
 

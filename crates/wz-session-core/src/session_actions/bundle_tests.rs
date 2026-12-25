@@ -3651,9 +3651,14 @@ mod egress_gate {
             let kept = parts.kept_head(key).expect("the key's own head");
             let before = written(&link);
             assert_eq!(
-                KeptPut::lend(key, kept, crate::byte_run::RunRef::of(b"v"), SEND, |put| {
-                    actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
-                }),
+                KeptPut::lend(
+                    key,
+                    kept,
+                    crate::byte_run::RunRef::of(b"v"),
+                    None,
+                    SEND,
+                    |put| { actions.send_kept(put, PushAsk::Send(EgressAsk::Admission)) }
+                ),
                 Some(Ok(Probed::Sent)),
                 "{text}"
             );
@@ -5240,10 +5245,11 @@ mod lent_frame_refusal {
         }
     }
 
-    /// A head is kept only where the one judgement of a Push's form writes the Push from it: a
-    /// plain Put whose head names its key by the declaration alone and carries its QoS byte. A
-    /// Del, a Put that carries more than its QoS, a head of another declaration, a head of
-    /// another QoS where the build carries one, and no head are kept none. Turned red by a kept head that skips any of the
+    /// A head is kept only where the one judgement of a Push's form writes the Push from it: one
+    /// whose head names its key by the declaration alone and carries its QoS byte, a Del and a Put
+    /// with fields in its body among them where the build writes those from their parts. A head of
+    /// another declaration, a head of another QoS where the build carries one, a Push that starts a
+    /// timestamp stack, which lies before the body, and no head are kept none. Turned red by a kept head that skips any of the
     /// form's tests (`PushParts::form`).
     #[cfg(feature = "storage-profile")]
     #[test]
@@ -5261,6 +5267,11 @@ mod lent_frame_refusal {
             attachment: Some(b"a"),
             ..Default::default()
         };
+        #[cfg(feature = "pubsub-ts-stack")]
+        let stacked = crate::metadata::PushMetadata {
+            ts_stack: Some(crate::ts_stack::TsStack::new(1)),
+            ..Default::default()
+        };
         let own = PutHead::new(7, QosLevel::DEFAULT);
         let parts = |kind, meta, head| super::super::PushParts {
             kind,
@@ -5272,9 +5283,23 @@ mod lent_frame_refusal {
             parts(SampleKind::Put, &plain, own).kept_head(key).is_some(),
             "CONTROL: a plain Put of its own head"
         );
+        for (name, kind, meta) in [
+            ("a Del", SampleKind::Del, &plain),
+            ("an attachment", SampleKind::Put, &attached),
+        ] {
+            assert_eq!(
+                parts(kind, meta, own).kept_head(key).is_some(),
+                cfg!(feature = "transport-tx-lend"),
+                "{name}"
+            );
+        }
+        #[cfg(feature = "pubsub-ts-stack")]
+        assert_eq!(
+            parts(SampleKind::Put, &stacked, own).kept_head(key),
+            None,
+            "a timestamp stack"
+        );
         for (name, kind, meta, head) in [
-            ("a Del", SampleKind::Del, &plain, own),
-            ("an attachment", SampleKind::Put, &attached, own),
             (
                 "another declaration",
                 SampleKind::Put,
@@ -5352,7 +5377,7 @@ mod lent_frame_refusal {
             let before = runs();
             assert_eq!(
                 one_frame(&|actions| {
-                    KeptPut::lend(key, kept, parts.value, send, |put| {
+                    KeptPut::lend(key, kept, parts.value, None, send, |put| {
                         actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
                     })
                     .map(|sent| sent.map(|_| ()))
@@ -5371,6 +5396,132 @@ mod lent_frame_refusal {
                 "the parts' writer, qos {raw:#04x}, id {id}, {} bytes",
                 value.len()
             );
+        }
+    }
+
+    /// A write that brings a body, sent from the head its link kept, leaves as the frame its parts
+    /// make with no head: a stamp, an encoding, an attachment, a payload in two pieces, a Del, and
+    /// all of them at once, with a QoS byte that rides and the one that does not. The CONTROL is
+    /// that each frame differs from the bare Put's. Turned red by a kept write that leaves a field
+    /// out, sizes the message without its body, or sends the bare Put (`KeptPut::lend`).
+    #[cfg(all(feature = "storage-profile", feature = "transport-tx-lend"))]
+    #[test]
+    fn a_kept_write_with_a_body_is_the_frame_its_parts_make() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        use crate::publish_options::WriteBody;
+        use crate::sample::{EncodingRef, SampleKind, TimestampHint};
+        use crate::session_actions::{EgressAsk, KeptPut, PushAsk};
+        let send = super::super::SendAs {
+            reliable: true,
+            express: false,
+            priority: Priority::DEFAULT,
+        };
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let none = WriteBody {
+            kind: SampleKind::Put,
+            timestamp: None,
+            encoding: None,
+            source_info: None,
+            attachment: None,
+        };
+        let stamped = WriteBody {
+            timestamp: TimestampHint::new(42, &[7; 16]),
+            ..none.clone()
+        };
+        let encoded = WriteBody {
+            encoding: Some(EncodingRef {
+                packed_id: 6,
+                schema: Some(b"x"),
+            }),
+            ..none.clone()
+        };
+        let attached = WriteBody {
+            attachment: Some(b"attached"),
+            ..none.clone()
+        };
+        let all = WriteBody {
+            timestamp: stamped.timestamp.clone(),
+            encoding: encoded.encoding,
+            ..attached.clone()
+        };
+        let del = WriteBody {
+            kind: SampleKind::Del,
+            timestamp: stamped.timestamp.clone(),
+            ..none.clone()
+        };
+        let pieces = Pieces(&[b"cd", b"ef"]);
+        let rest = Rest::walked(&pieces);
+        let (one, two) = (
+            RunRef::of(b"v"),
+            RunRef::along(b"ab", &rest).expect("a put's run lends its rest"),
+        );
+        for qos in [
+            crate::sample::QosLevel::DEFAULT,
+            crate::sample::QosLevel::from_raw(0x1a),
+        ] {
+            let bare = one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+            for (name, body, value, rides) in [
+                (
+                    "a stamp",
+                    Some(&stamped),
+                    one,
+                    cfg!(feature = "pubsub-timestamp"),
+                ),
+                (
+                    "an encoding",
+                    Some(&encoded),
+                    one,
+                    cfg!(feature = "pubsub-encoding"),
+                ),
+                (
+                    "an attachment",
+                    Some(&attached),
+                    one,
+                    cfg!(feature = "pubsub-attachment"),
+                ),
+                ("two pieces", None, two, true),
+                ("a Del", Some(&del), one, true),
+                ("all of them", Some(&all), two, true),
+            ] {
+                let meta = body.unwrap_or(&none).metadata(Some(qos));
+                let parts = super::super::PushParts {
+                    kind: body.map_or(SampleKind::Put, |body| body.kind),
+                    value,
+                    meta: &meta,
+                    head: crate::lent_push::PutHead::new(7, qos),
+                };
+                let Some(kept) = parts.kept_head(key) else {
+                    // A build that carries no QoS writes every head at the default one.
+                    if cfg!(feature = "pubsub-qos") {
+                        panic!("{name}: a head is kept");
+                    }
+                    continue;
+                };
+                let want = one_frame(&|actions| {
+                    actions.send_push_qos(
+                        key,
+                        super::super::PushParts {
+                            head: None,
+                            ..parts
+                        },
+                        send,
+                        EgressAsk::Admission,
+                    )
+                });
+                let got = one_frame(&|actions| {
+                    KeptPut::lend(key, kept, value, body, send, |put| {
+                        actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
+                    })
+                    .map(|sent| sent.map(|_| ()))
+                });
+                assert_eq!(got, want, "{name}, qos {:#04x}", qos.raw);
+                assert_eq!(got != bare, rides, "CONTROL: {name}");
+            }
         }
     }
 
@@ -5402,7 +5553,7 @@ mod lent_frame_refusal {
         };
         let kept = parts.kept_head(key).expect("the key's own head");
         let plain = one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
-        KeptPut::lend(key, kept, parts.value, send, |put| {
+        KeptPut::lend(key, kept, parts.value, None, send, |put| {
             for link in ["the first link", "the second link"] {
                 assert_eq!(
                     one_frame(&|actions| actions
@@ -5605,8 +5756,9 @@ mod lent_frame_refusal {
         );
     }
 
-    /// A Del handed its publisher's head is written as a Del from its parts, not as the Put the
-    /// head begins. Turned red by a send that takes the head for a Push that is no plain Put. The
+    /// A Del handed its publisher's head is the Del its parts make, not the Put the head begins:
+    /// written after the envelope the head keeps where the build writes a publication from its
+    /// parts. Turned red by a send that writes the head's Put header for a Push that is a Del. The
     /// network counters leave a publication to the owned send, which this link does not take.
     #[cfg(not(feature = "transport-stats"))]
     #[test]
@@ -5632,7 +5784,22 @@ mod lent_frame_refusal {
             head: Some(head),
         };
         let del = push(crate::sample::SampleKind::Del);
-        assert!(!del.takes_head(key), "a Del is no plain Put");
+        assert_eq!(del.takes_head(key), cfg!(feature = "transport-tx-lend"));
+        assert_eq!(
+            one_frame(&|actions| actions.send_push_qos(
+                key,
+                super::super::PushParts { head: None, ..del },
+                send,
+                crate::session_actions::EgressAsk::Admission
+            )),
+            one_frame(&|actions| actions.send_push_qos(
+                key,
+                del,
+                send,
+                crate::session_actions::EgressAsk::Admission
+            )),
+            "the Del its parts make"
+        );
         assert!(push(crate::sample::SampleKind::Put).takes_head(key));
         assert_ne!(
             one_frame(&|actions| actions.send_push_qos(
@@ -19789,6 +19956,10 @@ mod ring_lend {
                 reserved: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
+                #[cfg(feature = "link-loss-detail")]
+                control: false,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
@@ -19952,6 +20123,10 @@ mod retraction_naming {
     use crate::policy_binding::PolicyValue;
     use crate::qos::Priority;
     use crate::reliability::Reliability;
+    #[cfg(all(wz_key_beside, feature = "declare-interest"))]
+    use crate::session_actions::InterestAsk;
+    #[cfg(wz_key_beside)]
+    use crate::session_actions::KeyBeside;
     use crate::session_actions::{DeclaredKind, SessionLinkActions};
     use alloc::sync::Arc;
     use alloc::vec::Vec;
@@ -19975,6 +20150,9 @@ mod retraction_naming {
     struct KeptLink {
         slot: Mutex<Vec<u8>>,
         frames: Mutex<Vec<Vec<u8>>>,
+        /// Drops each frame written in its slot.
+        #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+        drops: core::sync::atomic::AtomicBool,
     }
 
     impl BoxedLinkDriver for KeptLink {
@@ -20010,6 +20188,10 @@ mod retraction_naming {
             _reliability: Reliability,
             _priority: Priority,
         ) -> LinkSendOutcome {
+            #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+            if self.drops.load(core::sync::atomic::Ordering::SeqCst) {
+                return LinkSendOutcome::Dropped(crate::link::LinkDropCause::Oversize);
+            }
             let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
             self.frames.lock().expect("the frames").push(written);
             LinkSendOutcome::Sent
@@ -20135,6 +20317,232 @@ mod retraction_naming {
                 }
             }
         }
+    }
+
+    /// The messages the frame `frame` carries, as its bytes.
+    #[cfg(wz_key_beside)]
+    fn payload(frame: &[u8]) -> Vec<u8> {
+        match crate::inbound::parse_inbound_consuming(frame) {
+            Ok((crate::inbound::InboundFrame::Frame { payload, .. }, _)) => payload.to_vec(),
+            _ => panic!("a frame of the session's: {frame:02x?}"),
+        }
+    }
+
+    /// One message a test makes on a session's actions, with a key expression's beside it.
+    #[cfg(wz_key_beside)]
+    type SendBeside<'a> = dyn Fn(&Actions, Option<KeyBeside<'_>>) + 'a;
+
+    /// The message of a key expression goes in the frame of the one made on it, the bytes of each
+    /// as they are where the two are sent apart: its declaration ahead of an entity's and of an
+    /// interest, its retraction behind the entity's and behind the interest's end. The CONTROL is
+    /// the session that sends them apart, in two frames. Turned red by a writer that lays the two
+    /// out in the other order, leaves one out, or writes either in another form
+    /// (`SessionLinkActions::dispatch_beside`).
+    #[cfg(wz_key_beside)]
+    #[test]
+    fn a_keys_message_goes_in_the_frame_of_the_one_made_on_it() {
+        const KEY: &str = "lab/six";
+        let id = crate::wire_key::MappedId::new(6).expect("not zero");
+        let named =
+            crate::named_key::NamedKey::under("lab/six/x", crate::named_key::Prefix::of(id, KEY))
+                .expect("a key under its declaration");
+        let judge = |what: &str, key: Option<KeyBeside<'_>>, send: &SendBeside<'_>| {
+            let key = key.expect("the build sends the two in one frame");
+            let session = || session(RetractionNaming::Declared).expect("in the build's domain");
+            let (paired, one) = session();
+            let from = taken(&one);
+            send(&paired, Some(key));
+            let one = one.frames.lock().expect("the frames")[from..].to_vec();
+            let (apart, two) = session();
+            let from = taken(&two);
+            match key {
+                KeyBeside::Declared { id, key, interest } => {
+                    assert_eq!(
+                        apart.send_declare_keyexpr_in(id.get(), key, interest),
+                        Ok(())
+                    );
+                    send(&apart, None);
+                }
+                KeyBeside::Retracted { id } => {
+                    send(&apart, None);
+                    assert_eq!(apart.send_undeclare_kexpr(id), Ok(()));
+                }
+            }
+            let two = two.frames.lock().expect("the frames")[from..].to_vec();
+            assert_eq!((one.len(), two.len()), (1, 2), "{what}: the frames");
+            assert_eq!(
+                payload(&one[0]),
+                [payload(&two[0]), payload(&two[1])].concat(),
+                "{what}"
+            );
+        };
+        let declared = || KeyBeside::declared(6, KEY, None);
+        let retracted = || KeyBeside::retracted(6);
+        for kind in KINDS {
+            judge("a declaration", declared(), &|actions, beside| {
+                let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+                assert_eq!(sent, Ok(()), "{kind:?}");
+            });
+            judge("a retraction", retracted(), &|actions, beside| {
+                let sent = actions.send_undeclare_entity_beside(kind, 7, Some((6, "/x")), beside);
+                assert_eq!(sent, Ok(()), "{kind:?}");
+            });
+        }
+        #[cfg(feature = "declare-interest")]
+        {
+            let ask = InterestAsk::tokens(true, true);
+            judge("an interest", declared(), &|actions, beside| {
+                let sent = actions.send_interest(7, ask, 6, Some("/x"), beside);
+                assert_eq!(sent, Ok(()));
+            });
+            judge("an interest's end", retracted(), &|actions, beside| {
+                let sent = actions.send_interest(7, InterestAsk::FINAL, 0, None, beside);
+                assert_eq!(sent, Ok(()));
+            });
+        }
+    }
+
+    /// A pair is kept together up to the frame's bytes less what the heads of the frame and of its
+    /// two messages take at their widest, so none is cut into fragments: a pair at that bound goes
+    /// in one frame, and the widest heads take no more than the bound leaves them. The CONTROL is
+    /// the pair one byte past it, sent apart. Turned red by a bound that counts the heads short
+    /// (`BESIDE_HEADS`).
+    #[cfg(wz_key_beside)]
+    #[test]
+    fn a_pair_kept_together_is_never_cut() {
+        // The bytes a 64-bit frame number takes past the one a session's first takes.
+        const NUMBER_GROWS: usize = 9;
+        let (actions, link) = session(RetractionNaming::Declared).expect("in the build's domain");
+        let (budget, _) = actions.negotiated_tx_limits().expect("established");
+        let most = budget - super::super::BESIDE_HEADS;
+        assert!(actions.keeps_together(most));
+        assert!(!actions.keeps_together(most + 1), "CONTROL");
+        assert!(!actions.keeps_together(usize::MAX));
+
+        let id = crate::wire_id::ExprId::MAX;
+        let mapped = crate::wire_key::MappedId::new(id).expect("not zero");
+        let rest = "/x";
+        let key = "k".repeat(most - rest.len());
+        let whole = [key.as_str(), rest].concat();
+        let named =
+            crate::named_key::NamedKey::under(&whole, crate::named_key::Prefix::of(mapped, &key))
+                .expect("a key under its declaration");
+        let widest = Some(u64::MAX);
+        let heads = |what: &str, text: usize, send: &dyn Fn()| {
+            let from = taken(&link);
+            send();
+            let frames = link.frames.lock().expect("the frames")[from..].to_vec();
+            assert_eq!(frames.len(), 1, "{what}: one frame");
+            let _ = payload(&frames[0]);
+            let heads = frames[0].len() - text + NUMBER_GROWS;
+            assert!(
+                heads <= super::super::BESIDE_HEADS,
+                "{what}: heads of {heads}"
+            );
+        };
+        for kind in KINDS {
+            heads("a declaration", most, &|| {
+                let beside = KeyBeside::declared(id, &key, widest);
+                let sent = actions.send_declare_entity_in(
+                    kind,
+                    crate::wire_id::EntityId::MAX,
+                    named,
+                    true,
+                    widest,
+                    beside,
+                );
+                assert_eq!(sent, Ok(()), "{kind:?}");
+            });
+            heads("a retraction", rest.len(), &|| {
+                let beside = KeyBeside::retracted(id);
+                let sent =
+                    actions.send_undeclare_entity_beside(kind, u64::MAX, Some((id, rest)), beside);
+                assert_eq!(sent, Ok(()), "{kind:?}");
+            });
+        }
+        #[cfg(feature = "declare-interest")]
+        heads("an interest", most, &|| {
+            let ask = InterestAsk::tokens(true, true);
+            let beside = KeyBeside::declared(id, &key, widest);
+            let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside);
+            assert_eq!(sent, Ok(()));
+        });
+    }
+
+    /// A link that names keys by the shared dictionary, or each whole, is handed no pair: it may
+    /// keep the key expression's declaration off its wire, or name a longer key. The CONTROL is
+    /// the same link of the declared form. Turned red by a pair kept together on it
+    /// (`SessionLinkActions::keeps_together`).
+    #[cfg(all(wz_key_beside, feature = "shared-key-ids"))]
+    #[test]
+    fn a_link_that_names_keys_in_its_own_form_keeps_no_pair() {
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::LinkKeys;
+        let (actions, _link) = session(RetractionNaming::Declared).expect("in the build's domain");
+        actions.install_link_keys(LinkKeys::new(None, KeyWireForm::Declared, 1));
+        assert!(actions.keeps_together(8), "CONTROL");
+        for form in [KeyWireForm::Shared, KeyWireForm::Literal] {
+            actions.install_link_keys(LinkKeys::new(None, form, 1));
+            assert!(!actions.keeps_together(8), "{form:?}");
+        }
+    }
+
+    /// A pair in a frame its link lost is two messages lost, sent alone or in the frame a batch
+    /// window holds open, and one written is none. The CONTROL is the entity's message alone,
+    /// which is one. Turned red by a pair counted as the one message its send is
+    /// (`SessionLinkActions::dispatch_beside`).
+    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    #[test]
+    fn a_pair_whose_frame_is_lost_is_two_messages_lost() {
+        use core::sync::atomic::Ordering;
+        const KEY: &str = "lab/six";
+        let id = crate::wire_key::MappedId::new(6).expect("not zero");
+        let named = crate::named_key::NamedKey::under(KEY, crate::named_key::Prefix::of(id, KEY))
+            .expect("a key under its declaration");
+        let lost_of = |drops: bool, window: bool, beside: Option<KeyBeside<'_>>| {
+            let (actions, link) =
+                session(RetractionNaming::Declared).expect("in the build's domain");
+            let before = actions.link_messages_lost_at(0).expect("one link");
+            link.drops.store(drops, Ordering::SeqCst);
+            if window {
+                assert_eq!(actions.batch_start(), Ok(()));
+            }
+            let kind = DeclaredKind::Token;
+            // Answered as the link's loss is told its sender, which is not what is judged here.
+            let _ = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            if window {
+                let _ = actions.batch_flush();
+            }
+            actions.link_messages_lost_at(0).expect("one link") - before
+        };
+        let pair = || KeyBeside::declared(6, KEY, None);
+        for window in [false, cfg!(feature = "transport-batching")] {
+            assert_eq!(lost_of(false, window, pair()), 0, "written");
+            assert_eq!(lost_of(true, window, None), 1, "CONTROL: one message");
+            assert_eq!(lost_of(true, window, pair()), 2, "in a window: {window}");
+        }
+    }
+
+    /// The key expression beside an interest the link does not carry is told all the same, in a
+    /// frame of its own: the peer is named keys by it. The CONTROL is the interest alone, which
+    /// writes nothing. Turned red by a send that drops the declaration with the interest
+    /// (`SessionLinkActions::send_interest`).
+    #[cfg(all(wz_key_beside, feature = "declare-interest"))]
+    #[test]
+    fn a_key_beside_an_interest_not_carried_goes_alone() {
+        let (actions, link) = session(RetractionNaming::Declared).expect("in the build's domain");
+        // A peer asks a client nothing.
+        actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Client.to_wire()));
+        let from = taken(&link);
+        let ask = InterestAsk::tokens(true, true);
+        assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), None), Ok(()));
+        assert_eq!(taken(&link), from, "CONTROL: the interest is not carried");
+        let beside = KeyBeside::declared(6, "lab/six", None);
+        assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), beside), Ok(()));
+        assert_eq!(actions.send_declare_keyexpr(6, "lab/six"), Ok(()));
+        let frames = link.frames.lock().expect("the frames")[from..].to_vec();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(payload(&frames[0]), payload(&frames[1]), "the declaration");
     }
 
     /// A retraction the declaring API hands no key names none under every value. Under `none` a

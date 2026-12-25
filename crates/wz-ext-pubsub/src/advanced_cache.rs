@@ -463,10 +463,19 @@ impl CacheStore {
         now: impl Fn() -> u64 + Send + Sync + 'static,
         filter: F,
     ) -> impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static {
+        let answer = self.answering(filter);
+        move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| answer(now(), view, out)
+    }
+
+    /// [`Self::query_handler_filtering`] handed the "now" of each query by its caller, for a host
+    /// that reaches the engine whose clock tells it only as the query is answered.
+    pub(crate) fn answering<F: TimeFilter + Send + Sync + 'static>(
+        &self,
+        filter: F,
+    ) -> impl Fn(u64, &QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static {
         let samples = Arc::clone(&self.samples);
         let replies_config = self.replies_config;
-        move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-            let now_ntp64 = now();
+        move |now_ntp64: u64, view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
             let held = samples.lock_called();
             answer_from_ring(
                 &held.samples,
