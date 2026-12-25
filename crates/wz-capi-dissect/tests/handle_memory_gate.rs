@@ -971,49 +971,75 @@ fn held_along(
 /// others are at twice and at four times as many.
 const FIRST: usize = 6_000;
 
-/// The flows a tap at its ceiling is run over, each `packets` long: rows alone, chains of
-/// both transports, and each kind of traffic that makes a reader keep something beside the
-/// rows, alone and all together.
-fn long_flows(packets: usize) -> Vec<(&'static str, Vec<u8>)> {
-    let left = packets - HANDSHAKE_ROWS;
-    let nothing = |_: usize| Vec::new();
-    let both = |round: usize| [pieces(round), counted(round)].concat();
-    vec![
-        (
-            "samples",
-            declared_push_run_capture("gate/row", left - 1, 16),
-        ),
-        ("datagram chains", chain_sequence_capture(left / 2)),
-        ("stream chains", stream_chain_sequence_capture(left / 2)),
-        (
-            "keys",
-            turning_over_capture(left / 2, true, false, &nothing),
-        ),
-        (
-            "queries",
-            turning_over_capture(left / 3, false, true, &nothing),
-        ),
-        (
-            "pieces",
-            turning_over_capture(left / 2, false, false, &pieces),
-        ),
-        ("frames", turning_over_capture(left, false, false, &counted)),
-        (
-            "all of them",
-            turning_over_capture(left / 8, true, true, &both),
-        ),
-    ]
+/// The most packets of a flow of the growth tests below.
+const LAST: usize = 4 * FIRST;
+
+/// All the traffic that makes a reader keep something beside the rows, together.
+fn all_of_them(packets: usize) -> Vec<u8> {
+    turning_over_capture((packets - HANDSHAKE_ROWS) / 8, true, true, &|round| {
+        [pieces(round), counted(round)].concat()
+    })
 }
 
+/// Asserts that no door holds more over `file`, which is four times `first` packets, for the
+/// packets doubled the last time.
+///
 /// A tap at its row ceiling holds what it held, however long it runs, whichever door asks and
 /// whatever the traffic makes it keep beside the rows. The most held since the half is
 /// compared and not two moments, because the buffers turn over a chunk at a time and the
 /// tables give up what no row held needs when they have doubled; and the packets are doubled
 /// twice, because what follows the capture adds twice as much the second time and what fills
 /// a buffer does not.
+fn assert_no_growth(first: usize, flow: &str, file: &[u8]) {
+    let grew = growth_of(first, flow, file);
+    assert!(grew.is_empty(), "{}", grew.join("\n"));
+}
+
 #[test]
-fn a_tap_at_its_row_ceiling_holds_no_more_the_longer_it_runs() {
-    assert_no_growth(FIRST, long_flows(4 * FIRST));
+fn a_tap_at_its_row_ceiling_stops_growing_over_samples() {
+    let file = declared_push_run_capture("gate/row", LAST - HANDSHAKE_ROWS - 1, 16);
+    assert_no_growth(FIRST, "samples", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_datagram_chains() {
+    let file = chain_sequence_capture((LAST - HANDSHAKE_ROWS) / 2);
+    assert_no_growth(FIRST, "datagram chains", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_stream_chains() {
+    let file = stream_chain_sequence_capture((LAST - HANDSHAKE_ROWS) / 2);
+    assert_no_growth(FIRST, "stream chains", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_keys_declared_again() {
+    let file = turning_over_capture((LAST - HANDSHAKE_ROWS) / 2, true, false, &|_| Vec::new());
+    assert_no_growth(FIRST, "keys", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_queries() {
+    let file = turning_over_capture((LAST - HANDSHAKE_ROWS) / 3, false, true, &|_| Vec::new());
+    assert_no_growth(FIRST, "queries", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_transfer_pieces() {
+    let file = turning_over_capture((LAST - HANDSHAKE_ROWS) / 2, false, false, &pieces);
+    assert_no_growth(FIRST, "pieces", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_counted_frames() {
+    let file = turning_over_capture(LAST - HANDSHAKE_ROWS, false, false, &counted);
+    assert_no_growth(FIRST, "frames", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_all_traffic_together() {
+    assert_no_growth(FIRST, "all of them", &all_of_them(LAST));
 }
 
 /// The same over eight times as many packets, of all the traffic together: whether what still
@@ -1021,24 +1047,7 @@ fn a_tap_at_its_row_ceiling_holds_no_more_the_longer_it_runs() {
 #[test]
 #[ignore = "a measurement by hand of 192,000 packets"]
 fn a_tap_at_its_row_ceiling_measured_over_a_long_run() {
-    let mut flows = long_flows(32 * FIRST);
-    let all = flows.pop().expect("all of the traffic together, last");
-    assert_no_growth(8 * FIRST, vec![all]);
-}
-
-/// Asserts that no door holds more over `flows`, each four times `first` packets, for the
-/// packets doubled the last time. A flow a thread, since each thread's bytes are its own.
-fn assert_no_growth(first: usize, flows: Vec<(&'static str, Vec<u8>)>) {
-    let grew: Vec<String> = std::thread::scope(|scope| {
-        let runs: Vec<_> = flows
-            .iter()
-            .map(|(flow, file)| scope.spawn(move || growth_of(first, flow, file)))
-            .collect();
-        runs.into_iter()
-            .flat_map(|run| run.join().expect("a flow's run ends"))
-            .collect()
-    });
-    assert!(grew.is_empty(), "{}", grew.join("\n"));
+    assert_no_growth(8 * FIRST, "all of them", &all_of_them(8 * LAST));
 }
 
 /// The doors, each alone and then all of them, that held more over `file` for the packets
