@@ -1161,3 +1161,11 @@ Sixteen gathered puts with both, threads: 74,155 to 18,331 instructions, and to 
 a publisher declared to one node: its puts are decided anew under every form, 131,681 against 101,467
 with threads and 130,105 against 81,658 in one, and with neither they rose by 272 and 432. **RAM:** one bit
 a filter's row in a build that keeps puts.
+
+**A publisher for one node keeps its put too (LC-K11).** Its row was refused a plain way in three places,
+as a plain write went to every face. It no longer does: who is reached is read off the row's node as off a
+filter's match, and a kept put holds the faces its take found. The three refusals are deleted, the way it
+is declared with, the way stated after and the bit of the filter's word. The one plan that does go to every
+face, the row's own where no put is kept, is made for no such row. The session's own subscribers no longer
+turn its put away from the plain way: none of them is handed one node's put. The cell is not counted again
+at this writing.
