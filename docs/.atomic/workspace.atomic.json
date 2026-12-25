@@ -10544,6 +10544,25 @@
         "a program that undeclares while its peer closes still meets the race in zenoh-pico; only the reset of the upper tester avoids it",
         "the records were made before this order: what an implementation sent after the reset is still in them, and their verdicts are the same"
       ]
+    },
+    "Round 7776": {
+      "decision_summary": "The push of the pico string array is one body, called and not copied into each caller. Four images shrink by 120 to 140 bytes and no RAM moves.",
+      "changes_bullets": [
+        "wz-capi-pico string_array.rs: the push is kept out of line"
+      ],
+      "verification_bullets": [
+        "size verdict against the merge base: nostd -120, pdef -120, api -120, ship -140, RAM +0 in all four",
+        "clippy of wz-capi-pico, all targets, warnings denied: exit 0",
+        "the string array's tests, 15 of 15",
+        "the door's judgement of the tip: exit 0",
+        "not run: the whole suite of wz-capi-pico"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
