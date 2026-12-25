@@ -3570,7 +3570,7 @@ mod egress_gate {
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_asked_of_the_gate() {
-        use crate::session_actions::{HeadPut, KeptPut, Probed, PushAsk, PushParts};
+        use crate::session_actions::{HeadPut, KeptKey, KeptPut, Probed, PushAsk, PushParts};
         let (actions, link) = established_bundle();
         let asked = Asked::default();
         actions.set_egress_gate(Some(gate(&asked)));
@@ -3587,10 +3587,11 @@ mod egress_gate {
             };
             let kept = parts.kept_head(key).expect("the key's own head");
             let before = written(&link);
+            let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
             let put = HeadPut::of(kept, crate::byte_run::RunRef::of(b"v"));
             assert_eq!(
                 actions.send_kept(
-                    &KeptPut::of(key, &put, &None, SEND, ()),
+                    &KeptPut::of(kept_key, &put, &None, SEND, ()),
                     PushAsk::Send(EgressAsk::Admission)
                 ),
                 Some(Ok(Probed::Sent)),
@@ -5266,7 +5267,7 @@ mod lent_frame_refusal {
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_the_frame_its_parts_make() {
-        use crate::session_actions::{EgressAsk, HeadPut, KeptPut, PushAsk};
+        use crate::session_actions::{EgressAsk, HeadPut, KeptKey, KeptPut, PushAsk};
         let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
         let long = [0x5a_u8; 200];
         let ids = [1, 0x7f, 0x80, crate::wire_id::ExprId::MAX];
@@ -5309,8 +5310,9 @@ mod lent_frame_refusal {
             let plain =
                 one_frame(&|actions| actions.send_plain_put_qos(key, value, Some(qos), send));
             let before = runs();
+            let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
             let put = HeadPut::of(kept, parts.value);
-            let put = KeptPut::of(key, &put, &None, send, ());
+            let put = KeptPut::of(kept_key, &put, &None, send, ());
             assert_eq!(
                 one_frame(&|actions| {
                     actions
@@ -5345,7 +5347,7 @@ mod lent_frame_refusal {
         use crate::byte_run::{Pieces, Rest, RunRef};
         use crate::publish_options::WriteBody;
         use crate::sample::{EncodingRef, SampleKind, TimestampHint};
-        use crate::session_actions::{EgressAsk, HeadPut, KeptPut, PushAsk};
+        use crate::session_actions::{EgressAsk, HeadPut, KeptKey, KeptPut, PushAsk};
         let send = super::super::SendAs {
             reliable: true,
             express: false,
@@ -5448,9 +5450,10 @@ mod lent_frame_refusal {
                         EgressAsk::Admission,
                     )
                 });
+                let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
                 let put = HeadPut::of(kept, value);
                 let whole = put.saying(body);
-                let put = KeptPut::of(key, &put, &whole, send, ());
+                let put = KeptPut::of(kept_key, &put, &whole, send, ());
                 let got = one_frame(&|actions| {
                     actions
                         .send_kept(&put, PushAsk::Send(EgressAsk::Admission))
@@ -5462,13 +5465,28 @@ mod lent_frame_refusal {
         }
     }
 
+    /// A kept Put's key is asked for where a link judges the Put or counts it, and there a put with
+    /// none is a take's to send; elsewhere nothing asks. Turned red by a build whose links read no
+    /// key naming one, or by one whose links do sending a put that has none.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_kept_puts_key_is_asked_only_where_a_link_reads_it() {
+        let asked = core::cell::Cell::new(false);
+        let key = crate::session_actions::KeptKey::of(|| {
+            asked.set(true);
+            None
+        });
+        let reads = cfg!(any(wz_egress_gate, feature = "transport-stats"));
+        assert_eq!((asked.get(), key.is_none()), (reads, reads));
+    }
+
     /// One kept Put sent on two links leaves on each as the frame its parts make: the message lent
     /// is every link's, and a send of it changes nothing of it. Turned red by a send that takes a
     /// fact of the message for its own link alone (`SessionLinkActions::send_kept`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_sent_on_every_link_as_it_was_made() {
-        use crate::session_actions::{EgressAsk, HeadPut, KeptPut, PushAsk};
+        use crate::session_actions::{EgressAsk, HeadPut, KeptKey, KeptPut, PushAsk};
         let send = super::super::SendAs {
             reliable: true,
             express: false,
@@ -5490,8 +5508,9 @@ mod lent_frame_refusal {
         };
         let kept = parts.kept_head(key).expect("the key's own head");
         let plain = one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+        let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
         let put = HeadPut::of(kept, parts.value);
-        let put = KeptPut::of(key, &put, &None, send, ());
+        let put = KeptPut::of(kept_key, &put, &None, send, ());
         for link in ["the first link", "the second link"] {
             assert_eq!(
                 one_frame(&|actions| actions
