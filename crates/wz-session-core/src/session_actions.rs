@@ -6408,7 +6408,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Handed to the link as its last write: behind what the link holds and what the send places
         // keep for it, as upstream's Close waits behind every batch staged before it.
         #[cfg(feature = "transport-batching")]
-        let _ = self.settle_drained(self.route().drain_conduits(&|_| true, by.waits()).lost);
+        let _ = if by.waits() {
+            self.flush_open_batch()
+        } else {
+            self.try_flush_open_batch()
+        };
         self.send_close_bytes(reason, self.close_scope_is_session(), by.message());
     }
 
