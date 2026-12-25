@@ -111,8 +111,10 @@ pub fn batch(body: &[u8]) -> Vec<u8> {
     octets
 }
 
-/// The case `case` of the suite `suite`, whose test link is dialled at `implementation`.
-fn case(implementation: SocketAddr) -> Executable {
+/// The case `case` of the suite `suite`, whose lower tester takes `end` of the test link: it dials
+/// the implementation at `address`, or accepts its dial there.
+fn case(end: ComponentEnd, address: SocketAddr) -> Executable {
+    let locator = |of: ComponentEnd| (of == end).then(|| format!("tcp/{address}"));
     let of_type = |ids: &[&str]| {
         let ids = ids.iter().map(ToString::to_string).collect();
         [("Lower".to_string(), ids)].into_iter().collect()
@@ -147,9 +149,10 @@ fn case(implementation: SocketAddr) -> Executable {
         }),
         links: vec![TestLink {
             port: "link".to_string(),
-            end: ComponentEnd::Dials,
+            end,
             place: TestLinkPixit {
-                iut_locator: Some(format!("tcp/{implementation}")),
+                lt_locator: locator(ComponentEnd::Accepts),
+                iut_locator: locator(ComponentEnd::Dials),
                 ..TestLinkPixit::default()
             },
             inbound: FRAME.to_string(),
@@ -174,8 +177,14 @@ impl Clock for Counts {
 /// The log a run hands: each line, and where its message crossed.
 pub type Log = Vec<(String, Option<TapSpan>)>;
 
-/// The case run to its end `over` what is given, on a clock of its own.
-pub fn run(implementation: SocketAddr, over: Over<'_>, cancel: &Cancel) -> (Outcome, Log) {
+/// The case run to its end `over` what is given, on a clock of its own, its lower tester at `end`
+/// of the test link, whose accepting end is at `address`.
+pub fn run(
+    end: ComponentEnd,
+    address: SocketAddr,
+    over: Over<'_>,
+    cancel: &Cancel,
+) -> (Outcome, Log) {
     // Shared by no other thread, so a log that had to go to one would not be taken.
     let handed = Rc::new(RefCell::new(Log::new()));
     let kept = Rc::clone(&handed);
@@ -184,7 +193,7 @@ pub fn run(implementation: SocketAddr, over: Over<'_>, cancel: &Cancel) -> (Outc
             .push((record.json.to_string(), record.octets));
     };
     let outcome = execute(
-        case(implementation),
+        case(end, address),
         over,
         Arc::new(Counts(AtomicU64::new(BEGINS_AT))),
         &mut log,

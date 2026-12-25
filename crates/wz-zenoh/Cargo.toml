@@ -581,6 +581,7 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 # The witness of `tracing-instrument` over an open: a subscriber that knows the parents of the
 # spans the engine opens. The registry is the smallest; the family's other crates take the same.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The serial wire of the cooperative engine's `serial/` tests: two pty pairs whose masters the
 # test pumps.

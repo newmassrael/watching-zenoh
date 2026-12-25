@@ -643,8 +643,7 @@ fn run(cx: &Context, verbose: bool) -> Report {
         Err(e) => return fail(format!("unhonoured-kind-evidence: FAIL -- {e}")),
     };
     let tracked: Vec<&str> = corpus
-        .entries()
-        .iter()
+        .entries_in(&["**/*.rs"])
         .filter(|(path, entry)| entry.is_blob() && path.ends_with(".rs"))
         .map(|(path, _)| path.as_str())
         .collect();
@@ -692,8 +691,7 @@ fn run(cx: &Context, verbose: bool) -> Report {
         });
     }
     let manifests: Vec<(String, String)> = corpus
-        .entries()
-        .iter()
+        .entries_in(&["conformance/**/*Cargo.toml"])
         .filter(|(path, entry)| {
             entry.is_blob() && path.starts_with("conformance/") && path.ends_with("Cargo.toml")
         })

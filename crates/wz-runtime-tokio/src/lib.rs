@@ -18,6 +18,9 @@
 //! and is composed via `session_glue::install_session_actions` for
 //! every native dispatch from `<script>...</script>` action bodies.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // R311cb — TCP/UDP imports are wire-up-gated. cfg-off elides the
 // tokio::net dependency at the driver-construction site (the tokio
 // dep stays unconditional because session_glue.rs uses tokio::time +

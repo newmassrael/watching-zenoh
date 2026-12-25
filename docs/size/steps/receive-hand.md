@@ -16,9 +16,11 @@ M is measured, D derived from machine code, E an estimate. Every figure of a for
 | B2 | the questions and the moves between a lent unit and its frame | 63 to 93 by the count of section 4 (E) | not begun |
 | B4-3 | the two locked counts of a call begun and ended | - | not to be built (section 5) |
 | R1 | a batch read in its stream's place, by the receive that reads a buffer | 64 in the lent form (`placed-reads`) alone (M) | built (section 6) |
+| R2-1 | the copy of a program's stream bytes from its link's queue to the link's buffer, where nothing is lent | 58 (E, section 8) | built, not measured |
+| R2-2 | the two places of the lent form, which read as the queue does | - | not begun (section 8) |
 
-B2 and B4-2 are what this table still owes. R1 changes no body of a build without `placed-reads`, so none of the
-cells below moves by it.
+B2, B4-2 and R2-2 are what this table still owes. R1 and R2 change no body of a build without a program's
+transport, so none of the cells below moves by them.
 
 A receive of one batch by the threaded library whose build keeps repeated Pushes, which is this path's best case (M):
 
@@ -159,3 +161,53 @@ they lie.
   its last chunk. A pattern read once, at its declaration, into the plain bytes before its first wildcard would
   refuse or pass most keys by a compare; what it holds is to be laid beside the facts the table keeps already,
   and not in a second plan.
+
+## 8. R2: a program's stream is read where its queue holds it
+
+The bytes a program hands in by `zext_transport_received` are copied twice: into its link's queue, and from
+there into the link's buffer, where the session reads them. The lent form has neither copy, by a second structure:
+two places in the queue's storage, one the stack's and one the session's
+(`link-reads-into-the-place.md`, section 5). R2 is one structure for both forms. The session reads the oldest run of
+the queue where it lies, and the program's next bytes land behind it.
+
+### 8.1 What zenoh-pico does
+
+| line | what it does |
+|---|---|
+| `vendor/zenoh-pico/src/link/link.c` @ `size_t rb = link->_read_f(link, _z_zbuf_get_wptr(zbf), _z_zbuf_space_left(zbf), addr);` | the stack writes into the session's one buffer: one copy, from the stack's own |
+| `vendor/zenoh-pico/src/link/link.c` @ `_z_zbuf_set_wpos(zbf, _z_zbuf_get_wpos(zbf) + rb);` | the bytes are the session's |
+
+A program that hands its bytes in has them in a buffer of its own, so the one copy left here is the one that
+line makes. The lent form has none of it.
+
+### 8.2 The steps
+
+| step | what it does | what it deletes |
+|---|---|---|
+| R2-1 | a build that lends nothing reads a bounded stream's queue in place: `HeldTable::hold_stream` answers the ring's oldest run, `let_go_stream` consumes what was read of it | the copy out of the queue for every batch but one the storage's end cuts |
+| R2-2 | the lent form hands its stack the free run of the same ring, and reads by the same two functions | `app_link_table/places.rs` whole, `Link::push_placed`, `admit_placed`, `half_of`, the second answer of `has_room_again` |
+
+- **What is held is unread.** The bytes under the session's hand count against the bound until they are let go
+  of, so a program told full is told by the let go that makes the room, and no push writes over them.
+- **A batch the storage's end cuts** is copied into the link's buffer whole, as each batch was. Of batches of b
+  bytes one in C / b is.
+- **A stream with no bound** keeps the copy: its queue moves as it grows, under a reader's hand. Whether it is made
+  whole at the open is the allocation's lane to say, and this case goes with it.
+- **The row outlives its reader**: a callback that closes its session reads its payload to the end, as in the
+  lent form.
+
+### 8.3 Cases and targets
+
+Instructions a message received by `zext_transport_received`, the program driving, no lent place. The copy that goes
+is 79 and the bytes (M, `link-reads-into-the-place.md` section 1); the hold and the let go come in its place.
+
+| case | what goes | target (E) |
+|---|---|---:|
+| 8 B | the copy, less the hold and the let go | -58 |
+| 1,024 B | the same, and the bytes' own cost | -58 and the bytes |
+| a declaration or its end, one frame of some tens of bytes | the same | -58 |
+| a batch the storage's end cuts | nothing | 0 |
+| a stream with no bound, a datagram | nothing | 0 |
+
+The four images build no program's transport or hold its text at 0 growth; no session holds a byte more, and the
+queue's storage is what it was. The first measurement checks the 58, and R2-2 is not begun on the estimate.

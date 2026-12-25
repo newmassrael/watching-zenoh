@@ -9,8 +9,8 @@
 # A commit carries the sources alone: the landing queue derives out/** on every candidate that
 # changes what this reads (`[actions.regen-codegen]` in bx.toml), so two branches that each change
 # a document never meet in a generated file. Run it to build and test against the new tree before
-# that (`bx --action regen-codegen` runs it on a build machine and keeps the result, which is the
-# one the landing takes when its inputs are the same). The CI Layer B2 regen-diff gate fails where
+# that (`bx --actions -- regen-codegen` runs it on a build machine and keeps the result, which is
+# the one the landing takes when its inputs are the same). The CI Layer B2 regen-diff gate fails where
 # main's out/** is stale vs the SCXML.
 #
 # Requires the codegen toolchain (the xtask pulls sce-build -> libxml2);
@@ -23,21 +23,32 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 # The statechart/buffer-pool regen leg shells the vendored sce-codegen binary
-# (the codec leg runs codec-gen, below). Ensure it is built AT THE PIN THIS
-# TREE CARRIES — an existence test was not enough: a binary left over from an
-# older vendor/sce rev regenerates out/** from that rev's templates, and the
+# (the codec leg runs codec-gen, below), at the pin this tree carries: one of
+# another vendor/sce would write out/** from that one's templates, and the
 # result is committed. See scripts/lib/sce-codegen-oracle.sh.
 # shellcheck source=scripts/lib/sce-codegen-oracle.sh
 source scripts/lib/sce-codegen-oracle.sh
-sce_codegen_ensure "regen-codegen" || {
-    echo "regen-codegen: refusing to regenerate — the sce-codegen oracle is not at the pinned revision" >&2
-    exit 1
+
+# Both generators are laid in the copy of the bx action by the two actions that make them, once for
+# the fleet, and the action holds the memory of a generation and not of their build: the one that
+# finds none laid stops here. A call outside it takes what is laid too, or builds.
+sce_codegen_take regen-codegen || exit 1
+codec_gen_laid() {
+    WZ_ORACLE_STORE="$repo_root/products/codec-gen" bash scripts/build-codec-gen.sh --where 2>/dev/null
 }
+WZ_CODEC_GEN="$(codec_gen_laid)" || WZ_CODEC_GEN=""
+# `--where` names the checkout's own build where the store it is given holds none.
+[[ "$WZ_CODEC_GEN" == "$repo_root"/products/* ]] || WZ_CODEC_GEN=""
+if [[ -n "${BX_ACTION:-}" && -z "$WZ_CODEC_GEN" ]]; then
+    echo "regen-codegen: products/codec-gen holds no build of this tree's pin; the action of that name" \
+        "makes it, and $BX_ACTION names it in its inputs" >&2
+    exit 1
+fi
 
 # The codec leg runs `codec-gen`, the xtask's one module that links SCE's library, kept built for the
 # pin (scripts/build-codec-gen.sh), so the xtask below is compiled without that library, whose
 # compile was most of a regeneration's time.
-if ! WZ_CODEC_GEN="$(bash scripts/build-codec-gen.sh)"; then
+if [[ -z "$WZ_CODEC_GEN" ]] && ! WZ_CODEC_GEN="$(bash scripts/build-codec-gen.sh)"; then
     echo "regen-codegen: refusing to regenerate — codec-gen could not be built" >&2
     exit 1
 fi

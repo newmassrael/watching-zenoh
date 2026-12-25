@@ -202,6 +202,12 @@ what no call of a function gives, or a function that moves its parameters (`shif
 unresolved, never left out; a computed toolchain word (`cargo "+${chan}" fmt`) is skipped to the
 subcommand.
 
+A call in a package its script generates names nothing of the tree where the reader could see it, so
+the script says it beside the call: `# lane-digest: builds PACKAGE... in NAME -- why` reads a call
+under the variable NAME as the build of those packages with every feature (`generated_builds`). One
+that builds an upstream checkout is declared to build nothing of the tree (`outside_names`). A
+declaration that does not hold is a DigestError.
+
 A script the reader cannot split is no key of any lane: bash cannot run it either, so every lane of
 that tree fails before it judges anything, and reading it whole would only make every lane opaque
 and so selected without saying why. Reading the tree is a DigestError naming where it does not
@@ -906,33 +912,33 @@ def call_sites(texts: Iterable[str], name: str) -> list[tuple[str | None, list[s
     sites: list[tuple[str | None, list[str]]] = []
     for text in texts:
         body = executed(text)
-        if not pattern.search(body):
+        if name not in body or not pattern.search(body):
             continue
         defs = inner_defs(body)
-        strings = _stringed(body)
-        at = 0
-        for line in body.split("\n"):
-            for m in pattern.finditer(line):
-                before, after = line[:m.start()], line[m.end():]
-                if re.match(r"[ \t]*\([ \t]*\)", after) or re.search(r"(?:^|[ \t])function[ \t]+$", before):
-                    continue
-                if strings[at + m.start()]:
-                    continue
-                said = re.match(r"[^;&|)<>]*", after).group(0)
-                if after[len(said):len(said) + 1] in ("<", ">") and after[len(said):]:
-                    # `f a 2>&1`: the digit is the redirection's descriptor, no word of the call.
-                    said = re.sub(r"(?:^|(?<=\s))\d+$", "", said)
-                words = _shell_words(said)
-                if words is None:
-                    return None
-                where = at + m.start()
-                if defs is None:
-                    holder = defined_name(text)
-                else:
-                    inside = [d for d in defs if d[1] <= where < d[2]]
-                    holder = max(inside, key=lambda d: d[1])[0] if inside else None
-                sites.append((holder, words))
-            at += len(line) + 1
+        strings = _STRINGED.take(body, lambda: _stringed(body))
+        for m in pattern.finditer(body):
+            where = m.start()
+            if strings[where]:
+                continue
+            nl = body.find("\n", m.end())
+            before, after = body[body.rfind("\n", 0, where) + 1:where], body[m.end():len(body) if nl < 0 else nl]
+            if re.match(r"[ \t]*\([ \t]*\)", after) or re.search(r"(?:^|[ \t])function[ \t]+$", before):
+                continue
+            said = re.match(r"[^;&|)<>]*", after).group(0)
+            if after[len(said):len(said) + 1] in ("<", ">") and after[len(said):]:
+                # `f a 2>&1`: the digit is the redirection's descriptor, no word of the call.
+                said = re.sub(r"(?:^|(?<=\s))\d+$", "", said)
+            words = _shell_words(said)
+            if words is None:
+                return None
+            if defs is None:
+                holder = defined_name(text)
+            else:
+                # The functions are in order of their start and nest whole: the last begun before it that has not
+                # ended is the innermost.
+                begun = bisect.bisect_right(defs, where, key=lambda d: d[1])
+                holder = next((defs[k][0] for k in range(begun - 1, -1, -1) if where < defs[k][2]), None)
+            sites.append((holder, words))
     return sites
 
 
@@ -1171,6 +1177,11 @@ def _quoted(body: str) -> bytes:
 _SAYS = re.compile(r"(?<![\w./$-])(?:echo|printf)(?![\w./-])")
 #: What a line holds before a word that starts a command.
 _SAYS_AT = re.compile(r"(?:^|[;&|{]|(?<!\$)\(|\b(?:then|do|else))\s*$")
+
+
+#: `_stringed` of the executed texts asked last: every function of a lane's scripts is asked for its calls in each of
+#: them, and the walk of a text's characters costs more than all that is asked of it.
+_STRINGED = git_tree.Bounded(32 << 20, lambda body, mask: len(body) * (1 if body.isascii() else 2) + len(mask))
 
 
 def _stringed(body: str) -> bytes:
@@ -4180,6 +4191,31 @@ def _places(base: str, candidate: str) -> set[str]:
     return {p for p in options if not (p.startswith("../") or p in (".", ".."))}
 
 
+def _climbed(base: str, candidate: str, path: str, dirs: frozenset[str] | set[str]) -> bool:
+    """Whether `candidate`, read as `_places` reads it in `base`, may open as the directory `path`.
+    One that ends by climbing does where each `..` of it climbs out of a directory of the tree:
+    `docs/..` beside a script with no `docs` opens nothing, though its normal form is the script's
+    own directory. One that goes on after its `..` does, since a run may make what it climbs out of
+    (`build/../docs`)."""
+    parts = candidate.split("/")
+    if parts[-1] != "..":
+        return True
+    for start in ("", base):
+        for i in range(max(1, len(parts) - 1)):
+            at = start
+            for part in parts[i:]:
+                if part == "..":
+                    if not at or at not in dirs:
+                        break
+                    at = posixpath.dirname(at)
+                elif part not in ("", "."):
+                    at = f"{at}/{part}" if at else part
+            else:
+                if at == path:
+                    return True
+    return False
+
+
 def _module_paths(tree, base: str, mod: str) -> list[str]:
     """The files of the tree a python text in `base` imports as `mod`, as `names_in` finds them."""
     gitlinks = tree.gitlinks()
@@ -4233,7 +4269,8 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
             links.update(got_links)
             return
         for path in _places(base, candidate):
-            put(path, runs)
+            if path not in dirs or path in tree.entries or path in gitlinks or _climbed(base, candidate, path, dirs):
+                put(path, runs)
 
     if kind == "shell":
         body = executed(text)
@@ -4357,6 +4394,9 @@ class Call(NamedTuple):
     unread_features: str = ""
     #: the call's words as the text read them, which `_lines_said` finds in the file
     said: str = ""
+    #: the variable its directory is under, where the text declares what a call there builds
+    #: (`generated_builds`): `packages` are then those
+    generated: str = ""
 
     def ask(self) -> lane_graph.Ask:
         return lane_graph.Ask(None if self.features is None else frozenset(self.features), self.default,
@@ -4862,6 +4902,12 @@ def _array_loops(body: str) -> str:
 #: cargo call under one of them builds nothing of: `# lane-digest: outside NAME... -- why`.
 _OUTSIDE_DECL = re.compile(r"^[ \t]*#[ \t]*lane-digest:[ \t]*outside\b(.*)$", re.M)
 _OUTSIDE_FORM = re.compile(r"[ \t]+((?:[A-Za-z_]\w*[ \t]+)*[A-Za-z_]\w*)[ \t]+--[ \t]+(\S.*)")
+#: A shell text's declaration of the packages of the tree a cargo call in a package it generates
+#: builds, the directory under a variable of it: `# lane-digest: builds PACKAGE... in NAME -- why`.
+_BUILDS_DECL = re.compile(r"^[ \t]*#[ \t]*lane-digest:[ \t]*builds\b(.*)$", re.M)
+_BUILDS_FORM = re.compile(r"[ \t]+((?:[\w-]+[ \t]+)+)in[ \t]+([A-Za-z_]\w*)[ \t]+--[ \t]+(\S.*)")
+#: Either declaration's line, which a text cut into its functions is read with (`_given_calls`).
+_CALLS_DECL = re.compile(r"^[ \t]*#[ \t]*lane-digest:[ \t]*(?:outside|builds)\b.*$", re.M)
 #: Where a shell word that binds a variable starts: a line's start or an operator before it.
 _BIND_AT = r"(?:^|(?<=[\s;&|(!]))(?:(?:local|export|readonly|declare|typeset)(?:[ \t]+-\w+)*[ \t]+)?"
 _BINDS = re.compile(_BIND_AT + r"([A-Za-z_]\w*)(?:\[[^\]\n]*\])?\+?=", re.M)
@@ -5127,6 +5173,34 @@ def outside_names(text: str) -> tuple[frozenset[str], tuple[str, ...]]:
     return frozenset(declared), tuple(bad)
 
 
+@functools.lru_cache(maxsize=None)
+def generated_builds(text: str) -> tuple[dict[str, tuple[str, ...]], tuple[str, ...]]:
+    """(the packages of the tree a cargo call under each variable a shell text declares builds,
+    what of its declarations does not hold). A declaration is a comment `# lane-digest: builds
+    PACKAGE... in NAME -- why`: NAME holds the directory of a package the text generates when it
+    runs, whose manifest no tree has, and the packages are those of the tree that manifest names.
+    The call is read as their build with every feature, which is no less than what it builds; a
+    package no workspace has leaves it unresolved, as a `-p` of that name does. A declaration
+    holds where it has the form, the text binds NAME, no other declares it, and a cargo call
+    that names no package is under it, so one whose call is gone is told."""
+    made: dict[str, tuple[str, ...]] = {}
+    bad: list[str] = []
+    for m in _BUILDS_DECL.finditer(text):
+        form = _BUILDS_FORM.fullmatch(m.group(1))
+        if form is None:
+            bad.append(f"{m.group(0).strip()!r} is not `# lane-digest: builds PACKAGE... in NAME -- why`")
+        elif form.group(2) in made:
+            bad.append(f"{form.group(2)} has two declarations of what a call under it builds")
+        else:
+            made[form.group(2)] = tuple(form.group(1).split())
+    if made:
+        bound = _bound(executed(text))
+        under = {call.generated for call in cargo_calls(text)}
+        bad.extend(f"no cargo call that names no package is under {name}, or the text does not bind it"
+                   for name in made if name not in bound or name not in under)
+    return made, tuple(bad)
+
+
 
 def cargo_calls(text: str, scope: tuple[tuple[str, str], ...] = ()) -> list[Call]:
     """Every cargo call of an executed shell text (see `_cargo_calls`); `scope` is what the text
@@ -5186,6 +5260,8 @@ def _cargo_calls(text: str, scope: tuple[tuple[str, str], ...] = ()) -> tuple[Ca
     body = _array_loops(executed(text))
     constant = _constant_words(body)
     declared = outside_names(text)[0]
+    generated = {form.group(2): tuple(form.group(1).split())
+                 for form in map(_BUILDS_FORM.fullmatch, _BUILDS_DECL.findall(text)) if form}
     for line in body.splitlines():
         for given in _TEST_ARGS_CALL.finditer(line):
             words = [_LITERAL_WORD.fullmatch(w) for w in given.groups()]
@@ -5284,10 +5360,20 @@ def _cargo_calls(text: str, scope: tuple[tuple[str, str], ...] = ()) -> tuple[Ca
             targets = _targets_of(m.group(1), m.group(2), held)
             dev = _compiles_dev(m.group(1), m.group(2), targets)
             cwd_raw = cds[-1] if cds else last_cd_raw
-            outside = bool(declared) and (
-                (manifest_raw is not None and _outside_word(manifest_raw, declared.__contains__, empty=False))
-                or (cwd_raw is not None and _outside_word(cwd_raw, declared.__contains__, empty=False)
-                    and (manifest_raw is None or not manifest_raw.startswith(("/", "$")))))
+
+            def under(names: frozenset[str]) -> bool:
+                # Whether the call's manifest, or its directory where no manifest takes it
+                # elsewhere, is under one of the variables.
+                return bool(names) and (
+                    (manifest_raw is not None and _outside_word(manifest_raw, names.__contains__, empty=False))
+                    or (cwd_raw is not None and _outside_word(cwd_raw, names.__contains__, empty=False)
+                        and (manifest_raw is None or not manifest_raw.startswith(("/", "$")))))
+            outside = under(declared)
+            into = next((name for name in generated if not packages and not outside and under(frozenset({name}))), "")
+            if into:
+                out.append(Call(m.group(1), generated[into], None, False, None, "", features_known=False,
+                                said=m.group(0), generated=into))
+                continue
             unread = _features_unread(m.group(2), {**seen, **assigned})
             out.extend(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default, targets,
                             outside, dev, not unread, unread, m.group(0))
@@ -6735,9 +6821,12 @@ def _memory() -> str:
 #: the executed lines with a newline after them, so a name ends at a blank, a quote or an operator;
 #: and the words after it to the end of the command, which say the mode it runs in (`_selftest_alone`).
 _GATE_RUN = re.compile(r"wz-verify\.sh[\"']?[ \t]+[\"']?([a-z_][a-z0-9_]*)[\"']?"
-                       r"((?:[ \t]+[^\s;)|&<>]+)*)(?=[\s\"';)|&<>])")
+                       r"((?:[ \t]+[^\s;)|&<>`]+)*)(?=[\s\"';)|&<>`])")
 #: A run of a gate through the wrapper whose name a word computes: which gate runs is not read.
 _GATE_COMPUTED = re.compile(r"wz-verify\.sh[\"']?[ \t]+[\"']?\$")
+#: A command that links, copies, moves or removes the files its words name, up to its end or to a
+#: command put in one of them: it runs none of those files, the wrapper no more than another.
+_FILE_COMMAND = re.compile(_COMMAND_LEAD + r"(?:cp|ln|mv|rm)(?=[ \t])[^\n;&|()`]*", re.M)
 #: A run of another lane of the dispatch script, its path quoted or not.
 _RUNS_LANE = re.compile(r"run-ci\.sh[\"']?\s+--layer")
 #: The argv of a run of a gate's selftest alone, the one run a port may declare apart
@@ -6754,6 +6843,14 @@ _GATE_READS, _GATE_SELFTEST_READS = (
                r'outside: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};')
     for name in ("READS", "SELFTEST_READS"))
 _GATE_PATH = re.compile(r'"([^"\\\n]*)"')
+
+
+def _wrapper_runs(body: str) -> tuple[list[tuple[str, str]], str | None]:
+    """The runs of a gate through the wrapper in the executed lines `body`: (each gate's name and
+    the words after it, the first run whose name a word computes)."""
+    run = _FILE_COMMAND.sub(";", body)
+    computed = _GATE_COMPUTED.search(run)
+    return _GATE_RUN.findall(run + "\n"), computed and computed.group(0)
 
 
 def _selftest_alone(words: list[str]) -> bool:
@@ -7272,9 +7369,9 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
             if refs is not None:
                 r.environ.extend(f"{where} {read}" for read in refs.environ)
         elif kind == "shell":
-            violated = outside_names(text)[1]
+            violated = (*outside_names(text)[1], *generated_builds(text)[1])
             if violated:
-                raise DigestError(f"{where} violates its declaration of places outside the repository: "
+                raise DigestError(f"{where} violates its declaration of what its cargo calls build: "
                                   + "; ".join(violated))
             if _RUNS_LANE.search(body):
                 r.unresolved.append(_Unread("it runs another lane of run-ci.sh", way, _RUNS_LANE.search(body).group(0)))
@@ -7316,11 +7413,12 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     r.links[link] = gitlinks[link]
                 if why:
                     r.unresolved.append(_Unread(why, way, call.said))
-            for gate, words in _GATE_RUN.findall(body + "\n"):
+            gate_runs, computed_run = _wrapper_runs(body)
+            for gate, words in gate_runs:
                 _reach_gate(tree, gate, r, reading, _selftest_alone(words.split()))
-            if _GATE_COMPUTED.search(body):
+            if computed_run:
                 r.unresolved.append(_Unread("it runs a gate through the wrapper whose name a word computes", way,
-                                            _GATE_COMPUTED.search(body).group(0)))
+                                            computed_run))
             sourced = {p for m in _SOURCES.finditer(body)
                        for p in names_in(m.group(0), base, tree, ctx.dirs, "shell").scripts if not p.endswith(".py")}
         named = names_in(text, base, tree, ctx.dirs, kind, modes, used, whole)
@@ -7543,6 +7641,8 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str, way: _Way) -> No
     gitlinks = ctx.tree.gitlinks()
     where = way.path
     tables = list(_forms_tables(ctx.tree).values())
+    # A function's code holds no comment, and what the text declares of its calls is one.
+    declared = "".join(f"{line}\n" for line in _CALLS_DECL.findall(text))
     # A function defined in the text runs where the text's own bindings are in scope.
     scope = text_constants(declared_form_values(text, tables))
     for name, unit in units(text):
@@ -7564,7 +7664,7 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str, way: _Way) -> No
                 sites = [[_expand(word, bound) for word in words] for words in sites]
                 given = given_texts(unit, sites) if sites else []
         for once in given:
-            for call in cargo_calls(declared_form_values(once, tables), scope):
+            for call in cargo_calls(declared + declared_form_values(once, tables), scope):
                 if call.sub in CARGO_READS:
                     continue
                 got, call_links, why = _resolve_call(ctx, call)
@@ -7596,8 +7696,7 @@ class _Built(NamedTuple):
 
 
 #: What the closures of a tree's builds hold, and what they name, by the hash of the commit, the
-#: packages built, what is asked of each and, for what they name, the files the lane names
-#: itself: the parts of a lane, and many lanes, build alike. Those read last, up to 64 MB each,
+#: packages built and what is asked of each: the parts of a lane, and many lanes, build alike. Those read last, up to 64 MB each,
 #: each with what reading it asked of the tree's paths (`git_tree.kept`).
 _CLOSURES = git_tree.Bounded(64 << 20, lambda _key, pair: git_tree.held_bytes(pair))
 _BUILT = git_tree.Bounded(64 << 20, lambda _key, pair: git_tree.held_bytes(pair))
@@ -7625,14 +7724,13 @@ def _built(ctx: Ctx, builds: dict[str, set[str]], asks: dict[str, dict[str, lane
         return frozenset(paths), links, frozenset(lock), frozenset(paths - dropped), views
 
     paths, links, lock, kept, views = git_tree.kept(_CLOSURES, key, closure)
-    # A file the lane names itself is read whole, whatever else builds it.
-    whole = sorted(p for p in views if p in files)
-    if whole:
-        views = {p: v for p, v in views.items() if p not in files}
     # What the closure names outside its packages (an `include!` of a generated source, a build
     # script a manifest names) is read as the build reads it.
-    named, named_links = git_tree.kept(_BUILT, _sha(_canon([key, whole])),
+    named, named_links = git_tree.kept(_BUILT, key,
                                        lambda: _frozen(lane_graph.named_reach(tree, ctx.spaces, kept, views)))
+    # A file the lane names itself is listed whole, whatever else builds it.
+    if any(p in files for p in views):
+        views = {p: v for p, v in views.items() if p not in files}
     return _Built(paths, links, lock, kept, views, named, named_links)
 
 
@@ -8692,7 +8790,28 @@ def _may_run_windows(job: dict, matrix: dict[str, list[str]] | None) -> bool:
     return False
 
 
-def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analysis, dict]:
+@functools.lru_cache(maxsize=16)
+def _yaml_read(text: str) -> object:
+    """A workflow's or an action's document, held for the jobs of it asked after one another, which only read it."""
+    import yaml
+
+    return yaml.safe_load(text) or {}
+
+
+class _JobReach(NamedTuple):
+    """What the steps of a job reach (`_job_reach`), before what its builds read is listed."""
+    r: _Reach
+    opaque: tuple[str, ...]
+    entry: JobDecl | None
+    definition: dict
+
+
+def _job_opaque(ctx: Ctx, lane_id: str, declared: bool = True) -> list[str]:
+    """What of job `lane_id` this reader cannot read (`_job_analysis`'s `opaque`), the files it reads not listed."""
+    return sorted(set(_job_reach(ctx, lane_id, declared).opaque))
+
+
+def _job_reach(ctx: Ctx, lane_id: str, declared: bool = True) -> _JobReach:
     """What job `lane_id` (`JOB_UNIT`) runs and reads at this tree, and its definition: each step's
     text read as a lane's texts are (`_walk`), with the expressions the runner puts in
     (`_put_expressions`); each local action's directory and, for a composite one, its steps; the
@@ -8710,7 +8829,7 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
     if text is None:
         raise NoJob(f"{path} is not in the tree of {tree.commit[:12]}")
     try:
-        doc = yaml.safe_load(text) or {}
+        doc = _yaml_read(text)
     except yaml.YAMLError as err:
         raise DigestError(f"{path} at {tree.commit[:12]} does not parse: {err}") from err
     job = (doc.get("jobs") or {}).get(job_id) if isinstance(doc, dict) else None
@@ -8779,7 +8898,7 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
                 if action in seen:
                     continue
                 try:
-                    spec = yaml.safe_load(tree.text(found) or "") or {}
+                    spec = _yaml_read(tree.text(found) or "")
                 except yaml.YAMLError as err:
                     opaque.append(f"{found} does not parse: {err}")
                     continue
@@ -8816,6 +8935,15 @@ def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analys
             r.build(root, key, lane_graph.EVERY_FEATURE)
     if r.unresolved and entry is None:
         opaque.extend(_unread(ctx, r))
+    return _JobReach(r, tuple(opaque), entry, definition)
+
+
+def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analysis, dict]:
+    """What job `lane_id` runs and reads at this tree, and its definition: what its steps reach (`_job_reach`),
+    and the files of the packages they build."""
+    r, opaque, entry, definition = _job_reach(ctx, lane_id, declared)
+    tree = ctx.tree
+    gitlinks = tree.gitlinks()
     files, links = set(r.files), dict(r.links)
     for d in r.named_dirs:
         for p in tree.under(d):
@@ -8933,16 +9061,16 @@ def job_findings(root: Path, rev: str, units: Iterable[str]) -> list[str]:
     decls, found = job_decls(ctx.tree.text(JOB_DECL))
     units = sorted(set(units))
     for unit in units:
-        rec = record(root, rev, unit)
-        if rec["opaque"]:
-            found.append(f"JOBREADS {unit}: {'; '.join(rec['opaque'])}: a red of it is one no change of the "
+        opaque = _job_opaque(ctx, unit)
+        if opaque:
+            found.append(f"JOBREADS {unit}: {'; '.join(opaque)}: a red of it is one no change of the "
                          f"tree clears; make each step one this reader reads (what a cargo call it cannot "
                          f"read builds may be declared in {JOB_DECL})")
     for job, entry in sorted(decls.items()):
         unit = job_unit(*job.split(":", 1))
         if unit not in units:
             found.append(f"JOBREADS {JOB_DECL}: the entry {job} names no job a row of the ledger holds; take it out")
-        elif not _job_analysis(ctx, unit, declared=False)[0].opaque:
+        elif not _job_opaque(ctx, unit, declared=False):
             found.append(f"JOBREADS {JOB_DECL}: the reader reads job {job} whole without its entry; take it out")
     return found
 
@@ -8953,11 +9081,11 @@ def _row_findings(ctx: Ctx, job: str) -> dict[str, str]:
     unit = job_unit(*job.split(":", 1))
     found: dict[str, str] = {}
     try:
-        opaque = _job_analysis(ctx, unit)[0].opaque
+        opaque = _job_opaque(ctx, unit)
         if opaque:
             found["opaque"] = (f"job {job} cannot be read {'with' if decl else 'without'} "
                                f"{'the' if decl else 'an'} entry: {'; '.join(opaque)}")
-        if decl and not _job_analysis(ctx, unit, declared=False)[0].opaque:
+        if decl and not _job_opaque(ctx, unit, declared=False):
             found["needless"] = f"the reader reads job {job} whole without its entry; take it out"
     except NoJob as err:
         if decl:
@@ -11298,6 +11426,21 @@ def selftest() -> int:
         whole8 = moved8(reads_all)
         expect("a unit whose tool reads the table by itself reads it whole",
                all(said == moves for said in whole8.values()), whole8)
+    with Fixture() as fx9:
+        named9 = {**FIXTURE, "crates/core/src/b.rs": 'pub fn b() {}\n#[cfg(test)]\nmod t {\n'
+                                                     '    const T: &str = include_str!("../../../captures/far.txt");\n}\n',
+                  "captures/far.txt": "f\n",
+                  RUNCI: _RUNCI_FIXTURE.replace("layer_c_app() {\n", "layer_c_app() {\n    cat crates/core/src/b.rs\n")}
+        at9 = fx9.commit(named9, lane_graph.FIXTURE_LINKS)
+        got9 = {u: {row[0]: row[2] for row in record(fx9.root, at9, u, env_reader=reader)["inputs"]["files"]}
+                for u in ("C", "W")}
+        blob9 = GitTree(fx9.root, at9).entries["crates/core/src/b.rs"].oid
+        # Red if a dependency's source a lane names is listed without its test-only items, or if what
+        # those name is read by a lane that does not run them; the lane that does reads it.
+        expect("a dependency's source the lane names is held whole, and its tests' reads are not followed",
+               got9["C"].get("crates/core/src/b.rs") == blob9
+               and [("captures/far.txt" in got9[u]) for u in ("C", "W")] == [False, True],
+               {u: [p for p in held if "core/src" in p or "captures" in p] for u, held in got9.items()})
     # Red if a part of a lane parted by member (`runci_plan.CRATE_PARTED`) stops reading a source of
     # its crate (a link written there would land unjudged), or reads a package outside the crate's
     # closure (every member would run on any change). The fixture's lane W becomes C1bz.
@@ -12909,6 +13052,19 @@ def selftest() -> int:
                       'x=$(bash scripts/wz-verify.sh s --selftest)\n': [("s", True)],
                       'bash scripts/wz-verify.sh s "$mode"\n': [("s", False)]}
         got_runs = {line: [(g, _selftest_alone(w.split())) for g, w in _GATE_RUN.findall(line)] for line in shell_runs}
+        wrapped = {'ln -s -- "$a/wz-verify.sh" "$b"\n': ([], False), 'x || rm -f "$a/wz-verify.sh" "$b"\n': ([], False),
+                   'cp scripts/wz-verify.sh other\n': ([], False),
+                   'rm -f a; bash scripts/wz-verify.sh "$g"\n': ([], True),
+                   'bash scripts/wz-verify.sh g; rm -f "$b"\n': (["g"], False),
+                   'rm -f "$(bash scripts/wz-verify.sh "$g")"\n': ([], True),
+                   'rm -f `bash scripts/wz-verify.sh g`\n': (["g"], False),
+                   'mv a b && bash scripts/wz-verify.sh g\n': (["g"], False),
+                   'do_rm x "$a/wz-verify.sh" "$b"\n': ([], True)}
+        got_wrapped = {line: ([g for g, _ in _wrapper_runs(line)[0]], bool(_wrapper_runs(line)[1])) for line in wrapped}
+        # Red if a file a command moves is read as a gate's run, or a run beside such a command, or put
+        # in it, is not.
+        expect("a command that moves the wrapper runs no gate, and what stands beside it does", got_wrapped == wrapped,
+               got_wrapped)
         # Red if a shell line's run reads as the selftest alone where a word beside the mode (a
         # redirection's descriptor, another mode, an expansion) may run more, or not where it is.
         expect("a shell line's gate run is read with the mode its words run", got_runs == shell_runs, got_runs)
@@ -13319,20 +13475,23 @@ def selftest() -> int:
             '_f_leg() {\n    shift 2\n    "$@"\n}\n'
             'layer_y_gate() {\n    local gate\n    read -r gate\n    bash scripts/wz-verify.sh "$gate" --check || return 1\n}\n'
             'layer_q_quoted() {\n    bash "scripts/run-ci.sh" --layer C || return 1\n}\n'
+            'layer_u_linked() {\n    local at="$PWD/x"\n    ln -s -- "$PWD/scripts/wz-verify.sh" "$at/wz-verify.sh"\n'
+            '    rm -f -- "$at/wz-verify.sh" "$at/other"\n}\n'
             "run_layer T layer_t_toolchain || overall=1\n"
             "run_layer K layer_k_computed || overall=1\n"
             "run_layer F layer_f_forward || overall=1\n"
             "run_layer Y layer_y_gate || overall=1\n"
             "run_layer Q layer_q_quoted || overall=1\n"
+            "run_layer U layer_u_linked || overall=1\n"
             "run_layer C layer_c_app"))
     fw_lanes = (("T", "layer_t_toolchain"), ("K", "layer_k_computed"), ("F", "layer_f_forward"),
-                ("Y", "layer_y_gate"), ("Q", "layer_q_quoted"))
+                ("Y", "layer_y_gate"), ("Q", "layer_q_quoted"), ("U", "layer_u_linked"))
     fw_decl = _DECL_FIXTURE + "".join(f'\n[[lane]]\nid = "{i}"\nfn = "{f}"\nclass = "D"\n' for i, f in fw_lanes)
     fw_ci = _CI_FIXTURE + "".join(f"      - run: bash scripts/run-ci.sh --layer {i}\n" for i, _ in fw_lanes)
     with Fixture() as fxw:
         wrev = fxw.commit({**FIXTURE, RUNCI: fw_runci, lane_decl.DECL_PATH: fw_decl, WORKFLOWS[0]: fw_ci,
                            "rustfmt.toml": "max_width = 100\n"}, lane_graph.FIXTURE_LINKS)
-        wrec = {lane: record(fxw.root, wrev, lane, env_reader=reader) for lane in ("C", "T", "K", "F", "Y", "Q")}
+        wrec = {lane: record(fxw.root, wrev, lane, env_reader=reader) for lane in ("C", "T", "K", "F", "Y", "Q", "U")}
         wfiles = {lane: {row[0] for row in rec["inputs"]["files"]} for lane, rec in wrec.items()}
         # Red if a wrapper of cargo itself, or what it forwards to, is read as a call of its own: every
         # lane of the script would be opaque.
@@ -13350,6 +13509,10 @@ def selftest() -> int:
                (wrec["F"]["opaque"], sorted(wfiles["F"])))
         # Red if a gate whose name a word computes is left out of the lane's inputs.
         expect("a gate a word names leaves its lane opaque", wrec["Y"]["opaque"] != [], wrec["Y"]["opaque"])
+        # Red if a file a command links or removes is read as one it runs: every lane that calls a
+        # script with such a line would be opaque.
+        expect("a lane that links and removes the wrapper runs no gate by it", wrec["U"]["opaque"] == [],
+               wrec["U"]["opaque"])
         # Red if a quoted path of the dispatch script hides a run of another lane.
         expect("a quoted run of another lane is read as one", wrec["Q"]["opaque"] != [], wrec["Q"]["opaque"])
     # A path a lane names that the path reader once read as no path: a directory written as a name
@@ -13395,6 +13558,16 @@ def selftest() -> int:
                          "git diff HEAD -- .", "git -C docs diff HEAD -- .", 'git -C "$dir" diff HEAD -- docs')}
     expect("a dot pathspec under a directory the caller gives names nothing, every other what it named",
            list(dots.values()) == [set(), set(), {"scripts/lib"}, {"scripts/lib"}, {"docs"}], dots)
+    # Red if a literal that climbs out of a directory the tree does not have names the script's own (a
+    # refused case a selftest spells put all of scripts/lib in the key of every unit that runs it), or
+    # if one that does climb out of one, or goes on to another directory, names nothing.
+    climb_tree = git_tree.MemoryTree({"scripts/lib/a.py": "", "scripts/lib/sub/b.py": "", "docs/notes/x.md": ""})
+    climb_dirs = frozenset({"scripts", "scripts/lib", "scripts/lib/sub", "docs", "docs/notes"})
+    climbs = {path: names_in(f'open("{path}")\n', "scripts/lib", climb_tree, climb_dirs, "python").dirs
+              for path in ("docs/..", "sub/..", "sub/../..", "docs/../..", "docs/notes/..", "build/../docs")}
+    expect("a literal that ends by climbing names a directory where it climbs out of one of the tree",
+           climbs == {"docs/..": set(), "sub/..": {"scripts/lib"}, "sub/../..": {"scripts"}, "docs/../..": set(),
+                      "docs/notes/..": {"docs"}, "build/../docs": {"docs"}}, climbs)
     expect("a pathspec glob is matched as git matches it",
            bool(pathspec_regex("*.md").fullmatch("docs/notes/a.md"))
            and bool(pathspec_regex("a[!b]c").fullmatch("axc")) and not pathspec_regex("a[!b]c").fullmatch("abc")
@@ -13460,10 +13633,12 @@ def selftest() -> int:
         "run_layer Zo layer_z_oracle || overall=1\n"
         "layer_z_violates() {\n    bash scripts/bad-oracle.sh || return 1\n}\n"
         "run_layer Zv layer_z_violates || overall=1\n"
+        "layer_z_generates() {\n    bash scripts/generates.sh || return 1\n}\n"
+        "run_layer Zg layer_z_generates || overall=1\n"
         "run_layer C layer_c_app"))
     fl_decl = _DECL_FIXTURE + "".join(f'\n[[lane]]\nid = "{lane}"\nfn = "{fn}"\nclass = "D"\n' for lane, fn in (
-        ("Fv", "layer_f_flow"), ("Zo", "layer_z_oracle"), ("Zv", "layer_z_violates")))
-    fl_ci = _CI_FIXTURE + "".join(f"      - run: bash scripts/run-ci.sh --layer {lane}\n" for lane in ("Fv", "Zo", "Zv"))
+        ("Fv", "layer_f_flow"), ("Zo", "layer_z_oracle"), ("Zv", "layer_z_violates"), ("Zg", "layer_z_generates")))
+    fl_ci = _CI_FIXTURE + "".join(f"      - run: bash scripts/run-ci.sh --layer {lane}\n" for lane in ("Fv", "Zo", "Zv", "Zg"))
     # A script that builds an upstream checkout it declares outside the repository, in the forms
     # an oracle's build script binds its directory: the environment, an `eval`, a `for` over
     # `$HOME`, an array of those, and `cd ... && pwd` and `dirname` of them.
@@ -13498,6 +13673,26 @@ def selftest() -> int:
     # holds.
     expect("a declared outside name bound to anything but the environment or declared names violates it",
            all(len(found) == 1 for found in violated.values()) and "ZH is bound to" in violated["tree"][0], violated)
+    generates = (
+        '# lane-digest: builds lib core in pkg -- the generated manifest patches them in\n'
+        'make() {\n    local pkg\n    pkg="$(python3 gen.py "$1")"\n    (cd "$pkg" && cargo build --release)\n'
+        '    (cd "$pkg" && cargo build -p dep)\n    (cd "$other" && cargo build)\n    cargo test -p "$1"\n}\nmake lib\n')
+    # Red if a call in a generated package is not read as the build of what is declared, with every
+    # feature, or one that names its package, or one in another directory, is.
+    expect("a call in a generated package builds the packages declared for it, and no other call does",
+           generated_builds(generates) == ({"pkg": ("lib", "core")}, ())
+           and [(c.packages, c.generated, c.features, c.features_known) for c in cargo_calls(generates)][:3]
+           == [(("lib", "core"), "pkg", None, False), (("dep",), "", (), True), ((), "", (), True)],
+           (generated_builds(generates), cargo_calls(generates)))
+    rotten = {how: generated_builds(changed)[1] for how, changed in {
+        "form": generates.replace(" -- the generated manifest patches them in", ""),
+        "no call": generates.replace('(cd "$pkg" && cargo build --release)', "true"),
+        "unbound": generates.replace('pkg="$(python3 gen.py "$1")"', "true").replace("    local pkg\n", ""),
+        "twice": "# lane-digest: builds lib in pkg -- again\n" + generates}.items()}
+    # Red if a declaration without its why, of a call that is gone, of a variable the text does
+    # not bind or of one declared already holds.
+    expect("a declaration of a generated package that says nothing of a call violates it",
+           all(len(found) == 1 for found in rotten.values()), rotten)
     said = outside_names(oracle.replace("cargo build -p zenohd", 'echo "said: ZENOHD_SRC=$ZH ZH=crates"\ncargo build -p zenohd'))
     # Red if a binding spelled inside a quoted string (a message that says one) is read as one.
     expect("a binding a quoted string spells binds nothing", said[1] == (), said)
@@ -13519,6 +13714,9 @@ def selftest() -> int:
             'TABLE = "docs/notes/a.md"\nOPENED = "tool/src/main.rs"\n\n\n'
             'def show(p):\n    print(p)\n\n\ndef load(p):\n    return open(p).read()\n'),
         "scripts/oracle.sh": oracle,
+        # The call its parameter decides has the function read again, call by call.
+        "scripts/generates.sh": generates.replace("lib core in", "leaf in").replace("-p dep", "-p leaf").replace(
+            '    (cd "$other" && cargo build)\n', "").replace("make lib", "make support"),
         "scripts/bad-oracle.sh": oracle.replace("cargo build -p zenohd", violations["tree"] + "cargo build -p zenohd"),
     }
     read_once = PyRefs([], [("deploy/x", False)], [], False, {})
@@ -13552,6 +13750,13 @@ def selftest() -> int:
         expect("a declared outside build keeps its lane readable, a violated declaration refuses it",
                held_out["opaque"] == [] and "scripts/bad-oracle.sh violates its declaration" in refused,
                (held_out["opaque"], refused))
+        made_in = record(fxf.root, frev, "Zg", env_reader=reader)
+        made_files = {row[0] for row in made_in["inputs"]["files"]}
+        # Red if the declaration is lost where the function is read again for a call its parameter
+        # decides, or the lane's key holds the declared package's sources no more.
+        expect("a declared build of a generated package keeps its lane readable and keyed by the package",
+               made_in["opaque"] == [] and {"crates/leaf/src/lib.rs", "crates/support/src/lib.rs"} <= made_files
+               and "crates/core/src/lib.rs" not in made_files, (made_in["opaque"], sorted(made_files)))
     # The tests of a module: a change confined to private module files of a test target narrows
     # the unit that runs that target's tests to those modules; anything else runs it whole.
     narrow_runci = FIXTURE[RUNCI].replace("    python3 scripts/lib/build.py || return 1\n",

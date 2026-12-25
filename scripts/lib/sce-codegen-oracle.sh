@@ -101,6 +101,16 @@
 # entry lets one build of it run at a time. A source state with changes of its
 # own is built in its checkout only: no other tree holds it.
 #
+# ## The products
+#
+# The store is a machine's, so each machine of the fleet built the generators of a new pin again. bx
+# makes them once (`[actions.sce-codegen]` and `[actions.codec-gen]` of bx.toml, `--product` of the
+# two build scripts) and lays each at products/<name> of a run whose action names it. A product is a
+# store of one entry, so what the entry's name says of the binary is asked of it as of any other;
+# `sce_codegen_use_product` makes it the store of the process that calls it, and `sce_codegen_take` is
+# what a run that writes files from the documents calls. A reader leaves a laid
+# product as it is: no use is recorded in it, and it is never pruned.
+#
 # This file is PURE FUNCTION DEFINITIONS. Sourcing it must stay side-effect
 # free — run-ci.sh and the wrapper scripts source it, and a sourced file that
 # builds is how a wrapper starts compiling before it has parsed its arguments.
@@ -336,6 +346,19 @@ sce_codegen_binary() {
     fi
 }
 
+# sce_codegen_use_product [<sce-dir>]
+#
+# Make products/sce-codegen of this checkout the oracle store of this process and of what it starts,
+# when it holds the build of <sce-dir>'s source state ("The products"). 1, and nothing changed, when
+# it holds none.
+sce_codegen_use_product() {
+    local dir="${1:-$WZ_SCE_DIR}" laid="$_wz_ar_checkout_l/products/sce-codegen" entry want
+    entry="$(WZ_ORACLE_STORE="$laid" sce_codegen_store_entry "$dir")" || return 1
+    want="$(sce_codegen_source_token "$dir")" || return 1
+    sce_codegen_entry_holds "$entry" "$want" || return 1
+    export WZ_ORACLE_STORE="$laid"
+}
+
 # sce_codegen_token_is_clean <token>
 #
 # 0 when the source token names a checkout with no changes of its own: its dirty digest is the
@@ -377,6 +400,7 @@ sce_codegen_store_publish() {
 sce_codegen_store_mark_used() {
     local entry store
     entry="$(dirname "$1")"
+    [[ "$entry" != "$_wz_ar_checkout_l"/products/* ]] || return 0
     store="$(sce_codegen_store_root)" || return 0
     [[ "$entry" == "${store%/}/sce-codegen/"* ]] || return 0
     touch -- "$entry/.used" 2>/dev/null || true
@@ -489,4 +513,26 @@ sce_codegen_ensure() {
         return 1
     fi
     return 0
+}
+
+# sce_codegen_take <label>
+#
+# Have the sce-codegen of the tree's pin for a run that writes files from the documents, and leave it
+# where `sce_codegen_binary` finds it: the one bx laid ("The products"), and outside an action, where
+# none is laid, the machine's own or a build. An action builds none: what it declares is the memory and
+# the time of a generation, and the generator is another action's, made once for the fleet.
+sce_codegen_take() {
+    local label="${1:-sce-codegen}"
+    if sce_codegen_use_product; then
+        return 0
+    fi
+    if [[ -n "${BX_ACTION:-}" ]]; then
+        echo "$label: products/sce-codegen holds no build of this tree's pin; the action of that name makes" \
+            "it, and $BX_ACTION names it in its inputs" >&2
+        return 1
+    fi
+    sce_codegen_ensure "$label" || {
+        echo "$label: the sce-codegen of the pinned revision is not available" >&2
+        return 1
+    }
 }

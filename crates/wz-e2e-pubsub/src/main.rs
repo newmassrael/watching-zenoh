@@ -6,6 +6,9 @@
 //! The Put goes out in the first turn that finds the peer's subscriber declared: before that it
 //! would reach nobody, and after it one is enough.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::io;
 use std::process::ExitCode;
 

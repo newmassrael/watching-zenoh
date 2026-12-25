@@ -124,7 +124,7 @@ zenoh-pico's does, and keeps everything else:
 - **What the link owes is still written.** wz's send is a non-blocking ring, so the close's turns
   still write what the ring holds, waiting for room within the close's wait
   (`TxPipeline::close_wait_us`). zenoh-pico's blocking send wrote it before the close. The Close
-  that `close-tells-peers` keeps is still written behind it.
+  that a session tells its peer (`close-tells-peers`) is still written behind it.
 - **The sending half ends behind the last byte**, then the stream is let go of. This is
   zenoh-pico's order: written, shutdown, close.
 - **A stream whose protocol runs in the link itself** (QUIC, `DELIVERS_IN_LINK`) still owes until
@@ -135,7 +135,7 @@ The policy is read per session at its open (`binding = "open"`, `wire = "visible
 to the link as `TxPipeline::close_drains` beside `close_wait_us`, and held by the stream's close
 state where the capability is built (`StreamState::drains`). Without the capability, the field and
 the state are absent and `drains()` is a constant `false`. A build without the capability has only
-off, so a profile that states on is refused by key path, as `close-tells-peers` is. The zenoh-c ABI
+off, so a profile that states on is refused by key path. The zenoh-c ABI
 and the Rust API carry the capability in every build, and their presets open it on.
 
 ### 5.3 What the off image deletes
@@ -196,8 +196,7 @@ turns it red:
   `a_capabilitys_policy_admits_on_only_where_the_build_carries_it` gains its `carries-close-drain`
   leg. `wz-capi-pico` `session`: a session whose policy is on is shaped with
   `close_drains = true`, and one whose policy is off with `false`. A build without the capability
-  is refused `on` by key path, as `close_tells_peers`'s test does (`session.rs` @
-  `.select_close_tells_peers(wz_session_core::policy::CloseTellsPeers::On)`).
+  is refused `on` by key path.
 
 ### 5.5 Where it is declared
 

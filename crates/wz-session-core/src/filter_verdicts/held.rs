@@ -764,8 +764,8 @@ mod tests {
         /// One put, made as a door makes one: whether it reached the face of the peer that
         /// subscribed late, and whether it was sent as it was kept.
         fn put(puts: &HeldPuts<1>, session: &Mutex<bool>) -> (bool, bool) {
-            if let Some(kept) = puts.read(handle(3), false) {
-                return (kept.reached().contains(LATE), true);
+            if let Some((_, reached)) = puts.read(handle(3), false) {
+                return (reached.contains(LATE), true);
             }
             let subscribed = session.lock();
             let mut faces = FaceSlots::none(1);

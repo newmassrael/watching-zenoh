@@ -27,7 +27,7 @@ use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::session_actions::{LinkState, MadeIn, SessionCore, SessionLinkActions};
-use wz_session_core::session_init_params::SessionInitParams;
+use wz_session_core::session_init_params::LentInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
 #[cfg(feature = "key-wire-forms")]
@@ -59,6 +59,8 @@ use crate::reassembly_rx::{
 };
 #[cfg(feature = "group")]
 use crate::session_drive::LinkWait;
+#[cfg(feature = "listen")]
+use crate::session_drive::PortLocator;
 use crate::session_drive::{
     DynLink, LinkBody, LinkReadiness, LinkRecord, MadeHold, PlacedBody, PumpFields,
     SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump, WaitOn,
@@ -508,7 +510,7 @@ pub struct RowLend<'g, T: TransportFaces> {
 #[inline(always)]
 pub unsafe fn kernel_params<'p, T: TransportFaces>(
     session: NonNull<RowSessionOf<T>>,
-) -> ValuePlace<'p, SessionInitParams> {
+) -> ValuePlace<'p, LentInitParams> {
     // SAFETY: the caller's contract; the kernel is a field of the session's place.
     unsafe { SessionCore::params_place(core::ptr::addr_of_mut!((*session.as_ptr()).kernel)) }
 }
@@ -530,7 +532,7 @@ pub unsafe fn kernel_params<'p, T: TransportFaces>(
 unsafe fn write_actions<T: TransportFaces>(
     at: *mut RowSessionOf<T>,
     place: LinkPlaceOf<T>,
-    (params, made_in): (ValueWritten<'_, SessionInitParams>, MadeIn),
+    (params, made_in): (ValueWritten<'_, LentInitParams>, MadeIn),
     clock: LinkTime<T>,
     due: Option<DueLend<DueWordOf<T>>>,
 ) {
@@ -781,7 +783,7 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn place_actions(
         &self,
         sink: PlacedOf<T>,
-        (params, made_in): (ValueWritten<'_, SessionInitParams>, MadeIn),
+        (params, made_in): (ValueWritten<'_, LentInitParams>, MadeIn),
         clock: LinkTime<T>,
         (role, dial_role): (SessionRole, bool),
         row: RowLend<'_, T>,
@@ -1103,6 +1105,15 @@ impl<T: TransportFaces> TransportState<T> {
         self.links.listen(at, endpoint, row, named)
     }
 
+    /// Where each port that listens is reached, as another node is told it
+    /// (`LinkSupervisor::listening`): the end it is bound to with what its endpoint states.
+    #[cfg(feature = "listen")]
+    pub fn port_locators(&self) -> impl Iterator<Item = PortLocator<'_>> + '_ {
+        self.links
+            .listening_rows()
+            .map(|(row, at)| PortLocator::of(at, self.endpoints.listen_text(row)))
+    }
+
     /// End the handshake of the face at `at` that is over, and say why: the Close this end staged
     /// for it, else `loss`, how its session's one record of the end reads
     /// (`LinkSupervisor::end_handshake`). Its task is told to stop, and ends
@@ -1136,7 +1147,7 @@ impl<T: TransportFaces> TransportState<T> {
         calls: &mut K,
         opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
-        params: ValueWritten<'_, SessionInitParams>,
+        params: ValueWritten<'_, LentInitParams>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
         (place, records): (PumpPlace<'p, T>, ValuePlace<'r, K::Dispatch>),
     ) -> Result<PlacedWire<'p, T, K>, TransportRefusal>

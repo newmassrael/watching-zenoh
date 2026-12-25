@@ -99,7 +99,7 @@ fn samples(queue: &RecordQueue, table: &CacheTable, mut each: impl FnMut(SampleR
 fn numbers(queue: &RecordQueue, table: &CacheTable) -> Vec<u32> {
     let mut sns = Vec::new();
     samples(queue, table, |sample| {
-        sns.push(sample.source_info.map_or(u32::MAX, |si| si.sn));
+        sns.push(sample.source_info.map_or(u32::MAX, SourceRef::sn));
     });
     sns
 }
@@ -286,7 +286,10 @@ fn samples_between_a_caches_own_are_moved_for_its_put() {
     let others = |table: &CacheTable| {
         let mut kept = Vec::new();
         samples(&other, table, |sample| {
-            kept.push((sample.source_info.map(|by| by.sn), sample.payload.to_vec()));
+            kept.push((
+                sample.source_info.map(SourceRef::sn),
+                sample.payload.to_vec(),
+            ));
         });
         kept
     };
@@ -417,7 +420,7 @@ fn past_its_depth_a_cache_lets_its_own_oldest_go() {
 }
 
 /// A put stamped with a longer id than it was admitted with is not kept, and its room goes back: a
-/// whole id beside its source's is a granule more, past what rounding leaves. Turned red by a
+/// whole id beside the longest source is past a block its sample fills. Turned red by a
 /// record written past its block.
 #[test]
 fn a_sample_longer_than_its_admission_is_not_kept() {
@@ -425,11 +428,26 @@ fn a_sample_longer_than_its_admission_is_not_kept() {
     let mut table = span.table();
     let queue = RecordQueue::declare(&mut table, 4).expect("a free block");
     let free = table.free_bytes();
-    let body = put(&[1; 2 * GRANULE]);
+    // The longest payload its block has room for, so no byte of it is left by rounding.
+    let payload = [1; 3 * GRANULE];
+    let mut taken = |len: usize| {
+        let reserved = queue
+            .admit(&mut table, &put(&payload[..len]), Overflow::RefuseNew)
+            .expect("room");
+        let taken = free - table.free_bytes();
+        queue.withdraw(&mut table, reserved);
+        taken
+    };
+    let block = taken(2 * GRANULE);
+    let len = (2 * GRANULE..payload.len())
+        .rev()
+        .find(|&len| taken(len) == block)
+        .expect("one length at least");
+    let body = put(&payload[..len]);
     let reserved = queue
         .admit(&mut table, &body, Overflow::RefuseNew)
         .expect("room");
-    let source = SourceInfo::new(&[1; ZID_BYTES], 7, 1);
+    let source = SourceInfo::new(&[1; ZID_BYTES], u32::MAX, u32::MAX);
     let time = TimestampHint::new(5, &[9; ZID_BYTES]).expect("an id");
     queue.keep(&mut table, reserved, &body, Some(source.view()), &time);
     assert_eq!((queue.len(&table), table.free_bytes()), (0, free));
@@ -531,7 +549,7 @@ fn a_record_is_read_back_as_its_sample() {
                                     // SAFETY: the record written above.
                                     unsafe { Record::keys(record) },
                                     (
-                                        source_info.map_or(0, |by| by.sn),
+                                        source_info.map_or(0, SourceRef::sn),
                                         timestamp.map_or(0, |(time, _)| time)
                                     )
                                 );

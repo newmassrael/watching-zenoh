@@ -605,10 +605,10 @@ sources = [
 ]
 issue = '''
 The definition gives the message and when it is sent, not the reason of a close no error causes,
-which is the pinned implementation's. The flag S differs between implementations: the pinned one
-leaves it clear and closes link by link, and zenoh-pico sets it
-(`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `return _z_unicast_send_close(ztu, reason, false);`).
-On a session of one link both end the session.
+which is the pinned implementation's. That one leaves S clear and closes link by link, which ends a
+session of one link as S set does. zenoh-pico ends the link with no Close when its user closes the
+session: nothing calls the function that would send it
+(`vendor/zenoh-pico/src/transport/transport.c` @ `z_result_t _z_transport_close(_z_transport_t *zt, uint8_t reason) { return _z_send_close(zt, reason, false); }`).
 '''
 
 [[requirement]]
@@ -619,7 +619,7 @@ aspect = "procedure"
 binds = "sender"
 text = '''
 What a node took to send on a link before it was asked to close, and did not drop by the
-message's congestion control, it sends before its Close.
+message's congestion control, it sends before its Close, and before it ends the link.
 '''
 sources = [
     '`io/zenoh-transport/src/unicast/universal/transport.rs` @ `p.push_transport_message(msg, Priority::Background);`',
@@ -756,15 +756,20 @@ aspect = "procedure"
 binds = "sender"
 text = '''
 A channel is one reliability and one priority. On each channel the sequence number of a Frame or
-a Fragment is one more than that of the one before it on the same channel, modulo two to the
-power of the agreed resolution.
+a Fragment is one more than that of the one before it on the same channel, and 0 after the
+largest. The agreed resolution gives the largest: 2^7 - 1 for 8 bits, 2^14 - 1 for 16 bits,
+2^28 - 1 for 32 bits and 2^63 - 1 for 64 bits.
 '''
 sources = [
     '`io/zenoh-transport/src/common/seq_num.rs` @ `/// Sequence Number Generator`',
+    '`io/zenoh-transport/src/common/seq_num.rs` @ `const RES_U8: TransportSn = (u8::MAX >> 1) as TransportSn; // 1 byte max when encoded`',
+    '`io/zenoh-transport/src/common/seq_num.rs` @ `const RES_U16: TransportSn = (u16::MAX >> 2) as TransportSn; // 2 bytes max when encoded`',
+    '`io/zenoh-transport/src/common/seq_num.rs` @ `const RES_U32: TransportSn = (u32::MAX >> 4) as TransportSn; // 4 bytes max when encoded`',
+    '`io/zenoh-transport/src/common/seq_num.rs` @ `const RES_U64: TransportSn = (u64::MAX >> 1) as TransportSn; // 9 bytes max when encoded`',
 ]
 issue = '''
-The definition gives the field and its resolution, not the increment; the rule here is the
-pinned implementation's sequence number generator.
+The definition gives the field and its resolution, not the increment nor how many of the
+resolution's numbers are used; both rules here are the pinned implementation's.
 '''
 
 [[requirement]]
@@ -775,8 +780,8 @@ aspect = "procedure"
 binds = "receiver"
 text = '''
 A receiver discards a Frame whose sequence number does not come after the last one it accepted
-on the same channel, where b comes after a when (b - a) modulo the resolution is not zero and is
-less than half the resolution.
+on the same channel, where b comes after a when (b - a) is not zero and is less than half of how
+many sequence numbers the agreed resolution has (B-SN-1), modulo that many.
 '''
 sources = [
     '`io/zenoh-transport/src/common/seq_num.rs` @ `let gap = value.wrapping_sub(self.value) & self.mask;`',
@@ -847,6 +852,24 @@ message.
 sources = [
     '`commons/zenoh-protocol/src/transport/fragment.rs` @ `/// - M: More           If M==1 then other fragments will follow`',
 ]
+
+[[requirement]]
+id = "B-FRAG-5"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "receiver"
+text = '''
+A receiver that misses a Fragment of a message drops the message, the Fragments of it that still
+come included, and the session goes on.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if let Err(e) = guard.defrag.push(sn, payload) {`',
+    '`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`',
+]
+issue = '''
+The definition says nothing of a missing Fragment; the rule here is the pinned implementation's.
+'''
 
 # ---------------------------------------------------------------------------------------------
 # Join (multicast)

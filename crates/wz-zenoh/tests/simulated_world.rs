@@ -23,6 +23,8 @@
 
 #![cfg(feature = "test-support")]
 
+use wz_test_panics as _;
+
 mod from_outside {
     use std::sync::{Arc, Mutex};
 

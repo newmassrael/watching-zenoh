@@ -437,8 +437,8 @@ impl Count {
         Ok(out)
     }
 
-    /// The requests that are not built and hold back a purpose the PICS does not leave out, the
-    /// one that holds back most first.
+    /// The requests no upper tester builds yet that hold back a purpose the PICS does not leave
+    /// out, the one that holds back most first.
     pub fn owed(&self) -> Result<Vec<Owed>, String> {
         let mut out: Vec<Owed> = Vec::new();
         for row in self.standings()? {

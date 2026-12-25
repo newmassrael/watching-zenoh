@@ -553,8 +553,7 @@ fn documented_texts(package: &J, corpus: &Corpus) -> Vec<String> {
             };
             files.extend(
                 corpus
-                    .files()
-                    .iter()
+                    .files_in(&[format!("{prefix}**/*.rs")])
                     .map(|f| f.path())
                     .filter(|p| p.starts_with(&prefix) && p.ends_with(".rs"))
                     .map(str::to_string),

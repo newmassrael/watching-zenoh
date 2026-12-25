@@ -1318,3 +1318,110 @@ decides.
 
 **A refusal that takes the declaration back** (a client's) is found under the take in both forms, and is answered to the
 operation as the plan's write answered it.
+
+## 15. An undeclaration received, its id found without a walk: DRX-14
+
+One cell of the received declarations still costs more instructions than the reference where both name a declared entity
+by its whole key: a liveliness token undeclared, the session that watches the space, many threads, 4,963 against 4,217 (M,
+main `0db17f6ad93`). The steps below take back 799 (E), 53 more than the 746 it is over. Each is one body that goes, and
+none of them makes a second one beside it.
+
+| step | what goes | read on (M) | taken back (E) |
+|---|---|---|---:|
+| ids | the walk of a peer's rows for an id it has just made, or names while it is the newest | `find_id` 62, `bind_place` 144 of a token declared | 15 here, 120 for a token declared |
+| token | the subscriber table's body and the listeners' for a record of a token | `dispatch_declare_record` 187, `dispatch_record_unclaimed` 75 | 150 |
+| chain | the general walk of a chain that holds the one entry the document knows, and the second read of its body | 525 | 425 |
+| record | the second lending of a run of records | `lend_view` 394 to 443 | 70 |
+| pins | the kind asked of each row of a watch | 268 | 78 |
+| detach | the next place and the drop asked of a row that is taken out | `detach` 106, `take_lent_id` 94 | 40 |
+| state | a state of the walk read twice | `walk_read` 105, `take_held` 61 | 21 |
+
+The chain's step leans on the codec runtime and lands with the pin that carries it. The figures of the undeclarations are
+read again on the released profile's form, which also names a retraction by its whole key, before the table is closed.
+
+### 15.1 The ids
+
+A peer's rows of one kind hang on a chain in the order it made them, and to find an id was to walk from the first; a peer
+that numbers its declarations as it makes them names the newest most often, at the far end.
+
+The step as first made put both ends in the head: the last row and the count, the last row's link leading to the first,
+and a bit that says the ids climb. It landed on a count of its instructions and was read after, where it lost (M, one
+thread, twenty link orders, before the run of 15.2):
+
+| flow | before | with the circle |
+|---|---:|---:|
+| a sample on one of 2 keys, gathered | 29,989 | 30,749 |
+| a sample on one of 8 keys, gathered | 30,517 | 31,373 |
+| a sample on one of 14 keys, gathered | 31,587 | 32,311 |
+| `decl/mat`, session 2 | 3,698 | 3,757 |
+| `decl/wat`, session 2 | 3,984 | 4,043 |
+
+To read the first row was to read the last row's link first; a lookup answered the row, its place and the place before it
+through memory; and it kept a frame for the one walk it may call. A lookup of the run took 49 instructions, 8 of them the
+frame, 9 the link of the last row, 12 the place and the three stores (counted from the assembly).
+
+So the circle is gone. The head holds the first row and the count, as before this section, and the run of 15.2 answers
+what the circle was for:
+
+| case | what is read |
+|---|---|
+| an id of the run | the first row and its note |
+| an id past the run, the run being the whole table | the same, and that the last row links to none |
+| any other | the rows past the run, one body of the walk (`walk_past`) |
+| a new row | linked past the run's end, found by counting; past other rows where there are any |
+
+Two lookups ask it: `row_of_id` answers the row alone, and `place_of_id` where it lies, which only taking it out asks.
+Each answers in a register, and neither keeps a frame for the walk. The bit that said the ids climb is deleted: a table
+that is one run knows as much, and no other was measured to need it.
+
+Memory: the head is as large as it was and a row's link is the one it had, so no table grows.
+
+### 15.2 The run
+
+The ids step leaves one walk: an id between the first row and the newest. A sample that names its key by an id looks
+that id up, so a peer that declared N keys and publishes on them in turn walks (N + 1) / 2 rows for a sample. Counted
+from the assembly of the api image, a lookup is 19 instructions for the first row, 2 more for the second on and 11 for
+each row walked.
+
+A peer counts its ids up and a pool hands its slots out in order, so the rows of a table start with a run: each row one
+slot and one id past the row before. The first row's slot notes how many rows follow it so. An id of the run is found by
+counting: its slot is as far past the first row's as its id is past that row's, and no row between is read.
+
+| keys a peer declared | a lookup before (counted) | a lookup by the run (E) |
+|---:|---:|---:|
+| 2 | 25.5 | 20 |
+| 4 | 37 | 20 |
+| 8 | 59 | 20 |
+| 14 | 92.5 | 20 |
+
+| case | what happens |
+|---|---|
+| a row bound one id and one slot past the run, the run being the whole table | the run is one longer |
+| a row bound past a gap, or in a slot another table's row lies before | the run stays, and the walk starts past it |
+| a row of the run taken out | the run ends before it; the first row taken out hands the rest on |
+| a pool that holds no row | its slots are handed out from the first again, so a table filled again is a run again |
+
+The note takes the word a slot map's slot counts its generations in. No handle names a slot of a chain, so a chain
+counts none; a chain's slot is read through a type of its own (`ChainedMark`), which alone reads the word as a run.
+Memory: a slot is as large as it was, and a pool's head keeps the count of slots it touched in the span it had, whose
+bytes are rounded up to sixteen.
+
+What goes: the walk of the rows of a run. The one walk left starts past it, and serves the two lookups and the bind.
+
+### 15.3 The token
+
+A peer's declaration of a liveliness token, or its undeclaration, was handed to the body that keeps the peers' subscribers
+and queryables, which reads it, finds it is of neither kind and answers what it says beside its body; then to the
+listeners on tokens, whether there are any or none.
+
+A token has an arm of its own. What a record says beside its body, an Interest answered, is read there by the one line the
+tables read it by; the listeners are handed the record where one is installed.
+
+| a record of a token | before | after |
+|---|---|---|
+| the tables of subscribers and queryables | asked, and answer nothing of it | not asked |
+| the listeners on tokens, none installed | asked, the key resolved for none | not asked |
+| the listeners on tokens, one installed | told | told |
+| a key past the room, none installed | counted as not told | not counted: nobody was to be told |
+
+Memory: none.

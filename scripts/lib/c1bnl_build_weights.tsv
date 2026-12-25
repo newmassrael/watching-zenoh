@@ -64,7 +64,7 @@ wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 32 wz-capi-c:0bae0
 wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f 69 wz-capi-c:2e002883
 wz-capi-c:session::coop_engine::tests::one_transport:::593af7da 22 wz-capi-c:3f3a1f34
 wz-capi-c:session::coop_engine::tests::puts::a_hub_told_not_to_gossip_introduces_no_one:c42e6fc7 38 wz-capi-c:c9fd47d2
-wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 40 wz-capi-c:fececa9f
+wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target:455fe3e1 40 wz-capi-c:fececa9f
 wz-capi-c:session::coop_engine::tests::tokens::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy:bc14d86a 42 wz-capi-c:c471e0ef
 wz-capi-c:sim_world:::8c5de7a0 35 wz-capi-c:435f313b
 wz-capi-c:time_base:0a17fd74 46 wz-capi-c:cba372aa

@@ -1201,8 +1201,7 @@ impl<S: GossipStore, R: OwedRoom> OwingTable<S, R> {
         }
     }
 
-    /// The dial of the node `zid` ended without reaching it, `last` of its locators still to be
-    /// dialled: the node is owed a dial at those. Whether the table holds locators of the node: a
+    /// The dial of the node `zid` ended, `last` of its locators still to be dialled: the node is owed a dial at those. Whether the table holds locators of the node: a
     /// node named by another holder of the lists is not the table's to name.
     pub fn dial_ended(&mut self, zid: &[u8], last: usize) -> bool {
         let table = &mut self.table;
@@ -1362,6 +1361,12 @@ impl<S: GossipStore> GossipTable<S> {
     /// What the table's bounds refused so far.
     pub fn counts(&self) -> GossipCounts {
         self.counts
+    }
+
+    /// The number of the session's own entry as it now stands: another speaker for the node numbers
+    /// its lists after it.
+    pub fn own_number(&self) -> u64 {
+        self.node(SELF_ROW).map_or(0, |own| own.sn)
     }
 
     /// How many nodes the table holds, the session's own among them.
@@ -1851,7 +1856,9 @@ impl<S: GossipStore> GossipTable<S> {
             let mut after = 0;
             while let Some((stamp, row)) = self.next_changed(kind, after) {
                 after = stamp;
-                self.name_to_dial(row, usize::MAX, owed);
+                if !self.holds_face_to(row) {
+                    self.name_to_dial(row, usize::MAX, owed);
+                }
             }
         }
 
@@ -2081,9 +2088,10 @@ impl<S: GossipStore> GossipTable<S> {
     }
 
     /// Name the node `zid` to dial at the last `last` of its locators, where the dial at the one
-    /// before them ended without reaching it: upstream goes through all of a node's locators
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `for locator in locators {`). Nothing is owed for
-    /// a node the table no longer names to dial, nor where `last` is 0. Whether the table holds
+    /// before them ended: upstream goes through all of a node's locators, those after the one that
+    /// reached it too (`zenoh/src/net/runtime/orchestrator.rs` @ `for locator in locators {`), and
+    /// the session that dials says which of them give a node it holds another link. Nothing is owed
+    /// for a node the table's policy does not dial, nor where `last` is 0. Whether the table holds
     /// locators of the node.
     fn name_rest(&mut self, zid: &[u8], last: usize, owed: &mut Owed<'_>) -> bool {
         let row = Zid::try_from(zid).ok().and_then(|zid| self.row_of(&zid));
@@ -2094,22 +2102,24 @@ impl<S: GossipStore> GossipTable<S> {
         self.node(row).is_some_and(|node| !node.locators.is_empty())
     }
 
+    /// Whether the table holds a face to the node of `row`.
+    fn holds_face_to(&self, row: usize) -> bool {
+        self.node(row).is_some_and(|node| {
+            let mut faces = self.store.faces().iter().flatten();
+            faces.any(|face| face.zid == Some(node.zid))
+        })
+    }
+
     /// Name the node of `row` to dial where upstream's gossip does
     /// (`zenoh/src/net/protocol/gossip.rs` @ `if self.autoconnect.should_autoconnect(zid, whatami) {`):
-    /// not the session itself, nor a node it holds a face to, of a role its policy admits, and
-    /// advertising a locator. It is named at the last `last` of its locators.
+    /// not the session itself, but a node of a role its policy admits that advertises a locator. A
+    /// list names none the session holds a face to (`Self::holds_face_to`). It is named at the last
+    /// `last` of its locators.
     fn name_to_dial(&mut self, row: usize, last: usize, owed: &mut Owed<'_>) {
         let Some(node) = self.node(row) else {
             return;
         };
-        if row == SELF_ROW
-            || self
-                .store
-                .faces()
-                .iter()
-                .flatten()
-                .any(|face| face.zid == Some(node.zid))
-        {
+        if row == SELF_ROW {
             return;
         }
         let Some(whatami) = node.whatami else {

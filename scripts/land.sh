@@ -49,8 +49,10 @@
 #      integrator would make, in a checkout of it: every gate of the hook but one that says there why
 #      it cannot be asked here (gate 0m makes the item's own merges again, some seconds for each whose
 #      generated files are derived, once in this clone),
-#      and one that changes what the generator of out/** reads where no run of the generator took
-#      it: the integrator derives out/**, so an item carries its sources alone;
+#      and one that changes what the generator of out/** reads and the generator refuses: the integrator
+#      derives out/**, so an item carries its sources alone, and the generator is run on that merge
+#      here, once nothing else refuses the item. bx keeps the result and the integrator takes it. Kept,
+#      it is an answer of seconds; not kept, this waits for the run, minutes;
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
 #      (`docs/rounds/pending/`, `round_descriptor.py write`, before step 2, which refuses what the
 #      descriptor alone decides: its keys, empty prose, an impact id holding a comma or
@@ -85,11 +87,11 @@
 # apart from this call (`scripts/lib/queue_forms.py`): items that merge without a conflict may not
 # compile together, and the integrator would say so only when the item's turn comes. A red takes no
 # item out of the queue. A wait for the item it is charged to ends with it, once, in 5; `--status` shows
-# what is known of every item. Most items land before their verdict: `queue_forms.py --watch` waits for
+# what is known of every open item. Most items land before their verdict: `queue_forms.py --watch` waits for
 # a red of any of them, landed or not, for who hands it to the lane it is of.
 #
 # The forms of main itself are compiled by bx after each landing (`[land] after` of bx.toml). What is red
-# there is printed here and in `--status`, with the items that may have broken it, and a main that got no
+# there is printed here and in `--status`, as one table with a line for each cause, and a main that got no
 # answer is printed as red (`scripts/lib/postsubmit_forms.py --show`).
 #
 # It never pushes `main`, and it passes nothing that turns a hook off.
@@ -102,7 +104,8 @@
 # and the queue and judge a tree the queue has not merged yet
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
-# the hook's gates on the first of them, and builds and tests nothing. It answers or nothing is submitted: a
+# the hook's gates on the first of them, and builds and tests nothing but what the generator of 2 is made
+# of. It answers or nothing is submitted: a
 # gate that could not judge the item, or has not ended in `ENDS_SECS`, ends it in 2. The round's check reads the store and the
 # upstream checkout of the author's tree and is the one judgment made twice; the integrator's, on
 # the candidate, decides (docs/design/land-submit-side.md, 3). It builds nothing here: a gate binary
@@ -217,8 +220,8 @@ if [[ -z "$bx_bin" ]]; then
     echo "land: no bx on PATH or at ~/.local/bin/bx; the landing queue is reached through it" >&2
     exit 2
 fi
-# queue_judge: queue_forms.py in the worktree the judge of the queue's tip runs in (`queue_forms.COPIES`), which wrote
-# what is known and which no session moves to another commit; this tree's before it made that worktree.
+# queue_judge: queue_forms.py in the worktree the judge of the queue's tip runs in (`queue_forms.COPY`), which wrote
+# what a wait reads and which no session moves to another commit; this tree's before it made that worktree.
 queue_judge() {
     local copy
     copy="$(git rev-parse --path-format=absolute --git-common-dir)/../.claude/worktrees/queue-forms"
@@ -229,9 +232,10 @@ say_main_forms() {
     python3 -I -B scripts/lib/postsubmit_forms.py --show
 }
 if [[ $status -eq 1 ]]; then
-    "$bx_bin" --land-queue
+    # bx says each red unit of main in a line of its own and names every unit and item of a turn; the table after it
+    # holds the reds by cause.
+    "$bx_bin" --land-queue | sed -E -e '/^  red after a landing: /d' -e 's/^(.{300}).+$/\1 .../'
     status_rc=0
-    python3 -I -B "$(queue_judge)" --show || status_rc=$?
     say_main_forms || status_rc=$?
     exit "$status_rc"
 fi

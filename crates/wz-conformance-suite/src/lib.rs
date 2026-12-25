@@ -26,6 +26,9 @@
 //! each cited source still says what the requirement claims is the upstream citation gate's
 //! (each source is an anchor it resolves at the pin), so this crate checks only the form.
 //!
+//! [`suite_revision()`] names the content of the suite's files, by which a verdict says which suite
+//! it is of.
+//!
 //! [`answer()`] reads a wz build's PICS from its conformance statement, the way the test system's
 //! first exchange with an upper tester will: the statement names capabilities, limits, policies
 //! and protocol facts, and `conformance/suite/answers/wz.toml` says which of them answers which
@@ -35,6 +38,9 @@
 //! wz's crate of zenoh's Rust API states its build by the features it is built with
 //! ([`Statement::of_rust_build`]), and is answered by rows of the same file.
 //!
+//! What verdict each library is expected to have of each test case is [`expected`], and which test
+//! case asks each sentence of the requirements, or why none does, is [`coverage`].
+//!
 //! What each upper tester answers to each request is `upper-testers.toml`, and [`upper`] counts
 //! from it which test case can run above which library.
 //!
@@ -42,13 +48,19 @@
 //! the PICS in a [`CitedAnswers`] file instead: each answer cites, by anchor, the upstream source
 //! that shows it, and [`check_cited_answers()`] holds the file to the proforma.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod ac;
 mod answer;
 pub mod ats;
 mod check;
+pub mod coverage;
 pub mod documents;
+pub mod expected;
 pub mod names;
 pub mod programs;
+mod revision;
 mod selection;
 pub mod structure;
 pub mod tmp_codec;
@@ -64,6 +76,7 @@ pub use answer::{
     FACTS_PIN,
 };
 pub use check::{check, check_answers, check_cited_answers};
+pub use revision::suite_revision;
 pub use selection::Selection;
 
 /// The requirement files of the list, by their path under `conformance/suite/`.

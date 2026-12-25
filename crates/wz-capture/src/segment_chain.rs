@@ -184,6 +184,11 @@ impl JudgedSegments {
     }
 }
 
+/// Whether the ranges of a message still missing say its front is.
+pub(crate) fn front_is_missing(missing: &[(u64, u64)]) -> bool {
+    missing.first().is_some_and(|(from, _)| *from == 0)
+}
+
 /// The pieces the field walker joins, and how far it has joined each list.
 ///
 /// A piece's verdict is a fact about the pieces of its stream before it, so a

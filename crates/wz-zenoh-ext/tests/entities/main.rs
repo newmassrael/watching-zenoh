@@ -23,6 +23,8 @@
 
 #![cfg(feature = "unstable")]
 
+use wz_test_panics as _;
+
 mod advanced_publisher;
 mod advanced_subscriber;
 mod group;

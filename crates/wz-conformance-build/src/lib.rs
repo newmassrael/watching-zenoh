@@ -58,6 +58,9 @@
 //! the vectors are never a copy that could lag the declaration, and reproduces each through
 //! [`of_build`], from the same features and environment a build script would see.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::env;
 use std::fmt::Write as _;
 use std::fs;

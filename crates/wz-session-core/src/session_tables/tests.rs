@@ -5634,6 +5634,50 @@ fn small_rows() -> TableRows {
     }
 }
 
+/// An entity declared with the declaration of its own key keeps that declaration's key, whether the
+/// caller hands it the hold it took or the row takes one of its own, and lets go of it as it goes; one
+/// whose stated declaration is of another text keeps its own text. With room for two blocks. Turned
+/// red by a row that takes the stated declaration's key without reading it, or a holder of the block
+/// that is not counted or not given back.
+#[test]
+fn an_entitys_row_keeps_the_key_of_its_own_declaration() {
+    let block = |text: &str| crate::key_arena::block_bytes(text.len()).expect("short");
+    let room = block("demo/kept") + block("demo/other");
+    let (mut tables, keys) = placed::<Calls>(&small_rows(), room);
+    let declared = tables.declare_keyexpr("demo/kept").unwrap();
+    for own in [
+        OwnDeclaration::handed(tables.declare_keyexpr("demo/kept").unwrap()),
+        OwnDeclaration::held(declared.handle),
+    ] {
+        let form = KeyForm {
+            prefix: Some(declared.handle),
+            ..KeyForm::default()
+        }
+        .owning(Some(own));
+        let same = tables
+            .declare_subscriber("demo/kept", Locality::Any, form, 1)
+            .unwrap();
+        let read = |tables: &SessionTables<Calls, Region>, handle| {
+            tables.subscribers().get(handle).unwrap().key().as_str() == "demo/kept"
+        };
+        assert!(read(&tables, same.handle));
+        assert_eq!(keys.counts().used, block("demo/kept"), "one block");
+        let form = KeyForm::default().owning(Some(OwnDeclaration::held(declared.handle)));
+        let other = tables
+            .declare_subscriber("demo/other", Locality::Any, form, 2)
+            .unwrap();
+        assert!(!read(&tables, other.handle), "its own text");
+        assert_eq!(keys.counts().used, room);
+        drop(tables.undeclare_subscriber(other.handle).unwrap());
+        drop(tables.undeclare_subscriber(same.handle).unwrap());
+        assert_eq!(keys.counts().used, block("demo/kept"), "the declaration's");
+    }
+    assert!(tables
+        .let_go_of_keyexpr(declared.handle, KeyGoes::WithRow)
+        .is_some());
+    assert_eq!(keys.counts().used, 0, "no holder is left");
+}
+
 /// A declaration of a text the session keeps is found by the key the text is kept as, and takes no
 /// room of the key arena: with room for one block, the key is declared, held again, and declared
 /// apart under an id of its own, all holding that block. Another key is refused past the table's
@@ -16124,6 +16168,8 @@ fn own_stated(
         retracts,
         announced: false,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 
@@ -16408,6 +16454,8 @@ fn a_key_is_named_by_the_declaration_its_statement_says() {
         retracts: false,
         announced,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     };
     assert_eq!(given_stated(of(5)).named("demo/a"), of(5), "stated");
     assert_eq!(held(true, 4).named("demo/a"), of(3), "held, a prefix");
@@ -16750,6 +16798,41 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
         Some(false),
         "held back, it goes with nothing to retract"
     );
+}
+
+/// The loan of a declared key names the owner its declaration states, a listener's and a filter's
+/// alike, beside the text the core lent; one that states none leaves the word zero. Turned red by
+/// a kind whose declaration writes no owner, or one written over another of the loan's words
+/// (`KeyLoan::own`).
+#[test]
+fn a_loan_names_the_owner_its_declaration_states() {
+    use std::borrow::ToOwned;
+    let mut tables = of_build::<Calls>();
+    let engine = 0u64;
+    let owner = core::ptr::from_ref(&engine).cast::<()>();
+    let mut lent = |key, owner, entity| {
+        let ask = Asked {
+            key,
+            stated: own_key::KeyStated {
+                owner,
+                ..own_stated(own_key::OwnPrefix::Whole, None, false)
+            },
+            links: None,
+        };
+        let loan = declare_in(&mut tables, ask, entity)
+            .expect("a row with room")
+            .entity
+            .loan;
+        // SAFETY: the loan lies in the row just declared, which stands.
+        unsafe { (KeyLoan::lent_text(loan).to_owned(), loan.as_ref()[3]) }
+    };
+    let filter = lent("demo/filter", owner, numbered());
+    assert_eq!(filter, ("demo/filter".to_owned(), owner.addr()));
+    let token = Entity::Listener(ListenerAsk::token(()));
+    let listener = lent("demo/token", owner, token);
+    assert_eq!(listener, ("demo/token".to_owned(), owner.addr()));
+    let unstated = lent("demo/unstated", core::ptr::null(), numbered());
+    assert_eq!(unstated, ("demo/unstated".to_owned(), 0), "CONTROL");
 }
 
 /// One take declares the key and the row: the row is written with the step's own declaration and

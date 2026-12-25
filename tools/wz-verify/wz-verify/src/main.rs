@@ -56,7 +56,6 @@ use gate::{default_args, traced_main, Context, Gate, Origin, Report};
 use kept::KeptReports;
 use wz_corpus::readings::Readings;
 use wz_corpus::records::Records;
-use wz_corpus::Read;
 
 const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
        wz-verify [--root DIR] run <gate>...
@@ -141,7 +140,8 @@ fn cli(args: Vec<String>) -> u8 {
         ));
     }
     let readings = readings();
-    let cx = Context::new(root).keeping(readings.clone());
+    let of_files = code().and_then(counts::OfFiles::of_this_machine);
+    let cx = Context::new(root).keeping(readings.clone(), of_files.map(Arc::new));
     let code = answer(&cx, &command, &rest);
     if let Some(readings) = readings {
         readings.keep();
@@ -263,13 +263,7 @@ fn trace(cx: &Context, args: &[String]) -> u8 {
     let (report, reads) = traced_main(gate, cx, argv);
     let mut out = String::new();
     for read in &reads {
-        let (kind, what) = match read {
-            Read::Path(path) => ("path", path),
-            Read::Listing(dir) => ("listing", dir),
-            Read::Graph(dir) => ("graph", dir),
-            Read::Env(name) => ("env", name),
-            Read::Outside(what) => ("outside", what),
-        };
+        let (kind, what) = read.named();
         out.push_str(&format!("{kind} {what}\n"));
     }
     let _ = std::io::stdout().lock().write_all(out.as_bytes());

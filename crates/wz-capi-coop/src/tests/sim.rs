@@ -540,6 +540,9 @@ struct NetState {
     /// How often a link waited on its own stream for its peer's input, which an engine's waits,
     /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
     stream_waits: usize,
+    /// Whether a stream ends as a host's TCP ends it (`Sim::close_as_tcp`).
+    #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+    closes_as_tcp: bool,
     /// How often a stream was read, whether or not anything waited on it (`Sim::stream_reads`).
     stream_reads: usize,
     /// The stream ends whose next write reaches the other end only in the bytes beside each,
@@ -1163,6 +1166,15 @@ impl NetState {
         if let Some(end) = self.streams.get_mut(&id) {
             end.shut = true;
         }
+        #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+        if self.closes_as_tcp {
+            let other = self.streams.get(&id).map(|end| end.other);
+            if let Some(other) = other.and_then(|other| self.streams.get_mut(&other)) {
+                other.ended = true;
+                self.moves += 1;
+            }
+            return;
+        }
         self.end_stream(id);
     }
 
@@ -1178,6 +1190,18 @@ impl NetState {
 
     /// Let go of the stream end `id`: its stream is ended, and the address it held is free.
     fn release_stream(&mut self, id: usize) {
+        #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+        if self.closes_as_tcp {
+            let unread = self
+                .streams
+                .get(&id)
+                .filter(|end| !end.inbox.is_empty())
+                .map(|end| end.other);
+            if let Some(end) = unread.and_then(|other| self.streams.get_mut(&other)) {
+                end.inbox.clear();
+            }
+            self.reset.extend(unread);
+        }
         self.end_stream(id);
         self.streams.remove(&id);
         self.stream_claims.remove(&id);
@@ -1834,7 +1858,8 @@ pub(super) fn room_again(peer: SocketAddr) {
         feature = "threads",
         feature = "model",
         not(wz_told_at_once)
-    )
+    ),
+    all(feature = "router", feature = "liveliness", feature = "model")
 ))]
 pub(super) fn recorded_beside() -> Vec<Vec<u8>> {
     WORLD.with(World::net).state().recorded_streams()
@@ -3881,9 +3906,39 @@ impl Sim {
     /// The session `config` makes on the simulated network with none of its links opened, as the
     /// ABI makes one it holds back to the program's start (`Session::hold_links_to_start`).
     pub(super) fn assembled(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.assembled_under(config, policy)
+    }
+
+    /// [`Self::assembled`] under `policy`, the snapshot of the session's policies a test selected.
+    pub(super) fn assembled_under(
+        &self,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
+        self.assembled_over(self.links(), config, policy)
+    }
+
+    /// [`Self::assembled`] over the IP links the engine's own stack makes on the world's sockets,
+    /// which lie where the session's memory gives them a place.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn assembled_ip(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.assembled_over(self.ip_links(SESSION_HOST), config, policy)
+    }
+
+    /// The session `config` makes over `links` under `policy`, none of its links opened.
+    fn assembled_over<L>(
+        &self,
+        links: L,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<Session<L, SetClock>>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
         opening(&config);
         use crate::open_source::OpenSource;
-        let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
@@ -3891,7 +3946,7 @@ impl Sim {
         let engine = config
             .open_with(|input| {
                 Session::assemble(
-                    self.links(),
+                    links,
                     self.clock(),
                     self.entropy(),
                     input,
@@ -4474,10 +4529,23 @@ impl Sim {
         group: SocketAddr,
         answer: Option<(u8, SocketAddr)>,
     ) -> HelloResponder {
+        self.hello_responder_naming(
+            group,
+            answer.map(|(zid, at)| (zid, vec![format!("udp/{at}")])),
+        )
+    }
+
+    /// [`Self::hello_responder`], whose Hello names each of the locators given with the zid.
+    #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+    pub(super) fn hello_responder_naming(
+        &self,
+        group: SocketAddr,
+        answer: Option<(u8, Vec<String>)>,
+    ) -> HelloResponder {
         let socket = SimUdpSocket::bind(group).expect("nothing else holds the group's address");
         let inner = Rc::new(ResponderInner {
             socket,
-            hello: answer.map(|(zid, at)| hello_of(zid, format!("udp/{at}"))),
+            hello: answer.map(|(zid, locators)| hello_of(zid, locators)),
             scouts: Cell::new(0),
             last_scout: RefCell::new(Vec::new()),
             net: self.net.clone(),
@@ -4823,6 +4891,20 @@ impl Sim {
             end.inbox.extend(bytes);
             net.moves += 1;
         }
+    }
+
+    /// From now on a shutdown of a stream's end ends what that end sends and leaves it to read its
+    /// peer to the peer's own end, and an end let go of with bytes unread resets the stream, its
+    /// peer losing what it had not read, as a host's TCP does (RFC 9293 3.6, RFC 1122 4.2.2.13).
+    #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+    pub(super) fn close_as_tcp(&self) {
+        self.net.state().closes_as_tcp = true;
+    }
+
+    /// How many ends of streams the world's hosts hold.
+    #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+    pub(super) fn stream_ends(&self) -> usize {
+        self.net.state().streams.len()
     }
 
     /// From now on keep what each stream end of `host` writes, stream by stream
@@ -5785,11 +5867,14 @@ impl Sim {
 
     /// How often a link of the world waited for its own peer's input: each such wait leaves every
     /// other link its thread reads unread.
-    #[cfg(all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
+    #[cfg(any(
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        ),
+        all(feature = "listen", feature = "push", not(feature = "threads"))
     ))]
     pub(super) fn waits_on_one_stream(&self) -> usize {
         self.net.state().stream_waits
@@ -6823,12 +6908,12 @@ impl ResponderInner {
     }
 }
 
-/// The Hello of a router that is the node `zid` (four bytes of it) naming `locator`, as a node's
+/// The Hello of a router that is the node `zid` (four bytes of it) naming `locators`, as a node's
 /// scouting answers a Scout with it.
 #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
-fn hello_of(zid: u8, locator: String) -> Vec<u8> {
+fn hello_of(zid: u8, locators: Vec<String>) -> Vec<u8> {
     use wz_session_core::scout_responder::{hello_datagram, ResponderIdentity};
-    let identity = ResponderIdentity::try_new(WhatAmI::Router, vec![zid; 4], vec![locator])
+    let identity = ResponderIdentity::try_new(WhatAmI::Router, vec![zid; 4], locators)
         .expect("a zid of four bytes is a node's");
     hello_datagram(&identity).expect("a zid of four bytes fits the Hello")
 }

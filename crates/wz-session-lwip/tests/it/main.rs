@@ -10,4 +10,6 @@
 //! features a file requires) stay in `tests/`. A file that required features carries them as an
 //! inner `cfg` attribute at its top. See `scripts/lib/merge_tests.py`.
 
+use wz_test_panics as _;
+
 mod files;
