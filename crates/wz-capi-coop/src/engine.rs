@@ -3809,7 +3809,7 @@ pub(crate) struct Takes {
     #[cfg(feature = "group")]
     pub(crate) group_looks: core::sync::atomic::AtomicUsize,
     /// The sends on a face of a put a take kept, written from the head its publisher's plain way
-    /// made (`send_kept_on`).
+    /// made (`Leg::send_to`).
     #[cfg(feature = "push")]
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
@@ -6329,10 +6329,9 @@ struct LegSent {
 
 #[cfg(wz_send_legs)]
 impl LegSent {
-    /// A send that asked for no head of a plan: a get's, and one sent as a descriptor of shared
-    /// memory, and one sent under what its link promised.
+    /// A send that asked for no head of a plan.
     #[cfg(any(
-        all(feature = "push", feature = "transport-shm"),
+        feature = "push",
         wz_promises,
         wz_request_passes,
         wz_request_after_take,

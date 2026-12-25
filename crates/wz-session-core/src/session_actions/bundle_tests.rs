@@ -16132,6 +16132,59 @@ mod room_ask {
         assert_eq!(link.sent().len(), 2, "the rest of the chain");
     }
 
+    /// A put tried on a link whose pool has a slot and whose stack has no room now is sent as the
+    /// caller's own, which waits for that room. Turned red by the probe's want of room answered
+    /// though a slot could be claimed, which leaves the put unsent.
+    #[test]
+    fn a_try_whose_link_has_a_slot_waits_for_the_stacks_room() {
+        let mut link = RoomLink::new(false);
+        Arc::get_mut(&mut link).expect("held once").frees_on_wait = true;
+        let actions = session(&link);
+        let meta = crate::metadata::PushMetadata::default();
+        let parts = super::super::PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: crate::byte_run::RunRef::of(b"v"),
+            meta: &meta,
+        };
+        assert_eq!(
+            actions.try_send_push_qos(key(), parts, SEND),
+            Some(Ok(super::super::Probed::Sent))
+        );
+        assert_eq!(link.sent().len(), 1, "it left");
+        let asked = link.asked();
+        assert_eq!(asked.first(), Some(&0), "tried first: {asked:?}");
+        assert!(asked.iter().any(|wait| *wait > 0), "then waited: {asked:?}");
+    }
+
+    /// A chain a pass of a put meets is sent in the same call, as the caller's own send; the CONTROL
+    /// is an offer of the same put, which begins none. Turned red by a pass that answers the chain,
+    /// which its sender reads as a put that left.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_chain_a_pass_meets_is_sent_in_its_call() {
+        use super::super::{EgressAsk, Probed, PushAsk};
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        let (budget, _) = actions
+            .negotiated_tx_limits_for(Reliability::Reliable)
+            .expect("the limits are settled at establishment");
+        let value = alloc::vec![7u8; budget.saturating_mul(4)];
+        let meta = crate::metadata::PushMetadata::default();
+        let sent = |how| {
+            let parts = super::super::PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(&value),
+                meta: &meta,
+            };
+            actions.send_put(key(), parts, SEND, how)
+        };
+        let offered = sent(PushAsk::Offer(EgressAsk::Admission));
+        assert_eq!(offered, Some(Ok(Probed::Chain)), "CONTROL: an offer");
+        assert!(link.sent().is_empty(), "CONTROL: nothing left");
+        assert_eq!(sent(PushAsk::Pass), Some(Ok(Probed::Sent)));
+        assert!(link.sent().len() >= 4, "the chain: {}", link.sent().len());
+    }
+
     /// A chain of fragments longer than its lane holds is sent on a session that tries as on one
     /// that waits: a send that may not wait cannot send one however much room the link has.
     /// Turned red by the probe's `Dispatched::Chain` answered as a send that left (nothing
