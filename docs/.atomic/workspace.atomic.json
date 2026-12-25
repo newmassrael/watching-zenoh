@@ -8534,6 +8534,71 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 7682": {
+      "decision_summary": "The table of red forms told the shipped library's red by \"could not compile wz-session-core (lib) due to 1 previous error\". That is cargo's word that there was an error and not which one. The error itself, error[E0080] at a file and line, stood above it in the output, and was found by building the form again.\n\nA form that is one cargo command is run by shape_runner.py, which says the first error again as its last line, because bx carries only the last lines of a unit in its results. The shipped library's form runs pico_windows_package.py instead, which handed cargo's output on and said no such line, so the reader was left with the last lines, where cargo's summary is.\n\nThe packager now reads cargo's output as it hands it on, and ends a failed check with the same last line, the first error and its place. The reader and the packager take the first error by one function, in first_error.py, which takes cargo's and rustc's summary lines only where a build says no other error.",
+      "changes_bullets": [
+        "scripts/lib/first_error.py is the one reading of a build's first error and its place, taken out of leg_forms.py",
+        "pico_windows_package.py --type-check-shipped ends a failed check with the line leg_forms.py reads a form's red from",
+        "bx.toml names first_error.py and shape_runner.py among the inputs of wz-config-write, whose program imports them"
+      ],
+      "verification_bullets": [
+        "first_error.py --selftest passes 7 cases: a summary line before or after the error, an output with the summary alone, and one without an error",
+        "pico_windows_package.py --selftest has a check that fails with an error, its place and cargo's summary, and is told by the first",
+        "The selftests of leg_forms.py and queue_forms.py exit 0, and land_preflight.py --tip exits 0 with every gate judged",
+        "Not run: --type-check-shipped itself over a red tree, and Layer C0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The reds of the shipped library already in the record keep the words they were told in until the forms are judged again"
+      ]
+    },
+    "Round 7683": {
+      "decision_summary": "A policy stated in a config is judged by its own row, in place. The door that states one policy used to copy the policies the config held, compose every policy again with the profile and the build under them, and put the copy back on success. The set of policies now answers for the one row whether what the resolution selects would hold, and keeps the bytes only when it does, so a refusal leaves the config as it was with nothing to put back. A profile still composes, as it moves every row.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/policy_document.rs, policy_binding.rs: a set admits one policy by the bytes of its name and value",
+        "crates/wz-capi-pico/src/config_policy.rs: the policy door states through it; the copy of the document and its composition are gone from that door",
+        "docs/size/steps/reloc-free.md, deploy/size-steps: the design and the sizes of the step"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico in the rich form, the config_policy, device_requires and session tests: 170 passed, 3 ignored",
+        "wz-session-core, the policy_document and policy_binding tests: 107 passed",
+        "a refused policy leaves the config byte for byte as it was; without the check of a build-bound row, and without the profile put back, a test fails",
+        "clippy with warnings denied of the crates touched and of wz-capi-c: passes",
+        "the four judged images against their merge base: flash and static RAM unchanged",
+        "the instructions of the door are not measured yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "measure the policy door's instructions at the opening of a second session"
+      ]
+    },
+    "Round 7684": {
+      "decision_summary": "The pico library compiles for 32-bit targets again. What a link's row holds of a peer's reply is no larger than what it holds of a query, on 32 and on 64 bits. The build's assertion now measures the whole of what is left in the row, and not the reply's part of it alone.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/network_message.rs: a body holds its timestamp's time by halves and needs no word for an encoding it has not; its accessors answer both as before",
+        "crates/wz-session-core/src/driver_loop.rs: a left Request's being kept is its tag, and the assertion measures the left record whole",
+        "the row's room was 8 bytes larger on 64 bits since the step before, which section 9.14 denies; it is back to what it was"
+      ],
+      "verification_bullets": [
+        "the tip is 7056f5263f6 over main 510842cba9a",
+        "the coordinator ran the shipped type check of linux-x86-glibc and windows-x86-msvc at that commit, rc 0 for both",
+        "cargo check of the wz-session-core library in the lend-only form, rc 0 for i686-unknown-linux-gnu and i686-pc-windows-msvc",
+        "sizes read by the compiler, RequestAsk and ReplyAsk: 80 and 84 on 32-bit Linux before, 80 and 88 on 32-bit Windows; 80 and 80 on both after, 152 and 144 on 64 bits",
+        "the left record whole: 120 and 128 before on the two, 116 and 120 after, as a query alone takes; on 64 bits 208 after",
+        "wz-session-core tests by name filter: 604 passed with all features; the lend-only form passed, rc 0",
+        "not measured: the size of the images; not run: clippy, the tests of wz-capi-coop, the static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Section 9.14 of docs/size/steps/session2-stack.md says the row's room did not grow in the step before; the next commit there corrects it."
+      ]
     }
   },
   "inventory_entries": {
