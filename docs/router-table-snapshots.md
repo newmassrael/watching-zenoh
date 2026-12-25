@@ -218,7 +218,9 @@ running), every write took the bound and a little more: 290 to 292 declarations 
 lock is never without a reader, a writer gets in only when it has waited `TABLES_WRITER_FIRST_AFTER` (10 ms)
 and the readers after it queue behind it, and the work of the write itself is the tens of microseconds above
 10,000. Under A on a busy router a write therefore costs the bound, about a hundred writes a second from one
-writer, whatever the write is. Section 6.6 reads the same figures again over links that keep no frames.
+writer, whatever the write is. Section 6.6 reads the same figures again over links that keep no frames. A window
+of the instruments is now an amount of work, the Puts one publisher routes (`PUTS_EACH`), and no time: a
+later reading compares with these by the second, not by the window.
 
 ### 6.2 The phase 5 reading (round 4316)
 

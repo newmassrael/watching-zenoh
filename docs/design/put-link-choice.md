@@ -1068,3 +1068,13 @@ put lies in the frame of the call that sends it, made there of its head, its pay
 (`HeadPut::of`, `HeadPut::saying`, `KeptPut::of`), so nothing is handed to a body that calls its sender
 back (LC-K3). **RAM:**
 one byte a face for its link's slot, in room the row's alignment leaves, in a build with `link-sets` alone.
+
+**What a pair's count costs a put (LC-K6).** A key expression's declaration and the message made on it
+leave in one frame, and a frame lost loses both. The sender said so in a word of its own beside the
+message, which every put then moved to its place, stored there and read back: six instructions a put,
+for a message that is never a put. The word is one of three a message can be to its frame, and no
+message is two of them: alone, a reply its link's read holds, or a pair. So it is said in the byte that
+already went to the place for the reply (`Rides`), and the place asks it of the message in hand and
+keeps nothing of it. What this deletes: `OutboundMessage::pair`, `PushOn::pair`, `PlaceMessage::pair`,
+`BatchLoss::pair` with `BatchLoss::adds`, and the bound on a count of messages that no batch can
+reach. RAM: the place's record is one byte less where the count is built, before its alignment.

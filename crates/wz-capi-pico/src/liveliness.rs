@@ -218,7 +218,7 @@ pub(crate) static TOKEN: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_liveliness_token_t>(),
     declare: crate::door::Declare::Entity(TOKEN_FACTS),
-    background: false,
+    needs_block: true,
 };
 
 // A token's block holds its handle, whose one release both `z_liveliness_undeclare_token` and the
@@ -341,23 +341,15 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
     }
 }
 
-/// The liveliness subscriber door's row.
+/// The liveliness subscriber door's row. A null block asks for the background form, as zenoh-pico
+/// reads it (`vendor/zenoh-pico/src/api/liveliness.c` @ `if (sub != NULL) {`): no handle undeclares
+/// it, and the row keeps the closure until the session's close lets it go.
 pub(crate) static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
     declare: crate::door::Declare::Entity(LIVELINESS_SUBSCRIBER_FACTS),
-    background: false,
+    needs_block: false,
 };
-
-/// The background liveliness subscriber door's row: no handle will undeclare it, and the row keeps
-/// the closure until the session's close lets it go.
-pub(crate) static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow =
-    crate::door::DeclareRow {
-        takes_closure: true,
-        out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-        declare: crate::door::Declare::Entity(LIVELINESS_SUBSCRIBER_FACTS),
-        background: true,
-    };
 
 /// The liveliness subscriber's order: the moved sample closure adopted into the row's sink, which
 /// lets a background subscriber's session hold go after the closure, and whether the tokens
@@ -625,15 +617,7 @@ pub unsafe extern "C" fn z_liveliness_declare_background_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut z_liveliness_subscriber_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &BACKGROUND_LIVELINESS_SUBSCRIBER,
-        LIVELINESS_SUBSCRIBER_MOVES,
-        zs,
-        core::ptr::null_mut(),
-        keyexpr,
-        callback.cast(),
-        options.cast_const().cast(),
-    )
+    z_liveliness_declare_subscriber(zs, core::ptr::null_mut(), keyexpr, callback, options)
 }
 
 #[cfg(test)]
