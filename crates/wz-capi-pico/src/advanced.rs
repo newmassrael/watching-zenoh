@@ -643,6 +643,18 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
     })
 }
 
+/// The encoding moved in the plain options inside `options`, taken, so the program's slot is empty
+/// whatever the declaration answers; `None` for null options and for none.
+///
+/// # Safety
+/// `options` is null or valid advanced publisher options.
+pub(crate) unsafe fn moved_publisher_encoding(
+    options: *const ze_advanced_publisher_options_t,
+) -> Option<crate::encoding::OwnedEncoding> {
+    let options = options.as_ref()?;
+    crate::encoding::take_moved_encoding(options.publisher_options.encoding)
+}
+
 /// The body of every door that declares an advanced publisher: pico's, and the one whose cache
 /// keeps its samples in bytes the program lends (`storage`, given back on every refusal and once
 /// the publisher is undeclared; refused with `Z_EINVAL` when the options ask for no cache).
@@ -660,6 +672,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
     #[cfg(feature = "link-history-gate")] link_history: Option<core::num::NonZeroU32>,
 ) -> ZResult {
     {
+        let encoding = moved_publisher_encoding(options);
         if pub_.is_null() {
             return Z_ERR_NULL;
         }
@@ -693,16 +706,11 @@ pub(crate) unsafe fn declare_advanced_publisher(
         };
         // What the publisher inside is declared with: the embedded plain
         // options, read by the one function that reads them for a plain
-        // publisher, and consumed at the point pico's `z_declare_publisher`
-        // consumes them.
-        let (inner, encoding) = if options.is_null() {
-            (core::ptr::null(), None)
+        // publisher, and the encoding taken from them.
+        let inner = if options.is_null() {
+            core::ptr::null()
         } else {
-            let inner = &(*options).publisher_options;
-            (
-                core::ptr::from_ref(inner),
-                crate::encoding::take_moved_encoding(inner.encoding),
-            )
+            core::ptr::from_ref(&(*options).publisher_options)
         };
         let declared = (inner, encoding);
         // The publisher lies in a place of its session's, taken before anything is declared, so a
@@ -6324,5 +6332,63 @@ mod last_holder_tests {
             unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
         assert_eq!(code, Z_OK);
         assert!(publisher.handle.is_null(), "the block is null");
+    }
+
+    /// The encoding moved in the plain options inside a publisher's is taken on every refusal: no
+    /// handle to write, no session, and the lending door's own options refused. Turned red by an
+    /// encoding taken once the session is read, or by the lending door's refusal returning first.
+    #[test]
+    fn a_refused_advanced_publisher_takes_its_moved_encoding() {
+        use crate::encoding::{z_encoding_from_str, z_owned_encoding_t};
+
+        let refused = |declare: &dyn Fn(*const ze_advanced_publisher_options_t) -> ZResult| {
+            let mut encoding = z_owned_encoding_t::null_value();
+            // SAFETY: a live encoding block and a NUL-terminated text.
+            let made = unsafe { z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()) };
+            assert_eq!(made, Z_OK);
+            assert!(!encoding.handle.is_null(), "CONTROL: it holds a value");
+            // SAFETY: a zeroed options value the default writes over.
+            let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+            // SAFETY: a live options value.
+            unsafe { ze_advanced_publisher_options_default(&mut options) };
+            options.publisher_options.encoding = core::ptr::from_mut(&mut encoding).cast();
+            let code = declare(&options);
+            assert!(encoding.handle.is_null(), "taken by the refusal {code}");
+            code
+        };
+        // SAFETY: a null session, handle and key; live options.
+        let no_handle = refused(&|options| unsafe {
+            ze_declare_advanced_publisher(
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+                options,
+            )
+        });
+        assert_eq!(no_handle, Z_ERR_NULL);
+        // SAFETY: a null session and key; a handle of this frame and live options.
+        let no_session = refused(&|options| unsafe {
+            let mut out: ze_owned_advanced_publisher_t = core::mem::zeroed();
+            ze_declare_advanced_publisher(core::ptr::null(), &mut out, core::ptr::null(), options)
+        });
+        assert_ne!(no_session, Z_OK);
+        #[cfg(feature = "advanced-lent-storage")]
+        {
+            // SAFETY: as above; the lending options state a size short of their struct.
+            let unsized_ = refused(&|options| unsafe {
+                let mut out: ze_owned_advanced_publisher_t = core::mem::zeroed();
+                let mut ext: crate::history_storage::zext_advanced_publisher_options_t =
+                    core::mem::zeroed();
+                ext.struct_size = 1;
+                crate::history_storage::zext_declare_advanced_publisher(
+                    core::ptr::null(),
+                    &mut out,
+                    core::ptr::null(),
+                    options,
+                    &ext,
+                )
+            });
+            assert_eq!(unsized_, crate::result::Z_EINVAL);
+        }
     }
 }

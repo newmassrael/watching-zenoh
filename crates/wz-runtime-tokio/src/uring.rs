@@ -1111,9 +1111,8 @@ mod tests {
     ///
     /// ⚠ WHY A CHILD PROCESS, stated because the obvious shape is wrong here.
     /// The defect is only observable against a SCARCE ceiling, and every lane
-    /// that runs these tests raises the ceiling first — Layer C1br and
-    /// `nondefault-tests-gate.sh` both call `uring_memlock_provision`, which
-    /// since this round asks for `unlimited`. A witness that used the lane's
+    /// that runs these tests raises the ceiling first — Layer C1br calls
+    /// `uring_memlock_provision`, which asks for `unlimited`. A witness that used the lane's
     /// ceiling would therefore come back green with the `Drop` reverted, which
     /// under this tree's rule is a finding and not a pass. So the witness
     /// provisions its OWN ceiling, and it has to do that in a child because

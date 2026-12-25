@@ -933,7 +933,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// config's where it has none (`link-settings`).
     #[cfg(feature = "link-settings")]
     fn carrier_of(&self, endpoint: &str) -> LinkCarrier {
-        self.link_settings.of(Some(endpoint)).carrier()
+        self.link_settings.carrier_of(endpoint)
     }
 
     /// The record of a link built in `place`, which its owner

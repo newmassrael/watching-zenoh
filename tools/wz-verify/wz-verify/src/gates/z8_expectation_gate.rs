@@ -183,6 +183,23 @@ pub fn parse_report(text: &str) -> BTreeMap<String, (String, u64)> {
     rows
 }
 
+static FAILED: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bignored=\d+ \[([^\]]+)\]", pyre::NONE));
+
+/// `name -> the tests a report says failed` of each row that names them (`[a, b]` after its counts).
+pub fn failed_tests(text: &str) -> BTreeMap<String, String> {
+    let mut rows = BTreeMap::new();
+    for line in py::splitlines(text) {
+        if line.starts_with('#') {
+            continue;
+        }
+        let cells: Vec<&str> = line.split('\t').collect();
+        if let Some(found) = cells.get(2).and_then(|cell| FAILED.search(cell)) {
+            rows.insert(cells[0].to_string(), found.g(1).to_string());
+        }
+    }
+    rows
+}
+
 /// Whose crates the report says it measured, one per line that says so.
 pub fn report_subjects(text: &str) -> Vec<&str> {
     py::splitlines(text)
@@ -228,6 +245,18 @@ pub fn judge(
         .map(|(name, row)| (name.clone(), row.clone()))
         .collect();
     let (failures, notes) = grade(&scope, &measured);
+    // A count below its row does not say which test went, and the run's log stays on its machine.
+    let failed = failed_tests(text);
+    let failures = failures
+        .into_iter()
+        .map(|failure| {
+            let name = failure.split(':').next().unwrap_or_default();
+            match failed.get(name) {
+                Some(tests) => format!("{failure}; failed: {tests}"),
+                None => failure,
+            }
+        })
+        .collect();
     (failures, notes, scope.len())
 }
 
@@ -802,6 +831,13 @@ fn selftest_subject() -> Result<(), String> {
     }
     if judge("# measured: family\n", &expected).0 != ["the report grades no file"] {
         return fail("a report of no file");
+    }
+    let below = "# measured: family\nacl\tfail\tran=3 passed=2 ignored=0 [m::c] 1x boom\n\
+                 qos\tfail\tran=2 passed=0 ignored=0 [m::a, m::b] 2x [x] boom\n";
+    if judge(below, &expected).0
+        != ["qos: expected pass, measured fail (0 passed); failed: m::a, m::b"]
+    {
+        return fail("a file below its row that says which of its tests failed");
     }
     Ok(())
 }

@@ -301,12 +301,15 @@ lister is a program that reads the checkout and not the tree.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -1193,25 +1196,19 @@ def run_lane(lane: str, hosted: dict[str, Hosted], part: str | None = None,
     when `part` is given, and of its guarded legs only the tests `tests` names when it is
     given (`<package>|<target>|<module path prefix>` each, as `lane_digest.py --tests` prints).
     `legs` are the legs of a part of a ledger lane that the caller cut itself, and `call` runs the
-    lane in place of `call_saying`."""
+    lane in place of `call_saying`. ValueError, which says why, where the lane was not run
+    (`NotProvisioned` among them)."""
     if lane not in hosted:
-        print(f"runci_plan: no step of {' or '.join(map(str, HOSTED_WORKFLOWS))} runs lane {lane}",
-              file=sys.stderr)
-        return 2
+        raise ValueError(f"no step of {' or '.join(map(str, HOSTED_WORKFLOWS))} runs lane {lane}")
     if part is not None and lane not in PARTED_LANES:
-        print(f"runci_plan: lane {lane} is not one of PARTED_LANES; it has no part to run", file=sys.stderr)
-        return 2
+        raise ValueError(f"lane {lane} is not one of PARTED_LANES; it has no part to run")
     h = hosted[lane]
     base = dict(os.environ)
     lane_env = dict(h.env)
     # A narrowing left in the caller's environment would narrow a run that was not asked to be.
     base.pop(tests_key(lane), None)
     lane_env.pop(tests_key(lane), None)
-    try:
-        lane_env.update(narrowing_env(lane, tests))
-    except ValueError as err:
-        print(f"runci_plan: {err}", file=sys.stderr)
-        return 2
+    lane_env.update(narrowing_env(lane, tests))
     if lane in PARTED_LANES:
         # A key left in the caller's environment would cut the whole lane down to a part.
         key = PARTED_LANES[lane][0]
@@ -1226,32 +1223,35 @@ def run_lane(lane: str, hosted: dict[str, Hosted], part: str | None = None,
                 lane_env[key + PART_LEGS_SUFFIX] = " ".join(legs) if legs else part_legs(
                     lane_bodies(RUNCI.read_text(encoding="utf-8")).get(lane, ""), part)
             except ValueError as err:
-                print(f"runci_plan: lane {lane}: {err}", file=sys.stderr)
-                return 2
-    rc = provision(lane, h, base)
-    if rc != 0:
-        return rc
+                raise ValueError(f"lane {lane}: {err}") from err
+    provision(lane, h, base)
     print(f"runci_plan: {lane}: env {' '.join(f'{k}={v}' for k, v in sorted(lane_env.items()))}", flush=True)
     return (call or call_saying)(lane, ["bash", str(RUNCI), "--layer", lane], {**base, **lane_env})
 
 
-def provision(lane: str, h: Hosted, base: dict[str, str]) -> int:
-    """Run what the hosted job of `lane` provisions before it, in the environment `base`: 0, or how the first that failed
-    ended."""
+class NotProvisioned(ValueError):
+    """What a lane stands on could not be provisioned, so nothing was judged: the line that failed, and why by its own words."""
+
+    def __init__(self, argv: list[str], code: int, why: str) -> None:
+        super().__init__(f"provisioning failed (rc={code}): bash {' '.join(argv)}: {why or 'it printed nothing'}")
+        self.code = code
+
+
+def provision(lane: str, h: Hosted, base: dict[str, str]) -> None:
+    """Run what the hosted job of `lane` provisions before it, in the environment `base`. `NotProvisioned` where one fails."""
     for env, argv in h.prep:
         shown = " ".join([*(f"{k}={v}" for k, v in env.items() if k not in base or base[k] != v), "bash", *argv])
         print(f"runci_plan: {lane}: provisioning as the hosted job does: {shown}", flush=True)
-        rc = subprocess.call(["bash", *argv], env={**base, **env})
-        if rc != 0:
-            print(f"runci_plan: {lane}: provisioning failed (rc={rc}): bash {' '.join(argv)}", file=sys.stderr)
-            return rc
-    return 0
+        said = leg_words.RedReader(lane)
+        code = call_feeding(["bash", *argv], {**base, **env}, said.feed)
+        if code != 0:
+            raise NotProvisioned(argv, code, said.said())
 
 
 def call_feeding(argv: list[str], env: dict[str, str], feed: Callable[[str], None]) -> int:
-    """Run `argv`, what it prints passed on as it comes and given to `feed` line by line; how it ended."""
+    """Run `argv`, what it prints on either stream passed on as it comes and given to `feed` line by line; how it ended."""
     sys.stdout.flush()
-    with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE) as child:
+    with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
         assert child.stdout is not None
         for line in child.stdout:
             sys.stdout.buffer.write(line)
@@ -1861,6 +1861,10 @@ def selftest() -> int:
             (failed + ".F\nfailures:\n\n---- t::a stdout ----\nError: no such row\n\nfailures:\n    t::a\nerror: test failed, to rerun pass `--lib`\n" + over,
              "t::a: Error: no such row"),
             (failed + "---- t::a stdout ----\nquiet\n---- t::b stdout ----\nError: later\n" + over, "test t::a ... FAILED"),
+            # ... or if a gate's own word, said by the fixture of a test that passed, is. The compiler's error is no test's.
+            (began + "a-gate: FAIL -- the fixture holds it\ntest t::b ... ok\ntest t::a ... FAILED\n---- t::a stdout ----\n"
+             "thread 't::a' (7) panicked at its line:\nno row\n" + ended, "leg a: thread 't::a' (7) panicked at its line: no row"),
+            (began + "error[E1]: this\n---- t::a stdout ----\nthread 't::a' (7) panicked at its line:\nno row\n" + ended, "leg a: error[E1]: this"),
             (failed + "---- t::a stdout ----\nquiet\nerror: test failed, to rerun pass `--lib`\n" + over, "test t::a ... FAILED"),
             # Red if that a build failed stands for why.
             (failed + "error: could not compile `p` (lib) due to 1 previous error\nerror[E1]: this\n  --> its place\nerror[E2]: later\n  --> later\n"
@@ -1892,9 +1896,28 @@ def selftest() -> int:
     for code, last in ((3, "runci_plan: C9 is red: error: no such file\n"), (0, "")):
         ran = subprocess.run([sys.executable, "-c", "import os, sys; sys.path.insert(0, sys.argv[1]); import runci_plan; "
                               "sys.exit(runci_plan.call_saying('C9', ['bash', '-c', sys.argv[2]], dict(os.environ)))",
-                              str(Path(__file__).resolve().parent), f"echo 'error: no such file'; echo last; exit {code}"],
+                              str(Path(__file__).resolve().parent), f"echo 'error: no such file' >&2; echo last; exit {code}"],
                              capture_output=True, text=True, check=False)
         assert (ran.returncode, ran.stdout) == (code, "error: no such file\nlast\n" + last), ran
+    cases += 1
+    # Red if a lane is run on what could not be provisioned, or a provisioning that failed says less than which line and why.
+    with tempfile.TemporaryDirectory() as made:
+        lines = {name: Path(made, name) for name in ("holds.sh", "fails.sh", "mute.sh")}
+        lines["holds.sh"].write_text("echo held\n", encoding="utf-8")
+        lines["fails.sh"].write_text("echo fetching\necho 'error: no such crate' >&2\nexit 7\n", encoding="utf-8")
+        lines["mute.sh"].write_text("exit 1\n", encoding="utf-8")
+        called: list[str] = []
+        for names, want in ((["holds.sh"], None), (["holds.sh", "fails.sh", "holds.sh"], (7, "fails.sh: error: no such crate")),
+                            (["mute.sh"], (1, "mute.sh: it printed nothing"))):
+            job = Hosted({}, [({}, [str(lines[name])]) for name in names], False)
+            try:
+                with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
+                    run_lane("X9", {"X9": job}, call=lambda lane, _argv, _env: called.append(lane) or 0)
+                ended = None
+            except NotProvisioned as err:
+                ended = (err.code, str(err).rpartition("/")[2])
+            assert ended == want, (names, ended)
+        assert called == ["X9"], called
     cases += 1
     # Red if the ledger stops printing the lines this reads, in the form read here.
     said = (Path(__file__).resolve().parents[2] / RUNCI).read_text(encoding="utf-8")
@@ -2335,7 +2358,12 @@ def main() -> int:
         print(f"runci_plan: {e}", file=sys.stderr)
         return 2
     if args.layer is not None:
-        return run_lane(args.layer, hosted, args.part, args.tests)
+        try:
+            return run_lane(args.layer, hosted, args.part, args.tests)
+        except ValueError as e:
+            # The last line, which is what bx keeps of a unit.
+            print(f"runci_plan: {args.layer} was not run: {e}", flush=True)
+            return e.code if isinstance(e, NotProvisioned) else 2
     only = [o for o in args.only.split(",") if o] if args.only is not None else None
     decl = Path(lane_decl.DECL_PATH)
     try:
