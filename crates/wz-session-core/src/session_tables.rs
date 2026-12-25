@@ -3030,6 +3030,14 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         }
     }
 
+    /// Whether it is a matching listener's declared on a key, which counts the peers by the rule of
+    /// a matching status ([`PeerDeclarations::matching_declares`]) and not by where a write or a
+    /// get goes.
+    #[cfg(feature = "key-matching-listener")]
+    pub fn is_key_listeners(&self) -> bool {
+        matches!(self.owner, FilterOwner::KeyListener { .. })
+    }
+
     /// Whether it may hold a write of its entity back: every filter but one whose entity lifted it
     /// (`SessionTables::lift_write_filter`).
     pub fn holds_writes(&self) -> bool {

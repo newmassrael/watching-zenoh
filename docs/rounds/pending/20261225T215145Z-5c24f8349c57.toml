@@ -1,0 +1,27 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-21-router"]
+decision = '''
+A plain peer becomes a node at its first client, and from there the router answers for it. The router read neither `interest-answer` nor `querier-matching-includes`, so a peer that stated them ran other values than it stated from its first client on. Each policy now states in the configuration's table who does what it says once a router speaks for its session: the session, the router, the router in one way of its own, or a list of values. A policy without that line is refused, a policy the table calls the router's must be read in the router's crates, and one read there must be called the router's. A peer that states a value the router does not run stays a plain session and makes no node, as one with a restricted entity already did; the router reads `querier-matching-includes` itself.
+'''
+changes = '''
+- deploy/wz-config.toml: `on_node` in each of the 122 policies; scripts/lib/wz_config.py refuses a policy without it, holds it to what the router's crates read, and generates the values a node runs
+- wz-session-core: `SessionPolicy::kept_from_node` names the first policy whose value keeps a session from being a node
+- wz-capi-coop: a peer's open asks it before it makes the router; the interest and the matching status of a node's own entities go by separate planes
+- wz-router-core: the matching of a querier counts queryables as `querier-matching-includes` says, for faces and mesh nodes alike; `queryable_meets` is deleted
+- wz-capi-coop: the feature `keeps-client-interests` and its test are deleted, since no session now hands such an interest to a router
+- wz-capi-c: the test of two clients of one peer expects a plain peer to hand the one's put to the other, as upstream's does, and a peer with `interest-answer` off not to
+- wz-router-core: `told_before` of the future interests is compiled where the router that calls it is
+'''
+verification = '''
+- At 6e9d8088d2a, the tip before its one test commit: the coop engine's tests of wz-capi-c with app-transport, config-drive, session-step, liveliness-get and time-base, 145 passed, none failed; the three that were red are among them
+- At 6e9d8088d2a: clippy --all-targets of wz-router-core with all features, exit 0, and with gossip, routing-peer and std, the form that builds the stores with no router, exit 0
+- At the tip: a_routing_sessions_matching_counts_a_queryable_as_its_policy_says 1 passed in the router's form; clippy --all-targets of wz-capi-coop with all features and in the wider form below, exit 0; the landing preflight, exit 0
+- At bb27a8ef25f, whose Rust sources differ from the tip's by the one cfg line and by how one test counts what it heard: wz-capi-coop router_role 61 passed in the router's form and 67 with gossip, host-pages and listen-in-background; wz-router-core router_forward 640 passed; wz-session-core policy tests 219 passed; the coop engine module of wz-zenoh 109 passed
+- At bb27a8ef25f: clippy --all-targets with warnings denied, exit 0: wz-session-core default, wz-router-core all features, wz-capi-coop default, all features and that form, and wz-capi-c
+- The static gates of the lane at 6e9d8088d2a, exit 0
+- Not run for this tip: mutants of the new tests and the size verdict; they come with the next one
+'''
+carry = '''
+- The router reads none of five more policies: `reply-err-key`, `reply-err-qos`, `unwritable-reply`, `liveliness-interest-qos` and `liveliness-interest-keyexprs`. Their rows say Owed and what the router does in place of the value; the next part makes the router read them
+- A node that is stated, by the mode router or by a gateway, opens under a value a node does not run, since `interest-answer` is off by default in one preset; there the value is stated and not run
+- `reply-auto-timestamp` is read by the tokio engine alone
+'''

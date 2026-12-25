@@ -236,6 +236,16 @@
 # without having agreed to them. `negotiated`: the value is exchanged with the peer when the
 # session opens, and both ends adopt what they agree on.
 #
+# `on_node` is who does what the policy says once a session's router speaks for it, which a peer's
+# does from its first client: a policy nobody reads there would be a value stated and not run.
+# `session`: the session itself, as before it, since the policy is of its links, its handshakes,
+# its entities or its program's doors. `router`: the router's crates, the node's clock and event
+# log among them, which read the value. `any`: the router in a way of its own, which no value asks
+# to be otherwise; the line above says why, or says `Owed` of a value the router has yet to read.
+# A list: the router does as those values say and as no other, so a peer that runs another one
+# stays without a router. Every policy states it, so one that is added is judged for a node as it
+# is added.
+#
 # ## Images and their axes
 #
 # An `image` is a Zephyr application whose node is chosen along axes. An `axis` is a Kconfig
@@ -9432,6 +9442,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is none: it decides whether a member on the same host receives, not the bytes sent.
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 Whether a datagram a node sends to a multicast group is also delivered to
@@ -9458,6 +9469,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is none: the probes are TCP segments below the session, which carry no zenoh byte.
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 Whether each TCP socket a node dials, listens on or accepts asks the operating
@@ -9492,6 +9504,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is none: it decides which interface carries a link, not a byte a peer receives.
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 Where a UDP socket whose endpoint names an interface (#iface=) is bound.
@@ -9528,6 +9541,7 @@ scope = "session"
 binding = "live"
 mutability = "hot"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 Whether a blocking message gets a second bound beside its total wait: the
@@ -9553,6 +9567,7 @@ scope = "session"
 binding = "live"
 mutability = "hot"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What happens when a blocking message finds no room within its deadline. Off,
@@ -9590,6 +9605,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is none: what a write answers its program changes, and no byte a peer receives does.
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 What a client's write tells its program where its link failed it: a put, a
@@ -9625,6 +9641,8 @@ binding = "live"
 mutability = "quiescent"
 boundary = "the start of the next replay of declarations"
 wire = "timing"
+# The router tells a face its declarations at once.
+on_node = ["off"]
 since = 2
 help = '''
 How a node tells the peer of a link that comes up the declarations it holds.
@@ -9658,6 +9676,7 @@ binding = "live"
 mutability = "quiescent"
 boundary = "the start of the next replay of declarations"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 Whether the DeclareFinal of the initial interest that ends a paced replay of
@@ -9686,6 +9705,7 @@ scope = "link"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 How fast the fragments of one large message leave a UDP link, unicast or
@@ -9722,6 +9742,7 @@ scope = "link"
 binding = "open"
 mutability = "fixed"
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 Whether a multicast link may be opened without an interface the locator
@@ -9756,6 +9777,7 @@ scope = "link"
 binding = "open"
 mutability = "fixed"
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 Whether a session listens on a locator whose port is 0. Off, as zenoh-pico,
@@ -9790,6 +9812,7 @@ scope = "session"
 binding = "live"
 mutability = "hot"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What a node does when a frame on the reliable channel of a unicast link, one it
@@ -9837,6 +9860,8 @@ scope = "entity"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+# The router tells every face alike what the session declares, whatever links it was limited to.
+on_node = ["off"]
 since = 2
 help = '''
 Whether an entity may be declared with a set of links it is limited to. Off, the
@@ -9868,6 +9893,7 @@ scope = "message"
 binding = "live"
 mutability = "hot"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether a query may be addressed to one peer by its node identity. Off, the call
@@ -9898,6 +9924,7 @@ scope = "message"
 binding = "live"
 mutability = "hot"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether a put or a delete may be addressed to one node by its node identity,
@@ -9930,6 +9957,9 @@ scope = "message"
 binding = "live"
 mutability = "hot"
 wire = "visible"
+# A session its router speaks for refuses the retry, so one that was told it has it stays
+# without a router.
+on_node = ["off"]
 since = 2
 help = '''
 Whether a publish may state a bounded retry for the case where no link took
@@ -9971,6 +10001,8 @@ scope = "message"
 binding = "live"
 mutability = "hot"
 wire = "visible"
+# A session its router speaks for refuses the all-or-none put, as `publisher-admission-retry`.
+on_node = ["off"]
 since = 2
 help = '''
 Whether a publish may ask to be delivered to all of the links it reaches or to
@@ -10011,6 +10043,7 @@ scope = "entity"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What an entity does with a timestamp when its declaration says nothing. Off,
@@ -10039,6 +10072,7 @@ scope = "entity"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What a queryable's reply carries when its handler gave it no timestamp. Off, it
@@ -10068,6 +10102,7 @@ scope = "entity"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 What a subscriber whose callback runs off the receive path does when its
@@ -10102,6 +10137,8 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "none"
+# The router passes on a key whatever set the image declares.
+on_node = ["open"]
 since = 2
 help = '''
 Which keys the receive path takes a message on (the closed key set). `open` takes
@@ -10134,6 +10171,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "negotiated"
+on_node = "session"
 since = 2
 help = '''
 The width of the sequence numbers the sessions of the C interfaces advertise
@@ -10167,6 +10205,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Join states one width or the other.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Which sequence-number width the Join of a multicast group states. `own`, as
@@ -10200,6 +10239,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Open announces 0 or the hash.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 The first sequence number a unicast session announces in its Open, from which
@@ -10234,6 +10274,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: when a quiet peer's link or membership is ended is what that peer sees of it.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 The lease a quiet peer is let go for. `peers`, as zenoh does, holds each
@@ -10273,6 +10314,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: a message dropped is one its peer never reads.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Which messages a session may drop when the link they would be sent on has no
@@ -10304,6 +10346,7 @@ scope = "runtime"
 binding = "live"
 mutability = "hot"
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 What a checkpoint does when it is fed after its deadline was missed. `latch`
@@ -10329,6 +10372,7 @@ scope = "runtime"
 binding = "open"
 mutability = "fixed"
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 What a reception supervisor tells the application when a stream stops
@@ -10354,6 +10398,7 @@ scope = "message"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 How a publisher's replay cache answers a query. `frame-per-sample` answers one
@@ -10381,6 +10426,7 @@ scope = "message"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 Whether a publisher's sends of a message wait while its replay cache answers a
@@ -10407,6 +10453,7 @@ scope = "message"
 binding = "open"
 mutability = "fixed"
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 How a subscriber that asks for a replay orders its live samples against it.
@@ -10435,6 +10482,7 @@ binding = "live"
 mutability = "quiescent"
 boundary = "after the consumer has read every record"
 wire = "none"
+on_node = "router"
 since = 2
 help = '''
 Which event a full event ring gives up. `overwrite-oldest` writes the new event
@@ -10460,6 +10508,7 @@ scope = "runtime"
 binding = "live"
 mutability = "hot"
 wire = "visible"
+on_node = "router"
 since = 2
 help = '''
 Whether a node stamps data with a time it does not trust. `always` stamps with
@@ -10490,6 +10539,8 @@ scope = "runtime"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+# The host drives the links; how it does is read before there is a router.
+on_node = "any"
 since = 2
 help = '''
 How a node that routes for others serves its links. `task-per-face` gives each
@@ -10518,6 +10569,7 @@ scope = "runtime"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "router"
 since = 2
 help = '''
 How a node that routes for others shares its routing tables between the links
@@ -10549,6 +10601,7 @@ scope = "session"
 binding = "live"
 mutability = "hot"
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 What a node does with the first fragment of a new fragmented message when every
@@ -10585,6 +10638,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 What a node does with a fragment that carries the First marker when a message
@@ -10625,6 +10679,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 What a node does with the message it is rejoining from fragments on a channel
@@ -10663,6 +10718,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: both ends of a link must state the same value.
 wire = "visible"
+on_node = "router"
 since = 2
 help = '''
 How a node orders two zids when it and a peer dialled each other at the same
@@ -10692,6 +10748,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: a link one end ends for its crossing one is a link the peer loses.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What a session whose links ask no admission makes of two links to one node that
@@ -10726,6 +10783,9 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: `empty-final` sends a RESPONSE_FINAL the peer reads.
 wire = "visible"
+# The router ends the query of a key it cannot read under either value, as zenoh's does
+# (`zenoh/src/net/routing/dispatcher/queries.rs` @ `Route query with unknown scope`).
+on_node = "any"
 since = 2
 help = '''
 How a node answers a query from a peer that it cannot run at all because the
@@ -10760,6 +10820,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the zid is what every INIT and every routing message names the node by.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 How a node makes its zid when the configuration states none. `random` draws all
@@ -10793,6 +10854,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: `fail` sends a Close(INVALID) where `ignore` sends nothing.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What a unicast establishment does with an Init or an Open that is not the
@@ -10839,6 +10901,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the InitAck carries another cookie and the OpenSyn that is admitted differs.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What cookie a node puts in the InitAck of a link it accepts, and what it takes
@@ -10890,6 +10953,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: `shared` sends ids a peer without the same dictionary cannot read.
 wire = "visible"
+on_node = "router"
 since = 2
 help = '''
 How a node names a key on the wire to the peer of a link. `declared` is
@@ -10938,6 +11002,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What a node does when the peer of a link has not ended its initial declarations
@@ -10975,6 +11040,9 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+# The router declares no key expression and names every key whole, so no link is told one
+# it did not ask for.
+on_node = "any"
 since = 2
 help = '''
 Which links a key expression the node declares is told to. `every-link` tells
@@ -11013,6 +11081,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the other faces' peers receive the publish under one value and not the other.
 wire = "visible"
+# The router sends each face its own copy, so no face's send holds another's.
+on_node = "any"
 since = 2
 help = '''
 What a droppable publish is dropped on when it finds the session held by a send
@@ -11046,6 +11116,9 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: which links are sent a write, and whether a peer is asked an Interest at all.
 wire = "visible"
+# Under `off` the peers declare nothing, and the router sends a write only where a declaration
+# asks for it.
+on_node = ["session", "link", "peer-told"]
 since = 2
 help = '''
 Which links a put, a delete or a get is sent on, of those its entity may use.
@@ -11093,6 +11166,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is none: the matching status is the session's own reading of what its peers declared.
 wire = "none"
+on_node = "router"
 since = 2
 help = '''
 Which queryables of a peer a matching status read by key, or a matching
@@ -11128,6 +11202,9 @@ mutability = "fixed"
 # `wire` is none: which declarations open a filter is the session's own reading of what its
 # peers declared, and its Interest is the same under either value.
 wire = "none"
+# The router says whether another node declared a match, which is what an aggregated answer
+# names the filter's own key for.
+on_node = "any"
 since = 2
 help = '''
 Which of its peers' declarations open a write filter that asked them for an
@@ -11164,6 +11241,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether a session declares on a multicast group as zenoh-pico's multicast
@@ -11195,6 +11273,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "router"
 since = 2
 help = '''
 Whether a session's own put and delete reach its own subscribers. Off, as
@@ -11232,6 +11311,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "router"
 since = 2
 help = '''
 Whether a session's own get reaches its own queryables. Off, as zenoh-pico's
@@ -11264,6 +11344,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 Whether an advanced subscriber sweeps the sources that went away, as upstream
@@ -11288,6 +11369,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What an advanced publisher stamps its samples from. Off, as zenoh-pico's
@@ -11313,6 +11395,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 How an advanced publisher's cache reads the `_time` range of a query it
@@ -11337,6 +11420,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether a scouting window also reads on a socket joined to the scouting group,
@@ -11362,6 +11446,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether a scouting window of a host that lists no multicast interface asks on
@@ -11393,6 +11478,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Which interfaces a scouting window asks on when its locator or its config names
@@ -11424,6 +11510,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 How a scouting window accounts for a datagram it does not take as a Hello. Off,
@@ -11448,6 +11535,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether a Scout or a Hello whose extension chain carries a mandatory extension,
@@ -11472,6 +11560,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether a session holds a budget of fragments. Off, as zenoh-pico, a chain is
@@ -11496,6 +11585,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 What a droppable message does when its conduit or its session is held by
@@ -11519,6 +11609,7 @@ scope = "link"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 How a dial reads the host its endpoint names. Off, as zenoh-pico, every host is
@@ -11544,6 +11635,7 @@ scope = "link"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether a stream link reads a handshake message longer than its buffer through.
@@ -11575,6 +11667,9 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+# Only a session that answers its peers becomes a node, and it keeps what they ask under
+# either value.
+on_node = "any"
 since = 2
 help = '''
 Whether the answer to a peer's subscriber Interest keeps a row of it. Off, as
@@ -11607,6 +11702,8 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+# The router answers every face's Interest, so a session that answers none stays without one.
+on_node = ["on"]
 since = 2
 help = '''
 Whether a session answers a peer's Interest on a unicast face. Off, as
@@ -11616,9 +11713,9 @@ On, the peer is answered the session's declarations its Interest reaches and
 its DeclareFinal, and for a future Interest the ones declared later, kept
 current through interest-future, which a session that turns this on turns on
 too, as zenoh's and zenoh-c's sessions answer. A build without the
-interest-answer capability has only off. Off is the choice of a build that
-does not route: a build that routes keeps a client's future Interest with it
-off too, unanswered, for its router to answer once it holds the client's face.
+interest-answer capability has only off. A peer with it off does not become a
+node with its first client, so it hands none of its clients what another puts:
+off is the choice of a session that does not route.
 '''
 
 [policy.original_default]
@@ -11642,6 +11739,8 @@ mutability = "fixed"
 # `wire` is visible: a peer receives a second answer under the id, or does not, and which of
 # two Interests of one id in a frame is answered.
 wire = "visible"
+# The router answers each Interest as it reads it.
+on_node = ["answer-each"]
 since = 2
 help = '''
 What a session answers when a peer asks again, under an id whose answer is
@@ -11676,6 +11775,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 What a client that states no endpoint and found its node by scouting does once
@@ -11709,6 +11809,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 When a session dials again an endpoint its config connects to once the link
@@ -11760,6 +11861,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 How a client's open goes on past an endpoint that does not answer while the
@@ -11792,6 +11894,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 Whether a Close from the peer ends the session's dials of its endpoint. Off, as
@@ -11821,6 +11924,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the peer reads a Close, or the stream's end alone.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What a session writes on a link it lets go of while it can still write to it:
@@ -11854,6 +11958,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 Whether the open waits for a listen locator it does not require. Off, as
@@ -11886,6 +11991,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 What becomes of a connection that arrives while as many handshakes are under way
@@ -11915,6 +12021,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 Whether reads of the session from several threads lead and follow each other. Off,
@@ -11950,6 +12057,8 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+# The router sends each reply as it is made.
+on_node = ["off"]
 since = 2
 help = '''
 Whether the replies a queryable's callbacks make leave with the query's Final.
@@ -11975,6 +12084,7 @@ mutability = "fixed"
 # `wire` is visible: on, a reliable first fragment that finds no buffer free is left unread on its
 # link, which its peer sees as the link's flow held; off, every first fragment finds its buffer.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Where a session's links rejoin their fragmented messages. Off, as zenoh-pico,
@@ -12004,6 +12114,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 What a group's send does when its socket has no room for a datagram. Off, as
@@ -12028,6 +12139,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is timing: the members read the same messages, in fewer datagrams.
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 Whether a message the session sends on a multicast group leaves its frame open
@@ -12061,6 +12173,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: a joined group sends JOINs where a dial sends an InitSyn.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether a connect locator that names a group is joined. Off, as zenoh-pico's
@@ -12088,6 +12201,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "router"
 since = 2
 help = '''
 Whether the session's traffic policy holds its multicast groups too. Off, as
@@ -12121,6 +12235,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 How many links a session keeps to one remote node. Off, as zenoh-pico's peer,
@@ -12161,6 +12276,7 @@ mutability = "fixed"
 # `wire` is visible: the new link is kept where upstream refuses it or keeps both, and the held
 # link ends at once, its peer told nothing more.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What a listening session does with a link taken off its port from a node it
@@ -12204,6 +12320,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether the unicast establishment reads and states the region extensions. Off,
@@ -12229,6 +12346,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether a session holds a peer's extension chains to the rules zenoh's readers
@@ -12256,6 +12374,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 What a node does with a Reply whose own extension chain carries an extension.
@@ -12293,6 +12412,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is none: it decides when the open reads the files and what it answers, not the bytes sent.
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 When the certificate files of the tls/ and quic/ links are read. Off, the open
@@ -12328,6 +12448,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is none: it decides what a dial verifies a server against, not the bytes sent.
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 Whether a dial refuses roots that hold no certificate: a root_ca_certificate
@@ -12361,6 +12482,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: a Declare carries the QoS extension or does not.
 wire = "visible"
+on_node = "router"
 since = 2
 help = '''
 How a session's Declares state their QoS. `stamped` is zenoh's: every
@@ -12392,6 +12514,7 @@ binding = "build"
 mutability = "fixed"
 # `wire` is none: what a get hands its program changes, and no byte a peer receives does.
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 What a get that asked for the latest reply of each key hands its program when
@@ -12425,6 +12548,7 @@ binding = "build"
 mutability = "fixed"
 # `wire` is none: which reply of a key a get hands its program changes, and no byte a peer receives does.
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 Which of two replies of one key a get that consolidates keeps when neither is
@@ -12503,6 +12627,7 @@ binding = "build"
 mutability = "fixed"
 # `wire` is none: the policy decides which texts a door makes a key of.
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 Whether the functions that make a key of a text taken as it is (the owned
@@ -12539,6 +12664,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: another router is passed a declaration under one text or the other.
 wire = "visible"
+on_node = "router"
 since = 2
 help = '''
 The text under which a node that routes for others holds a declaration it
@@ -12568,6 +12694,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: a peer receives the key's declaration once more, or does not.
 wire = "visible"
+# The key is declared already under the id it has, so a peer told it again learns nothing.
+on_node = "any"
 since = 2
 help = '''
 What a session sends when its program declares a key the session declared
@@ -12602,6 +12730,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: an Err carries the query's key or none.
 wire = "visible"
+# Owed: the router does not read the value. The Err it writes always carries the query's key.
+on_node = "any"
 since = 2
 help = '''
 Which key the Response that carries an Err names. `query-key` is zenoh's: the
@@ -12632,6 +12762,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Response that carries an Err states the QoS it goes at.
 wire = "visible"
+# Owed: the router does not read the value. The Err it writes always goes at the query's QoS.
+on_node = "any"
 since = 2
 help = '''
 The QoS a session sends an Err at, in the Response that carries it and on the
@@ -12664,6 +12796,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the querier is sent an Err in the reply's place, or nothing.
 wire = "visible"
+# Owed: the router does not read the value. It drops the reply and answers its queryable as sent.
+on_node = "any"
 since = 2
 help = '''
 What a session does with a reply whose own bytes its codec cannot write: a
@@ -12698,6 +12832,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Request carries the target extension or does not.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether the Request of a get carries the target its asker states. Under
@@ -12735,6 +12870,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the consolidation field of a Request carries another byte for one mode.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 How the Request of a get numbers the consolidation mode its asker states.
@@ -12767,6 +12903,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Interest carries the QoS extension or does not.
 wire = "visible"
+# Owed: the router does not read the value in the interest it sends for the node's own subscriber.
+on_node = "any"
 since = 2
 help = '''
 Whether the Interest of a liveliness subscriber carries the QoS extension.
@@ -12798,6 +12936,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is none: the close tells no peer of any entity under either value.
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 What the close of a session leaves of the rows of its subscribers, liveliness
@@ -12830,6 +12969,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Interest asks for key expressions or not, and the peer answers so.
 wire = "visible"
+# Owed: the router does not read the value in the interest it sends for the node's own subscriber.
+on_node = "any"
 since = 2
 help = '''
 What the Interest of a liveliness subscriber and of a liveliness get asks the
@@ -12866,6 +13007,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: a peer receives a key's declaration when the program declares it, or later.
 wire = "visible"
+# The router declares no key expression, so there is none to announce.
+on_node = "any"
 since = 2
 help = '''
 When a key the program declares goes on the wire. `at-declare` is upstream's
@@ -12896,6 +13039,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: a peer receives a key's undeclaration, or keeps the key until the close.
 wire = "visible"
+# The router declares no key expression, so there is none to retire.
+on_node = "any"
 since = 2
 help = '''
 What a session sends when the last holder of a key it declared on the wire lets
@@ -12926,6 +13071,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: a retraction carries the entity's key beside its id, or does not.
 wire = "visible"
+# The router names a retraction by the id and the whole key, which no package answers for.
+on_node = ["none", "declared"]
 since = 2
 help = '''
 What a session's retraction of a subscriber, a queryable or a liveliness token
@@ -12966,6 +13113,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: a peer is told a key expression declaration for an entity, or is not.
 wire = "visible"
+# The router declares no key expression and names every entity by its whole key.
+on_node = "any"
 since = 2
 help = '''
 Which key expression a session declares for an entity of its own, and which
@@ -13005,6 +13154,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: each link of a closing session carries a Close before it ends, or does not.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whether a session's close tells the peer of each of its links with a Close
@@ -13032,6 +13182,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the first transport is told the end of the initial declarations, or is not.
 wire = "visible"
+# The router ends what it tells each peer face as it meets it, as zenoh does.
+on_node = "any"
 since = 2
 help = '''
 Which links a peer session tells the end of its initial declarations, the
@@ -13060,6 +13212,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: each Declare of the push carries the interest id or does not.
 wire = "visible"
+# The router pushes in zenoh's form, as a zenoh peer does to a peer of either original.
+on_node = "any"
 since = 2
 help = '''
 What interest id a peer session writes on the declarations it pushes to a
@@ -13093,6 +13247,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the push's ids and its DeclareFinal are on the wire or are not.
 wire = "visible"
+# The router tells a node south of it what that node asks for, and a peer everything.
+on_node = "any"
 since = 2
 help = '''
 Which remotes a peer session pushes its declarations to as it meets them, the
@@ -13127,6 +13283,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the peer reads a Close with its reason, or the stream's end alone.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What a listening session tells a peer whose connection it has no room for:
@@ -13162,6 +13319,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the peer reads a Close with its reason, or the stream's end alone.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What a session tells its peer when the establishment of a unicast link fails:
@@ -13203,6 +13361,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: whether a peer is dialled, and when, is what the peer sees of it.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 When a session opens its links: its listeners, its groups and its dials.
@@ -13235,6 +13394,7 @@ binding = "build"
 mutability = "fixed"
 # `wire` is visible: when a quiet peer's link is ended is what that peer sees of it.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 When a link whose peer has gone quiet is let go for its lease.
@@ -13272,6 +13432,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "none"
+on_node = "session"
 since = 2
 help = '''
 How the pairs of an endpoint's `#config` span are read, by the dial's reader of
@@ -13305,6 +13466,7 @@ binding = "build"
 mutability = "fixed"
 # `wire` is visible: the other members stop hearing the node, or hear it go on without the member.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 What a group does when a member it admitted sends a JOIN whose terms it can no
@@ -13338,6 +13500,7 @@ binding = "build"
 mutability = "fixed"
 # `wire` is visible: the members hear KeepAlives from a group of one rule and none from the other.
 wire = "visible"
+on_node = "session"
 since = 2
 help = '''
 Whose rule a group judges its members' JOINs by. `pico` is zenoh-pico's: a
@@ -13373,6 +13536,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: an Interest for subscribers or queryables reaches a peer's link or does not.
 wire = "visible"
+# The router holds what every peer declares to it unasked, as zenoh does.
+on_node = "any"
 since = 2
 help = '''
 Whether a peer session asks the other peers it links to, beside a router, for
@@ -13408,6 +13573,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: an Interest's Final reaches a peer's link or does not.
 wire = "visible"
+# The router asks a peer nothing it would have to end, as zenoh does.
+on_node = "any"
 since = 2
 help = '''
 Whether a peer session ends on the other peers it links to the Interests it
@@ -13442,6 +13609,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is timing: when a KeepAlive leaves, not what it says.
 wire = "timing"
+on_node = "session"
 since = 2
 help = '''
 When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end
