@@ -8573,14 +8573,14 @@ impl SharedSession {
                 continue;
             }
             if held.tokens.contains_key(&id) {
-                state.note_told(slot);
+                state.note_told(slot.map_or(0, |slot| 1 << slot.get()));
             } else {
                 state.owed = true;
             }
         }
         #[cfg(feature = "multicast-transport")]
         if !entry.links.is_restricted() && Self::token_told_to_a_group(&guard, id) {
-            state.note_told(None);
+            state.note_told(0);
         }
         Some(state)
     }

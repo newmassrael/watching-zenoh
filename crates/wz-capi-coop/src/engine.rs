@@ -18540,7 +18540,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut sites = self.takes.live_sites.lock();
             *sites.entry((at.file(), at.line())).or_insert(0) += 1;
         }
-        if self.closed.load(Ordering::Acquire) {
+        // A close may come while a thread waits for the lock; on one thread none runs between.
+        if cfg!(feature = "threads") && self.closed.load(Ordering::Acquire) {
             return None;
         }
         Some(LiveCore {
@@ -23180,7 +23181,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_told_at_once)]
             let told = face.replay.reaches(told_at);
             if !speaks || told {
-                state.note_told(link.slot());
+                state.note_told(link.slot_bit());
             } else {
                 state.owed = true;
                 state.held_back |= face.replay.held_back();
@@ -23203,7 +23204,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .faces
                     .get(group.at())
                     .map(|place| link_sets::face_link(&place.row));
-                state.note_told(link.and_then(|link| link.slot()));
+                state.note_told(link.map_or(0, |link| link.slot_bit()));
             }
         }
         Some(state)
