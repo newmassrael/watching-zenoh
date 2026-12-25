@@ -2179,7 +2179,7 @@ mod tests {
 
     /// The wire id of `text/plain`, what a reply's encoding names.
     fn text_plain() -> u32 {
-        wz_codecs::encoding_ids::lookup_id("text/plain")
+        wz_codecs::encoding_ids::lookup_id(b"text/plain")
             .map(|id| id as u32)
             .expect("text/plain is in the table")
     }

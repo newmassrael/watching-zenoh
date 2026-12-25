@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The node a get is addressed to by its zenoh id (policy `targeted-query`): what `zext_get`'s
-//! `destination` names (`crate::get_end`), in a build with `get-to-peer`.
+//! and `zext_liveliness_get`'s `destination` name (`crate::get_end`), in a build with `get-to-peer`.
 //!
 //! A get addressed to a node is asked on the one link that reaches that node: not on any other
 //! link, not of the session's own queryables, not of a multicast group. A node the session has no
@@ -11,6 +11,10 @@
 //! group whose members include the node is asked, and that member's replies and Final alone are
 //! taken (`wz_session_core::peer_target::NodeFallback`).
 //! The id names a node, not a link or a queryable (`wz_session_core::peer_target`).
+//!
+//! A liveliness get is addressed the same way (`zext_liveliness_get`'s `destination`): the tokens
+//! of that node alone are handed, the session's own where it names the session, and it has no
+//! fallback, a group being asked for none.
 //!
 //! The policy is the session's, as its open resolved it, and off unless the build states it
 //! (`WZ_POLICY_TARGETED_QUERY`). Off, the door refuses with `ZEXT_ERR_POLICY_OFF` and sends

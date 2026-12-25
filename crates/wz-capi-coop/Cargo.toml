@@ -764,8 +764,11 @@ filter-listeners = ["wz-session-core/filter-listeners"]
 # session's own queryables, and of nobody when no face reaches the node, the get then over with no
 # reply, unless the get falls back to the groups that hold the node (`peer_target::NodeFallback`):
 # then each group whose member table holds it is asked, and that member's replies and Final alone
-# are taken. Without it the engine refuses such a get by name and asks no link.
-get-to-peer = ["query", "wz-session-core/addressed-gets"]
+# are taken. A liveliness get is addressed too: on that node's link alone, answered by the
+# session's own tokens where it names the session, and of no group; in the router role, whose
+# tables hold every node's tokens, it is refused. Without it the engine refuses such a get by name
+# and asks no link.
+get-to-peer = ["query", "wz-session-core/addressed-gets", "wz-capi-port/addressed-tokens"]
 # `link-report`: a get's or a publish's options may carry the caller's report of what became of
 # each of its sends, link by link: each face it goes to is noted by its link's slot and its peer as
 # its leg is decided, and settled once the leg's write came to it; each group by its slot as its
@@ -2056,10 +2059,11 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # The tests hand the engine their own closures as callbacks (`shared-sinks`), which the C library
 # over this engine never does, and keys whose rest is a copy of their own (`owned-key-rests`). Every kind
 # of order is stated in every test build (`queryable`, `liveliness`), so a test hands an engine
-# built without a kind an order of it, as another crate of a build may, and reads the refusal.
+# built without a kind an order of it, as another crate of a build may, and reads the refusal; so
+# they may name the node a get of the tokens is asked of (`addressed-tokens`).
 # And the in-memory groups the tests of a session in several groups run over (`test-groups`), the
 # same network the tokio engine's tests take.
-wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "owned-key-rests", "queryable", "liveliness", "test-groups", "push", "group-dialects"] }
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "owned-key-rests", "queryable", "liveliness", "test-groups", "push", "group-dialects", "addressed-tokens"] }
 
 [lints]
 workspace = true

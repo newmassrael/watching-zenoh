@@ -382,6 +382,8 @@ pub(in crate::engine) fn lend_session<
         port_rows: ListenRows::counted(plan.transport().port_rows()),
         #[cfg(wz_leaders)]
         claim_room,
+        #[cfg(wz_engine_tables)]
+        engine_rows: table_rows::EngineRows::inline(),
         room,
         wait_rows,
         #[cfg(feature = "connectivity")]

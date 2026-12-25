@@ -129,9 +129,9 @@ I6. Each invariant above is held by a test that can fail for exactly one reason 
   of the next version's memo; a topology move, or a memo the log no longer reaches, starts it empty
   as before. Since `docs/router-table-snapshots.md` section 6.8 the writer does this before it
   publishes, and no reader does. The mesh tables
-  (`LinkstatepeerInterest`) keep the whole-cache invalidation and the linear scan: they hold the
-  router-tier and peer-tier faces, a handful, and their routes also depend on the topology graph, so
-  per-key retirement there needs the graph's own change record first.
+  (`LinkstatepeerInterest`) are rows on the same tree of keys, and keep the whole-cache
+  invalidation: their routes also depend on the topology graph, so per-key retirement there needs
+  the graph's own change record first.
 - Not landed: the wildcard trie. A literal key's route is a lookup plus a scan of the wildcard
   subscriptions only; a trie matters when there are many wildcard subscriptions, which section 7 says
   to wait for a measurement of.

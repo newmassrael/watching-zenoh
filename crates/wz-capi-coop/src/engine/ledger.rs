@@ -202,17 +202,18 @@ impl Ledger {
         self.owed
     }
 
-    /// A service ran, leaving the bookkeeping due by `due` and the counts at `seen`.
+    /// A service ran, leaving the bookkeeping due by `due` and the counts at `seen`. A service
+    /// that leaves the ledger as it found it moves not its count: the session's due read off the
+    /// count stands (`Timing::due_unmoved`), so the hold that served it writes no due again.
     pub(super) fn settle(&mut self, due: Due, seen: Seen) {
-        self.moved();
         #[cfg(feature = "query")]
-        {
-            self.next_due_us = due.links_us.min(due.gets_us);
-        }
+        let next_due_us = due.links_us.min(due.gets_us);
         #[cfg(not(feature = "query"))]
-        {
-            self.next_due_us = due.links_us;
+        let next_due_us = due.links_us;
+        if self.owed || next_due_us != self.next_due_us || seen != self.seen {
+            self.moved();
         }
+        self.next_due_us = next_due_us;
         self.seen = seen;
         self.owed = false;
     }
@@ -473,5 +474,43 @@ mod tests {
                 "a leg that lowered nothing moved the count"
             );
         }
+    }
+
+    /// A service that leaves the ledger as it found it moves not its count, and one that changes
+    /// its due time, its counts or its owing does. The CONTROL is the first settling, which ends
+    /// the owing of a new ledger. Turned red by a settling that moves the count whatever it
+    /// changes (`Ledger::settle` calling `Ledger::moved` at once), which has every hold that
+    /// serves the bookkeeping write the session's due again, and by one that moves it not where
+    /// the due time or the counts changed.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[test]
+    fn a_settling_that_changes_nothing_moves_not_the_count() {
+        let mut ledger = Ledger::new();
+        let start = ledger.moves();
+        ledger.settle(links(1_000), SEEN);
+        assert_ne!(
+            ledger.moves(),
+            start,
+            "CONTROL: the first settling ends the owing"
+        );
+        let settled = ledger.moves();
+        ledger.settle(links(1_000), SEEN);
+        assert_eq!(ledger.moves(), settled, "a settling that changed nothing");
+        ledger.settle(links(2_000), SEEN);
+        let later = ledger.moves();
+        assert_ne!(later, settled, "a settling that moved the due time");
+        let moved = Seen {
+            moves: SEEN.moves + 1,
+            ..SEEN
+        };
+        ledger.settle(links(2_000), moved);
+        let counted = ledger.moves();
+        assert_ne!(counted, later, "a settling that moved the counts");
+        ledger.owe();
+        let owed = ledger.moves();
+        ledger.settle(links(2_000), moved);
+        assert_ne!(ledger.moves(), owed, "a settling that ended an owing");
+        assert!(!ledger.owes(1_999, moved));
+        assert!(ledger.owes(2_000, moved));
     }
 }

@@ -56,11 +56,8 @@ use crate::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use crate::result::{ZResult, ZEXT_ERR_LINK_FULL, Z_OK};
 use crate::session::{engine_held, session_handle};
 use crate::session_step::{zext_session_step, zext_session_step_report_t};
-use crate::time_base::{
-    zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
-    zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
-    zext_time_base_t,
-};
+use crate::time_base::zext_config_set_time_base;
+use crate::world_time::WorldTime;
 use crate::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
     z_open_options_t, z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan,
@@ -68,8 +65,7 @@ use crate::{
     Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
 };
 #[cfg(feature = "entropy-source")]
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use wz_host_test_support::still_clock::StillClock;
 
 /// What a world carries: the locator its listening session listens on and every other session
@@ -320,11 +316,8 @@ impl State {
 pub(crate) struct World {
     network: Network,
     state: StdMutex<State>,
-    /// The world's time, which its time base reads, and the program's reference to that time base.
-    time: Arc<StillClock>,
-    /// The program's reference to the time base that reads the world's time, at a place of the
-    /// world's own; null once the world has ended.
-    time_base: AtomicPtr<zext_owned_time_base_t>,
+    /// The world's time, and the time base its sessions read it by.
+    time: WorldTime,
     /// How many fills the sessions' entropy of the world's made, all sessions together.
     #[cfg(feature = "entropy-source")]
     draws: Arc<AtomicU64>,
@@ -396,18 +389,6 @@ pub(crate) const FRAME: usize = {
 /// The most reads of the world's time between two turns: a wait nothing ends reads it at each look,
 /// and the other calls a test makes with no turn between them read it a few times each.
 const LOOKS: usize = 16 * TURNS;
-
-/// The world's time base's read of its time.
-unsafe extern "C" fn world_now_ns(context: *mut c_void) -> u64 {
-    // SAFETY: the context is a reference to the world's time the time base holds until its drop.
-    unsafe { &*context.cast::<StillClock>() }.read_ns()
-}
-
-/// The world's time base's drop: its reference to the world's time let go of.
-unsafe extern "C" fn world_time_dropped(context: *mut c_void) {
-    // SAFETY: the reference `carrying` made for the time base, let go of once, here.
-    drop(unsafe { Arc::from_raw(context.cast::<StillClock>().cast_const()) });
-}
 
 /// What a transport's calls are made with: the world, and the transport's index in it. Let go of
 /// by the transport's `drop`, once the last reference to the transport goes.
@@ -524,42 +505,10 @@ impl World {
     }
 
     fn carrying(network: Network) -> Arc<Self> {
-        let time = Arc::new(StillClock::new(LOOKS));
-        let calls = zext_time_base_t {
-            struct_size: core::mem::size_of::<zext_time_base_t>(),
-            context: Arc::into_raw(Arc::clone(&time)).cast_mut().cast(),
-            now_ns: Some(world_now_ns),
-            drop: Some(world_time_dropped),
-        };
-        let time_base = Box::into_raw(Box::new(zext_owned_time_base_t {
-            handle: core::ptr::null_mut(),
-        }));
-        // SAFETY: a place of the world's own, and the calls, which the time base copies.
-        assert_eq!(
-            unsafe {
-                zext_time_base_new(
-                    time_base,
-                    Box::leak(Box::new(crate::time_base::zext_time_base_storage_t::new())),
-                    &calls,
-                )
-            },
-            Z_OK
-        );
-        let told = time_base as usize;
-        time.say_by(move || {
-            // SAFETY: the program's reference to the world's time base, which stands until the
-            // word is silenced. A time base takes the program's word from inside its read: the
-            // read holds it shared, and the word takes no more.
-            let told = unsafe {
-                zext_time_base_advanced(zext_time_base_loan(told as *const zext_owned_time_base_t))
-            };
-            assert_eq!(told, Z_OK, "the word to the world's time base");
-        });
         Arc::new(Self {
             network,
             state: StdMutex::new(State::default()),
-            time,
-            time_base: AtomicPtr::new(time_base),
+            time: WorldTime::of(StillClock::new(LOOKS)),
             #[cfg(feature = "entropy-source")]
             draws: Arc::new(AtomicU64::new(0)),
         })
@@ -582,10 +531,7 @@ impl World {
         feature = "config-limits"
     ))]
     pub(crate) fn time_base(&self) -> *const crate::time_base::zext_loaned_time_base_t {
-        let time_base = self.time_base.load(Ordering::SeqCst);
-        assert!(!time_base.is_null(), "the world has not ended");
-        // SAFETY: the program's reference to the world's time base, which stands until the end.
-        unsafe { zext_time_base_loan(time_base) }
+        self.time.loan()
     }
 
     /// Every session opened from now on draws its random bytes from a generator of the world's,
@@ -1016,10 +962,7 @@ impl World {
                 Z_OK
             );
             assert_eq!(
-                zext_config_set_time_base(
-                    z_config_loan_mut(&mut config),
-                    zext_time_base_loan(self.time_base.load(Ordering::SeqCst))
-                ),
+                zext_config_set_time_base(z_config_loan_mut(&mut config), self.time.loan()),
                 Z_OK,
                 "the session runs on the world's time"
             );
@@ -1515,16 +1458,7 @@ impl World {
                 drop(Box::from_raw(owned));
             }
         }
-        self.time.silence();
-        let time_base = self.time_base.swap(core::ptr::null_mut(), Ordering::SeqCst);
-        if !time_base.is_null() {
-            // SAFETY: the program's reference the world made, let go of once, then its place;
-            // the time base goes with the last session that holds it.
-            unsafe {
-                zext_time_base_drop(zext_time_base_move(time_base));
-                drop(Box::from_raw(time_base));
-            }
-        }
+        self.time.end();
     }
 }
 

@@ -405,11 +405,9 @@ fn a_client_node_declares_its_souths_subscriber_to_the_router_under_its_own_id()
 fn a_client_node_resolves_the_routers_withdrawal_by_its_id() {
     let (node, _sink_router, _sink_peer) = client_node_with_router_and_south_peer();
     let held = |node: &RouterForwarder| {
-        node.on_tables()
-            .tables
-            .mesh(NORTH_REGION)
-            .subs
-            .source_count("demo/w")
+        let on = node.on_tables();
+        let subs = &on.tables.mesh(NORTH_REGION).subs;
+        subs.on(&on.tables.keys).source_count("demo/w")
     };
     let declared = wz_session_core::lent_control::LentDeclaration::Subscriber {
         id: 3,

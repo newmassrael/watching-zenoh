@@ -78,6 +78,34 @@ pub fn is_due<W: WordCell>(word: &W, now: u64) -> bool {
     now >= word.load(Ordering::Acquire) & VALUE
 }
 
+/// The least of the dues of several words in milliseconds, gathered by one load and one comparison
+/// each: a word to be read anew is the least of them, as a wait over it ends at once, and one with
+/// no due, or one being read, is past any instant a clock reads ([`Self::due_us`]).
+#[derive(Clone, Copy, Debug)]
+pub struct LeastDue(u64);
+
+impl LeastDue {
+    /// The least due of no word.
+    pub const NONE: Self = Self(NONE);
+
+    /// The least of this and the due `word` holds.
+    #[inline(always)]
+    #[must_use]
+    pub fn and<W: WordCell>(self, word: &W) -> Self {
+        Self(self.0.min(word.load(Ordering::Acquire) & VALUE))
+    }
+
+    /// The instant, in microseconds on the clock whose reading `epoch_us` the words' milliseconds
+    /// count from, at which the least of them is due: `epoch_us` or before any reading after it
+    /// for a word to be read anew, and nine thousand years past it for none.
+    #[inline(always)]
+    pub const fn due_us(self, epoch_us: u64) -> u64 {
+        // No product of a value of the word's bits runs over.
+        const { assert!(VALUE <= u64::MAX / 1000) };
+        epoch_us.saturating_add(self.0.wrapping_mul(1000))
+    }
+}
+
 /// [`wait_due_ms`] of a word read as `seen`, its mark left out.
 #[inline(always)]
 const fn wait_value(seen: u64) -> u64 {
@@ -677,5 +705,41 @@ mod tests {
         end_lend(&row);
         link.state(100);
         assert_eq!(wait_due_ms(&row), NO_DUE, "a lend ended takes nothing");
+    }
+
+    /// The least due of several words is the one a wait over each of them ends at first, whatever
+    /// marks they carry, on the epoch their milliseconds count from: at the epoch where one is to
+    /// be read anew, past every reading of a clock where none holds a due, one being read among
+    /// them. CONTROL: the words' own readings are the ones compared. Turned red by a mark left in
+    /// a value (`LeastDue::and` without `VALUE`), or by a none that reads as due.
+    #[test]
+    fn the_least_due_of_several_words_is_the_first_a_wait_ends_at() {
+        const EPOCH_US: u64 = 7_000;
+        let rows = [AtomicU64::new(NO_DUE), AtomicU64::new(NO_DUE)];
+        let least = || {
+            rows.iter()
+                .fold(LeastDue::NONE, |least, row| least.and(row))
+                .due_us(EPOCH_US)
+        };
+        let past_every_clock = u64::from(u32::MAX) * 1_000_000;
+        assert!(least() > past_every_clock, "words with no due");
+        // SAFETY: `rows` outlive the links, each of which alone writes its word while lent.
+        let links = rows
+            .each_ref()
+            .map(|row| DueWord::of(Some(unsafe { DueLend::new(NonNull::from(row)) })));
+        assert_eq!(least(), EPOCH_US, "words to be read anew are due at once");
+        links[0].state(900);
+        assert_eq!(least(), EPOCH_US, "and one of them is enough");
+        links[1].state(400);
+        assert_eq!(
+            rows.each_ref().map(wait_due_ms),
+            [900, 400],
+            "CONTROL: what a wait over each reads"
+        );
+        assert_eq!(least(), EPOCH_US + 400_000);
+        links[1].begin_read();
+        assert_eq!(least(), EPOCH_US + 900_000, "one being read holds none");
+        links[0].begin_read();
+        assert!(least() > past_every_clock, "none held but those being read");
     }
 }

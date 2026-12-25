@@ -8818,7 +8818,10 @@ def commit_tree_cases(expect: Callable[[str, bool], None]) -> None:
         repo = pathlib.Path(tmp) / "repo"
         lib, pins = repo / "scripts" / "lib", repo / "scripts" / "requirements-kconfig.txt"
         lib.mkdir(parents=True)
-        clean = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        # The dates of the commits are stated, so their names are the same in every run: git prints
+        # the name of the commit it checks out.
+        clean = {**{name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
+                 "GIT_AUTHOR_DATE": "@0 +0000", "GIT_COMMITTER_DATE": "@0 +0000"}
 
         def fixture(*words: str) -> str:
             return subprocess.run(["git", "-c", "user.name=wz", "-c", "user.email=wz@invalid",

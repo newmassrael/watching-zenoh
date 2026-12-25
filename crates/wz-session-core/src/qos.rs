@@ -275,6 +275,44 @@ pub struct QosLevels {
     pub destination: crate::locality::Locality,
 }
 
+/// The levels one write states of its own, over those its entity sends every write with, or none.
+/// A build whose writes state nothing beside their entity (`publish-statements` off) holds none:
+/// the type is empty there and [`Self::get`] a constant, so what sends an entity's writes keeps no
+/// code for one that states its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnLevels {
+    #[cfg(feature = "publish-statements")]
+    levels: Option<QosLevels>,
+}
+
+impl OwnLevels {
+    /// A write that states none, which rides by its entity's.
+    pub const NONE: Self = Self {
+        #[cfg(feature = "publish-statements")]
+        levels: None,
+    };
+
+    /// A write that rides by `levels`, `None` for its entity's.
+    #[cfg(feature = "publish-statements")]
+    #[inline(always)]
+    pub const fn of(levels: Option<QosLevels>) -> Self {
+        Self { levels }
+    }
+
+    /// The levels the write states, `None` for one that rides by its entity's.
+    #[inline(always)]
+    pub const fn get(self) -> Option<QosLevels> {
+        #[cfg(feature = "publish-statements")]
+        {
+            self.levels
+        }
+        #[cfg(not(feature = "publish-statements"))]
+        {
+            None
+        }
+    }
+}
+
 impl QosLevels {
     /// How many low bits of a word the levels take ([`Self::to_bits`]).
     pub const BITS: u32 = 9;

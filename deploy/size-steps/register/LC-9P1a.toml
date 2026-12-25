@@ -1,0 +1,25 @@
+title = "a put's own priority and express sent from its publisher's kept head"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-p1a-levels-1224"
+change = "I43f6dace09a02bfcc7ee4534a35e3adbde58a02b"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# The first tip of LC-9's step after O-0: every write of a publisher goes from its kept head. A put
+# that states levels of its own rides by them on the head its publisher's levels made
+# (KeptHead::riding), with no options made; so does one whose options state nothing.
+# IMAGES of aa9ec9b5575 against main a3c5f5a8c1c, flash: pico-client-coop-nostd +16, pico-default
+# +32, pico-api-coop-nostd +96, the DLL +32; RAM +0 in each. By symbol: z_publisher_put +21, +21 and
+# +43 in the first three, a function of the cooperative session +36 in the second and the third,
+# write_family -26 in the first and the second. Not measured again after main was merged.
+# It deletes no body of the general way. PushForm::Head, the general way's own writer after a head,
+# is to go with the second tip, which sends a write's time stamp, encoding, attachment, pieces and
+# delete from the same head: these bytes and those of LC-9A are paid there.
+# TARGET, one thread, puts gathered, the sending end, instructions / first-level misses (SIMULATED):
+# priority 40,316 / 598, express 43,382 / 961. MEASURED on main 1c4cd2d0555, before this step,
+# threads, sent on end, over the compared stack's throughput: priority 0.539 at 8 B and 0.653 at
+# 64 B, express 0.868 and 0.858. Each is to be 1 or more; not measured with the step yet.
+deletes = ["the options made for a publisher's put that states its levels alone"]
+after = ["LC-9A"]

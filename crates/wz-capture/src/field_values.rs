@@ -1427,7 +1427,10 @@ fn push_value(v: &Picked, sized: bool, out: &mut String) {
     if sized {
         out.push_str(",\"whole_bytes\":");
         match v.size {
-            Some(size) => wz_session_core::json::u64_into(size.whole_bytes, out),
+            // The size of a value that is held: a bare number, as every such count is.
+            Some(size) => {
+                let _ = write!(out, "{}", size.whole_bytes);
+            }
             None => out.push_str("null"),
         }
         let cut = v.size.is_some_and(|size| size.cut);

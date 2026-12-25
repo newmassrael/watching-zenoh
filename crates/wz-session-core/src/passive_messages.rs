@@ -2829,10 +2829,14 @@ impl Joins {
     /// many bytes of body went with it.
     fn forget(&mut self, row: u64) -> usize {
         if let Some(completed) = self.pieces.remove(&row) {
-            self.completes.remove(&completed.chain_id);
+            let completing = self.completes.remove(&completed.chain_id);
+            debug_assert_eq!(completing, Some(row), "a chain completes in one row");
         }
-        self.skeletons.remove(&row);
-        self.own.remove(&row).map_or(0, |own| own.bytes.len())
+        match (self.own.remove(&row), self.skeletons.remove(&row)) {
+            (Some(own), _) => own.bytes.len(),
+            // A message cut of its bodies has none: they were counted as they went.
+            (None, _) => 0,
+        }
     }
 
     fn allocated_bytes(&self) -> usize {
@@ -3771,7 +3775,7 @@ impl Index {
                     },
                 );
             }
-            self.skeletons.remove(&unit);
+            self.release_unit_bytes(None, unit);
         }
         // What is left without its bodies does not read as it did (a message no
         // walk names, bytes a codec refused for what they said): the rows stay as
@@ -3835,11 +3839,14 @@ impl Index {
         })
     }
 
-    /// Stop holding the bytes of the unit at `unit`, `row` one of its rows.
+    /// Stop holding the bytes of the unit at `unit`, `row` one of its rows, whatever holds
+    /// them: a copy, what stays of the unit without its bodies, or the unit log.
     fn release_unit_bytes(&mut self, row: Option<&UnitRow>, unit: u64) {
-        let went = match self.kept.remove(&unit) {
-            Some(kept) => kept.bytes.len(),
-            None => match row {
+        let went = match (self.kept.remove(&unit), self.skeletons.remove(&unit)) {
+            (Some(kept), _) => kept.bytes.len(),
+            // A unit cut of its bodies has none: they were counted as they went.
+            (None, Some(_)) => 0,
+            (None, None) => match row {
                 Some(row) if row.copied() => {
                     self.log
                         .release_through(LogPlace::of(row.locator), row.wire_len as usize);
@@ -4415,7 +4422,6 @@ impl Index {
                     // every unit logged before it went before it.
                     let unit = row.unit_key(first_produced);
                     self.release_unit_bytes(Some(&row), unit);
-                    self.skeletons.remove(&unit);
                     if row.flags & WIRE_END != 0 {
                         self.wire_ends.remove(&row.end_key());
                     }

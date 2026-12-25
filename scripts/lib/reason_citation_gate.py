@@ -104,7 +104,7 @@ import inventory_edits  # noqa: E402
 # did was surface this. That is the fail-fast lesson landing on its own author:
 # clearing the first red REPLACES the subject, and the next red appearing is not
 # a regression. Read `reached N of M`; the exit code was 1 on both sides.
-AMBIGUOUS_BASELINE = 102
+AMBIGUOUS_BASELINE = 101
 
 
 def ambiguous_baseline() -> int:

@@ -1080,6 +1080,17 @@ impl PlainPutParams {
         }
     }
 
+    /// How the Put is sent.
+    #[cfg(feature = "codec-push")]
+    #[inline(always)]
+    pub fn send(&self) -> SendAs {
+        SendAs {
+            reliable: self.reliable,
+            express: self.express,
+            priority: self.priority,
+        }
+    }
+
     /// Options that make this plain Put, for a holder that sends it the general way: a put with
     /// each fact laid over it, of which [`PublishOptions::plain_put_params`] answers these facts
     /// again. A Put that carries no QoS byte and rides another conduit than the default's (a

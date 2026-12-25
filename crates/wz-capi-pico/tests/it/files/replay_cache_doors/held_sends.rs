@@ -26,6 +26,8 @@ use crate::world::World;
 #[test]
 fn what_is_put_while_an_answer_runs_is_on_the_link_after_its_final() {
     use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::policy::ReplayServeHoldsSends;
+    use wz_session_core::policy_binding::PolicyValue;
 
     let _program = crate::programs::admit();
     let world = World::new();
@@ -33,9 +35,15 @@ fn what_is_put_while_an_answer_runs_is_on_the_link_after_its_final() {
     // SAFETY: as the test above; the cache outlives the thread that puts on it, which the send
     // joins.
     unsafe {
-        let Some(mut cfg) = config_under(&[(c"replay-serve-holds-sends", c"on")]) else {
+        let held = config_under(&[(c"replay-serve-holds-sends", c"on")]);
+        if !ReplayServeHoldsSends::DOMAIN.contains(ReplayServeHoldsSends::On) {
+            assert!(
+                held.is_none(),
+                "a value the build's domain leaves out is refused"
+            );
             return;
-        };
+        }
+        let mut cfg = held.expect("the build's domain holds the value");
         let listener = Listener::listen(&world, &streams);
         streams.record_next();
         let session = streams.open_dialling(&world, &mut cfg);

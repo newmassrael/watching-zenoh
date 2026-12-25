@@ -1,0 +1,24 @@
+title = "one tree of keys heads the rows of every table of the router, a mesh's among them"
+design = "docs/design/node-on-first-client.md"
+section = "10"
+status = "branch"
+branch = "router-tree-1225"
+change = "I5b4587c720f92a1eccb4fc5e8d25ac4155239cd3"
+families = ["declare", "peers"]
+cases = ["*"]
+owner = "router-swap-1223"
+after = ["NFC-2c"]
+# Step 2 of 4 of the replacement node-on-first-client, its part d, judged with the replacement
+# finished. What it takes back is heap a declaration of a node past the 64th (the note, section 10),
+# and no image of the verdict carries a router: a token 344 bytes to 228, which meets the 293 that
+# NFC-2c set for the finished replacement, a future interest 272 to 159, a subscriber of a mesh 261
+# to 151. Whether a key is declared at all is one lookup of the tree, where it was one a table.
+# Owed still from NFC-2a: a key found or missed by its text costs 20 to 25 instructions more than
+# the map before it. A row is reached through the levels of its leaves; the rows over the
+# reservation of step 4 lie in one span and are reached by their number.
+deletes = [
+  "a KeyexprIndex, its tree and hasher, for each store of the clients and the interests",
+  "Tables::advertised_tokens' index of regions and KeyexprIndex::keyexprs_of",
+  "InterestBroker's record of each brokered interest beside the stores' own",
+  "LinkstatepeerInterest's map of texts and a map of peers for each",
+]

@@ -56,10 +56,10 @@ use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxAsk, TxOf};
 use crate::session_drive::SessionDatagramLink;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::session_drive::{begin_in_place, BodyPlace, KeepDial, LinkListener, SessionLinks};
 #[cfg(feature = "session-slot")]
 use crate::session_drive::{Accept, Bind, DriverPump, SlotStack};
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::session_drive::{BodyPlace, DialBegun, LinkListener, SessionLinks};
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use crate::session_drive::{LinkProto, Locator};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -825,20 +825,20 @@ where
         peer: DialPeer<'_>,
         place: &mut dyn BodyPlace<IpLink<N, P, X>>,
     ) -> Result<(), LinkOpenError> {
-        match self.begin_by(to, peer, place)? {
-            DialBegun::Made => Ok(()),
-            DialBegun::Pending(mut dial) => {
-                let mut left_us = DIAL_WAIT_US;
-                loop {
-                    if let Some(answer) = dial.poll_in(place) {
-                        return answer;
-                    }
-                    if left_us == 0 {
-                        return Err(LinkOpenError::Refused);
-                    }
-                    left_us = left_us.saturating_sub(dial.wait_opening(left_us).max(1));
-                }
+        let mut dial = None;
+        begin_in_place(&mut dial, |room| self.begin_by(to, peer, room, place))?;
+        let Some(mut dial) = dial else {
+            return Ok(());
+        };
+        let mut left_us = DIAL_WAIT_US;
+        loop {
+            if let Some(answer) = dial.poll_in(place) {
+                return answer;
             }
+            if left_us == 0 {
+                return Err(LinkOpenError::Refused);
+            }
+            left_us = left_us.saturating_sub(dial.wait_opening(left_us).max(1));
         }
     }
 
@@ -854,8 +854,9 @@ where
         &self,
         to: Locator,
         peer: DialPeer<'_>,
+        keep: impl KeepDial<<Self as SessionLinks<N>>::Dial>,
         place: &mut dyn BodyPlace<IpLink<N, P, X>>,
-    ) -> Result<DialBegun<<Self as SessionLinks<N>>::Dial>, LinkOpenError> {
+    ) -> Result<(), LinkOpenError> {
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
@@ -877,18 +878,16 @@ where
                 )?;
                 let over = over_own::<U, N, P>(socket, Some(ip.at))?;
                 let ask = self.shape.datagram_rx_ask::<U>();
-                return self
-                    .shape
-                    .link::<P, X>(over, ask, place)
-                    .map(|()| DialBegun::Made);
+                return self.shape.link::<P, X>(over, ask, place);
             }
             LinkProto::Tcp => Dialing::Tcp(PendingStream(Some(self.dial.dial_for(ip.at, peer)?))),
             LinkProto::Tls => Dialing::Tls(PendingStream(Some(self.tls.dial_for(ip.at, peer)?))),
         };
-        Ok(DialBegun::Pending(LinkDial {
+        keep.keep(LinkDial {
             dialling,
             shape: self.shape,
-        }))
+        });
+        Ok(())
     }
 }
 
@@ -1088,9 +1087,10 @@ where
         &self,
         to: Locator,
         peer: DialPeer<'_>,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<Self::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        self.begin_by(to, peer, place)
+    ) -> Result<(), LinkOpenError> {
+        self.begin_by(to, peer, keep, place)
     }
 
     /// A dial of `to` that no endpoint names: the one body of [`Self::begin_initiator_for`], with
@@ -1098,9 +1098,10 @@ where
     fn begin_initiator_in(
         &self,
         to: Locator,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<Self::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        self.begin_initiator_for(to, DialPeer::NONE, place)
+    ) -> Result<(), LinkOpenError> {
+        self.begin_initiator_for(to, DialPeer::NONE, keep, place)
     }
 
     /// [`Self::open_listener_for`] of a port no endpoint's text names.

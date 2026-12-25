@@ -54,13 +54,18 @@ static SECTION_RE: LazyLock<Re> = LazyLock::new(|| {
     )
 });
 static GRADES_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^#\s*grades:\s*([a-z-]+)\b", pyre::M));
-static INDEX_CONTENT: LazyLock<[Re; 4]> = LazyLock::new(|| {
+static INDEX_CONTENT: LazyLock<[Re; 6]> = LazyLock::new(|| {
     [
         Re::new(r#"git\s+show\s+["']?:"#, pyre::NONE),
         Re::new(r#"git\s+cat-file\s+\S+\s+["']?:"#, pyre::NONE),
         Re::new(r"\s':'(\s|$)", pyre::NONE),
         // The tree object of the index: what reads it reads the staged bytes.
         Re::new(r"git\s+write-tree", pyre::NONE),
+        // A range that ends at the index ends at the staged bytes, as the ':' argument is them.
+        Re::new(r"\s'[^'\s]+\.\.:'(\s|$)", pyre::NONE),
+        // The program's own word for the index, whose tools and table it reads by blob: its
+        // selftest holds that a file changed on disk alone moves nothing.
+        Re::new(r"\btool_memory_gate\.py\s+--staged\b", pyre::NONE),
     ]
 });
 static INDEX_PATHS: LazyLock<[Re; 2]> = LazyLock::new(|| {
@@ -243,6 +248,11 @@ const FMT_TREE: &str = "cargo fmt --all -- --check\n";
 const READ_BLOB: &str = "git show \":$path\" | rustfmt --check --edition 2021\n";
 const SPEC_ARG: &str = "wz_schema_pin_gate ':' 'pre-commit' 'the index'\n";
 const WRITE_TREE: &str = "tree=\"$(git write-tree)\"\nwz_change_gates \"$tree\" 'pre-commit'\n";
+const RANGE_TO_INDEX: &str = "python3 -I scripts/lib/test_sets.py --check --range 'HEAD..:'\n";
+const RANGE_OF_COMMITS: &str =
+    "python3 -I scripts/lib/test_sets.py --check --range 'HEAD~1..HEAD'\n";
+const STAGED_TOOLS: &str = "python3 -I -B scripts/lib/tool_memory_gate.py --staged \"$from\"\n";
+const TOOLS_OF_THE_DISK: &str = "python3 -I -B scripts/lib/tool_memory_gate.py --check\n";
 const IDENT: &str = "wz_ident_gate_pending 'pre-commit'\n";
 
 /// (name, verdict wanted, hook text).
@@ -254,6 +264,10 @@ fn cases() -> Vec<(&'static str, bool, String)> {
         ("the new Check 2: index paths, index-fed formatter", true, sec(c1, Some("index-content"), &format!("{SELECT}{READ_BLOB}"))),
         ("index-content through a ':' spec argument", true, sec(c1, Some("index-content"), SPEC_ARG)),
         ("index-content through the tree of the index", true, sec(c1, Some("index-content"), WRITE_TREE)),
+        ("index-content through a range that ends at the index", true, sec(c1, Some("index-content"), RANGE_TO_INDEX)),
+        ("index-content declared over a range of commits", false, sec(c1, Some("index-content"), RANGE_OF_COMMITS)),
+        ("index-content through the memory gate's reading of the index", true, sec(c1, Some("index-content"), STAGED_TOOLS)),
+        ("index-content declared over the memory gate's reading of the disk", false, sec(c1, Some("index-content"), TOOLS_OF_THE_DISK)),
         ("index-content declared, only paths read", false, sec(c1, Some("index-content"), SELECT)),
         ("index-paths declared, no path query", false, sec(c1, Some("index-paths"), "echo hi\n")),
         ("a surface nobody defined", false, sec(c1, Some("staging-area"), READ_BLOB)),
@@ -481,7 +495,7 @@ mod tests {
         let report = HookGradedSurface.selftest(&cx);
         assert_eq!(
             report.stdout,
-            "  hook-surface: selftest passed (24 cases, both verdicts)\n"
+            "  hook-surface: selftest passed (28 cases, both verdicts)\n"
         );
     }
 

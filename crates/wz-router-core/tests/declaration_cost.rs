@@ -33,6 +33,7 @@ use std::hint::black_box;
 use wz_router_core::client_store::ClientSubStore;
 use wz_router_core::face::FaceId;
 use wz_router_core::hash::RemoteKeyHasher;
+use wz_router_core::key_tree::KeyTree;
 
 const FACES: u64 = 8;
 const KEYS_A_FACE: u64 = 64;
@@ -67,12 +68,13 @@ fn with_a_wild_chunk(key: &str) -> String {
     chunks.join("/")
 }
 
-fn store(keys: &[String]) -> ClientSubStore {
-    let mut store = ClientSubStore::new(RemoteKeyHasher::new(0x6465_636c, 0x636f_7374));
-    for (n, key) in (0..).zip(keys) {
-        store.insert(FaceId(n / KEYS_A_FACE), n, key, ());
+fn store(names: &[String]) -> (ClientSubStore, KeyTree) {
+    let mut keys = KeyTree::new(RemoteKeyHasher::new(0x6465_636c, 0x636f_7374));
+    let mut store = ClientSubStore::new(&mut keys);
+    for (n, name) in (0..).zip(names) {
+        store.insert(&mut keys, FaceId(n / KEYS_A_FACE), n, name, ());
     }
-    store
+    (store, keys)
 }
 
 /// Do `operation` `times` over the keys of `shape` in turn, and return how many of them answered
@@ -81,7 +83,7 @@ fn run(shape: &str, operation: &str, times: u64) -> u64 {
     let held: Vec<String> = (0..KEYS).map(|n| key(shape, n)).collect();
     let wild: Vec<String> = held.iter().map(|key| with_a_wild_chunk(key)).collect();
     let any: Vec<String> = (0..KEYS).map(|n| format!("**/{n:04}")).collect();
-    let mut store = store(if operation == "meet-held" {
+    let (mut store, mut keys) = store(if operation == "meet-held" {
         &wild
     } else {
         &held
@@ -94,16 +96,16 @@ fn run(shape: &str, operation: &str, times: u64) -> u64 {
         let any = &any[n as usize];
         let face = FaceId(n / KEYS_A_FACE);
         let right = match operation {
-            "find" => store.names_key(black_box(held)),
-            "miss" => !store.names_key(black_box(absent)),
-            "value" => store.face_value(face, black_box(held)).is_some(),
+            "find" => store.on(&keys).names_key(black_box(held)),
+            "miss" => !store.on(&keys).names_key(black_box(absent)),
+            "value" => store.on(&keys).face_value(face, black_box(held)).is_some(),
             "turn" => {
-                let displaced = store.insert(face, KEYS, black_box(absent), ());
-                displaced.is_none() && store.remove_id(face, KEYS).is_some()
+                let displaced = store.insert(&mut keys, face, KEYS, black_box(absent), ());
+                displaced.is_none() && store.remove_id(&mut keys, face, KEYS).is_some()
             }
-            "meet" | "meet-held" => store.keys_intersecting(black_box(held)).len() == 1,
-            "meet-asked" => store.keys_intersecting(black_box(wild)).len() == 1,
-            "meet-any" => store.keys_intersecting(black_box(any)).len() == 1,
+            "meet" | "meet-held" => store.on(&keys).keys_intersecting(black_box(held)).len() == 1,
+            "meet-asked" => store.on(&keys).keys_intersecting(black_box(wild)).len() == 1,
+            "meet-any" => store.on(&keys).keys_intersecting(black_box(any)).len() == 1,
             other => panic!("WZ_DECL_OP names no operation: {other}"),
         };
         answered += u64::from(right);

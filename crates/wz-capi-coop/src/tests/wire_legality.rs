@@ -315,10 +315,7 @@ fn a_peers_liveliness_get_asks_a_client_south_of_it_nothing() {
                 &wz_capi_port::GetOrder::plain(
                     ASKED_KEY,
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::Tokens {
-                        timeout_ms: 0,
-                        told: DeadlineTold::Reply,
-                    },
+                    wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
                 ),
                 None,
                 ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
@@ -494,10 +491,7 @@ fn a_peers_liveliness_get_asks_an_eastwest_peer_under_every_value() {
                 &wz_capi_port::GetOrder::plain(
                     ASKED_KEY,
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::Tokens {
-                        timeout_ms: 0,
-                        told: DeadlineTold::Reply,
-                    },
+                    wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
                 ),
                 None,
                 ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
@@ -570,10 +564,7 @@ fn a_routers_liveliness_get_asks_a_router_nothing_and_ends_at_once() {
             &wz_capi_port::GetOrder::plain(
                 ASKED_KEY,
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Tokens {
-                    timeout_ms: 0,
-                    told: DeadlineTold::Reply,
-                },
+                wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
             ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {

@@ -16,9 +16,9 @@ owner = "st-rx"
 # 3,423 and a warm open 32,461 to 27,382 in the second session, both won now. The three lost now are L1 cells: declare
 # of a publisher 296.5 to 315 and of a subscriber 747 to 822 in the second session, and a gathered receive of deletes
 # with options 428 to 553. The L1 misses of a gathered receive grew 376 to 508, which ST-RX3 is judged by.
-# The stack's peak of the second session grew 64, 7,320 to 7,384, its frames not counted anew.
-# The images are the branch's too: ship was not finished when this was written.
-measured = ["nostd=-16", "pdef=+1312", "api=+1296"]
+# The stack's peak of the second session grew 64, 7,320 to 7,384 (turn-work.md, 8.2).
+# The images are the branch's too, against the same main. What grew is owed, a row a body, in turn-work.md section 8.
+measured = ["nostd=-16", "pdef=+1312", "api=+1296", "ship=+1108"]
 # What stays: a session that joined a group walks its rows as before, and keeps the 1,700 to 2,100 a
 # message (estimated) this step takes elsewhere.
 deletes = ["the door that stood in the session step alone", "the wait a program's read gathered in a session told to wait for nothing"]

@@ -312,8 +312,9 @@ liveliness get that some peers answered and whose deadline passed is `_TIMED_OUT
 answers an error settles the get `_REFUSED` (`_CANCELLED` for a token cancelled before the call),
 whatever the engine noted of a row it had begun; a refusal before the get was placed is told before
 the call returns. A NULL closure is told nothing, and options the call cannot read (a short
-`struct_size`) name no `ended`. A destination of a liveliness get, a non-zero `fallback` and a
-reserved byte set are `ZEXT_ERR_UNSUPPORTED`. `report`, the outcome of the ask, is appended to the
+`struct_size`) name no `ended`. A liveliness get's destination is read as a get's
+is (`get-to-peer`); a non-zero `fallback` of it and a reserved byte set are
+`ZEXT_ERR_UNSUPPORTED`. `report`, the outcome of the ask, is appended to the
 struct once the publication options' `zext_send_report_t` lands.
 
 **Engines.** The cooperative engine holds how a pending get stands

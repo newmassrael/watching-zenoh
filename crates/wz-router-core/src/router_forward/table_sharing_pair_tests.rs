@@ -61,7 +61,8 @@ pub(super) fn declare_sub(keyexpr: &str) -> NetworkMessage {
 
 /// Whether `tables` hold a client's subscription of exactly `keyexpr`.
 fn holds(tables: &Tables<TestFace, TestLocks>, keyexpr: &str) -> bool {
-    tables.owner_broker(CLIENTS_REGION).subs.names_key(keyexpr)
+    let subs = &tables.owner_broker(CLIENTS_REGION).subs;
+    subs.on(&tables.keys).names_key(keyexpr)
 }
 
 /// A router sharing its tables as `sharing` says, with one client face, `FaceId(0)`, that has
@@ -394,6 +395,7 @@ fn routing_table_sharing_a_writer_keeps_the_routes_of_its_draft_when_the_draft_m
         let names = |_: &str| true;
         client_route(
             &hat.subs,
+            &tables.keys,
             Cached {
                 routes: &hat.client_routes,
                 names_a_resource: &names,
@@ -419,10 +421,8 @@ fn routing_table_sharing_a_writer_keeps_the_routes_of_its_draft_when_the_draft_m
             let computes = fwd.client_route_computes();
             let (asked, computed) = fwd.tables.read().routes_asked_off_version();
             let mut write = fwd.tables.write();
-            write
-                .owner_broker_mut(CLIENTS_REGION)
-                .subs_mut()
-                .insert(FaceId(7), 1, KEY, ());
+            let (hat, keys) = write.owner_broker_mut(CLIENTS_REGION);
+            hat.subs_mut().insert(keys, FaceId(7), 1, KEY, ());
             assert_eq!(client_leg(&write), [FaceId(7)], "{case}");
             assert_eq!(client_leg(&write), [FaceId(7)], "{case}");
             let (asked_now, computed_now) = write.routes_asked_off_version();

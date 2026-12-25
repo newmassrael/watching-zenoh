@@ -90,7 +90,7 @@ pub(crate) fn parts_of(packed_id: u32, schema: Option<&[u8]>) -> zext_encoding_p
     // A packed word holds a 16-bit id above its flag; one past it names no id the table has.
     let id = u16::try_from(packed_id >> 1).unwrap_or(u16::MAX);
     let (mime, mime_len) = ENCODING_NAMES
-        .get(usize::from(id))
+        .bytes(usize::from(id))
         .map_or((core::ptr::null(), 0), |text| {
             (text.as_ptr().cast::<c_char>(), text.len())
         });

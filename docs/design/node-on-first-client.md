@@ -331,24 +331,39 @@ first client, as memory is taken at the open alone.
    | before | 4.7 | 378 |
    | b. an interest, and what it was told, a declaration in the same rows | 2.3 | 272 |
 
-   The two blocks left are two texts, the interest's key and the key it was told of. A mesh's
-   declared ids are declarations of its faces in the same rows, so the router has one owner of what
-   a face declared under an id. A peer node with no face takes 89 blocks and 9,836 bytes with part b:
-   the first leaf of each new table.
+   | d. a brokered interest read from that row, not kept once more by the broker | 1.3 | 159 |
+
+   The two blocks of part b are two texts, the interest's key and the broker's own record of it,
+   which part d deletes. A mesh's declared ids are declarations of its faces in the same rows, so
+   the router has one owner of what a face declared under an id. A peer node with no face takes 89
+   blocks and 9,836 bytes with part b: the first leaf of each new table.
 
    | A token on a key of its own, from the 64th to the 512th | Blocks | Bytes |
    |---|---:|---:|
    | before | 19.8 | 1,071 |
    | a. its declaration in rows, what the mesh was told in a set of texts | 3.8 | 293 |
    | c. what the mesh was told in the key index, its region the member | 2.5 | 344 |
+   | d. one tree of keys for every table, what a mesh was told a mark on the key's node | 1.4 | 228 |
 
-   Part c takes 51 bytes more than part a: what was told stands on a node of its own beside the
-   declaration's, on the same key. Part d, the one index of section 4, whose row a key has once for
-   every plane, gives them back: the replacement is not finished while a token takes more than the
-   293 bytes of part a. What part c leaves in the maps of before: the aliases.
-3. Routes, pending queries and the destinations' queues in rows, their sum settled first. Routes
-   name faces by place, so this step deletes `FaceRuntime`, `FaceMarks` and `AliasRoutes` as blocks
-   of their own. Finished is no block of the heap a face.
-4. Together: the reservation in the plan with the resident-page test, and the rule with its one
+   | A subscriber of a mesh on a key of its own, from the 64th to the 512th | Blocks | Bytes |
+   |---|---:|---:|
+   | before | 2.0 | 261 |
+   | d. its declaration a row on the same tree, as a client's is | 1.3 | 151 |
+
+   Part c took 51 bytes more than part a: what was told stood on a node of its own beside the
+   declaration's, on the same key. Part d is the one index of section 4: a key has one node for
+   every table of the router, which heads the rows of each. It gives them back, and a token takes
+   less than the 293 bytes of part a. Whether a key is declared at all is one lookup too, where it
+   was one a table. A peer node with no face takes 89 blocks and 9,084 bytes.
+
+   Two things are left to the steps they are read by. The aliases go into rows in step 3: a Put
+   that names one looks its text up and then its route, and a row that holds both is looked up
+   once, where rows without the route would be read in more steps than the map of now. The pools
+   and the key arena pass to the router in step 4: nothing is reserved for a router before it.
+3. Aliases, routes, pending queries and the destinations' queues in rows, their sum settled first.
+   Routes name faces by place, so this step deletes `FaceRuntime`, `FaceMarks` and `AliasRoutes` as
+   blocks of their own. Finished is no block of the heap a face.
+4. Together: the rows and the key texts over the reservation in the plan (the peers' pools and a key
+   arena of the router's own) with the resident-page test, and the rule with its one
    critical section, its two proofs, and the heap test of section 7 at 0. Then the cells of
    section 8.

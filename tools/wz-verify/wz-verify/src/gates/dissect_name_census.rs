@@ -419,7 +419,7 @@ pub const REASON_NON_NAMES: &[(&str, &str)] = &[
 
 static SCHEMA_NAME: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"\bname:\s*(?:crate::)?dissect_schema::([A-Z][A-Z0-9_]*)\b",
+        r"(?:\bname:|\bc\.[a-z_0-9]+\()\s*(?:crate::)?dissect_schema::([A-Z][A-Z0-9_]*)\b",
         pyre::NONE,
     )
 });
@@ -1133,8 +1133,8 @@ fn case_fourth_form() -> Result<(Vec<String>, usize), String> {
     Ok((bad, sites.len()))
 }
 
-/// A name spelled as the declared shape's constant is claimed under its value, and an
-/// unresolved constant is refused.
+/// A name spelled as the declared shape's constant is claimed under its value, whether a field
+/// is built with it or the cursor is handed it, and an unresolved constant is refused.
 fn case_fifth_form() -> Result<(Vec<String>, usize), String> {
     let consts = schema_name_consts("pub const WZ_REST: &str = \"wz_rest\";\n");
     let shaped = walker_sites(
@@ -1148,6 +1148,16 @@ fn case_fifth_form() -> Result<(Vec<String>, usize), String> {
         bad.push(format!(
             "a `dissect_schema` constant was not claimed under its value: got {}",
             py_str_list(&shaped.keys().collect::<Vec<_>>())
+        ));
+    }
+    let handed = walker_sites(
+        &format!("{FIXTURE}    out.push(c.bytes(crate::dissect_schema::WZ_REST, left)?);\n"),
+        Some(&consts),
+    )?;
+    if !handed.contains_key("wz_rest") {
+        bad.push(format!(
+            "a `dissect_schema` constant handed to the cursor was not claimed: got {}",
+            py_str_list(&handed.keys().collect::<Vec<_>>())
         ));
     }
     match walker_sites(

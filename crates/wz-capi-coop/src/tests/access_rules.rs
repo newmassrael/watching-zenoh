@@ -383,10 +383,7 @@ mod refused_asks {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let (router, engine) = opened(&sim);
-            let tokens = || GetOf::Tokens {
-                timeout_ms: 300_000,
-                told: DeadlineTold::Reply,
-            };
+            let tokens = || GetOf::tokens(300_000, DeadlineTold::Reply);
             let before = router.seen(|s| s.interests);
 
             let (issued, _allowed) = ask(&engine, "lab/open/a", tokens());

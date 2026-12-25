@@ -1,0 +1,24 @@
+title = "a turn of the read runs only what has work, told by one word a row"
+design = "docs/size/steps/turn-work.md"
+section = "5"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Judged on the instructions and the code lines of a received message, not on the images: 130 to 180 of
+# 5,037 instructions and 530 to 730 B of code a message, estimated from the inlined call chains counted at
+# 22299b8a538 (note, section 1). It is not shown to win a cell by itself: 62 cells of the receive lose on
+# code lines, by 24 with threads and 12 in the one-thread form.
+# The cell it is judged by (note, section 6): the L1 misses of a gathered receive in the one-thread form, 376 on main
+# cbb475cae40 and 508 at 9e1b333940e, against 168. What the steps before it grew by is owed to its completion too
+# (section 8): pdef 1,312, api 1,296, ship 1,108, the 64 of the second session's stack and three L1 cells lost now.
+# Its first part, the searches of the marks' rules (mod searches of owed.rs), moves no body and is no size step.
+# ST-RX3-1 to ST-RX3-3 are rows of their own; this row holds what is open of the note's section 5, the router's gate and the
+# placing left as bits of the word, and the debts of section 8.
+# Images of ST-RX3-1 to ST-RX3-3 together, 9ed9ef4d6d0 against main fa6266b094f: nostd +80, pdef -688, api -640, ship -768,
+# RAM +0. nostd's 80 is owed by the note's ST-RX3-5.
+estimate = [-400, 200]
+deletes = [
+    "the row's gated flag and the placing left, each a word of its own",
+]
+after = ["ST-RX3-3"]

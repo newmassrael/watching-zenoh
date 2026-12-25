@@ -116,7 +116,46 @@ pub const ENCODING_ID_DEFAULT: u16 = 0;
 /// against `id=4` for `text/plain`.
 pub const ENCODING_ID_UNKNOWN: u16 = 65535;
 
-/// The table index for `prefix`, or `None`.
+/// How many bits a place in [`NAMED_AT`] is.
+const PLACE_BITS: u32 = 7;
+
+/// A name's place in [`NAMED_AT`]: its last eight bytes and its length, spread by a multiplier that
+/// keeps each name of [`ENCODING_ID_TO_STR`] at a place of its own, which the table's making asserts.
+/// `None` for a text shorter than every name.
+const fn place_of(text: &[u8]) -> Option<usize> {
+    const SPREAD: u64 = 0xb44f_6eff_70c1_d14d;
+    match text.last_chunk::<8>() {
+        Some(tail) => {
+            let key = u64::from_le_bytes(*tail) ^ text.len() as u64;
+            Some((key.wrapping_mul(SPREAD) >> (u64::BITS - PLACE_BITS)) as usize)
+        }
+        None => None,
+    }
+}
+
+/// The id of the name at each place, `u8::MAX`, which is no id, where there is none. A name that is
+/// shorter than a place is reckoned from, or that meets another at its place, does not compile.
+static NAMED_AT: [u8; 1 << PLACE_BITS] = {
+    let mut ids = [u8::MAX; 1 << PLACE_BITS];
+    assert!(
+        ENCODING_ID_TO_STR.len() < u8::MAX as usize,
+        "an id is a byte"
+    );
+    let mut id = 0;
+    while id < ENCODING_ID_TO_STR.len() {
+        match place_of(ENCODING_ID_TO_STR[id].as_bytes()) {
+            Some(place) => {
+                assert!(ids[place] == u8::MAX, "two names meet at one place");
+                ids[place] = id as u8;
+            }
+            None => panic!("a name is too short to have a place"),
+        }
+        id += 1;
+    }
+    ids
+};
+
+/// The table index for `candidate`, or `None`.
 ///
 /// zenoh-pico compares with `strncmp(schema, TABLE[i], len)` — a PREFIX compare
 /// of exactly `len` bytes — so a candidate shorter than the table entry can
@@ -124,11 +163,29 @@ pub const ENCODING_ID_UNKNOWN: u16 = 65535;
 /// it is reproduced rather than corrected: a lookup that disagreed with pico
 /// about which id a string means would put a different byte on the wire, which
 /// is the one thing this module exists to prevent.
-pub fn lookup_id(candidate: &str) -> Option<u16> {
-    ENCODING_NAMES
-        .iter()
-        .position(|entry| entry.as_bytes().starts_with(candidate.as_bytes()))
-        .map(|i| i as u16)
+///
+/// A whole name is found at its place; no name begins one before it, so the first entry it begins is
+/// itself. Only a text that is no name is compared with each.
+///
+/// An empty candidate names no id, though every name starts with it: zenoh-pico looks up none
+/// (`vendor/zenoh-pico/src/api/encoding.c` @ `if (pos != 0) {`), and so a text that begins with the
+/// separator is kept whole.
+pub fn lookup_id(candidate: &[u8]) -> Option<u16> {
+    if let Some(id) = place_of(candidate).and_then(|place| NAMED_AT.get(place)) {
+        if ENCODING_NAMES.bytes(usize::from(*id)) == Some(candidate) {
+            return Some(u16::from(*id));
+        }
+    }
+    if candidate.is_empty() {
+        return None;
+    }
+    (0..ENCODING_NAMES.len())
+        .position(|id| {
+            ENCODING_NAMES
+                .bytes(id)
+                .is_some_and(|name| name.starts_with(candidate))
+        })
+        .map(|id| id as u16)
 }
 
 #[cfg(test)]
@@ -144,12 +201,42 @@ mod tests {
         for (id, text) in ENCODING_ID_TO_STR.iter().enumerate() {
             assert_eq!(ENCODING_NAMES.get(id), Some(*text));
         }
-        assert_eq!(lookup_id("text/plain"), Some(4));
+        assert_eq!(lookup_id(b"text/plain"), Some(4));
         assert_eq!(
-            lookup_id("text/j"),
+            lookup_id(b"text/j"),
             Some(6),
             "a prefix matches, as pico's strncmp does"
         );
-        assert_eq!(lookup_id("wz/unknown"), None);
+        assert_eq!(lookup_id(b"wz/unknown"), None);
+        assert_eq!(lookup_id(b""), None);
+        assert_eq!(
+            lookup_id(&[b't', b'e', 0xff]),
+            None,
+            "bytes that are no text"
+        );
+    }
+
+    /// A candidate has the id a compare with every name in turn gives it, the first it begins, for each
+    /// name, each start of one and each name with a byte more. Turned red by a name at another's place,
+    /// or by a name that begins one before it.
+    #[test]
+    fn a_look_up_answers_as_a_compare_with_each_name_in_turn() {
+        let in_turn = |candidate: &[u8]| {
+            ENCODING_ID_TO_STR
+                .iter()
+                .position(|name| name.as_bytes().starts_with(candidate))
+                .map(|id| id as u16)
+        };
+        for name in ENCODING_ID_TO_STR.map(str::as_bytes) {
+            for end in 1..=name.len() {
+                let start = &name[..end];
+                assert_eq!(lookup_id(start), in_turn(start));
+            }
+            let mut longer = [b'x'; 64];
+            longer[..name.len()].copy_from_slice(name);
+            let longer = &longer[..name.len() + 1];
+            assert_eq!(lookup_id(longer), None);
+            assert_eq!(in_turn(longer), None);
+        }
     }
 }

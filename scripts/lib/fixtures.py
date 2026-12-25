@@ -127,6 +127,7 @@ ARM_READS = {
         "scripts/lib/wz_config.py",
         "scripts/lib/wz_package.py",
         "scripts/lib/zenoh-c-oracle-arm.sh",
+        "scripts/lib/zenohd_recipe.py",
         "scripts/pico-additional-forms.sh",
         "scripts/zenoh-c-opaque-tables.sh",
         ".gitmodules",

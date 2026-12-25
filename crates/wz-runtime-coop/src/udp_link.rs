@@ -4582,7 +4582,10 @@ mod tests {
         }
         let queued_at = socket.inbound.borrow()[1].0.as_ptr();
         let mut lent = None;
-        assert!(link.recv_with(&mut |bytes| lent = Some((bytes.as_ptr(), bytes.to_vec()))));
+        assert!(link.recv_with(&mut |bytes| {
+            lent = Some((bytes.as_ptr(), bytes.to_vec()));
+            assert!(!link.leave_lent(), "the socket has it back");
+        }));
         assert_eq!(
             lent,
             Some((queued_at, b"one".to_vec())),

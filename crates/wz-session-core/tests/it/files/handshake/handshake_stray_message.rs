@@ -8,15 +8,17 @@
 //! step keeps waiting, and a late Init or Open that reaches an established session is no sign of
 //! the peer's life. An OpenSyn whose cookie the acceptor refuses is judged the same way.
 //!
-//! A value the build's domain leaves out is not selectable, and its half of each test is skipped:
-//! the build cannot run a session under it.
+//! A value the build's domain leaves out is not selectable, so the build runs no session under it:
+//! a test of several values passes over it, and a test of that value alone holds the build to
+//! refusing it (`stray_message_is_selectable`).
 
 use std::sync::Arc;
 
 use super::world::{
     close_the_peer_reads, fixture_params_of_each_establishment_failure,
     fixture_session_init_params, new_session_actions, new_session_engine, poll_and_dispatch_one,
-    LifecycleRecordingDriver, QueueDriver, SessionLinkActions, SetClock, TestEngine,
+    stray_message_is_selectable, LifecycleRecordingDriver, QueueDriver, SessionLinkActions,
+    SetClock, TestEngine,
 };
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::link::{BoxedLinkDriver, LinkEvent, RxFrame};
@@ -173,9 +175,11 @@ fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session() {
 /// handshake read off the machine's state.
 #[test]
 fn a_session_in_closing_is_not_established() {
-    let Some((actions, mut engine)) = session_under(HandshakeStrayMessage::Fail) else {
+    if !stray_message_is_selectable(HandshakeStrayMessage::Fail) {
         return;
-    };
+    }
+    let (actions, mut engine) =
+        session_under(HandshakeStrayMessage::Fail).expect("the build's domain holds the value");
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
     let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8]));
@@ -354,11 +358,12 @@ fn recording_session_of(
 /// the establishment, and the establishment lets go of the held answer.
 #[test]
 fn a_repeated_init_ack_is_answered_with_the_open_syn_sent_first() {
-    let Some((driver, actions, mut engine)) =
-        recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)
-    else {
+    if !stray_message_is_selectable(HandshakeStrayMessage::IgnoreAndReplay) {
         return;
-    };
+    }
+    let (driver, actions, mut engine) =
+        recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)
+            .expect("the build's domain holds the value");
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
     let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x44; 8]));
@@ -412,11 +417,12 @@ fn init_ack_with_cookie(cookie: &[u8]) -> Vec<u8> {
 #[test]
 fn an_open_syn_echoing_a_long_cookie_is_held_whole_and_replayed() {
     use wz_session_core::session_actions::HELD_ANSWER_MAX;
-    let Some((driver, actions, mut engine)) =
-        recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)
-    else {
+    if !stray_message_is_selectable(HandshakeStrayMessage::IgnoreAndReplay) {
         return;
-    };
+    }
+    let (driver, actions, mut engine) =
+        recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)
+            .expect("the build's domain holds the value");
     let cookie = vec![0x66; HELD_ANSWER_MAX + 1];
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
@@ -450,11 +456,12 @@ fn an_open_syn_echoing_a_long_cookie_is_held_whole_and_replayed() {
 #[test]
 fn a_repeated_init_syn_is_answered_with_the_init_ack_sent_first() {
     use wz_session_wire_fixtures::craft_initsyn_wire;
-    let Some((driver, actions, mut engine)) =
-        recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)
-    else {
+    if !stray_message_is_selectable(HandshakeStrayMessage::IgnoreAndReplay) {
         return;
-    };
+    }
+    let (driver, actions, mut engine) =
+        recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)
+            .expect("the build's domain holds the value");
     engine.process_event(E::InboundStart);
     let _ = deliver(&actions, &mut engine, craft_initsyn_wire());
     assert_eq!(engine.get_current_state(), S::SentInitAck);
@@ -478,14 +485,12 @@ fn a_repeated_init_syn_is_answered_with_the_init_ack_sent_first() {
 
 /// What `ignore-and-replay` does with `repeat` given to a session that took `first` in its step
 /// (an initiator its InitAck, an acceptor its InitSyn): the outcome, how many messages it sent in
-/// answer, and the state the machine is left in. `None` when the build leaves the value out.
-fn replay_of(
-    acceptor: bool,
-    first: Vec<u8>,
-    repeat: Vec<u8>,
-) -> Option<(DriverLoopOutcome, usize, S)> {
+/// answer, and the state the machine is left in. Asked only where the build's domain holds the
+/// value.
+fn replay_of(acceptor: bool, first: Vec<u8>, repeat: Vec<u8>) -> (DriverLoopOutcome, usize, S) {
     let (driver, actions, mut engine) =
-        recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)?;
+        recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)
+            .expect("the build's domain holds the value");
     if acceptor {
         engine.process_event(E::InboundStart);
     } else {
@@ -506,7 +511,7 @@ fn replay_of(
     let before = driver.snapshot().sends.len();
     let outcome = deliver(&actions, &mut engine, repeat);
     let answered = driver.snapshot().sends.len() - before;
-    Some((outcome, answered, engine.get_current_state()))
+    (outcome, answered, engine.get_current_state())
 }
 
 /// `ignore-and-replay`, initiator: the held OpenSyn answers only the InitAck it was made for, so
@@ -519,9 +524,10 @@ fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered() {
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
     let cookie = [0x44; 8];
     let first = || craft_initack_wire(&cookie);
-    let Some(control) = replay_of(false, first(), first()) else {
+    if !stray_message_is_selectable(HandshakeStrayMessage::IgnoreAndReplay) {
         return;
-    };
+    }
+    let control = replay_of(false, first(), first());
     assert!(
         matches!(control.0, DriverLoopOutcome::HandshakeStrayReplayed),
         "CONTROL: the same InitAck is answered: {control:?}"
@@ -548,8 +554,7 @@ fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered() {
         ("another cookie", craft_initack_wire(&[0x45; 8])),
     ];
     for (what, repeat) in repeats {
-        let (outcome, answered, state) = replay_of(false, first(), repeat)
-            .expect("the build holds the value, as the CONTROL showed");
+        let (outcome, answered, state) = replay_of(false, first(), repeat);
         assert!(
             matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
             "{what}: dropped, {outcome:?}"
@@ -569,9 +574,10 @@ fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered() {
 fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered() {
     use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch};
     let first = || craft_initsyn_wire_with_patch(1);
-    let Some(control) = replay_of(true, first(), first()) else {
+    if !stray_message_is_selectable(HandshakeStrayMessage::IgnoreAndReplay) {
         return;
-    };
+    }
+    let control = replay_of(true, first(), first());
     assert!(
         matches!(control.0, DriverLoopOutcome::HandshakeStrayReplayed),
         "CONTROL: the same InitSyn is answered: {control:?}"
@@ -595,8 +601,7 @@ fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered() {
         ("no patch level", craft_initsyn_wire()),
     ];
     for (what, repeat) in repeats {
-        let (outcome, answered, state) = replay_of(true, first(), repeat)
-            .expect("the build holds the value, as the CONTROL showed");
+        let (outcome, answered, state) = replay_of(true, first(), repeat);
         assert!(
             matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
             "{what}: dropped, {outcome:?}"
@@ -613,11 +618,11 @@ fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered() {
 /// Under `ignore` nothing is held, so the same repeat sends nothing.
 #[test]
 fn under_ignore_no_answer_is_held_or_sent_again() {
-    let Some((driver, actions, mut engine)) =
-        recording_session_under(HandshakeStrayMessage::Ignore)
-    else {
+    if !stray_message_is_selectable(HandshakeStrayMessage::Ignore) {
         return;
-    };
+    }
+    let (driver, actions, mut engine) = recording_session_under(HandshakeStrayMessage::Ignore)
+        .expect("the build's domain holds the value");
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
     let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x55; 8]));

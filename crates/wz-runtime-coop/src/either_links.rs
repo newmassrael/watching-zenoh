@@ -32,8 +32,8 @@ use crate::link_cells::CountKind;
 #[cfg(feature = "link-settings")]
 use crate::session_drive::LOOK_US;
 use crate::session_drive::{
-    BodyPlace, DialBegun, LinkBody, LinkHolds, LinkListener, LinkWait, LinkWaits, LinksShape,
-    Locator, PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
+    begin_in_place, BodyPlace, KeepDial, LinkBody, LinkHolds, LinkListener, LinkWait, LinkWaits,
+    LinksShape, Locator, PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
 };
 use crate::stream_link::{DialPeer, Taken};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -693,32 +693,30 @@ where
     type Source = A::Source;
 }
 
-/// What a dial over one of two stacks begins as, held as the side it is on.
-type SideBegun<N, A, B> =
-    DialBegun<EitherDial<<A as SessionLinks<N>>::Dial, <B as SessionLinks<N>>::Dial>>;
-
 /// Begin a link at `to`, an address of `peer`, over the stack `on` names, the first of two or the
-/// second, its dial held as the side it is on. Every dial over two stacks begins each address
-/// here, one that begins and one passed on, so the choice of the side is all its callers hold.
+/// second, its dial handed to `keep` as the side it is on. Every dial over two stacks begins each
+/// address here, one that begins and one passed on, so the choice of the side is all its callers
+/// hold.
 #[inline(never)]
 fn begin_on_side<N, A, B>(
     on: Result<&A, &B>,
     to: Locator,
     peer: DialPeer<'_>,
+    keep: impl KeepDial<EitherDial<A::Dial, B::Dial>>,
     place: &mut dyn BodyPlace<A::Body>,
-) -> Result<SideBegun<N, A, B>, LinkOpenError>
+) -> Result<(), LinkOpenError>
 where
     N: CountKind,
     A: SessionLinks<N>,
     B: SessionLinks<N, Body = A::Body>,
 {
     match on {
-        Ok(links) => links
-            .begin_initiator_for(to, peer, place)
-            .map(|begun| begun.map(EitherDial::Left)),
-        Err(links) => links
-            .begin_initiator_for(to, peer, place)
-            .map(|begun| begun.map(EitherDial::Right)),
+        Ok(links) => {
+            links.begin_initiator_for(to, peer, |dial| keep.keep(EitherDial::Left(dial)), place)
+        }
+        Err(links) => {
+            links.begin_initiator_for(to, peer, |dial| keep.keep(EitherDial::Right(dial)), place)
+        }
     }
 }
 
@@ -1056,9 +1054,10 @@ where
     fn begin_initiator_in(
         &self,
         to: Locator,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<A::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        self.begin_initiator_for(to, DialPeer::NONE, place)
+    ) -> Result<(), LinkOpenError> {
+        self.begin_initiator_for(to, DialPeer::NONE, keep, place)
     }
 
     // The chosen stack's dial is handed the endpoint it reaches.
@@ -1066,33 +1065,33 @@ where
         &self,
         to: Locator,
         peer: DialPeer<'_>,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<A::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+    ) -> Result<(), LinkOpenError> {
         let on = match self {
             Self::Left(links) => Ok(links),
             Self::Right(links) => Err(links),
             #[cfg(feature = "link-settings")]
             Self::Both(both) => Err(&both.program),
         };
-        begin_on_side::<N, A, B>(on, to, peer, place)
+        begin_on_side(on, to, peer, keep, place)
     }
 
     // The next address of a host is dialled on the stack that dialled the one refused.
     fn begin_initiator_as(
         &self,
-        earlier: &Self::Dial,
+        dial: &mut Option<Self::Dial>,
         to: Locator,
         peer: DialPeer<'_>,
         place: &mut dyn BodyPlace<A::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        match (self, earlier) {
-            // The one stack that is not the one an address with no dial before it is begun on.
-            #[cfg(feature = "link-settings")]
-            (Self::Both(both), EitherDial::Left(_)) => {
-                begin_on_side::<N, A, B>(Ok(&both.system), to, peer, place)
-            }
-            _ => self.begin_initiator_for(to, peer, place),
+    ) -> Result<(), LinkOpenError> {
+        // The one stack that is not the one an address with no dial before it is begun on.
+        #[cfg(feature = "link-settings")]
+        if let (Self::Both(both), Some(EitherDial::Left(_))) = (self, &*dial) {
+            let on: Result<&A, &B> = Ok(&both.system);
+            return begin_in_place(dial, |room| begin_on_side(on, to, peer, room, place));
         }
+        begin_in_place(dial, |room| self.begin_initiator_for(to, peer, room, place))
     }
 
     fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
@@ -1204,7 +1203,9 @@ where
                 Err(links) => links.resolve(name, room),
             },
             begun,
-            &mut |_, to| begin_on_side::<N, A, B>(on, to, peer, &mut *place),
+            &mut |dial, to| {
+                begin_in_place(dial, |room| begin_on_side(on, to, peer, room, &mut *place))
+            },
         )
     }
 
@@ -1657,10 +1658,12 @@ mod tests {
         fn begin_initiator_in(
             &self,
             to: Locator,
+            keep: impl KeepDial<FirstDial>,
             _: &mut dyn BodyPlace<HeapBody>,
-        ) -> Result<DialBegun<FirstDial>, LinkOpenError> {
+        ) -> Result<(), LinkOpenError> {
             First::dials(to)?;
-            Ok(DialBegun::Pending(FirstDial(true)))
+            keep.keep(FirstDial(true));
+            Ok(())
         }
         const LINK_CELL_BYTES: usize = 64;
         // Its links are written on the heap, beside no cell of a session's table.
@@ -1871,10 +1874,8 @@ mod tests {
     /// stack made it. Turned red by a dial that answers another link, or answers it twice.
     #[test]
     fn a_link_made_at_once_is_a_dial_answered_already() {
-        let mut dial = HeldDial::<<Both as SessionLinks>::Dial, HeapBody>::of(
-            DialBegun::Made,
-            Some(made(RIGHT)),
-        );
+        let mut dial =
+            HeldDial::<<Both as SessionLinks>::Dial, HeapBody>::of(None, Some(made(RIGHT)));
         assert!(dial.pending().is_none(), "no dial is under way");
         let made = dial
             .poll()
@@ -3117,23 +3118,19 @@ mod tests {
                     .begin_dial_on(DialPeer::of(endpoint), carrier, &mut begun, &mut place)
                     .map(|()| begun.pending)
             };
-            let Ok(Some(earlier)) = on(LinkCarrier::System) else {
-                panic!("the system's stack leaves its dial under way");
+            let Ok(mut dial) = on(LinkCarrier::System) else {
+                panic!("the system's stack begins its dial");
             };
-            assert!(matches!(earlier, EitherDial::Left(_)));
+            assert!(matches!(dial, Some(EitherDial::Left(_))), "under way");
             assert!(
                 on(LinkCarrier::Program).is_err(),
                 "the program's transport refuses every dial"
             );
-            assert!(matches!(
-                links.begin_initiator_as(
-                    &earlier,
-                    Locator::udp(AT),
-                    DialPeer::of(endpoint),
-                    &mut place
-                ),
-                Ok(DialBegun::Pending(EitherDial::Left(_)))
-            ));
+            let next = Locator::udp(AT);
+            let begun =
+                links.begin_initiator_as(&mut dial, next, DialPeer::of(endpoint), &mut place);
+            assert_eq!(begun, Ok(()), "the next address is begun on the same stack");
+            assert!(matches!(dial, Some(EitherDial::Left(_))), "under way");
             assert!(matches!(
                 links.begin_initiator(Locator::udp(AT)),
                 Err(LinkOpenError::Refused)

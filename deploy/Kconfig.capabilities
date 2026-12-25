@@ -299,6 +299,7 @@ config WZ_CAP_GOSSIP
 	default n
 	select WZ_CAP_PEER
 	select WZ_CAP_LINK_ADMISSION
+	select WZ_CAP_READER_NEVER_WAITS
 	help
 	  A session told of a node by one it holds a link to dials it, its links admitted as link-admission says, so two nodes told of each other at once keep one link between them.
 	  Exported by: pico, c.
@@ -550,7 +551,7 @@ config WZ_CAP_GET_TO_PEER
 	default n
 	select WZ_CAP_QUERY
 	help
-	  A get addressed to one node by its zenoh id (the destination of zext_get's options, wz-own door).
+	  A get addressed to one node by its zenoh id (the destination of the options of zext_get and zext_liveliness_get, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_GET_OPTIONS

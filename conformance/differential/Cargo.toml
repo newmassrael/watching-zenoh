@@ -137,7 +137,8 @@ wz_session_core = { package = "wz-session-core", path = "../../crates/wz-session
 # The engine wz's `zenoh` runs its sessions on: the tokio engine, its crate's default, unless the
 # build names the cooperative one with `--no-default-features --features engine-coop` (a build
 # that selects both runs the tokio engine, `crates/wz-zenoh/build.rs`). Only the tests that open
-# a session read the choice; the rest compare what no engine touches.
+# a session read the choice, and Layer E18 runs those on each engine; the rest compare what no
+# engine touches.
 [features]
 default = ["engine-tokio"]
 engine-tokio = ["wz_zenoh/engine-tokio"]

@@ -1142,7 +1142,8 @@ No cell's instructions grew. The L1 misses grew where many messages are gathered
 declarations; the last three L1 rows are the cells lost now, the subscriber's judged so at 822 against 825. What made
 them grow is not known: no line count was made at this tip. The next step, ST-RX3, is judged by the gathered
 receive. The stack grew 64, its frames not counted anew. The images against the same main: nostd -16, pdef
-+1,312 (`seat_wait` 848 of it), api +1,296, RAM +0 in the three; ship not finished when this was written.
++1,312 (`seat_wait` 848 of it), api +1,296, ship +1,108, RAM +0 in the four. What each grew by is owed in
+`turn-work.md`, section 8.
 
 **The empty step (ST-RX2).** Every message has three of them in the compared scene, so a line of the door counts three
 times. Taken out of it: whether the thread delivers (asked where something is there, before the seat), a second read

@@ -10,9 +10,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
-use wz_capi_port::{Refusal, ReplyCallback, SessionDrive, WireKey};
+use wz_capi_port::{GetOf, Refusal, ReplyCallback, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::reply_sink::{DeadlineTold, ReplyKind, ReplyRef};
+#[cfg(any(feature = "listen", not(feature = "get-to-peer")))]
+use wz_session_core::session_zid::SessionZid;
 
 use super::get::settle;
 use super::sim::{each_seed, Sim};
@@ -56,6 +58,31 @@ fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     told: DeadlineTold,
     token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+    ask_of(engine, keyexpr, GetOf::tokens(timeout_ms, told), token)
+}
+
+/// [`ask`] of the node `node` alone.
+#[cfg(any(feature = "listen", not(feature = "get-to-peer")))]
+pub(super) fn ask_node<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    node: SessionZid,
+) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+    let of = GetOf::Tokens {
+        timeout_ms: 0,
+        told: DeadlineTold::Reply,
+        target_peer: Some(node),
+    };
+    ask_of(engine, keyexpr, of, None)
+}
+
+/// Issue the get `of` states on `keyexpr`, its legs recorded in what is returned.
+fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    of: GetOf<'_>,
+    token: Option<TokenRef>,
+) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     let leg = Arc::new(Mutex::new(Leg::default()));
     let seen = leg.clone();
     let ends = Ends(seen);
@@ -67,11 +94,7 @@ fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         ));
     });
     let issued = engine.issue_get(
-        &wz_capi_port::GetOrder::plain(
-            keyexpr,
-            &WireKey::literal(),
-            wz_capi_port::GetOf::Tokens { timeout_ms, told },
-        ),
+        &wz_capi_port::GetOrder::plain(keyexpr, &WireKey::literal(), of),
         token,
         callback,
     );
@@ -216,6 +239,32 @@ fn a_session_that_answers_itself_hands_a_snapshot_its_own_tokens() {
             assert_eq!(keys(&leg), expected, "liveliness_to_self {to_self}");
         }
     });
+}
+
+/// A build that addresses no get to one node refuses a snapshot addressed to one by name, asks
+/// nobody and lets the callback go in the call: it never asks every node instead. The CONTROL is
+/// the same snapshot addressed to none, which is asked. Turned red by a node the engine drops
+/// (`link_sets::refused_of_snapshot` not read).
+#[cfg(not(feature = "get-to-peer"))]
+#[test]
+fn a_snapshot_addressed_to_a_node_is_refused_in_a_build_that_addresses_none() {
+    let sim = Sim::new(1);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_ip(sim.config());
+    let asked = router.seen(|s| s.interests);
+    let node = SessionZid::from([0xb1; 4]);
+    let (issued, leg) = ask_node(&engine, "demo/snap/**", node);
+    assert_eq!(
+        issued,
+        Err(Refusal::NotHonoured(
+            wz_capi_port::StatementNotHonoured::TargetPeer
+        ))
+    );
+    assert!(leg.lock().unwrap().ended && leg.lock().unwrap().replies.is_empty());
+    assert_eq!(router.seen(|s| s.interests), asked, "nobody is asked");
+    let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+    assert_eq!(issued, Ok(1), "CONTROL");
+    sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
 }
 
 /// A snapshot asked of a closed session is refused as closed, its callback dropped in the call with

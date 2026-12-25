@@ -627,10 +627,10 @@ pub(crate) unsafe fn liveliness_get_on(
             ..wz_capi_port::GetOrder::plain(
                 &ke,
                 &wire,
-                wz_capi_port::GetOf::Tokens {
+                wz_capi_port::GetOf::tokens(
                     timeout_ms,
-                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
-                },
+                    wz_session_core::reply_sink::DeadlineTold::Reply,
+                ),
             )
         };
         let token = token.map(wz_capi_port::cancellation::TokenRef::shared);

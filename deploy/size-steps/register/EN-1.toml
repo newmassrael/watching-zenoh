@@ -1,0 +1,15 @@
+title = "an encoding's name found at its place, read as bytes"
+design = "docs/size/steps/encoding-in-place.md"
+section = "2"
+status = "branch"
+branch = "encoding-words-1224"
+change = "I04a6a152e7fbaa538ded688171f983da3584d2cf"
+families = ["payload"]
+cases = ["*"]
+owner = "relocation"
+# Counted on the nostd image, an encoding made of application/json;utf-8 and let go: 1,554 instructions
+# before the step and 622 after it, against zenoh-pico's 658. The images: nostd, pdef and api -48 each.
+deletes = [
+    "the walk over every name as text in lookup_id",
+    "the second reading of an encoding's text in hint_from_str_in",
+]

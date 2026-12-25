@@ -70,15 +70,21 @@ impl<const N: usize, const LEN: usize> PackedNames<N, LEN> {
         N == 0
     }
 
-    /// The name at `index`, `None` past the last.
-    pub fn get(&self, index: usize) -> Option<&str> {
+    /// The bytes of the name at `index`, `None` past the last.
+    pub fn bytes(&self, index: usize) -> Option<&[u8]> {
         let end = usize::from(*self.ends.get(index)?);
         let start = match index.checked_sub(1) {
             Some(before) => usize::from(*self.ends.get(before)?),
             None => 0,
         };
+        self.text.get(start..end)
+    }
+
+    /// The name at `index` as text, `None` past the last. A reader of its bytes alone takes them from
+    /// [`Self::bytes`], which does not check again that they are UTF-8.
+    pub fn get(&self, index: usize) -> Option<&str> {
         // Each name's bytes are a whole `str` of the list the table was made of, so they are UTF-8.
-        core::str::from_utf8(self.text.get(start..end)?).ok()
+        core::str::from_utf8(self.bytes(index)?).ok()
     }
 
     /// The names in their order.
@@ -88,7 +94,7 @@ impl<const N: usize, const LEN: usize> PackedNames<N, LEN> {
 
     /// The index of the name that is `name`, the first when two are.
     pub fn position(&self, name: &str) -> Option<usize> {
-        self.iter().position(|held| held == name)
+        (0..N).position(|index| self.bytes(index) == Some(name.as_bytes()))
     }
 
     /// Whether a name is `name`.
@@ -113,8 +119,10 @@ mod tests {
         assert_eq!(NAMES.len(), LIST.len());
         for (index, name) in LIST.iter().enumerate() {
             assert_eq!(NAMES.get(index), Some(*name), "{index}");
+            assert_eq!(NAMES.bytes(index), Some(name.as_bytes()), "{index}");
         }
         assert_eq!(NAMES.get(LIST.len()), None);
+        assert_eq!(NAMES.bytes(LIST.len()), None);
         assert!(NAMES.iter().eq(LIST.iter().copied()));
         assert_eq!(NAMES.position("text/plain"), Some(2));
         assert_eq!(NAMES.position("text/plai"), None);

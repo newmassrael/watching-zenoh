@@ -542,7 +542,7 @@ pub const ALLOWED: &[Allowed] = &[
     (
         "wz-capture/field_values.rs",
         "fold.held.retain(|h| {",
-        at("wz-capture/field_values.rs", "field_values_since", "render(&map, &paths, ids, &ask, &fold.held, &judged)"),
+        at("wz-capture/field_values.rs", "field_values_since", "render(&reading, ids, &ask, &fold.held, &judged)"),
         "The values door gives up the payloads of the rows a caller's cursor has passed: they were written to that caller under an earlier cursor, and the capture's own evidence (the rows, the census) is untouched. A cursor below the one last asked begins the walk again, so nothing a later call can ask for is lost.",
     ),
     (
@@ -552,8 +552,8 @@ pub const ALLOWED: &[Allowed] = &[
         "Open-debt item 924, step 4b — the STORAGE under the door: the oldest row's index entry leaves with the row, which `Index::pop_front` read again (or took whole) and hands to `discard_oldest`'s receipt",
     ),
     (
-        "wz-capture/lib.rs",
-        "self.bytes.drain(..cut);",
+        "wz-capture/plaintext.rs",
+        "let _ = self.pieces.pop_front();",
         at("wz-capture/lib.rs", "QuicStreamDissection::release_carried_before", "Released::of_plaintext("),
         "Open-debt item 924, D8 — a recovered QUIC stream's kept plaintext before the oldest message the list still holds: the messages that stood there were discarded through `discard_oldest` and counted in `drops.frames`, and no held message reads these bytes",
     ),
@@ -590,25 +590,25 @@ pub const ALLOWED: &[Allowed] = &[
     (
         "wz-session-core/passive_messages.rs",
         "self.wire_ends.remove(&row.end_key());",
-        at("wz-session-core/passive_messages.rs", "Index::keep_whole_before", "self.held.insert(key, frame)"),
+        at("wz-session-core/passive_messages.rs", "Index::let_go_unit", "self.held.insert(key, frame)"),
         "Open-debt item 924, step 4c — the wire end of a unit a layer below framed or decrypted, let go with the unit's last row (that row leaves in the `#[must_use] Discarded` receipt with the end in its frame) or when the unit's rows are kept whole (the end is in their frames); no row still held reads it",
     ),
     (
         "wz-session-core/passive_messages.rs",
         "self.spans.remove(&row.end_key());",
-        at("wz-session-core/passive_messages.rs", "Index::keep_whole_before", "self.held.insert(key, frame)"),
-        "Open-debt item 924, step 5 — the stretches of the stream a unit joined out of several (a fragmented WebSocket message) is read from, let go with the unit's last row (that row leaves in the `#[must_use] Discarded` receipt after the unit was read once more for it) or when the unit's rows are kept whole (the frames were read from them before this line); no row still held reads them",
+        at("wz-session-core/passive_messages.rs", "Index::keep_before", "self.kept.insert("),
+        "Open-debt item 924, step 5 — the stretches of the stream a unit joined out of several (a fragmented WebSocket message) is read from, let go with the unit's last row (that row leaves in the `#[must_use] Discarded` receipt after the unit was read once more for it) or when the list takes a copy of the unit's bytes (read from them before this line); no row still held reads them",
     ),
     (
         "wz-session-core/passive_messages.rs",
         "self.sparse.remove(&key);",
-        at("wz-session-core/passive_messages.rs", "Index::keep_whole_before", "self.held.insert(key, frame)"),
+        at("wz-session-core/passive_messages.rs", "Index::let_go_unit", "self.held.insert(key, frame)"),
         "Open-debt item 924, step 4b — a row turned from an entry into a frame kept whole: its facts are in the frame now, read from it, and the row itself stays in the list",
     ),
     (
         "wz-session-core/passive_messages.rs",
-        "let _ = self.fates.remove(key);",
-        at("wz-session-core/passive_messages.rs", "Index::keep_whole_before", "self.held.insert(key, frame)"),
+        "self.fates.remove(&key);",
+        at("wz-session-core/passive_messages.rs", "Index::let_go_unit", "self.held.insert(key, frame)"),
         "Open-debt item 924, step 5 — the fragment fate of a row turned from an entry into a frame kept whole, which is the line above for the fate: the frame carries what the fate said, and the row itself stays in the list",
     ),
     (

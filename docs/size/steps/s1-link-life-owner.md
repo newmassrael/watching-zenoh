@@ -125,7 +125,7 @@ by the function each line is of, before writing S1-1:
 - the lookup's stepping, inlined into every look though only the dial role's face runs it:
   `Lookup::step` 353, `Lookup::write_rows` 344, `step_look` 220, `Lookup::end` 56,
   `Lookup::until_us` 38 and the scout's window and hello about 120: about 1,130 B;
-- the look's own lines, 555 B, and the reads of the link (`read_link`, `EndFlags::over`,
+- the look's own lines, 555 B, and the reads of the link (`read_link`, whether it is over,
   `read_dial_node`, `next_input`): about 220 B;
 - the reaches of the face's place (`FacePlaces::place`, `face`, `face_mut`, `place_mut`,
   `TablePlace::get`, `face_and_row_mut`, `DirectFace::at`, `UnicastLink::phase`): 251 B.

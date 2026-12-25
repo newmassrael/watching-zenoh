@@ -1,0 +1,19 @@
+title = "what a face owes and its link's end served behind one test of the face's word"
+design = "docs/size/steps/turn-work.md"
+section = "5"
+status = "branch"
+branch = "st-rx3"
+change = "Icaec2e944b4a2c409e00da58c724f90178b87a69"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Step 2 of 4 of ST-RX3. The end of the link moves into the word by the change
+# I5612297891f31ca32c598027b9f11c7545a9b0d5, the answer owed and the wait for room by this one. Judged on the
+# instructions of a received message, 40 to 55 estimated.
+estimate = [-200, 200]
+deletes = [
+    "EndFlags",
+    "the two asks of a turn whether any face owes answers, and the ends of a wait that never began",
+    "the look after a row that was stepped",
+]
+after = ["ST-RX3-1"]

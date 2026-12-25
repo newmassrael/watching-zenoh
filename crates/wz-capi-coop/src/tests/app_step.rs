@@ -625,6 +625,53 @@ fn a_link_whose_read_stopped_is_not_due_at_once_for_what_its_queue_holds() {
     });
 }
 
+/// A query over a link that reads into a buffer of the pool the session's links share is one unit
+/// of the link's receive: the buffer it lies in stays the link's until the query is handed, and it
+/// is not lent again. The buffer then goes back: the other link of a pool of one reads its put. The
+/// CONTROL is that put, a unit of its own. Turned red by a link that does not leave a datagram read
+/// to its end (`StreamFlow::leave_lent`), which lends each query twice, and by a walk that does not
+/// let go of it (`FaceRx::let_go`), whose other link reads nothing again.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_query_over_a_link_of_a_shared_pool_is_read_once() {
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_session_core::reply_sink::ReplyRef;
+
+    let limits = super::entity_tables::lowered(|limits| limits.select_rx_pool_buffers(1));
+    let world = World::new(2, limits, SessionPolicy::defaults(), true);
+    let heard = world.subscribed();
+    super::queryable::declare(&world.subject.engine, KEY, |engine, query, row| {
+        let _ = super::queryable::reply_own(engine, query, row, b"q");
+    });
+    world.settles("the queryable to cross", |_| true);
+    let units = || -> u32 {
+        // The dial role's row holds no link of this world's.
+        (0..=world.peers.len())
+            .filter_map(|row| world.subject.engine.face_rx_paths(row))
+            .map(|paths| paths.in_place)
+            .sum()
+    };
+    let replies: Arc<Mutex<usize>> = Arc::default();
+    for asked in 1..=3 {
+        let before = units();
+        let count = Arc::clone(&replies);
+        let opts = super::get::remote_get();
+        let issued = world.peers[0].engine.issue_get(
+            &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(opts.ask())),
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| *count.lock().unwrap() += 1),
+        );
+        assert_eq!(issued, Ok(1), "query {asked} is asked of the session");
+        world.settles("the query's reply", |_| *replies.lock().unwrap() == asked);
+        assert_eq!(units() - before, 1, "query {asked}");
+        world.peers[1].put(b"put");
+        world.settles("the other link's put", |_| {
+            heard.lock().unwrap().len() == asked
+        });
+        assert_eq!(units() - before, 2, "CONTROL: the put after query {asked}");
+    }
+}
+
 /// A face whose read waits for the one buffer fragmented messages are rejoined in, which another
 /// face's message holds, has input in its queue and is not due at once for it, step after step,
 /// whichever face's row the steps read first; once the message that holds the buffer is whole, the
@@ -974,7 +1021,7 @@ fn a_read_of_a_session_that_waits_makes_its_wait_though_a_step_found_nothing() {
 /// A step made inside a callback the session's own put runs reads nothing: with nothing there it ends
 /// as any step does, and where a peer's sample came it is told a read is under way and hands the
 /// sample to no callback inside another; the next step hands it out. The CONTROL is that next step.
-/// Turned red by a door that turns a marked row whose reader is a callback (`Session::read_seated`
+/// Turned red by a door that turns a marked row whose reader is a callback (`Session::read_direct`
 /// asked nothing), or that looks where nothing is there.
 #[cfg(feature = "local-subscriber")]
 #[test]
@@ -1036,11 +1083,19 @@ fn turned_or_asked(session: &Driven) -> [usize; 2] {
     [&takes.marked_turns, &takes.links_asked].map(|count| count.load(Ordering::SeqCst))
 }
 
+/// The steps of `session` that read a link's session for what its row tells of it.
+#[cfg(not(feature = "quic"))]
+fn sessions_read(session: &Driven) -> usize {
+    session.engine.takes.sessions_read.load(Ordering::SeqCst)
+}
+
 /// Once a look asked each link, a step that hands a sample out turns its link's row with no look
-/// before or after, until a link comes: the next look names it too, and its samples are handed out
-/// the same. The CONTROLs are the samples. Turned red by a step that looks again before its turn or
+/// before or after, and with nothing read of its session, until a link comes: the next look names
+/// it too, and its samples are handed out the same. The CONTROLs are the samples, and the sessions
+/// the later link's handshake had read. Turned red by a step that looks again before its turn or
 /// after it (`Session::turn_marked`), by bits kept past a wait gathered anew
-/// (`SessionWaits::MARKED` in `Session::seat_wait`), and by a look that names no later link. A build
+/// (`SessionWaits::MARKED` in `Session::seat_wait`), by a look that names no later link, and by a
+/// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`). A build
 /// whose stacks keep a timer of their own asks each link at every look, as no row tells of one that
 /// moved.
 #[cfg(not(feature = "quic"))]
@@ -1056,6 +1111,7 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     let heard = world.subscribed();
     let hands_out = |world: &World, peer: usize, sample: u8| {
         let before = turned_or_asked(&world.subject);
+        let sessions = sessions_read(&world.subject);
         world.peers[peer].put(&[sample]);
         let next_ms = world.subject.step();
         assert_eq!(
@@ -1067,6 +1123,11 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
         let after = turned_or_asked(&world.subject);
         let made: [usize; 2] = core::array::from_fn(|at| after[at] - before[at]);
         assert_eq!(made, [1, 0], "sample {sample}");
+        assert_eq!(
+            sessions_read(&world.subject),
+            sessions,
+            "sample {sample} reads no session"
+        );
         assert_eq!(short(&world.subject, 5), [5, 0], "after sample {sample}");
     };
     let _ = short(&world.subject, 2);
@@ -1074,8 +1135,13 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
         hands_out(&world, 0, sample);
     }
     let asked = turned_or_asked(&world.subject)[1];
+    let sessions = sessions_read(&world.subject);
     world.joins(None);
     world.settles("the later link's declarations", |_| true);
+    assert!(
+        sessions_read(&world.subject) > sessions,
+        "CONTROL: the later link's handshake is read"
+    );
     assert!(
         turned_or_asked(&world.subject)[1] > asked,
         "a later link is asked by itself"

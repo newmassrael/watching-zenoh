@@ -261,9 +261,12 @@ fn a_lifted_filter_sends_every_write_to_every_face() {
                     WireKey::literal().declared(),
                 )),
             );
-            let bare = wz_capi_port::FilteredWrite::Bare(crate::tests::facts_of(
-                wz_session_core::publish_options::QosLevels::of_plain(&params),
-            ));
+            let bare = wz_capi_port::FilteredWrite::Bare(
+                crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+                    &params,
+                )),
+                wz_session_core::qos::OwnLevels::NONE,
+            );
             assert_eq!(
                 engine.put_as_door(filter, b"x", bare),
                 FilteredPut::Suppressed,

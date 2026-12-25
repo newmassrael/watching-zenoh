@@ -590,7 +590,6 @@ impl StatedQos {
     }
 
     /// `levels` with the stated members laid over them, the others as they were.
-    #[cfg(feature = "publisher-settings")]
     pub(crate) fn laid_over(self, levels: crate::pubsub::QosLevels) -> crate::pubsub::QosLevels {
         crate::pubsub::QosLevels {
             congestion_control: self.congestion_control.unwrap_or(levels.congestion_control),
@@ -1597,29 +1596,60 @@ impl WriteStatements {
         }
     }
 
-    /// Whether the write states anything it is sent with, so a publisher's write builds its
-    /// options rather than going the plain way its filter keeps.
-    pub(crate) fn states_anything(&self) -> bool {
+    /// Whether the write states no more than the levels it rides by ([`Self::own_levels`]) and the
+    /// report of the whole write, and none of it refused: such a put of a publisher goes the plain
+    /// way its filter keeps, and any other builds its options.
+    pub(crate) fn states_levels_alone(&self) -> bool {
         #[cfg(feature = "publication-options")]
         {
             #[cfg(feature = "publication-fallback")]
             let reported = self.link_report.is_some();
             #[cfg(not(feature = "publication-fallback"))]
             let reported = false;
-            self.attachment.is_some()
-                || reported
-                || self.stated.as_ref().is_ok_and(|stated| {
+            self.attachment.is_none()
+                && !reported
+                && self.stated.as_ref().is_ok_and(|stated| {
                     #[cfg(feature = "publication-targets")]
                     let targets = stated.targets.is_some();
                     #[cfg(not(feature = "publication-targets"))]
                     let targets = false;
-                    stated.qos.any() || stated.destination.is_some() || targets
+                    stated.destination.is_none() && !targets
                 })
+        }
+        #[cfg(all(
+            any(feature = "publish-retry", feature = "switch-doors"),
+            not(feature = "publication-options")
+        ))]
+        {
+            self.refused.is_ok()
+        }
+        #[cfg(not(any(
+            feature = "publication-options",
+            feature = "publish-retry",
+            feature = "switch-doors"
+        )))]
+        {
+            let _ = self;
+            true
+        }
+    }
+
+    /// The levels the write rides by where it states any, laid over `levels`, those its entity
+    /// sends every write with; none for a write that states none, which rides by those.
+    pub(crate) fn own_levels(
+        &self,
+        levels: crate::pubsub::QosLevels,
+    ) -> wz_session_core::qos::OwnLevels {
+        #[cfg(feature = "publication-options")]
+        {
+            let qos = self.stated.as_ref().ok().map(|stated| stated.qos);
+            let qos = qos.filter(|qos| qos.any());
+            wz_session_core::qos::OwnLevels::of(qos.map(|qos| qos.laid_over(levels)))
         }
         #[cfg(not(feature = "publication-options"))]
         {
-            let _ = self;
-            false
+            let _ = (self, levels);
+            wz_session_core::qos::OwnLevels::NONE
         }
     }
 
@@ -1850,8 +1880,18 @@ unsafe fn write_stated(
         #[cfg(feature = "advanced")]
         (Some(members), WriteSource::Advanced(_)) => retry_shaped(members.retry),
     };
-    // SAFETY: the caller's.
-    let code = unsafe { crate::pubsub::write_family(source, payload, write, retry, Some(stated)) };
+    // SAFETY: the caller's; a publisher's put is handed the options of one.
+    let code = unsafe {
+        match source {
+            WriteSource::Publisher(publisher)
+                if write.kind == wz_session_core::sample::SampleKind::Put
+                    && retry == DoorRetry::NONE =>
+            {
+                crate::pubsub::publisher_put(publisher, payload, write.options.cast(), Some(stated))
+            }
+            _ => crate::pubsub::write_family(source, payload, write, retry, Some(stated)),
+        }
+    };
     stated.finish(code)
 }
 
@@ -3198,7 +3238,10 @@ mod tests {
             ..zext_put_options_t::default()
         };
         let stated = read(&reporting);
-        assert!(stated.states_anything(), "a report takes the options' way");
+        assert!(
+            !stated.states_levels_alone(),
+            "a report takes the options' way"
+        );
         let mut opts = PublishOptions::default();
         stated.apply(&mut opts);
         assert!(opts.states_link_report());
@@ -3238,7 +3281,7 @@ mod tests {
         let policy = Some(SessionPolicy::defaults());
         let policy = policy.as_ref();
         assert_eq!(answer(&addressed_to(core::ptr::null(), 0), policy), Z_OK);
-        assert!(!read(&addressed_to(core::ptr::null(), 0)).states_anything());
+        assert!(read(&addressed_to(core::ptr::null(), 0)).states_levels_alone());
         assert_eq!(
             answer(&addressed_to(core::ptr::null(), 2), policy),
             Z_ERR_NULL
@@ -3270,7 +3313,7 @@ mod tests {
         );
 
         let stated = read(&addressed_to(set.as_ptr(), set.len()));
-        assert!(stated.states_anything());
+        assert!(!stated.states_levels_alone());
         assert_eq!(stated.admitted(None, policy), Ok(()));
         let mut opts = PublishOptions::default();
         stated.apply(&mut opts);
@@ -3303,7 +3346,7 @@ mod tests {
         let laid = |options: &zext_put_options_t| {
             // SAFETY: a live struct of its size whose list is null or live ids of its count.
             let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(options)) };
-            assert!(stated.states_anything(), "a list is the write's reach");
+            assert!(!stated.states_levels_alone(), "a list is the write's reach");
             let mut opts = PublishOptions::default();
             stated.apply(&mut opts);
             assert!(opts.states_link_report(), "its sends are counted");
@@ -3477,7 +3520,7 @@ mod tests {
         // SAFETY: a live struct, readable past the size it declares.
         let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
         assert!(
-            !stated.states_anything(),
+            stated.states_levels_alone(),
             "members past its size are not read"
         );
     }
@@ -3495,7 +3538,7 @@ mod tests {
         options.qos.is_express = 1;
         // SAFETY: a live struct of its size, every pointer null.
         let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
-        assert!(stated.states_anything());
+        assert!(stated.states_levels_alone());
         let mut opts = PublishOptions::default();
         opts.set_congestion_control(CongestionControl::Block);
         opts.set_priority(Priority::from_wire(6));
@@ -3511,6 +3554,28 @@ mod tests {
         );
         assert_eq!(opts.reliability, Reliability::BestEffort);
         assert_eq!(opts.target_peer, None);
+        // The levels such a put of a publisher rides by, the publisher's own below them.
+        let of_entity = crate::pubsub::QosLevels {
+            congestion_control: CongestionControl::Block,
+            priority: Priority::from_wire(6),
+            is_express: false,
+            reliability: Reliability::Reliable,
+            destination: wz_session_core::locality::Locality::Remote,
+        };
+        assert_eq!(
+            stated.own_levels(of_entity).get(),
+            Some(crate::pubsub::QosLevels {
+                priority: Priority::from_wire(2),
+                is_express: true,
+                reliability: Reliability::BestEffort,
+                ..of_entity
+            })
+        );
+        assert_eq!(
+            WriteStatements::none().own_levels(of_entity).get(),
+            None,
+            "a write that states none rides by its entity's"
+        );
     }
 
     /// A destination names a node by its id without the trailing zero bytes; an all-zero id is
@@ -3604,7 +3669,7 @@ mod tests {
         // SAFETY: a live struct of its size whose attachment is a live moved payload.
         let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
         assert!(kept.handle.is_null(), "taken as the struct is read");
-        assert!(stated.states_anything());
+        assert!(!stated.states_levels_alone());
         let mut opts = PublishOptions::default();
         assert_eq!(stated.admitted(Some(&opts), None), Ok(()));
         stated.apply(&mut opts);
@@ -3960,6 +4025,148 @@ mod sessions {
             .filter(|sample| sample.key == key)
             .cloned()
             .collect()
+    }
+
+    /// A publisher's put that brings no more than levels of its own is sent from its publisher's
+    /// plan as the put with neither options nor statements is, heard with those levels, reported
+    /// and its payload spent; the publisher's next is heard with the publisher's. So is one whose
+    /// options are the defaults. One that states anything else, or states what is refused, is not:
+    /// it goes the write family's way, whose answer it gets. Turned red by a door that sends one
+    /// by its publisher's levels, that leaves its report unwritten, or that asks the plan for what
+    /// it does not carry (`WriteStatements::states_levels_alone`).
+    #[test]
+    fn a_publishers_put_of_its_own_levels_is_sent_from_its_plan() {
+        use crate::pubsub::send_rows::kept;
+        let world = World::new();
+        let heard = Mutex::new(Vec::<Heard>::new());
+        let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            let at = key("demo/pubopt/levels");
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&*listener),
+                    &mut subscriber,
+                    &at,
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(
+                    z_session_loan(&*dialler),
+                    &mut publisher,
+                    &at,
+                    core::ptr::null()
+                ),
+                Z_OK
+            );
+            let loaned = z_publisher_loan(&publisher);
+            let mut defaults = core::mem::zeroed::<crate::pubsub::z_publisher_put_options_t>();
+            crate::pubsub::z_publisher_put_options_default(&mut defaults);
+            // A put stating `stated` beside `options`: its answer, and how many went from a plan.
+            let put = |options: *const crate::pubsub::z_publisher_put_options_t,
+                       stated: *const zext_publisher_put_options_t| {
+                let (mut bytes, before) = (payload(), kept());
+                let code = zext_publisher_put(loaned, z_bytes_move(&mut bytes), options, stated);
+                assert!(bytes.handle.is_null(), "its payload spent");
+                (code, kept() - before)
+            };
+            let bare = || put(core::ptr::null(), core::ptr::null());
+            world.turns_until("a put from its plan", || bare() == (Z_OK, 1));
+            world.turns_to_rest();
+            let before = heard_on(&heard, "demo/pubopt/levels").len();
+
+            let own = zext_qos_t {
+                stated: ZEXT_QOS_PRIORITY | ZEXT_QOS_EXPRESS,
+                priority: 2,
+                is_express: 1,
+                ..zext_qos_t::default()
+            };
+            let mut report = fresh_report();
+            let levels = zext_publisher_put_options_t {
+                qos: own,
+                report: &mut report,
+                ..zext_publisher_put_options_t::default()
+            };
+            assert_eq!(put(core::ptr::null(), &levels), (Z_OK, 1), "from the plan");
+            assert_eq!(report.outcome, ZEXT_SEND_SENT);
+            assert_eq!(bare(), (Z_OK, 1), "the publisher's own");
+            assert_eq!(put(&defaults, &levels), (Z_OK, 1), "beside the defaults");
+            assert_eq!(
+                put(&defaults, core::ptr::null()),
+                (Z_OK, 1),
+                "the defaults alone"
+            );
+
+            let unnamed = zext_publisher_put_options_t {
+                qos: zext_qos_t {
+                    stated: 1 << 4,
+                    ..zext_qos_t::default()
+                },
+                ..zext_publisher_put_options_t::default()
+            };
+            assert_eq!(put(core::ptr::null(), &unnamed), (ZEXT_ERR_UNSUPPORTED, 0));
+            let node = z_info_zid(z_session_loan(&*listener));
+            let addressed = zext_publisher_put_options_t {
+                destination: &node,
+                ..zext_publisher_put_options_t::default()
+            };
+            assert_eq!(
+                put(core::ptr::null(), &addressed),
+                (ZEXT_ERR_UNSUPPORTED, 0)
+            );
+            #[cfg(feature = "publish-retry")]
+            {
+                let retried = zext_publisher_put_options_t {
+                    retry: zext_retry_t {
+                        attempts: 2,
+                        delay_us: 5,
+                    },
+                    ..zext_publisher_put_options_t::default()
+                };
+                assert_eq!(put(core::ptr::null(), &retried), (ZEXT_ERR_POLICY_OFF, 0));
+            }
+            let mut attachment = payload();
+            let attached = zext_publisher_put_options_t {
+                qos: own,
+                attachment: z_bytes_move(&mut attachment),
+                ..zext_publisher_put_options_t::default()
+            };
+            assert_eq!(
+                put(core::ptr::null(), &attached),
+                (Z_OK, 0),
+                "an attachment"
+            );
+
+            world.turns_until("the puts sent", || {
+                heard_on(&heard, "demo/pubopt/levels").len() == before + 5
+            });
+            let sent: Vec<(c_int, bool)> = heard_on(&heard, "demo/pubopt/levels")[before..]
+                .iter()
+                .map(|sample| {
+                    (
+                        sample.priority,
+                        sample.attachment.iter().any(|bytes| !bytes.is_empty()),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                sent,
+                [(2, false), (5, false), (2, false), (5, false), (2, true)]
+            );
+            z_publisher_drop(z_publisher_move(&mut publisher));
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            world.end([dialler, listener]);
+        }
     }
 
     /// A session that dialled a listening one writes through the four doors: a delete carries the

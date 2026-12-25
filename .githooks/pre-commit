@@ -792,7 +792,7 @@ if [[ -n "$staged_shipped" ]]; then
     fi
 fi
 
-# ─── Check 18: each tool this commit moves has its memory budgets (2026-12-24) ─
+# ─── Check 19: each tool this commit moves has its memory budgets (2026-12-24) ─
 # grades: index-content
 #
 # A tool of scripts/lib, or a --selftest one gains, with no row in tool_budgets.toml

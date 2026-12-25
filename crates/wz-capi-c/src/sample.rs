@@ -957,7 +957,7 @@ mod tests {
     fn a_kept_marshal_follows_the_encoding_and_the_source_info_of_each_sample() {
         use wz_session_core::sample::SourceInfo;
         let text = EncodingHint {
-            packed_id: wz_codecs::encoding_ids::lookup_id("text/plain")
+            packed_id: wz_codecs::encoding_ids::lookup_id(b"text/plain")
                 .map(|id| (id as u32) << 1)
                 .expect("text/plain is in the table"),
             schema: None,
@@ -1022,7 +1022,7 @@ mod tests {
     /// over them, reads with both when its marshal is made for it.
     #[test]
     fn a_sample_holding_its_timestamp_and_encoding_as_parts_reads_with_both() {
-        let text_plain = wz_codecs::encoding_ids::lookup_id("text/plain")
+        let text_plain = wz_codecs::encoding_ids::lookup_id(b"text/plain")
             .map(|id| (id as u32) << 1)
             .expect("text/plain is in the table");
         let mut view = SampleRef::new("k", b"p", SampleKind::Put, Reliability::Reliable);
@@ -1048,7 +1048,7 @@ mod tests {
     /// the encoding the sample's marshal holds.
     #[test]
     fn a_clone_of_a_samples_encoding_outlives_the_sample() {
-        let text_plain = wz_codecs::encoding_ids::lookup_id("text/plain")
+        let text_plain = wz_codecs::encoding_ids::lookup_id(b"text/plain")
             .map(|id| (id as u32) << 1)
             .expect("text/plain is in the table");
         let mut view = SampleRef::new("k", b"p", SampleKind::Put, Reliability::Reliable);
@@ -1164,7 +1164,7 @@ mod tests {
     fn a_kept_marshal_follows_plain_puts_and_the_samples_between_them() {
         use wz_session_core::sample::SourceInfo;
         let text = EncodingHint {
-            packed_id: wz_codecs::encoding_ids::lookup_id("text/plain")
+            packed_id: wz_codecs::encoding_ids::lookup_id(b"text/plain")
                 .map(|id| (id as u32) << 1)
                 .expect("text/plain is in the table"),
             schema: None,

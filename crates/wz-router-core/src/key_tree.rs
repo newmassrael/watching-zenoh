@@ -24,8 +24,11 @@
 //! chunk, a feature turned off that makes `*` a literal) stay in the matcher.
 //!
 //! A node is a row ([`Rows`]), and what it heads (the declarations on its key, the members of an
-//! index) is its owner's, a list whose first row the node names. A node is in the tree while it
-//! heads something or has a child, as upstream's resource is
+//! index) is a store's: a list whose first row the node names. Several stores may stand on one
+//! tree, each under a number of its own ([`KeyTree::store`]), so a key several of them hold has one
+//! node and one text. The node keeps the head of a key one store holds; of a key several hold, each
+//! has a row. A node is in the tree while it heads something or has a child, as upstream's resource
+//! is
 //! (`zenoh/src/net/routing/dispatcher/resource.rs` @ `if Arc::strong_count(res) <= 3 && res.children.is_empty() {`).
 //!
 //! A node's text is the text of a key whose path passes through it, up to the node's own chunk: a
@@ -51,6 +54,14 @@ const ANY_CHUNKS: &str = "**";
 pub struct HeldKey {
     text: Arc<str>,
     end: u32,
+    /// Where its last chunk starts.
+    chunk: u32,
+}
+
+impl HeldKey {
+    fn chunk(&self) -> &str {
+        &self[self.chunk as usize..]
+    }
 }
 
 impl Deref for HeldKey {
@@ -67,12 +78,71 @@ impl core::fmt::Debug for HeldKey {
     }
 }
 
+/// One of the stores whose rows a tree's nodes head.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Store(u16);
+
+impl Store {
+    /// No store: the node's heads are rows of their own, one a store.
+    const SEVERAL: Self = Self(u16::MAX);
+}
+
+/// A set of the tree's keys, with nothing held of a key but that it is in the set: a store of
+/// which a key in it heads its own node.
+#[cfg(feature = "routing-token-tables")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KeySet(Store);
+
+#[cfg(feature = "routing-token-tables")]
+impl KeySet {
+    pub(crate) fn new(keys: &mut KeyTree) -> Self {
+        Self(keys.store())
+    }
+
+    pub(crate) fn contains(self, keys: &KeyTree, keyexpr: &str) -> bool {
+        keys.heading(keyexpr, self.0).is_some()
+    }
+
+    pub(crate) fn insert(self, keys: &mut KeyTree, keyexpr: &str) {
+        let node = keys.make(keyexpr);
+        keys.head(node, self.0, Some(node), 1);
+    }
+
+    pub(crate) fn remove(self, keys: &mut KeyTree, keyexpr: &str) {
+        if let Some(node) = keys.heading(keyexpr, self.0) {
+            keys.head(node, self.0, None, 0);
+            keys.release(node);
+        }
+    }
+
+    pub(crate) fn iter(self, keys: &KeyTree) -> impl Iterator<Item = &HeldKey> + '_ {
+        keys.heads(self.0).into_iter().map(|node| keys.key(node))
+    }
+}
+
+/// What a node heads for one store.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Head {
+    /// The first row of the store's list.
+    first: Place,
+    /// How many the store says the node heads.
+    count: u32,
+}
+
+/// The head of one store on a key several of them hold.
+#[derive(Clone)]
+struct HeadRow {
+    store: Store,
+    head: Head,
+    /// The next store's on the same node.
+    next: Option<Place>,
+}
+
 /// A node: the key its path spells.
 #[derive(Clone)]
 struct KeyNode {
+    /// Its last chunk is the node's own.
     key: HeldKey,
-    /// Where the node's own chunk starts in `key`.
-    chunk: u32,
     /// The hash of `key`, which a remote chooses.
     hash: u32,
     next_in_chain: Option<Place>,
@@ -81,10 +151,12 @@ struct KeyNode {
     before: Option<Place>,
     after: Option<Place>,
     children: Children,
-    /// The first row of what the node heads.
+    /// The first row of what the node heads for `store`, or the first of its [`HeadRow`]s where
+    /// that is [`Store::SEVERAL`]. `None` where it heads nothing.
     first: Option<Place>,
-    /// How many the owner says the node heads.
+    /// How many `store` says the node heads.
     count: u32,
+    store: Store,
 }
 
 /// The first child of each kind.
@@ -112,12 +184,12 @@ impl Children {
 
 impl KeyNode {
     fn chunk(&self) -> &str {
-        &self.key[self.chunk as usize..]
+        self.key.chunk()
     }
 
     /// What the node's path adds to its parent's: its chunk, and the `/` before it.
     fn step(&self) -> &str {
-        &self.key[(self.chunk as usize).saturating_sub(1)..]
+        &self.key[(self.key.chunk as usize).saturating_sub(1)..]
     }
 }
 
@@ -135,8 +207,12 @@ impl Chained for KeyNode {
 
 /// The keys held, by chunk. See the module documentation.
 #[derive(Clone, Debug)]
-pub(crate) struct KeyTree {
+pub struct KeyTree {
     nodes: Rows<KeyNode>,
+    /// The heads of the nodes more than one store holds.
+    heads: Rows<HeadRow>,
+    /// How many stores stand on the tree.
+    stores: u16,
     /// The nodes by the texts of their paths.
     by_path: Chains,
     top: Children,
@@ -209,9 +285,11 @@ fn chunks(keyexpr: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
 }
 
 impl KeyTree {
-    pub(crate) const fn new(hasher: RemoteKeyHasher) -> Self {
+    pub const fn new(hasher: RemoteKeyHasher) -> Self {
         Self {
             nodes: Rows::new(),
+            heads: Rows::new(),
+            stores: 0,
             by_path: Chains::new(),
             top: Children {
                 literal: None,
@@ -219,6 +297,18 @@ impl KeyTree {
             },
             hasher,
         }
+    }
+
+    /// A store to stand on the tree, unlike every one before it.
+    pub(crate) fn store(&mut self) -> Store {
+        let store = Store(self.stores);
+        assert_ne!(
+            store,
+            Store::SEVERAL,
+            "a router has a store a region and plane"
+        );
+        self.stores += 1;
+        store
     }
 
     pub(crate) fn hasher(&self) -> RemoteKeyHasher {
@@ -253,10 +343,10 @@ impl KeyTree {
         self.node_of(keyexpr).map(|(place, _)| place)
     }
 
-    /// The node whose path spells `keyexpr`, if it heads something.
-    pub(crate) fn heading(&self, keyexpr: &str) -> Option<Place> {
+    /// The node whose path spells `keyexpr`, if it heads something of `store`.
+    pub(crate) fn heading(&self, keyexpr: &str, store: Store) -> Option<Place> {
         self.node_of(keyexpr)
-            .filter(|(_, node)| node.first.is_some())
+            .filter(|(_, node)| self.head_of(node, store).is_some())
             .map(|(place, _)| place)
     }
 
@@ -280,11 +370,10 @@ impl KeyTree {
         at.expect("a key expression has a chunk")
     }
 
-    fn add(&mut self, parent: Option<Place>, hash: u32, (key, chunk): (HeldKey, u32)) -> Place {
-        let wild = is_wild(&key[chunk as usize..]);
+    fn add(&mut self, parent: Option<Place>, hash: u32, key: HeldKey) -> Place {
+        let wild = is_wild(key.chunk());
         let place = self.nodes.insert(KeyNode {
             key,
-            chunk,
             hash,
             next_in_chain: None,
             parent,
@@ -293,6 +382,7 @@ impl KeyTree {
             children: Children::default(),
             first: None,
             count: 0,
+            store: Store::SEVERAL,
         });
         let after = self.children_mut(parent).of_kind_mut(wild).replace(place);
         self.nodes.at_mut(place).after = after;
@@ -343,42 +433,141 @@ impl KeyTree {
         &self.nodes[place].key
     }
 
-    /// The first row of what the node at `place` heads.
-    pub(crate) fn first(&self, place: Place) -> Option<Place> {
-        self.nodes[place].first
+    /// The rows of the heads from `first` on.
+    fn head_rows(&self, first: Option<Place>) -> impl Iterator<Item = Place> + '_ {
+        core::iter::successors(first, |at| self.heads[*at].next)
     }
 
-    /// Say what the node at `place` heads: its first row, and how many the owner counts.
-    pub(crate) fn head(&mut self, place: Place, first: Option<Place>, count: u32) {
+    /// What `node` heads for `store`.
+    fn head_of(&self, node: &KeyNode, store: Store) -> Option<Head> {
+        let first = node.first?;
+        if node.store == store {
+            return Some(Head {
+                first,
+                count: node.count,
+            });
+        }
+        if node.store != Store::SEVERAL {
+            return None;
+        }
+        self.head_rows(node.first)
+            .map(|at| &self.heads[at])
+            .find(|row| row.store == store)
+            .map(|row| row.head)
+    }
+
+    /// The first row of what the node at `place` heads for `store`.
+    pub(crate) fn first(&self, place: Place, store: Store) -> Option<Place> {
+        self.head_of(&self.nodes[place], store)
+            .map(|head| head.first)
+    }
+
+    /// How many `store` said the node at `place` heads.
+    pub(crate) fn count(&self, place: Place, store: Store) -> u32 {
+        self.head_of(&self.nodes[place], store)
+            .map_or(0, |head| head.count)
+    }
+
+    /// Say what the node at `place` heads for `store`: its first row, and how many the store
+    /// counts; nothing with no first row.
+    pub(crate) fn head(&mut self, place: Place, store: Store, first: Option<Place>, count: u32) {
+        let head = first.map(|first| Head { first, count });
+        let node = &self.nodes[place];
+        let held = node.first;
+        if held.is_none() || node.store == store {
+            return self.head_alone(place, store, head);
+        }
+        if node.store != Store::SEVERAL {
+            let Some(head) = head else {
+                return;
+            };
+            let before = HeadRow {
+                store: node.store,
+                head: Head {
+                    first: held.expect("told above"),
+                    count: node.count,
+                },
+                next: None,
+            };
+            let next = Some(self.heads.insert(before));
+            return self.head_beside(place, HeadRow { store, head, next });
+        }
+        let at = self
+            .head_rows(held)
+            .find(|at| self.heads[*at].store == store);
+        match (at, head) {
+            (Some(at), Some(head)) => self.heads.at_mut(at).head = head,
+            (Some(at), None) => self.head_no_more(place, at),
+            (None, Some(head)) => {
+                let next = held;
+                self.head_beside(place, HeadRow { store, head, next });
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// The node at `place` heads for `store` alone.
+    fn head_alone(&mut self, place: Place, store: Store, head: Option<Head>) {
         let node = self.nodes.at_mut(place);
-        node.first = first;
-        node.count = count;
+        node.store = store;
+        node.first = head.map(|head| head.first);
+        node.count = head.map_or(0, |head| head.count);
     }
 
-    /// How many the owner said the node at `place` heads.
-    pub(crate) fn count(&self, place: Place) -> u32 {
-        self.nodes[place].count
+    /// The node at `place` heads for the store of `row` too, whose next row is the others' first.
+    fn head_beside(&mut self, place: Place, row: HeadRow) {
+        let first = self.heads.insert(row);
+        let node = self.nodes.at_mut(place);
+        node.store = Store::SEVERAL;
+        node.first = Some(first);
+        node.count = 0;
     }
 
-    /// The nodes that head something and whose key may intersect `keyexpr`, each once, and possibly
-    /// some whose key does not (see the module documentation). `None`, the walk stopped, once
-    /// they head more than `most` together.
-    pub(crate) fn meeting(&self, keyexpr: &str, most: usize) -> Option<Vec<Place>> {
+    /// Take out the head at `at`, one of several of the node at `place`. A head left alone goes back
+    /// into the node.
+    fn head_no_more(&mut self, place: Place, at: Place) {
+        let gone = self.heads.remove(at);
+        let first = self.nodes[place].first.expect("it heads for several");
+        let left = if first == at {
+            let next = gone.next.expect("one of several");
+            self.nodes.at_mut(place).first = Some(next);
+            next
+        } else {
+            let before = self
+                .head_rows(Some(first))
+                .find(|row| self.heads[*row].next == Some(at))
+                .expect("the row is in its node's list");
+            self.heads.at_mut(before).next = gone.next;
+            first
+        };
+        if self.heads[left].next.is_none() {
+            let HeadRow { store, head, .. } = self.heads.remove(left);
+            self.head_alone(place, store, Some(head));
+        }
+    }
+
+    /// The nodes that head something of `store` and whose key may intersect `keyexpr`, each once,
+    /// and possibly some whose key does not (see the module documentation). `None`, the walk
+    /// stopped, once they head more than `most` of it together.
+    pub(crate) fn meeting(&self, keyexpr: &str, store: Store, most: usize) -> Option<Vec<Place>> {
         if self.nodes.is_empty() {
             return Some(Vec::new());
         }
-        let walk = self.walk(keyexpr, most);
+        let walk = self.walk(keyexpr, store, most);
         (walk.heads <= most).then_some(walk.found)
     }
 
-    /// Every node that heads something.
-    pub(crate) fn heads(&self) -> Vec<Place> {
-        self.meeting(ANY_CHUNKS, usize::MAX).unwrap_or_default()
+    /// Every node that heads something of `store`.
+    #[cfg(any(test, feature = "routing-token-tables"))]
+    pub(crate) fn heads(&self, store: Store) -> Vec<Place> {
+        self.meeting(ANY_CHUNKS, store, usize::MAX)
+            .unwrap_or_default()
     }
 
-    pub(crate) fn walk<'q>(&self, keyexpr: &'q str, most: usize) -> Walk<'_, 'q> {
+    pub(crate) fn walk<'q>(&self, keyexpr: &'q str, store: Store, most: usize) -> Walk<'_, 'q> {
         let mut walk = Walk {
             tree: self,
+            store,
             keyexpr,
             chunks: chunks(keyexpr).collect(),
             seen: LocalKeySet::default(),
@@ -402,14 +591,14 @@ impl KeyTree {
     }
 }
 
-/// The key `text` spells up to `end`, and where its last chunk starts.
-fn chunk_of(text: &Arc<str>, start: usize, end: usize) -> (HeldKey, u32) {
+/// The key `text` spells up to `end`, whose last chunk starts at `start`.
+fn chunk_of(text: &Arc<str>, start: usize, end: usize) -> HeldKey {
     let narrow = |at: usize| u32::try_from(at).expect("a key's length is a u16 on the wire");
-    let key = HeldKey {
+    HeldKey {
         text: Arc::clone(text),
         end: narrow(end),
-    };
-    (key, narrow(start))
+        chunk: narrow(start),
+    }
 }
 
 /// One query's walk: the query's chunks, the states already visited, and the nodes found.
@@ -420,6 +609,8 @@ fn chunk_of(text: &Arc<str>, start: usize, end: usize) -> (HeldKey, u32) {
 /// once, since it is taken only where the query is consumed.
 pub(crate) struct Walk<'t, 'q> {
     tree: &'t KeyTree,
+    /// Whose heads the walk finds.
+    store: Store,
     keyexpr: &'q str,
     /// Where each chunk of `keyexpr` starts and ends.
     chunks: Vec<(usize, usize)>,
@@ -448,8 +639,9 @@ impl Walk<'_, '_> {
             }
         }
         let Some(&(start, end)) = self.chunks.get(at) else {
-            if let Some(node) = node.filter(|node| tree.first(*node).is_some()) {
-                self.heads += tree.count(node) as usize;
+            let head = node.and_then(|at| Some((at, tree.head_of(&tree.nodes[at], self.store)?)));
+            if let Some((node, head)) = head {
+                self.heads += head.count as usize;
                 self.found.push(node);
             }
             return;
@@ -507,15 +699,18 @@ mod tests {
         Some(Rows::new().insert(()))
     }
 
+    /// The one store of the tests that have one.
+    const ONE: Store = Store(0);
+
     fn stand(tree: &mut KeyTree, keyexpr: &str) -> Place {
         let node = tree.make(keyexpr);
-        tree.head(node, mark(), 1);
+        tree.head(node, ONE, mark(), 1);
         node
     }
 
     fn drop_from(tree: &mut KeyTree, keyexpr: &str) {
         let node = tree.find(keyexpr).expect("held");
-        tree.head(node, None, 0);
+        tree.head(node, ONE, None, 0);
         tree.release(node);
     }
 
@@ -533,7 +728,8 @@ mod tests {
             assert_eq!(tree.find(keyexpr), Some(node));
         }
         let prefix = tree.find("demo/a").expect("on the path of two keys");
-        assert_eq!((tree.first(prefix), &**tree.key(prefix)), (None, "demo/a"));
+        assert_eq!(tree.first(prefix, ONE), None);
+        assert_eq!(&**tree.key(prefix), "demo/a");
         assert_eq!(tree.find("demo/b"), None);
         assert_eq!(tree.nodes.len(), 11);
         drop_from(&mut tree, "demo/a/b");
@@ -562,6 +758,32 @@ mod tests {
         let kept = tree.find("demo/a").expect("held");
         assert!(Arc::ptr_eq(&tree.key(kept).text, &text));
         assert_eq!(&**tree.key(kept), "demo/a");
+    }
+
+    /// A set tells its keys from the ones other stores hold and from a prefix of its own, holds one
+    /// once, and lets go of no other's. Turned red by a set that answers for a node on the path of
+    /// a key, or that releases a key another store heads.
+    #[cfg(feature = "routing-token-tables")]
+    #[test]
+    fn a_set_of_keys_holds_its_own_and_no_other() {
+        let mut tree = KeyTree::new(keys());
+        let (told, other) = (KeySet::new(&mut tree), KeySet::new(&mut tree));
+        assert!(!told.contains(&tree, "demo/a"));
+        told.insert(&mut tree, "demo/a");
+        told.insert(&mut tree, "demo/a");
+        told.insert(&mut tree, "@v/x");
+        other.insert(&mut tree, "demo/a");
+        assert!(told.contains(&tree, "demo/a") && other.contains(&tree, "demo/a"));
+        assert!(!told.contains(&tree, "demo") && !other.contains(&tree, "@v/x"));
+        let mut held: Vec<&str> = told.iter(&tree).map(|key| &**key).collect();
+        held.sort_unstable();
+        assert_eq!(held, ["@v/x", "demo/a"]);
+        told.remove(&mut tree, "demo/a");
+        told.remove(&mut tree, "demo");
+        assert!(!told.contains(&tree, "demo/a") && other.contains(&tree, "demo/a"));
+        other.remove(&mut tree, "demo/a");
+        told.remove(&mut tree, "@v/x");
+        assert!(tree.is_empty() && tree.heads.is_empty());
     }
 
     /// A path is hashed under the router's keys, as a remote chooses it, and alike in one part and
@@ -593,15 +815,15 @@ mod tests {
             stand(&mut tree, keyexpr);
         }
         let mut met: Vec<&str> = tree
-            .meeting("demo/a/end", usize::MAX)
+            .meeting("demo/a/end", ONE, usize::MAX)
             .expect("no most")
             .into_iter()
             .map(|node| &**tree.key(node))
             .collect();
         met.sort_unstable();
         assert_eq!(met, ["**/end", "demo/*/end", "demo/a/end"]);
-        assert_eq!(tree.heading("demo/a"), None, "a prefix heads nothing");
-        assert_eq!(tree.heading("demo/a/end"), tree.find("demo/a/end"));
+        assert_eq!(tree.heading("demo/a", ONE), None, "a prefix heads nothing");
+        assert_eq!(tree.heading("demo/a/end", ONE), tree.find("demo/a/end"));
     }
 
     /// The walk stops once what it found heads more than the most asked for, and not before.
@@ -610,10 +832,106 @@ mod tests {
         let mut tree = KeyTree::new(keys());
         for (keyexpr, count) in [("demo/a", 2), ("demo/b", 3)] {
             let node = tree.make(keyexpr);
-            tree.head(node, mark(), count);
+            tree.head(node, ONE, mark(), count);
         }
-        assert_eq!(tree.meeting("demo/*", 5).map(|found| found.len()), Some(2));
-        assert_eq!(tree.meeting("demo/*", 4), None);
-        assert_eq!(tree.meeting("demo/a", 2).map(|found| found.len()), Some(1));
+        let found = |keyexpr, most| tree.meeting(keyexpr, ONE, most).map(|found| found.len());
+        assert_eq!(found("demo/*", 5), Some(2));
+        assert_eq!(found("demo/*", 4), None);
+        assert_eq!(found("demo/a", 2), Some(1));
+    }
+
+    /// A key's node holds the store it heads for in bytes it had.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_node_takes_no_more_for_the_stores_it_may_head_for() {
+        assert_eq!(size_of::<KeyNode>(), 64);
+        assert_eq!(size_of::<HeadRow>(), 16);
+    }
+
+    /// Several stores stand on one node of a key, each with its own first row and count, found by a
+    /// walk for it and for no other, and the node goes with the last of them. Against a plain map,
+    /// set, set again and taken out in any order, with a copy that keeps what it held. Turned red
+    /// by a head taken out that leaves another's, by one left alone that stays a row, and by a walk
+    /// that finds what another store heads.
+    #[test]
+    fn stores_on_one_tree_keep_their_own_heads() {
+        const KEYS: [&str; 5] = ["a", "a/b", "a/*", "**", "c"];
+        type Model = std::collections::BTreeMap<(&'static str, u16), Head>;
+        fn check(tree: &KeyTree, model: &Model) {
+            for key in KEYS {
+                let on_key = model.keys().filter(|(held, _)| *held == key).count();
+                for store in 0..4 {
+                    let held = model.get(&(key, store)).copied();
+                    let node = tree.heading(key, Store(store));
+                    let read = node.map(|node| Head {
+                        first: tree.first(node, Store(store)).expect("it heads"),
+                        count: tree.count(node, Store(store)),
+                    });
+                    assert_eq!(read, held, "{key} of {store}");
+                }
+                let several = tree.find(key).is_some_and(|node| {
+                    let node = &tree.nodes[node];
+                    node.first.is_some() && node.store == Store::SEVERAL
+                });
+                assert_eq!(several, on_key > 1, "{key}: a head alone is the node's");
+            }
+            for store in 0..4 {
+                let mut found: Vec<&str> = tree
+                    .heads(Store(store))
+                    .into_iter()
+                    .map(|node| &**tree.key(node))
+                    .collect();
+                found.sort_unstable();
+                let mut held = Vec::from(KEYS);
+                held.retain(|key| model.contains_key(&(*key, store)));
+                held.sort_unstable();
+                assert_eq!(found, held, "the keys of {store}");
+            }
+        }
+        let mut tree = KeyTree::new(keys());
+        for number in 0..4 {
+            assert_eq!(tree.store(), Store(number));
+        }
+        let mut rows = Rows::new();
+        let mut model = Model::new();
+        let mut copy = None;
+        let mut state = 0x51ed_270b_7f4a_7c15_u64;
+        let mut draw = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 8) % below
+        };
+        for step in 0..3_000 {
+            let key = KEYS[draw(5) as usize];
+            let store = draw(4) as u16;
+            if draw(5) < 2 {
+                if let Some(node) = tree.find(key) {
+                    tree.head(node, Store(store), None, 0);
+                    tree.release(node);
+                }
+                model.remove(&(key, store));
+            } else {
+                let head = Head {
+                    first: rows.insert(()),
+                    count: draw(9) as u32,
+                };
+                let node = tree.make(key);
+                tree.head(node, Store(store), Some(head.first), head.count);
+                model.insert((key, store), head);
+            }
+            check(&tree, &model);
+            if step == 1_500 {
+                copy = Some((tree.clone(), model.clone()));
+            }
+        }
+        let (kept, held) = copy.expect("taken");
+        check(&kept, &held);
+        for (key, store) in model.into_keys() {
+            let node = tree.find(key).expect("held");
+            tree.head(node, Store(store), None, 0);
+            tree.release(node);
+        }
+        assert!(tree.is_empty() && tree.heads.is_empty());
     }
 }

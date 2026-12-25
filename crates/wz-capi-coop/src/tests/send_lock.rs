@@ -1153,9 +1153,12 @@ mod prepared {
 
     /// A bare write that rides as `params` say.
     fn bare(params: &PlainPutParams) -> FilteredWrite<'static> {
-        FilteredWrite::Bare(crate::tests::facts_of(
-            wz_session_core::publish_options::QosLevels::of_plain(params),
-        ))
+        FilteredWrite::Bare(
+            crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+                params,
+            )),
+            wz_session_core::qos::OwnLevels::NONE,
+        )
     }
 
     /// A publisher's way on the declared key `key` under `demo/`, its filter opened by what the

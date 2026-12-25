@@ -1213,10 +1213,7 @@ fn alive_by(engine: &IpEngine, declared: ExprId) {
         &wz_capi_port::GetOrder::plain(
             ASKED,
             &WireKey::aliased(declared, None),
-            wz_capi_port::GetOf::Tokens {
-                timeout_ms: 5_000,
-                told: wz_session_core::reply_sink::DeadlineTold::Reply,
-            },
+            wz_capi_port::GetOf::tokens(5_000, wz_session_core::reply_sink::DeadlineTold::Reply),
         ),
         None,
         ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
