@@ -139,11 +139,19 @@ BACKENDS=("rust" "cpp" "kotlin" "go" "c11" "python")
 #             lowers a map in an algorithm on Rust and C11 only (`ALGORITHM_MAP_BACKENDS` in
 #             vendor/sce/sce-build/src/forge/codegen_matrix.rs; docs/adr/0108, D10). wz builds
 #             it for Rust; C11 emits too.
+#   request -- its Query arm is crossed by a build without `request-query` (`unbuilt="cross"`,
+#             vendor/sce/docs/adr/0072, the amendment of 2026-12-15), and the C++ printer prints no
+#             crossing yet (`prints_crossed_arm` in vendor/sce/sce-build/src/forge/generator.rs).
+#   network_message -- it imports `request`, whose refusal it carries.
 declare -A UNLOWERED_ON=(
     [take_generation]="cpp kotlin go python"
+    [request]="cpp"
+    [network_message]="cpp"
 )
 declare -A UNLOWERED_BECAUSE=(
     [take_generation]="does not lower a map or a set in an algorithm yet (docs/adr/0108, D10)"
+    [request]="is crossed by a build without its feature (unbuilt=\"cross\"), which has no Cpp lowering yet"
+    [network_message]="is crossed by a build without its feature (unbuilt=\"cross\"), which has no Cpp lowering yet"
 )
 
 # sce-codegen Go backend wants an import-path prefix; supply a stable
@@ -397,6 +405,9 @@ hold_document_digest() {
 #               (the C11 test-vector sidecar, which passes the line to
 #               its log seam as an argument instead of writing it into
 #               a message, so the `SCXML L<N>:` form never reaches it)
+#             - `report.differs(<N>U,` → `report.differs(<L>U,`, and
+#               `report.failed(` alike (the C++ test-vector sidecar,
+#               which hands the line to its caller's report)
 #           These differ between wz and SCE inputs because wz adds a
 #           5-line SPDX header block, shifting every subsequent line.
 #
@@ -469,6 +480,7 @@ normalize_tree() {
             -e 's/_l[0-9]\{1,\}(/_l<L>(/g'
             -e 's/__STEM__L[0-9]\{1,\}(/__STEM__L<L>(/g'
             -e 's/\(sce_forge_test_vector_line([^)]*, \)[0-9]\{1,\}u)/\1<L>u)/g'
+            -e 's/\(report\.\(differs\|failed\)(\)[0-9]\{1,\}U,/\1<L>U,/g'
         )
         sed -i "${sed_args[@]}" "$f"
 

@@ -2488,7 +2488,7 @@ mod tests {
     /// A `*` inside a wild run is REORDERED before the `**`, never
     /// dropped. Each input here is put to zenoh-pico's own `_z_keyexpr_canonize` beside this
     /// one, and the two answers held equal, by `canon_agrees_with_pico_on_a_star_after_a_double_star`
-    /// (`crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/layer3_keyexpr_canon.rs`): the
+    /// (`crates/wz-integration-tests/tests/system/files/layer3_keyexpr_canon.rs`): the
     /// expectation stated here is the same answer, kept so a run of this crate alone reads it.
     #[test]
     fn canon_reorders_a_single_star_ahead_of_a_double_star() {

@@ -266,13 +266,13 @@ mod publish_code_tests {
 
 // --- opaque loaned sample --------------------------------------------------
 
-/// Loaned sample (pico `z_loaned_sample_t`): a [`SampleCell`], the cell of an owned sample or the
+/// Loaned sample (pico `z_loaned_sample_t`): a `SampleCell`, the cell of an owned sample or the
 /// one a callback is lent. Most C callbacks only ever hold a pointer to it and pass it back to
 /// `z_sample_keyexpr` / `z_sample_payload`, so the cell does not reproduce all ~224 B of pico's
 /// concrete `_z_sample_t`.
 ///
 /// The exception is upstream's `z_pong.c`, which reads `sample->payload` as a struct field, so
-/// the cell holds pico's layout up to and including that member; see [`SampleShape`].
+/// the cell holds pico's layout up to and including that member; see `SampleShape`.
 #[repr(C)]
 pub struct z_loaned_sample_t {
     _opaque: [u8; 0],
@@ -2448,7 +2448,7 @@ impl WriteFilter {
     ///
     /// What is answered is held until `opts` is sent, and `opts` read no more once it is let go:
     /// it keeps what the metadata `opts` is given is read from as it is.
-    #[cfg(any(test, feature = "advanced"))]
+    #[cfg(feature = "advanced")]
     fn apply<'a: 'h, 'h>(
         &'a self,
         engine: &'h crate::session::EngineHold,
@@ -3188,9 +3188,10 @@ impl PublisherOn<'_> {
     pub(crate) fn puts_with_retry(
         &self,
     ) -> Option<wz_session_core::admission_retry::AdmissionRetry> {
-        let mut opts = put_options();
-        assert!(self.publisher.apply(&self.engine, &mut opts).is_ok());
-        opts.admission_retry
+        self.publisher
+            .filled(&self.engine, None)
+            .expect("a publisher that timestamps nothing asks no time")
+            .retry
     }
 
     /// Send the publisher's writes from the next on with what `change` makes of its settings and
@@ -5651,14 +5652,12 @@ pub(crate) unsafe fn publisher_write(
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
         }
-        let none = ByteBuf::new();
-        let payload = match write.kind {
-            SampleKind::Put => match held_payload(payload) {
-                Some(held) => held,
-                None => return Z_ERR_NULL,
-            },
-            SampleKind::Del => &none,
+        // A put of no payload is one of no bytes, as a session's is ([`write_family`]).
+        let held = match write.kind {
+            SampleKind::Put => held_payload(payload),
+            SampleKind::Del => None,
         };
+        let payload = held.unwrap_or(&crate::bytes::NULL_PAYLOAD);
         let retry = match retry.admitted() {
             Ok(retry) => retry,
             Err(code) => return code,
@@ -8216,12 +8215,12 @@ mod tests {
             Some(raw),
             "the row keeps the schema as given"
         );
-        let mut opts = put_options();
-        assert!(publisher.apply(&engine, &mut opts).is_ok());
-        let Some(wz_session_core::publish_options::PublishEncoding::Lent(sent)) = opts.encoding
-        else {
-            panic!("the declared encoding is laid over the put, lent");
-        };
+        // What a write of the publisher's goes with, given what the call brings (`WriteFilter::filled`).
+        let put = publisher.filled(&engine, None).expect("the session stands");
+        let sent = put
+            .body
+            .encoding
+            .expect("a put that brings no encoding goes with the declared one");
         assert_eq!(sent.schema, Some(raw));
         let mut want = b"text/plain;".to_vec();
         want.extend_from_slice(raw);
@@ -8230,16 +8229,17 @@ mod tests {
             want,
             "rendered as pico renders it"
         );
-        let mut deleted = put_options();
-        deleted.kind = wz_session_core::sample::SampleKind::Del;
-        assert!(publisher.apply(&engine, &mut deleted).is_ok());
+        let deleted = publisher
+            .filled(&engine, Some(&WriteBody::of_kind(SampleKind::Del)))
+            .expect("the session stands");
         assert!(
-            deleted.encoding.is_none(),
+            deleted.body.encoding.is_none(),
             "a delete carries no encoding, as pico's hands its write none"
         );
+        drop(deleted);
         let filter = publisher.key_loan(&engine).map(|_| ());
         assert!(filter.is_some(), "CONTROL: the filter stands");
-        drop(opts);
+        drop(put);
         // SAFETY: the publisher declared above, let go of once here.
         unsafe { z_publisher_drop(z_publisher_move(&mut owned)) };
         // SAFETY: the block is this frame's.

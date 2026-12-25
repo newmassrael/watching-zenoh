@@ -220,6 +220,18 @@ impl Lockset {
         }
     }
 
+    /// The set of a value its caller borrows alone, which no other thread reaches: it starts over as
+    /// that of a value no thread has taken yet, since the borrow is what keeps every take of before
+    /// apart from those after it.
+    // A link's send half is the one such value, where it keeps no hold of its own.
+    #[cfg(any(
+        all(feature = "session-unicast", not(feature = "keeps-rest")),
+        all(test, feature = "model")
+    ))]
+    pub(crate) fn start_over(&mut self) {
+        *self = Self::new();
+    }
+
     /// The calling thread takes the value, of type `what`, until the hold handed back drops: the
     /// set is narrowed to the locks it holds now, and a set narrowed to none fails, or where the
     /// environment asks for a report (`WZ_LOCKSET=report`) is written once for each type to the
@@ -413,18 +425,24 @@ mod tests {
     /// starts, on the model checker's threads.
     #[cfg(feature = "model")]
     mod searches {
+        use super::super::Lockset;
         use super::*;
         use std::panic::{catch_unwind, AssertUnwindSafe};
         use wz_host_sync::model::{check, scope};
 
         /// Take `value` on a thread of its own holding `locks`, and answer whether the take passed.
         fn taken_holding(value: &Value, locks: &[&u8]) -> bool {
+            passes_holding(locks, || Held::with(value, |count| *count += 1))
+        }
+
+        /// Run `take` on a thread of its own holding `locks`, and answer whether it passed.
+        fn passes_holding(locks: &[&u8], take: impl Fn() + Sync) -> bool {
             let take = || {
                 let _marks: std::vec::Vec<RankHeld> = locks
                     .iter()
                     .map(|lock| RankHeld::tried(HoldRank::Session).naming(*lock))
                     .collect();
-                Held::with(value, |count| *count += 1);
+                take();
             };
             scope(|threads| {
                 threads
@@ -496,6 +514,28 @@ mod tests {
                 assert!(taken_holding(&value, &all), "a thread under every lock");
                 assert!(taken_holding(&value, &[last]), "a second under the last");
                 assert!(!taken_holding(&value, &[]), "a third under none");
+            });
+        }
+
+        /// A value two threads took under one lock, then borrowed alone, is taken under none: the
+        /// borrow keeps it, as a link's drop keeps the link. Takes of two threads under no lock in
+        /// common fail after it as before. Turned red by a start over that keeps the set, or one that
+        /// leaves the value unchecked.
+        #[test]
+        fn a_value_borrowed_alone_starts_its_set_over() {
+            check(|| {
+                let (a, b) = (0_u8, 0_u8);
+                let mut set = Lockset::new();
+                let takes = |set: &Lockset, locks: &[&u8]| {
+                    passes_holding(locks, || drop(set.take("a value of the test")))
+                };
+                assert!(takes(&set, &[&a]));
+                assert!(takes(&set, &[&a]), "shared under its lock");
+                assert!(!takes(&set, &[]), "CONTROL: a take with no lock fails");
+                set.start_over();
+                assert!(takes(&set, &[]), "the one that borrowed it alone");
+                assert!(takes(&set, &[&a]), "shared again");
+                assert!(!takes(&set, &[&b]), "and kept by that lock");
             });
         }
 

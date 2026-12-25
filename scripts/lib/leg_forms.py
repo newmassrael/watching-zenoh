@@ -76,8 +76,12 @@ conditions still open, the fewest tokens among equals, until none answers one.
 ## What is said and not decided
 
 * NO FORM: a condition no form answers, with its place: a target's, or a combination no leg builds.
-* UNKNOWN: one whose cfgs no form could read, for the build script behind it is UNREAD: it needs
-  more than rustc (build dependencies, a file outside its modules) or it refused the form.
+* UNKNOWN: one whose cfgs no form could read, for the build script behind it is UNREAD: it refused the
+  form, or it needs more than rustc. One with build dependencies is compiled without them, with the cfg
+  `SCRIPT_ALONE` on, under whose absence it holds what needs them (a file they write for the build):
+  never a cfg, or a word to a dependent, which would then be missed. The selftest holds every script of
+  this tree that states a cfg to that. One that states neither is not compiled: it says nothing of a form.
+  Every form that may answer an UNKNOWN is asked for, after the others (WIDE).
 * UNPLACED: a changed source no target's modules load.
 * BOARD: a package that is only a board's image: a `staticlib` alone, whose target in
   `deploy/crate_layers.toml` is not the host's. Its build takes the target and the values its board
@@ -1113,6 +1117,24 @@ def truth(tree: tuple, atom) -> bool | None:
     return atom(tree[1], tree[2] if tag == "kv" else None)
 
 
+#: The cfg a build script with build dependencies is compiled with here, by rustc and without them, and the
+#: predicate of what it leaves out then.
+SCRIPT_ALONE = "wz_script_alone"
+APART = ("not", (("id", SCRIPT_ALONE),))
+#: What a build script prints that decides a form: a cfg it sets, or a word to the scripts of its dependents.
+STATES = re.compile(r"cargo::?(?!rerun-|warning|error|rustc-(?!cfg))[A-Za-z]")
+
+
+
+def word_of(links: str) -> str:
+    """What starts the name of each variable cargo gives a script for what the script of a dependency said."""
+    return f"DEP_{links.upper().replace('-', '_')}_"
+
+
+#: A source a build script takes in as text.
+INCLUDED = re.compile(r'\binclude!\(\s*"([^"]+)"\s*\)')
+
+
 @dataclass
 class Scripts:
     """The build scripts of one tree, each compiled once and run once for what it is given."""
@@ -1121,10 +1143,23 @@ class Scripts:
     work: Path
     target: frozenset[str]
     host: str
-    _built: dict[str, tuple[Path, Path] | Unread] = field(default_factory=dict)
+    #: Of each script its program and its package's directory, or None for one that says nothing of a form
+    _built: dict[str, tuple[Path, Path] | None | Unread] = field(default_factory=dict)
+    _words: dict[str, frozenset[str]] = field(default_factory=dict)
     _ran: dict[tuple, tuple[frozenset[str], dict[str, str]] | Unread] = field(default_factory=dict)
 
-    def build(self, d: str, build_deps: bool) -> tuple[Path, Path]:
+    def files(self, d: str) -> list[tuple[surface.SourceFile, tuple]]:
+        return surface.walk(PurePosixPath(f"{d}/build.rs"), lambda p: self.sources.source(str(p)),  # type: ignore[arg-type]
+                            lambda p: self.sources.has(str(p)))[0]
+
+    def reads_word(self, d: str, word: str) -> bool:
+        """Whether a script names a variable that starts so, whole or by the start of its name."""
+        if d not in self._words:
+            self._words[d] = frozenset(m for src, _ in self.files(d)
+                                       for m in re.findall(r"\bDEP_\w*", re.sub(r"(?m)^\s*//.*$", "", src.text)))
+        return any(m.startswith(word) or word.startswith(m) for m in self._words[d])
+
+    def build(self, d: str, build_deps: bool) -> tuple[Path, Path] | None:
         if d not in self._built:
             try:
                 self._built[d] = self._build(d, build_deps)
@@ -1135,28 +1170,39 @@ class Scripts:
             raise got
         return got
 
-    def _build(self, d: str, build_deps: bool) -> tuple[Path, Path]:
-        if build_deps:
-            raise Unread("it has build dependencies")
+    def _build(self, d: str, build_deps: bool) -> tuple[Path, Path] | None:
         root = f"{d}/build.rs"
-        files, _ = surface.walk(PurePosixPath(root), lambda p: self.sources.source(str(p)),  # type: ignore[arg-type]
-                                lambda p: self.sources.has(str(p)))
+        files = self.files(d)
+        for src, ctx in files if build_deps else ():
+            spans = [(0, len(src.text))] if APART in ctx else [s.span for s in src.sites if s.tree == APART]
+            if any(STATES.search(src.text, *span) for span in spans):
+                raise Unread(f"{src.path} states a cfg, or a word to a dependent, only where {SCRIPT_ALONE} is off")
+        if build_deps and not any(STATES.search(src.text) for src, _ in files):
+            return None
+        apart = ["--cfg", SCRIPT_ALONE] if build_deps else []
         home = self.work / str(len(self._built))
         for src, _ctx in files:
             place = home / str(src.path)
             place.parent.mkdir(parents=True, exist_ok=True)
             place.write_text(src.text, encoding="utf-8")
+            for name in INCLUDED.findall(src.text):
+                path = posixpath.normpath(posixpath.join(posixpath.dirname(str(src.path)), name))
+                if self.sources.has(path):
+                    (home / path).parent.mkdir(parents=True, exist_ok=True)
+                    (home / path).write_text(self.sources.source(path).text, encoding="utf-8")
+        # Its package's manifest, which a script may read for what it states.
+        (home / d / "Cargo.toml").write_text(self.sources.tree.text(f"{d}/Cargo.toml") or "", encoding="utf-8")
         program = home / "build-script"
         (home / "out").mkdir(parents=True, exist_ok=True)
         try:
             done = subprocess.run(["rustc", "--edition", "2021", "--cap-lints", "allow", "--crate-name",
-                                   "build_script_build", "-o", str(program), str(home / root)],
+                                   "build_script_build", *apart, "-o", str(program), str(home / root)],
                                   capture_output=True, text=True, check=False)
         except OSError as err:
             raise Unread(f"rustc did not start: {err}") from err
         if done.returncode:
             said = next((x for x in done.stderr.splitlines() if x.startswith("error")), "rustc failed")
-            raise Unread(f"rustc alone does not build it: {said}")
+            raise Unread(f"rustc alone does not build it{', without its build dependencies' if build_deps else ''}: {said}")
         return program, home / d
 
     def run(self, d: str, build_deps: bool, features: frozenset[str], env: tuple[str, ...],
@@ -1176,7 +1222,10 @@ class Scripts:
 
     def _run(self, d: str, build_deps: bool, features: frozenset[str], env: tuple[str, ...],
              stated: tuple[tuple[str, str], ...]) -> tuple[frozenset[str], dict[str, str]]:
-        program, home = self.build(d, build_deps)
+        built = self.build(d, build_deps)
+        if built is None:
+            return frozenset(), {}
+        program, home = built
         given = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
         given.update({"CARGO_MANIFEST_DIR": str(home), "OUT_DIR": str(program.parent / "out"), "PROFILE": "debug",
                       "TARGET": self.host, "HOST": self.host, "CARGO_PKG_VERSION": "0.0.0", "CARGO_PKG_NAME": home.name})
@@ -1273,9 +1322,10 @@ class Reader:
                 continue
             try:
                 for name, value in self.script(form, dep)[1].items():
-                    stated[f"DEP_{q.links.upper().replace('-', '_')}_{name.upper().replace('-', '_')}"] = value
+                    stated[f"{word_of(q.links)}{name.upper().replace('-', '_')}"] = value
             except Unread as err:
-                raise Unread(f"a statement of {q.d} is not read: {err}") from err
+                if self.scripts.reads_word(p.d, word_of(q.links)):
+                    raise Unread(f"a statement of {q.d} is not read: {err}") from err
         return self.scripts.run(p.d, p.build_deps, features, form.env, tuple(sorted(stated.items())))
 
     def answers(self, form: Form, key: str, asked: Iterable[Condition]) -> tuple[set[Condition], set[Condition]]:
@@ -1385,6 +1435,8 @@ class Report:
     #: after them for a place whose predicates moved
     switched: int = 0
     apart: int = 0
+    #: how many are asked for because a script behind them is not read, and answer nothing known
+    wide: int = 0
 
     def part(self, first: int | None = None, after: int | None = None) -> list[tuple[int, Form, int]]:
         """The forms up to the cut `first`, or past the cut `after` (neither: every form), each with
@@ -1416,6 +1468,8 @@ class Report:
             said = " and ".join(sorted(map(surface.render, asked.trees))) or "no predicate"
             out.append(f"# {'UNKNOWN' if unknown else 'NO FORM'} {place}: {said}")
         out += [f"# UNREAD {d}/build.rs: {why}" for d, why in sorted(self.unread.items())]
+        if self.wide:
+            out.append(f"# WIDE {self.wide} form(s) are asked for since each may answer what is UNKNOWN")
         out += [f"# UNPLACED {p}: no target's modules load it" for p in self.unplaced]
         out += [f"# BOARD {d}: an image of {target} alone, which its board's build compiles"
                 for d, target in sorted(self.boards.items())]
@@ -1797,7 +1851,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             place = {c: n for n, c in enumerate(asked)}
             every_one, asked_early = bits(asked, place), [bits(turned, place), bits(apart, place)]
             answers: dict[Form, int] = {}
-            unknown: set[Condition] = set()
+            doubts: dict[Form, int] = {}
 
             def ask(some: list[Form], of: dict[str, set[Condition]]) -> list[Condition]:
                 """Asks some forms the conditions of each package; those no form asked so far answers."""
@@ -1806,7 +1860,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
                     for k, conds in of.items():
                         yes, unsure = reader.answers(form, k, conds)
                         answers[form] |= bits(yes, place)
-                        unknown.update(unsure)
+                        doubts[form] = doubts.get(form, 0) | bits(unsure, place)
                 answered = functools.reduce(operator.or_, answers.values(), 0)
                 return [c for c, n in place.items() if not answered >> n & 1]
 
@@ -1826,8 +1880,14 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
                     if answers.get(form, 0) & part:
                         early[n].add(form)
                         asked_early[n] = part & ~answers[form]
-            report.forms += taken
-            report.open += [(c, asked[c], c in unknown) for c in sorted(left, key=lambda c: asked[c])]
+            # What no form answers and one may: every one that may is asked for, last. A word in the output alone was
+            # read by nobody for eight days (2026-12-17 to 2026-12-25).
+            open_at, chosen = bits(left, place), {form for form, _ in taken}
+            wide = [(form, 0) for form in tried if doubts.get(form, 0) & open_at and form not in chosen]
+            report.wide += len(wide)
+            report.forms += taken + wide
+            doubted = functools.reduce(operator.or_, doubts.values(), 0)
+            report.open += [(c, asked[c], bool(doubted >> place[c] & 1)) for c in sorted(left, key=lambda c: asked[c])]
             report.unread.update(reader.unread)
             report.tried += len(tried)
     report.unplaced = sorted(p for p in touched if p not in reached
@@ -2179,7 +2239,8 @@ FIXTURE = {
     "w/app/Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nengine = { path = "../engine" }\n',
     "w/app/src/lib.rs": "pub fn run() {\n    engine::read();\n}\n",
     "w/tool/Cargo.toml": '[package]\nname = "tool"\nversion = "0.1.0"\n\n[build-dependencies]\ncc = "1"\n\n[features]\nx = []\n',
-    "w/tool/build.rs": "fn main() {}\n",
+    "w/tool/build.rs": ('fn main() {\n    if std::env::var_os("CARGO_FEATURE_X").is_some() {\n'
+                        '        println!("cargo:rustc-cfg=made");\n    }\n    cc::Build::new();\n}\n'),
     "w/tool/src/lib.rs": "#[cfg(made)]\npub fn made() {}\n\npub fn plain() {}\n",
 }
 
@@ -2331,6 +2392,25 @@ def selftest() -> None:
     # Red if a script of this tree says its lint in a way the reader does not follow.
     lints = linted(ours, lane_graph.workspaces(ours))
     assert {"", "crates/wz-fuzz", "deploy/host-slot-node"} <= lints and "conformance/patch-control" not in lints, lints
+    # Red if a build script of this tree that states a cfg, or a word another reads, is one no form can be asked of. The
+    # session core's was, from 2026-12-17 to 2026-12-25: 196 conditions of one landing were UNKNOWN, and it broke a form
+    # no one compiled.
+    with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
+        sources, asked_of, refused = Sources(ours), 0, []
+        scripts = Scripts(ours, sources, Path(work), frozenset({"unix"}), "host")
+        scripted = {d: lane_graph.read_toml(ours.text(f"{d}/Cargo.toml") or "")
+                    for d in {p.dirs[0] for ws in lane_graph.workspaces(ours).values() for p in ws.packages.values()
+                              if p.member and len(p.dirs) == 1} if f"{d}/build.rs" in ours.entries}
+        for d, manifest in sorted(scripted.items()):
+            links = manifest["package"].get("links")
+            if re.search(r'"cargo::?rustc-cfg=', ours.text(f"{d}/build.rs") or "") \
+                    or links and any(scripts.reads_word(other, word_of(links)) for other in scripted if other != d):
+                asked_of += 1
+                try:
+                    scripts.build(d, bool(manifest.get("build-dependencies")))
+                except Unread as err:
+                    refused.append(f"{d}/build.rs: {err}")
+    assert asked_of > 5 and not refused, (asked_of, refused)
     with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
         spaces = lane_graph.workspaces(before)
         key = spaces["w"].find("engine")[0]
@@ -2360,6 +2440,24 @@ def selftest() -> None:
         said = {tokens: reading.script(Form("w", key, "engine", tokens), key)[0] for tokens in (("team",), ("own", "team"))}
         assert space.find("core")[0] in reading.sets(Form("w", key, "engine", ("team",)))
     assert said == {("team",): frozenset(), ("own", "team"): frozenset({"owners"})}, said
+    # A dependency whose script is not read leaves the cfgs of a script that reads its word unknown, and those of one
+    # that names no word of it known. Red if the first is taken as read, or the second as unknown.
+    core_apart = {"w/core/Cargo.toml": FIXTURE["w/core/Cargo.toml"].replace("[features]", '[build-dependencies]\ncc = "1"\n\n[features]'),
+                  "w/core/build.rs": FIXTURE["w/core/build.rs"].replace("fn main() {\n", "fn main() {\n    cc::Build::new();\n")}
+    engine_script = FIXTURE["w/engine/build.rs"]
+    for script, want in ((engine_script, None), (engine_script.replace('"DEP_CORE_WAITS"', 'format!("DEP_{}", "CORE_WAITS")'), None),
+                         (engine_script.replace('"DEP_CORE_WAITS"', '"DEP_COREX_WAITS"') + "    // DEP_<LINKS>_<KEY>\n", frozenset())):
+        with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
+            unsaid = MemoryTree({**FIXTURE, **core_apart, "w/engine/build.rs": script})
+            space = lane_graph.workspaces(unsaid)["w"]
+            key = space.find("engine")[0]
+            reading = Reader(unsaid, space, Scripts(unsaid, Sources(unsaid), Path(work), frozenset({"unix"}), "host"))
+            try:
+                got_cfgs = reading.script(Form("w", key, "engine", ("team",)), key)[0]
+            except Unread as err:
+                assert "a statement of w/core is not read" in str(err), err
+                got_cfgs = None
+        assert got_cfgs == want, (script, got_cfgs)
     # The pair no leg builds is said of the whole file.
     assert any("NO FORM" in x and "lone" in x and "spare" in x for x in whole.lines()), whole.lines()
 
@@ -2576,11 +2674,37 @@ def selftest() -> None:
     assert ("team", "std") in implications(
         MemoryTree({"e/Cargo.toml": '[features]\nstd = []\nmid = ["std"]\nteam = ["core/waits", "mid"]\n'}), "e")
 
-    # A build script that needs more than rustc leaves its cfgs unknown, and says so.
+    # A build script that needs more than rustc leaves its cfgs unknown, and says so; one that keeps what needs its
+    # build dependencies apart is read, and one that keeps a cfg apart with it is not. Red if the first or the last
+    # passes for a script that sets no cfg: a change is then asked for none of the forms it breaks in.
     tool = "w/tool/src/lib.rs"
-    report = forms(before, None, {tool: Change(frozenset(), frozenset({2, 4}))}, legs)
-    assert [(place, unknown) for _, place, unknown in report.open] == [(f"{tool}:2", True)], report.lines()
-    assert report.unread == {"w/tool": "it has build dependencies"}, report.lines()
+
+    def of_script(script: str) -> tuple[list[tuple[str, bool]], dict[str, str], list]:
+        at = {**FIXTURE, "w/tool/build.rs": script}
+        got = forms(MemoryTree(at), None, {tool: Change(frozenset(), frozenset({2, 4}))}, legs)
+        return [(place, unknown) for _, place, unknown in got.open], got.unread, taken(got)
+
+    left_open, unread_as, chosen = of_script(FIXTURE["w/tool/build.rs"])
+    assert left_open == [(f"{tool}:2", True)] and "without its build dependencies" in unread_as["w/tool"], unread_as
+    # Red if what is unknown is a word alone: each form that may hold the cfg is asked for, one that cannot is not, and
+    # one that a known condition already took is asked for once.
+    assert chosen == [("tool", ()), ("tool", ("x",))], chosen
+    marked = FIXTURE["w/tool/build.rs"].replace("    cc::", f"    #[cfg(not({SCRIPT_ALONE}))]\n    cc::")
+    left_open, unread_as, chosen = of_script(marked)
+    assert (left_open, unread_as) == ([], {}) and ("tool", ("x",)) in chosen, (left_open, unread_as, chosen)
+    # One that states nothing of a form is no hole, whatever it needs; a cfg it does not set is off.
+    left_open, unread_as, _ = of_script("fn main() {\n    cc::Build::new();\n}\n")
+    assert (left_open, unread_as) == ([(f"{tool}:2", False)], {}), (left_open, unread_as)
+    # Its package's manifest is where a script of cargo's finds it.
+    left_open, unread_as, _ = of_script('fn main() {\n    let at = std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/Cargo.toml";\n'
+                                        '    if std::fs::read_to_string(at).unwrap().contains("tool") {\n'
+                                        '        println!("cargo:rustc-cfg=made");\n    }\n}\n')
+    assert (left_open, unread_as) == ([], {}), (left_open, unread_as)
+    for word in ("rustc-cfg=late", "waits=1", ":metadata=waits=1"):
+        hidden = marked + f'#[cfg(not({SCRIPT_ALONE}))]\nfn late() {{\n    println!("cargo:{word}");\n}}\n'
+        left_open, unread_as, _ = of_script(hidden)
+        assert left_open == [(f"{tool}:2", True)] and "states a cfg" in unread_as["w/tool"], (word, unread_as)
+    assert not STATES.search('"cargo:rerun-if-changed=a" "cargo:rustc-env=A=1" "cargo::rustc-check-cfg=cfg(a)" "cargo:warning=a"')
 
     # A source no module loads is named.
     stray = "w/engine/src/stray.rs"

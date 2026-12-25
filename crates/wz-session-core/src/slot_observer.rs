@@ -852,6 +852,8 @@ impl QuerySink for NoSink {
 impl DeclSink for NoSink {
     const OBSERVES: bool = false;
 
+    type Own = ();
+
     fn on_declared(&mut self, _decl: &dyn crate::decl_sink::DeclView) {
         match *self {}
     }
@@ -5426,6 +5428,8 @@ mod placed_tests {
         struct Watch;
 
         impl DeclSink for Watch {
+            type Own = ();
+
             fn on_declared(&mut self, _decl: &dyn crate::decl_sink::DeclView) {}
         }
 

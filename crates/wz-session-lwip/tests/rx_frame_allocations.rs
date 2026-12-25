@@ -1267,13 +1267,16 @@ mod fragments {
         all_slots_home(&pair);
     }
 
-    /// A message the sender restarts is reported as ONE dropped chain beside
-    /// the restarted message, which is delivered whole: the restart's first
-    /// fragment carries `0x2 First`, ends the chain open on its key and begins
-    /// its own, and the in-place path reports the ended chain as well as the
-    /// fragment's own admission.
+    /// A message the sender restarts past a gap ends the chain open on its key, reported as ONE
+    /// drop. What becomes of the restarted message, whose first fragment carries
+    /// `0x2 First`, is `fragment-first-after-gap`'s: under `restart` that fragment begins its own
+    /// chain and the message is delivered whole; under `drop` it goes with the chain it ended, each
+    /// fragment after it is dropped for want of a start marker, and the message after it is the
+    /// next delivered.
     #[test]
-    fn a_restarted_message_is_reported_dropped_once_and_delivered_whole() {
+    fn a_restarted_message_ends_the_open_chain_once_and_begins_as_the_policy_says() {
+        use wz_session_core::policy::{FragmentFirstAfterGap, SessionPolicy};
+
         let (_serial, link) = wz_link_lwip::lwip_test_link();
         let link = Rc::new(link);
         let mut pair = Pair::establish(&link, 7511);
@@ -1293,12 +1296,25 @@ mod fragments {
         assert_eq!((delivered.len(), tally.dropped), (0, 0));
 
         let (_, tally, delivered, _) = send(&mut pair, &restart);
-        assert_eq!(delivered, expected, "the restarted message is whole");
+        let (begun, dropped) = match SessionPolicy::defaults().fragment_first_after_gap() {
+            FragmentFirstAfterGap::Restart => (&expected[..], 1),
+            FragmentFirstAfterGap::Drop => (&[][..], restart.len()),
+        };
+        assert_eq!(
+            delivered, begun,
+            "the restarted message, whole or not at all"
+        );
         assert_eq!(
             (tally.dropped, tally.sn_rejected, tally.parse_error),
-            (1, 0, 0),
-            "(chains dropped, SN rejections, parse errors)"
+            (dropped, 0, 0),
+            "(drops reported, SN rejections, parse errors)"
         );
+        all_slots_home(&pair);
+
+        let next = chain_of(&pair, &body, 7);
+        let (_, tally, delivered, _) = send(&mut pair, &next);
+        assert_eq!(delivered, expected, "the message after it is whole");
+        assert_eq!(tally.dropped, 0);
         all_slots_home(&pair);
     }
 }
