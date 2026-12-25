@@ -35,6 +35,19 @@
 //!   value and false of a gravestone, and a string is made a gravestone of a NULL text alone. What
 //!   zenoh-c answers is no ground, for it is what zenoh-pico answers: its check too is false of a
 //!   value of no bytes. wz answers 0 and true, by the text and apart from both libraries.
+//! - cell `z_reply_err_clone 2 live-empty` and cell `z_reply_err_take_from_loaned 2 live-empty`: the
+//!   same contradiction on an error reply of no byte. zenoh-pico answers 0 and its check, which its
+//!   header calls one of validity, answers false of the reply it handed over; wz answers 0 and true.
+//! - cell `z_reply_err 1 typical`, its other three and cell `z_reply_ok 1 loan-of-gravestone`:
+//!   zenoh-pico answers a pointer to a member the reply does not hold, read as an empty one. Its
+//!   header leaves the call to a program that asked `z_reply_is_ok` first; zenoh-c at its pin
+//!   promises NULL for a reply that holds no such member, which wz answers. Cell
+//!   `z_reply_is_ok 1 loan-of-gravestone` is what a program asks first: zenoh-pico answers true of a
+//!   reply no queryable made.
+//! - cell `z_query_reply 2 live-empty` and cell `z_query_reply_del 2 live-empty`, with their
+//!   `loan-of-gravestone`: to a query that takes a reply on any key zenoh-pico answers 0 and sends one
+//!   under expression id 0 with no suffix, which names no key; wz answers `Z_ERR_KEYEXPR_NOT_MATCH`
+//!   and sends nothing.
 //! - `zp_config_insert 3 invalid-utf8`: zenoh-pico answers 0 and keeps bytes that are no text; wz
 //!   answers `Z_EINVAL` (-75) and keeps the value it held. The header says no more of the value than
 //!   "Property value to be inserted"; zenoh-c at its pin refuses the insert of one with the same
@@ -55,7 +68,7 @@ use wz_integration_tests::common::{
 
 /// The functions whose cells run here. One leaves not-compared.toml when every cell of it has a
 /// row in cells.toml that names this file's test.
-const FUNCTIONS: [&str; 194] = [
+const FUNCTIONS: [&str; 271] = [
     "z_keyexpr_is_canon",
     "z_reply_err_clone",
     "z_reply_err_loan",
@@ -250,6 +263,83 @@ const FUNCTIONS: [&str; 194] = [
     "ze_closure_miss_take",
     "ze_internal_closure_miss_check",
     "ze_internal_closure_miss_null",
+    "z_cancellation_token_cancel",
+    "z_cancellation_token_is_cancelled",
+    "z_entity_global_id_eid",
+    "z_entity_global_id_zid",
+    "z_hello_locators",
+    "z_hello_whatami",
+    "z_hello_zid",
+    "z_link_auth_identifier",
+    "z_link_dst",
+    "z_link_event_kind",
+    "z_link_event_link",
+    "z_link_event_link_mut",
+    "z_link_group",
+    "z_link_interfaces",
+    "z_link_is_reliable",
+    "z_link_is_streamed",
+    "z_link_mtu",
+    "z_link_priorities",
+    "z_link_reliability",
+    "z_link_src",
+    "z_link_zid",
+    "z_publisher_get_matching_status",
+    "z_publisher_id",
+    "z_publisher_keyexpr",
+    "z_querier_get_matching_status",
+    "z_querier_id",
+    "z_querier_keyexpr",
+    "z_query_accepts_replies",
+    "z_query_attachment",
+    "z_query_consolidation_auto",
+    "z_query_consolidation_latest",
+    "z_query_consolidation_monotonic",
+    "z_query_consolidation_none",
+    "z_query_encoding",
+    "z_query_keyexpr",
+    "z_query_parameters",
+    "z_query_payload",
+    "z_query_source_info",
+    "z_queryable_id",
+    "z_queryable_keyexpr",
+    "z_reply_err",
+    "z_reply_err_encoding",
+    "z_reply_err_payload",
+    "z_reply_is_ok",
+    "z_reply_ok",
+    "z_reply_replier_id",
+    "z_sample_attachment",
+    "z_sample_congestion_control",
+    "z_sample_encoding",
+    "z_sample_express",
+    "z_sample_keyexpr",
+    "z_sample_kind",
+    "z_sample_payload",
+    "z_sample_priority",
+    "z_sample_reliability",
+    "z_sample_source_info",
+    "z_sample_timestamp",
+    "z_source_info_id",
+    "z_source_info_sn",
+    "z_subscriber_id",
+    "z_subscriber_keyexpr",
+    "z_timestamp_id",
+    "z_timestamp_ntp64_time",
+    "z_transport_event_kind",
+    "z_transport_event_transport",
+    "z_transport_event_transport_mut",
+    "z_transport_is_multicast",
+    "z_transport_is_qos",
+    "z_transport_is_shm",
+    "z_transport_whatami",
+    "z_transport_zid",
+    "ze_advanced_publisher_get_matching_status",
+    "ze_advanced_publisher_id",
+    "ze_advanced_publisher_keyexpr",
+    "ze_advanced_subscriber_id",
+    "ze_advanced_subscriber_keyexpr",
+    "zp_hello_locators",
 ];
 
 /// `capi_pico_differential.py` with `args`, run to its end.

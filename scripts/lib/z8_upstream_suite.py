@@ -214,8 +214,11 @@ FILE_RUN_BOUND_S = {"regions": 1800}
 TEST_BOUND_S = int(os.environ.get("Z8_TEST_BOUND_S", "180"))
 
 #: The last lines of each failed test printed into the run (`Z8_SHOW_FAILS`; 0 prints none): the
-#: report keeps only a failure's message, and the logs beside it stay on the machine that ran it.
+#: report keeps only a failure's message. The whole run is `report/<file>.run.log`, which the hosted
+#: lane keeps as an artifact for a week.
 SHOW_FAILS = int(os.environ.get("Z8_SHOW_FAILS", "12"))
+#: The most samples heard twice that a failed test's print names (`heard_twice`).
+SHOW_TWICE = 20
 
 
 def run_bound(name: str) -> int:
@@ -1760,7 +1763,74 @@ def show_failure(test: str, text: str) -> None:
         return
     print(f"--- failed run of {test} (last {SHOW_FAILS} lines)")
     print("\n".join(text.splitlines()[-SHOW_FAILS:]))
+    twice = heard_twice(text)
+    for line in twice[:SHOW_TWICE]:
+        print(f"heard twice: {line}")
+    if len(twice) > SHOW_TWICE:
+        print(f"heard twice: {len(twice) - SHOW_TWICE} more, in the run log")
     print("--- end of the failed run", flush=True)
+
+
+#: A line's time, then the engine's routing trace of a node: what it takes, what it decides at a
+#: region's boundary, and what it sends (`wz_router_core::router_forward`).
+_ROUTED = r"T(\d\d:\d\d:\d\d\.\d+)Z .*?wz::routing: node (\w+) "
+_SAMPLE = r"push ts=(\w+/(\w+))"
+_TAKES = re.compile(_ROUTED + r"receives from face FaceId\(\d+\) \(remote Some\(Zid\((\w+)\)\), "
+                    r"region (.+)\): " + _SAMPLE)
+_CROSSES = re.compile(_ROUTED + r"crossing " + _SAMPLE
+                      + r" .+ -> (.+) src=\S+ fwd=\S+ dst=Some\(Zid\((\w+)\)\): (.+)")
+_SENDS = re.compile(_ROUTED + r"sends to face FaceId\(\d+\) \(remote Some\(Zid\((\w+)\)\)\): " + _SAMPLE)
+
+
+def heard_twice(text: str) -> list[str]:
+    """One line for each sample the routing trace of a run shows a session hearing more than once, by
+    the time and the road of each hearing.
+
+    Upstream's tests assert that no subscriber holds two samples of one timestamp and say neither
+    which nor from where. A node that routes takes one sample over several roads by design, so the
+    ends alone are read: the sessions the trace sends to and names no decision of. A session hears
+    its own sample from itself, and a peer hears one of its region from the peer that stamped it;
+    the trace writes neither, so one that a router brings on top of either is a second hearing."""
+    nodes: set[str] = set()
+    region: dict[tuple[str, str], str] = {}
+    verdict: dict[tuple[str, str, str], str] = {}
+    sent: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
+    for raw in text.splitlines():
+        if "wz::routing" not in raw:
+            continue
+        line = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+        if took := _TAKES.search(line):
+            _, node, remote, landed, _, _ = took.groups()
+            nodes.add(node)
+            region[node, remote] = landed
+        elif crossed := _CROSSES.search(line):
+            _, node, sample, _, landed, remote, decided = crossed.groups()
+            nodes.add(node)
+            region[node, remote] = landed
+            verdict[node, sample, remote] = decided
+        elif gave := _SENDS.search(line):
+            at, node, remote, sample, stamped = gave.groups()
+            nodes.add(node)
+            sent.setdefault((sample, stamped, remote), []).append((at, node))
+    out = []
+    for (sample, stamped, end), roads in sent.items():
+        if end in nodes:
+            continue
+        first = []
+        if stamped == end:
+            first = ["from itself, which stamped it"]
+        elif stamped not in nodes:
+            beside = [node for _, node in roads
+                      if "mode: Peer" in region.get((node, end), "")
+                      and region.get((node, end)) == region.get((node, stamped))]
+            if beside:
+                first = [f"from {stamped}, a peer of its region at {beside[0]}"]
+        if len(first) + len(roads) < 2:
+            continue
+        brought = [f"at {at} from {node} ({verdict.get((node, sample, end), 'no crossing')})"
+                   for at, node in roads]
+        out.append(f"{end} hears {sample} {'; '.join(first + brought)}")
+    return out
 
 
 def failure_texts(text: str) -> list[tuple[str, str]]:
@@ -2049,10 +2119,51 @@ def selftest_one_hung_test() -> None:
     assert failure_texts("test result: ok. 1 passed; 0 failed; 0 ignored\n") == []
 
 
+def selftest_heard_twice() -> None:
+    # Red when a second hearing goes unsaid, is said without its time and road, or a sample that a
+    # router takes over two roads is called one.
+    def at(ms: int, said: str) -> str:
+        return f"\x1b[2m2026-01-01T00:00:00.{ms:03}Z\x1b[0m DEBUG wz::routing: node {said}"
+
+    def takes(ms: int, node: str, remote: str, landed: str, sample: str) -> str:
+        return at(ms, f"{node} receives from face FaceId(1) (remote Some(Zid({remote})), region {landed}): "
+                      f"push ts={sample}")
+
+    def sends(ms: int, node: str, remote: str, sample: str) -> str:
+        return at(ms, f"{node} sends to face FaceId(2) (remote Some(Zid({remote}))): push ts={sample}")
+
+    def crosses(ms: int, node: str, end: str, sample: str, decided: str) -> str:
+        return at(ms, f"{node} crossing push ts={sample} North -> {south} src=Some(Zid(r2)) "
+                      f"fwd=Some(Zid(r2)) dst=Some(Zid({end})): {decided}")
+
+    south = "South { id: 0, mode: Peer }"
+    alone = "Primary { gateways: [Zid(r1)] }"
+    # Two routers of one mesh hand each other a sample each took from its peer: no end hears it twice.
+    meshed = [takes(1, "r1", "p1", south, "a/p1"), takes(2, "r2", "p1", south, "a/p1"),
+              sends(3, "r2", "r1", "a/p1"), sends(4, "r3", "r1", "a/p1"), sends(5, "r3", "p9", "a/p1")]
+    assert heard_twice("\n".join(meshed)) == [], heard_twice("\n".join(meshed))
+    echo = [*meshed, crosses(6, "r1", "p1", "a/p1", alone), sends(7, "r1", "p1", "a/p1")]
+    assert heard_twice("\n".join(echo)) == [
+        f"p1 hears a/p1 from itself, which stamped it; at 00:00:00.007 from r1 ({alone})"
+    ], heard_twice("\n".join(echo))
+    beside = [*meshed, crosses(6, "r1", "p2", "a/p1", alone), sends(7, "r1", "p2", "a/p1")]
+    assert heard_twice("\n".join(beside)) == [
+        f"p2 hears a/p1 from p1, a peer of its region at r1; at 00:00:00.007 from r1 ({alone})"
+    ], heard_twice("\n".join(beside))
+    # A client's region has no link between its sessions, so a router's copy is the only one.
+    clients = [line.replace("mode: Peer", "mode: Client") for line in beside]
+    assert heard_twice("\n".join(clients)) == [], heard_twice("\n".join(clients))
+    both = [*meshed, sends(6, "r1", "p9", "a/p1")]
+    assert heard_twice("\n".join(both)) == [
+        "p9 hears a/p1 at 00:00:00.005 from r3 (no crossing); at 00:00:00.006 from r1 (no crossing)"
+    ], heard_twice("\n".join(both))
+
+
 def selftest() -> int:
     selftest_parts()
     selftest_argv()
     selftest_one_hung_test()
+    selftest_heard_twice()
     # A name with spaces and parentheses: the fields are read after the last `)`.
     stat = "4242 (wz-capi (r) x) S 17 4242 4242 0 -1 4194560 10 0 0 0 7 5 0 0 20 0 3 0 99 0 0"
     assert stat_fields(stat) == ("S", 17, 12), stat_fields(stat)

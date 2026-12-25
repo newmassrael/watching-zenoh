@@ -80,7 +80,7 @@ frees in. So no place goes free between the two unseen. This is the model's firs
 
 ## 3. Header text
 
-`crates/wz-capi-core/include/zext/transport.h`, "RECEIVING INTO THE SESSION'S PLACE", which owns what
+`crates/wz-capi-port/include/zext/transport.h`, "RECEIVING INTO THE SESSION'S PLACE", which owns what
 a program is promised. What it says beyond the table of section 2:
 
 - a `len` of 0 is `Z_OK` with no next place and no `drained` in every state of the link and the

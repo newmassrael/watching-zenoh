@@ -2780,9 +2780,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// of either kind end in one (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_send_n_msg_inner(`). The lock is taken as `take` says,
     /// in one call whether it waits or tries ([`TxConduits::take_conduit`]), so the write below is
-    /// compiled once, in this body; `deadline` is the message's, made in its sender's frame and spent
-    /// where it lies, by a wait for room behind a holder (`tx-held-wait`) and by the write, each
-    /// frame and fragment asking against what is left of it. `size` is the bound the message's codec
+    /// compiled once, in this body; `deadline` is the message's, made where something first waits by
+    /// it ([`crate::tx_deadline::SenderDeadline`]) and spent where it lies, by a wait for room behind a
+    /// holder (`tx-held-wait`) and by the write, each frame and fragment asking against what is left
+    /// of it. `size` is the bound the message's codec
     /// gives its bytes, which a frame sent whole asks a slot of.
     ///
     /// A sender holds its conduit's lock across its wait for room, up to `wait_before_close` for a
@@ -2809,27 +2810,26 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// in a build of one conduit the place sends it with the frame it joined.
     /// The place's answer is the sender's, but for a chain the wire put down for a sender that may
     /// not wait ([`Pushed::ChainPutDown`]), which the place answers congested.
-    // Out of line: a link's dispatch and a group's send are the two callers of the one body, and
-    // the place's write is compiled into it once.
+    // Compiled into its sender: an image holds one of the two, a link's dispatch or a group's send,
+    // and a message's facts reach the write in registers and not through a record of them.
     #[cfg(wz_data_send)]
-    #[inline(never)]
-    pub(crate) fn push(
+    #[inline(always)]
+    pub(crate) fn push<D: crate::tx_deadline::SenderDeadline>(
         &self,
         take: ConduitTake,
         on: PushOn,
         size: SizeHint,
-        deadline: &mut crate::tx_deadline::PushDeadline,
+        deadline: &mut D,
         body: crate::tx_buf::WireWriter<'_>,
     ) -> Pushed {
         use crate::send_place::{PlaceMessage, PlaceRide};
-        use crate::tx_deadline::PushDeadline;
         // Nothing of a lend-only build, whose frames each ask for the batch.
         #[cfg(feature = "tx-lend-only")]
         let SizeHint = size;
         let class = on.class;
-        // The deadline is the sender's, written where it lies: the write spends it, and so does a
-        // wait for the lock behind a holder (`tx-held-wait`) between two takes.
-        let write = |batch: &mut BatchTx, deadline: &mut PushDeadline| -> Pushed {
+        // The deadline is the sender's, made and written where it lies: the write spends it, and so
+        // does a wait for the lock behind a holder (`tx-held-wait`) between two takes.
+        let write = |batch: &mut BatchTx, deadline: &mut D| -> Pushed {
             let PushOn {
                 priority,
                 rides,
@@ -2891,7 +2891,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // A lean message is a batch of its own, which leaves no frame open behind it.
             #[cfg(feature = "transport-lowlatency")]
             if on.lean {
-                let pushed = place.push_lean(&wire, message, body, reserved, deadline);
+                let pushed = place.push_lean(&wire, message, body, reserved, deadline.made());
                 return Pushed::Written(pushed);
             }
             let pushed = place.push_riding(
@@ -2942,7 +2942,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _ = held_drop;
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
             if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
-                let room = self.room_within(class.reliability(), on.priority, false, deadline);
+                let room =
+                    self.room_within(class.reliability(), on.priority, false, deadline.made());
                 match room {
                     crate::link::LinkRoom::Free => {}
                     crate::link::LinkRoom::Congested => {
