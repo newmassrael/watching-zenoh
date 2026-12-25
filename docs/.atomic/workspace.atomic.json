@@ -10670,6 +10670,28 @@
       "carry_forward_bullets": [
         "retiring the policy with refuse's body waits on the owner's word, as a named policy goes away"
       ]
+    },
+    "Round 7782": {
+      "decision_summary": "The two tests that hold what a put allocates after an open pair two peers. They paired a peer that listens with a client, and since a peer becomes a node as its first client comes, the hub of the pair handed each put on through its router, whose tables take blocks for every message. The session itself takes none, and between two peers no node is made. What a node takes for a put its own subscriber hears is read as a family of its own.",
+      "changes_bullets": [
+        "The pairs of crates/wz-capi-c/src/heap_after_open.rs and of tests/system/heap_over_links.rs are two peers.",
+        "The family node-heard reads a put a client sends to a peer it made a node, beside the family of the router's transit.",
+        "The dialling peer of the test over the host's links states that it listens nowhere."
+      ],
+      "verification_bullets": [
+        "wz-capi-c with the features of the red leg, the two tests of heap_after_open with the ignored one included: 2 passed. Every put, delete and publisher family allocates 0, and node-heard allocates 1900 in 100 rounds, which is the figure the red named.",
+        "The sites of the red, read before the repair, lie in the router's hand-on of a message and in the sample made from it.",
+        "wz_capi_c_heap_over_links, a put over TCP, UDP, WebSocket, a Unix socket and a group: 1 passed, every family 0.",
+        "Clippy of wz-capi-c by default and with the features of the leg, every target: exit 0.",
+        "The static gates and the preflight of the tip: exit 0.",
+        "Not run: the whole suite of the crate and its other forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A node allocates 19 times for each put its own subscriber hears, in the router's copy of the message and in the sample made of it. It is only read and not held at a bound."
+      ]
     }
   },
   "inventory_entries": {
