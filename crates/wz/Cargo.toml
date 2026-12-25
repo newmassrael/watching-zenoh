@@ -929,6 +929,7 @@ session-unicast-accept = [
     # The host's cooperative engine takes inbound links by its listening role, which it carries
     # apart from the runtime's.
     "wz-capi-coop?/listen",
+    "wz-capi-coop?/interest-answer",
     "wz-capi-coop?/accept-cookie",
     "wz-capi-coop?/handshake-sieve",
     # The zenoh-pico C library's engine accepts on the cooperative runtime, so it mints the cookie
