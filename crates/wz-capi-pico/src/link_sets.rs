@@ -1329,14 +1329,11 @@ pub(crate) mod tests {
             unsafe {
                 let listener = world.listening();
                 world.configure_next_open(|config| {
-                    // SAFETY: the world hands the statement the config of its next open, loaned.
-                    let stated = unsafe {
-                        crate::config_policy::zext_config_set_policy(
-                            config,
-                            c"entity-link-restriction".as_ptr(),
-                            c"on".as_ptr(),
-                        )
-                    };
+                    let stated = crate::config_policy::zext_config_set_policy(
+                        config,
+                        c"entity-link-restriction".as_ptr(),
+                        c"on".as_ptr(),
+                    );
                     assert_eq!(stated, Z_OK);
                 });
                 let dialler = world.dialling();
