@@ -2130,6 +2130,13 @@ pub struct FilterFacts {
     /// other entity. Its four bytes are the ones the entity's id gave back as a 32-bit word.
     #[cfg(feature = "storage-profile")]
     timeout_ms: AtomicU32,
+    /// Where the bytes the entity's ABI asked for beside these lie, and how many they are
+    /// ([`SessionTables::keep_filter_room`]): null until it asks. The length is stored first, so a
+    /// reader that finds the address, which it loads with no lock, finds the length too.
+    #[cfg(feature = "filter-room")]
+    room: core::sync::atomic::AtomicPtr<u8>,
+    #[cfg(feature = "filter-room")]
+    room_len: core::sync::atomic::AtomicUsize,
 }
 
 impl FilterFacts {
@@ -2174,7 +2181,29 @@ impl FilterFacts {
             word: AtomicU32::new(word),
             #[cfg(feature = "storage-profile")]
             timeout_ms: AtomicU32::new(timeout_ms),
+            #[cfg(feature = "filter-room")]
+            room: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
+            #[cfg(feature = "filter-room")]
+            room_len: core::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Where the bytes the entity's ABI asked for lie, at one address while the row stands; `None`
+    /// before it asked. Read with no lock of the session, as the word is.
+    #[cfg(feature = "filter-room")]
+    pub fn room(&self) -> Option<core::ptr::NonNull<[u8]>> {
+        use core::sync::atomic::Ordering;
+        let at = core::ptr::NonNull::new(self.room.load(Ordering::Acquire))?;
+        let len = self.room_len.load(Ordering::Relaxed);
+        Some(core::ptr::NonNull::slice_from_raw_parts(at, len))
+    }
+
+    /// Have [`Self::room`] answer `at`, for a row that keeps none yet.
+    #[cfg(feature = "filter-room")]
+    fn keep_room(&self, at: core::ptr::NonNull<[u8]>) {
+        use core::sync::atomic::Ordering;
+        self.room_len.store(at.len(), Ordering::Relaxed);
+        self.room.store(at.cast().as_ptr(), Ordering::Release);
     }
 
     /// The QoS and the destination every write of the entity is sent with, as its word keeps them.
@@ -2431,54 +2460,6 @@ impl core::fmt::Debug for FilterFacts {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // The words are the ABI's, written through their pointer: nothing of them is read here.
         f.write_str("FilterFacts")
-    }
-}
-
-/// The bytes a write filter's row keeps for the ABI that declared its entity, beside the facts
-/// every row keeps, where that ABI asked for some ([`SessionTables::keep_filter_room`]): what the
-/// entity is changed to send with, which the program states as it runs. They lie where the session
-/// keeps its keys, at one address from the ask until the row goes, zero at the ask, and the core
-/// neither reads nor writes them.
-#[cfg(feature = "filter-room")]
-struct FilterRoom<Bytes> {
-    /// The bytes' one holding.
-    held: core::cell::UnsafeCell<Option<Bytes>>,
-    /// Where they lie, once they were asked for.
-    at: Cell<Option<core::ptr::NonNull<[u8]>>>,
-}
-
-#[cfg(feature = "filter-room")]
-impl<Bytes: ByteBacking> FilterRoom<Bytes> {
-    /// No bytes asked for yet.
-    const fn none() -> Self {
-        Self {
-            held: core::cell::UnsafeCell::new(None),
-            at: Cell::new(None),
-        }
-    }
-
-    /// Hold `bytes` for as long as the row stands; those held already stay, and `bytes` goes.
-    fn keep(&self, bytes: Bytes) -> core::ptr::NonNull<[u8]> {
-        if let Some(at) = self.at.get() {
-            return at;
-        }
-        // SAFETY: the cell is reached here alone, once (`at` is stated below), and no reference to
-        // what it holds outlives this call: the ABI reads and writes the bytes by their address.
-        let at = unsafe { &mut *self.held.get() }.insert(bytes).room();
-        self.at.set(Some(at));
-        at
-    }
-}
-
-// SAFETY: the address is of the bytes the cell holds, which go wherever the row does.
-#[cfg(feature = "filter-room")]
-unsafe impl<Bytes: Send> Send for FilterRoom<Bytes> {}
-
-#[cfg(feature = "filter-room")]
-impl<Bytes> core::fmt::Debug for FilterRoom<Bytes> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        // The bytes are the ABI's, written through their address: nothing of them is read here.
-        f.write_str("FilterRoom")
     }
 }
 
@@ -2775,9 +2756,13 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// keeps its keys, with the row and let go of with it: bytes no one reads as text. `None`
     /// for an entity declared with none; an empty schema is kept as no bytes.
     schema: Option<<Key as KeyBacking>::Bytes>,
-    /// The bytes its entity's ABI asked for beside its facts ([`FilterRoom`]).
+    /// The one holding of the bytes its entity's ABI asked for beside its facts
+    /// ([`SessionTables::keep_filter_room`]): what the entity is changed to send with, which the
+    /// program states as it runs. They lie where the session keeps its keys, at one address from
+    /// the ask until the row goes ([`FilterFacts::room`]), zero at the ask, and the core neither
+    /// reads nor writes them.
     #[cfg(feature = "filter-room")]
-    room: FilterRoom<<Key as KeyBacking>::Bytes>,
+    room: core::cell::UnsafeCell<Option<<Key as KeyBacking>::Bytes>>,
     /// How many of the session's matching listeners are its own to declare
     /// ([`SessionTables::reserve_matching_listeners`]).
     #[cfg(feature = "filter-listeners")]
@@ -3066,7 +3051,18 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// `None` before it asked.
     #[cfg(feature = "filter-room")]
     pub fn room(&self) -> Option<core::ptr::NonNull<[u8]>> {
-        self.room.at.get()
+        self.words.facts.room()
+    }
+
+    /// Hold `bytes` for as long as the row stands, which keeps none yet.
+    #[cfg(feature = "filter-room")]
+    fn keep_room(&self, bytes: <Key as KeyBacking>::Bytes) -> core::ptr::NonNull<[u8]> {
+        // SAFETY: the cell is reached here alone, once (the facts answer the room from here on),
+        // and no reference to what it holds outlives this call: the ABI reads and writes the bytes
+        // by their address.
+        let at = unsafe { &mut *self.room.get() }.insert(bytes).room();
+        self.words.facts.keep_room(at);
+        at
     }
 
     /// How many matching listeners are reserved for it
@@ -7119,7 +7115,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             },
             schema,
             #[cfg(feature = "filter-room")]
-            room: FilterRoom::none(),
+            room: core::cell::UnsafeCell::new(None),
             #[cfg(feature = "filter-listeners")]
             reserved_listeners: Cell::new(0),
             matching: Cell::new(false),
@@ -7553,7 +7549,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match row.room() {
             Some(at) => Ok(at),
             None => KeyMaker::room(&self.keys, bytes)
-                .map(|room| row.room.keep(room))
+                .map(|room| row.keep_room(room))
                 .map_err(unkept),
         }
     }

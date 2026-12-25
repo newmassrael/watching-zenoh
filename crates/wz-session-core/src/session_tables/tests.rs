@@ -13239,11 +13239,11 @@ fn a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi() {
         room.as_mut().fill(0xa5);
     }
     assert_eq!(tables.keep_filter_room(with, 40), Ok(room), "room");
-    assert_eq!(
-        tables.write_filters().get(with).unwrap().room(),
-        Some(room),
-        "room"
-    );
+    let row = tables.write_filters().get(with).unwrap();
+    assert_eq!(row.room(), Some(room), "room");
+    // SAFETY: the words are the row's, which stands for this test.
+    let facts = unsafe { FilterFacts::beside_loan(row.key_loan()) };
+    assert_eq!(facts.room(), Some(room), "read beside the loan");
     // SAFETY: as above.
     unsafe { assert_eq!(room.as_ref(), [0xa5; 12], "room") };
     let _ = tables.undeclare_filter_alone(gone);
