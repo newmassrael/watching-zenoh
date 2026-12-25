@@ -308,8 +308,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * microsecond); a NULL deadline waits with no bound. An element held when the
  * call begins is taken even past the deadline. A closed channel with nothing
  * held answers Z_CHANNEL_DISCONNECTED. ZEXT_ERR_NULL for a NULL channel or out,
- * or a channel in its null state. recv is in the multi-threaded arm only: in
- * the single-threaded one nothing puts an element in while the program waits.
+ * or a channel in its null state. recv is declared under
+ * Z_FEATURE_MULTI_THREAD only.
+ * @arm(single-threaded)
+ * In the single-threaded arm, which has no recv, nothing puts an element in
+ * while the program waits.
+ * @arm-end
  * A wait on the thread that would deliver (a session's drive thread, a
  * callback) is answered only by its deadline or another thread's put.
  *
