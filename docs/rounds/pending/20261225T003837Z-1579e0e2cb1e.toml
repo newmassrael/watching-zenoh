@@ -1,0 +1,26 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"]
+decision = '''
+- A Push that repeats one a link was handed is known by the bytes before its body alone. What the body says, whether it puts or deletes, its time, its encoding, its source, its attachment and its payload, is each record's own to say, so a publisher that changes any of them stays on the short read. Before this a Push with a source was read whole each time, and the first form of the step that put an encoding among the kept bytes read a publisher that takes turns among eight whole each time too; that step lands with this one alone.
+'''
+changes = '''
+- wz-session-core: `RepeatedPush` keeps the front, and behind it the header and the encoding the last record said, compared in one go; a record that says others is read where it lies and turns them. The source is read in place as the time is; one the whole read may refuse (a zid of zeros, bytes behind the number, a number past 32 bits) is left to it
+- wz-session-core: a sample's record names its source where the bytes lie (`SourceRef`), and who keeps the sample copies the zid with the rest
+- wz-capi-coop: the Pushes of one front in a frame are one delivery whatever each says, with its own encoding, source, time and attachment; the receive buffer is named once a stretch; an owed let-go is told as a move of the count each record asks
+- wz-capi-pico: a stretch's samples share one marshal, whose views are written anew for each; a kept sample of no payload takes no share of the receive buffer; a kept sample's source lies in its one block
+- wz-session-core: the arms no repeat takes in the hand-in of a link's bytes are laid behind the body
+- gone: the source copied out for each sample handed on, `SampleParts::source_info`, `FrameRepeat::says_payload_alone` and `FrameRepeat::payload`, the delivery of one message they made
+'''
+verification = '''
+- by name, ran and passed: wz-session-core all features 217; the engine's runs of Pushes 20, 19, 19 and 19 in four forms, one of one thread; wz-ext-pubsub 235; wz-capi-pico with unstable-api 34; wz-capi-c 28; wz-runtime-tokio 2
+- instructions of a receive, with threads, bd451fe66a8 to the step with the group lane's: with a source, one 6,001 to 3,646 and sixteen in a batch 49,891 to 10,248; one encoding, sixteen 15,345 to 9,062; an encoding of eight in turn, sixteen 18,199 to 15,591; a put and a deletion in turn, sixteen 12,877 to 7,630
+- in one thread: with a source, one 5,984 to 3,260 and sixteen 55,160 to 10,402; an encoding of eight in turn, sixteen 17,643 to 16,029; a put and a deletion in turn, sixteen 39,002 to 8,034
+- lines missed in the first cache by a receive with threads, twenty link orders, 95 %: one of an encoding 40 fewer, sixteen 35; sixteen with a time 16 fewer; none more
+- sizes against 4eaeb3c1b3b: nostd +272, pdef +336, api +1,296, ship +1,124, static RAM 0
+- clippy with warnings denied: 23 forms of the derived set before main was merged, eight of them again on the tip; the static gates rc 0
+- not run: the mutants of this form, the whole suites, the workspace lanes
+'''
+carry = '''
+- One receive whose body does not begin as the last's owes 206 instructions with threads and 203 in one thread for an encoding of eight in turn, 114 for a put and a deletion in turn; sixteen plain ones owe 39. The next step of the same row, which keeps nothing of a body, is to pay them.
+- A receive from a publisher with an encoding misses 18 to 21 more lines than one from a put, at the same instructions; which structure's lines is not known.
+- The four images grew; the bodies that carry a source by value on a receive are named in the row and are to pay it.
+'''
