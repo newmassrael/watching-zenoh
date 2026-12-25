@@ -1980,6 +1980,15 @@ mod tests {
     mod pair;
     #[cfg(all(
         feature = "peer",
+        feature = "query",
+        feature = "queryable",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod program_calls;
+    #[cfg(all(
+        feature = "peer",
         feature = "time-base",
         feature = "app-transport",
         feature = "config-drive",
