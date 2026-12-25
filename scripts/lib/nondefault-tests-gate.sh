@@ -154,13 +154,6 @@ unset legs_listed leg_name leg_row
 # census treats the name as claimed. Both readings come from this one table, so
 # "what we do not run" and "what we do not count" cannot drift apart.
 SKIPS=(
-    # A pinned OpenMetrics body. `transport-stats` adds four counters (tx_bytes,
-    # rx_bytes, wz_tx_batches, wz_rx_batches) that the pinned text does not
-    # carry, so the equality fails on a body that is CORRECT for the wider build.
-    # Not a defect and not a network risk -- the pin simply describes a narrower
-    # build than this leg makes.
-    "wz-runtime-tokio|session::tests::declare_adminspace_metrics_get_returns_openmetrics_text|\
-the pinned OpenMetrics text describes a build without transport-stats' four counters"
     # The tests that start an io_uring ring, which a machine of the legs may refuse (ENOSYS): Layer
     # C1br asks its machine for one before it runs them. The rest of these modules start none.
     "wz-runtime-tokio|stream_link::ring_selection::a_descriptor_bearing_half_is_read_through_the_ring|\

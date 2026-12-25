@@ -33,19 +33,15 @@ impl<T> HeldPlace<T> {
 
     /// Make the value in the place at `at` with `make`, which writes it where it lies, so a value
     /// however large is never on the stack of what makes it; then the place holds it from then on,
-    /// and the place is answered. A value `make` refuses leaves the place holding nothing.
+    /// and the place is answered.
     ///
     /// # Safety
     /// `at` is valid for writes of [`Self::LAYOUT`], aligned to it, and holds no live value;
-    /// `make` leaves a valid `T` where it is handed when it answers `Ok`, and nothing that needs
-    /// dropping when it answers `Err`.
+    /// `make` leaves a valid `T` where it is handed.
     // Inlined: each build fills a place from one caller, and an outlined body only adds the call
     // and the closure's environment to it.
     #[inline(always)]
-    pub(crate) unsafe fn fill_in<E>(
-        at: NonNull<u8>,
-        make: impl FnOnce(NonNull<T>) -> Result<(), E>,
-    ) -> Result<*mut Self, E> {
+    pub(crate) unsafe fn fill_in(at: NonNull<u8>, make: impl FnOnce(NonNull<T>)) -> *mut Self {
         // Every field named, so a field added to the place and not written here does not compile.
         let _every_field = |place: &Self| {
             let Self { held: _, value: _ } = place;
@@ -56,10 +52,10 @@ impl<T> HeldPlace<T> {
         // value is made.
         unsafe {
             let value = core::ptr::addr_of_mut!((*place).value).cast::<T>();
-            make(NonNull::new_unchecked(value))?;
+            make(NonNull::new_unchecked(value));
             core::ptr::addr_of_mut!((*place).held).write(AtomicBool::new(true));
         }
-        Ok(place)
+        place
     }
 
     /// The value, while the place holds it.
@@ -120,16 +116,7 @@ mod tests {
     /// As [`HeldPlace::fill_in`].
     unsafe fn filled<T>(at: NonNull<u8>, value: T) -> *mut HeldPlace<T> {
         // SAFETY: the caller's; the value is written whole where it is handed.
-        let made: Result<_, core::convert::Infallible> = unsafe {
-            HeldPlace::<T>::fill_in(at, |place| {
-                place.as_ptr().write(value);
-                Ok(())
-            })
-        };
-        match made {
-            Ok(place) => place,
-            Err(never) => match never {},
-        }
+        unsafe { HeldPlace::<T>::fill_in(at, |place| place.as_ptr().write(value)) }
     }
 
     /// A filled place holds its value; let go of, it is vacant, so a copy of the handle kept past
@@ -201,21 +188,5 @@ mod tests {
         let layout = HeldPlace::<[u64; 3]>::LAYOUT;
         assert!(layout.size() > core::mem::size_of::<[u64; 3]>());
         assert!(layout.align() >= core::mem::align_of::<[u64; 3]>());
-    }
-
-    /// A value its maker refuses leaves the place holding nothing, and the refusal answered.
-    /// Turned red by the place marked as holding before its value is made.
-    #[test]
-    fn a_value_refused_where_it_would_lie_leaves_the_place_holding_nothing() {
-        // A place whose word says it holds nothing, so a word written by the refused fill shows.
-        let mut memory = MaybeUninit::<HeldPlace<u32>>::zeroed();
-        let at = NonNull::from(&mut memory).cast::<u8>();
-        // SAFETY: `memory` is a place of the layout, aligned, holding nothing, and stands for the
-        // whole test.
-        let made = unsafe { HeldPlace::<u32>::fill_in(at, |_| Err("no room")) };
-        assert_eq!(made.err(), Some("no room"));
-        // SAFETY: the word of the place is read by itself; its value is never read.
-        let held = unsafe { HeldPlace::held(at.cast::<HeldPlace<u32>>().as_ptr()) };
-        assert!(held.is_none(), "the place holds nothing");
     }
 }

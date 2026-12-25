@@ -107,6 +107,9 @@ fn string_next<'t>(lex: &mut Lexer<'t>) -> Result<Json5Str<'t>, Refused> {
 
 /// The whole number next, or [`Refused`] for a value that is none.
 pub fn read_whole(lex: &mut Lexer<'_>) -> Result<u64, Refused> {
+    if let Some(whole) = lex.digits() {
+        return Ok(whole);
+    }
     if !lex.at_number() {
         return Err(Refused);
     }
