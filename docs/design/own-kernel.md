@@ -109,12 +109,11 @@ with 1, or its `Cell` form), with how it treats a count past its bound and a cou
 | `joined_links` | `wz-capi-coop/src/engine/direct.rs` | `fetch_add` at a join | not checked | not checked | ends the face |
 | deliveries `active` | `wz-capi-coop/src/engine/deliveries.rs` | `fetch_add` | not checked | not checked | wakes the waiter |
 | `RowHold` | `wz-session-core/src/row_link.rs` | `hold` (counted before the resolve, given back on a miss) | not checked | not checked | lets a reclaim proceed |
-| linkstate fan `live` | `wz-router-core/src/linkstate_pending.rs` | `branch_started` | not checked | `debug_assert!` only | sends the closing final |
 | `Session` `strong_counter` | `wz-zenoh/src/api/session.rs` | `clone` | not checked | not checked | closes the session (memory stays an `Arc`'s) |
 | posted `owed` | `wz-runtime-posix/src/windows/posted.rs` | posted completions | not checked | not checked | ends the wait |
 
-Fifteen protocols, four overflow policies (saturate, refuse, raise-then-refuse, none), two underflow
-checks (`kept.rs` since the fix, and a debug assertion). Each is a few lines and each was reviewed
+Fourteen protocols, four overflow policies (saturate, refuse, raise-then-refuse, none), one underflow
+check (`kept.rs` since the fix). Each is a few lines and each was reviewed
 on its own; the defect of section 1 was in the most carefully written of them.
 
 ### 2.4 The other unsafe contracts of the ownership class
