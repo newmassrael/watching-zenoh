@@ -618,15 +618,19 @@ impl AppTransport {
     ) -> T {
         let mut retired = None;
         let mut by = as_caller(0);
+        // What a call leaves due is a call into the program or a wake of a waiter, beside whose cost
+        // the way to it is nothing: it lies behind the call that leaves none.
         let (value, first) = self.with(|table| {
             let (value, effects) = f(table);
             if effects.is_empty() {
                 return (value, None);
             }
+            core::hint::cold_path();
             by = as_caller(self.caller());
             (value, Some(self.take_due(table, by, &mut retired)))
         });
         if let Some(first) = first {
+            core::hint::cold_path();
             self.perform_from(by, first, retired);
         }
         value

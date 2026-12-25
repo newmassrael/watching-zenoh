@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
+mod conformance_upper_tester_on_pico;
 mod one_dialled_peer;
 mod pico_close_unread_twice_and_diff;
 mod pico_link_timeout_twice_and_diff;
