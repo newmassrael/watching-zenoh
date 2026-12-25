@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The Rust port of the lane planner knows Layer C0wv as a lane of two parts, as the Python planner has since the static gates were judged in five units. The port did not name it, so the test that holds its tables to the module's was red.
+'''
+changes = '''
+- tools/wz-verify/wz-plan/src/runci_plan.rs: C0wv in PARTED_LANES and in LEG_PARTED.
+'''
+verification = '''
+- runci_plan_tables_match_the_python_modules failed before, on a branch over main, C0wv the only difference in the two tables; with the rows the runci_plan tests of wz-plan pass (14 passed, 0 failed), clippy of wz-plan passes with warnings denied, and the door's --tip passes.
+'''
+carry = '''
+- The two tables are still written by hand on each side; a test compares them, in a lane that runs after the landing.
+'''
