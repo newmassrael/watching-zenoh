@@ -243,6 +243,8 @@ def at_tree(form: leg_forms.Form, tree: GitTree) -> leg_forms.Form | None:
             has = set(model.features) | {d.name for d in model.deps if d.optional}
             if any("/" not in f and f not in has for f in form.features):
                 return None
+        if form.run and form.run not in {f.run for f in leg_forms.shipped_forms(tree, form.root, space)}:
+            return None
         return dataclasses.replace(form, key=key)
     return None
 
@@ -788,6 +790,10 @@ def selftest() -> int:
         expect("a form whose feature is not there yet has nothing to fail, and is not compiled",
                compiled(root, main, [form], fleet) == {form.unit_id(): True} and asked == []
                and compiled(root, fresh, [form], fleet) == {form.unit_id(): True} and len(asked) == 1, asked)
+        # Red if a commit whose program cannot check the shipped library is charged with it.
+        ships = leg_forms.Form("w", "", "engine", (), run=("python3", leg_forms.SHIPPED_PROGRAM, "--type-check-shipped", "p"))
+        expect("so has a build of the shipped library at a commit whose program does not make it",
+               compiled(root, fresh, [ships], fleet) == {ships.unit_id(): True} and len(asked) == 1, asked)
 
         # The clone's file, who is told of it, and whose turn it is.
         at = home(root)

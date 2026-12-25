@@ -370,6 +370,10 @@ The definition gives the message and not its effect; the rule is the pinned impl
 extension is optional in it, and is what differs between the senders: the pinned implementation
 sends a router none, and zenoh-pico sends it in every mode but client
 (`vendor/zenoh-pico/src/net/primitives.c` @ `declaration = _z_make_undecl_subscriber(sub->_entity_id, &expr);`).
+The id names the entity on its link, so the extension is needed only where no id was declared there:
+between routers that name declarations by their key, and for a token the face was never told of
+(`zenoh/src/net/routing/hat/broker/token.rs` @ `// Send an Undeclare with a one shot generated id and a WireExpr ext.`).
+The pinned implementation's codec writes it empty for a queryable and a token that name no key.
 '''
 
 [[requirement]]
