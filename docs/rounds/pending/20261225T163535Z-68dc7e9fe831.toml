@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two gates read every Rust source of the tree by the grammar or by its stripped text and then judge what the files say together: eager_drop_gate, which parsed each file twice, and silent_skip_gate. A landing that moved one file paid for all of them again.
+
+What each file gives is now made from that file alone and kept by its content, in the parts the counts of tools/wz-verify are already made of. The gate joins them, as it did. Context::of_files hands these parts to any gate; a file with no readable bytes is an error there and not a file that gave nothing. The hand-written forms of what is kept give way to derived ones.
+
+Four gates asked cargo for its trees without --locked. The machine keeps an answer of cargo tree while no manifest moves, but only of a locked run, so some hundred trees were made anew by each run. They are asked locked now.
+'''
+changes = '''
+- eager_drop_gate and silent_skip_gate read a file by itself, and what it gave is told again while it stands
+- Context::of_files gives any gate the parts the counts use, in the order it asked
+- nostd_workspace_members, workspace_exclude_lane_gate, platform_trigger_paths_gate and host_lock_gate ask cargo tree locked
+'''
+verification = '''
+- The tests of eager_drop_gate (2), silent_skip_gate (14), counts (6), Context::of_files (1) and the kept form of the citation gate (1) pass
+- Clippy of wz-verify with --all-targets passes
+- 174 gates asked over the source of each side: all give the same exit code and the same words
+- Six Rust landings asked in order, every gate run, before and after in CPU seconds: 86 to 83, 76 to 54, 111 to 68, 88 to 57, 82 to 86, 69 to 56
+- The first of them asks cargo's trees into an empty store and the fifth moved a manifest, so both paid for the trees
+- nostd_workspace_members in the second landing that asks it, no manifest moved: 19.6 to 2.7 s, one run each
+- land_preflight.py --tip exits 0 with every gate judged
+- Not run: python_selftest_determinism before and after, Layer C0, and the hold of every gate over the repository (C0wv)
+'''
+carry = '''
+- A landing that changes a Rust source still holds 2.6 to 3.1 GB over the gates it asks
+'''
