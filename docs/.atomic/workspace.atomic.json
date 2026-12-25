@@ -7703,6 +7703,83 @@
       "carry_forward_bullets": [
         "The door still writes its trees to the disk: the merge it judges, and main's beside it where an arm is asked of both"
       ]
+    },
+    "Round 7642": {
+      "decision_summary": "Ask five lints of Layer C0 of a change where it is made, by the commit hook and by the check of a tip: a module declared twice, a read of the checkout a program does not declare, a build script with a way that tells cargo nothing, a removal nothing counts and a comment that says its own work is undone. Their findings were read only after the landing. Each answers for what the change moves, and a finding a parent already has stays the parent's. Two reds of the static gates' turn are paid beside it.",
+      "changes_bullets": [
+        "tools/wz-verify: duplicate_module_lint and self_report_lint read the moved files; discard_site_lint those and the rows that name one; runtime_read_gate the moved sources, and every source that names a path the change took out; build_script_rerun_gate the scripts whose own text, manifest or called crate moved",
+        "A finding is keyed without its line number (`Found::at_line`), so a parent's finding that moved down a file is still the parent's",
+        "scripts/lib/gate_turn.py: a note no longer spells a name of bx as one this tree carries",
+        "tools/wz-verify test_panic_hook_gate: its advice cites the directory of the package, which the tree holds",
+        "scripts/lib/change-gates.sh: its header names the gates the door asks"
+      ],
+      "verification_bullets": [
+        "cargo clippy -D warnings of wz-verify, all targets, passes; 62 tests of the five gates, the door and the two neighbours pass, one new test for each lint",
+        "The check of a tip passes onto main; its `change` gate took 11.1 s and 13.9 s in two runs, on a loaded machine and with every gate the door asks in it. What each lint takes of that was not measured",
+        "The judgments of prose_named_identifier_gate and gate_reason_claims on the tree were not run here: the two names were found by reading their rules and searching the files"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The build-script lint reads every manifest and build script of the tree to answer, since a script is reached through the crates it calls; the others read the files that moved, and the checkout-read lint every source only where a path was taken out"
+      ]
+    },
+    "Round 7643": {
+      "decision_summary": "Ask by a shared id once the peer's queryable is heard",
+      "changes_bullets": [
+        "Two tests of a get by a shared id and the rest of the key wait until the asked session has heard the peer's queryable"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features shared_key_ids:: 44 passed (2 failed on a2abc545008 before the change), its leg's form 2 passed, clippy --all-features clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7644": {
+      "decision_summary": "wz-capi-pico's test of the loan each kind's row keeps still held a token's row to name no owner, the rule the declaration's one take replaced: the owner is written with the row, for every kind alike. The rule in force is the new one. No door lends a token's key, so nothing reads the owner its loan names, and one body for every kind has no fact to ask first.",
+      "changes_bullets": [
+        "door::tests::each_kind_lends_its_key_by_its_own_facts reads an owner in a token's loan, and says what turns it red",
+        "docs/design/doors-as-data.md states the rule the row keeps; the code is not changed"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-pico, the door tests: 11 passed; the entity handle, pubsub, liveliness, query, advanced, keyexpr and matching tests: 162 passed",
+        "cargo test -p wz-capi-c, the same doors: 33 passed; wz-session-core, the owner and own key tests: 30 passed",
+        "clippy -p wz-capi-pico --all-targets -D warnings: exit 0; land_preflight --tip: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7645": {
+      "decision_summary": "Five more test cases judge how an implementation counts what it sends and takes. TP-SN-3 follows the\nimplementation's own sequence numbers from the one its OpenSyn states past the end of 8 bits, TP-SN-4\nsends the number that is just less than half of the numbers on and the one that is half, TP-SN-5\nnumbers the best-effort channel apart from the reliable one, TP-SN-6 begins the numbers again at the\nresolution the implementation states, and TP-BATCH-3 puts three Frames and a KeepAlive in one batch.\nChannels of priorities stay unasked: no PICS item says whether an implementation offers them yet.",
+      "changes_bullets": [
+        "Five test cases, their purposes, components and configurations, and two templates.",
+        "The made implementation numbers its Frames modulo what the session agreed on and reads every transport message of a batch; eleven new faults, each turning a case red.",
+        "Verdicts expected of six libraries, and a record of each case for zenoh-pico and for wz's zenoh-c library.",
+        "unasked.toml loses the sentences and parts these cases ask."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 154 passed.",
+        "cargo test -p wz-conformance-run tests: 72 passed, and of the records of every case: 4 passed.",
+        "The live run of every case on six libraries (conformance_cases_netns): 2 passed.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "zenoh-pico fails TP-BATCH-3: it reads what follows a Frame's header as network messages to the end of the batch, and closes the session at a second Frame.",
+        "The numbers of 16 bits are asked by no case, as no library here states them.",
+        "Channels of priorities wait for a PICS item of the test management protocol's next version."
+      ]
     }
   },
   "inventory_entries": {
