@@ -78,6 +78,10 @@ from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, GitTree, git, repo_e
 from land_preflight import Queued  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
+#: What the selftest reads of the tree (changed_gate_selftests.py): the toolchain of the compiler it starts. Declared so
+#: that a landing which changes a module this one imports runs it first. One gave `land_preflight._touched` another
+#: argument and changed nothing here, and what judges a form that broke ended in a TypeError on main.
+ARM_READS = {"--selftest": ("rust-toolchain.toml",)}
 EXIT_OK, EXIT_USAGE, EXIT_RED = 0, 2, 5
 #: The directory of the verdicts in the clone's common git directory, and its files.
 HOME = "wz-queue-forms"
@@ -287,7 +291,8 @@ def judge(root: Path, base: str, queue: list[Queued], doc: dict, now: float, clo
             say(step.item, PASSED, f"{len(got.chosen)} form(s)")
         return out
     # Asked of the preflight without a program to ask further: what it cannot say is that out/** is not whole.
-    changed = sorted(preflight._touched(root, base, stacked.tip))
+    with scratch_objects(root):
+        changed = sorted(preflight._touched(root, base, stacked.tip, {}))
     stale = bool(preflight.ungenerated(root, changed, stacked.tip, None, None)[1])
     tips = [stacked.start, *(s.commit for s in stacked.new)]
     where = starts_failing(root, tips, [f for _, f, _ in got.broke], run)
