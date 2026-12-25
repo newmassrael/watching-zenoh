@@ -546,7 +546,7 @@ use crate::tables_hold::{Publish, TablesHold};
 pub use egress::{EgressBudget, EgressView};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
-pub use taken_over::{AskedBefore, HeldByPeer, HeldDeclaration, HeldKind};
+pub use taken_over::{AskedBefore, HandedFace, HeldByPeer, HeldDeclaration, HeldKind};
 /// The `routing-table-sharing` policy [`FaceRouter::with_table_sharing`] takes; its
 /// `Default` is the build's value.
 pub use wz_session_core::policy::RoutingTableSharing;

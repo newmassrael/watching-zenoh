@@ -14,6 +14,11 @@ use wz_session_core::network_message::parse_frame_payload;
 
 const WIRE_ROUTER: u8 = 0b00;
 const WIRE_PEER: u8 = 0b01;
+#[cfg(all(
+    feature = "routing-token-tables",
+    feature = "routing-interest-pending-gc"
+))]
+const WIRE_CLIENT: u8 = 0b10;
 const PEER: FaceId = FaceId(0);
 
 fn zid(b: u8) -> Zid {
@@ -255,13 +260,12 @@ fn the_interests_the_session_asked_end_and_the_nodes_own_take_no_id_of_theirs() 
 /// A query the session has out on two faces is answered to its local face under its own number,
 /// ends once both ended it, and shares its number with no query sent after it. Turned red by a
 /// router that knows nothing of it (`FaceRouter::take_over_query`), or whose next query on the
-/// face takes the numbers from 1 (`PendingQueries::go_on_from`).
+/// face takes the numbers from 1 (`PendingQueries::take_over`).
 #[test]
 fn a_query_the_session_has_out_is_answered_to_it_and_keeps_its_number() {
     let node = RouterForwarder::peer(zid(0x05));
     let before = HeldByPeer {
         ended: true,
-        last_query: 6,
         ..HeldByPeer::default()
     };
     let (a, _) = face(zid(0xAA), WIRE_PEER);
@@ -340,4 +344,65 @@ fn a_query_the_session_has_out_is_answered_to_it_and_keeps_its_number() {
         })
         .collect();
     assert_eq!(asked, [7], "numbered after the session's last");
+}
+
+/// A liveliness get the session has out on a peer and on a client is answered to its local face
+/// under its own id, and ends once both ended it. The CONTROL is a token no interest asked, which
+/// answers none. Turned red by a router that knows nothing of it
+/// (`FaceRouter::take_over_interest`), or that takes no answer of a client's
+/// (`OnTables::absorb_brokered_declare`).
+#[cfg(all(
+    feature = "routing-token-tables",
+    feature = "routing-interest-pending-gc"
+))]
+#[test]
+fn a_liveliness_get_the_session_has_out_is_answered_to_it() {
+    let node = RouterForwarder::peer(zid(0x05));
+    let (peer, _) = face(zid(0xAA), WIRE_PEER);
+    let (client, _) = face(zid(0xCC), WIRE_CLIENT);
+    let faces = [FaceId(0), FaceId(1)];
+    node.take_over(faces[0], &peer);
+    node.take_over(faces[1], &client);
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = told.clone();
+    node.attach_local_face(Arc::new(move |event| {
+        kept.lock().unwrap().push(match event {
+            LocalFaceEvent::TokenUp {
+                keyexpr, interest, ..
+            } => format!("up {keyexpr} {interest:?}"),
+            LocalFaceEvent::InterestFinal { interest } => format!("end {interest}"),
+            _ => "other".to_owned(),
+        })
+    }));
+    node.take_over_interest(9, Duration::from_secs(1), &faces);
+    let bring = |face: FaceId, said: LentDeclaration<'_>, interest: Option<u64>| {
+        let declare = said
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .in_interest(interest)
+            .read_back()
+            .expect("build declare");
+        let message = NetworkMessage::Declare(Box::new(declare));
+        super::route_frame_lent(&node, face, &[message], true, Priority::DEFAULT);
+    };
+    let token = |id: u64, key: &'static str| LentDeclaration::Token {
+        id,
+        mapping_id: 0,
+        suffix: Some(key),
+    };
+    let end = || LentDeclaration::FinalReply { interest_id: 9 };
+    let answers = || -> Vec<String> {
+        let told = told.lock().unwrap();
+        told.iter()
+            .filter(|said| *said != "other" && !said.ends_with("None"))
+            .cloned()
+            .collect()
+    };
+    bring(faces[1], token(3, "demo/t/c"), Some(9));
+    bring(faces[0], token(4, "demo/t/p"), Some(9));
+    bring(faces[0], token(5, "demo/t/unasked"), None);
+    assert_eq!(answers(), ["up demo/t/c Some(9)", "up demo/t/p Some(9)"]);
+    bring(faces[0], end(), None);
+    assert_eq!(answers().len(), 2, "the client owes its end still");
+    bring(faces[1], end(), None);
+    assert_eq!(answers().last().map(String::as_str), Some("end 9"));
 }

@@ -1195,18 +1195,41 @@ impl<P: Storage> PeerTables<P> {
 /// peer's declarations, written by the one writer of the declarations a node relays.
 #[cfg(feature = "declare-relay")]
 impl<P: Storage> PeerTables<P> {
-    /// What the peer declared and asked, as the messages that say each of it again, under `form`,
-    /// and the tables keep none of it: its keyexpr aliases first, so a later message of the peer's
+    /// What the peer declared and asked ([`Self::say_again`]), and the tables keep none of it
+    /// ([`Self::forget_said`]): what a reader that takes the face's link over from the session is
+    /// handed, so that each of these has one holder, as the session's router is a face whose peer
+    /// spoke to the session first.
+    pub fn hand_over(
+        &mut self,
+        form: crate::policy::DeclareQosExt,
+    ) -> alloc::vec::Vec<crate::network_message::NetworkMessage> {
+        let said = self.say_again(form);
+        self.forget_said();
+        said
+    }
+
+    /// Keep nothing of what the peer declared and asked ([`Self::say_again`]). What the tables keep
+    /// of the session's own side (its id space, its zid) and the queries the peer is owed stay.
+    pub fn forget_said(&mut self) {
+        let keys = &self.keys;
+        self.subscribers.forget_aliases(keys);
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+        self.subscribers.forget_interests(keys);
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+            self.remote.forget(keys, kind);
+        }
+        self.remote.final_forgotten();
+    }
+
+    /// What the peer declared and asked, as the messages that say each of it again, under `form`:
+    /// its keyexpr aliases first, so a later message of the peer's
     /// that names one is read by whoever reads these; each entity it declared, named by its whole
     /// key and by the id it declared it under; the FUTURE half of each subscriber Interest it
     /// asked, whose CURRENT half was answered; and the end of its initial declarations where it
     /// sent one. Rows that missed a declaration of the peer's hand over an entity on every key in
-    /// its place, as they reach every key themselves. What a reader that takes the face's link over from the session is handed, so that
-    /// each of these has one holder: the session's router, made over a face whose peer spoke to
-    /// the session first. What the tables keep of the session's own side (its id space, its zid)
-    /// and the queries the peer is owed stay.
-    pub fn hand_over(
-        &mut self,
+    /// its place, as they reach every key themselves.
+    pub fn say_again(
+        &self,
         form: crate::policy::DeclareQosExt,
     ) -> alloc::vec::Vec<crate::network_message::NetworkMessage> {
         use crate::lent_control::LentDeclaration;
@@ -1279,13 +1302,6 @@ impl<P: Storage> PeerTables<P> {
                 said.push(NetworkMessage::Interest(interest));
             }
         }
-        self.subscribers.forget_aliases(keys);
-        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-        self.subscribers.forget_interests(keys);
-        for kind in KINDS {
-            self.remote.forget(keys, kind);
-        }
-        self.remote.final_forgotten();
         said
     }
 }

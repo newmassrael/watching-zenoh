@@ -13,8 +13,9 @@
 //!   is withdrawn once the node's entities are hosted ([`FaceRouter::settle`]);
 //! - an interest the session asked of a router is the router's to ask, under an id of its own, so
 //!   the session's ends;
-//! - a query the session has out is answered to the session still, through its local face
-//!   ([`FaceRouter::take_over_query`]), and no query the router sends takes its number.
+//! - a query or a liveliness get the session has out is answered to the session still, through its
+//!   local face ([`FaceRouter::take_over_query`], `FaceRouter::take_over_interest`), and none the
+//!   router sends takes its number.
 //!
 //! The order is the caller's: the face is taken over ([`FaceRouter::take_over`]), the router goes
 //! on from what its peer was told ([`FaceRouter::go_on_from`]) under the one hold in which the
@@ -56,10 +57,21 @@ pub struct HeldByPeer {
     pub declared: Vec<HeldDeclaration>,
     /// The ids of the interests it was asked and not told the end of.
     pub asked: Vec<u64>,
-    /// Whether it was told the end of the node's initial declarations.
+    /// Whether it was told the end of the node's initial declarations, or is owed none.
     pub ended: bool,
-    /// The number of the last query it was sent.
-    pub last_query: RequestId,
+}
+
+/// A face of the node's session as the session hands it over: what stands between the two ends of its
+/// link as the router is made.
+#[derive(Clone, Debug)]
+pub struct HandedFace {
+    /// The id the router holds it by.
+    pub id: FaceId,
+    /// What its peer holds of the node ([`FaceRouter::go_on_from`]).
+    pub held: HeldByPeer,
+    /// What its peer declared and asked of the node
+    /// ([`adopt`](crate::router_inbound::RouterInbound::adopt)).
+    pub said: Vec<NetworkMessage>,
 }
 
 /// A query the node's session has out on faces taken over ([`FaceRouter::take_over_query`]).
@@ -117,14 +129,24 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         self.interest_ids
             .fetch_max(asked, std::sync::atomic::Ordering::Relaxed);
         self.on_tables().take_told(id, held);
-        L::with(&self.pending, |pending| {
-            pending.go_on_from(id, held.last_query);
-        });
+    }
+
+    /// The lists this router floods of its node are numbered after `last`, the number of the last
+    /// one the node's session told: a neighbour takes no list numbered before one it holds. Called
+    /// before the first face is held.
+    pub fn number_lists_after(&self, last: u64) {
+        let mut on = self.on_tables_mut();
+        for (_, hat) in on.tables.hats.iter_mut() {
+            if let Some(hat) = hat.mesh_mut() {
+                hat.net_mut().number_after(last);
+            }
+        }
     }
 
     /// Hold the query `asked` the node's session has out, as one the session asked this router:
     /// what the faces that owe its end answer reaches the session's local face, and its end once
-    /// each ended it or the wait is over. Called once those faces are taken over.
+    /// each ended it or the wait is over. No query sent on them later takes its number. Called once
+    /// those faces are taken over, and before the router sends any query.
     pub fn take_over_query(&self, asked: &AskedBefore) {
         let on = self.on_tables();
         let deadline = on.tick_at(on.deadline_after(asked.left));
@@ -136,6 +158,18 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         L::with(&self.pending, |pending| {
             pending.take_over(to, deadline, &asked.faces);
         });
+    }
+
+    /// Hold the interest `id` the node's session has out on `faces` for the tokens alive now, as one
+    /// the session asked this router under `id` ([`OnTables::ask_routers_current_tokens`]): each
+    /// token those faces answer it with reaches the session's local face, and its end once each
+    /// ended it or `left` is over. No interest the router asks later takes its id. Called once those
+    /// faces are taken over.
+    #[cfg(feature = "routing-interest-pending-gc")]
+    pub fn take_over_interest(&self, id: u64, left: Duration, faces: &[FaceId]) {
+        self.interest_ids
+            .fetch_max(id, std::sync::atomic::Ordering::Relaxed);
+        self.on_tables().hold_asked(id, left, faces);
     }
 
     /// Settle the face `id` with what its peer held of the node as it was taken over, now that

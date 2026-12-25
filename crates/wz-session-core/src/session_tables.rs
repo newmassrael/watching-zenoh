@@ -9200,8 +9200,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Every pending get, in the table's order, each step one call: none where the tables keep
     /// no pending get.
-    #[cfg(feature = "liveliness-get")]
-    fn kept_pending_get_rows(
+    #[cfg(any(feature = "liveliness-get", feature = "declare-relay"))]
+    pub fn kept_pending_get_rows(
         &self,
     ) -> impl Iterator<Item = (PendingGetHandle, &PendingGet<F, P>)> + '_ {
         let mut cursor = 0;

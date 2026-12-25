@@ -336,15 +336,10 @@ impl PendingQueries {
         Some(qid)
     }
 
-    /// The next query sent on `out_face` is numbered after `last`: the face was sent queries
-    /// before this table was made, and one of them may be answered still.
-    pub fn go_on_from(&mut self, out_face: FaceId, last: RequestId) {
-        self.last_qid.insert(out_face, last);
-    }
-
     /// Hold a query `out_faces` were sent before this table was made, each under the number `to`
-    /// knows it by, as one whose routing call has sent its branches. Held whatever room is left:
-    /// it is out already. Nothing for a query no face owes.
+    /// knows it by, as one whose routing call has sent its branches: the next query sent on each of
+    /// them is numbered after it. Held whatever room is left: it is out already. Nothing for a query
+    /// no face owes.
     pub fn take_over(&mut self, to: QueryReturn, deadline: Tick, out_faces: &[FaceId]) {
         if out_faces.is_empty() {
             return;
@@ -358,6 +353,8 @@ impl PendingQueries {
             asked: None,
         });
         for &out_face in out_faces {
+            let last = self.last_qid.entry(out_face).or_default();
+            *last = (*last).max(to.rid);
             let place = self.branches.insert(BranchRow {
                 query,
                 out_face,
