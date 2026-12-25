@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The session tests of the tokio engine are paired on the cooperative engine, and those it holds are deleted
+'''
+changes = '''
+- The 484 tests of wz-runtime-tokio's session/tests.rs are read for their twins before the crate is deleted (docs/design/tokio-engine-exit.md, runtime-twins). 391 have a twin that holds the same promise, 64 read a mechanism of the engine that goes with it, 8 are answered by the three tests written here, 4 go with a function nothing calls, and 17 stay. 467 are deleted.
+- Three tests are new: a get that hides the timestamp still keeps the latest reply by it, a group member that leaves takes its tokens and no other's, and a part of a publish is carried only where the build carries it.
+- Session::wait_declarations_stable is deleted with the generation count of the declaration cache that it alone read. No program called it. The lanes that ran the deleted tests now run their twins or are gone, and the helpers no test calls any more are deleted.
+'''
+verification = '''
+- wz-runtime-tokio session:: with every feature passes, and the 17 tests kept in session/tests.rs are among those it ran. Its clippy with -D warnings passes in the default form, with every feature, and with transport-unicast,codec-push,pubsub-put,pubsub-allow-loop alone.
+- The three new tests pass, and each fails under a defect of its own on a branch that did not land: a hold that is offered each reply without its timestamp (the middle reply is kept), a walk that skips a departed member's tokens, and a gate that hands a part on in a build that does not carry it.
+- The test of the publish parts ran in two forms, every feature and alloc,pubsub-put. The lane C1bk's test ran as the lane now states it, 3 passed.
+- clippy -D warnings: wz-session-core default and every feature, wz-capi-coop every feature, wz-ap-demo and wz-integration-tests default.
+- The 391 twins that stood already were paired by reading their bodies and their texts; no defect was put under them in this item. The changed lanes of scripts/run-ci.sh were not run as lanes.
+'''
+carry = '''
+- 17 tests of session/tests.rs stay until the cooperative engine has their rule: 10 for the sending side of entity-timestamp-opt-in, 1 for reply-auto-timestamp, 6 for QUERIER_MAX_PENDING_QUERIES.
+- The rest of the second half of wz-runtime-tokio's tests, from session_glue.rs on, and the files directly under tests.
+'''
