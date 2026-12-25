@@ -2775,23 +2775,19 @@ impl WriteFilter {
         )
     }
 
-    /// The publisher's key, where the filter's row on `engine` keeps it: valid while the
-    /// publisher stands, which outlives the borrow its owner lends it by.
+    /// The publisher's key, where the filter's row keeps it: valid while the publisher stands.
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
-    pub(crate) fn keyexpr<'a>(&'a self, engine: &crate::session::EngineHold) -> &'a str {
-        self.key(engine).map_or("", DeclaredKeyexpr::literal)
+    pub(crate) fn keyexpr(&self) -> &str {
+        self.key().map_or("", DeclaredKeyexpr::literal)
     }
 
-    /// The publisher's key in the words of the filter's row on `engine`, read as a key this crate
+    /// The publisher's key in the words of the filter's row, read as a key this crate
     /// keeps is ([`crate::keyexpr::declared_of`]).
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
-    pub(crate) fn key<'a>(
-        &'a self,
-        engine: &crate::session::EngineHold,
-    ) -> Option<&'a DeclaredKeyexpr> {
+    pub(crate) fn key(&self) -> Option<&DeclaredKeyexpr> {
         // SAFETY: a loan `Self::lend` answers lies in the standing filter's row, written whole at
         // the declaration (`crate::keyexpr::write_row_owner`).
-        unsafe { crate::keyexpr::declared_of(self.lend(engine)) }
+        unsafe { crate::keyexpr::declared_of(self.lend()) }
     }
 
     /// The word of what it sends every write with ([`PublisherBits`]), in its filter's row;
@@ -5729,7 +5725,7 @@ pub(crate) unsafe fn publisher_write(
                     Ok(bytes) => bytes,
                     Err(no_room) => return no_room.code(),
                 };
-                let key = handle.publisher.keyexpr(&handle.engine);
+                let key = handle.publisher.keyexpr();
                 return crate::config_e2e::put_protected(judge, key, &bytes, |frame| {
                     // SAFETY: the frame's bytes stand for the call, which keeps none of them.
                     publish(&unsafe { ByteBuf::lent(frame) })
