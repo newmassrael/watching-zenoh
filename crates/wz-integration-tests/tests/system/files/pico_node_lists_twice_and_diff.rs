@@ -11,18 +11,19 @@
 //! on both libraries. A client's are the cell `z_info_routers_zid 0 scene-client-of-a-peer` and the
 //! cell `z_info_peers_zid 0 scene-client-of-a-peer`, each library held to its own.
 
-use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::net::TcpListener;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use wz_host_test_support::stall::until;
 use wz_integration_tests::common::{
-    compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
-    zenoh_pico_shared_library,
+    wz_capi_pico_cdylib, zenoh_pico_library_dir, zenoh_pico_shared_library,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
-use wz_session_wire_fixtures::{craft_initack_wire_with_caps, craft_openack_wire};
+use wz_session_wire_fixtures::craft_openack_wire;
+
+use super::pico_scripted_peer::{compiled, session_of};
 
 /// A session of the mode and to the endpoint the command line gives.
 const PROBE: &str = r#"#include <stdio.h>
@@ -60,37 +61,6 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// The resolutions of a session's numbers and request ids (2 and 2, as an InitAck packs them) and
-/// the batch size the peer states: no more than either library asks for, which both refuse.
-const SN_RES: u8 = 2 | (2 << 2);
-const BATCH: u16 = 1024;
-
-/// Read one message of a stream link and answer it with `reply`, each behind its two bytes of length.
-fn answer(link: &mut TcpStream, reply: &[u8]) {
-    let mut len = [0; 2];
-    link.read_exact(&mut len).expect("the length of a message");
-    let mut message = vec![0; usize::from(u16::from_le_bytes(len))];
-    link.read_exact(&mut message).expect("the message");
-    let len = u16::try_from(reply.len()).expect("a handshake reply of two bytes of length");
-    let framed = [&len.to_le_bytes()[..], reply].concat();
-    link.write_all(&framed).expect("the reply is written");
-}
-
-/// The dial that has reached `listener`, blocking as the test reads and writes it, or none yet.
-fn dialled(listener: &TcpListener) -> Option<TcpStream> {
-    listener
-        .set_nonblocking(true)
-        .expect("a listener that is asked");
-    match listener.accept() {
-        Ok((link, _)) => {
-            link.set_nonblocking(false).expect("a link that blocks");
-            Some(link)
-        }
-        Err(why) if why.kind() == ErrorKind::WouldBlock => None,
-        Err(why) => panic!("the listener takes no dial: {why}"),
-    }
-}
-
 /// What the ended `program` printed.
 fn printed(program: &mut Child) -> String {
     let mut stdout = String::new();
@@ -115,26 +85,14 @@ fn lists(probe: &Path, libdir: &Path, mode: &str) -> String {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap_or_else(|why| panic!("{} did not run: {why}", probe.display()));
-    let first = until("the program's dial, or its end", || {
-        dialled(&listener).map(Ok).or_else(|| {
-            let ended = program
-                .try_wait()
-                .expect("the program is this test's child");
-            ended.map(Err)
-        })
-    });
-    let mut link = first.unwrap_or_else(|status| {
+    let opened = session_of(&mut program, &listener, &craft_openack_wire(0));
+    let link = opened.unwrap_or_else(|status| {
         panic!(
             "{} ended ({status}) as a {mode} and never dialled, and said:\n{}",
             probe.display(),
             printed(&mut program)
         )
     });
-    answer(
-        &mut link,
-        &craft_initack_wire_with_caps(&[0xC0, 0x01], SN_RES, BATCH),
-    );
-    answer(&mut link, &craft_openack_wire(0));
     // The link is held to the program's end: one that closed first would leave the session no node.
     let status = until("the program's end", || {
         program
@@ -149,16 +107,6 @@ fn lists(probe: &Path, libdir: &Path, mode: &str) -> String {
         probe.display()
     );
     stdout
-}
-
-/// The probe compiled against the library `name` of `libdir`, in a directory of its own in `dir`.
-fn compiled(dir: &Path, libdir: &Path, name: &str) -> PathBuf {
-    let dir = dir.join(name);
-    std::fs::create_dir_all(&dir).expect("the build directory of one library");
-    let src = dir.join("wz_pico_node_lists.c");
-    std::fs::write(&src, PROBE).expect("write the probe source");
-    compile_pico_source(&src, &dir, &zenoh_pico_include_dirs(), libdir, name)
-        .unwrap_or_else(|diag| panic!("the node lists probe does not link against {name}\n{diag}"))
 }
 
 /// A client linked to a peer lists it under the peers on wz, as zenoh-pico's header promises, and
@@ -180,8 +128,9 @@ fn a_client_lists_the_peer_it_dialled_as_each_library_does() {
     let cdylib = wz_capi_pico_cdylib();
     let wz_libdir = cdylib.parent().expect("cdylib has a parent");
     let pico_libdir = zenoh_pico_library_dir();
-    let on_wz = compiled(dir.path(), wz_libdir, "wz_capi_pico");
-    let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico");
+    let probe = "wz_pico_node_lists";
+    let on_wz = compiled(dir.path(), probe, PROBE, wz_libdir, "wz_capi_pico");
+    let on_pico = compiled(dir.path(), probe, PROBE, &pico_libdir, "zenohpico");
 
     let answers = |routers: u8, peers: u8| format!("routers={routers}\npeers={peers}\n");
     each_its_own(

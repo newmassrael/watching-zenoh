@@ -20,6 +20,10 @@
 "z_bytes_get_contiguous_view 1 typical" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_bytes_get_contiguous_view 2 junk" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_bytes_get_contiguous_view 2 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+
+# The bytes a close spends reading its peer buy the delivery of what the program put: a close that
+# lets go with input unread is smaller and is zenoh-pico's defect (docs/size/steps/close-drain.md, section 5).
+"z_close 0 scene-peer-unread" = "pico-defect `vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `shutdown(sock->_fd, SHUT_RDWR);` against `io/zenoh-transport/src/unicast/universal/link.rs` @ `// Drain the transmission pipeline and write remaining bytes on the wire` by crates/wz-integration-tests/tests/system/files/pico_close_unread_twice_and_diff.rs::a_close_with_the_peers_bytes_unread_loses_the_last_put_on_zenoh_pico_alone"
 "z_config_clone 1 gravestone" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_config_clone 1 junk" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_config_clone 1 live" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
