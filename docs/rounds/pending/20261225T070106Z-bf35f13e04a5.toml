@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A lane that builds a package for its library was keyed by the tests, benches and examples of the packages below it whenever some call named one of those packages, so an item that touched one test moved lanes that never compile it.
+'''
+changes = '''
+- A dependency's tests, benches, examples and dev-dependencies are of a unit's closure only where that unit compiles them itself.
+- A package another call of the lane names is still read whole for that call.
+'''
+verification = '''
+- lane_graph.py and lane_digest.py --selftest pass, and each of two mutations that let a dependency's tests back in turns one red.
+- Of the 3781 units of a tree of main 2938 read fewer files and none reads more; the pico library lane reads 1311 files where it read 1823, 3 of them tests, benches or examples below where 468 were.
+- The units moved by the 341 landings of a day fall from 999117 to 990630 in sum, and by the 32 that touched tests alone from 60330 to 56804; the reads of one tree stand for those of each.
+- Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify; the door's own check of the commit on main ends 0.
+'''
+carry = '''
+- The median landing moves as many units as before: most of what a unit reads is the sources it does compile.
+'''
