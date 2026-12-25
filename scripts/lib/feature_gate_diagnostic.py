@@ -449,14 +449,14 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
     } | {
         # The keys of an endpoint's `#config` a capability of the build reads: each is read only as
         # `cfg!(feature = ..)` in the private rows of the locator grammar
-        # (`locator_grammar::TLS_PSK_ROWS`, `LinkKey::DECLARED`, which exist in every build) and by
+        # (`locator_grammar::TLS_PSK_ROWS`, `PLACE_KEYS`, `LinkKey::DECLARED`, which exist in every build) and by
         # its tests; no policy names it and no `#[cfg]` attaches it to an item.
         f: (
             "no `#[cfg]` in this package attaches this feature to any item; it appears only as "
             "`cfg!(feature = ..)` in the private rows of the locator grammar, which the census "
             "re-derives every run"
         )
-        for f in ("carries-tls-psk-at-link", "stream-socket-buffers")
+        for f in ("carries-tls-psk-at-link", "link-socket-place", "stream-socket-buffers")
     } | {
         # `link-quic-datagram` (6cf6fa88d2, which added the feature and no row here) gates the
         # variant `endpoint::Scheme::QuicDatagram` of an enum every build has, that variant's

@@ -300,10 +300,6 @@ crate = "wz-e2e-declare-observer"
 on = ["wz-e2e-harness"]
 
 [[peer]]
-crate = "wz-e2e-harness"
-on = ["wz-runtime-tokio-test-support"]
-
-[[peer]]
 crate = "wz-e2e-liveliness"
 on = ["wz-e2e-harness"]
 

@@ -1386,7 +1386,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "establishment-failure",
         "WZ_POLICY_ESTABLISHMENT_FAILURE",
         &["close-with-reason", "fin"],
-        "fin",
+        "close-with-reason",
     ),
     (
         "link-activation",
@@ -1645,16 +1645,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_INITIAL_PUSH_REMOTE", "zenoh", "north-bound-peer"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh-c", "close-with-reason"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh", "close-with-reason"),
-    (
-        "WZ_POLICY_ESTABLISHMENT_FAILURE",
-        "zenoh-c",
-        "close-with-reason",
-    ),
-    (
-        "WZ_POLICY_ESTABLISHMENT_FAILURE",
-        "zenoh",
-        "close-with-reason",
-    ),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh-c", "after-last-receipt"),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh", "after-last-receipt"),
     ("WZ_POLICY_ENDPOINT_PAIR_RULE", "zenoh-c", "zenoh"),

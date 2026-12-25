@@ -695,12 +695,12 @@ mod tests {
     #[test]
     fn each_text_is_written_as_far_as_its_reading_reads() {
         use wz_session_core::locator_grammar::{PairRule, UnknownKey};
-        let dial = ["tcp/10.0.0.1:7447#iface=lo", "tcp/10.0.0.2:7447#tout"];
+        let dial = ["tcp/10.0.0.1:7447#other=lo", "tcp/10.0.0.2:7447#tout"];
         let endpoints = written(&dial, &[]);
         let rows = admitted(endpoints, (2, 0)).expect("admitted");
         let kept = match PairRule::OF_THE_BUILD.unknown {
             UnknownKey::Stop => "tcp/10.0.0.1:7447",
-            UnknownKey::PassOver => "tcp/10.0.0.1:7447#iface=lo",
+            UnknownKey::PassOver => "tcp/10.0.0.1:7447#other=lo",
         };
         assert_eq!(rows.text(EndpointRole::Dial, 0), kept);
         assert_eq!(rows.text(EndpointRole::Dial, 1), "tcp/10.0.0.2:7447#tout");
@@ -851,10 +851,11 @@ mod tests {
         endpoints
             .endpoints()
             .read_listens(&mut |text| read.push(String::from(text)));
-        // A `tcp/` link reads no interface, which zenoh-pico's rule ends its text at.
+        // A `tcp/` link reads no interface where the build places no socket of it, and zenoh-pico's
+        // rule ends its text there.
         let tcp = match PairRule::OF_THE_BUILD.unknown {
-            UnknownKey::Stop => "tcp/0.0.0.0:7448",
-            UnknownKey::PassOver => "tcp/0.0.0.0:7448#iface=lo",
+            UnknownKey::Stop if !cfg!(feature = "link-socket-place") => "tcp/0.0.0.0:7448",
+            _ => "tcp/0.0.0.0:7448#iface=lo",
         };
         assert_eq!(read, [tcp, "udp/0.0.0.0:7449#iface=lo"]);
         let mut none = 0;
