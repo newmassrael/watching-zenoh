@@ -3,9 +3,10 @@
 
 //! The Pushes of one publisher on one link handed as a run
 //! (`docs/design/one-message-paths.md`, R1 and R2): the read of a link keeps the last few Pushes
-//! it handed to one subscriber each, known again by their bytes
+//! it handed to one subscriber each, known again by the bytes before their bodies
 //! (`wz_session_core::pubsub::RepeatedPush`), and hands a Push that begins with one's bytes to that
-//! one's subscriber, its call begun once for the Pushes that follow each other.
+//! one's subscriber, whatever its body says, its call begun once for the Pushes that follow each
+//! other.
 //!
 //! What a Push kept stands on, and what forgets it where that changes:
 //!
@@ -36,6 +37,7 @@
 //! (`Session::hand_stretch`), which ends before the next Push where a let-go is deferred, so one
 //! a callback defers runs as soon as that callback returned, as it does for a Push read otherwise.
 
+use core::hint::cold_path;
 use core::sync::atomic::Ordering;
 
 use super::*;
@@ -111,14 +113,13 @@ impl<Abi: EngineCallbacks> Kept<Abi> {
         }
     }
 
-    /// What the record at the front of `rest` is known by, where it repeats this Push on a frame of
-    /// `reliable` and `priority`.
+    /// Whether the record at the front of `rest`, on a frame of `reliable` and `priority`, repeats
+    /// this Push and says the header and the encoding the last that did said.
     #[inline(always)]
-    fn known_by(&self, rest: &[u8], reliable: bool, priority: Priority) -> Option<FrameRepeat<'_>> {
-        let frame = self.push.on_frame(reliable, priority)?;
+    fn known_by(&self, rest: &[u8], reliable: bool, priority: Priority) -> bool {
         #[cfg(all(test, feature = "std"))]
         COMPARED.with(|count| count.set(count.get().wrapping_add(1)));
-        frame.begins(rest).then_some(frame)
+        self.push.repeated_by(rest, reliable, priority)
     }
 }
 
@@ -217,8 +218,10 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
     }
 
     /// The Push kept that the record at the front of `rest` repeats on a frame of `reliable` and
-    /// `priority`, and what it is known by there: the one found last is compared first, as a
-    /// publisher's Pushes follow each other, so those are compared with it alone.
+    /// `priority`, and what the records behind it are read by: the one found last is compared first,
+    /// as a publisher's Pushes follow each other, so those are compared with it alone. One whose body
+    /// begins otherwise than the last's is known by what comes before it
+    /// ([`RepeatedPush::turned_by`]).
     // Out of line: inlined, the search is a body for each place, and the addresses all of them use
     // are made before the first is compared.
     #[inline(never)]
@@ -229,20 +232,21 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         priority: Priority,
     ) -> Option<(&Kept<Abi>, FrameRepeat<'_>)> {
         let Self { kept, found, .. } = self;
+        if !kept
+            .get(usize::from(*found))?
+            .known_by(rest, reliable, priority)
+        {
+            cold_path();
+            let turns = |kept: &mut Kept<Abi>| kept.push.turned_by(rest, reliable, priority);
+            if !kept.get_mut(usize::from(*found)).is_some_and(turns) {
+                *found = kept
+                    .iter_mut()
+                    .zip(0..)
+                    .find_map(|(kept, at)| (at != *found && turns(kept)).then_some(at))?;
+            }
+        }
         let last = kept.get(usize::from(*found))?;
-        if let Some(frame) = last.known_by(rest, reliable, priority) {
-            return Some((last, frame));
-        }
-        for (kept, at) in kept.iter().zip(0..) {
-            if at == *found {
-                continue;
-            }
-            if let Some(frame) = kept.known_by(rest, reliable, priority) {
-                *found = at;
-                return Some((kept, frame));
-            }
-        }
-        None
+        Some((last, last.push.frame()))
     }
 }
 
@@ -400,41 +404,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<()> {
         #[cfg(test)]
         self.takes.stretches.fetch_add(1, Ordering::Relaxed);
+        // The arms said cold (`cold_path`) lie behind the body, so that the lines a repeat passes hold
+        // what it runs.
         // Read before what it stands on: an event told after this is read between two Pushes, and
         // one told before it wrote what is asked below before it was told.
         let cut_at = self.runs_cut();
         if self.closed.load(Ordering::Acquire) || stops() {
+            cold_path();
             return None;
         }
         let reached_at = repeats.reached_at;
         if self.rows_moves() != reached_at {
+            cold_path();
             repeats.forget();
             return None;
         }
         let front = *left;
-        let (kept, frame) = repeats.find(front, reliable, priority)?;
+        let Some((kept, mut frame)) = repeats.find(front, reliable, priority) else {
+            cold_path();
+            return None;
+        };
         let mut sample = kept.push.sample();
-        let mut after = frame.behind(front, &mut sample)?;
-        let call = run.on(kept.row?, reached_at)?;
+        let Some(mut after) = frame.behind(front, &mut sample) else {
+            cold_path();
+            return None;
+        };
+        let Some(call) = kept.row.and_then(|row| run.on(row, reached_at)) else {
+            cold_path();
+            return None;
+        };
         // SAFETY: the call was begun on its row (`Self::begin_repeat`) and does not end before this
         // returns; nothing writes a row's record after it is declared.
         let entity = unsafe { call.row() };
         let Listener::Samples(row) = entity.callback() else {
+            cold_path();
             return None;
         };
-        // One buffer holds every record of `rest`. Whether the pool keeps another free is asked once
-        // for them: another thread's link may take the last one while a callback keeps its share,
-        // whenever it is asked.
-        #[cfg(wz_links_lent)]
-        let cell = self.rx_shares.cell_of(front);
-        // A let-go owed already waits for this delivery's end, which a second Push would put off,
-        // and the samples of one stretch differ in their payload alone (`SampleCallback::hand_each`):
-        // one that says a time of its own is a stretch.
-        let alone = self.deliveries.owes() || !frame.says_payload_alone();
+        // One buffer holds every record of `rest`, so each sample names it, one with no payload as
+        // well. Whether the pool keeps another free is asked once for them: another thread's link may
+        // take the last one while a callback keeps its share, whenever it is asked.
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = cell.filter(|_| !sample.payload.is_empty());
+            sample.payload_cell = self.rx_shares.cell_of(front);
         }
+        // A let-go owed already waits for this delivery's end, which a second Push would put off: it is
+        // told as one more event, a count no other asking answers.
+        let cut_at = if self.deliveries.owes() {
+            cold_path();
+            cut_at.wrapping_sub(1)
+        } else {
+            cut_at
+        };
         // A side subscription, and a row whose callbacks share a machine, are handed each sample
         // by its own walk; any other row's callback is handed the stretch in one call of its own.
         #[cfg(feature = "advanced")]
@@ -461,29 +481,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let next = stretch_step(|sample| {
                 *left = after;
-                if alone || self.runs_cut() != cut_at {
+                if self.runs_cut() != cut_at {
+                    cold_path();
                     return false;
                 }
                 // A machine taken up by the row since hands the rest by its walk.
                 #[cfg(feature = "advanced")]
                 if !each_alone && row.column().is_some() {
+                    cold_path();
                     return false;
                 }
-                let Some((payload, behind)) = frame.payload(after) else {
+                let Some(behind) = frame.next(after, sample) else {
                     return false;
                 };
                 after = behind;
-                sample.payload = payload;
-                #[cfg(wz_links_lent)]
-                {
-                    sample.payload_cell = cell.filter(|_| !payload.is_empty());
-                }
                 #[cfg(test)]
                 counted();
                 true
             });
             #[cfg(feature = "advanced")]
             if each_alone {
+                cold_path();
                 let mut next = next;
                 loop {
                     self.hand_subscriber(entity, row, &sample);
@@ -509,6 +527,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached_at: usize,
     ) -> Option<SubscriberCall<Abi>> {
         if self.closed.load(Ordering::Acquire) {
+            cold_path();
             return None;
         }
         #[cfg(not(wz_pushes_apart))]
@@ -516,6 +535,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_pushes_apart)]
         let reading = self.published.read();
         if reading.moves() != reached_at {
+            cold_path();
             return None;
         }
         // SAFETY: the count was read unmoved with the read counted in, so no row was written or

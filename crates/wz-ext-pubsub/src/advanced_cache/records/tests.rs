@@ -3,7 +3,7 @@
 
 use core::ptr::NonNull;
 
-use wz_session_core::sample::{EncodingRef, SampleKind};
+use wz_session_core::sample::{EncodingRef, SampleKind, SourceRef};
 
 use super::*;
 
@@ -453,7 +453,7 @@ impl Parts {
                 .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
             payload: sample.payload.to_vec(),
             attachment: sample.attachment.map(<[u8]>::to_vec),
-            source: sample.source_info.cloned(),
+            source: sample.source_info.map(SourceRef::to_info),
             time: sample.timestamp.map(|(time, zid)| (time, zid.to_vec())),
         }
     }
@@ -473,7 +473,7 @@ fn a_record_is_read_back_as_its_sample() {
             (SampleKind::Put, Reliability::Reliable),
             (SampleKind::Del, Reliability::BestEffort),
         ] {
-            for source_info in [None, Some(&source), Some(&longest)] {
+            for source_info in [None, Some(source.view()), Some(longest.view())] {
                 for timestamp in [
                     None,
                     Some((u64::MAX - 1, &[1u8, 2, 3][..])),

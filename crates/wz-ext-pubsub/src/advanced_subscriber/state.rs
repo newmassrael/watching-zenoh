@@ -1412,7 +1412,7 @@ impl<'a> Delivery<'a> {
     }
 
     /// Who published the sample, when it says.
-    pub fn source_info(&self) -> Option<&'a wz_session_core::sample::SourceInfo> {
+    pub fn source_info(&self) -> Option<wz_session_core::sample::SourceRef<'a>> {
         self.0.source_info
     }
 
