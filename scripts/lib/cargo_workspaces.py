@@ -14,7 +14,8 @@ long as the codegen toolchain sat inside `crates/`'s own closure, because the
 forge runtime's build script pulled it there.
 
 The SCE pin of R3009 took the toolchain out of that build script. `libxml` and
-`sce-build` then left the `crates/` graph and live only in SCE's, and three gates changed behaviour without a line of theirs changing:
+`sce-build` then left the `crates/` graph and live only in SCE's, and three gates
+changed behaviour without a line of theirs changing:
 
 * `apt_package_census.py`'s shortfall arm found no build script probing
   pkg-config and reported an EMPTY population;

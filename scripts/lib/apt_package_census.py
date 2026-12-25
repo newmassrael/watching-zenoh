@@ -52,7 +52,7 @@ The other packages are adjudicated as PROSE and that is a stated limit, not
 an oversight: `libclang-dev` is needed wherever `bindgen` is in a closure a
 job builds, and that is two graphs now. In the `crates` workspace `bindgen` is
 a build dependency of `librocksdb-sys` (the storage engine under
-`wz-runtime-tokio`) and of `lwip-sys`; in the `xtask` workspace it is the
+`wz-runtime-tokio`) and of `lwip-sys`; in SCE's own workspace it is the
 `libxml` crate's. Until the SCE pin of R3009 it was also
 `sce-forge-runtime`'s own build script that reached it, which put it in every
 crate carrying a generated codec; that chain is gone, and the prose rows below
@@ -250,7 +250,7 @@ _add("valgrind", "Layers C1st and C1sp build the GNU/Linux C library a package h
 # Item 861 -- WHO NEEDS IT, measured. The consumers are four crates in the
 # `crates` workspace (`librocksdb-sys`, `lwip-sys`, `zenoh-pico-sys`,
 # `io-uring`), which put 29 of its 66 members above one, plus `libxml` in the
-# `xtask` workspace and in SCE's own, so every job below builds something that
+# generator's part of SCE's workspace, so every job below builds something that
 # reaches a consumer EXCEPT the ones in BINDGEN_FREE (see that arm: one job
 # today, `validate-codegen`, shown by a recording run to compile nothing). The
 # rows are still adjudicated, not derived, because a job's compile set is
@@ -260,7 +260,7 @@ _add(
     "libclang-dev",
     "bindgen, reached through librocksdb-sys (wz-runtime-tokio's storage "
     "engine), lwip-sys, zenoh-pico-sys, io-uring, and the `libxml` crate in "
-    "the xtask workspace and in SCE's. Every job here builds a member above "
+    "SCE's workspace. Every job here builds a member above "
     "one of them; the exception is BINDGEN_FREE (item 861).",
     [
         "ci",
@@ -668,7 +668,7 @@ _add(
 # the other ten were getting the binary from the runner image.
 #
 # R3009 -- the probe left the `crates` workspace with the SCE pin, so the
-# derived reason now covers one job (`validate-codegen`, which builds `xtask`).
+# derived reason now covers the jobs that build the generator (`libxml2-dev`'s row).
 # The row still lists every job and that is deliberate: the tool is kept on all
 # of them as R311y865 decided, because two scripts and pico's TLS cmake arm read
 # `.pc` files with it and none of that is visible to a text census (see
@@ -676,7 +676,7 @@ _add(
 _add(
     "pkg-config",
     "the tool libxml's build script probes libxml-2.0 through (the SHORTFALL "
-    "arm derives that as the jobs that run `xtask`), and, on every job, the "
+    "arm derives that as the jobs that build the generator), and, on every job, the "
     "tool `install-mbedtls.sh` / `build-zenoh-pico-cli.sh` and pico's Mbed TLS "
     "cmake arm read `.pc` files with. Not derivable as excess; kept per "
     "R311y865.",
@@ -1123,8 +1123,8 @@ def code_only(text: str) -> str:
 # its selftest hands its own reader (`"cargo run --manifest-path
 # xtask/Cargo.toml -- regen"`). Reading those as calls joined every job that runs a
 # gate quoting `scripts/land.sh` in its prose to the landing queue's programs, and
-# through them to the `xtask` codegen build, so the shortfall arm demanded
-# `libxml2-dev` of jobs that build nothing of `xtask`. So a Python file is read
+# through them to the generator's build, so the shortfall arm demanded
+# `libxml2-dev` of jobs that build nothing of it. So a Python file is read
 # as the text it RUNS (`python_run_text`): its code, each string of one word as it
 # is written (an argument list's item, `"scripts/land.sh"`, `"wz-capi-c"`), and of
 # a string of several words only the commands it opens (`command_segments`).
@@ -1735,9 +1735,9 @@ DERIVED_NATIVE: frozenset[str] = frozenset(MODULE_APT.values())
 
 
 # How a job reaches a workspace that is not `crates`: by cargo-building it by
-# manifest path, or through the one script that builds it. A bare mention is NOT reach -- the gates this census runs
-# quote `xtask` in their own docstrings, so a substring test made the job that
-# hosts them look like it ran the codegen driver, which is a false "needed" and
+# manifest path, or through the one script that builds it. A bare mention is NOT
+# reach -- the gates this census runs quote `xtask` in their own docstrings, so a
+# substring test made the job that hosts them look like it ran the codegen driver, which is a false "needed" and
 # would have hidden the excess it exists to find. The `crates` workspace keeps
 # the member-name test below because `--workspace` and `-p <member>` have no
 # single invocation shape.
@@ -1747,12 +1747,12 @@ GRAPH_INVOCATION: dict[str, re.Pattern[str]] = {
         r"--manifest-path\s+xtask/Cargo\.toml"
     ),
     # Only `scripts/build-sce.sh` builds a package of SCE's workspace, and
-    # `sce_codegen_ensure` is the door that runs it. A CALL begins its line: the
-    # library that defines the door is sourced by lanes that never ask for the
-    # generator, and its definition and its own call of the script do not.
+    # `sce_codegen_ensure` and `sce_codegen_take` are the doors that run it. A CALL begins its line: the
+    # library that defines the doors is sourced by lanes that never ask for the
+    # generator, and its definitions and its own call of the script do not.
     "sce": re.compile(
         r"^\s*(?:(?:-\s+)?run:\s*)?"
-        r"(?:sce_codegen_ensure\s+\"|bash\s+scripts/build-sce\.sh\b)", re.M),
+        r"(?:sce_codegen_(?:ensure\s+\"|take\s+[a-z])|bash\s+scripts/build-sce\.sh\b)", re.M),
 }
 
 
@@ -1889,7 +1889,7 @@ def excess() -> list[str]:
 # workspace run it (`librocksdb-sys`, `lwip-sys`, `zenoh-pico-sys`, `io-uring`),
 # which puts 29 of its 66 members -- the `wz` facade, `wz-runtime-tokio` and
 # `wz-integration-tests` among them -- above a consumer, besides `libxml` in the
-# `xtask` workspace and in SCE's own. So the item's premise, "only two jobs
+# generator's part of SCE's workspace. So the item's premise, "only two jobs
 # consume bindgen", did not survive measuring: nearly every job builds a member
 # that reaches one, and the packages stayed on 19 of 20 jobs because they are
 # needed there.
@@ -2330,7 +2330,9 @@ def selftest() -> int:
     for text, builds in [
         ('    sce_codegen_ensure "Layer B"\n', True),
         ("        run: bash scripts/build-sce.sh\n", True),
+        ("sce_codegen_take regen-codegen || exit 1\n", True),
         ("sce_codegen_ensure() {\n", False),
+        ("sce_codegen_take() {\n", False),
         ("    if ! (set -o pipefail; bash scripts/build-sce.sh 2>&1); then\n", False),
         ('    echo "  run: bash scripts/build-sce.sh" >&2\n', False),
     ]:
