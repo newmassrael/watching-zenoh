@@ -1018,6 +1018,7 @@ pub use wipe::{wipe, wipe_room};
 #[cfg(any(unix, windows))]
 pub use in_place::{
     CalledGuard, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+    ThreadsMutex, ThreadsMutexGuard,
 };
 #[cfg(any(unix, windows))]
 pub use once::OnceLock;

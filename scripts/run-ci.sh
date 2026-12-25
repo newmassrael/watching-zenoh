@@ -20312,6 +20312,12 @@ layer_epico_library_oracles() {
         # Layer A4 reads "this lane is in ci.yml" as evidence its proofs executed.
         # The library is the default build, in the directory the legs below read.
         _runci_leg default-library -- pico_build_default
+        # The size and the field offsets of each struct a pico C program allocates or reads, in
+        # wz's build and in the reference headers as the host's C compiler lays them out.
+        wz_test_args wz-capi-pico pico_abi_option_layout
+        _runci_leg option-layout -- _runci_guarded_test "Epico option struct layout" \
+            cargo test -p wz-capi-pico --features unstable-api,connectivity \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
         wz_test_args wz-integration-tests pico_transport_decode_differential
         _runci_leg decode-differential --after default-library -- _runci_guarded_test "Epico transport-decode differential" \
             cargo test -p wz-integration-tests \
@@ -23758,7 +23764,7 @@ PY
     # exported symbols. Serial, for the group space.
     wz_test_args wz-capi-pico connect_group_roundtrip
     _runci_leg a-pico-c-abi-session-joins-the-group-its-connect-names -- _runci_guarded_test "M a pico C ABI session joins the group its connect names" \
-        cargo test -p wz-capi-pico --features object-pool "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connect-joins-group,config-policy "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     _runci_legs_close
 }
@@ -23858,14 +23864,17 @@ layer_z_zenohd_interop() {
     # `upstream_feature_census.py`'s upstream arm is here: it needs a zenoh
     # SOURCE tree, and this is the lane that provisions one. C0 grades the FORM
     # (buckets and budgets, which measure identically with or without a
-    # checkout) and prints that it deferred this half.
+    # checkout) and prints that it deferred this half. The anchors that cite
+    # zenoh-c resolve in the source tree of the `zenoh-c` fixture, which a leg
+    # makes first; the declared commander's witness below compiles against it.
+    _runci_leg zenoh-c.fixture -- _runci_zenoh_c_fixture
     _z_upstream_citation_anchor() {
         if ! bash scripts/wz-verify.sh upstream_citation_anchor_gate --check --resolve; then
             echo "  Layer Z FAIL: an upstream citation no longer resolves at the pin" >&2
             return 1
         fi
     }
-    _runci_leg upstream-citation-anchor -- _z_upstream_citation_anchor
+    _runci_leg upstream-citation-anchor --after zenoh-c.fixture -- _z_upstream_citation_anchor
     # R3553 -- the RESOLUTION arm of the family notice gate: each `Derived from` statement of a
     # family file names a file that is at the pin, and keeps that file's copyright line.
     _z_family_notice() {
@@ -25473,10 +25482,9 @@ layer_z_zenohd_interop() {
     # session from deploy/clients/commander.json5, makes the verbs' keys and reads the replies with
     # the library. The library is built with the two doors it calls, both off by default: the
     # `wz-capi-c-lifecycle` test fixture, the one the test asks for itself. The witness compiles
-    # against zenoh-c's headers, the `zenoh-c` fixture, whose recipe fetches: it is made by a leg
-    # before the tests, which run in a stack that reaches nothing past it.
+    # against zenoh-c's headers, the `zenoh-c` fixture, whose recipe fetches: the lane's leg above
+    # makes it before the tests, which run in a stack that reaches nothing past it.
     _runci_leg capi-c.lifecycle -- _runci_fixture wz-capi-c-lifecycle
-    _runci_leg zenoh-c.fixture -- _runci_zenoh_c_fixture
     wz_test_args wz-integration-tests wz_declared_commander_zenohd_interop
     _runci_leg zcmd --after capi-c.lifecycle,zenoh-c.fixture -- _runci_guarded_test Zcmd env WZ_ZENOHD_BIN="$zenohd" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
