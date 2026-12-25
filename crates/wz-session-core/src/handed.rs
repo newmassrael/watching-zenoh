@@ -877,7 +877,7 @@ mod tests {
             check(move || {
                 let mut arena = arena(1 << 12);
                 let cells = arena
-                    .lend_byte_cells_of::<AtomicBool>(8, 2)
+                    .lend_byte_cells_of::<AtomicBool>(32, 2)
                     .expect("the arena holds the places");
                 let legs = arena.lend(2).expect("the arena holds the rows");
                 let mut handed = HandedLegs::<WORDS, Lent, AtomicBool>::over(cells, legs);
