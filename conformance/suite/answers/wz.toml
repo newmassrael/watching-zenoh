@@ -114,7 +114,8 @@ capability = "liveliness"
 [[answer]]
 abi = "pico"
 item = "N-INTEREST"
-capability = "interest-answer"
+policy = "interest-answer"
+map = { "off" = "no", "on" = "yes" }
 
 [[answer]]
 abi = "pico"
@@ -244,7 +245,8 @@ capability = "liveliness"
 [[answer]]
 abi = "c"
 item = "N-INTEREST"
-capability = "interest-answer"
+policy = "interest-answer"
+map = { "off" = "no", "on" = "yes" }
 
 [[answer]]
 abi = "c"
