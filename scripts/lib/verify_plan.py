@@ -260,12 +260,14 @@ UNITS: tuple[Unit, ...] = (
          lanes=MIRI, filters=("sync::held_by_threads_interpreted::",)),
     # The host's lock word: a release that finds a sleeper counted hands the lock over instead of
     # freeing it, and only a thread back from its sleep takes a handed word. Read by the
-    # interpreter on the tests that sleep, wake and hand over across threads.
+    # interpreter on the tests that sleep, wake and hand over across threads, which are the
+    # system target's where the host's own wake is their subject.
     Unit("raw-lock", "wz-host-sync", "args", (), lanes=MIRI,
+         targets=("--lib", "--test", "wz_host_sync_system"),
          filters=("interpreted::a_lock_handed_to_its_sleeper_and_taken_again_orders_every_write",
-                  "tests::a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it",
                   "tests::an_uncontended_release_frees_the_word",
-                  "tests::a_waiter_wakes_on_the_notification_and_sees_the_write")),
+                  "waits::a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it",
+                  "waits::a_waiter_wakes_on_the_notification_and_sees_the_write")),
     # The turn: a record posted while another thread holds it is run by that holder as it lets
     # go, a record pushed as the holder lets go is run by the let-go's second look or the
     # poster's try, and a record's drop waits for its run; the interpreter reads each hand-over

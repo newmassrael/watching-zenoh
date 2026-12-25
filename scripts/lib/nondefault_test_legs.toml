@@ -7002,14 +7002,22 @@
 "wz-host-sync:attributes::tests:::2b630720" = "wz-host-sync|hook|attributes::tests::|"
 "wz-host-sync:attributes::tests:::2b630720 thread-deadlines" = ""
 
+# What real threads of the host share with the model checker's runs (`wz-host-sync`'s `model`), in the
+# system target: a run whose thread waits outside the model is failed, and a lock of the process's is
+# held on both sides (`tests/system/files/outside.rs`). Beside it the host's waits, sleeps and wakes in
+# the build whose words the model is told of.
+"wz-host-sync:files:::e3927ecf" = "wz-host-sync|hook|files::|"
+"wz-host-sync:files:::e3927ecf model" = ""
+
 # The model checker (`wz-host-sync`'s `model`): the models of the crate's lock, condition
 # variable, parker, clock and threads, each run under every schedule of its threads up to the
 # checker's bound, the refusals of a deadlock, a lost increment, a lost wake and a spin that never
 # gives way among them
 # (`tests/model_locks.rs`, with a thread of `std`'s a run starts, which `model` carries through
-# `std-thread`), each module's own of what its words read (`src/**::models`), its guard that fails a run whose thread waits outside the model
-# (`tests/model_outside.rs`), and its memory-order model of the crate's atomics, held by the litmus
-# tests (`tests/model_atomics.rs`), each of whose `required-features` is this feature.
+# `std-thread`), each module's own of what its words read (`src/**::models`), when its guard fails a run
+# whose thread waits outside the model (`src/model.rs`), and its memory-order model of the crate's
+# atomics, held by the litmus tests (`tests/model_atomics.rs`), each of whose `required-features` is
+# this feature.
 "wz-host-sync:models:::e3927ecf" = "wz-host-sync|hook|models::|"
 "wz-host-sync:models:::e3927ecf model" = ""
 
@@ -7033,6 +7041,11 @@
 "wz-host-sync:tests:::357b3d3c std-thread" = ""
 "wz-host-sync:tests:::357b3d3c thread-attributes" = ""
 "wz-host-sync:tests:::357b3d3c thread-names" = ""
+
+# The crate's tests in the build of a library that names no thread (`alloc` alone): a thread of a role
+# keeps its maker's name, and a role holds none.
+"wz-host-sync:tests:::c47c106c" = "wz-host-sync|hook|tests::|"
+"wz-host-sync:tests:::c47c106c alloc" = ""
 
 # The host's locks in their form of one thread (`wz-host-sync`'s `one-thread`): a lock a flag, a
 # second take on its holder failing a debug build, a condition variable no notification
@@ -7195,6 +7208,11 @@
 "wz-open-plan:*:ed6c05ae transport-stats" = ""
 "wz-open-plan:*:ed6c05ae transport-unicast" = ""
 "wz-open-plan:*:ed6c05ae zenoh-config" = ""
+
+# The document's aggregation lists in a build without the inclusion test of key expressions
+# (`zenoh-config` alone, which reads them): a list is refused by the name of what it needs.
+"wz-open-plan:declaration_aggregation:::f1f88273" = "wz-open-plan|hook|declaration_aggregation::|"
+"wz-open-plan:declaration_aggregation:::f1f88273 zenoh-config" = ""
 
 # The plan of a session's open in a build of no link's own features (`open-plan` alone), whose
 # refusals of a document it cannot act on every wider build lacks.

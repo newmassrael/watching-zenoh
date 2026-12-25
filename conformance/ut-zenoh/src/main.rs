@@ -20,7 +20,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sce_forge_runtime::portable::{Heap, SceBytes, SceString};
-use wz_conformance_ut::executor::{text, Adapter, Bytes, Failure, Identity, Kept, Observation};
+use wz_conformance_ut::executor::{
+    text, timestamp_id, Adapter, Bytes, Failure, Identity, Kept, Observation,
+};
 use wz_conformance_ut::tmp::tmp_ind_reply::TmpIndReplyPayload;
 use wz_conformance_ut::tmp::tmp_ind_sample::TmpIndSamplePayload;
 use wz_conformance_ut::tmp::tmp_ind_sample_sample_kind::TmpIndSampleSampleKind;
@@ -54,6 +56,7 @@ use zenoh::pubsub::{Publisher, Subscriber};
 use zenoh::qos::{CongestionControl, Priority, Reliability};
 use zenoh::query::{ConsolidationMode, Query, QueryTarget, Queryable, Reply};
 use zenoh::sample::{Locality, Sample, SampleKind};
+use zenoh::time::{Timestamp, TimestampId, NTP64};
 use zenoh::{Config, Session, Wait};
 
 /// The observations queued at once before the lower tester is told how many were lost.
@@ -144,6 +147,13 @@ fn seen(subscriber: u64, sample: &Sample) -> Option<Observation<Entity>> {
         Some(attachment) => Some(bounded(attachment)?),
         None => None,
     };
+    let stamped = match sample.timestamp() {
+        Some(stamp) => Some((
+            stamp.get_time().as_u64(),
+            timestamp_id(&stamp.get_id().to_le_bytes())?,
+        )),
+        None => None,
+    };
     Some(Observation::Sample(TmpIndSamplePayload {
         subscriber,
         sample_kind: match sample.kind() {
@@ -154,8 +164,8 @@ fn seen(subscriber: u64, sample: &Sample) -> Option<Observation<Entity>> {
         payload: bounded(sample.payload())?,
         encoding,
         attachment,
-        // The protocol states no form for a timestamp's bytes, so none is reported.
-        sample_timestamp: None,
+        timestamp_time: stamped.as_ref().map(|(time, _)| *time),
+        timestamp_id: stamped.map(|(_, id)| id),
         priority: Some(sample.priority() as u64),
     }))
 }
@@ -351,15 +361,18 @@ impl Adapter for ApiAdapter {
         publisher: &mut Entity,
         request: &TmpReqPublisherPutPayload<Heap>,
     ) -> Result<(), Failure> {
-        if request.sample_timestamp.is_some() {
-            return Err(unsupported("sample-timestamp: the protocol states no form"));
-        }
         let mut put = publisher_of(publisher).put(payload_of(&request.payload));
         if let Some(encoding) = &request.encoding {
             put = put.encoding(encoding.as_str());
         }
         if let Some(attachment) = &request.attachment {
             put = put.attachment(payload_of(attachment));
+        }
+        // The two are there together or neither is: the executor asks for no half of a timestamp.
+        if let (Some(time), Some(id)) = (request.timestamp_time, &request.timestamp_id) {
+            let id = TimestampId::try_from(id.as_slice());
+            let id = id.map_err(|why| invalid("timestamp-id", why))?;
+            put = put.timestamp(Timestamp::new(NTP64(time), id));
         }
         put.wait().map_err(failed)
     }

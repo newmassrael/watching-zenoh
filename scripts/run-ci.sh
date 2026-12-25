@@ -6815,7 +6815,7 @@ _runci_c0wv_holds() {
     _runci_fixture zenoh-c-opaque-tables || return 1
     _runci_guarded_test "Layer C0wv (each gate held to what it declares it reads)" \
         cargo test --locked --profile hold --manifest-path ../tools/wz-verify/wz-verify/Cargo.toml \
-        --bin wz-verify over_this_repository:: -- --ignored
+        --bin wz-verify reads_only_what_it_declares:: -- --ignored
 }
 
 layer_c0wv_gate_tests() {
@@ -30057,6 +30057,9 @@ layer_e19_zenoh_on_the_cooperative_engine() {
     # protocol, each answer held to its row and to what an upstream node saw.
     _runci_leg upper-tester-upstream -- _runci_guarded_test "Layer E19 (the upper tester above upstream's zenoh)" \
         cargo test --locked --manifest-path ../conformance/ut-zenoh/Cargo.toml
+    # The same program above wz's crate of that API (`conformance/ut-zenoh-wz`), held to the same rows.
+    _runci_leg upper-tester-wz -- _runci_guarded_test "Layer E19 (the upper tester above wz's zenoh)" \
+        cargo test --locked --manifest-path ../conformance/ut-zenoh-wz/Cargo.toml
     _runci_legs_close
 }
 

@@ -13766,6 +13766,151 @@
       "carry_forward_bullets": [
         "Addresses are tried one after another, not side by side: an open whose first address is silent waits out that address's share before the next is begun."
       ]
+    },
+    "Round 7392": {
+      "decision_summary": "wz answers the conformance suite through two libraries a user links: its C library of the pico API and its crate of zenoh's Rust API. Both now have the upper tester upstream's have, from the same source, so a case judges wz and the implementation it stands in for by one program. The pico tester is linked to wz's library of the reference build and its answers are held line for line to those above zenoh-pico's library of that build. The Rust tester is built above wz's crate on the cooperative engine by a second package of the same workspace and is held to the very table upstream's zenoh is held to. All 38 rows are the same on both, the refusals and the error codes included. Asking wz found one defect, the tester's own: it told an absent attachment by a NULL that zenoh-pico's API does not promise, and now tells it by its length. The test management protocol goes to version 3 with it: a sample's timestamp, whose bytes no document gave a form, is two parameters now, the NTP64 time as a number and the id of the node that stamped it as 1 to 16 bytes, both there or neither. A request that breaks this, and a session asked to listen on port 0, are refused before any implementation is asked, so the three answer alike. Every upper tester reports the timestamp of a sample; the Rust ones send the one they are asked to, and the pico one says it cannot, as its API has no door for a chosen timestamp.",
+      "changes_bullets": [
+        "conformance/ut-zenoh-wz: ut-zenoh's source above crates/wz-zenoh with engine-coop, a member of ut-zenoh's workspace and in its lock file.",
+        "rust_api_rows.rs: the one table both Rust testers are held to.",
+        "conformance_upper_tester_on_pico.rs: the reference build of zenoh-pico and wz's library of that build are asked in one test and judged through two_libraries.rs.",
+        "ut_pico.c: an attachment or a payload of no bytes is reported absent; the table also asks a query without a payload.",
+        "Deleted: conformance_upper_tester_on_wz_pico_library.rs, which said only hello to wz's library, and the dependency of wz-integration-tests on wz-conformance-lt it alone used.",
+        "run-ci.sh: Layer E19 runs the tester above wz's crate as the leg upper-tester-wz.",
+        "conformance/suite: sample-timestamp is timestamp-time and timestamp-id in asp.toml; tmp.toml is version 3 and its largest message 13751 bytes; the documents of tmp/, out/wz-conformance-ut and the version in the two hello templates follow.",
+        "wz-conformance-ut: the executor refuses half a timestamp, an id of another form and port 0; timestamp_id takes the zeros off an id given at its full width.",
+        "wz-conformance-ut-c: the header's put and sample carry the time and the id.",
+        "upper_tester.rs: the table asks a stamped put and reads a stamped sample; the peer that dials stays until the last request."
+      ],
+      "verification_bullets": [
+        "The upper testers' table passes above six libraries, 38 rows each: three builds of zenoh-pico, wz's pico library, equal line for line to the reference build, upstream's zenoh and wz's crate of it.",
+        "By name: 49 tests of wz-conformance-ut, 28 of wz-conformance-ut-c, 106 of wz-conformance-suite, 20 of wz-conformance-run, and 4 unit tests of the Rust tester above each crate.",
+        "One run of the table failed on the default build of zenoh-pico: a subscriber declared while a peer was leaving was answered -100. The test asked it in that instant; the peer now stays until the last request, and the one run made since passes.",
+        "Clippy with all targets is clean for wz-conformance-ut, wz-conformance-ut-c, wz-integration-tests, conformance/ut-zenoh and conformance/ut-zenoh-wz.",
+        "14 static gates, 4 gates of wz-verify and land_preflight.py --tip pass.",
+        "Not run: the whole suite of wz-integration-tests, clippy of wz-conformance-suite, whose documents alone changed, and Layers E and E19 as lanes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No test purpose sends a chosen timestamp yet; the first that does adds the support item the pico API answers no to.",
+        "The conformance answers of wz have no row for its Rust API: conformance/suite/answers states wz's for the ABIs pico and c alone.",
+        "wz's library of the zenoh-c API has no upper tester.",
+        "The node on the other end of wz's testers is a wz node, so what they show is the tester's answers and not interoperation."
+      ]
+    },
+    "Round 7393": {
+      "decision_summary": "A send that holds the session's send lock, in the form whose faces share it, tries a face's place and writes nothing where it finds the place held, so every other hold of the place has to be made under that lock or the session's. Two reads were left that held it apart from both, each for an instant: the read that owes its peer something asked the place itself whether a holder has it, and the read's wait asked a link its stack's own timer (a `quic/` or a `dtls/` link) by a try of the place. A declaration or a reply made at that instant was written to nobody, and a reply told its queryable it had gone. The read now asks the send lock alone for its holder, and asks a stack its timer with that lock held by a try. A debug build checks the order at every hold of a place that a send could meet, so a hold made apart from both locks fails the first test that reaches it and not only a schedule that meets it.",
+      "changes_bullets": [
+        "Session::waits_holder asks try_send_for_read alone in the form whose faces share the send lock; Session::stack_due_ms takes that lock by a try, and one held is a wait of a millisecond; the read's wait and its walks ask a face through Session::row_wait and Session::read_row",
+        "RankHeld::check_place_under_send_lock, asked by FaceSite where a hold is taken for a send, a look, a placing under a lock or a tell (WireParts::UNDER_SEND_LOCK); a hold for the let go or the close of a link is not checked, as no link stands there to write",
+        "the search of a declaration beside the read's answer to an Interest declares two subscribers, the second as the read asks what its debt waits for",
+        "the runtime states whether a link keeps a timer of its stack's own (link_steps), read by the engine as wz_runtime_link_steps"
+      ],
+      "verification_bullets": [
+        "the leg tests::link_interest::searches:::ec7f4203 5 passed, the declaring search with two declarations; the same form with the check and without the change of Session::waits_holder: four of the five fail at the check",
+        "the send-lock form that waits in place (key-matching-listener,listen,push,query,queryable,std,threads), every test of tests:: with the lockset reporting: 976 passed, 4 failed. Three of them count allocations, which the report itself makes, and pass with it off; the fourth, arena::a_session_of_groups_alone_lays_out_the_first_place_beside_them, fails the same way without this change, in a form no leg runs it in",
+        "the send-lock form whose reader never waits, with group, connectivity and transport-multilink: 1169 passed, 6 failed: four count allocations under the report, one is the arena test above, and arena::a_group_session_lays_one_group_and_the_ring_it_sends_through was not run without this change; none of the six is the check",
+        "quic beside the send lock: 9 passed; with Session::stack_due_ms trying the place without the lock, the run ends at the check",
+        "wz-runtime-coop faces:: 112 in the leg 381af856 and a_link_s_own_timer_bounds_the_read_s_wait 1; dep_statements 11",
+        "clippy exit 0: wz-capi-coop with every feature, by default, in both send-lock forms, with quic, without push and with quic-datagram,router,udp-listen; wz-runtime-coop by default and with every feature",
+        "against main 291011c8435: nostd 0, pdef 0, api 0, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a session one thread runs over a transport of the program's own (app-transport): a reply the program makes from inside that transport's send, which holds the face's place, reaches no link, and the queryable is told it went; a debug build fails there, and only a step is refused from inside such a call today",
+        "no leg runs a quic or a dtls link in the form whose faces share the send lock"
+      ]
+    },
+    "Round 7394": {
+      "decision_summary": "The tests of the host's own waits judged how long a wait took, ran one again until it ended near its time, and waited 30 or 60 seconds before they said it hung, so a loaded host could turn them red. What a wait rounds its time to is now a value: the timespec, the microseconds of Apple's address wait and the due time of a Windows timer are functions of numbers, asserted with no clock. On the host a wait is held to its least length alone, once, by stall::lasted_at_least, which the host-test rule gate takes as it takes until. When the model checker fails a run whose thread waits outside the model is judged on numbers too, and the crate's system target holds what only real threads show, each ended by an event. Two legs run two more tests that only a build without a feature has.",
+      "changes_bullets": [
+        "crates/wz-host-test-support/src/stall.rs: lasted_at_least, one run, no upper end, no time handed back",
+        "tools/wz-verify/wz-verify/src/gates/host_test_rule_gate.rs: takes it, and wz-host-sync's own sleep within it; a case of the selftest",
+        "crates/wz-host-sync/src/unix.rs, crates/wz-host-sync/src/unix/timespec.rs, crates/wz-host-sync/src/unix/pairs.rs, crates/wz-host-sync/src/counter.rs, crates/wz-host-sync/src/windows.rs: each conversion of a wait's time a function; the pthread pairs a file of their own",
+        "crates/wz-host-sync/src/model.rs: the guard of a run, Watch, asked on numbers",
+        "crates/wz-host-sync/src/lib.rs, crates/wz-host-sync/Cargo.toml: host_tests is gone, tests/model_outside.rs with it",
+        "crates/wz-host-sync/tests/system/: lengths, outside, pairs, waits",
+        "crates/wz-runtime-posix/tests/system/files/process.rs: the date lies in this century, not only after 2020",
+        "scripts/lib/nondefault_test_legs.toml: wz-host-sync:files:::e3927ecf, wz-host-sync:tests:::c47c106c, wz-open-plan:declaration_aggregation:::f1f88273",
+        "scripts/lib/verify_plan.py, .github/workflows/platform.yml: the raw-lock unit and the platform job run the system target",
+        "docs/design/flake-zero.md, docs/design/system-test-place.md, docs/zenoh-logic-as-sce-kinds/S9.md, docs/zenoh-logic-as-sce-kinds/files.md: the rule and the two files"
+      ],
+      "verification_bullets": [
+        "wz-host-sync: system target 10 passed in the default form, 16 with model; models:: 79 with model; tests:: 65 with alloc alone",
+        "wz-open-plan declaration_aggregation:: 2, wz-host-test-support stall:: 4, wz-runtime-posix's date 1, wz-verify host_test_rule 2",
+        "mutations, each red: a sleep that drops its part below a second; a timer's due rounded to a millisecond; an Apple wait of zero microseconds; a guard that takes a point for progress; a lock marked from outside a run; a take that passes a point while it waits",
+        "clippy with warnings denied: wz-host-sync in six forms, wz-host-test-support, wz-runtime-posix; cargo check of wz-host-sync's tests for Windows",
+        "size against the merge base: nostd, pdef, api and ship +0 flash, +0 RAM",
+        "the door's judgment of the tip alone (land_preflight --tip) answers 0; verify_plan --selftest 36 cases",
+        "not run: the Windows and macOS tests, the interpreter's raw-lock unit, whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "That a pause of zero sleeps not at all is read from its code alone: only a time could tell it from the host's shortest sleep",
+        "A wake that reaches no sleeper is a hang the runner ends, and no red of its own"
+      ]
+    },
+    "Round 7395": {
+      "decision_summary": "The coop C library's tests build again with every feature on.\n\nA group link's hop limit, its bound address and its traffic class moved under one field that holds what its sockets send by. The test of a group endpoint's keys read them at their old places, and it is built with multicast-locator-keys alone, so no form that was compiled then showed it. The test reads them where they are held.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/host_group.rs: the test of a group endpoint's keys reads ttl, bind and dscp under sends"
+      ],
+      "verification_bullets": [
+        "On main before it, clippy of wz-capi-coop with every feature and every target stopped with six E0609 in that test",
+        "After: the same clippy with warnings denied exits 0, and cargo test of wz-capi-coop with every feature, filtered by host_group, exits 0",
+        "land_preflight.py --tip on 88527d8b28d onto 68d818671354: rc 0",
+        "No product line changes, so no size was measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
+    },
+    "Round 7396": {
+      "decision_summary": "The hold of each gate over the repository asks whether the gate gave a verdict and read only what its READS names. A gate that refuses the tree passes it, since the lane that runs the gate says so. Its test was named over_this_repository::<gate>, and its \"ok\" was read as the gate's verdict. The module is now reads_only_what_it_declares, so the line says what was asked. The seven ignored tests that print a census or the holders pass over whatever they print, and their names now say they judge nothing.\n\nRunning the tests of gates.rs beside it found a red main carried: the plan reads a port's READS from its source as literals, and six ports named a constant in theirs (eager_drop_gate and the five gates of deploy/ssot_census.toml), so the plan read none for them. They state the literals now. The test that holds the form stopped at the first port; it names them all.",
+      "changes_bullets": [
+        "wz-verify: the module of the holds is reads_only_what_it_declares; Layer C0wv and the two needed_by lines of bx.toml follow",
+        "wz-verify: five census printers and two holder printers are named prints_..._and_judges_nothing",
+        "eager_drop_gate and the five ssot census gates: READS written in literals; the test over all ports collects every difference"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-verify with ignored, by name: the tests of gates.rs (the one of the six passes, red before), and the holds of eager_drop, the five ssot gates, host_test_rule and soft_job: all passed",
+        "Those holds print that ssot_second_form, ssot_type_twin and ssot_value_table refuse this tree with --no-new; this change does not touch what they judge",
+        "clippy of wz-verify, all targets: clean; the static gates run by hand exit 0; land_preflight --tip exits 0, every gate judged",
+        "Not run: Layer C0, Layer C0wv"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A command that still filters by over_this_repository runs no test and exits 0"
+      ]
+    },
+    "Round 7397": {
+      "decision_summary": "Four presubmit lanes were keyed by the whole tree because a module-level path was read as run by every importer; the path is now a literal only its caller reads.",
+      "changes_bullets": [
+        "capi_library_build.py names pico-compare.sh by a literal run from the root, in place of a path computed when the module is imported.",
+        "job_reads.toml loses the ten jobs that declared fifteen zenoh packages for a mode of pico-compare.sh none of them runs."
+      ],
+      "verification_bullets": [
+        "capi_library_build.py --selftest passes its 67 arms, one of which now holds that the script's name resolves from the directory the command runs in.",
+        "The eighteen static gates and land_preflight.py --tip exit 0 on the tip.",
+        "lane_digest.py and verdict_ledger.py --check were not run: that the lanes and the jobs are read whole now follows from the reader's source and is not measured."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read the records of C0s, C0hb, C1ch and E10 and the check of the verdict ledger at the landed commit.",
+        "Run lane_input_closure.py on the units the night draws for its audit."
+      ]
     }
   },
   "inventory_entries": {
