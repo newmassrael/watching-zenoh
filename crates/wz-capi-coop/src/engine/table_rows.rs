@@ -71,7 +71,13 @@ impl<T, const N: usize> TableRows<T, N> {
     #[cfg(all(
         test,
         feature = "std",
-        any(feature = "replay-cache", wz_plans, wz_pushes_apart, wz_rows_apart)
+        any(
+            feature = "replay-cache",
+            wz_owes_answers,
+            wz_plans,
+            wz_pushes_apart,
+            wz_rows_apart
+        )
     ))]
     pub(super) fn for_a_test(fill: u8) -> Self {
         #[cfg(wz_rows_apart)]
