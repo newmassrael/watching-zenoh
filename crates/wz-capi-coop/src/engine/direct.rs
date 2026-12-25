@@ -3999,9 +3999,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             .stepped(|pump| pump.take_input_now(peer, now_ms, most, sink))
     }
 
-    fn let_go(&mut self) {
+    fn let_go(&mut self, reads_on: bool) {
         // SAFETY: as `LinkRx::lent`'s.
-        unsafe { self.rx.link() }.link().let_go_lent();
+        unsafe { self.rx.link() }.link().let_go_lent(reads_on);
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
