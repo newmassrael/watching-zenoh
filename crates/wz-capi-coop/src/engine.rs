@@ -11198,9 +11198,7 @@ fn refuses(outcome: &Result<usize, Declined>) -> bool {
 /// Called in the hold that decides the error, before any delivery can retire the row.
 #[cfg(feature = "query")]
 fn refuse_get_in<Abi: EngineCallbacks>(app: &App<Abi>, get: PendingGetHandle) {
-    if let Some((_, row)) =
-        tables(app).pending_get(wz_session_core::session_tables::request_of(get))
-    {
+    if let Some(row) = tables(app).kept_pending_get(get) {
         get::refuse::<Abi>(row);
     }
 }

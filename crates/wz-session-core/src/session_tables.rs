@@ -3151,8 +3151,20 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// entity said: read off the levels the row's facts word keeps ([`FilterFacts::levels`]).
     #[cfg(feature = "alloc")]
     pub fn plain_params(&self) -> Option<crate::publish_options::PlainPutParams> {
+        self.plain_params_by(None)
+    }
+
+    /// The facts a write that states the levels `own` is sent the plain way from: plain where the
+    /// entity's writes are, and sent by those levels, or by the entity's ([`Self::plain_params`])
+    /// where it states none.
+    #[cfg(feature = "alloc")]
+    pub fn plain_params_by(
+        &self,
+        own: Option<QosLevels>,
+    ) -> Option<crate::publish_options::PlainPutParams> {
         self.plain.get()?;
-        self.words.facts.levels().plain_params()
+        own.unwrap_or_else(|| self.words.facts.levels())
+            .plain_params()
     }
 
     /// Whether the session's own entities count.

@@ -236,7 +236,7 @@ fn snapshot_asked_of<Abi: EngineCallbacks>(
 ) -> Option<PendingGetHandle> {
     use wz_session_core::get_legs::LegColumn;
     let get = tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))?;
-    let (_, row) = tables.pending_get(wz_session_core::session_tables::request_of(get))?;
+    let row = tables.kept_pending_get(get)?;
     row.owed().owes(at).then_some(get)
 }
 

@@ -78,10 +78,6 @@ pub const REQUEST_ROW_BITS: u32 = 8;
 /// The mask of the [`REQUEST_ROW_BITS`] of a request id.
 const REQUEST_ROW_MASK: RequestId = (1 << REQUEST_ROW_BITS) - 1;
 
-/// Where an id made of a word holds what of its index is past the [`REQUEST_ROW_BITS`]: above the
-/// 16 bits of its generation ([`request_id_of_word`]).
-const REQUEST_INDEX_REST_AT: u32 = REQUEST_ROW_BITS + u16::BITS;
-
 /// The request id of an entry held in row `row` of its table of pending gets, `serial` being
 /// what the face's counter gave: the serial above the row, so the answer that names the id names
 /// the row, and the table reads that row before it walks any other. The serial is what keeps a
@@ -101,16 +97,19 @@ pub const fn request_id_at(serial: RequestId, row: usize) -> RequestId {
 /// ([`request_word`]), so a row is named by the id of an earlier get of it no sooner than its
 /// word is.
 pub const fn request_id_of_word(word: u32) -> RequestId {
-    let index = word as u16;
-    request_id_at(word >> 16, index as usize)
-        | ((index as RequestId >> REQUEST_ROW_BITS) << REQUEST_INDEX_REST_AT)
+    swap_index_bytes(word).rotate_right(REQUEST_ROW_BITS)
 }
 
 /// The word [`request_id_of_word`] named by `rid`.
 pub const fn request_word(rid: RequestId) -> u32 {
-    let index = request_row(rid) as u32 | ((rid >> REQUEST_INDEX_REST_AT) << REQUEST_ROW_BITS);
-    // The shift cuts what stands above the generation's 16 bits.
-    ((rid >> REQUEST_ROW_BITS) << 16) | index
+    swap_index_bytes(rid.rotate_left(REQUEST_ROW_BITS))
+}
+
+/// `word` with the two bytes of its low half, the index's, in the other order: the byte an id
+/// holds lowest and the one it holds highest are then beside each other, so a turn of the whole by
+/// [`REQUEST_ROW_BITS`] puts both in place.
+const fn swap_index_bytes(word: u32) -> u32 {
+    (word & !(u16::MAX as u32)) | (word as u16).swap_bytes() as u32
 }
 
 /// The row a request id carries ([`request_id_at`]).

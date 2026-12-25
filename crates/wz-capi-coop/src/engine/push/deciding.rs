@@ -198,16 +198,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // One of a payload alone is not all that an entity whose writes carry more
                     // sends.
                     let whole = brings.body.is_some() || !kept.is_some_and(|way| way.bodied);
-                    let way = row.filter(|_| whole).and_then(|row| row.plain_params());
-                    let Some(mut rides) = way else {
+                    let way = row
+                        .filter(|_| whole)
+                        .and_then(|row| row.plain_params_by(brings.levels.get()));
+                    let Some(rides) = way else {
                         return PutGoes::Unsent(Answer::NotPlain);
                     };
-                    if let Some(levels) = brings.levels.get() {
-                        let Some(own) = levels.plain_params() else {
-                            return PutGoes::Unsent(Answer::NotPlain);
-                        };
-                        rides = own;
-                    }
                     #[cfg(wz_kept_lists)]
                     if let Some(nodes) = brings.asks.and_then(|asks| asks.nodes()) {
                         let list = wz_session_core::peer_target::Target::Nodes(nodes);
