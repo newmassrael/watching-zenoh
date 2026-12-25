@@ -1,0 +1,22 @@
+title = "a lookup's ask written once, in the config the session keeps"
+design = "docs/size/steps/open-in-place.md"
+section = "4.4"
+status = "branch"
+branch = "open-stages-1225"
+change = "I994613b0e3e2ca7e42458af87f96c766170ace64"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner"
+# The fifth of ST-8j. ST-8j4 took the ask out of the frames that judge every open and left its answer
+# there twice; it is written in the config's own place now, and state_input is 368 B to 160 in the api
+# image. It pays the 80 ST-8j4 cost api and pdef, and of what ST-8j2 is still owed 176 of each: nostd
+# 186, api 368 and pdef 632 are left. It does not win session 1's scenes: the assembling and the
+# reading stand on place_in, which it does not touch, and ST-8j6 takes that.
+# Measured is this step against its parent, both read against main 4eaeb3c1b3.
+estimate = [-300, 0]
+measured = ["nostd=+0", "api=-256", "pdef=-256"]
+deletes = [
+    "the lookup's answer returned through state_input's frame",
+    "its second copy there, the config's dial_from before the config is written",
+]
+after = ["ST-8j4"]

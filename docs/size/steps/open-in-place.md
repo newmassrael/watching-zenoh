@@ -707,40 +707,66 @@ transport.
 **ST-8j4** takes out of the judging what few opens state: the lookup's ask, 448 of `state_input`, the
 row a made text is judged in and the reading of a link config an endpoint states, most of the
 closure's 816 **M**. The judging then stands at about 3,300 to 3,550 **E**, under the reading and the
-assembling, so the open's peak falls to one of those and no further. The ask's answer has not left:
-`state_input` still holds it twice, as the call answers it and as the config's `dial_from`, 240 bytes
-in the api image **M**, where the frame is 368 against 304 at main 4eaeb3c1b3. That image had no 448
-to lose, and its frame grew. Written into the config's own place the answer would leave both, but the
-lookup's refusal would then come after the limits', and a config with both faults would be answered
-another code; ST-8j6 writes it into the work's place, before the limits are judged.
+assembling, so the open's peak falls to one of those and no further. The ask's answer had not left:
+`state_input` held it twice, as the call answers it and as the config's `dial_from`, 240 bytes in
+the api image **M**, where the frame was 368 against 304 at main 4eaeb3c1b3.
 
-**What reaches 2,840.** All three stand on `place_in`, and its values cannot leave by siblings
-alone: the reading is read by the input, the input by the assembling. They need a place that is not a
-frame and is no byte more: the block taken ahead holds one. The arena's body is what an open does not
-write (`ArenaPart::in_body`), and the first link's receive buffer is written by the first receive, over
-bytes no open reads. The open's work lies there while the open is placed, and nothing of it is left
-when the first link is made.
+**ST-8j5** writes it once, where it stays. A field's place in the config is lent before the rest of
+the config is written (`ValuePlace::part`), so the lookup's refusal is still the first of that stage
+and a config with two faults is answered the code it was. `state_input` is 160 in the api image, 368
+before **M**; its frame in the form the chains are read in has not been read since. No scene of
+session 1 looks a node up, so the step moves no executed line there that is known.
+
+**Read at 12524f1fa14, before ST-8j5.** The open's peak on one thread is 3,936 for session 1 and 4,080
+for session 2, on many threads 3,928 and 3,912, against 4,344 and 4,168 at 4eaeb3c1b3 **M**. The lines
+are the instruction lines a function's own code missed in the first cache in one open, session 2 on
+many threads at a3c5f5a8c1c **M**: another main and another form than the frames, so they rank the
+functions and are not added to them. A dash is a function that reading does not list.
+
+| chain, one thread | the frames that stand, with each function's lines | peak |
+|---|---|---:|
+| the reading | `place_session` 208 (53), `place_in` 1,936, `read_open` 736 (78), the link settings' `admit_at_open` 816 (-), `state_path` 496 (-) | 4,192 **E** |
+| the judging | 208, 1,936, `state_input` 848 (49), `judge` 64 (-), `walk` 64 (3), its closure 128 (3) | 3,248 **E** |
+| the assembling | 208, 1,936, `assemble_unpublished` 1,232 (124), `session_links` 512 (8), a drop 48 (5) | 3,936 **M** |
+| the dial | `open_links` 352, then as above with both `look` 432, `dial_endpoint` 240, `ask_open` 336 | 3,200 **E** |
+| the answer | `open_links` 288, `read_until_open` 256, `pump` 224, `row_turn` 304, `walk_read` 448, `take_held` 192, `receive` 320, the unit's call 384, `control_unit` 288, `read_control_in_place` 416, `read_control` 576, `walk_chain_with` 304, `admit_judged` 80 | 4,080 **M** |
+
+`place_in` is folded with `place_session` in the reading of the lines. The reading's full depth is not
+reached in the scene, whose peak would be its 4,192: which of its frames do not stand together there
+was not read. The many-threaded peak of session 1 is a declaration received, not the open.
+
+**The lines, one by one.** The open's own work in `assemble_unpublished` 124, `read_open` 78,
+`place_session` 53, `state_input` 49, `engine_of` 48, `lay_out_judged` 31 and `from_config` 22 is
+long bodies run once. What one open does twice, found in the same reading and still so in the source:
+
+| done twice | where | what it takes to do it once |
+|---|---|---|
+| the forms of the shared key ids, and their count held to the limit | the reading's `key_ids::admit_at_open`, then the engine's `OpenKeyIds::admit` | the engine's answer told in the ABI's codes, as the reading's is |
+| the walk over the stated endpoints | `OpenEndpoints::judge`, then the assembling | nothing yet: a refusal must come before a link is made |
+| the policies composed | the document's door, then the open | the document's reading, which another lane holds |
+
+**What reaches 2,840.** The reading, the judging and the assembling stand on `place_in`, so with the
+bodies below it as they are it may take 584 for the reading, 1,528 for the judging and 840 for the
+assembling. It cannot take its values into the first link's receive buffer, as this section once
+said: the arena gives every byte zero until it is lent and the tables of the links are lent while the
+engine is assembled. The values go where the session keeps them instead, as its limits and its config
+already do.
 
 | value, in `place_in`'s frame **M** | B | goes |
 |---|---:|---|
-| the reading's answer | 392 | to the work's place |
-| the endpoints read | 184 | to the work's place |
-| the engine's input | 160 | to the work's place |
-| the link statements, what the input names | 136 | to the work's place |
-| the links' parts | 296 | to the work's place: made, then moved into the links by the assembling |
-| the assembled engine, `asked` | 112 | stays, the assembling stage's |
-| the rest | about 620 | divided among the stages |
+| the reading's answer | 392 | its policy, most of it, to the engine's own place of it |
+| the link statements, what the input names | 136 | the statements to the session's place of them |
+| the links' parts | 296 | the assembling stage's |
+| the endpoints read | 184 | stay for the reading and the judging |
+| the engine's input | 160 | stays, read by the assembling |
+| the assembled engine, `asked` | 112 | the assembling stage's |
 
-| chain, its stages siblings under `place_session` **E** | sum |
-|---|---:|
-| the reading: 96, 272, the stage 160, 736, 816, 496 | 2,576 |
-| the judging: 96, 272, `state_input` 736, 64, 64, 120, 8 | 1,360 |
-| the assembling: 96, 272, the stage 400, 1,200, 512, 48 | 2,528 |
-
-Each is under 2,840 with the frames of today's bodies below the stage. Memories without a block taken
-ahead keep the values in a frame, as they keep the limits and the config, and are not judged on this
-cell. The steps: ST-8j5 the assembling's half of `place_in` a stage of its own; ST-8j6 the work's
-place in the block, and the reading a stage; the dial's 400 after them.
+The assembling's half of `place_in` was tried as a stage of its own with no value moved: it grew nostd
+by 80 and put 192 more over the assembling of the api image **M**. It is worth its call only when the
+reading's values have left, so ST-8j6 does both, and takes one of the two readings of the key ids
+with it. After it come the dial's own frames, then `read_control` and the chain's walk under it, the
+answer's frames that are the handshake's. Memories without a block taken ahead keep the values in a
+frame, as they keep the limits and the config, and are not judged on this cell.
 
 ## 5. What the replacement deletes
 
