@@ -1,0 +1,28 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-21-router", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-10-liveliness"]
+decision = '''
+A peer becomes a node as the link to its first remote south of it comes up (replacement node-on-first-client, step 4 of 4, part a). Upstream routes for the clients of a peer by the peer's role alone; a peer here did not, so a client whose one link is to a peer heard nothing of what stands beyond it, its liveliness tokens among them. The rule is one for every ABI: a peer opens plain and stays so while its remotes are peers, and a router or a config that states a south partition is a node from its open as before. The link that brings the first client is held unread until the session is a node. The router takes over what each peer was told, asked and declared and goes on from the numbers the session gave out, so no declaration is told twice and none is left out. A session with a namespace, a traffic policy, a group or entities that name their links stays plain. Taking the rows at the open is part b of the step.
+'''
+changes = '''
+- wz-capi-coop: CoopConfig states the node a session becomes; the plan of a peer sets it; the transition is engine/router_role/becomes.rs, in the reader's seat with the read slot of every face held
+- wz-capi-coop: a node's router is made in one body, make_node, at its open, at the first south link and where a program asks; Session::make_router is gone
+- wz-router-core: router_forward/taken_over.rs takes a face the session told already, its declarations, its interests and its gets, and settles what went meanwhile; FaceRouter::hand_over is gone
+- wz-router-core: the ids given to a face go by the shared kind of an entity; its own copy of that kind is gone, and the census row of the four places left takes the name without it
+- wz-session-core: the told rows are read whole for a face, by two methods that write nothing
+- wz-zenoh: tests of a client behind a peer
+- docs/design/node-on-first-client.md section 7.1, the step register row NFC-4a, two test legs, the expected row of the liveliness file
+'''
+verification = '''
+- At 08a383fb3c1: wz-router-core --all-features --lib taken_over 9 passed; wz-capi-coop --lib in the declared form of the router role, tests::router_role 57 passed, tests::returning_open 9 passed, tests::open_answer 2 passed; wz-capi-coop with liveliness, model and router alone, becomes::searches 2 passed, every schedule of a put and of a declaration beside the first client; wz-zenoh coop engine module 109 passed; none failed
+- At 08a383fb3c1: clippy --all-targets with warnings denied, exit 0: wz-router-core default and all features, wz-capi-coop all features, wz-session-core default, wz-package-face, wz-zenoh in the coop form
+- wz-session-core clippy with all features failed on a test of the filter verdicts this item does not touch; main mended it after this item's merge base, and it was not run again on the merged tree
+- Size against the merge base: the four images nostd, pdef, api and ship +0 in flash and +0 in RAM; none of them carries the router
+- Before main was merged, four throw-away trees changed the transition, and each of its seven tests in wz-capi-coop turned red in one of them at least: a session that goes on telling its peers, reads the first client's link and keeps its gets (4 failed); faces registered anew and not taken over (2 failed); a peer left plain (5 failed, and the wz-zenoh test of a client behind a peer); the router set before it holds the faces (the search of a put, run alone)
+- The landing preflight of the tip and the static gates of the lane, exit 0
+'''
+carry = '''
+- docs/z8-expected-coop.tsv expects all 46 tests of the upstream liveliness file to pass; that is an expected value and was not measured at this tip. The next z8 run reads it, and the row is corrected if it differs
+- The session takes heap at its first client: 89 blocks and 9,084 bytes for a peer node with no face, and the rows of the faces and declarations beside them. Memory is to be taken at the open alone; part b of the step does it and is the next work of this lane
+- The nodes a session heard of by gossip are not handed to the router, which hears them as the peers tell their lists again; a key expression the session declared stays declared to the peer that was told it
+- A get that finds no room for its one leg on the router ends by its deadline
+- Sessions with a namespace, a traffic policy, a group or link-restricted entities stay plain, and a client of theirs reaches that peer alone
+'''
