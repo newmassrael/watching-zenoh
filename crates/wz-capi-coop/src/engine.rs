@@ -7042,7 +7042,7 @@ pub(crate) type CoopTables<Abi> = SessionTables<CoopRows<Abi>, RowPolicy>;
 #[cfg(all(feature = "link-sets", feature = "liveliness"))]
 type StandingOf<'t, Abi> = wz_session_core::session_tables::told::StandingToken<
     't,
-    wz_session_core::session_tables::told::FacesOf<CoopRows<Abi>, RowPolicy>,
+    wz_session_core::session_tables::told::FacesOf<CoopRows<Abi>>,
     wz_session_core::session_tables::told::NoteOf<CoopRows<Abi>>,
 >;
 
