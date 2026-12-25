@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Answer a submission the landing door refuses at its first refusal, and not after its slowest gate
+'''
+changes = '''
+- once a conflict or a gate refuses the item, the preflight tells every refusal known by then and names the gates it did not wait for
+- a gate that could not judge refuses nothing and ends no wait, so a submission that nothing refuses is judged as before
+- a tip a lane judges alone is still told all of its refusals at once, as it holds no submission up
+'''
+verification = '''
+- land_preflight.py --selftest passes, with new cases for a refusal that stood before, one by a gate, a gate that did not judge, and the two ways of asking
+'''
+carry = '''
+- the seconds of a refused submission are to be read from the submissions after this lands: the one that showed the fault knew its conflict at 15 s and answered at 223 s
+'''
