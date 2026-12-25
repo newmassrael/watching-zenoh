@@ -2196,8 +2196,11 @@ fn a_run_noted_at_a_chains_row_goes_with_the_row() {
     };
     let (first, second) = (chain.take(ROW).unwrap(), chain.take(ROW).unwrap());
     chain.set_next(first, Some(second));
-    chain.rerun(first, |run| run + 7);
-    assert_eq!((chain.run(first), chain.run(second)), (7, 0));
+    // SAFETY: the slot is held whenever this is asked.
+    let run = |at| unsafe { chain.run(at) };
+    assert_eq!(run(first), 0, "taken with none");
+    chain.set_run(first, 7);
+    assert_eq!((run(first), run(second)), (7, 0));
     assert_eq!(
         (chain.next(first), chain.next(second)),
         (Some(second), None)
@@ -2205,7 +2208,7 @@ fn a_run_noted_at_a_chains_row_goes_with_the_row() {
     // SAFETY: the row is held, holds no item, and no chain links to it.
     unsafe { chain.release(first) };
     assert_eq!(chain.take(ROW), Some(first), "the one free slot");
-    assert_eq!((chain.run(first), chain.next(first)), (0, None));
+    assert_eq!((run(first), chain.next(first)), (0, None));
 }
 
 /// A chain table that holds no row hands its slots out from the first again, in order, whatever

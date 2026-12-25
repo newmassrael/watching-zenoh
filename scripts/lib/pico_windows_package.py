@@ -20,6 +20,7 @@ width of Windows: x64 and x86.
                             [--rust-toolchain RELEASE]
     pico_windows_package.py --type-check ID [ID ...] [--arch x64|x86] [--form single|split]
     pico_windows_package.py --type-check-release
+    pico_windows_package.py --type-check-shipped PLATFORM
     pico_windows_package.py --dll-check-release [--plans DIR]
     pico_windows_package.py --dll-repro ID [ID ...] [--arch x64|x86]
     pico_windows_package.py --compare-builds A B
@@ -95,6 +96,11 @@ exit 1 when any failed.
 `--type-check-release` is `--type-check` of every host profile (`RELEASE_PROFILES`)
 in the package form, for x64 and x86 (`release_type_checks`): Layer C1pw runs it on a Linux host,
 so a Windows compile error of a package is found on the change that makes it.
+
+`--type-check-shipped PLATFORM` is the same check of the library a program is given on one platform
+(`SHIPPED_PROFILE`, the multi-threaded one), named by its row of deploy/wz-config.toml: Windows or
+Linux, of either width. Each is one unit of the forms compiled at the landing queue's tip and after a
+landing (`leg_forms.SHIPPED`), so a layout only a 32-bit target lays out breaks no landing unseen.
 
 `--dll-check-release` links, on a Linux host, the DLL of every host profile for x64 and
 for x86 in the build a package carries, composed as `--build` composes the link (`dll_check_commands`),
@@ -5695,6 +5701,13 @@ def merged_metadata(*metadatas: dict) -> dict:
 # table that matches the target, so these join the configuration's own (the split form's cfg
 # among them), where `RUSTFLAGS` would replace them all.
 TYPE_CHECK_CONFIG = "target.'cfg(windows)'.rustflags = ['-D', 'warnings']"
+
+
+def type_check_config(target: str) -> str:
+    """`TYPE_CHECK_CONFIG` for a check of `target`, whose family names the table the flags stand in."""
+    return TYPE_CHECK_CONFIG if "-windows-" in target else TYPE_CHECK_CONFIG.replace("cfg(windows)", "cfg(unix)")
+
+
 # The directory under cargo's target directory the type checks write in, apart from the builds.
 TYPE_CHECK_DIR = "pico-type-check"
 # The native libraries a type check does not build, by package and by its `links` name: a check
@@ -5734,7 +5747,7 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
     of `NOSTD_BUILDS` of each library of the form, composed as `build` composes that library's
     link (`capi_library_build.cargo_command`: the profile, the configuration, the profile's feature
     list and its environment `env`), with `cargo check` in the
-    place of the link, `TYPE_CHECK_CONFIG` after the configuration and the native libraries of
+    place of the link, `type_check_config` after the configuration and the native libraries of
     `UNBUILT_LINKS` stood in for (`unbuilt_config`); the additional library takes
     the features of the list it declares (`ext_declared`) and its own environment (`ext_env`,
     `ext_environment`). The packaging rule's configuration is left
@@ -5744,7 +5757,7 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
     ext_args = ext_library_args(ext_features(features, ext_declared))
     crates = [(LIB_CRATE, lib_args, env)] + ([(EXT_CRATE, ext_args, ext_env)] if form == "split" else [])
     configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG,
-                                         *([APART_CONFIG] if form == "split" else []), TYPE_CHECK_CONFIG,
+                                         *([APART_CONFIG] if form == "split" else []), type_check_config(target),
                                          *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)]
     checks = []
     for where, profile_args in NOSTD_BUILDS:
@@ -5762,6 +5775,8 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
 # Linux host but this one, and by the Windows package job only after the change lands.
 # `--dll-check-release` links for its own widths (`RELEASE_DLL_CHECK_ARCHES`).
 RELEASE_CHECK_ARCHES = ("x64", "x86")
+# The profile of the library a program is given on each platform, the multi-threaded host profile.
+SHIPPED_PROFILE = RELEASE_PROFILES[0]
 
 
 def release_type_checks() -> tuple[list[str], list[str], list[str]]:
@@ -5771,9 +5786,18 @@ def release_type_checks() -> tuple[list[str], list[str], list[str]]:
     return list(RELEASE_PROFILES), list(RELEASE_CHECK_ARCHES), list(RELEASE_FORMS)
 
 
-def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
+def shipped_target(decl: Mapping, platform: str) -> str:
+    """The triple `--type-check-shipped` checks the shipped library for: the platform's row's."""
+    found = [p["triple"] for p in decl["platforms"] if p["id"] == platform]
+    if not found:
+        raise Refusal(f"{platform} is no platform of the build declaration ({', '.join(p['id'] for p in decl['platforms'])})")
+    return found[0]
+
+
+def type_check(profiles: list[str], arches: list[str], forms: list[str], shipped: str | None = None) -> int:
     """`--type-check`: every check `type_check_commands` composes of each registered profile of
-    `profiles` for each width of `arches` in each form of `forms`, on any host the target's
+    `profiles` for each width of `arches` in each form of `forms`, or for the platform `shipped` in the
+    place of the widths and in a target directory of its own, on any host the target's
     standard library is installed on, each with its verdict line; 1 when any failed. The profile
     is resolved as `build` resolves it, and an environment that states a limit or a policy is
     refused as there."""
@@ -5789,14 +5813,17 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
         raise Refusal(f"{EXT_CRATE} is no package of the crates workspace")
     declared = set(ext["features"]) - {"default"}
     target_root = pathlib.Path(metadata["target_directory"])
+    targets = {arch: ARCHES[arch][0] for arch in arches}
+    if shipped is not None:
+        targets, target_root = {shipped: shipped_target(decl, shipped)}, target_root / shipped
     failed = 0
     for name in profiles:
         plan = resolve_build(decl, "--profile", name)
         features = library_features(plan["features"], table)
-        for arch in arches:
+        for arch, target in targets.items():
             for form in forms:
                 for what, cmd, env in type_check_commands(features, plan["env"], plan["ext_env"], declared,
-                                                          ARCHES[arch][0], form, target_root):
+                                                          target, form, target_root):
                     trace(cmd)
                     code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
                     failed += code != 0
@@ -11161,6 +11188,21 @@ def selftest() -> int:
     expect("a warning is an error by a configuration key, so no RUSTFLAGS replaces the configuration's flags",
            all(TYPE_CHECK_CONFIG in cmd and "RUSTFLAGS" not in env for _, cmd, env in single)
            and "'-D', 'warnings'" in TYPE_CHECK_CONFIG)
+    # The shipped library on a platform: red if a check of Linux lets a warning by, for its table names Windows.
+    linux = type_check_commands(["os-host", "door"], {}, {}, {"door"}, "i686-unknown-linux-gnu", "single", root)
+    expect("a check of the other family states its warnings where that family reads them",
+           all("target.'cfg(unix)'.rustflags = ['-D', 'warnings']" in cmd and TYPE_CHECK_CONFIG not in cmd
+               and unbuilt_config("i686-unknown-linux-gnu", links) in cmd for _, cmd, _ in linux for _, links in UNBUILT_LINKS))
+    platforms = {"platforms": [{"id": "linux-x86-glibc", "triple": "i686-unknown-linux-gnu"}]}
+    expect("the shipped library is checked for the platform's own triple",
+           shipped_target(platforms, "linux-x86-glibc") == "i686-unknown-linux-gnu")
+    try:
+        shipped_target(platforms, "linux-x86")
+        expect("a platform with no row is refused", False)
+    except Refusal:
+        pass
+    expect("the shipped library is the multi-threaded one", SHIPPED_PROFILE in RELEASE_PROFILES
+           and SHIPPED_PROFILE in THREAD_ARMS.values())
     split = type_check_commands(["os-host", "door"], {"WZ_POLICY_A": "on"}, {"WZ_LIMIT_Y": "4"}, {"door"},
                                 "x86_64-pc-windows-msvc", "split", root)
     expect("the split form checks the core and the additional library in each build",
@@ -14060,6 +14102,8 @@ def main(argv: list[str]) -> int:
             return type_check(names, arches, forms)
         if len(argv) == 2 and argv[1] == "--type-check-release":
             return type_check(*release_type_checks())
+        if len(argv) == 3 and argv[1] == "--type-check-shipped":
+            return type_check([SHIPPED_PROFILE], [], list(RELEASE_FORMS), argv[2])
         if len(argv) in (2, 4) and argv[1] == "--dll-check-release" and argv[2:3] in ([], [PLANS_OPTION]):
             return dll_check(*release_dll_checks(), pathlib.Path(argv[3]).resolve() if len(argv) == 4 else None)
         if len(argv) >= 3 and argv[1] == "--dll-repro":
