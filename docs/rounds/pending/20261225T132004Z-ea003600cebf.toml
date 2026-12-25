@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A red of the instruction counts judged after a landing named the cell, the rise and the subject of one of the landing's many commits, so whoever owed it read the whole landing. The unit now prints what the cell's functions moved by, the twenty largest first, and names the landing by the commit submitted and the first sentence of the round it carried.
+'''
+changes = '''
+- opcount_waits.py --functions writes the instructions of an operation in each function, outside its waits, from the callgrind files it already reads; they add up to the figure the ratchet holds. pico-compare.sh leaves them as functions.tsv beside waits.tsv.
+- perf_landings.py prints for each cell that rose the two libraries' figures of its twenty largest moves and the sum of the others, above the unit's last line.
+- perf_landings.py names a landing by its commit, its item's commit and its round's first sentence; one with no round by its own commit's subject.
+'''
+verification = '''
+- opcount_waits.py --selftest passes, 11 arms, one that the functions add up to the figure outside the waits.
+- perf_landings.py --selftest passes, 150 arms, with a cell that rose, moves up and down past the twenty, a run that left no functions and a landing with and without a round.
+- The landing preflight of the tip alone refuses nothing. No pair was run with it: the first is the next turn whose library changed.
+'''
+carry = '''
+- The branch of a landing's item is not in the unit's lines, since no name of it is in main's history; the queue's status is to say it.
+'''
