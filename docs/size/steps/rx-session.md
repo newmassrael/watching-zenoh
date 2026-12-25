@@ -1429,7 +1429,7 @@ threads for a put and a deletion in turn; one of one encoding, 26 over what the 
 plain ones, 39 more with threads. A record that turns the kept Push is compared twice and copied into its room, which a
 stretch of one gets nothing back for.
 
-**S2, nothing of a body is kept** (`rxs-S2`), not measured yet:
+**S2, nothing of a body is kept** (`rxs-S2`):
 
 | part | what it is |
 |---|---|
@@ -1441,6 +1441,31 @@ stretch of one gets nothing back for.
 
 So a stretch of one pays one compare whatever its body says. Asking first whether a second record follows would add its own
 cost to each of them.
+
+The step of a stretch is a type of its own (`FrameStretch`, `SampleStretch`), laid always in the one loop a stretch is made
+for, a C callback's; every other form of a callback asks for it by one body out of line (`next_apart`). As a closure asked
+for at five places it was laid in or called as the compiler weighed it: this step's first form (`042ece90fe1`) had it called
+with threads and laid in with one, 969 instructions of sixteen plain ones, and that batch took 7,254. The bytes the next
+record is compared with are handed by value where they change, so none is read from memory again for each record.
+
+**Measured** (d9, instructions a receive, the receive buffer's step `c6f2f601319` to this one on it, `c159ebfe967`; the
+reference's figure where it has one):
+
+| receive | one, threads | sixteen, threads | one, one thread | sixteen, one thread |
+|---|---|---|---|---|
+| plain | 3,498 to 3,450 | 6,793 to 6,760 (20,641) | 3,025 to 2,977 | 6,901 to 6,346 (18,743) |
+| of one encoding | 3,468 to 3,455 (3,792) | 8,946 to 8,933 (22,017) | 3,021 to 2,995 (4,375) | 9,054 to 8,518 (20,080) |
+| an encoding of eight in turn | 3,956 to 3,619 (3,796) | 15,251 to 13,723 (22,081) | 3,502 to 3,159 (4,379) | 15,599 to 13,278 (20,144) |
+| a put and a deletion in turn | 3,449 to 3,224 (4,358) | 7,547 to 7,164 (30,569) | 2,995 to 2,768 (4,853) | 7,860 to 6,733 (27,728) |
+| with a source | 3,533 to 3,515 (5,037) | 10,165 to 10,222 (41,937) | 3,086 to 3,062 (5,628) | 10,228 to 9,814 (40,128) |
+| a source here and gone | 3,622 to 3,399 | 10,385 to 10,038 | 3,168 to 2,943 | 10,698 to 9,607 |
+
+What S1 owed on instructions is paid. **Owed** by this one: sixteen with a source take 57 more with threads, and sixteen
+deletions with one 62, in `read_body`; why is not read yet.
+
+**First-level misses**, twenty link orders, 95 %, twenty receives: nine fewer than the reference, six not told apart, five
+more by 8 to 11: one of an encoding, of a publisher's encoding and with a time in one thread, sixteen of an encoding of either
+with threads. They are code, and of the functions every receive runs: a turn's code ends about where the first level does.
 
 ## 3. Axis 1: the read of the link
 
