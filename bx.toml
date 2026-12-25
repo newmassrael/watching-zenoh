@@ -1723,6 +1723,7 @@ inputs = [
     "scripts/lib/capi_c_wz_door_header.py",
     "scripts/lib/capi_headers.py",
     "scripts/lib/capi_library_build.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/drop_in_header_gate.py",
     "scripts/lib/elf_facts.py",
     "scripts/lib/gate_reason_claims.py",
@@ -1928,7 +1929,7 @@ inputs = [
     "scripts/lib/size_register_gate.py",
     "scripts/lib/size_image.py",
     "scripts/lib/pinned_cc.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
     "scripts/lib/tool_budgets.toml",
 ]
@@ -1956,7 +1957,7 @@ inputs = [
     "scripts/lib/row_table.py",
     "scripts/lib/opcount_ratchet.py",
     "scripts/host-bench/opcount_agree.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
     "scripts/lib/tool_budgets.toml",
 ]
@@ -1975,7 +1976,7 @@ inputs = [
     "deploy/counts/**",
     "scripts/lib/held_counts.py",
     "scripts/lib/tree_counts.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
     "scripts/lib/tool_budgets.toml",
 ]
@@ -1995,7 +1996,7 @@ inputs = [
     "deploy/hosted-read/**",
     "scripts/lib/hosted_artifacts.py",
     "scripts/lib/row_table.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
     "scripts/lib/tool_budgets.toml",
 ]
@@ -2024,7 +2025,7 @@ inputs = [
     "scripts/lib/size_register_gate.py",
     "scripts/lib/size_image.py",
     "scripts/lib/pinned_cc.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
     "scripts/lib/tool_budgets.toml",
 ]
@@ -2090,6 +2091,7 @@ inputs = [
     "scripts/lib/capi_library_build.py",
     "scripts/lib/census_shard_plan.py",
     "scripts/lib/changed_gate_selftests.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/elf_facts.py",
     "scripts/lib/ensure_zenohd_at_pin.py",
     "scripts/lib/gate_reason_claims.py",
@@ -2355,13 +2357,14 @@ inputs = [
     "deploy/zephyr-pico-compare/rust/Cargo.lock",
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
     "examples/pinned-library/Cargo.lock",
+    "scripts/lib/bx_patterns.py",
     "scripts/lib/cargo_locks.py",
-    "scripts/lib/derived_merge.py",
-    "scripts/lib/git_tree.py",
+    "scripts/lib/decl_toml.py",
+    "scripts/lib/lock_resolve.py",
+    "scripts/lib/own_scratch.py",
     "scripts/lib/pinning_layout.py",
     "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/wz_config.py",
 ]
 outputs = [
     "conformance/differential-coop/Cargo.lock",
@@ -2411,13 +2414,14 @@ inputs = [
     "vendor/sce/rust-toolchain.toml",
     "xtask/Cargo.toml",
     "xtask/Cargo.lock",
+    "scripts/lib/bx_patterns.py",
     "scripts/lib/cargo_locks.py",
-    "scripts/lib/derived_merge.py",
-    "scripts/lib/git_tree.py",
+    "scripts/lib/decl_toml.py",
+    "scripts/lib/lock_resolve.py",
+    "scripts/lib/own_scratch.py",
     "scripts/lib/pinning_layout.py",
     "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/wz_config.py",
 ]
 outputs = ["xtask/Cargo.lock"]
 cache = true

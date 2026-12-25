@@ -2443,7 +2443,7 @@ def cmd_macros() -> int:
 # brings no finding.
 MACRO_READS = ("configs", ":(glob)deploy/Kconfig*", "deploy/wz-config.toml",
                "crates/wz-capi-pico/Cargo.toml", "docs/abi",
-               "scripts/lib/wz_config.py", "scripts/lib/pico_windows_package.py")
+               "scripts/lib/decl_toml.py", "scripts/lib/wz_config.py", "scripts/lib/pico_windows_package.py")
 # The files of a commit --macros runs on: those the resolution of a profile and the reading of a
 # record open, and the modules that make them. A file it lacks ends --macros without a finding,
 # which says it did not judge and is no pass; the process arms of the selftest run it on exactly this.

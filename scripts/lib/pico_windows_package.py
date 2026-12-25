@@ -958,7 +958,7 @@ MSVC_DEFAULT_TOOLSET = ("VC", "Auxiliary", "Build", "Microsoft.VCToolsVersion.de
 # built from a commit where one of them differs from this tree would be paired with another build of
 # pico than its own.
 DERIVATION_INPUTS = ("deploy/wz-config.toml", "crates/wz-capi-pico/Cargo.toml", "vendor/zenoh-pico",
-                     "scripts/lib/wz_config.py")
+                     "scripts/lib/decl_toml.py", "scripts/lib/wz_config.py")
 # A PE section's characteristics (the image format's section flags): stored nowhere in the file,
 # written at run time, and dropped once the image is loaded.
 SCN_CNT_UNINITIALIZED_DATA = 0x00000080
