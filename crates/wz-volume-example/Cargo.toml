@@ -50,5 +50,8 @@ wz-volume-abi = { path = "../wz-volume-abi" }
 [build-dependencies]
 wz-cdylib-build = { path = "../wz-cdylib-build" }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

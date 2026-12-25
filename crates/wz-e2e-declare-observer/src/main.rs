@@ -4,6 +4,9 @@
 //! Sees a foreign zenoh-pico `z_sub` declare its subscriber: a declaration watch on the peers'
 //! subscribers, which logs each as it is declared and sends nothing.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::io;
 use std::process::ExitCode;
 

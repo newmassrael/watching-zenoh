@@ -50,6 +50,9 @@
     feature = "declare-subscriber",
     feature = "codec-response-final"
 ))]
+
+use wz_test_panics as _;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};

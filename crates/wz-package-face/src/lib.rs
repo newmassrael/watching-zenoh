@@ -16,6 +16,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::cmp::Ordering;
 
 /// The major of this face. A package's crate written against another major is refused.

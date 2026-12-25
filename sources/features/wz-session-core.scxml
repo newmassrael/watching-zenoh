@@ -203,6 +203,7 @@
   <sce:feature name="query-target" requires="query-get"/>
   <sce:feature name="query-timeout" requires="query-get"/>
   <sce:feature name="query-value"/>
+  <sce:feature name="quic-tuning-keys"/>
   <sce:feature name="reassembly" requires="codec-frame"/>
   <sce:feature name="replay-cache"/>
   <sce:feature name="reply-egress-gate" requires="alloc"/>

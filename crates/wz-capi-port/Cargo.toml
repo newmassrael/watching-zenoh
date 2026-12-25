@@ -184,6 +184,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "keyexpr-wildcard-single",
     "keyexpr-wildcard-double",
 ] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # What each feature that no upstream has is for (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]

@@ -294,8 +294,7 @@ fn rust(corpus: &Corpus, krate: &str) -> Vec<(String, String)> {
     for sub in ["src", "tests", "benches", "examples"] {
         let prefix = format!("crates/{krate}/{sub}/");
         let mut paths: Vec<&str> = corpus
-            .files()
-            .iter()
+            .files_in(&[format!("{prefix}**/*.rs")])
             .map(|file| file.path())
             .filter(|path| path.starts_with(&prefix) && path.ends_with(".rs"))
             .collect();

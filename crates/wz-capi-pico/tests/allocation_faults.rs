@@ -44,6 +44,8 @@
 //! no-heap measurement (`no_heap_after_open.rs`) shares; the allocator is installed below as this
 //! executable's own (`#[global_allocator]`), which is why the file is an executable of its own.
 
+use wz_test_panics as _;
+
 use std::fmt::Write as _;
 use std::io::Read;
 use std::process::{Command, ExitStatus, Stdio};

@@ -1,0 +1,11 @@
+title = "the report of a session's memory reads its limits where they lie"
+design = "docs/size/steps/one-session-config.md"
+section = "5"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# Step 2 of 2 of section 5: 720 bytes of the engine's row the open no longer writes.
+estimate = [0, 0]
+deletes = ["HeldMemory"]
+after = ["cfg-L1"]

@@ -25,6 +25,7 @@ use wz_codecs::whatami::WhatAmI;
 
 use crate::limits::SessionLimits;
 use crate::policy::{SessionPolicy, SnResolution};
+use crate::session_settings::SettingsHold;
 use crate::signing_key::SigningKey;
 
 pub use crate::session_zid::{SessionZid, ZidError, ZID_MAX};
@@ -178,8 +179,14 @@ pub fn cookie_bytes<const N: usize>(src: [u8; N]) -> SessionBytes<COOKIE_MAX> {
 /// version is set to `zenoh_protocol::VERSION` and no builder method moves it.
 /// A field here let tests announce a version no zenoh speaks, and once an
 /// acceptor refuses a foreign version that is a node that cannot be dialled.
+///
+/// # Its settings
+///
+/// The policies and the limits are values where a caller makes the bundle, and what the session's
+/// runtime holds them by where a link's kernel keeps it ([`KernelInit`]): a link lent its
+/// session's reads them where the session has them.
 #[derive(Debug, Clone)]
-pub struct SessionInitParams {
+pub struct SessionInitParams<P = SessionPolicy, M = SessionLimits> {
     /// This node's role (Router / Peer / Client). The handshake encoder
     /// projects it to the 2-bit INIT / OPEN cbyte wire form via
     /// [`WhatAmI::to_wire`] (`_z_whatami_to_uint8`, transport.c:31-37) at
@@ -265,14 +272,26 @@ pub struct SessionInitParams {
     /// here and never from the build. It rides here for the reason [`Self::tx_queue`] does; the
     /// queue's own policy values ([`TxQueueConf::of_snapshot`]) are derived from the same
     /// snapshot by the creator.
-    pub policy: SessionPolicy,
+    pub policy: P,
     /// The value of every limit this session's tables are held to: the snapshot its creator
     /// resolved for it, starting from [`SessionLimits::defaults`]. A table of the session reads its
     /// bound here and never from the build. It rides here for the reason [`Self::tx_queue`] does.
     /// Where the build allows each limit one value the snapshot holds no byte, and a field of no
     /// size adds no padding to the bundle: its alignment is a `usize`'s, under the `u64` fields'.
-    pub limits: SessionLimits,
+    pub limits: M,
 }
+
+/// The bundle as the kernel of a link of a runtime `R` keeps it, its settings held as `R` holds
+/// them ([`SettingsHold`]).
+pub type KernelInit<R> = SessionInitParams<
+    <<R as crate::link::SessionRuntime>::Settings as SettingsHold>::Policy,
+    <<R as crate::link::SessionRuntime>::Settings as SettingsHold>::Limits,
+>;
+
+/// The bundle of a link that reads its session's settings where the session keeps them
+/// ([`LentSettings`](crate::session_settings::LentSettings)).
+pub type LentInitParams =
+    SessionInitParams<crate::session_settings::LentPolicy, crate::session_settings::LentLimits>;
 
 /// Upstream's default `transport/link/rx/max_message_size`, 1 GiB
 /// (`commons/zenoh-config/src/defaults.rs` @ `max_message_size: 2_usize.pow(30),`).
@@ -1030,7 +1049,50 @@ impl From<SigningKey> for CookieKey {
     }
 }
 
+#[cfg(feature = "session-unicast")]
 impl SessionInitParams {
+    /// The bundle with its settings held as `H` holds them.
+    pub(crate) fn held_by<H: crate::session_settings::SettingsOwned>(
+        self,
+    ) -> SessionInitParams<H::Policy, H::Limits> {
+        let Self {
+            whatami,
+            zid,
+            seq_num_res,
+            req_id_res,
+            batch_size,
+            lease_ms,
+            keep_alive,
+            initial_sn,
+            cookie,
+            cookie_signing_key,
+            region,
+            tx_queue,
+            link_rx,
+            policy,
+            limits,
+        } = self;
+        SessionInitParams {
+            whatami,
+            zid,
+            seq_num_res,
+            req_id_res,
+            batch_size,
+            lease_ms,
+            keep_alive,
+            initial_sn,
+            cookie,
+            cookie_signing_key,
+            region,
+            tx_queue,
+            link_rx,
+            policy: H::policy(policy),
+            limits: H::limits(limits),
+        }
+    }
+}
+
+impl<P: core::borrow::Borrow<SessionPolicy>, M> SessionInitParams<P, M> {
     /// Whether a session opened with these parameters owes its peer a Close carrying EXPIRED
     /// when it lets go of a link it can still write to (its own lease ran out, a send failed, the
     /// peer's stream ended), as its `loss-close` policy states: a client's session under
@@ -1040,13 +1102,15 @@ impl SessionInitParams {
     /// written whatever this says.
     pub fn loss_tells_peer(&self) -> bool {
         use crate::policy::LossClose;
-        match self.policy.loss_close() {
+        match self.policy.borrow().loss_close() {
             LossClose::ClientSessions => self.whatami == WhatAmI::Client,
             LossClose::EverySession => true,
             LossClose::Never => false,
         }
     }
+}
 
+impl<P, M> SessionInitParams<P, M> {
     /// R311kj — the EFFECTIVE advertised batch budget: `0` is wz's
     /// internal "unset" sentinel and must never reach the wire — a
     /// zenoh-pico peer adopts a literal 0 verbatim
