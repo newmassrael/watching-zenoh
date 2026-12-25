@@ -1920,3 +1920,172 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
         );
     });
 }
+
+/// The links a node that gossip names is given: one for each pair of priority band and
+/// reliability among the locators it declares, in their order, as upstream connects to a node it
+/// was told of (`zenoh/src/net/runtime/orchestrator.rs` @ `l.priorities == priorities`). The rig is
+/// a hub, a node B that dials it and listens on the ports a test states, and a session C that
+/// dials the hub after, listens on nothing, and is told of B by the hub's list.
+#[cfg(all(feature = "gossip", feature = "session-extqos"))]
+mod told_of {
+    use super::*;
+    use wz_router_core::gossip::GossipPolicy;
+
+    use crate::GossipAsk;
+
+    /// The host C dials from.
+    const ASKER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
+
+    /// What a session holds to one peer at most, `None` for one that runs no multilink extension.
+    fn links(most: Option<usize>) -> crate::tests::Stated {
+        most.map_or_else(client_config, holding)
+    }
+
+    /// The peer `id` on `host`, holding up to `most` links to a peer, listening on `listens` and
+    /// dialling `dials`, with the address of each port it is bound to.
+    fn node(
+        sim: &Sim,
+        host: IpAddr,
+        id: u8,
+        most: Option<usize>,
+        listens: Vec<String>,
+        dials: &[String],
+    ) -> (HandedSession, Vec<SocketAddr>) {
+        let engine = sim.open_ip_on(
+            host,
+            links(most)
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(id),
+                    transport_mode: Some(crate::SessionTransport::Qos),
+                    gossip: Some(GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
+                    dial_set: crate::DialSet::Every,
+                    ..config
+                })
+                .listen(listens)
+                .dial(dials.to_vec()),
+        );
+        let bound = crate::tests::listened(&engine)
+            .iter()
+            .map(|at| {
+                at.trim_start_matches("tcp/")
+                    .parse()
+                    .expect("a stream port")
+            })
+            .collect();
+        (sim.hand(engine), bound)
+    }
+
+    /// The hub, B listening on one port for each of `stated`, the text of each port's endpoint
+    /// after its address, and C, B and C holding up to `most` links to a peer, at rest: B, C and
+    /// where B's ports are.
+    fn told(
+        sim: &Sim,
+        stated: &[&str],
+        (most_b, most_c): (Option<usize>, Option<usize>),
+        c_dials: impl FnOnce(&[SocketAddr]) -> Vec<String>,
+    ) -> ([HandedSession; 3], Vec<SocketAddr>) {
+        let at = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+        let (hub, hub_at) = node(sim, at(2), 0xa1, None, vec!["tcp/10.0.0.2:0".into()], &[]);
+        let hub_at = format!("tcp/{}", hub_at[0]);
+        let listens = stated
+            .iter()
+            .map(|stated| format!("tcp/{}:0{stated}", at(3)))
+            .collect();
+        let dials = std::slice::from_ref(&hub_at);
+        let (b, ports) = node(sim, at(3), 0xb2, most_b, listens, dials);
+        sim.turns_until("B to hold the hub", || b.faces_up() == 1);
+        let mut dials = vec![hub_at.clone()];
+        dials.extend(c_dials(&ports));
+        let (c, _) = node(sim, ASKER, 0xc3, most_c, Vec::new(), &dials);
+        sim.turns_until("C to hold the hub and B", || {
+            c.faces_up() == 2 && b.faces_up() == 2
+        });
+        sim.turns_to_rest();
+        ([hub, b, c], ports)
+    }
+
+    /// How many times C dialled each of `ports`.
+    fn made(sim: &Sim, ports: &[SocketAddr]) -> Vec<usize> {
+        ports
+            .iter()
+            .map(|at| sim.dialled(ASKER, *at).made)
+            .collect()
+    }
+
+    /// Each port of B's that declares a pair no port before it does is given a link, whatever its
+    /// address, and every link is of the one face each end holds to the other. The CONTROL is a
+    /// session that holds one link to a peer, which dials the first alone. Turned red by a node
+    /// dialled at the first of its locators alone, by a link for each locator, or by a pair read
+    /// off the band alone.
+    #[test]
+    fn each_band_a_node_told_of_declares_is_given_a_link() {
+        let several = (Some(4), Some(4));
+        for (stated, most, dialled) in [
+            (&[""][..], several, &[1][..]),
+            (&["", ""], several, &[1, 0]),
+            (&["?prio=1-3", "?prio=1-3"], several, &[1, 0]),
+            (&["?prio=0-3", "?prio=4-7"], several, &[1, 1]),
+            (&["", "?prio=4-7", "?prio=5"], several, &[1, 1, 1]),
+            (&["", "?rel=1", "?rel=0"], several, &[1, 0, 1]),
+            (&["?prio=0-3", "?prio=4-7"], (None, None), &[1, 0]),
+            (&["?prio=0-3", "?prio=4-7"], (None, Some(4)), &[1, 0]),
+        ] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let ([_hub, b, c], ports) = told(&sim, stated, most, |_| Vec::new());
+                assert_eq!(made(&sim, &ports), dialled, "{stated:?} held {most:?}");
+                let joined = dialled.iter().sum::<usize>() - 1;
+                assert_eq!((b.joined_links(), c.joined_links()), (joined, joined));
+                assert_eq!((b.faces_up(), c.faces_up()), (2, 2), "{stated:?}");
+            });
+        }
+    }
+
+    /// The session that dials counts no link against its own `max_links`, the one that is dialled
+    /// refuses each link past its own, and a refused pair is dialled no more while the node is
+    /// held, however often gossip names it: here as a fourth node joins the hub. As upstream, whose
+    /// connect asks no count and whose transport counts the links it took alone
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `if let TransportLinkUnicastDirection::Inbound = link.inner_config().direction {`), and which
+    /// connects to no node it holds a transport to (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `if !has_unicast && !has_multicast {`). Turned red by a walk that stops at the dialling end's
+    /// count, or by one begun again for a node held.
+    #[test]
+    fn the_end_that_takes_the_links_counts_them() {
+        let stated = ["?prio=0-1", "?prio=2-4", "?prio=5-7"];
+        for (most, joined) in [((4, 2), 2), ((2, 4), 1)] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let most = (Some(most.0), Some(most.1));
+                let ([hub, b, c], ports) = told(&sim, &stated, most, |_| Vec::new());
+                assert_eq!(made(&sim, &ports), [1, 1, 1], "each pair is dialled");
+                assert_eq!((b.joined_links(), c.joined_links()), (joined, joined));
+                let hub_at = crate::tests::listened(&hub);
+                let late = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+                let (d, _) = node(&sim, late, 0xd4, None, Vec::new(), &hub_at);
+                sim.turns_until("the hub to hold D", || hub.faces_up() == 3);
+                sim.turns_to_rest();
+                assert_eq!(d.faces_up(), 2, "CONTROL: gossip named B to D");
+                assert_eq!(made(&sim, &ports), [1, 1, 1], "a refused pair is not again");
+                assert_eq!((b.joined_links(), c.joined_links()), (joined, joined));
+            });
+        }
+    }
+
+    /// A locator one of the session's own endpoints names is that endpoint's to dial, and the
+    /// node's other locators are dialled beside it: B's second port is C's own endpoint, so it is
+    /// dialled once. Turned red by a walk that dials the session's endpoints too.
+    #[test]
+    fn a_locator_the_session_dials_itself_is_left_out_of_the_walk() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let stated = ["?prio=0-3", "?prio=4-7"];
+            let ([_hub, b, c], ports) = told(&sim, &stated, (Some(4), Some(4)), |ports| {
+                vec![format!("tcp/{}{}", ports[1], stated[1])]
+            });
+            assert_eq!(made(&sim, &ports)[1], 1, "the session's own dial alone");
+            assert_eq!((b.faces_up(), c.faces_up()), (2, 2));
+        });
+    }
+}

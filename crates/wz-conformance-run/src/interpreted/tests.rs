@@ -51,6 +51,8 @@ faults! {
     AnswersOtherId,
     /// It answers one reply twice.
     AnswersTwice,
+    /// It answers a Request that reaches none of its queryables before it ends it.
+    AnswersUnmatched,
     /// It sends its Close before the last put it was given.
     ClosesFirst,
     /// Its Close is of another reason than generic.
@@ -67,6 +69,10 @@ faults! {
     DeclaresUnmatched,
     /// Its InitSyn is of a peer.
     DialsAsPeer,
+    /// It indicates no reply that is an error.
+    DropsErrors,
+    /// It drops a Fragment marked as the first of its message where one before it is missing.
+    DropsFirstAfterGap,
     /// It drops what it had of a message at its last Fragment.
     DropsFragments,
     /// It ends a Request before it answers it.
@@ -79,6 +85,10 @@ faults! {
     EndsTwice,
     /// It answers a Close with none, which it need not.
     EndsUnsaid,
+    /// It indicates a reply that is an error as one that is a sample.
+    GivesErrorAsSample,
+    /// It gives every reply and every end to the first of its gets that has not ended.
+    GivesFirstGet,
     /// Its cookie is the one a test case holds for another.
     GivesHeldCookie,
     /// It gives the messages of a Frame from the last to the first.
@@ -89,6 +99,8 @@ faults! {
     GivesNothing,
     /// It indicates one sample, or one reply, twice.
     GivesTwice,
+    /// It indicates a query that none of its queryables matches.
+    GivesUnmatched,
     /// It ends the session over rejoined bytes that are no message, and does nothing a marker of a
     /// Fragment asks.
     IgnoresMarkers,
@@ -152,8 +164,10 @@ faults! {
     PriorityPassesResolution,
     /// It refuses an optional extension it does not know.
     RefusesOptional,
-    /// It gives every subscriber the id of its first.
+    /// It gives every entity the id of its first.
     RepeatsId,
+    /// It gives every Request the id of its first.
+    RepeatsRequestId,
     /// It sends a Push back on the face it came from.
     RoutesBack,
     /// It sends a Push on to a face that declared nothing the Push matches.
@@ -188,6 +202,8 @@ faults! {
     TakesFirstWrite,
     /// It takes what it had of a message its peer gave up.
     TakesGivenUp,
+    /// It gives a reply that comes after the end of its get.
+    TakesLateReply,
     /// It steps over a mandatory extension it does not know.
     TakesMandatory,
     /// It takes an OpenSyn of another cookie than its InitAck's.
@@ -196,17 +212,17 @@ faults! {
     TakesRepeated,
     /// It opens over an InitAck wider than its InitSyn.
     TakesWider,
-    /// It undeclares every subscriber it has.
+    /// It undeclares every entity it has.
     UndeclaresAll,
-    /// It names an undeclared subscriber by no key expression, which it need not.
+    /// It names an undeclared entity by no key expression, which it need not.
     UndeclaresById,
-    /// It names an undeclared subscriber by the key expression that names no key.
+    /// It names an undeclared entity by the key expression that names no key.
     UndeclaresEmptyKey,
-    /// It undeclares another subscriber than its user did.
+    /// It undeclares another entity than its user did.
     UndeclaresOther,
-    /// It undeclares a subscriber with the key expression of another.
+    /// It undeclares an entity with the key expression of another.
     UndeclaresOtherKey,
-    /// It undeclares a subscriber and does not say so.
+    /// It undeclares an entity and does not say so.
     UndeclaresUnsaid,
     /// Its Fragments are larger than its peer takes.
     WidensFragments,
@@ -225,8 +241,8 @@ struct Implementation {
     handle: u8,
     /// Whether it listens, and the lower tester opens the session.
     listens: bool,
-    /// Its subscribers.
-    subscribers: Vec<Subscriber>,
+    /// Its subscribers, queryables and tokens.
+    entities: Vec<Entity>,
     /// The key expression of each subscriber it made before its peer opened the session.
     before: Vec<String>,
     /// The sequence number of the last Frame or Fragment it sent.
@@ -237,6 +253,8 @@ struct Implementation {
     declared: Option<(u8, String)>,
     /// The id of the Request of each query it indicated, after the handle of the query.
     queries: Vec<(u8, u8)>,
+    /// Its gets, in the order it made them.
+    gets: Vec<Get>,
     /// The sequence number of the last Frame or Fragment it took on each channel, the best-effort
     /// one and the reliable one.
     taken: [u8; 2],
@@ -250,12 +268,26 @@ struct Implementation {
     closed: bool,
 }
 
-/// A subscriber of the made implementation.
-struct Subscriber {
+/// A subscriber, a queryable or a token of the made implementation.
+struct Entity {
     handle: u8,
+    /// The id of its declaration's kind, after which comes that of its undeclaration.
+    kind: u8,
     /// The id it declared it under.
     id: u8,
     key: String,
+}
+
+const SUBSCRIBER: u8 = 0x02;
+const QUERYABLE: u8 = 0x04;
+const TOKEN: u8 = 0x06;
+
+/// A get of the made implementation.
+struct Get {
+    handle: u8,
+    /// The first of the two bytes of its Request's id.
+    id: u8,
+    ended: bool,
 }
 
 const ZID: [u8; 4] = [1, 2, 3, 4];
@@ -496,7 +528,9 @@ impl Implementation {
             _ => channel,
         };
         let held = &mut self.fragments[channel];
-        if !follows && !held.is_empty() && self.fault != Fault::JoinsOverGap {
+        let starts = marker == Some(FIRST) && self.fault != Fault::IgnoresMarkers;
+        let judged = !starts || self.fault == Fault::DropsFirstAfterGap;
+        if !follows && !held.is_empty() && judged && self.fault != Fault::JoinsOverGap {
             return held.clear();
         }
         match marker {
@@ -564,9 +598,9 @@ impl Implementation {
         let (keyexpr, of) = (text("keyexpr"), text("payload"));
         let (subscriber, kind) = (text("subscriber"), text("sample_kind"));
         let matching: Vec<u8> = self
-            .subscribers
+            .entities
             .iter()
-            .filter(|of| self.matches(&of.key, key))
+            .filter(|of| of.kind == SUBSCRIBER && self.matches(&of.key, key))
             .map(|of| of.handle)
             .collect();
         let key = text(key);
@@ -643,27 +677,22 @@ impl Implementation {
             }
         } else if holds("SUBSCRIBER_DECLARE") {
             let keyexpr = after("keyexpr").map(read_text).unwrap();
-            let made = self.makes(now, number);
-            let id = match self.fault {
-                Fault::RepeatsId => 1,
-                _ => u8::try_from(self.subscribers.len()).unwrap() + 1,
-            };
-            if self.listens {
-                self.before.push(keyexpr.clone());
-            } else if made && self.fault != Fault::SendsNothing {
-                let (flags, key) = self.names(now, &keyexpr);
-                self.frames(now, &[&[0x1e, 0x02 | flags, id], &key[..]].concat());
-            }
-            self.subscribers.push(Subscriber {
-                handle: self.handle,
-                id,
-                key: keyexpr,
-            });
+            self.declares(now, number, SUBSCRIBER, keyexpr);
+        } else if holds("QUERYABLE_DECLARE") {
+            let keyexpr = after("keyexpr").map(read_text).unwrap();
+            self.declares(now, number, QUERYABLE, keyexpr);
+        } else if holds("TOKEN_DECLARE") {
+            let keyexpr = after("keyexpr").map(read_text).unwrap();
+            self.declares(now, number, TOKEN, keyexpr);
         } else if holds("SUBSCRIBER_UNDECLARE") {
             self.undeclares(after("subscriber").unwrap()[0], now);
             self.confirms(now, number, 0);
-        } else if holds("QUERYABLE_DECLARE") {
-            self.makes(now, number);
+        } else if holds("QUERYABLE_UNDECLARE") {
+            self.undeclares(after("queryable").unwrap()[0], now);
+            self.confirms(now, number, 0);
+        } else if holds("TOKEN_UNDECLARE") {
+            self.undeclares(after("token").unwrap()[0], now);
+            self.confirms(now, number, 0);
         } else if holds("PUBLISHER_DECLARE") {
             if self.makes(now, number) {
                 // Its Interest, current and future, in the subscribers on the key expression.
@@ -716,20 +745,23 @@ impl Implementation {
         } else if holds("QUERY_END") {
             self.confirms(now, number, 0);
             let request = self.request_of(after("query").unwrap()[0]);
-            let ends = match (self.fault, request) {
-                (Fault::NeverEnds | Fault::EndsFirst, 5) => 0,
-                (Fault::EndsTwice, 5) => 2,
-                _ => 1,
-            };
-            for _ in 0..ends {
-                self.frames(now, &[0x1a, request]);
-            }
+            self.ends_request(now, request);
         } else if holds("GET") {
             let selector = after("selector").map(read_text).unwrap();
             if self.makes(now, number) && self.fault != Fault::SendsNothing {
                 let (flags, key) = self.names(now, &selector);
-                // An id of two bytes: 300.
-                let head = [0x1c | flags, 0xac, 0x02];
+                // Ids of two bytes, from 300 on.
+                let after = match self.fault {
+                    Fault::RepeatsRequestId => 0,
+                    _ => u8::try_from(self.gets.len()).unwrap(),
+                };
+                let id = 0xac + after;
+                self.gets.push(Get {
+                    handle: self.handle,
+                    id,
+                    ended: false,
+                });
+                let head = [0x1c | flags, id, 0x02];
                 self.frames(now, &[&head[..], &key, &[0x03]].concat());
             }
         } else if holds("reset") {
@@ -737,34 +769,60 @@ impl Implementation {
         }
     }
 
-    /// Undeclares the subscriber of the handle `handle`.
+    /// Declares an entity of the kind `kind` on `keyexpr`, which the command `number` asked for.
+    fn declares(&mut self, now: Instant, number: u8, kind: u8, keyexpr: String) {
+        let made = self.makes(now, number);
+        let id = match self.fault {
+            Fault::RepeatsId => 1,
+            _ => u8::try_from(self.entities.len()).unwrap() + 1,
+        };
+        if self.listens {
+            self.before.push(keyexpr.clone());
+        } else if made && self.fault != Fault::SendsNothing {
+            let (flags, key) = self.names(now, &keyexpr);
+            self.frames(now, &[&[0x1e, kind | flags, id], &key[..]].concat());
+        }
+        self.entities.push(Entity {
+            handle: self.handle,
+            kind,
+            id,
+            key: keyexpr,
+        });
+    }
+
+    /// Undeclares the entity of the handle `handle`.
     fn undeclares(&mut self, handle: u8, now: Instant) {
-        let its = |of: &Subscriber| of.handle == handle;
-        let at = self.subscribers.iter().position(its).expect("a subscriber");
-        let other = self.subscribers.iter().find(|of| !its(of));
-        let (its_id, its_key) = (self.subscribers[at].id, &self.subscribers[at].key);
+        let its = |of: &Entity| of.handle == handle;
+        let at = self.entities.iter().position(its).expect("an entity");
+        let other = self.entities.iter().find(|of| !its(of));
+        let (its_id, its_key) = (self.entities[at].id, &self.entities[at].key);
         let (id, key) = match (self.fault, other) {
             (Fault::UndeclaresOther, Some(other)) => (other.id, its_key),
             (Fault::UndeclaresOtherKey, Some(other)) => (its_id, &other.key),
             _ => (its_id, its_key),
         };
+        let undoes = self.entities[at].kind + 1;
         // The wire expression extension, whose body is the flag N, no scope and the text.
         let length = u8::try_from(key.len()).unwrap() + 2;
-        let keyed = [&[0x1e, 0x83, id, 0x5f, length, 0x01, 0], key.as_bytes()].concat();
-        let ids: Vec<u8> = self.subscribers.iter().map(|of| of.id).collect();
+        let keyed = [
+            &[0x1e, 0x80 | undoes, id, 0x5f, length, 0x01, 0],
+            key.as_bytes(),
+        ]
+        .concat();
+        let ids: Vec<u8> = self.entities.iter().map(|of| of.id).collect();
         if self.fault != Fault::KeepsUndeclared {
-            self.subscribers.remove(at);
+            self.entities.remove(at);
         }
         match self.fault {
             Fault::UndeclaresUnsaid => {}
-            Fault::UndeclaresById => self.frames(now, &[0x1e, 0x03, id]),
+            Fault::UndeclaresById => self.frames(now, &[0x1e, undoes, id]),
             // The flag M, no scope and no text.
             Fault::UndeclaresEmptyKey => {
-                self.frames(now, &[0x1e, 0x83, id, 0x5f, 0x02, 0x02, 0]);
+                self.frames(now, &[0x1e, 0x80 | undoes, id, 0x5f, 0x02, 0x02, 0]);
             }
             Fault::UndeclaresAll => {
                 for id in ids {
-                    self.frames(now, &[0x1e, 0x03, id]);
+                    self.frames(now, &[0x1e, undoes, id]);
                 }
             }
             _ => self.frames(now, &keyed),
@@ -787,6 +845,75 @@ impl Implementation {
             _ => self.puts(now, &[0x23, 0x07]),
         }
         self.says("ac", now, Vec::new());
+    }
+
+    /// Sends the ResponseFinal of the Request `request`.
+    fn ends_request(&mut self, now: Instant, request: u8) {
+        let ends = match (self.fault, request) {
+            (Fault::NeverEnds | Fault::EndsFirst, 5) => 0,
+            (Fault::EndsTwice, 5) => 2,
+            _ => 1,
+        };
+        for _ in 0..ends {
+            self.frames(now, &[0x1a, request]);
+        }
+    }
+
+    /// The handle of the queryable a Request on `key` reaches.
+    fn reached(&self, key: &str) -> Option<u8> {
+        let mut queryables = self.entities.iter().filter(|of| of.kind == QUERYABLE);
+        let last = queryables.next_back()?;
+        let reaches = self.matches(&last.key, key) || self.fault == Fault::GivesUnmatched;
+        reaches.then_some(last.handle)
+    }
+
+    /// The handle of the get a Response is of whose Request's id starts with the byte `id`.
+    fn asked(&self, id: u8) -> Option<u8> {
+        let of = self.gets.iter().find(|get| match self.fault {
+            Fault::GivesFirstGet => !get.ended,
+            Fault::TakesLateReply => get.id == id,
+            _ => get.id == id && !get.ended,
+        });
+        of.map(|get| get.handle)
+    }
+
+    /// Takes the Response `message`, whose body is a Reply or an Err.
+    fn takes_response(&mut self, message: &[u8], now: Instant) {
+        const NAMED: u8 = 0x20;
+        const ERR: u8 = 0x05;
+        const REPLY: u8 = 0x04;
+        const PUT: u8 = 0x01;
+        assert_eq!(message[2], 0x02, "the id of a Request");
+        let Some(handle) = self.asked(message[1]) else {
+            return;
+        };
+        let (key, body) = match message[0] & NAMED {
+            0 => (None, &message[4..]),
+            _ => {
+                let (key, body) = message[5..].split_at(usize::from(message[4]));
+                (Some(String::from_utf8(key.to_vec()).unwrap()), body)
+            }
+        };
+        let (failed, payload) = match body {
+            [ERR, payload @ ..] => (self.fault != Fault::GivesErrorAsSample, payload),
+            [REPLY, PUT, payload @ ..] => (false, payload),
+            other => panic!("{other:?} is no body of a Response"),
+        };
+        if body[0] == ERR && self.fault == Fault::DropsErrors {
+            return;
+        }
+        let mut record = vec![0xa3 + u8::from(key.is_some())];
+        record.extend([text("get"), vec![handle]].concat());
+        if let Some(key) = key {
+            record.extend([text("keyexpr"), text(&key)].concat());
+        }
+        record.extend([text("payload"), vec![0x40 | payload[0]]].concat());
+        record.extend(&payload[1..]);
+        record.extend([text("is_error"), vec![0xf4 + u8::from(failed)]].concat());
+        self.indicates(now, "REPLY", &[&record]);
+        if self.fault == Fault::GivesTwice {
+            self.indicates(now, "REPLY", &[&record]);
+        }
     }
 
     fn request_of(&self, query: u8) -> u8 {
@@ -872,7 +999,7 @@ impl Implementation {
         const REQUEST: u8 = 0x1c;
         const RESPONSE: u8 = 0x1b;
         const RESPONSE_FINAL: u8 = 0x1a;
-        // The key of a Request or a Response, whose ids are of one byte and of two.
+        // The key of a Declare or a Request, whose id is of one byte.
         let key = |at: usize| {
             let (length, rest) = (usize::from(message[at + 1]), &message[at + 2..]);
             let key = String::from_utf8(rest[..length].to_vec()).unwrap();
@@ -885,44 +1012,33 @@ impl Implementation {
             DECLARE => {}
             REQUEST if self.fault == Fault::GivesNothing => {}
             REQUEST => {
+                let (key, _) = key(2);
+                let Some(reached) = self.reached(&key) else {
+                    if self.fault == Fault::AnswersUnmatched {
+                        self.answers_request(now, message[1], &key, b"none");
+                    }
+                    return self.ends_request(now, message[1]);
+                };
                 self.handle += 1;
                 self.queries.push((self.handle, message[1]));
                 let (query, selector) = (text("query"), text("selector"));
-                let (queryable, key) = (text("queryable"), text(&key(2).0));
-                let handle = [self.handle];
+                let (queryable, key) = (text("queryable"), text(&key));
+                let (handle, of) = ([self.handle], [reached]);
                 let record: [&[u8]; 7] =
-                    [&[0xa3], &query, &handle, &selector, &key, &queryable, &[2]];
+                    [&[0xa3], &query, &handle, &selector, &key, &queryable, &of];
                 self.indicates(now, "QUERY", &record);
             }
             RESPONSE if self.fault == Fault::GivesNothing => {}
-            RESPONSE => {
-                assert_eq!(message[1..3], [0xac, 0x02], "the id of its Request");
-                let (key, body) = key(3);
-                assert_eq!(body[..2], [0x04, 0x01]);
-                let (get, keyexpr) = (text("get"), text("keyexpr"));
-                let (of, is_error) = (text("payload"), text("is_error"));
-                let (key, count) = (text(&key), [0x40 | body[2]]);
-                let record: [&[u8]; 10] = [
-                    &[0xa4],
-                    &get,
-                    &[2],
-                    &keyexpr,
-                    &key,
-                    &of,
-                    &count,
-                    &body[3..],
-                    &is_error,
-                    &[0xf4],
-                ];
-                self.indicates(now, "REPLY", &record);
-                if self.fault == Fault::GivesTwice {
-                    self.indicates(now, "REPLY", &record);
-                }
-            }
+            RESPONSE => self.takes_response(message, now),
             RESPONSE_FINAL if self.fault == Fault::NeverEnds => {}
             RESPONSE_FINAL => {
-                assert_eq!(message[1..], [0xac, 0x02], "the id of its Request");
-                self.indicates(now, "REPLY_END", &[&[0xa1], &text("get"), &[2]]);
+                assert_eq!(message[2..], [0x02], "the id of a Request");
+                if let Some(handle) = self.asked(message[1]) {
+                    let mut gets = self.gets.iter_mut();
+                    let get = gets.find(|get| get.handle == handle).unwrap();
+                    get.ended = true;
+                    self.indicates(now, "REPLY_END", &[&[0xa1], &text("get"), &[handle]]);
+                }
             }
             _ => self.takes_push(message, now),
         }
@@ -1117,12 +1233,13 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         sent: Vec::new(),
         handle: 0,
         listens: false,
-        subscribers: Vec::new(),
+        entities: Vec::new(),
         before: Vec::new(),
         numbered: 0,
         peer_takes: 0,
         declared: None,
         queries: Vec::new(),
+        gets: Vec::new(),
         taken: [0; 2],
         fragments: [Vec::new(), Vec::new()],
         staged: None,

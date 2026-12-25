@@ -241,6 +241,27 @@ The definition gives the two messages and the id they share but not the order of
 the rule here is the pinned implementation's.
 '''
 
+[[requirement]]
+id = "B-RESP-4"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "both"
+applies = "N-QUERY"
+text = '''
+A Response or a ResponseFinal is of the query whose Request had its id, in whatever order the
+queries were made, so two Requests one side has made and not seen ended have different ids. One of
+an id that names no such Request is ignored, and the session goes on.
+'''
+sources = [
+    '`zenoh/src/api/session.rs` @ `warn!("Received ResponseFinal for unknown Request: {}", msg.rid);`',
+    '`zenoh/src/net/routing/dispatcher/queries.rs` @ `None => tracing::warn!("{}:{} Route reply: Query not found!", face, msg.rid),`',
+]
+issue = '''
+The definition gives the id and not what is done with one that names no Request; the rule is the
+pinned implementation's.
+'''
+
 # ---------------------------------------------------------------------------------------------
 # Declare
 
@@ -349,6 +370,10 @@ The definition gives the message and not its effect; the rule is the pinned impl
 extension is optional in it, and is what differs between the senders: the pinned implementation
 sends a router none, and zenoh-pico sends it in every mode but client
 (`vendor/zenoh-pico/src/net/primitives.c` @ `declaration = _z_make_undecl_subscriber(sub->_entity_id, &expr);`).
+The id names the entity on its link, so the extension is needed only where no id was declared there:
+between routers that name declarations by their key, and for a token the face was never told of
+(`zenoh/src/net/routing/hat/broker/token.rs` @ `// Send an Undeclare with a one shot generated id and a WireExpr ext.`).
+The pinned implementation's codec writes it empty for a queryable and a token that name no key.
 '''
 
 [[requirement]]

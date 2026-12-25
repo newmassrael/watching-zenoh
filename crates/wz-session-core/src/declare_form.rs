@@ -58,21 +58,6 @@ impl DeclaredKind {
             Self::Token => EntityKind::Token,
         }
     }
-
-    /// Whether upstream zenoh's session retracts an entity of this kind beside an empty key
-    /// rather than by its id alone: a subscriber and a queryable
-    /// (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`), and not a token
-    /// (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`).
-    pub const fn retracted_beside_an_empty_key(self) -> bool {
-        match self {
-            #[cfg(feature = "declare-subscriber")]
-            Self::Subscriber => true,
-            #[cfg(feature = "declare-queryable")]
-            Self::Queryable => true,
-            #[cfg(feature = "declare-token")]
-            Self::Token => false,
-        }
-    }
 }
 
 /// The key an entity's `Undeclare*` names beside its id, in the wire form it is held under: a
