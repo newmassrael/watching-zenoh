@@ -2483,6 +2483,9 @@ impl<R: SiteRow> JoinRead<'_, R> {
     }
 }
 
+/// The hold of the place of the face the link of a row joined; `None` where it joined none.
+type JoinedFace<'a, R> = Option<SitePlacing<'a, <R as SiteRow>::Kind, <R as SiteRow>::Parts>>;
+
 /// `own`, which takes the place of `row`'s link, made after the place of the face the link joined
 /// is held, where it joined one ([`SiteRow::face_site`]): the one place the order of the two is
 /// written, the face's first. The face's is waited for where `waits`, else tried:
@@ -2494,7 +2497,7 @@ fn after_face<'a, R: SiteRow, U>(
     row: &'a R,
     waits: bool,
     mut own: impl FnMut(&JoinRead<'a, R>) -> Option<U>,
-) -> Lend<(U, Option<SitePlacing<'a, R::Kind, R::Parts>>)> {
+) -> Lend<(U, JoinedFace<'a, R>)> {
     loop {
         let read = JoinRead {
             row,
