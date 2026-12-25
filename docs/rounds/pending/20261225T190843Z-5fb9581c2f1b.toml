@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two unit tests of the open's plan still expected a quic endpoint's initial_mtu to be refused after the quic link began to size its datagrams as its endpoint states. They now take that key in a build with the quic link, and state what they are about, that a key the links drop refuses the open by its name, with the close of a link at its peer's certificate expiry, which a build that closes no link there still drops.
+'''
+changes = '''
+- crates/wz-capi-coop/src/open_plan.rs: a_listen_endpoints_config_is_read_as_a_dialled_ones and an_endpoints_config_is_read_by_the_open_and_a_key_its_links_drop_refuses_it take initial_mtu in a build with the quic link and refuse it by name in one without.
+- The key dropped is close_link_on_expiration, refused where the build closes no quic link at its peer's expiry and taken where it does.
+'''
+verification = '''
+- cargo test -p wz-capi-coop --all-features --lib endpoints_config_is_read: 2 passed.
+- The same filter under open-plan,listen,quic,link-expiry and under open-plan,listen: 2 passed each.
+- cargo clippy -p wz-capi-coop --features open-plan,listen,quic,link-expiry --all-targets -- -D warnings: exit 0.
+'''
+carry = '''
+- None.
+'''
