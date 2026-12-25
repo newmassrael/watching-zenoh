@@ -178,7 +178,8 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
 }
 
 /// `f` of every item, in their order, over at most `workers` threads, each taking the next item
-/// in turn; what it returns does not depend on `workers`. A panic of `f` is raised here.
+/// in turn; what it returns does not depend on `workers`. What `f` reads is read by the caller's run
+/// ([`crate::trace`]). A panic of `f` is raised here.
 pub fn par_map_in<T: Sync, R: Send>(
     workers: usize,
     items: &[T],
@@ -189,18 +190,21 @@ pub fn par_map_in<T: Sync, R: Send>(
         return items.iter().map(f).collect();
     }
     let next = AtomicUsize::new(0);
+    let runs = crate::trace::carried();
     let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
                 scope.spawn(|| {
-                    let mut got = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(i) else {
-                            return got;
-                        };
-                        got.push((i, f(item)));
-                    }
+                    runs.over(|| {
+                        let mut got = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(item) = items.get(i) else {
+                                return got;
+                            };
+                            got.push((i, f(item)));
+                        }
+                    })
                 })
             })
             .collect();

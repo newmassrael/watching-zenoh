@@ -13,6 +13,7 @@
 //! content did is not kept, since asking for it again would cost more than running it.
 
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use wz_corpus::cargo_answers;
@@ -29,7 +30,7 @@ pub struct KeptReports<'c> {
     cx: &'c Context,
     /// The records, and the digest of the sources of this binary.
     records: Option<(Records, String)>,
-    made: Vec<Made>,
+    made: Mutex<Vec<Made>>,
 }
 
 /// A report to keep.
@@ -52,12 +53,12 @@ impl<'c> KeptReports<'c> {
         KeptReports {
             cx,
             records,
-            made: Vec::new(),
+            made: Mutex::default(),
         }
     }
 
     /// [`held_main`], or what it said of the same content before.
-    pub fn main(&mut self, gate: &'static dyn Gate, argv: &[String]) -> Report {
+    pub fn main(&self, gate: &'static dyn Gate, argv: &[String]) -> Report {
         let asked = Instant::now();
         let kept = self.records.as_ref().and_then(|(records, sources)| {
             let key = key(self.cx, sources, gate, argv)?;
@@ -85,7 +86,7 @@ impl<'c> KeptReports<'c> {
     }
 
     fn made_by(
-        &mut self,
+        &self,
         gate: &'static dyn Gate,
         argv: &[String],
         key: String,
@@ -94,22 +95,30 @@ impl<'c> KeptReports<'c> {
         naming: Duration,
     ) {
         if report.code == 0 && running > naming {
-            self.made.push(Made {
+            let made = Made {
                 gate,
                 argv: argv.to_vec(),
                 key,
                 text: serde_json::json!([report.stdout, report.stderr]).to_string(),
-            });
+            };
+            self.made
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(made);
         }
     }
 
     /// Keep each report made, where a second reading of the tree names its content alike.
     pub fn keep(self) {
-        let Some((records, sources)) = self.records.filter(|_| !self.made.is_empty()) else {
+        let made = self
+            .made
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some((records, sources)) = self.records.filter(|_| !made.is_empty()) else {
             return;
         };
         let again = Context::new(self.cx.root().to_path_buf());
-        for made in &self.made {
+        for made in &made {
             if key(&again, &sources, made.gate, &made.argv).as_ref() == Some(&made.key) {
                 records.write(&made.key, &made.text);
             }
@@ -295,10 +304,10 @@ mod tests {
     fn asked(root: &Path, dir: &Path, sources: &str, gate: &'static Counted) -> Report {
         let cx = Context::new(root.to_path_buf());
         let records = Records::at(dir.to_path_buf());
-        let mut reports = KeptReports::of(&cx, Some((records, sources.to_string())));
+        let reports = KeptReports::of(&cx, Some((records, sources.to_string())));
         let report = reports.main(gate, &check());
         let key = key(&cx, sources, gate, &check());
-        reports.made.clear();
+        reports.made.lock().unwrap().clear();
         if let Some(key) = key.filter(|_| !report.stderr.contains("before")) {
             let (long, none) = (Duration::from_secs(1), Duration::ZERO);
             reports.made_by(gate, &check(), key, &report, long, none);
@@ -347,16 +356,16 @@ mod tests {
         let gate = gate(ONE_FILE, 0);
         let cx = Context::new(fx.root().to_path_buf());
         let records = Records::at(dir.path.join("kept"));
-        let mut reports = KeptReports::of(&cx, Some((records, "s1".to_string())));
+        let reports = KeptReports::of(&cx, Some((records, "s1".to_string())));
         let report = reports.main(gate, &check());
-        reports.made.clear();
+        reports.made.lock().unwrap().clear();
         let key = key(&cx, "s1", gate, &check()).unwrap();
         let (long, none) = (Duration::from_secs(1), Duration::ZERO);
         // A run shorter than naming its content was is not kept.
         reports.made_by(gate, &check(), key.clone(), &report, none, long);
-        assert!(reports.made.is_empty());
+        assert!(reports.made.lock().unwrap().is_empty());
         reports.made_by(gate, &check(), key.clone(), &report, long, none);
-        assert_eq!(reports.made.len(), 1);
+        assert_eq!(reports.made.lock().unwrap().len(), 1);
         std::fs::write(fx.root().join("a.txt"), "moved\n").unwrap();
         reports.keep();
         assert_eq!(Records::at(dir.path.join("kept")).read(&key), None);
