@@ -4,14 +4,19 @@
 //! What the links tell of the sockets they are over: a tap that keeps nothing, and an upper tester
 //! that is dialled or is not there.
 
-use std::io::{self, Read};
-use std::sync::Arc;
+use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use sce_rust_runtime::test::SystemAdapter;
 use wz_conformance_lt::adapter::{LinkEnd, LiveAdapter};
 use wz_conformance_lt::cancel::Cancel;
 use wz_conformance_lt::fault::{Fault, HostError, Opening, Unmade};
 use wz_conformance_lt::stream_link::Heard;
+use wz_conformance_lt::tap::{Direction, Tap, TappedLink};
 use wz_host_test_support::refusing_port;
 use wz_host_test_support::stall::until;
 
@@ -59,6 +64,57 @@ fn a_tap_that_refuses_the_last_octets_is_a_fault_once_the_adapter_is_gone() {
             error: full(),
         }]
     );
+}
+
+/// A tap that keeps nothing, and says so only once it is let.
+struct FullWhenLet {
+    asked: AtomicBool,
+    lets: Mutex<Receiver<()>>,
+}
+
+impl Tap for FullWhenLet {
+    fn octets(
+        &self,
+        link: &TappedLink,
+        direction: Direction,
+        at: Duration,
+        octets: &[u8],
+    ) -> io::Result<()> {
+        self.asked.store(true, Ordering::SeqCst);
+        let lets = self.lets.lock().expect("a tap that did not panic");
+        lets.recv().expect("the test lets it");
+        Full.octets(link, direction, at, octets)
+    }
+}
+
+/// The tap refuses what the link read while the adapter goes: it is let once the adapter has shut
+/// the link, after which nothing but the adapter's last look hears it.
+#[test]
+fn a_refusal_that_comes_as_the_adapter_goes_is_a_fault() {
+    let (implementation, address) = listening();
+    let (let_go, lets) = mpsc::channel();
+    let tap = Arc::new(FullWhenLet {
+        asked: AtomicBool::new(false),
+        lets: Mutex::new(lets),
+    });
+    let mut adapter = LiveAdapter::new(environment(Some(tap.clone())));
+    adapter
+        .dial_tmp("ut", address, "TmpUpper", 8)
+        .expect("the channel");
+    let (mut peer, _) = implementation.accept().expect("the dial");
+    peer.write_all(&[0]).expect("the first octet of a length");
+    until("the read of it", || tap.asked.load(Ordering::SeqCst));
+    let faults = adapter.faults();
+    let going = thread::spawn(move || drop(adapter));
+    assert_eq!(rest(&mut peer), []);
+    let_go.send(()).expect("the tap waits");
+    until("the end of the adapter", || going.is_finished());
+    going.join().expect("the adapter goes");
+    let refused = Fault::Untapped {
+        port: "ut".to_string(),
+        error: full(),
+    };
+    assert_eq!(*faults.lock().unwrap(), [refused]);
 }
 
 /// The port of a channel that was not made is free: a second dial is refused by the address, not
