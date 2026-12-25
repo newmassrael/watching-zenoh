@@ -2796,11 +2796,10 @@ layer_0_preflight_lints() {
         return 1
     fi
     # OWED: workspaces the index discovery reached for the first time and that
-    # were not rustfmt-clean then (measured file by file: 2 of 6, 13 of 51 and
-    # 2 of 3). Each is still checked, its failure printed and not counted, and
+    # were not rustfmt-clean then. Each is still checked, its failure printed and not counted, and
     # one that PASSES fails the lane until it is taken off this list, so the
     # list can only shrink. A name here that is no longer a workspace fails too.
-    local -a fmt_owed=(conformance/differential conformance/differential-shm oracles)
+    local -a fmt_owed=(oracles)
     # ONE FORMATTER for every workspace: the rustfmt of the product's pinned toolchain
     # (`rust-toolchain.toml` at the root, whose components carry it), named with `+` so a
     # workspace's own toolchain file does not choose it. Formatting is a property of the
