@@ -342,7 +342,9 @@ peers declared, and is made outside the session's lock, between two holds of it:
    is read. What the program declares from here is owed.
 4. No lock of the session's held: a router no other thread knows takes the faces, each with what its
    peer holds of the session, and goes on from the numbers the session gave out (its declarations',
-   its interests', its queries', its gossip lists').
+   its interests', its queries', its gossip lists'). A gateway the session told nothing yet, as an
+   older one has not handled the list that names it, is told nothing by the router until it has
+   (`docs/design/gossip-fixed-rows.md` 4.8).
 5. Second hold, the critical section of this section: the gets the session has out go to the router,
    and its cell is set. Before it every send is the session's whole, and after it the router's whole.
 6. The session's entities are hosted: one its peers hold is not told again, one declared since the

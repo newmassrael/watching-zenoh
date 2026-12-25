@@ -1829,6 +1829,25 @@ pub(super) fn departure_causes(
     causes
 }
 
+/// What the streams of the tapped address of this thread's world carried so far, as `Sim::tapped`
+/// answers it, where no borrow of the simulation reaches: inside what a test set at a point of the
+/// close.
+#[cfg(all(
+    feature = "push",
+    feature = "connectivity",
+    wz_joins_apart,
+    wz_face_places,
+    debug_assertions
+))]
+pub(super) fn tapped_beside() -> StreamTap {
+    WORLD
+        .with(World::net)
+        .state()
+        .tapped
+        .clone()
+        .unwrap_or_default()
+}
+
 /// Give the streams to `peer`, whose room is withheld (`Sim::withhold_room`), room for one write
 /// on this thread's world, where no borrow of the simulation reaches: inside what a test set beside
 /// a wait (`Sim::beside_withheld_room`). The write takes all its bytes and the room is withheld
@@ -3377,7 +3396,7 @@ fn owners_made_by(pool: PoolKey) -> Vec<Box<dyn DrivenOwner>> {
 
 /// Whether a link of this thread's world is lending a datagram now: what a callback asks to know
 /// that it runs under its link's receive.
-#[cfg(all(feature = "push", feature = "queryable"))]
+#[cfg(all(feature = "queryable", any(feature = "push", feature = "query")))]
 pub(super) fn link_lends() -> bool {
     WORLD.with(|world| world.lending.get())
 }
@@ -3951,7 +3970,14 @@ impl Sim {
 
     /// [`Self::assembled`] over the IP links the engine's own stack makes on the world's sockets,
     /// which lie where the session's memory gives them a place.
-    #[cfg(all(feature = "push", feature = "listen"))]
+    #[cfg(any(
+        all(feature = "push", feature = "listen"),
+        all(
+            feature = "query",
+            feature = "declaration-refusal-excludes",
+            not(wz_told_at_once)
+        )
+    ))]
     pub(super) fn assembled_ip(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
         let policy = crate::engine::resolve_policy(&config);
         self.assembled_over(self.ip_links(SESSION_HOST), config, policy)

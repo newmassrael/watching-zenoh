@@ -18,7 +18,8 @@ use sce_forge_runtime::codec::SceReader;
 /// begins where the last record ends and is the batch's to read. `each` is asked whether it takes a
 /// record that follows one it was handed, and a Request, before it is read ([`EachRecord::takes`]),
 /// what it knows of a Push by its bytes ([`EachRecord::take_known`]), which it hands itself, and,
-/// once the read of a Request has returned, whether it reads on ([`EachRecord::request_read`]).
+/// once the read of a Request or of a reply has returned, whether it reads on
+/// ([`EachRecord::asked_read`]).
 ///
 /// Every consumer reads every body it is handed, and a record's end is known only once its body is
 /// read, so the body is read in the step that reads its kind: one cursor goes through the payload
@@ -59,7 +60,7 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
         }
         asked = false;
         let lent = lend_next(rules, mid, &mut cursor, each);
-        let left = request && each.request_read(lent.is_ok());
+        let left = (request || is_reply(mid)) && each.asked_read(lent.is_ok(), request);
         lent?;
         if left {
             return Ok((read(&cursor), true));
@@ -85,6 +86,23 @@ fn is_request(mid: u8) -> bool {
         mid == wire_const::N_MID_REQUEST
     }
     #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
+    {
+        let _ = mid;
+        false
+    }
+}
+
+/// Whether `mid` names a Response or a ResponseFinal, in a build whose walk may leave one for its
+/// host.
+fn is_reply(mid: u8) -> bool {
+    #[cfg(wz_asked_replies)]
+    {
+        matches!(
+            mid,
+            wire_const::N_MID_RESPONSE | wire_const::N_MID_RESPONSE_FINAL
+        )
+    }
+    #[cfg(not(wz_asked_replies))]
     {
         let _ = mid;
         false

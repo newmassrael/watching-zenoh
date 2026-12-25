@@ -934,18 +934,11 @@ pub unsafe extern "C" fn z_encoding_take_from_loaned(
     dst: *mut z_owned_encoding_t,
     src: *mut z_loaned_encoding_t,
 ) -> ZResult {
-    guarded(|| {
-        if dst.is_null() || src.is_null() {
-            return Z_ERR_NULL;
-        }
-        *dst = z_owned_encoding_t {
-            handle: (*src).handle,
-            _pad: (*src)._pad,
-        };
-        (*src).handle = core::ptr::null_mut();
-        (*src)._pad = [core::ptr::null_mut(); 4];
-        Z_OK
-    })
+    crate::abi::take_loaned(
+        dst.cast(),
+        src.cast(),
+        core::mem::size_of::<z_owned_encoding_t>(),
+    )
 }
 
 #[cfg(test)]
