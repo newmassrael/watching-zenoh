@@ -1,0 +1,31 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- wz: a maker of the pico C API that refuses leaves the program's variable null, a key taken out of its loan is moved, and a string pushed by alias stays the program's
+Five defects of the pico library were found by running a C program for each function. A key taken out of its loan was copied and the first one lost. A string pushed by alias to an array was copied. Doors that refuse to make a value, a view of a key and a deserialized string among them, returned before they wrote the program's variable, so its check and its drop read what the stack held. And z_loan_mut of an encoding, with every other type the C form of a generic macro had left out, did not compile in C where the C++ form took it.
+
+The null is now written before anything is read, by each door that makes a value. It is held by a test that reads the makers off the headers a program compiles against, calls each with a variable no one wrote, and refuses any that answers an error and leaves it. An owned key says so in its own block, so a take knows whether to move it or to copy a view. The generic macros of the shipped headers take in C every type they take in C++, read off the header's own C++ overloads.
+
+Where zenoh-pico leaves a refused value unwritten, and where its array copies an aliased string as it grows, wz answers otherwise on purpose, and the cells of the differential say so.
+'''
+changes = '''
+- wz-capi-pico: every maker nulls its value before it reads its arguments
+- wz-capi-pico: z_keyexpr_take_from_loaned moves an owned key and copies a view
+- wz-capi-pico: z_string_array_push_by_alias keeps the program's bytes
+- pico headers for a package: the C arms of the generic macros cover their C++ overloads
+- wz-integration-tests: the census of refused makers, and the refused values and the grown alias beside zenoh-pico
+- capi-pico-differential: three scenes judged as zenoh-pico defects
+'''
+verification = '''
+- the census before the fixes: 92 findings on 118 makers; after: none
+- pico_refused, pico_string_array_alias, pico_bytes_alias and pico_owned_gravestone against the real library: 6 passed
+- wz-capi-pico with connectivity, the filtered unit tests: 326 passed, 1 failed on main as well (each_kind_lends_its_key_by_its_own_facts, repaired by another item)
+- six fixes undone at once: six of the tests of this change fail
+- clippy, all targets, warnings denied: wz-capi-pico in its default form and with connectivity, wz-integration-tests: exit 0
+- the header package's selftest, the static gates and the door's judgement of the tip: exit 0
+- flash against the merge base: nostd -56, pdef -104, api -24 bytes; static RAM unmoved on the three
+- not run: the layers, the Windows package
+'''
+carry = '''
+- the keep-alive test that counts in the simulated world waits for its own item
+- 28 tests of the tokio-backed crate have yet to be given a pair or a new test
+'''
