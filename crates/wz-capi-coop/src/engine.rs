@@ -9052,7 +9052,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     /// (`direct::PlacedActions`), or the face's record lets go of it unplaced: the row holds the
     /// link whole, so no cell of the session's table is taken for it. A row holds one link at a
     /// time.
-    type Body = direct::RowRoom<L::Body>;
+    type Body = direct::RowBody<L::Body>;
     /// A face's row stands for no group of its own: a group's members are the rows of the group's
     /// member table, which the group's face holds.
     type Group = ();

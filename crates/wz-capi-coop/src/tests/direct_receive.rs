@@ -316,6 +316,84 @@ fn a_query_is_called_for_once_the_receive_has_returned() {
     });
 }
 
+/// A link whose peer asks no query writes nothing of the room its row keeps for one, through its
+/// handshake, a declaration and a sample, so an open touches no memory for it; and a query after
+/// them is handed out of it whole. Turned red by a room written at the open or by each walk (a
+/// `AskPlace` whose state lies in it).
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_links_room_for_a_query_is_written_by_its_first_query() {
+    const LEFT: u8 = 0x5a;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let bytes = core::mem::size_of::<wz_session_core::driver_loop::AskRoom>();
+        assert!(bytes > 0, "CONTROL: a room has bytes");
+        let rooms = engine.ask_rooms();
+        for room in &rooms {
+            // SAFETY: the room is the row's, whole whatever its bytes are, and nothing reads the
+            // session here: the world runs on this thread alone.
+            unsafe { room.as_ptr().cast::<u8>().write_bytes(LEFT, bytes) };
+        }
+        let sampled = Arc::new(AtomicUsize::new(0));
+        let asked: Arc<Mutex<Vec<Option<Vec<u8>>>>> = Arc::default();
+        let declares_before = router.seen(|s| s.declares);
+        let heard = sampled.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/s",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        heard.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        let parameters = asked.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/a",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&engine, move |query, _out| {
+                        assert_eq!(query.keyexpr, "demo/a");
+                        parameters
+                            .lock()
+                            .unwrap()
+                            .push(query.parameters.map(<[u8]>::to_vec));
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see the declarations", || {
+            router.seen(|s| s.declares) >= declares_before + 2
+        });
+        router.send(Command::Push("demo/s", b"p"));
+        sim.reads_until(&engine, "the sample", || {
+            sampled.load(Ordering::SeqCst) == 1
+        });
+        for room in &rooms {
+            // SAFETY: as above, and no query was left in the room, so its bytes are those written
+            // there.
+            let lies = unsafe { core::slice::from_raw_parts(room.as_ptr().cast::<u8>(), bytes) };
+            assert!(lies.iter().all(|byte| *byte == LEFT), "a room is written");
+        }
+        router.send(Command::Query(7, "demo/a"));
+        sim.reads_until(&engine, "the query's final", || {
+            router.seen(|s| s.answers.len()) == 1
+        });
+        assert_eq!(asked.lock().unwrap().len(), 1, "the query is handed once");
+    });
+}
+
 /// A query that ends its datagram has it taken once: its link passes over the datagram, which
 /// lies where it was lent until the query is handed, and no second lend of it finds nothing left.
 /// The CONTROL is the same world over links that do not leave the datagram there: each query is

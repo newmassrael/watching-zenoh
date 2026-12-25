@@ -2224,12 +2224,40 @@ struct LeftAsk<'a, 'f> {
     kept: bool,
 }
 
+/// The memory an [`AskPlace`] leaves its Request in, which its host keeps where no frame of a walk
+/// holds it. Whole whatever its bytes are: written by the first Request left in it, and by nothing
+/// before.
+pub struct AskRoom {
+    #[cfg(wz_asked_requests)]
+    left: core::mem::MaybeUninit<LeftAsk<'static, 'static>>,
+}
+
+impl AskRoom {
+    /// A room nothing was left in.
+    pub const fn new() -> Self {
+        Self {
+            #[cfg(wz_asked_requests)]
+            left: core::mem::MaybeUninit::uninit(),
+        }
+    }
+}
+
+impl Default for AskRoom {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Where a walk leaves the Request it read last for a host that takes one as what it asks
-/// ([`EventSink::ask_place`]). At most one lies here: the walk hands it before it reads on, or ends
-/// after it, and the face's read hands it before it takes more.
+/// ([`EventSink::ask_place`]): what is said of it lies here, for the walk alone, and the Request in
+/// the room the place is made over. At most one lies there: the walk hands it before it reads on, or
+/// ends after it, and the face's read hands it before it takes more.
 pub struct AskPlace {
     #[cfg(wz_asked_requests)]
-    left: Option<LeftAsk<'static, 'static>>,
+    room: core::ptr::NonNull<AskRoom>,
+    /// Whether a Request lies in the room.
+    #[cfg(wz_asked_requests)]
+    left: bool,
     /// Whether a Query of a datagram its link keeps waits here for the take that read it to
     /// return.
     #[cfg(wz_asked_requests)]
@@ -2237,19 +2265,35 @@ pub struct AskPlace {
 }
 
 impl AskPlace {
-    /// A place each of whose Requests is handed by the walk that left it.
+    /// A place over `room` each of whose Requests is handed by the walk that left it.
     ///
     /// # Safety
     ///
     /// What is left here borrows the datagram it was read from, and a Request handed under its read
     /// that read's view, with no lifetime to say so. Whoever makes a place answers for its host's
-    /// [`EventSink::hand_asked`] handing what is left ([`Self::hand`]) whenever it is asked.
-    pub const unsafe fn under_walk() -> Self {
+    /// [`EventSink::hand_asked`] handing what is left ([`Self::hand`]) whenever it is asked, and for
+    /// `room`: it is valid for writes for as long as the place stands, and this place alone reaches
+    /// it meanwhile.
+    pub const unsafe fn under_walk(room: core::ptr::NonNull<AskRoom>) -> Self {
+        // SAFETY: by the caller.
+        unsafe { Self::over(room, false) }
+    }
+
+    /// A place over `room`, a Query of a kept datagram waiting in it for the take or not.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::under_walk`], and [`Self::after_take`] where a Query `waits`.
+    const unsafe fn over(room: core::ptr::NonNull<AskRoom>, waits: bool) -> Self {
+        #[cfg(not(wz_asked_requests))]
+        let _ = (room, waits);
         Self {
             #[cfg(wz_asked_requests)]
-            left: None,
+            room,
             #[cfg(wz_asked_requests)]
-            waits: false,
+            left: false,
+            #[cfg(wz_asked_requests)]
+            waits,
         }
     }
 
@@ -2265,13 +2309,9 @@ impl AskPlace {
     /// then, as does one its link need not lend again
     /// ([`DatagramReader::ends`](crate::drive::DatagramReader::ends)), and a Query of any other never
     /// waits.
-    pub const unsafe fn after_take() -> Self {
-        Self {
-            #[cfg(wz_asked_requests)]
-            left: None,
-            #[cfg(wz_asked_requests)]
-            waits: true,
-        }
+    pub const unsafe fn after_take(room: core::ptr::NonNull<AskRoom>) -> Self {
+        // SAFETY: by the caller.
+        unsafe { Self::over(room, true) }
     }
 
     /// Whether a Request lies here.
@@ -2279,7 +2319,7 @@ impl AskPlace {
     pub fn holds(&self) -> bool {
         #[cfg(wz_asked_requests)]
         {
-            self.left.is_some()
+            self.left
         }
         #[cfg(not(wz_asked_requests))]
         {
@@ -2302,17 +2342,20 @@ impl AskPlace {
     ) -> bool {
         #[cfg(not(feature = "session-unicast"))]
         let _ = kept;
-        // SAFETY: the lifetimes alone are changed. What is handed under its read is handed before
-        // this lend of it ends; what is not lends no view, and is handed before the datagram it
-        // borrows is written again or let go of, by the walk that left it or by the face's read
-        // (`Self::under_walk`, `Self::after_take`).
-        let place = unsafe {
-            core::mem::transmute::<
-                &mut Option<LeftAsk<'static, 'static>>,
-                &mut Option<LeftAsk<'a, 'f>>,
-            >(&mut self.left)
+        debug_assert!(!self.left, "a Request is left over one no one was handed");
+        // SAFETY: the room is this place's alone and valid for writes (`Self::under_walk`), and the
+        // lifetimes alone are changed. What is handed under its read is handed before this lend of
+        // it ends; what is not lends no view, and is handed before the datagram it borrows is
+        // written again or let go of, by the walk that left it or by the face's read
+        // (`Self::after_take`).
+        let room = unsafe {
+            &mut *self
+                .room
+                .as_ptr()
+                .cast::<core::mem::MaybeUninit<LeftAsk<'a, 'f>>>()
         };
-        let left = place.insert(LeftAsk {
+        self.left = true;
+        let left = room.write(LeftAsk {
             ask: crate::query::RequestAsk::envelope(read, record.effective_qos()),
             record,
             #[cfg(feature = "session-unicast")]
@@ -2333,7 +2376,9 @@ impl AskPlace {
     #[inline(always)]
     pub fn hand<S: EventSink + ?Sized>(&mut self, sink: &mut S) {
         #[cfg(wz_asked_requests)]
-        if let Some(left) = &self.left {
+        if self.left {
+            // SAFETY: a Request lies in the room, which this place alone reaches.
+            let left = unsafe { (*self.room.as_ptr()).left.assume_init_ref() };
             let record = InPlaceRecord {
                 record: RecordView::Asked(&left.ask, left.record.request_read()),
                 ..left.record
@@ -2347,10 +2392,30 @@ impl AskPlace {
             } else {
                 sink.record(record);
             }
-            self.left = None;
+            self.let_go();
         }
         #[cfg(not(wz_asked_requests))]
         let _ = sink;
+    }
+
+    /// Let go of the Request left here, if one was.
+    #[cfg(wz_asked_requests)]
+    #[inline(always)]
+    fn let_go(&mut self) {
+        if core::mem::replace(&mut self.left, false) {
+            // SAFETY: a Request lies in the room, which this place alone reaches, and the place
+            // reads it no more.
+            unsafe { (*self.room.as_ptr()).left.assume_init_drop() }
+        }
+    }
+}
+
+// A callback that unwinds out of the hand leaves its Request here.
+#[cfg(wz_asked_requests)]
+impl Drop for AskPlace {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.let_go();
     }
 }
 
@@ -5651,9 +5716,15 @@ mod kept_request_tests {
 
     #[cfg(wz_asked_requests)]
     impl Asking {
-        fn new(takes: bool, named: Option<&'static str>) -> Self {
-            // SAFETY: `hand_asked` hands what is left whenever it is asked.
-            let place = takes.then(|| unsafe { crate::driver_loop::AskPlace::under_walk() });
+        fn new(
+            takes: bool,
+            named: Option<&'static str>,
+            room: &mut crate::driver_loop::AskRoom,
+        ) -> Self {
+            let room = core::ptr::NonNull::from(room);
+            // SAFETY: `hand_asked` hands what is left whenever it is asked, and each test's room
+            // outlives its host and is reached by nothing else.
+            let place = takes.then(|| unsafe { crate::driver_loop::AskPlace::under_walk(room) });
             Self {
                 takes,
                 place,
@@ -5708,7 +5779,8 @@ mod kept_request_tests {
         wire: &[u8],
         named: Option<&'static str>,
     ) -> Vec<(bool, Vec<u8>, bool)> {
-        let mut host = Asking::new(takes, named);
+        let mut room = crate::driver_loop::AskRoom::new();
+        let mut host = Asking::new(takes, named, &mut room);
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
         let mut walk = LentWalk::new(
@@ -5744,7 +5816,8 @@ mod kept_request_tests {
             [(true, query.to_vec(), false)],
             "CONTROL: a host that reads the view is handed it"
         );
-        let mut host = Asking::new(true, Some("demo/resolved"));
+        let mut room = crate::driver_loop::AskRoom::new();
+        let mut host = Asking::new(true, Some("demo/resolved"), &mut room);
         host.lend_request(&mut LentWalk::kept(
             &query,
             "demo/resolved",
@@ -5773,7 +5846,8 @@ mod kept_request_tests {
     #[test]
     fn a_query_of_a_batch_its_host_holds_is_handed_under_its_read() {
         let query = crate::request_build::laid_out::literal(5, "demo/sent");
-        let mut host = Asking::new(true, Some("demo/sent"));
+        let mut room = crate::driver_loop::AskRoom::new();
+        let mut host = Asking::new(true, Some("demo/sent"), &mut room);
         crate::driver_loop::lend_batch(
             crate::ext_admit::ChainRules::BUILD,
             &query,

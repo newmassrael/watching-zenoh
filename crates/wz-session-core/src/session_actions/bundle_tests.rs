@@ -13219,7 +13219,7 @@ mod unicast_transport {
     ))]
     #[test]
     fn a_query_of_a_kept_datagram_is_left_and_the_walk_ends_there() {
-        use crate::driver_loop::{AskPlace, EventSink, InPlaceRecord};
+        use crate::driver_loop::{AskPlace, AskRoom, EventSink, InPlaceRecord};
         use alloc::vec::Vec;
 
         struct Later {
@@ -13292,10 +13292,11 @@ mod unicast_transport {
                     slot.write(())
                 })
                 .expect("built");
+            let mut room = AskRoom::new();
             let mut host = Later {
-                // SAFETY: `datagram` outlives the host and is written by nothing, and
-                // `hand_asked` hands what is left.
-                place: Some(unsafe { AskPlace::after_take() }),
+                // SAFETY: `datagram` outlives the host and is written by nothing, as `room` is by
+                // nothing but the place, and `hand_asked` hands what is left.
+                place: Some(unsafe { AskPlace::after_take(core::ptr::NonNull::from(&mut room)) }),
                 handed: Vec::new(),
                 events: 0,
                 lent: false,

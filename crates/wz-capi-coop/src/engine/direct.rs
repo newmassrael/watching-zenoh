@@ -285,7 +285,7 @@ pub(super) use row_site::RowSite;
 #[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
 use wz_runtime_coop::once_rows::OnceRows;
 #[cfg(feature = "queryable")]
-use wz_session_core::driver_loop::AskPlace;
+use wz_session_core::driver_loop::{AskPlace, AskRoom};
 #[cfg(feature = "group")]
 use wz_session_core::response_sink::FaceSink;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
@@ -5282,7 +5282,8 @@ pub(super) struct RowRoom<V>(core::cell::UnsafeCell<MaybeUninit<V>>);
 // holds one of those reached. The room of the row's gates holds words of that kind
 // (`LinkWord`): the target's atomic word wherever a thread but the program's reaches them
 // (`crate::form::UnderCoreLock`'s and `UnderFaceLocks`' holders), a cell only in the form of
-// one thread (no `threads`), whose every reader and writer of them is that thread.
+// one thread (no `threads`), whose every reader and writer of them is that thread. The room of the
+// Query a walk leaves is reached under the row's read slot alone (`DirectFace::ask_room`).
 unsafe impl<V> Send for RowRoom<V> {}
 // SAFETY: as `Send`.
 unsafe impl<V> Sync for RowRoom<V> {}
@@ -5298,6 +5299,18 @@ impl<V> RowRoom<V> {
         // SAFETY: a cell's pointer is never null.
         unsafe { NonNull::new_unchecked(self.0.get()) }
     }
+}
+
+/// What ends a face's row: the room of the link placed in it, and past it the room the row's walks
+/// leave a Query in (`AskPlace`), as declared (`repr(C)`): last, so an open writes no page for a
+/// room a link's first Query writes first.
+#[repr(C)]
+pub(super) struct RowBody<B> {
+    link: RowRoom<B>,
+    /// The Query a walk of the row's link or group left last, reached under the row's read slot
+    /// alone (`DirectFace::ask_room`).
+    #[cfg(feature = "queryable")]
+    asked: RowRoom<AskRoom>,
 }
 
 /// The parts' hold of the session their link placed in the face's row: dropped there as the parts
@@ -6890,7 +6903,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the place lies in the row, which is kept while the session is, and holds no link
         // while a dial is begun or answered (above); the session's lock, which a dial is asked
         // under, lets nothing else write it.
-        unsafe { InPlace::new(self.body.room()) }
+        unsafe { InPlace::new(self.body.link.room()) }
+    }
+
+    /// The room a walk of the row leaves a Query in: one for each row, reached by the holder of the
+    /// row's read slot alone, so no two walks ever leave theirs in one.
+    #[cfg(feature = "queryable")]
+    #[inline(always)]
+    fn ask_room(&self) -> NonNull<AskRoom> {
+        self.body.asked.place()
     }
 
     /// Whether the row's place for a link holds none of its last link: the row's state says the
@@ -14025,9 +14046,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             pump.note_step(true);
             return Took::of_step(0, || false);
         };
-        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`).
+        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`), and
+        // the row's read slot, held for the step, keeps its room from every other walk.
         #[cfg(feature = "queryable")]
-        let mut asked = unsafe { AskPlace::under_walk() };
+        let mut asked = unsafe { AskPlace::under_walk(face.ask_room()) };
         let mut hand = DirectSink::group(
             self,
             #[cfg(any(wz_owes_answers, feature = "interest-answer", wz_place_waits))]
@@ -15328,6 +15350,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// The rooms the walks of the session's faces leave a Query in (`DirectFace::ask_room`), read and
+    /// written as bytes while nothing reads the session. Compiled where its reader is:
+    /// `tests::direct_receive`.
+    #[cfg(all(test, feature = "std", feature = "push", feature = "queryable"))]
+    pub(crate) fn ask_rooms(&self) -> std::vec::Vec<NonNull<AskRoom>> {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        {
+            self.direct.walked().map(|face| face.ask_room()).collect()
+        }
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        {
+            std::vec![self.direct.dial().ask_room()]
+        }
+    }
+
     /// The walk of the link's row `read` of `face` at the reading of `pass`: `input` walked by the row's receive
     /// (`LinkRx`), each record handed to the hand of the row (`DirectSink`), made of the link's
     /// records beside the receive (`Self::hand_of`), and holding `held`, the session's lock the
@@ -15354,9 +15391,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`); the
         // walk asks it after the take that left a Query (`FaceRead`'s run), before the link is asked
         // for more, and the row's read slot, held for the walk, keeps the link and its buffer from
-        // every other reader and from their end.
+        // every other reader and from their end, and the row's room from every other walk.
         #[cfg(feature = "queryable")]
-        let mut asked = unsafe { AskPlace::after_take() };
+        let mut asked = unsafe { AskPlace::after_take(face.ask_room()) };
         #[cfg(not(feature = "router"))]
         {
             read.walk_beside(input, pass.now_ms, as_rx, |records| {
@@ -15420,9 +15457,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn hand_kept_of(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
         if let RowRecords::Link(records) = slot.beside_mut() {
-            // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`).
+            // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`),
+            // and the row's read slot, held as `slot`, keeps its room from every other walk.
             #[cfg(feature = "queryable")]
-            let mut asked = unsafe { AskPlace::under_walk() };
+            let mut asked = unsafe { AskPlace::under_walk(face.ask_room()) };
             DirectSink::link(
                 self,
                 face,
@@ -17391,7 +17429,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.rows_passed_over.fetch_add(1, Ordering::Relaxed);
             return faces_added::RowFor::Held;
         }
-        faces_added::RowFor::Free(face.body.room())
+        faces_added::RowFor::Free(face.body.link.room())
     }
 
     /// Take the connections that wait on the ports the session listens on, the ports `found` marks
@@ -20603,9 +20641,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         else {
             return None;
         };
-        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`).
+        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`), and
+        // the row's read slot, held here, keeps its room from every other walk.
         #[cfg(feature = "queryable")]
-        let mut asked = unsafe { AskPlace::under_walk() };
+        let mut asked = unsafe { AskPlace::under_walk(row.ask_room()) };
         let mut sink = DirectSink::group(
             self,
             #[cfg(any(wz_owes_answers, feature = "interest-answer", wz_place_waits))]
