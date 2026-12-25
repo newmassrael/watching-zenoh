@@ -13,6 +13,8 @@
 //! those doors, where no share is reserved, so that what an open is read to write holds the pools'
 //! part. So each module here carries the build it is of.
 
+use wz_test_panics as _;
+
 mod files;
 #[cfg(all(
     target_os = "linux",

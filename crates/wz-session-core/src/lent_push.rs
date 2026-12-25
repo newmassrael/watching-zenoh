@@ -362,7 +362,6 @@ struct BodyParts<'m> {
     timestamp: Option<&'m crate::sample::TimestampHint>,
     /// A Put's alone: a Del has no encoding.
     encoding: Option<crate::sample::EncodingRef<'m>>,
-    /// Absent where the info names no source, which the owned builder leaves out too.
     source_info: Option<&'m crate::sample::SourceInfo>,
     /// The extension's id, which a Put and a Del number apart, and the bytes.
     attachment: Option<(u8, &'m [u8])>,
@@ -417,7 +416,7 @@ impl<'m> BodyParts<'m> {
             #[cfg(not(feature = "pubsub-encoding"))]
             encoding: None,
             #[cfg(feature = "pubsub-source-info")]
-            source_info: source_info.filter(|info| !info.zid_prefix().is_empty()),
+            source_info,
             #[cfg(not(feature = "pubsub-source-info"))]
             source_info: None,
             #[cfg(feature = "pubsub-attachment")]
@@ -445,7 +444,7 @@ impl<'m> BodyParts<'m> {
                 put,
                 meta.timestamp,
                 meta.encoding,
-                meta.source_info.as_ref(),
+                meta.source_info,
                 meta.attachment,
             )
         }
@@ -653,7 +652,7 @@ fn lay_fields(out: &mut Layout<'_>, put: bool, body: &BodyParts<'_>) {
     if let Some(info) = source_info {
         left = left.saturating_sub(1);
         out.byte(chained(crate::ext_header::body_eid::SOURCE_INFO, left));
-        out.identity(info.zid_prefix(), info.eid, Some(info.sn));
+        out.zbuf(info.view().bytes());
     }
     // The attachment is last, under the id of the arm it rides.
     if let Some((id, bytes)) = body.attachment {
@@ -1035,7 +1034,7 @@ mod tests {
             kind,
             timestamp: meta.timestamp.cloned(),
             encoding: meta.encoding,
-            source_info: meta.source_info.clone(),
+            source_info: meta.source_info.cloned(),
             attachment: meta.attachment,
         }
     }
@@ -2147,11 +2146,11 @@ mod tests {
                 packed_id: 42 << 1,
                 schema: (fields & 4 != 0).then(|| b"text/plain;x".to_vec()),
             };
+            let source = SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001);
             let meta = PushMetadata {
                 timestamp: (fields & 1 != 0).then_some(&stamp),
                 encoding: (fields & 2 != 0).then(|| encoded.view()),
-                source_info: (fields & 8 != 0)
-                    .then(|| SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001)),
+                source_info: (fields & 8 != 0).then_some(&source),
                 attachment: (fields & 16 != 0).then_some(&[3u8; 200] as &[u8]),
                 qos: (fields & 32 != 0).then(|| QosLevel::from_raw(0x1a)),
                 // A publication starts no timestamp stack; a build with the slot states it empty.
@@ -2275,12 +2274,12 @@ mod tests {
                 packed_id: 42 << 1,
                 schema: (fields & 4 != 0).then(|| b"text/plain;x".to_vec()),
             };
+            let source = SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001);
             for qos in [QosLevel::DEFAULT, QosLevel::from_raw(0x1a)] {
                 let meta = PushMetadata {
                     timestamp: (fields & 1 != 0).then_some(&stamp),
                     encoding: (fields & 2 != 0).then(|| encoded.view()),
-                    source_info: (fields & 8 != 0)
-                        .then(|| SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001)),
+                    source_info: (fields & 8 != 0).then_some(&source),
                     attachment: (fields & 16 != 0).then_some(&[3u8; 200] as &[u8]),
                     qos: Some(qos),
                     #[cfg(feature = "pubsub-ts-stack")]

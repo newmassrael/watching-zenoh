@@ -85,7 +85,7 @@ configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established between the implementation and the LT, and the UT has declared a subscriber on a/b."
 when = "The LT writes, as one batch with its two length bytes, a Frame holding two Pushes on a/b, and splits the batch's bytes over two writes at a point inside the second Push."
-then = "The UT indicates two samples, in the order the Frame holds them."
+then = "The UT indicates two samples, in the order the Frame holds them, and next that of a Push the LT sends in a batch of its own."
 
 [[purpose]]
 id = "TP-BATCH-2"
@@ -93,7 +93,7 @@ requirements = ["B-BATCH-5"]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SESSION-PUT"]
 with = "A session is established in which the LT stated a batch size of 512 bytes."
-when = "The UT puts a payload of 2000 bytes on a/b."
+when = "The UT puts a payload of 2000 bytes on a/b with congestion control block."
 then = "No batch the implementation sends on the link is larger than 512 bytes, and the payload reaches the LT in Fragments."
 
 [[purpose]]
@@ -104,6 +104,51 @@ primitives = ["SESSION-OPEN"]
 with = "A session is established, and the UT requests nothing more."
 when = "The link stays idle for three of the implementation's leases."
 then = "The implementation sends KeepAlives, each no later than the lease divided by the PICS's T-KA-PER-LEASE after its last message, within the PIXIT's X-TIMER-TOLERANCE-MS."
+
+[[purpose]]
+id = "TP-KA-2"
+requirements = ["B-KA-1"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated a lease longer than the test case, and the UT requests nothing more."
+when = "The LT sends nothing more."
+then = "The LT reads a KeepAlive: a header byte of id 0x04 whose bits 6 and 5 are clear, with extensions only when Z is set. When it comes is what TP-KA-1 judges."
+
+[[purpose]]
+id = "TP-KA-3"
+requirements = ["B-KA-1", "B-EXT-3"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a KeepAlive, one with Z set and an extension of an id the base does not define, M clear, and then a Frame of the next sequence number with a Push on a/b."
+then = "The UT indicates the sample: the implementation read both KeepAlives, and neither took a sequence number."
+
+[[purpose]]
+id = "TP-CLOSE-1"
+requirements = ["B-CLOSE-3", "B-CLOSE-1", "B-CLOSE-2"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SESSION-CLOSE"]
+with = "A session of one link is established."
+when = "The UT closes the session."
+then = "The LT reads a Close of reason generic (0x00) whose bit 6 is clear, with S set or clear, and nothing after it on the link."
+
+[[purpose]]
+id = "TP-CLOSE-2"
+requirements = ["B-CLOSE-4"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT", "SESSION-CLOSE"]
+with = "A session is established, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts three payloads on a/b with congestion control block, and closes the session as its next request."
+then = "The LT reads the three Pushes in the order of the puts, and no Close before the last of them. That a Close comes is what TP-CLOSE-1 judges."
+
+[[purpose]]
+id = "TP-CLOSE-3"
+requirements = ["B-CLOSE-5"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session of one link is established."
+when = "The LT sends a Close of reason unresponsive (0x06) with S set, and keeps its end of the link open."
+then = "The implementation ends the link, and sends no Frame, Fragment or KeepAlive on it after the Close it read: a Close at most."
 
 [[purpose]]
 id = "TP-LEASE-1"
@@ -124,6 +169,15 @@ when = "The LT sends a reliable Frame with a Push on a/b, then a Frame of the sa
 then = "The UT indicates the first sample only."
 
 [[purpose]]
+id = "TP-SN-2"
+requirements = ["B-SN-2", "B-INIT-8", "B-OPEN-6"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states sequence numbers of 8 bits and whose OpenAck states the initial sequence number 127, and the UT has declared a subscriber on a/b."
+when = "The LT sends a reliable Frame of the sequence number 127 with a Push on a/b, then a Frame of the same channel of the sequence number 0 with another Push."
+then = "The UT indicates both samples, the first Frame's first."
+
+[[purpose]]
 id = "TP-FRAG-1"
 requirements = ["B-FRAG-4", "B-FRAG-1"]
 configuration = "CF-UC-IUT-DIALS"
@@ -131,6 +185,34 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b."
 when = "The LT sends a Push on a/b of 3000 bytes as three Fragments of the reliable channel, the last with M clear."
 then = "The UT indicates one sample whose payload is the 3000 bytes."
+
+[[purpose]]
+id = "TP-FRAG-2"
+requirements = ["B-FRAG-5", "B-FRAG-4"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states no patch, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first, the third and the last of the four Fragments of a Push on a/b, each with its own sequence number, then a Frame with another Push."
+then = "The first sample the UT indicates is the Frame's."
+
+[[purpose]]
+id = "TP-FRAG-3"
+requirements = ["B-FRAG-3", "B-FRAG-2"]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both state the patch 1, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first two Fragments of a Push on a/b, the first with the first marker, then a Fragment with the drop marker; then another Push in Fragments, the first with the first marker."
+then = "The UT indicates the sample of the second Push and none of the first."
+
+[[purpose]]
+id = "TP-FRAG-4"
+requirements = ["B-FRAG-4", "B-SN-2"]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends two Pushes on a/b in three Fragments each, one on the reliable channel and one on the best-effort channel, the Fragments of the one between those of the other and both numbered from the initial sequence number."
+then = "The UT indicates the sample of each Push, whole."
 
 [[purpose]]
 id = "TP-JOIN-1"

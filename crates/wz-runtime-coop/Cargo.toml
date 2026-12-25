@@ -156,7 +156,7 @@ held-sessions = ["alloc", "session-unicast"]
 # where its table is made.
 posted-reads = []
 # Input a stream holds in places of its own, which its link reads where it lies and lets go of
-# (`StreamSocket::HOLDS_INPUT`), its buffer taking only a batch cut between two places: what a stack
+# (`StreamSocket::holds_its_input`), its buffer taking only a batch that lies in no one run: what a stack
 # whose streams say so names. A build without it carries none of it.
 placed-reads = []
 # Writes a stream leaves standing on its stack once the stack has no room for them, posted from the
@@ -665,10 +665,10 @@ switchboard = ["dep:wz-session-core", "wz-session-core/switchboard"]
 # The transport object and its table are the session core's (`app-link`); the links are the heap
 # profile's, so it takes `alloc` and the unicast session. What the program does not take of a
 # frame stays in the link's send ring (`keeps-rest`), the one place it is kept.
-app-link = ["session-unicast", "alloc", "keeps-rest", "wz-session-core/app-link"]
+app-link = ["session-unicast", "alloc", "keeps-rest", "placed-reads", "wz-session-core/app-link"]
 # `app-link-lend`: a place of a stream's storage lent to the program's stack to receive into, which
-# the session's link reads where it lies (`placed-reads`).
-app-link-lend = ["app-link", "placed-reads", "wz-session-core/app-link-lend"]
+# the session's link reads where it lies.
+app-link-lend = ["app-link", "wz-session-core/app-link-lend"]
 # The program's time base (`wz-node-time`'s `time_base`) as the clock the bounded waits of the links
 # over the program's transport count on (`app_link::LinkClock`): a copy that holds none of it. Off,
 # no program moves the clock, the links' waits count on the wall clock and the type has no value.
@@ -845,6 +845,7 @@ wz-platform = { path = "../wz-platform" }
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection", "tcp-mss-batch", "test-doors"] }
 # A program's time base the tests count the links' waits on, in every build of them.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-base"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

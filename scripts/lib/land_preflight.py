@@ -93,7 +93,8 @@ before submission: nothing of them has to wait for the integrator.
      it was submitted. The evidence is a kept result of the action for the item's inputs, on this
      machine or at the fleet's site (`kept_results`), or, of out/**, the generated files in the item
      itself, none of them stale (`out_source_hash_gate.py`). With neither the item is refused, with the
-     one command that gives the first. A lookup that cannot be made refuses nothing.
+     one command that gives the first. A lookup that cannot be made refuses nothing, nor one of a
+     generator that reads what another action makes, which finds none of its runs.
   8. what the size register's check finds of the last merge of 1 and 2 that it does not find of the
      tip that merge is made onto (`size_register_gate.py --check-at`, `size_at`). A row of the register
      and the change it names can land in two items, so neither item's range (gate `size`) holds both
@@ -137,10 +138,13 @@ judges the same before it submits.
       nothing: a gate whose binary is not kept is NOT JUDGED (`WZ_TOOL_BUILD=none`). It writes a
       temporary directory, gone at its end, and the machine's caches; no ref, index or file of the caller's
       checkout. 0 says no gate refuses the commit, and not that the queue would take it
+      Both say last which forms main itself is known not to compile in (`main_red`), and refuse no item for it
   python3 scripts/lib/land_preflight.py --ahead [--bx <path>] [--commit <sha>] [--base <rev>]
       `item <sha>` for each open item of the queue, in its order: what lands before an item submitted
       now; and `round <path>` for each round descriptor of the commit a landing with a round of its
       own leaves out
+  python3 scripts/lib/land_preflight.py --id-of <number> [--bx <path>]
+      the id of the queue's item of that number: a submission is told its id and not its number
   python3 scripts/lib/land_preflight.py --selftest
 
 Exit codes: 0 the queue would take the item as far as this says; 1 it would return it (a conflict
@@ -236,6 +240,8 @@ PART_SHOWN_SECS = 1.0
 #: them where the machine is not stuck: the longest wait is bx making a missing binary of tools/wz-verify. What
 #: is given up is not judged, and nothing is submitted.
 ENDS_SECS = 600.0
+#: Where the forms main does not compile in are said, below the clone's common git directory (`queue_forms.py`).
+MAIN_RED = ("wz-queue-forms", "main-red")
 #: What runs a gate of tools/wz-verify, and the variable that names it the checkout bx is asked from: bx reads
 #: the clone, which holds no commit of `candidate`'s.
 WZ_VERIFY = "scripts/wz-verify.sh"
@@ -449,14 +455,17 @@ def still() -> float:
 
 @dataclass(frozen=True)
 class Queued:
-    """An open item of the queue: its number, its id (the name of its ref) and its commit."""
+    """An open item of the queue: its number, which it has none of until the integrator takes it in, its id
+    (the name of its ref) and its commit."""
 
-    seq: int
+    seq: int | None
     id: str
     commit: str
     branch: str = ""
 
     def name(self) -> str:
+        if self.seq is None:
+            return f"item {self.id} (received, no number yet)"
         return f"item {self.seq} ({self.id}{', ' + self.branch if self.branch else ''})"
 
 
@@ -614,7 +623,7 @@ class Report:
         for gen in self.ungenerated:
             out.append(f"  NOT GENERATED: it changes {_some(gen.reads)}, which {gen.action} reads, and no "
                        "result kept on this machine or at the fleet's site says the generator takes it")
-            out.append(f"  to land it: bx --action {gen.action}, once; where it passes, git restore -- "
+            out.append(f"  to land it: bx --actions -- {gen.action}, once; where it passes, git restore -- "
                        f"{shlex.join(gen.writes)} (the integrator writes it){' or commit it' if gen.held else ''}, "
                        "and land again")
         for finding in self.sized:
@@ -1152,8 +1161,9 @@ def rounds_left(root: Path, base: str, head: str, queue: list[Queued]) -> tuple[
 
 
 def queue_ahead(doc: dict) -> list[Queued]:
-    """The open items of `bx --land-queue --json`'s document, in the queue's order (`order`);
-    ValueError where it does not read so."""
+    """The open items of `bx --land-queue --json`'s document, in the queue's order (`order`), then those sent
+    and not numbered yet (`received`), in the order the integrator takes them in, which the document of a bx
+    whose submissions wait for their number may not have; ValueError where it does not read so."""
     order = doc.get("order")
     items = doc.get("items")
     if not isinstance(order, list) or not isinstance(items, list):
@@ -1171,7 +1181,25 @@ def queue_ahead(doc: dict) -> list[Queued]:
             continue
         branch = item.get("branch")
         out.append(Queued(seq, item["id"], item["commit"], branch if isinstance(branch, str) else ""))
+    received = doc.get("received", [])
+    if not isinstance(received, list):
+        raise ValueError("what it received is no list")
+    numbered = {item.get("id") for item in by_seq.values()}
+    for item in received:
+        if not isinstance(item, dict) or not isinstance(item.get("commit"), str) or not isinstance(item.get("id"), str):
+            raise ValueError("a received item has no commit and id")
+        if item["id"] not in numbered:
+            out.append(Queued(None, item["id"], item["commit"]))
     return out
+
+
+def id_of(doc: dict, seq: str) -> str | None:
+    """The id of the item, open or ended, that `bx --land-queue --json`'s document gives the number `seq`."""
+    items = doc.get("items")
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and str(item.get("seq")) == seq and isinstance(item.get("id"), str):
+            return item["id"]
+    return None
 
 
 def find_bx(name: str = "bx") -> str | None:
@@ -1183,16 +1211,37 @@ def find_bx(name: str = "bx") -> str | None:
     return str(home) if os.access(home, os.X_OK) else None
 
 
-def read_queue(root: Path, bx: str) -> tuple[list[Queued] | None, str]:
-    """The queue's open items as `bx --land-queue --json` says them, or None and why not."""
+def queue_doc(root: Path, bx: str) -> tuple[dict | None, str]:
+    """What `bx --land-queue --json` says, or None and why it said nothing."""
     done = subprocess.run([bx, "--land-queue", "--json"], cwd=root, capture_output=True, check=False)
     if done.returncode != 0:
         said = done.stderr.decode("utf-8", "replace").strip().splitlines()
         return None, f"bx --land-queue --json ended {done.returncode}: {said[-1] if said else 'no word'}"
     try:
-        return queue_ahead(json.loads(done.stdout)), ""
-    except (ValueError, json.JSONDecodeError) as err:
+        doc = json.loads(done.stdout)
+    except ValueError as err:
         return None, f"bx --land-queue --json does not read as the queue: {err}"
+    return (doc, "") if isinstance(doc, dict) else (None, "bx --land-queue --json does not read as the queue: no object")
+
+
+def read_queue(root: Path, bx: str) -> tuple[list[Queued] | None, str]:
+    """The queue's open items as `bx --land-queue --json` says them, or None and why not."""
+    doc, why = queue_doc(root, bx)
+    try:
+        return (None, why) if doc is None else (queue_ahead(doc), "")
+    except ValueError as err:
+        return None, f"bx --land-queue --json does not read as the queue: {err}"
+
+
+def cmd_id_of(root: Path, bx: str | None, seq: str) -> int:
+    doc, why = queue_doc(root, bx) if bx else (None, "no bx on PATH or at ~/.local/bin/bx")
+    found = None if doc is None else id_of(doc, seq)
+    if found is None:
+        print(f"land preflight: the id of item {seq} is not known: {why or 'the queue has no item of that number'}",
+              file=sys.stderr)
+        return EXIT_USAGE
+    print(found)
+    return EXIT_OK
 
 
 def _fetched(root: Path, refs: list[str]) -> bool:
@@ -1406,14 +1455,17 @@ def ungenerated(root: Path, changed: list[str], head: str, fleet: str | None, bx
                 within: float = ENDS_SECS, alone: bool = False) -> tuple[list[Ungenerated], str]:
     """The generators of `GENERATORS` that read one of `changed`, the paths `head` changes of what it lands on,
     where nothing shows that they take it, and a note where `fleet` (bx-fleet) and `bx` could not be asked it
-    (`kept_results`, in `within` seconds a question) or, `alone`, are not to be; each empty where there is none."""
+    (`kept_results`, in `within` seconds a question) or, `alone`, are not to be; each empty where there is none.
+
+    That nothing is kept says nothing of a generator that reads what another action makes: the lookup is not given
+    the digest of the product, so it has no key to look by and finds none of the runs that passed (2026-12-25)."""
     if not _text(root, "ls-tree", "--name-only", head, "--", BX_TOML).strip():
         return [], ""
     text = _text(root, "cat-file", "blob", f"{head}:{BX_TOML}")
     try:
         derive = read_decl_toml(bx_section(text, "land")).get("land", {}).get("derive", [])
-        declared = {name: read_decl_toml(bx_section(text, f"actions.{name}")).get("actions", {}).get(name, {})
-                    for name, _ in GENERATORS if name in derive}
+        actions = read_decl_toml(text).get("actions", {})
+        declared = {name: actions.get(name, {}) for name, _ in GENERATORS if name in derive}
     except ValueError:
         return [], ""
     # Here and not above: it imports what every derive files with, which no other item needs.
@@ -1444,7 +1496,16 @@ def ungenerated(root: Path, changed: list[str], head: str, fleet: str | None, bx
     kept, why = kept_results(root, fleet, bx, within, [gen.action for gen in asks])
     if why:
         return [], unasked + why
-    return [gen for gen in asks if gen.action not in kept], ""
+    left, keyless = [], []
+    for gen in asks:
+        if gen.action not in kept:
+            made = [i for i in declared[gen.action].get("inputs", []) if any(
+                may_overlap(i, p) for other in actions.values() for p in other.get("products", []))]
+            (keyless if made else left).append((gen, made))
+    note = "; ".join(f"whether {gen.action} takes what the item changes was not asked, and the integrator's derive "
+                     f"finds out: it reads {' and '.join(made)}, which another action makes, and a lookup finds no "
+                     "result of such an action" for gen, made in keyless)
+    return [gen for gen, _ in left], note
 
 
 def cmd_ahead(root: Path, bx: str | None, head: str = "HEAD", base: str = BASE) -> int:
@@ -1481,6 +1542,15 @@ def _ahead_of(root: Path, bx: str, stages: Stages) -> tuple[list[Queued] | None,
         with stages.of("fetch"):
             fetch_items(root, queue)
     return queue, why
+
+
+def main_red(root: Path) -> list[str]:
+    """What the judge of the queue's forms last said of main, nothing where it said nothing."""
+    try:
+        common = _text(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        return Path(common, *MAIN_RED).read_text(encoding="utf-8").splitlines()
+    except (GitError, OSError):
+        return []
 
 
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
@@ -1549,6 +1619,10 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
     stream = sys.stderr if report.refused() or report.unknown else sys.stdout
     for line in report.lines():
         print(line, file=stream)
+    if known := main_red(root):
+        print("land preflight: main is red, which this item is not refused for; a red of these forms on the item is main's "
+              "where the error is the same")
+        print("\n".join(f"  {line}" for line in known))
     if report.refused():
         return EXIT_FAIL
     if queue is None and not (report.nothing or alone):
@@ -1575,8 +1649,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             '    ! grep -qs "^leaves = .*\\"${f##*/}\\"" docs/rounds/pending/*.toml || continue\n'
             '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
             encoding="utf-8")
-        # The compiles of the queue's tip and of main outlive the call and ask the fleet (the own arms of
-        # queue_forms.py and postsubmit_forms.py): here each says how it was called, and a wait is told of a red where the file `red` is.
+        # The compile of the queue's tip outlives the call and asks the fleet, and what is said of main asks the queue (the
+        # own arms of queue_forms.py and postsubmit_forms.py): here each says how it was called, and a wait is told of a red
+        # where the file `red` is.
         (root / "scripts/lib/postsubmit_forms.py").write_text(
             "import pathlib, sys\nwith open(pathlib.Path('.git/fx-bin') / 'main-forms', 'a') as f:\n"
             "    print(*sys.argv[1:], file=f)\n", encoding="utf-8")
@@ -1604,10 +1679,11 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         bx = tools / "bx"
         bx.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$1" in\n'
                       '--land-queue) cat "$here/queue.json"; [ ! -f "$here/aside" ] || sh "$here/aside" ;;\n'
-                      '--land) echo "$2" >>"$here/submitted" && echo "item 9 id9" ;;\n'
-                      '--land-wait) [ ! -f "$here/red" ] || exec sleep 600; exit "$(cat "$here/ended")" ;;\n'
+                      '--land) echo "$2" >>"$here/submitted" && cat "$here/item" ;;\n'
+                      '--land-wait) echo "waited for $2"; [ ! -f "$here/red" ] || exec sleep 600; exit "$(cat "$here/ended")" ;;\n'
                       "*) exit 2 ;;\nesac\n", encoding="utf-8")
         bx.chmod(0o755)
+        (tools / "item").write_text("item 9 id9\n", encoding="utf-8")
         told = []
         for name in ("decision", "changes", "verification", "carry"):
             (tools / name).write_text(f"{name}\n", encoding="utf-8")
@@ -1646,24 +1722,24 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a round alone is refused", rc == 1 and took == [] and after == start, (rc, said))
 
         # Red when a call that submitted nothing has the queue's tip compiled.
-        expect("land.sh: a call that submits nothing starts no compile", not (tools / "forms").exists() and not (tools / "main-forms").exists())
+        expect("land.sh: a call that submits nothing starts no compile and says nothing of main", not (tools / "forms").exists() and not (tools / "main-forms").exists())
         rc, said, took, after = land(own, "--commit", own)
         expect("land.sh: the commit named, with a change of its own, is submitted",
                rc == 0 and took == [own] and "LAND_ITEM=id9" in said.splitlines(), (rc, said))
         expect("land.sh: a submission starts the compile of the queue's tip once",
                (tools / "forms").read_text(encoding="utf-8").splitlines() == ["--start"])
-        # Red when a submission says nothing of main's forms, or starts none.
-        expect("land.sh: a submission says what is known of main's forms and starts their compile",
-               (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--start"])
-        # Red when what is known is asked of the folder, which a session may be moving, where the tier has its own copy.
-        for judge in ("postsubmit_forms", "queue_forms"):
-            copied = root.joinpath(".claude", "worktrees", judge.replace("_", "-"), "scripts", "lib", f"{judge}.py")
-            copied.parent.mkdir(parents=True)
-            copied.write_text(f"import sys\nprint('{judge} was asked', *sys.argv[1:])\nsys.exit(5 if '--watch' in sys.argv else 0)\n",
-                              encoding="utf-8")
+        # Red when a submission says nothing of main's forms.
+        expect("land.sh: a submission says what is known of main's forms",
+               (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show"])
+        # Red when what is known of the queue's forms is asked of the folder, which a session may be moving, where their
+        # judge has its own copy.
+        copied = root.joinpath(".claude", "worktrees", "queue-forms", "scripts", "lib", "queue_forms.py")
+        copied.parent.mkdir(parents=True)
+        copied.write_text("import sys\nprint('queue_forms was asked', *sys.argv[1:])\nsys.exit(5 if '--watch' in sys.argv else 0)\n",
+                          encoding="utf-8")
         rc, said, _, _ = land(own, "--status")
-        expect("land.sh: what is known of main's forms and of the queue's is asked of the judges' own copies",
-               rc == 0 and "postsubmit_forms was asked --show" in said and "queue_forms was asked --show" in said, (rc, said))
+        expect("land.sh: what is known of main's forms and the queue's is said in one place", rc == 0 and "queue_forms was asked" not in said
+               and (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--show"], (rc, said))
         (tools / "red").touch()
         rc, said, _, _ = land(own, "--wait", "id9")
         (tools / "red").unlink()
@@ -1697,6 +1773,35 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         (tools / "red").unlink()
         expect("land.sh: a wait ends as its item does, and at once in 5 where the item is red at the tip",
                waits == {"0": 0, "1": 1, "2": 3} and rc == 5 and "still in the queue" in said, (waits, rc, said))
+        # A submission that is told no number, and its wait by the number the queue gave it since.
+        kept = root / ".git" / "wz-land-submitted"
+        (tools / "item").write_text("item - id9\n", encoding="utf-8")
+        kept.unlink(missing_ok=True)
+        rc, said, took, _ = land(own, "--commit", own)
+        expect("land.sh: a submission with no number yet is submitted, and called by its id",
+               rc == 0 and took == [own] and "LAND_ITEM=id9" in said.splitlines() and "submitted as item id9" in said
+               and "item -" not in said and kept.read_text(encoding="utf-8") == f"id9 - {own}\n", (rc, said))
+        listed = (tools / "queue.json").read_text(encoding="utf-8")
+        (tools / "queue.json").write_text(json.dumps({"order": [], "items": [
+            {"seq": 9, "id": "id9", "commit": own, "state": "landed"}]}), encoding="utf-8")
+        (tools / "ended").write_text("1", encoding="utf-8")
+        rc, said, _, _ = land(own, "--wait", "9")
+        # Red when a wait by the number does not find what this worktree submitted: its branch would not move.
+        expect("land.sh: a wait by the number is a wait for the id the queue gives it, this worktree's own",
+               rc == 1 and "waited for id9" in said and not kept.exists(), (rc, said))
+        rc, said, _, _ = land(own, "--wait", "10")
+        expect("land.sh: a number the queue does not know is waited for as it was given",
+               rc == 1 and "waited for 10" in said and "the id of item 10 is not known" in said, (rc, said))
+        # Red when what was sent a moment ago is not asked: both of two that conflict are submitted.
+        git(root, "reset", "-q", "--hard", start)
+        rival = fx.commit({"b.txt": "a rival's\n"})
+        (tools / "queue.json").write_text(json.dumps({"order": [], "items": [], "received": [
+            {"id": "idr", "commit": rival, "machine": "m", "submitted": 1, "state": "received"}]}), encoding="utf-8")
+        rc, said, took, _ = land(own, "--commit", own)
+        expect("land.sh: an item that conflicts with one received and not numbered yet is refused, and that one named",
+               rc == 1 and took == [] and "item idr (received, no number yet)" in said, (rc, said))
+        (tools / "queue.json").write_text(listed, encoding="utf-8")
+        (tools / "item").write_text("item 9 id9\n", encoding="utf-8")
         rc, said, took, after = land(own, "--commit", own[:9], *told)
         expect("land.sh: its round is committed on it, and that commit submitted",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == own, (rc, said))
@@ -2741,6 +2846,16 @@ def selftest() -> int:
                and "  ok: merges onto" in out.getvalue() and "ahead in the queue" not in out.getvalue(),
                (ends, out.getvalue(), why.getvalue()))
         expect("and the queue is not asked", not called.exists())
+        said_red = Path(root, ".git", *MAIN_RED)
+        said_red.parent.mkdir()
+        said_red.write_text("main does not compile in form:x\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as red, contextlib.redirect_stderr(io.StringIO()):
+            ends = [run_check(root, None, False, False, judged, start, (gate("1x", "exit 0"),), alone=True)]
+        shutil.rmtree(said_red.parent)
+        # Red when a lane that meets main's red looks for its cause, or is refused for it.
+        expect("a main known red is said, and refuses nothing", ends == [EXIT_OK]
+               and "  main does not compile in form:x" in red.getvalue().splitlines()
+               and "main is red" not in out.getvalue(), (ends, red.getvalue(), out.getvalue()))
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             ends = [run_check(root, str(ask), False, False, judged, start, (gate("1x", f'[ "${TOOL_BUILD}" != none ]'),))]
         expect("CONTROL: a submission asks it, and its gates may build", ends == [EXIT_OK] and called.exists(), ends)
@@ -2879,6 +2994,19 @@ def selftest() -> int:
         del os.environ[TOOLCHAIN_VAR]
         expect("an item that changes nothing the generator reads is not asked about, nor one no key is kept of",
                asked(other, 1) == ([], "") and asked(keyless, 1) == ([], ""), (asked(other, 1), asked(keyless, 1)))
+        # A generator that reads what another action makes, which the declaration alone says.
+        tool = '\n[actions.tool]\nrun = "z"\ninputs = ["tool/**"]\nproducts = ["products/tool"]\ncache = true\n'
+        for inputs, products, made in (('"src/**", "products/tool"', tool, True), ('"src/**", "products/**"', tool, True),
+                                       ('"src/**"', tool, False), ('"src/**", "products/tool"', "", False)):
+            at(gen)
+            with_tool = fx.commit({BX_TOML: regen.replace('"src/**"', inputs) + products, "src/a": "1\n"})
+            got = asked(with_tool, NOTHING_KEPT)
+            # Red when a lookup that has no key to look by is taken for the generator's refusal.
+            expect(f"nothing kept of a generator of [{inputs}] {'is said, and refuses nothing' if made else 'refuses'}",
+                   got[0] == ([] if made else ["src/a"]) and (got[1] == "") is not made and (
+                       not made or f"whether {REGEN} takes" in got[1] and "derive finds out" in got[1]), got)
+            expect(f"a kept result of a generator of [{inputs}] is the evidence", asked(with_tool, 0) == ([], ""),
+                   asked(with_tool, 0))
         at(other)
         elsewhere = takes(sources)
         expect("nor a commit the folder is not on", elsewhere[0] == [] and "the checkout is not" in elsewhere[1], elsewhere)
@@ -2888,7 +3016,7 @@ def selftest() -> int:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as why:
             rc = run_check(root, str(binder), False, False, sources, gen, (), str(fleet))
         expect("the check refuses it, and gives the command", rc == EXIT_FAIL and "NOT GENERATED: it changes src/a" in
-               why.getvalue() and f"bx --action {REGEN}" in why.getvalue(), (rc, why.getvalue()))
+               why.getvalue() and f"bx --actions -- {REGEN}," in why.getvalue(), (rc, why.getvalue()))
         # Two generators, each asked by its own name of what it reads. Red when the second is not asked, when one
         # kept result speaks for both, or when the files of one that cannot be told stale are taken for evidence.
         at(gen)
@@ -2900,7 +3028,7 @@ def selftest() -> int:
             [Ungenerated(chart, ["src/shared/x"], ["tla/A.tla", "tla/B C.tla"], False)], ""), got)
         said_so = Report(gen, both, ungenerated=got[0]).lines()
         expect("and what to do is said by its own files, which nobody commits", any(
-            ln == f"  to land it: bx --action {chart}, once; where it passes, git restore -- tla/A.tla 'tla/B C.tla' "
+            ln == f"  to land it: bx --actions -- {chart}, once; where it passes, git restore -- tla/A.tla 'tla/B C.tla' "
                   "(the integrator writes it), and land again" for ln in said_so), said_so)
         Path(f"{fleet}.end.{chart}").write_text("3\n", encoding="utf-8")
         got = takes(both)
@@ -3089,13 +3217,21 @@ def selftest() -> int:
     got = queue_ahead(doc)
     expect("the queue's open items are read in its order",
            got == [Queued(4, "d", "c4", ""), Queued(2, "b", "c2", "x")], got)
-    for bad in ({"items": []}, {"order": [5], "items": []}):
+    # Red when an item sent and not numbered yet is left out: two that conflict are then both submitted.
+    sent = {"id": "e", "commit": "c5", "machine": "m", "submitted": 1, "with": [], "after": [], "state": "received"}
+    got = queue_ahead({**doc, "received": [sent, {**sent, "id": "f", "commit": "c6"}, {**sent, "id": "c", "commit": "c3"}]})
+    expect("an item received and not numbered yet is after those that are, by its id, and one that has its number is read once",
+           got == [Queued(4, "d", "c4", ""), Queued(2, "b", "c2", "x"), Queued(None, "e", "c5"), Queued(None, "f", "c6")]
+           and got[2].name() == "item e (received, no number yet)", got)
+    expect("the id of a number is the queue's, of an item that ended too, and none's where it has none",
+           [id_of(doc, n) for n in ("4", "3", "9", "None")] == ["d", "c", None, None])
+    for bad in ({**doc, "received": [{"id": "e"}]}, {**doc, "received": {}}, {"items": []}, {"order": [5], "items": []}):
         try:
             queue_ahead(bad)
             refused = False
         except ValueError:
             refused = True
-        expect(f"a queue document without {'order' if 'order' not in bad else 'its item'} is refused", refused)
+        expect(f"a queue document that does not say its items is refused: {sorted(bad)}", refused)
 
     print(f"land preflight selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
@@ -3132,11 +3268,13 @@ def main(argv: list[str]) -> int:
         if not rest:
             return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"),
                              clock=time.monotonic, left=tuple(left))
+    if argv[:1] == ["--id-of"] and len(argv) in (2, 4) and argv[2:3] in ([], ["--bx"]):
+        return cmd_id_of(Path.cwd(), argv[3] if len(argv) == 4 else find_bx(), argv[1])
     if argv[:1] == ["--declaration"] and len(argv) == 2:
         return check_declaration(Path.cwd(), argv[1], find_bx("bx-fleet"), os.environ.get("GIT_INDEX_FILE"))
     print("usage: land_preflight.py --declaration <rev>|: | --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
           "[--base <rev>] [--left <path>]... | --tip [--commit <sha>] [--base <rev>] | --ahead [--bx <path>] [--commit <sha>] [--base <rev>] | "
-          "--selftest", file=sys.stderr)
+          "--id-of <number> [--bx <path>] | --selftest", file=sys.stderr)
     return EXIT_USAGE
 
 

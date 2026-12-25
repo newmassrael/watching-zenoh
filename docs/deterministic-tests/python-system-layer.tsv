@@ -20,7 +20,7 @@ scripts/lib/build_normalization.py	pending	process	census 2026-11-28: reached be
 scripts/lib/build_tools.py	system	process	its subject is the tools this machine builds with, as they name themselves: the selftest reads this machine's identity (rustc -vV, each linker's and the C driver's --version, the C library's) and holds that every tool of it is named; the key is read off lines it hands
 scripts/lib/bump_sweep.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capability_cost_gate.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/capi_abi_baseline_gate.py	system	process	its subject is the pinned compiler's reading of a C header: the selftest has zig read fixture headers it writes, and skips without that compiler
+scripts/lib/capi_abi_baseline_gate.py	system	thread,process	its subject is the pinned compiler's reading of a C header: the selftest has zig read fixture headers it writes, and skips without that compiler
 scripts/lib/capi_library_build.py	system	process	its subject is a manifest as git holds it: the selftest commits a fixture repository it makes and reads the manifest of its index and of its commit back through git
 scripts/lib/capi_unknown_value_policy.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/cargo_locks.py	system	process	its subject is a lock as cargo resolves it: the selftest has cargo resolve the lock of a fixture workspace it makes from crates it writes into a download cache of its own

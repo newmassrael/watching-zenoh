@@ -115,9 +115,7 @@ use crate::id_map::{IdRead, PeerAliasRow, PeerAliases, PeerIds};
 use crate::key_gate::{Admitted, ClassId, EntityId, EntityKind, KeyGate, KeyId, PeerOp, Refused};
 #[cfg(feature = "key-set-closed")]
 use crate::keyexpr_match::keyexpr_intersects_text;
-use crate::keyexpr_match::{
-    keyexpr_intersects_asked, keyexpr_intersects_text_with, AskedKey, KeyFacts, MAX_KEYEXPR_CHUNKS,
-};
+use crate::keyexpr_match::{keyexpr_intersects_asked, AskedKey, KeyFacts, MAX_KEYEXPR_CHUNKS};
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -772,7 +770,7 @@ mod in_place;
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-pub use in_place::{KeptNaming, LentPush, NotKept};
+pub use in_place::LentPush;
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
@@ -2128,8 +2126,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // for this dispatch.
         //
         // Cautious defaults: dedup is skipped when own_zid is unset,
-        // when source_info is absent, when source_info's prefix is
-        // empty (sentinel / malformed record), or when is_remote is
+        // when source_info is absent, or when is_remote is
         // false (loopback is the authoritative source — no dedup
         // needed and applying it here would silently suppress
         // legitimate fires). The two are compared as zids: a longer
@@ -2137,8 +2134,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // trailing zero bytes are no part of either.
         if is_remote {
             if let (Some(own), Some(info)) = (self.own_zid(), sample.source_info.as_ref()) {
-                let prefix = info.zid_prefix();
-                if !prefix.is_empty() && crate::peer_target::names_node(own, prefix) {
+                if crate::peer_target::names_node(own, info.zid()) {
                     return None;
                 }
             }
@@ -2883,23 +2879,19 @@ impl<C, P: Storage> SubscriberRows
 /// hears the session is found, so a publisher with no subscriber in its own process, which asks
 /// this once per message, is answered without taking the key apart.
 pub(crate) fn any_local_match<R: SubscriberRowsView>(rows: &R, key: &str) -> bool {
-    let mut key_facts = None;
+    let mut key = AskedKey::new(key);
+    // On the fixed backing a keyexpr or a pattern deeper than the chunk bound matches nothing; the
+    // facts say so and the matcher applies the bound.
     rows.any_row(|row| {
-        if !row.origin.allows_local() {
-            return false;
-        }
-        let facts = *key_facts.get_or_insert_with(|| KeyFacts::of(key));
-        // On the fixed backing a keyexpr or a pattern deeper than the chunk bound matches
-        // nothing; the facts say so and the matcher applies the bound.
-        keyexpr_intersects_text_with(row.pattern, row.facts, key, facts)
+        row.origin.allows_local() && keyexpr_intersects_asked(row.pattern, row.facts, &mut key)
     })
 }
 
 /// [`any_local_match`] over every row, whatever origin it accepts.
 #[cfg(feature = "shared-application-half")]
 pub(crate) fn any_local_match_any_origin<R: SubscriberRowsView>(rows: &R, key: &str) -> bool {
-    let facts = KeyFacts::of(key);
-    rows.any_row(|row| keyexpr_intersects_text_with(row.pattern, row.facts, key, facts))
+    let mut key = AskedKey::new(key);
+    rows.any_row(|row| keyexpr_intersects_asked(row.pattern, row.facts, &mut key))
 }
 
 /// Deliver a key to the subscribers it matches, over a table's rows alone so that a caller
@@ -4478,7 +4470,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// R231 — expose the currently-installed own zid for diagnostic
     /// and test purposes. Returns the same slice that
     /// `SubscriberTable::dispatch` compares against
-    /// `source_info.zid_prefix()`.
+    /// `source_info.zid()`.
     #[cfg(feature = "storage-profile")]
     pub fn own_zid(&self) -> Option<&[u8]> {
         self.naming.own_zid.held()
@@ -10365,10 +10357,8 @@ mod tests {
     fn set_own_zid_rejects_invalid_lengths() {
         // 0 bytes or 17 bytes are outside the zenoh-pico _Z_ID_LENGTH
         // wire-form range. The setter must reject without mutating
-        // state — a silent accept of length 0 would store an empty
-        // own_zid that matches every empty source_info.zid_prefix()
-        // (i.e. every absent or sentinel source_info) and break the
-        // cautious-default contract.
+        // state — a silent accept of length 0 would store an own_zid
+        // that names no node.
         let mut registry = SubscriberRegistry::new();
         assert!(!registry.set_own_zid(vec![]));
         assert!(registry.own_zid().is_none());

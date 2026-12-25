@@ -46,6 +46,9 @@
 
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 /// The C library's heap, the global allocator of a POSIX host's library.
 #[cfg(unix)]
 mod c_heap {

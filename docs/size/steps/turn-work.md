@@ -179,6 +179,8 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-11 | a declared token's key is composed in the room that hands it out (section 8.2) | the room of a key in the frame of `read_token_view` | 256 B of stack **E** | not made here: main has it, made by the step that reads a peer's declaration (`6eccb9562eb`) |
 | ST-RX3-12 | a tick that ended silent owes its KeepAlive, and the one send of a turn pays it (section 8.1) | the second send of a KeepAlive in `read_due`, and the second ask of a held link in one turn | the 80 of nostd | made |
 | ST-RX3-13 | a message on a key with a plan is walked by the rows the plan names (section 9.6) | the question put to every row of the table whether the plan names it | 1,396 instructions a message on two keys in turn with sixteen subscriptions **M** | made |
+| ST-RX3-14 | a key's facts are read where a row's answer asks for them (section 9.6) | the facts read as each message's fan and each query's pin is made, the depth of the key asked before the match, and the match of two keys handed both keys' facts | 143 instructions a message on a planned key and 179 on a new one a wildcard meets **M** at main | made |
+| ST-RX3-15 | a link knows a Push by the bytes of one it kept, whatever key it is on (section 9.7) | the four Pushes kept with threads and their search, the noting of a Push by its hand, the naming a read team kept beside it, and that team's own hand of a Push | 1,470 to 1,570 instructions a message on another key in one thread **E** | made |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | dropped: no lost cell is shown to move by it |
 
 The figures above are the design's estimates, and the 80 B is the frame of `read_direct` as painted at `69c8dff1743`.
@@ -603,8 +605,60 @@ named by its text is matched against every row. The tables' own delivery takes t
 | a new key, one wildcard subscription, threads or not | 5,827 | 5,846 | 5,830 |
 
 The last row was a loss made by this step: a walk with no plan asked at every row whether it had one. Since `34b35f5acf1` the step
-is taken where the plan is read and in the arm of a planned reach, so that walk asks nothing for it. It is not measured since.
+is taken where the plan is read and in the arm of a planned reach, so that walk asks nothing for it: 5,814 in one thread **M**,
+where the row's own numbers are 5,827 and 5,846.
+
+**The key's facts, where a row asks for them (ST-RX3-14, made).** The fan of every message read the facts of its key as it was
+made: 143 instructions on a planned key and 179 on a new one **M**, whether a row's answer needed them or not. A pattern that is
+the key's text, one that holds a wildcard, and a row a plan names answer without them. The fan now keeps the key as the table of
+the plain receive does (`AskedKey`), and a message, a query and the verdict of an own subscriber match by that one rule: the one
+that was handed both keys' facts is deleted. A key past the matcher's depth is no case of the fan's any more: the match answers
+for it. Each kind of walk in `PinReach::reaches` says who hears it and names its key, and the one match is asked after them, a
+token's by the rule of the rest. The images are 32, 80 and 128 smaller (nostd, pdef, api) **M**, RAM the same.
 
 **What a new key pays**, a key no plan holds, both builds **M**: the match of the two keys 451 (`keyexpr_walk`), 218
 (`chunk_relate`) and 214 (`relate`), the key's facts 179, and the check of its text 98. That case loses by 48 in one thread and by
 704 with threads.
+
+### 9.7 One Push known by its bytes, its key told apart (ST-RX3-15, made)
+
+Section 9.6's table says what a second key costs. The read knew a Push by its bytes only with its key among them, so a key it had
+not kept paid for a whole record: its read, its naming, the table's walk and the call begun and let go of. The read now keeps the
+bytes of one Push and the key beside them. A record that says all else the same names its key by its bytes; that key is read, its rows
+are found, and nothing else of the record is asked.
+
+| part of a message on another key | before | now |
+|---|---|---|
+| what the record is | the reader, the record's kind, its chains | the bytes kept, compared around the key |
+| what its key names | the peer's id, in the lend of the record | the same id, in a hold of its own; none for a key said whole, in a read team's build |
+| who hears it | the pin of the lend | the same pin, in the same hold as the key |
+| the call | one begun and let go of a message | the same, and one a run for the messages behind it on that key |
+
+The Push is learnt from its own bytes, whoever hears it: it was noted by the hand that found it had reached one row, and kept once the read
+told where it ended, so a key two subscriptions hear, or none, was never known. Now such a record is handed by the walk every sample is
+(`Session::call_pinned`), and so is each one a judge or the node's clock has a say in. A record of the link that is no Push may name
+the peer's keys anew: it forgets the key and leaves the bytes.
+
+A read team's build had a second way to the same end: a copy of the peer's naming a link, and a hand of a Push over it with nothing of the
+session held. It is deleted, and `read-team` names `push-runs`. What the one way costs beside it is said here:
+
+- a message on another id takes the session's lock once, where the copy of the last id's key was read with none; a key said whole takes none;
+- a build whose repeats are not walked (`transport-stats`, `rx-shared-bytes`), a session with an interceptor, a peer with a routing
+  namespace that does not keep all, and a face of several links hand each Push under the lock;
+- a build without the receive key plans matches a key told by its id against every row, as one said whole is, where four keys in turn
+  were remembered with threads: fifteen rows the key does not reach are 1,260 instructions a change of key at section 9.6's 84 a row
+  **M**. The library's package carries the plans, and no lost cell is read without them.
+
+The images at `2ba03481d6c` over main `26a1334d816` **M**: nostd +32, api -96, pdef -128, RAM the same. None of the three names
+`push-runs`. The 32 are owed at the replacement's end: the held hand of a Push is six instructions shorter there and 34 B longer.
+
+Instructions of a message, sixteen exact subscriptions, keys in turn past those the read remembered before; the second column is
+read at the step's tip by the measuring lane, and is not read yet:
+
+| form | before **M** | now **E** | target **M** |
+|---|---:|---:|---:|
+| one thread, a read each | 4,656 | 3,084 to 3,184 | 4,315 |
+| one thread, gathered | 2,028 | 1,036 to 1,166 | 1,190 |
+| threads, a read each | 5,600 | 3,554 to 3,684 | 3,755 |
+| threads, gathered | 2,467 | 1,060 to 1,190 | 1,335 |
+| threads, a new key said whole | 6,029 | 4,730 | 5,494 |

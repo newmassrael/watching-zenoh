@@ -54,11 +54,9 @@ use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ptr::{addr_of_mut, NonNull};
 
-#[cfg(feature = "app-link-lend")]
-use wz_session_core::app_link_table::StreamHold;
 use wz_session_core::app_link_table::{
     AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, HeldTable, LinkHandle, LinkInterest,
-    OpenProgress, StreamRead, DATAGRAM_MAX,
+    OpenProgress, StreamHold, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{
     AppTransport, RowsLease, Sent, SessionTransport, TransportHold,
@@ -86,9 +84,9 @@ use crate::session_drive::{
     LinkWaits, Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LOOK_US,
 };
 use crate::session_runtime::{LinksEntropy, NoEntropy};
-#[cfg(feature = "app-link-lend")]
-use crate::stream_link::HeldInput;
-use crate::stream_link::{DialPeer, Opening, StreamEnds, StreamSocket, Taken, STREAM_RX_CAPACITY};
+use crate::stream_link::{
+    DialPeer, HeldInput, Opening, StreamEnds, StreamSocket, Taken, STREAM_RX_CAPACITY,
+};
 use crate::udp_link::{DatagramSocket, Received, UDP_RX_CAPACITY};
 use wz_session_core::entropy::EntropyHolding;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -1579,12 +1577,15 @@ impl StreamSocket for AppStreamSocket {
         }
     }
 
-    // The program's stack receives into one place of the link's storage while the link reads the
-    // other, so nothing is copied between them (`HeldTable::hold_stream`).
-    #[cfg(feature = "app-link-lend")]
-    const HOLDS_INPUT: bool = true;
+    // The link reads what the program handed in where its queue holds it, while the program hands in
+    // more behind it (`HeldTable::hold_stream`).
+    fn holds_its_input(&self) -> bool {
+        let handle = self.held.handle;
+        self.held
+            .transport
+            .with(|table| table.reads_in_place(handle))
+    }
 
-    #[cfg(feature = "app-link-lend")]
     fn hold_input(
         &self,
         _right: crate::read_right::ReadRight<'_>,
@@ -1611,7 +1612,6 @@ impl StreamSocket for AppStreamSocket {
         Ok(Some(unsafe { HeldInput::over(run) }))
     }
 
-    #[cfg(feature = "app-link-lend")]
     fn let_go_input(&self, read: usize) {
         let handle = self.held.handle;
         let due = self
@@ -5231,11 +5231,101 @@ mod tests {
     }
 
     /// `batch` behind its length, as a stream carries it.
-    #[cfg(feature = "app-link-lend")]
     fn framed(batch: &[u8]) -> Vec<u8> {
         let mut wire = u16::try_from(batch.len()).unwrap().to_le_bytes().to_vec();
         wire.extend_from_slice(batch);
         wire
+    }
+
+    /// A batch the program handed in is lent to the session where the link's queue holds it, and
+    /// stays as it was while the callback hands the next in, which is read after it. Turned red by
+    /// a read into the link's buffer, and by a queue let go of before the callback returned.
+    #[cfg(not(feature = "app-link-lend"))]
+    #[test]
+    fn a_batch_handed_in_is_read_where_the_queue_holds_it() {
+        use crate::session_drive::SessionDatagramLink as _;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, 32));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let handle = port_of(&script, AppLinkKind::StreamDial);
+        transport
+            .received(handle, &framed(b"first"), None)
+            .expect("taken");
+        let StreamHold::Bytes { at, .. } = transport.with(|table| table.hold_stream(handle, None))
+        else {
+            panic!("bytes lie there");
+        };
+        // SAFETY: two bytes into the run, within it.
+        let written = unsafe { at.as_ptr().add(2) }.cast_const();
+        assert!(link.pump().recv_with(&mut |batch| {
+            assert_eq!(batch.as_ptr(), written);
+            transport
+                .received(handle, &framed(b"second"), None)
+                .expect("room behind it");
+            assert_eq!(batch, b"first");
+        }));
+        assert!(link.pump().holds_input());
+        let mut next = Vec::new();
+        assert!(link
+            .pump()
+            .recv_with(&mut |batch| next.extend_from_slice(batch)));
+        assert_eq!(next, b"second");
+        assert!(!link.pump().holds_input());
+        assert!(!link.pump().lends_until_next_receive());
+    }
+
+    /// Batches handed in without a pause are read in order, each whole, and the only ones copied
+    /// are those the end of the queue's storage cuts. Turned red by a batch lost or read twice
+    /// at the cut, by a buffer that reads on past the batch it was given (`StreamFlow::room_end`),
+    /// and by a program told full and never told it drained.
+    #[cfg(not(feature = "app-link-lend"))]
+    #[test]
+    fn only_a_batch_cut_at_the_queues_end_is_copied() {
+        use crate::session_drive::{AfterUnit, OnUnit, SessionDatagramLink as _};
+        const BOUND: usize = 1024;
+        const BATCH: usize = 98;
+        const BATCHES: usize = 500;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, BOUND));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let handle = port_of(&script, AppLinkKind::StreamDial);
+        let batch_of = |n: usize| -> Vec<u8> { (0..BATCH).map(|i| (n * 7 + i) as u8).collect() };
+        let (mut sent, mut read, mut copied, mut turns) = (0usize, 0usize, 0usize, 0usize);
+        let mut block = None;
+        while read < BATCHES {
+            turns += 1;
+            assert!(turns < BATCHES * 10, "stands still after {read}");
+            // The queue is never read empty, so its front stays where the last read left it.
+            while sent < BATCHES
+                && transport
+                    .received(handle, &framed(&batch_of(sent)), None)
+                    .is_ok()
+            {
+                sent += 1;
+            }
+            let from = *block.get_or_insert_with(|| {
+                match transport.with(|table| table.hold_stream(handle, None)) {
+                    StreamHold::Bytes { at, .. } => at.as_ptr() as usize,
+                    other => panic!("{other:?}"),
+                }
+            });
+            assert!(link.pump().lend(OnUnit::new(&mut |batch: &[u8], _: bool| {
+                assert_eq!(batch, batch_of(read), "batch {read}");
+                if !(from..from + BOUND).contains(&(batch.as_ptr() as usize)) {
+                    copied += 1;
+                }
+                read += 1;
+                AfterUnit::Passed
+            })));
+        }
+        assert!(!link.pump().holds_input(), "read to the last byte");
+        let unit = BATCH + 2;
+        let ends = (1..)
+            .map(|n| n * BOUND)
+            .take_while(|end| *end < BATCHES * unit);
+        let cut = ends.filter(|end| end % unit != 0).count();
+        assert_eq!(cut, 47, "CONTROL: the storage's ends that lie in a batch");
+        assert_eq!(copied, cut);
     }
 
     /// A batch the program's stack received into a lent place is lent to the session where it was

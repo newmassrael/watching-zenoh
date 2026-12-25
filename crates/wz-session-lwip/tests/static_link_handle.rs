@@ -23,6 +23,8 @@
 //! This file never uses the host harness's `lwip_test_link`: that brings lwIP up
 //! once on its own, and `init_static` is the only thing here that does.
 
+use wz_test_panics as _;
+
 use std::rc::Rc;
 
 use wz_link_lwip::LwipLink;

@@ -17,7 +17,9 @@ format_version = 2
 parts = []
 purposes = [
     "TP-INIT-1", "TP-INIT-2", "TP-INIT-3", "TP-OPEN-1", "TP-OPEN-2", "TP-EXT-1", "TP-EXT-2",
-    "TP-BATCH-2", "TP-SN-1", "TP-FRAG-1", "TP-PUSH-1", "TP-PUSH-2", "TP-DECL-1", "TP-DECL-2",
-    "TP-REQ-1", "TP-REQ-2", "TP-INT-1", "TP-KE-1",
+    "TP-BATCH-1", "TP-BATCH-2", "TP-KA-2", "TP-KA-3", "TP-CLOSE-1", "TP-CLOSE-2", "TP-CLOSE-3",
+    "TP-SN-1", "TP-SN-2", "TP-FRAG-1", "TP-FRAG-2", "TP-FRAG-3", "TP-FRAG-4", "TP-PUSH-1",
+    "TP-PUSH-2", "TP-DECL-1", "TP-DECL-2", "TP-DECL-3", "TP-DECL-4", "TP-REQ-1", "TP-REQ-2",
+    "TP-INT-1", "TP-KE-1", "TP-ROUTE-1", "TP-ROUTE-2", "TP-ROUTE-3",
 ]
 guard = "60s"

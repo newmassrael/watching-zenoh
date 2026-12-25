@@ -1209,9 +1209,7 @@ impl<'a> Walk<'a> {
             KeyForm::Int(v) => Reserved::Int.segment(&alloc::format!("{v}")),
             KeyForm::Bytes(raw, _) => {
                 let mut hex = String::new();
-                for b in raw.iter() {
-                    hex.push_str(&alloc::format!("{b:02x}"));
-                }
+                wz_session_core::doc_out::hex_onto(raw, &mut hex);
                 Reserved::Bytes.segment(&hex)
             }
             // R311y916 (item 443) — ESCAPED, because `format!("{v}")` puts a `.`

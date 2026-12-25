@@ -343,8 +343,22 @@ growing-chains = ["grow-with-peers"]
 # seat (`concurrent-reads`), and a pass that claimed a face leaves the next face it owes a turn to
 # the read that leads the next pass, however late a thread of the team comes to the seat. Off,
 # which is zenoh-pico's one read task, a pass claims every face it owes a turn and one thread
-# steps them in turn.
-read-team = ["concurrent-reads"]
+# steps them in turn. The team hands a link's Pushes with no lock of the session's taken for each by
+# what their bytes say (`push-runs`), so its threads do not meet on that lock at every message.
+read-team = ["concurrent-reads", "push-runs"]
+# `callback-waits`: a callback that waits for what another face brings (`src/engine/owners.rs`,
+# `mark_wait_in_callback`): the owner it runs on is marked, so its other faces are read by another
+# owner while it waits, and a wait that would leave none to read them is refused with how many may
+# wait. For an API whose receives block inside a callback, as upstream's do
+# (`zenoh/src/api/handlers/fifo.rs` @ `self.0.recv().map_err(Into::into)`). Off, which is
+# zenoh-pico's and the C libraries' form, no door marks an owner and none of it is built.
+callback-waits = ["read-team"]
+# `get-asks-answerers`: a query goes to no peer known to have declared no queryable its key meets
+# (`src/engine.rs`, `leave_out_the_silent`), as upstream's route does
+# (`zenoh/src/net/routing/hat/peer/queries.rs` @ `fn compute_query_route(`). A peer that has not
+# said it told all it declares is asked still. Off, which is zenoh-pico's form, a query goes to
+# every peer the session holds, and waits for the Final of each.
+get-asks-answerers = ["query"]
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
 # made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and
 # the runtime's critical sections taking no lock (`single-context`), so a host library built
@@ -570,6 +584,9 @@ router = [
     "std",
     "threads",
     "listen",
+    # A session that becomes a node moves the legs of each get it has out from the faces that owe
+    # them to the router, which a count of Finals does not name.
+    "get-legs-by-face",
     # The router writes through the faces' own send places with nothing of the session held, so
     # its faces keep their locks (`src/engine.rs`).
     "face-send-places",
@@ -1174,14 +1191,14 @@ reader-never-waits = [
 # its faces is up. Without it each put to the groups is decided by a take of the session, and the
 # keep, its facts and the send from them are not compiled. Named by the pico ABI's capability of the same name, off unless a build names it.
 prepared-group-puts = []
-# The Pushes of one publisher on one link handed as a run (`build.rs`, `wz_push_runs`;
-# `docs/design/one-message-paths.md`, R1 and R2): a link's read knows a Push that repeats one of
-# the last it handed by the bytes up to its body's header, and
-# hands it, with what its own body says, to that one's subscriber with no
-# key read, no row matched and no lock of the session's taken. Without it each Push is read and
-# matched, as zenoh-pico reads each, and the links' reads keep none. Named by the pico ABI's
-# capability of the same name, which the zenoh-pico preset leaves off. A build of one thread hands
-# them too, each link's read keeping one Push where a build with a read task keeps four.
+# The Pushes of one link handed as a run (`build.rs`, `wz_push_runs`;
+# `docs/design/one-message-paths.md`, R1 and R2): a link's read keeps the bytes before the body of
+# one Push it read, and hands each that says the same but for its key and its body, with what its own
+# body says: on the key of the one before it to that one's subscriber with no key read, no row
+# matched and no lock of the session's taken, and on another once that key is read. Without it each
+# Push is read and matched, as zenoh-pico reads each, and the links' reads keep none. Named by the
+# pico ABI's capability of the same name, which the zenoh-pico preset leaves off. A build of one
+# thread hands them too.
 push-runs = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
@@ -2055,12 +2072,15 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # And the in-memory groups the tests of a session in several groups run over (`test-groups`), the
 # same network the tokio engine's tests take.
 wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "owned-key-rests", "queryable", "liveliness", "test-groups", "push", "group-dialects", "addressed-tokens"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+get-asks-answerers = "use: A get of a peer that holds many sessions waits only for those that can answer it, and one that nobody can answer ends at once, in place of waiting for each peer's end of an answer it has none of."
+callback-waits = "use: A callback that blocks for a reply another link brings gets it, and one whose wait would leave no thread to read any link is refused with the number that may wait, instead of hanging the session."
 app-transport-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
 link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."

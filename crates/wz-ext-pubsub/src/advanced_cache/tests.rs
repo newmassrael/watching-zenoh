@@ -58,7 +58,9 @@ impl ReplyOut for Rec {
                 .map(|e| (e.packed_id, e.schema.map(|schema| schema.to_vec()))),
             parts.attachment.map(|attachment| attachment.to_vec()),
         ));
-        let source = parts.source_info.map(|si| (si.zid.to_vec(), si.eid, si.sn));
+        let source = parts
+            .source_info
+            .map(|si| (si.zid().to_vec(), si.eid(), si.sn()));
         let time = parts
             .timestamp
             .expect("the cache always stamps a timestamp")
@@ -809,6 +811,26 @@ fn answered(store: &CacheStore, params: Option<&'static [u8]>) -> Vec<u32> {
     let mut replies = Rec::default();
     store.query_handler(|| 0)(&query(params), &mut replies);
     sns(&replies)
+}
+
+/// A cache stated with no depth keeps its newest sample alone, as upstream's does, and each put comes
+/// back from it: the ring is emptied by one before each push, never until it is under its depth.
+/// Turned red by a depth of 0 that grows without a bound, or that keeps nothing.
+#[test]
+fn a_cache_of_no_depth_keeps_its_newest_sample_alone() {
+    let store = CacheStore::new(CacheConfig {
+        max_samples: 0,
+        ..CacheConfig::default()
+    });
+    assert_eq!(
+        answered(&store, None),
+        Vec::<u32>::new(),
+        "CONTROL: nothing put"
+    );
+    for sn in 0..3 {
+        keep_plain(&store, sn);
+        assert_eq!(answered(&store, None), [sn], "after the put of {sn}");
+    }
 }
 
 /// The sequence numbers of `replies`, in the order they were sent.

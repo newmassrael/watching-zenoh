@@ -72,6 +72,11 @@ above which library and what keeps the others out.
    is the test system's (`WallClock` is one), and `cancel` ends the run from another thread.
 6. **The end.** The test system stops the upper tester.
 
+`suite_revision()` names the suite the test cases are of: a digest of every file it is written in, as
+`sha256:<64 hex digits>`. A test system that keeps verdicts keeps it beside them. The same value is the
+same suite; another value says that a file changed, and not that a test case does something else. The
+executor's own version is not in it: that is the revision of this repository it was built from.
+
 ## What a run ends with
 
 | `Outcome` | what it says |
@@ -110,6 +115,15 @@ every integer is written as text:
 The kinds between them are `message-sent`, `message-detected` and `message-received` with the decoded
 message, and those of the timers and the components. `octets` beside a line says which reads or writes
 of the link held the message, as the tap counts them.
+
+The lines after the first wait for the end because the pinned runtime gives its records with the
+result of a run (`crates/wz-conformance-run/src/execute.rs` @ `let result = TestCaseRun::new(`). A
+runtime that hands each record as it is written is given our sink there, and `lines`
+(`crates/wz-conformance-run/src/log.rs` @ `pub(crate) fn lines(`) becomes what the sink calls for one
+record, its counts kept between calls. One thing it must hold to: the runtime writes a
+`message-sent` before it gives the message to the adapter
+(`vendor/sce/backends/rust/runtime/src/test/run.rs` @ `self.trace(TestLogEvent::MessageSent {`), so the
+line waits for the adapter's `send` to return, or it has no `octets`.
 
 The **record** is what crossed the lower tester's ports, one line of canonical JSON of the schema
 `sce-test-trace.v1` (`Record::text`, `Record::parse`):

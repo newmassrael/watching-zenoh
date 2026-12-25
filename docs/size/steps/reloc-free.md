@@ -1245,6 +1245,27 @@ found as a limit of a session is, by an order of the ids made at build: 6.0 rows
 at most of 122, where 61.5 and 122 were read. One body makes the order of both tables and one walk
 halves it.
 
+#### 7.3.6 What a walk does beside the text (OD-1)
+
+At `7b92df0fe0d` the door of a document of two statements takes 5,414 in the second session's
+prepare, `DocumentRows::read` 4,338 of them (M). The names are 47 bytes and the two strings
+the rest of the text, so most of it is not the reading of a byte:
+
+| body | instructions there (M) | what it does beside the text |
+|---|---:|---|
+| `Lexer::next_member` | 1,265 | past its names, cuts the text as a `str` for each byte it moves by, and tests where a character ends |
+| `Lexer::skip_trivia` | 366 | a call for each blank, nine of which are one space |
+| `ValueNames::place_of` | 387 | passes the names before the one it finds a byte at a time |
+| `LimitSet::stated` | 374 | two iterators flattened into one, for one limit |
+| `compose_snapshots` | 716 | reads the whole of each set of policies, and the door's own set states none |
+
+A byte the walk has matched is taken as the character it is, which leaves no end of one to test, and
+a blank is passed over where it is met: the call is made for a comment. A set of policies keeps the
+place past the last it states, which ends a walk of it and makes one that states nothing no walk at
+all. The names of a policy's values are passed over a word at a time. A limit's walk is one loop
+over the words. The expected gain is 1,200 of the second session's open call (E), which loses by 114
+(M) where the open returns before its links.
+
 ### 7.4 The rest of the cell, by owner
 
 | Item | Bytes | Owner, structure |

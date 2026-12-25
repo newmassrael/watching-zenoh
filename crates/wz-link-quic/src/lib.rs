@@ -31,6 +31,9 @@
 //! [`QuicOpen`]: wz_runtime_coop::quic_link::QuicOpen
 //! [`DatagramSocket`]: wz_runtime_coop::udp_link::DatagramSocket
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 mod tuning;
 mod wire;
 

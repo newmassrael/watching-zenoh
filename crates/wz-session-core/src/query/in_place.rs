@@ -640,8 +640,7 @@ impl QueryPeer {
             target: ask.envelope.target,
             qos,
             requester: self.requester(),
-            keyexpr,
-            facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
+            key: crate::keyexpr_match::AskedKey::new(keyexpr),
             asked: query,
             // Handed its value and attachment borrowed, never as ranges.
             #[cfg(feature = "alloc")]
@@ -1523,7 +1522,7 @@ mod tests {
             {
                 let source = query.record().source_info.expect("the source it says");
                 assert!(
-                    wire.as_ptr_range().contains(&source.zid.as_ptr()),
+                    wire.as_ptr_range().contains(&source.zid().as_ptr()),
                     "read where the frame holds it"
                 );
             }

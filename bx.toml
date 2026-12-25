@@ -786,11 +786,24 @@ keep = false
 # measurement here is (`only_on`); the width is the command's own. The caller states the tree, as for every
 # Windows command: `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source --clean)"`. The run
 # directory comes back (perf.json, report.txt, cells.jsonl, the programs' outputs). Two package builds one after
-# the other, each what pico-upstream-windows's build holds.
+# the other, each what pico-upstream-windows's build holds. Each DLL is laid out by the plan of its own build, as a
+# package's is (docs/design/rss-parity.md section 7.7), which only a Linux host traces: `bx --command
+# pico-windows-plans` with the same WZ_BUILD_SOURCE first, whose two plans come back into this tree and are sent to
+# the runs that name them. A run without them, or with another commit's, is refused.
+[commands.pico-windows-plans]
+run = "python3 scripts/lib/pico_windows_package.py --plan build/pico-windows-plans/zenoh-pico.json --preset zenoh-pico && python3 scripts/lib/pico_windows_package.py --plan build/pico-windows-plans/zenoh-pico-udp-listen.json --preset zenoh-pico --with udp-listen"
+needs = ["valgrind", "callgrind_annotate", "cmake", "cc"]
+artifacts = ["build/pico-windows-plans/*.json"]
+
+[[untracked_input]]
+name = "windows-plans"
+paths = ["build/pico-windows-plans/*.json"]
+
 [commands.pico-perf-windows-x64]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-perf build/pico-perf-windows-x64 --width x64"
 artifacts = ["build/pico-perf-windows-x64/work/runs"]
+untracked_inputs = ["windows-plans"]
 alone = true
 only_on = ["measure"]
 network = "allow"
@@ -801,6 +814,7 @@ memory = { floor_mb = 5120, want_mb = 6144 }
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-perf build/pico-perf-windows-x86 --width x86"
 artifacts = ["build/pico-perf-windows-x86/work/runs"]
+untracked_inputs = ["windows-plans"]
 alone = true
 only_on = ["measure"]
 network = "allow"
@@ -1413,12 +1427,12 @@ run = "python3 scripts/lib/dll_lanes.py --check"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
 # THE GENERATED RUST under `out/**`, derived from the SCXML sources (`scripts/regen-codegen.sh`: the
-# xtask, and the pinned `sce-codegen` and codec generator `codec-gen`, each of those two built once
-# per machine for the SCE pin and kept in the oracle store). The landing queue derives it on every
+# xtask, over the products of the two actions below it). The landing queue derives it on every
 # candidate that changes what it reads, so a commit carries the sources alone and two branches never
 # meet in a generated file; one that does carry `out/**` and meets another's is settled by deriving
 # it again. A branch that wants the new code before that, to build against it, runs
-# `bx --action regen-codegen`.
+# `bx --actions -- regen-codegen`, which takes the generators the fleet keeps; `bx --action` makes
+# both again.
 #
 # `cache = true`: the run is kept under its inputs, so a candidate whose inputs a branch already ran
 # it on takes that result, and `scripts/lib/land_preflight.py` asks whether one is kept to say,
@@ -1444,9 +1458,12 @@ inputs = [
     "crates/wz-switchboard-example/sources/**",
     "crates/wz-switchboard-example/wz-switchboard.yaml",
     "crates/wz-switchboard-schema/**",
+    "crates/wz-test-panics/**",
     "deploy/codec_node.yaml",
     "deploy/mcu-noheap-probe/sources/**",
     "deploy/mcu-noheap-probe/wz-switchboard.yaml",
+    "products/codec-gen",
+    "products/sce-codegen",
     "rust-toolchain.toml",
     "scripts/build-codec-gen.sh",
     "scripts/build-sce.sh",
@@ -1462,6 +1479,75 @@ inputs = [
 ]
 outputs = ["out/**"]
 cache = true
+memory = { floor_mb = 2048, want_mb = 2048 }
+
+# THE TWO GENERATORS regen-codegen runs, each a product made once in the fleet for its inputs and laid
+# at products/<name> of the copy ("The products" in scripts/lib/sce-codegen-oracle.sh). Built inside
+# that run, once per machine and one after the other, they were 5 to 10 minutes of a landing after a
+# move of the SCE pin, and the memory their compile peaks at (12.6 GB) was reserved by every
+# regeneration, which itself peaks at 1.05 GB. bx runs a chain in one place, one action after another,
+# so on the day the pin moves the fleet still waits for both once (153 and 180 s in the first such
+# run, given 10 cores, which needed 10.8 GB). A build that links the host's C library is not
+# byte-reproducible across copies, so one traced run is kept, as `wz-verify`'s is.
+#
+# `codec-gen` is compiled from the xtask's `forge` module; cargo reads the manifests and compiles the
+# libraries of the xtask's other path crates too, and the xtask's `main.rs`, which moves with every
+# list of documents, is not among them. cargo opens the crate those crates' tests link too, which no
+# generator is built from, so it is declared here and in regen-codegen; it has no dependency, which keeps
+# the crates of tests, and what moves with them, out (derive_outputs_gate.py, `cargo_findings`).
+[actions.sce-codegen]
+run = "bash scripts/build-sce.sh --product products/sce-codegen"
+inputs = [
+    ".cargo/**",
+    ".gitmodules",
+    "rust-toolchain.toml",
+    "scripts/build-sce.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/build-evidence.sh",
+    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "vendor/sce/**",
+]
+products = ["products/sce-codegen"]
+cache = true
+reproducible = false
+network = "pinned"
+memory = { floor_mb = 14336, want_mb = 14336 }
+
+[actions.codec-gen]
+run = "bash scripts/build-codec-gen.sh --product products/codec-gen"
+inputs = [
+    ".cargo/**",
+    ".gitmodules",
+    "Cargo.toml",
+    "crates/wz-codegen-build/Cargo.toml",
+    "crates/wz-codegen-build/src/**",
+    "crates/wz-session-core/src/keyexpr_canon/pass.rs",
+    "crates/wz-switchboard-codegen/**",
+    "crates/wz-switchboard-schema/**",
+    "crates/wz-test-panics/**",
+    "rust-toolchain.toml",
+    "scripts/build-codec-gen.sh",
+    "scripts/build-sce.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/build-evidence.sh",
+    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "vendor/sce/**",
+    "xtask/Cargo.lock",
+    "xtask/Cargo.toml",
+    "xtask/src/bin/codec_gen.rs",
+    "xtask/src/codec_set.rs",
+    "xtask/src/forge.rs",
+    "xtask/src/lib.rs",
+]
+products = ["products/codec-gen"]
+cache = true
+reproducible = false
+network = "pinned"
+memory = { floor_mb = 14336, want_mb = 14336 }
 
 # THE FEATURE MODELS the state machines are gated by (sources/features/, scripts/lib/sce_feature_model.py):
 # each is a function of its crate's `[features]`, so a commit that adds a feature carries the manifest
@@ -2122,11 +2208,14 @@ cache = true
 # The inputs are the manifests, what cargo reads beside them, the locks and the scripts; no source, so
 # a candidate that moves none of them does not call it. `cargo_locks.py --check` judges in a copy that
 # holds them alone, and names one that a deeper manifest needs. A pattern has no `**`: it would meet the
-# outputs of `abi-file`, which reads `deploy/**` and so runs after this. The locks are read as well as written, so a merge still resolves one both sides
-# moved ([land.merge.derived]). `cache = true`: `xtask/Cargo.lock` is an input of `regen-codegen`, and bx
-# serves an action of a chain from its key alone (derive_outputs_gate.py, `chain_findings`).
+# outputs of `abi-file`, which reads `deploy/**` and so runs after this. Nor is one `deploy/*/...`: bx
+# reads it as going below the files other derives write in deploy/, so every round called this, and
+# `regen-codegen` with it (derive_outputs_gate.py, `below_file_findings`). The locks are read as well
+# as written, so a merge still resolves one both sides moved ([land.merge.derived]).
+#
+# xtask's lock is `xtask-lock`'s, below.
 [actions.cargo-locks]
-run = "python3 -I scripts/lib/cargo_locks.py --write"
+run = "python3 -I scripts/lib/cargo_locks.py --write --but xtask/Cargo.lock"
 inputs = [
     ".cargo/config.toml",
     "Cargo.toml",
@@ -2137,9 +2226,11 @@ inputs = [
     "crates/*/Cargo.toml",
     "crates/*/rust-toolchain.toml",
     "crates/wz-fuzz/*/Cargo.toml",
-    "deploy/*/.cargo/config.toml",
-    "deploy/*/Cargo.toml",
-    "deploy/*/rust/Cargo.toml",
+    "deploy/host-*/.cargo/config.toml",
+    "deploy/host-*/Cargo.toml",
+    "deploy/mcu-*/.cargo/config.toml",
+    "deploy/mcu-*/Cargo.toml",
+    "deploy/zephyr-*/rust/Cargo.toml",
     "examples/pinned-library/.cargo/config.toml",
     "examples/pinned-library/Cargo.toml",
     "examples/pinned-library/*/Cargo.toml",
@@ -2150,7 +2241,6 @@ inputs = [
     "vendor/sce/*/Cargo.toml",
     "vendor/sce/backends/rust/*/Cargo.toml",
     "vendor/sce/rust-toolchain.toml",
-    "xtask/Cargo.toml",
     "conformance/differential-coop/Cargo.lock",
     "conformance/differential-shm/Cargo.lock",
     "conformance/differential/Cargo.lock",
@@ -2174,7 +2264,6 @@ inputs = [
     "deploy/zephyr-pico-compare/rust/Cargo.lock",
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
     "examples/pinned-library/Cargo.lock",
-    "xtask/Cargo.lock",
     "scripts/lib/cargo_locks.py",
     "scripts/lib/derived_merge.py",
     "scripts/lib/git_tree.py",
@@ -2207,8 +2296,39 @@ outputs = [
     "deploy/zephyr-pico-compare/rust/Cargo.lock",
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
     "examples/pinned-library/Cargo.lock",
-    "xtask/Cargo.lock",
 ]
+cache = true
+
+# THE LOCK OF XTASK, which builds the generated Rust, is an action of its own: `regen-codegen` reads it, so
+# it runs after whatever writes it and is called by all that calls that (bx RFC 0024, 4.5d). xtask reads
+# these manifests and no other crate's, so another crate's manifest generates no code again.
+# `cache = true`: bx serves an action of a chain from its key alone (derive_outputs_gate.py,
+# `chain_findings`).
+[actions.xtask-lock]
+run = "python3 -I scripts/lib/cargo_locks.py --write xtask/Cargo.lock"
+inputs = [
+    ".cargo/config.toml",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+    "crates/wz-codegen-build/Cargo.toml",
+    "crates/wz-switchboard-codegen/Cargo.toml",
+    "crates/wz-switchboard-schema/Cargo.toml",
+    "vendor/sce/.cargo/config.toml",
+    "vendor/sce/Cargo.toml",
+    "vendor/sce/*/Cargo.toml",
+    "vendor/sce/backends/rust/*/Cargo.toml",
+    "vendor/sce/rust-toolchain.toml",
+    "xtask/Cargo.toml",
+    "xtask/Cargo.lock",
+    "scripts/lib/cargo_locks.py",
+    "scripts/lib/derived_merge.py",
+    "scripts/lib/git_tree.py",
+    "scripts/lib/pinning_layout.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/wz_config.py",
+]
+outputs = ["xtask/Cargo.lock"]
 cache = true
 
 # THE FOREIGN WITNESSES (scripts/lib/crossimpl_links.py): each claim of the cross-implementation
@@ -2295,12 +2415,12 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in three sets. A turn's answers are read
-# when it ends, so the lanes no landing waits for, the static gates first, are a set of some 340 units that ends by
-# itself, and no part of the one that compiles forms for hours; nor is what the landing costs in instructions.
+# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in five sets. One turn of a set runs
+# at a time, so the static gates are a set of a few units of their own (`postsubmit-gates`), as are the other lanes no landing
+# waits for and what the landing costs in instructions, and none waits for the turn that compiles forms for hours.
 #
-# `postsubmit-lanes` judges each part of those lanes that main moved, one turn at a time. `postsubmit-forms` judges the
-# forms the landing asks for, the legs built in them, what is red or was not answered, and those that waited longest
+# `postsubmit-lanes` judges each part of those lanes that main moved. `postsubmit-forms` judges the
+# forms the landing asks for, what is red or was not answered, and those that waited longest
 # (`scripts/lib/postsubmit_forms.py`, "The plan of a turn bx takes"). bx keeps the answers and hands them to the next plan, so
 # the plan reads no store of this repository. Unlike the other sets' it reads the history of the range it is given.
 #
@@ -2309,6 +2429,14 @@ local = "never"
 #
 # `cache` is each unit's to say: a form keeps its pass, a lane does not, for the reason `[checks.ci]` gives. `priority` is
 # the fleet's lowest band, so that no landing waits for a machine a turn holds.
+#
+# `postsubmit-gates` judges every leg of Layer C0 at each landing, in the units of `scripts/lib/gate_turn.py`, and is to
+# answer within five minutes of it. So it asks for no lower band than any run's, which is still below a landing's: in the
+# lowest, one unit waited 30 to 276 s for each place it was given (2026-12-25).
+[checks.postsubmit-gates]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-gates"]
+local = "never"
+
 [checks.postsubmit-lanes]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-lanes"]
 local = "never"
@@ -2316,6 +2444,13 @@ priority = "measurement"
 
 [checks.postsubmit-forms]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan"]
+local = "never"
+priority = "measurement"
+
+# `postsubmit-legs` judges the test legs: a set of its own, so that whether main compiles is answered without waiting for
+# them. By night, 01:00 to 07:00 in Korea, a turn takes as many of those that owe an answer as it has hours for.
+[checks.postsubmit-legs]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-legs"]
 local = "never"
 priority = "measurement"
 
@@ -2357,7 +2492,8 @@ priority = "measurement"
 # `formal-transport-models`, whose document is one of those machines.
 #
 # `crossimpl-links` writes the foreign witnesses' rows, which no other derive reads or writes.
-# `cargo-locks` writes locks, one of them (xtask's) an input of `regen-codegen`, which runs after it.
+# `xtask-lock` writes the lock `regen-codegen` builds by, so that one runs after it; `cargo-locks` writes
+# the others, which no other derive reads.
 #
 # `window_max` is 2 (owner, 2026-12-24): a round judges the whole batch and the half of it at once, so
 # a batch red past its half still lands the half. With 1, three batches in a row were red or withdrawn
@@ -2417,7 +2553,7 @@ remote         = "origin"
 ref            = "main"
 derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
                   "opcount-file", "counts-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links",
-                  "cargo-locks"]
+                  "cargo-locks", "xtask-lock"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
@@ -2427,7 +2563,7 @@ window_max     = 2
 # gate 0c of the hook refused every item judged so (2026-12-20).
 alone          = true
 # Judged at each landing once it is on main; a red of these returns nothing and holds nothing.
-after          = ["postsubmit-lanes", "postsubmit-counts", "postsubmit-forms"]
+after          = ["postsubmit-gates", "postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs"]
 # Not "mark", which only writes down that an item conflicts with main as it is now: the item then cut a
 # round's candidate before the two ahead of it, and the round was lost (bx RFC 0103, 4.5).
 early          = "return"

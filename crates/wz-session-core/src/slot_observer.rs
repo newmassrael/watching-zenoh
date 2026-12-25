@@ -2291,62 +2291,72 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let own = |criterion: &crate::declare::remote::Criterion| {
             Self::own_half(own_tables, others, criterion)
         };
-        // Read once: one plane takes a record, and the listeners on tokens a token's alone.
+        // Read once: one plane takes a record.
         #[cfg(any(
             all(feature = "declare-subscriber", feature = "declare-queryable"),
             feature = "liveliness-token"
         ))]
         let named = DeclKind::named_by(&declare.view().body);
+        #[cfg(feature = "liveliness-token")]
+        let of_token = named == Some(DeclKind::Token);
+        #[cfg(not(feature = "liveliness-token"))]
+        let of_token = false;
         // What a Declare says of the peer beside its declaration (an Interest answered, its first
         // declarations ended) is read by the plane that takes it, so one takes every record.
-        #[cfg(all(feature = "declare-subscriber", feature = "declare-queryable"))]
-        let by_queryables = named == Some(DeclKind::Queryable);
-        // One place reads the record into the table of the kind its plane is, the subscribers' and
-        // the queryables' being one table's body.
-        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
-        let moved = {
-            #[cfg(all(feature = "declare-subscriber", feature = "declare-queryable"))]
-            let (kind, table) = if by_queryables {
-                (DeclKind::Queryable, &mut self.remote_queryables.0)
-            } else {
-                (DeclKind::Subscriber, &mut self.remote_subscribers.0)
-            };
-            #[cfg(all(feature = "declare-subscriber", not(feature = "declare-queryable")))]
-            let (kind, table) = (DeclKind::Subscriber, &mut self.remote_subscribers.0);
-            #[cfg(all(feature = "declare-queryable", not(feature = "declare-subscriber")))]
-            let (kind, table) = (DeclKind::Queryable, &mut self.remote_queryables.0);
-            let meets = |key: &str| own_tables.watches_declared(kind, key);
-            let mut frame = Default::default();
-            table.dispatch_record_of_kind(
-                kind,
-                &mut peers.remote,
-                &peers.keys,
-                declare,
-                peer_table,
-                crate::declare::remote::Reads {
-                    local: crate::declare::remote::LocalMatch::new(&own),
-                    watches: crate::declare::remote::Watches::new(
-                        crate::declare::remote::KeyMeets::new(&meets),
-                        own_tables.filter_moves(),
-                    ),
-                },
-                self.room.buffer(&mut frame),
-            )
+        let moved = if of_token {
+            // A token moves no row of the tables below: its listeners are told, where any are.
+            #[cfg(feature = "liveliness-token")]
+            if (<K::Declared as DeclSink>::OBSERVES || <K::Undeclared as UndeclSink>::OBSERVES)
+                && self.liveliness.is_listened_to()
+            {
+                #[cfg(feature = "liveliness-get")]
+                let claimed = |id: u64| requesters.claims(id);
+                #[cfg(not(feature = "liveliness-get"))]
+                let claimed = |_: u64| false;
+                self.liveliness
+                    .dispatch_record_unclaimed(record, peer_table, &claimed);
+            }
+            let interest_id = declare.view().interest_id.as_option().copied();
+            peers.remote.interest_named(interest_id)
+        } else {
+            // One place reads the record into the table of the kind its plane is, the subscribers'
+            // and the queryables' being one table's body.
+            #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+            {
+                #[cfg(all(feature = "declare-subscriber", feature = "declare-queryable"))]
+                let (kind, table) = if named == Some(DeclKind::Queryable) {
+                    (DeclKind::Queryable, &mut self.remote_queryables.0)
+                } else {
+                    (DeclKind::Subscriber, &mut self.remote_subscribers.0)
+                };
+                #[cfg(all(feature = "declare-subscriber", not(feature = "declare-queryable")))]
+                let (kind, table) = (DeclKind::Subscriber, &mut self.remote_subscribers.0);
+                #[cfg(all(feature = "declare-queryable", not(feature = "declare-subscriber")))]
+                let (kind, table) = (DeclKind::Queryable, &mut self.remote_queryables.0);
+                let meets = |key: &str| own_tables.watches_declared(kind, key);
+                let mut frame = Default::default();
+                table.dispatch_record_of_kind(
+                    kind,
+                    &mut peers.remote,
+                    &peers.keys,
+                    declare,
+                    peer_table,
+                    crate::declare::remote::Reads {
+                        local: crate::declare::remote::LocalMatch::new(&own),
+                        watches: crate::declare::remote::Watches::new(
+                            crate::declare::remote::KeyMeets::new(&meets),
+                            own_tables.filter_moves(),
+                        ),
+                    },
+                    self.room.buffer(&mut frame),
+                )
+            }
+            // A build that keeps no table of a peer's declarations reads none.
+            #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
+            {
+                false
+            }
         };
-        // A build that keeps no table of a peer's declarations reads none.
-        #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
-        let moved = false;
-        #[cfg(feature = "liveliness-token")]
-        if (<K::Declared as DeclSink>::OBSERVES || <K::Undeclared as UndeclSink>::OBSERVES)
-            && named == Some(DeclKind::Token)
-        {
-            #[cfg(feature = "liveliness-get")]
-            let claimed = |id: u64| requesters.claims(id);
-            #[cfg(not(feature = "liveliness-get"))]
-            let claimed = |_: u64| false;
-            self.liveliness
-                .dispatch_record_unclaimed(record, peer_table, &claimed);
-        }
         #[cfg(feature = "liveliness-get")]
         if !taken.replies {
             requesters.dispatch_record(record, peer_table);
@@ -2612,14 +2622,12 @@ mod tests {
     /// An observer with nothing registered whose application tables are the session's one table set
     /// of the build's policy.
     fn observer_of_build<K: super::ObserverSinks>(
-    ) -> super::SlotObserverOf<K, crate::built_tables::Built> {
-        let mut tables = core::mem::MaybeUninit::uninit();
-        super::SlotObserverOf {
-            // SAFETY: the place is this frame's, and `init_empty_at` writes whole tables there.
-            tables: unsafe {
-                super::ObserverTables::init_empty_at(tables.as_mut_ptr());
-                tables.assume_init()
-            },
+    ) -> super::SlotObserverOf<K, crate::built_tables::Built>
+    where
+        K::Tables<crate::built_tables::Built>: crate::built_tables::OfBuild,
+    {
+        let observer = super::SlotObserverOf {
+            tables: crate::built_tables::OfBuild::of_build(),
             #[cfg(feature = "switchboard")]
             switchboard: super::SwitchboardRegistry::new(),
             #[cfg(feature = "declare-subscriber")]
@@ -2633,7 +2641,25 @@ mod tests {
             #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
             token_holders: super::TokenHolders::new(),
             room: Default::default(),
-        }
+        };
+        // The region policy's watchers' lists are lent their rows as its tables are, in memory the
+        // test process leaks: the observer holds their handles and moves with them.
+        #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+        let observer = {
+            let mut observer = observer;
+            let lines = super::SlotObserverOf::<K, crate::built_tables::Built>::places(0);
+            // SAFETY: the lines are of the observer that lies in this frame, whose lists hold no
+            // watcher and are reached by nothing else here; the rows are leaked, so they stand
+            // unmoved for as long as the observer does.
+            core::mem::forget(unsafe {
+                crate::bounded::TestRows::lend(
+                    core::ptr::NonNull::from(&mut observer).cast::<u8>(),
+                    lines.seq_lines(),
+                )
+            });
+            observer
+        };
+        observer
     }
 
     type Req = Requesters<BoxedReplySink, BoxedReplySink>;
@@ -3170,6 +3196,80 @@ mod tests {
             vec!["home/sub".to_string()],
             "the peer's subscriber is told once"
         );
+    }
+
+    /// A token its caller took ahead is told to the listeners on tokens and to no other plane: its
+    /// declaration by its key, its undeclaration by its id, and nothing of a build's listener on
+    /// subscribers. A key past a fixed room is counted as not told while somebody listens, and not
+    /// where nobody does, as nothing is told then. Turned red by a token's arm that tells no
+    /// listener, or one that asks for a listener the registry does not hold
+    /// (`LivelinessRegistry::is_listened_to`).
+    #[cfg(all(feature = "rx-control", feature = "liveliness-token"))]
+    #[test]
+    fn a_token_taken_ahead_is_told_to_the_listeners_on_tokens_alone() {
+        let mut f = fixture(false);
+        let mut take = |observer: &mut SlotObserver, declare| {
+            let wire = fx::stamped(declare)
+                .try_as_borrowed()
+                .expect("a borrowed view")
+                .encode_to_vec();
+            let declare = wz_codecs::declare::DeclareView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+            )
+            .expect("it decodes");
+            let record = crate::driver_loop::InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Declare(&declare),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
+            observer.dispatch_declare_record(
+                &mut (),
+                &mut f.peers,
+                &mut f.requesters,
+                record.lent_declare().expect("a Declare"),
+                &NoOtherPeers,
+                TakenAhead {
+                    tokens: true,
+                    ..Default::default()
+                },
+            )
+        };
+        let long = "a".repeat(crate::caps::MAX_KEYEXPR_BYTES);
+        let past = || fx::declare(fx::decl_token(2, 7, Some(&long)));
+        assert!(!take(&mut f.observer, past()));
+        assert_eq!(f.observer.liveliness.oversize(), 0, "nobody listens");
+
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (up, down) = (told.clone(), told.clone());
+        f.observer
+            .liveliness
+            .on_token_undeclared(move |id| down.lock().unwrap().push((id, String::new())))
+            .expect("install");
+        assert!(!take(&mut f.observer, fx::declare(fx::undecl_token(1))));
+        f.observer
+            .liveliness
+            .on_token_declared(move |token| {
+                up.lock()
+                    .unwrap()
+                    .push((token.id(), token.keyexpr().to_string()));
+            })
+            .expect("install");
+        assert!(!take(
+            &mut f.observer,
+            fx::declare(fx::decl_token(1, 7, Some("/a")))
+        ));
+        assert!(!take(&mut f.observer, past()));
+        // A key past the bound is refused where one is composed in a fixed buffer, and told where the
+        // buffer grows.
+        let refuses = crate::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED;
+        assert_eq!(f.observer.liveliness.oversize(), u32::from(refuses));
+        let mut expected = std::vec![(1, String::new()), (1, "theirs/x/a".to_string())];
+        if !refuses {
+            expected.push((2, std::format!("theirs/x{long}")));
+        }
+        assert_eq!(*told.lock().unwrap(), expected);
+        assert!(f.declared.lock().unwrap().is_empty(), "no subscriber");
     }
 
     /// Dispatch `record` to `f`'s observer, through every plane.
