@@ -17906,6 +17906,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.leaves_request()
     }
 
+    fn leaves_long_request(&mut self, wire: usize) -> bool {
+        self.host.leaves_long_request(wire)
+    }
+
     fn reads_on(&self) -> bool {
         self.host.reads_on()
     }

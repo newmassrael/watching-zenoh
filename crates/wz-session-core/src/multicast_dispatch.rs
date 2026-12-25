@@ -1580,6 +1580,10 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.leaves_request()
     }
 
+    fn leaves_long_request(&mut self, wire: usize) -> bool {
+        self.sink.leaves_long_request(wire)
+    }
+
     fn end_records(&mut self) {
         self.sink.end_records()
     }

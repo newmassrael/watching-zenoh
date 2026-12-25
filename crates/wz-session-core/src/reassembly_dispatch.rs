@@ -1365,6 +1365,15 @@ where
         self.start_finds_no_room(frag, plan.census)
     }
 
+    /// The bytes staged of the message the fragment `plan` was read for goes on with, none where it
+    /// begins one. Gated as its reader, the unicast receive (`drive`), is.
+    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    pub(crate) fn staged(&self, plan: &IngestPlan) -> &[u8] {
+        let slot = plan.census.active().and_then(|idx| self.slots.get(idx));
+        slot.and_then(|slot| slot.open.as_ref())
+            .map_or(&[], |open| self.staging.bytes(&open.chain))
+    }
+
     /// Whether `frag`, of the slots `census` read, would open a chain now that finds no room: no
     /// chain of its channel is open, it begins one (where the session uses fragment markers, it
     /// carries the start marker), the peer is under its quota, and either the staging has no
