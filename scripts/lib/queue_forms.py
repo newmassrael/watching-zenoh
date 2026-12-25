@@ -191,9 +191,10 @@ def stack(root: Path, base: str, queue: list[Queued], known: dict[str, dict], cl
     with scratch_objects(root):
         merge = preflight.merging(root, base, preflight.checkout_land_merges(root), clock() + MERGE_SECS, clock, rows)
         tip = base
+        here = preflight._commits_here(root, (i.commit for i in queue))
         for new, items in ((False, judged), (True, [i for i in queue if i not in judged and i not in red])):
             for item in items:
-                if not preflight._has_commit(root, item.commit):
+                if item.commit not in here:
                     got.out[item.id] = f"its commit {item.commit[:12]} is not in this clone"
                     continue
                 if preflight._is_ancestor(root, item.commit, tip):
@@ -371,9 +372,10 @@ def main_reds(root: Path, doc: dict, main: str) -> dict:
     """The verdicts 'doc' with the red forms of each item 'main' holds kept as main's, once."""
     held = dict(doc.get("main", {}))
     items = dict(doc["items"])
-    for i, row in items.items():
-        if row["state"] != RED or row.get("landed") or not preflight._has_commit(root, row["commit"]) \
-                or not preflight._is_ancestor(root, row["commit"], main):
+    asked = {i: row for i, row in items.items() if row["state"] == RED and not row.get("landed")}
+    here = preflight._commits_here(root, (row["commit"] for row in asked.values()))
+    for i, row in asked.items():
+        if row["commit"] not in here or not preflight._is_ancestor(root, row["commit"], main):
             continue
         items[i] = {**row, "landed": True}
         for told in row["forms"]:

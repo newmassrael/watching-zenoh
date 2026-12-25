@@ -64,13 +64,19 @@ def legs_unknown(said: dict[str, str], declared: Iterable[str] = ()) -> list[str
 #: A line that says what failed: the markers of a build and of a test harness (`WZ_BUILD_ERROR_MARKERS` of
 #: scripts/lib/build-evidence.sh), the last line of a Python traceback, and the word a gate says of a finding.
 RED_MARK = re.compile(r"^\s*error(\[E\d+\])?:|: (fatal )?error:|CMake Error|^make(\[\d+\])?: \*\*\*|undefined reference to|panicked at"
-                      r"|^test .* \.\.\. FAILED|FATAL ERROR|^ERROR:|^[\w.]*(Error|Exception)\b|(^|[\s:])FAIL(ED)?([\s:]|$)")
+                      r"|has overflowed its stack|^fatal runtime error:|^test .* \.\.\. FAILED|FATAL ERROR|^ERROR:|^[\w.]*(Error|Exception)\b|(^|[\s:])FAIL(ED)?([\s:]|$)")
 #: What a selftest prints of an arm that passed, which may name the failure it made; and what a run says of itself.
 _NO_REASON = re.compile(r"^\s*(ok|PASS)\b|^\[\d{4}-\S+\] INFO|^run-ci: full log|^runci_plan: |^runci legs ")
 #: The marks that say which leg or test failed and not why: one is said until what the failure prints after it says more.
 _LEG_FAILED = re.compile(r"^nondefault-tests: FAIL -- ")
 _TEST_FAILED = re.compile(r"^test .* \.\.\. FAILED")
+_PANIC = re.compile(r"panicked at|has overflowed its stack")
 _EXITED = re.compile(r"\(exit -?\d+\)$")
+#: What the harness prints of a failed test's own output before it, and what cargo says of a test program that ended by itself,
+#: whose way of ending it says some lines later.
+_TEST_SAID = re.compile(r"^---- (\S.*?) stdout ----$")
+_RERUN = re.compile(r"^error: test failed, to rerun")
+_ENDED = re.compile(r"process didn't exit successfully: .*(\(signal: .*\))\s*$")
 #: The line after a compiler's error, which holds its place.
 _ERROR_PLACE = re.compile(r"^\s*--> ")
 _COLOUR = re.compile(r"\x1b\[[0-9;]*m")
@@ -83,7 +89,8 @@ class RedReader:
     failed, or of the lane where it has no ledger, the first line of a mark (`RED_MARK`), or the last it printed where
     none has one. A panic is said with the line after it, which holds its message, and a compiler's error with its place.
     A line that only names the test that failed gives way to the first panic after it, and one that only names the leg to any
-    mark."""
+    mark. What a failed test printed is told from what the others let through by the harness's line over it, and is said with
+    the test's name; a leg said to fail is the first thing said of it, whatever was remarked before the legs ran."""
 
     def __init__(self, lane: str) -> None:
         self.lane = lane
@@ -95,6 +102,9 @@ class RedReader:
     def _clear(self) -> None:
         self._marked = self._last = ""
         self._more: re.Pattern[str] | None = None
+        self._leg_named = False
+        #: The first failed test the harness showed the output of: None before it, "" once that said why.
+        self._test: str | None = None
 
     def feed(self, line: str) -> None:
         line = _COLOUR.sub("", line).rstrip()
@@ -113,17 +123,35 @@ class RedReader:
             more, self._more = self._more, None
             if more is not None and more.search(line):
                 self._marked = f"{self._marked} {line.strip()}"
+            elif (shown := _TEST_SAID.match(line)) is not None:
+                self._shown(shown.group(1))
+            elif _RERUN.search(self._marked) and (ended := _ENDED.search(line)) is not None:
+                self._marked = f"{self._marked} {ended.group(1)}"
             elif RED_MARK.search(line) and self._says_more(line):
-                self._marked = line.strip()
+                named = f"{self._test}: " if self._test and self._test not in line else ""
+                self._marked = named + line.strip()
+                self._leg_named = self._leg_named or _LEG_FAILED.search(line) is not None
+                self._test = "" if self._test else self._test
                 follows = "panicked at" in line or (_LEG_FAILED.search(line) and not _EXITED.search(line))
                 self._more = re.compile("") if follows else _ERROR_PLACE
             self._last = line.strip()
 
+    def _shown(self, test: str) -> None:
+        """The harness shows what the failed test `test` printed."""
+        if self._test is None:
+            self._test = test
+            if not self._marked or any(mark.search(self._marked) for mark in (_LEG_FAILED, _TEST_FAILED, _PANIC)):
+                self._marked = f"test {test} ... FAILED"
+        else:
+            self._test = ""
+
     def _says_more(self, line: str) -> bool:
         """Whether `line`, a mark, says more of the failure than the one kept."""
+        if _LEG_FAILED.search(line):
+            return not self._leg_named
         if not self._marked or _LEG_FAILED.search(self._marked):
             return True
-        return _TEST_FAILED.search(self._marked) is not None and "panicked at" in line
+        return _TEST_FAILED.search(self._marked) is not None and (bool(self._test) or _PANIC.search(line) is not None)
 
     def said(self) -> str:
         """The reason in one line, "" where the run printed none."""

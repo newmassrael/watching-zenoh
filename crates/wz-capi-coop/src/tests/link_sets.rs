@@ -876,6 +876,17 @@ fn publisher_on_a_row(
     row: u8,
     opener: &super::sim::StandIn,
 ) -> (crate::EngineHold<IpEngine>, wz_capi_port::FilterId) {
+    publisher_on_a_row_under(sim, row, opener, sets_policy())
+}
+
+/// [`publisher_on_a_row`] of a session under `policy`, which honours a set.
+#[cfg(all(feature = "push", feature = "link-sets", feature = "listen"))]
+fn publisher_on_a_row_under(
+    sim: &Sim,
+    row: u8,
+    opener: &super::sim::StandIn,
+    policy: wz_session_core::policy::SessionPolicy,
+) -> (crate::EngineHold<IpEngine>, wz_capi_port::FilterId) {
     use super::sim::STAND_IN_AT;
     use wz_session_core::link_restriction::LinkSlot;
     let engine = sim.open_ip_under(
@@ -891,7 +902,7 @@ fn publisher_on_a_row(
                 format!("udp/{STAND_IN_AT}"),
                 format!("udp/{SECOND_AT}"),
             ]),
-        sets_policy(),
+        policy,
     );
     assert_eq!(engine.faces_up(), 2, "a face up to each endpoint");
     let slot = LinkSlot::dial(row.into())
@@ -1001,6 +1012,40 @@ fn the_bare_puts_of_a_publisher_on_a_set_are_kept_for_the_faces_of_its_set() {
         let mut set = vec![b"set".to_vec(); 4];
         set.push(every);
         assert_eq!(payloads(&second), set, "seed {seed:#x}");
+    });
+}
+
+/// The bare puts of a publisher limited to a set are kept under `on-use` once the set's own link was
+/// told their key, whatever the other link, which no put of it goes to, was told. The CONTROL is
+/// that other link, told no key expression. Turned red by a plan that asks a link the put does not
+/// reach (`Session::keep_plan`).
+#[cfg(all(
+    wz_prepared_puts,
+    feature = "link-sets",
+    feature = "listen",
+    feature = "keyexpr-declare-on-use"
+))]
+#[test]
+fn a_put_on_a_set_is_kept_past_a_link_outside_it_that_was_told_no_key() {
+    use wz_capi_port::FilteredPut;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::Held);
+        let second = sim.stand_in_as(SECOND_AT, 0xc5, CatchAll::Held);
+        let mut policy = sets_policy();
+        policy
+            .select_key_wire_form(wz_session_core::policy::KeyWireForm::OnUse)
+            .expect("the test build's domain holds every value");
+        let (engine, filter) = publisher_on_a_row_under(&sim, 1, &first, policy);
+        for _ in 0..2 {
+            assert_eq!(bare_put(&engine, filter, b"set"), FilteredPut::Sent(Ok(0)));
+        }
+        assert!(engine.prepared_stands(filter), "kept once the key was told");
+        sim.reads_until(&engine, "the set's node to receive the puts", || {
+            payloads(&second).len() == 2
+        });
+        let keys_told = |node: &super::sim::StandIn| node.seen(|s| s.keyexprs.len());
+        assert_eq!((keys_told(&first), keys_told(&second)), (0, 1));
     });
 }
 

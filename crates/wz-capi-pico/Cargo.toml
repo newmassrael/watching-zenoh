@@ -1479,9 +1479,9 @@ link-admission = [
 # negotiated, sealed under a key drawn for each attempt (HMAC-SHA256), the acceptor holds nothing
 # of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted
 # (`wz-capi-coop`'s `accept-cookie`). Off, each accept is held by its link's session until the
-# OpenSyn, as zenoh-pico's acceptor keeps it in its handshake, and the InitAck carries the
-# session's configured cookie, empty, as zenoh-pico's does; nothing is drawn for a cookie or its
-# key, and the library links no cookie codec and no MAC.
+# OpenSyn, as zenoh-pico's acceptor keeps it in its handshake, the InitAck carries eight bytes
+# drawn for the link, which its OpenSyn echoes (`handshake-cookie = drawn`), and the library
+# links no cookie codec and no MAC.
 accept-cookie = ["peer", "wz-capi-coop?/accept-cookie"]
 # `handshake-sieve`: a handshake message longer than a stream link's buffer read through, the
 # extensions the session does not run passed over as their bytes arrive (`wz-capi-coop`'s feature

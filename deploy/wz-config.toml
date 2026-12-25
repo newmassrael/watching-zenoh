@@ -3865,7 +3865,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["peer"]
-help = "The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = fixed or unchecked, a policy stating stateless being held as fixed, and the InitAck carries the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; nothing is drawn for it and no cookie codec is linked."
+help = "The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = drawn, fixed or unchecked, a policy stating stateless being held as fixed, and the InitAck carries what that value sends: eight bytes drawn for the link, or the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; no cookie codec is linked."
 
 # Off in a pico build that names nothing, as in the zenoh-pico preset: zenoh-pico reads each
 # handshake message into one buffer of its unicast batch and refuses a stream length that buffer
@@ -9405,7 +9405,7 @@ reason = "No key of upstream's configuration states it: zenoh's quic/ link is qu
 # `[policy.original_default]` states an original's own behaviour, keyed by the original (zenoh,
 # zenoh-c, zenoh-pico): zenoh-pico's in every policy, its `default`, as wz's defaults are held to it (but where
 # a cell of deploy/capi-pico-differential judges that value a defect: the policy names the cell in `defect`, and
-# its `default` is what upstream runs, which the pico ABI's sessions open at too), so a policy
+# its `default` keeps the promise as upstream does, which the pico ABI's sessions open at too), so a policy
 # declared without it is refused (`wz_config.py --check`), and zenoh's and zenoh-c's where theirs is
 # not the `default`. Where a value is not the `default`, that original's defconfig states it, and an
 # ABI that stands in for it opens its sessions at it (`SessionPolicy::of_original`), so a build
@@ -10822,8 +10822,9 @@ zenoh-pico = "fail"
 id = "handshake-cookie"
 kind = "choice"
 kconfig = "WZ_POLICY_HANDSHAKE_COOKIE"
-choices = ["stateless", "fixed", "unchecked"]
-default = "unchecked"
+choices = ["stateless", "fixed", "unchecked", "drawn"]
+default = "drawn"
+defect = "z_open 0 scene-foreign-cookie"
 upstream = "Puts what an acceptor negotiated into its InitAck cookie, sealed and bound to the handshake, keeps nothing of the accept until the OpenSyn, and admits an OpenSyn only when it echoes that cookie."
 scope = "link"
 binding = "open"
@@ -10841,10 +10842,13 @@ configuration states one), admits an OpenSyn only when its cookie is exactly
 that value (an empty cookie for an empty value), and holds what it negotiated
 on its own side until the OpenSyn, so a peer that echoes no cookie can open.
 `unchecked` is zenoh-pico's: it sends and holds as `fixed` does and admits the
-OpenSyn of the accept it holds whatever cookie that OpenSyn carries. A held
+OpenSyn of the accept it holds whatever cookie that OpenSyn carries. `drawn`
+sends eight bytes drawn for the link from the session's entropy source, holds as
+`fixed` does, and admits an OpenSyn only when its cookie is exactly those bytes;
+where the source gives none, no OpenSyn is admitted. A held
 accept is one handshake in flight, so it is bounded by the bound on accepts in
 their handshake and is let go when the OpenAck goes out or the accept times
-out; under either held value an OpenSyn with no accept held opens nothing.
+out; under every held value an OpenSyn with no accept held opens nothing.
 Under `fixed` the cookie binds nothing to the handshake: a peer that knows the
 value can open, as one that echoes the cookie can under `stateless`, and under
 `unchecked` any peer whose InitSyn was answered can.
@@ -10856,10 +10860,15 @@ value can open, as one that echoes the cookie can under `stateless`, and under
 # `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`), and takes the OpenSyn's lease and initial
 # sequence number without reading its cookie
 # (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-# `param->_initial_sn_rx = tmsg._body._open._initial_sn;`).
+# `param->_initial_sn_rx = tmsg._body._open._initial_sn;`). The default keeps the promise zenoh's
+# keeps, on the state an acceptor that holds its accepts has already: `stateless` costs a sealed
+# codec beside it, and `fixed` with no cookie configured admits any peer that echoes none.
 zenoh-pico = "unchecked"
 zenoh-c = "stateless"
 zenoh = "stateless"
+
+[policy.basis]
+drawn = "upstream: zenoh admits an OpenSyn only when the cookie it echoes is the one its InitAck carried in that handshake (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `if input.cookie_nonce != cookie.nonce {`)."
 
 [[policy]]
 id = "key-wire-form"
@@ -13515,7 +13524,7 @@ group-tx-coalesce = "off"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"
-handshake-cookie = "unchecked"
+handshake-cookie = "drawn"
 key-wire-form = "declared"
 key-declaration-demand = "every-link"
 declaration-sync-timeout = "give-up-interest"
@@ -13643,7 +13652,7 @@ group-tx-coalesce = "off"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"
-handshake-cookie = "unchecked"
+handshake-cookie = "drawn"
 key-wire-form = "declared"
 key-declaration-demand = "every-link"
 declaration-sync-timeout = "give-up-interest"

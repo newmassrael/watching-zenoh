@@ -696,7 +696,7 @@ type HeldColumn<P> = <P as Storage>::VecColumn<HeldReply<P>, { caps::MAX_PENDING
 
 /// The rows of a [`HeldReplies`] where its set lends them ([`HeldLend`]): the hold's table in the
 /// block the set lays out, as each table of the set has its rows there
-/// (`crate::session_tables::SessionRows`). The rows are `MaybeUninit`, made and dropped by the hold.
+/// (`crate::session_tables::SessionTableRows`). The rows are `MaybeUninit`, made and dropped by the hold.
 #[repr(transparent)]
 pub struct HeldRows<P: Storage>(VecRows<HeldReply<P>, { caps::MAX_PENDING_REPLIES }>);
 

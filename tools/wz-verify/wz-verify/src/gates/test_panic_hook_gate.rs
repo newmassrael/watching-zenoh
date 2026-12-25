@@ -49,7 +49,8 @@ const HOOK: &str = "wz_test_panics";
 
 const FIX: &str = "test-panic-hook FAIL: a panic off a test's thread in these binaries is seen by \
      nobody. Their roots link no hook: add `use wz_test_panics as _;` (behind `#[cfg(test)]` in a \
-     library's or a program's root) and the dev-dependency `wz-test-panics`.";
+     library's or a program's root) and a dev-dependency on the package at \
+     `crates/wz-test-panics/`.";
 
 /// The root file of each target cargo runs tests of, from the workspace's root, with the targets
 /// that have it.

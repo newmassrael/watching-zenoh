@@ -40,7 +40,7 @@ fn a_let_go_writes_again_where_any_one_part_moved() {
 }
 
 /// A let-go right after another, with nothing moved between them, writes nothing. Turned red by a
-/// let-go that publishes and writes the due whatever it reads (`CoreGuard::let_go_unmoved` answering `false`).
+/// let-go that publishes and writes the due whatever it reads (`CoreGuard::due_stands` answering `false`).
 #[test]
 fn a_let_go_after_a_hold_that_moved_nothing_writes_nothing() {
     let sim = Sim::new(SEED);
@@ -73,7 +73,7 @@ fn a_let_go_asked_to_publish_writes_again() {
 /// An entity declared before the session's links come up moves what the verdicts are read off and
 /// nothing the session's own due is: the let-go of its declaration writes the verdicts once and
 /// reads no due. The CONTROL is a write of the faces' tables, which moves both. Turned red by a
-/// let-go that writes both parts where one moved (`CoreGuard::let_go_moved`).
+/// let-go that writes the due where the verdicts alone moved (`CoreGuard::letting_go`).
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
