@@ -62,6 +62,7 @@ import pinning_layout  # noqa: E402  (the fixture laid out with wz under its roo
 import elf_facts  # noqa: E402
 import pico_windows_package as windows  # noqa: E402  (a DLL's exports, imports and sizes)
 import shipped_names  # noqa: E402
+import symbol_listing  # noqa: E402
 import wz_package  # noqa: E402  (the strip a packaged Linux library is made with)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -279,8 +280,7 @@ def attribution(wz_lib: pathlib.Path, pinned_lib: pathlib.Path) -> list[str]:
         return {s.name: s.size for s in elf_facts.sections(path.read_bytes()) if s.flags & SHF_ALLOC}
 
     def symbols(path: pathlib.Path) -> dict[str, int]:
-        return symbol_bytes(subprocess.run(["nm", "-S", "-C", "--defined-only", str(path)], capture_output=True,
-                                           text=True, check=True).stdout)
+        return symbol_bytes(symbol_listing.defined(path, "-S"))
     return [*(f"section {line}" for line in moved(loaded(wz_lib), loaded(pinned_lib))),
             *(f"symbol {line}" for line in moved(symbols(wz_lib), symbols(pinned_lib)))]
 

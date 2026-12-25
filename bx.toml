@@ -1940,6 +1940,7 @@ inputs = [
     "scripts/lib/ship_image.py",
     "scripts/lib/shipped_names.py",
     "scripts/lib/stack_frame_gate.py",
+    "scripts/lib/symbol_listing.py",
     "scripts/lib/test_sources.py",
     "scripts/lib/tool_memory.py",
     "scripts/lib/unwind_debug_frame.py",
