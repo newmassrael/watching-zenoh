@@ -9658,8 +9658,10 @@
 "wz-session-core:publish_options:::a443a241 publish-targets" = ""
 
 # A publish's fallback and its report of its sends (`publish-fallback`, `link-report`): the
-# fallback kept with its one node, the report lent for the call and never kept past it.
+# fallback kept with its one node, the report lent for the call and never kept past it. And the
+# publisher a publish names (`link-history-gate`), kept past its call.
 "wz-session-core:publish_options::plain_put_tests:::29f8f58a" = "wz-session-core|hook|publish_options::plain_put_tests::|"
+"wz-session-core:publish_options::plain_put_tests:::29f8f58a link-history-gate" = ""
 "wz-session-core:publish_options::plain_put_tests:::29f8f58a link-report" = ""
 "wz-session-core:publish_options::plain_put_tests:::29f8f58a publish-fallback" = ""
 
