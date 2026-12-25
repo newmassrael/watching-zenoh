@@ -807,14 +807,15 @@ def own_plan(first: pathlib.Path, include: pathlib.Path, out: pathlib.Path, stor
 
 def stage_headers(include: pathlib.Path, config_h: str) -> None:
     """The headers a program compiles against a pico library, written under `include`: zenoh-pico's API as its
-    install lays it out (`pico_windows_package.stage_pico_headers`), wz's own as every package holds them
-    (`capi_headers.stage`), and `config_h`, the config.h of the library's build."""
+    install lays it out (`pico_windows_package.stage_pico_headers`), wz's own as every package of the
+    library's threading arm holds them (`capi_headers.stage`), and `config_h`, the config.h of the
+    library's build, which states that arm (`capi_headers.arm_of`)."""
     import capi_headers
     import pico_windows_package
 
     try:
         pico_windows_package.stage_pico_headers(pico_windows_package.PICO_TREE, include)
-        capi_headers.stage(include)
+        capi_headers.stage(include, capi_headers.arm_of(config_h))
     except (pico_windows_package.Refusal, capi_headers.Unshippable) as err:
         raise Refusal(f"the headers of the pico library were not staged: {err}") from None
     (include / "zenoh-pico" / "config.h").write_text(config_h, encoding="utf-8", newline="\n")
