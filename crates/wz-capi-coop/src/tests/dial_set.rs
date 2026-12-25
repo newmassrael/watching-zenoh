@@ -850,8 +850,9 @@ fn a_port_that_states_no_first_wait_is_listened_on_once() {
         stated.read_endpoint_config(endpoint);
         persistence.listen_next(PaceRule::PICO.of_endpoint(&stated), &mut None, 0)
     };
-    assert_eq!(next("udp/10.0.0.2:7447#retry_period_init_ms=0"), None);
-    assert_eq!(next("udp/10.0.0.2:7447"), Some(100_000), "CONTROL");
+    let port = format!("udp/{STAND_IN_AT}");
+    assert_eq!(next(&format!("{port}{NO_WAIT}")), None);
+    assert_eq!(next(&port), Some(100_000), "CONTROL");
 }
 
 /// The open of a peer that tries an endpoint once and connects another behind it is held until that
