@@ -48,8 +48,8 @@
 //! `bit_mask` and `ring_max_width` are always numbers.
 
 use alloc::string::String;
-use core::fmt::Write as _;
 
+use wz_session_core::doc_out::hex_onto;
 use wz_session_core::json::escape_into;
 use wz_session_core::transport_compose::Framing;
 
@@ -58,12 +58,6 @@ use crate::e2e_profile::DocError;
 use crate::transport_build::{build, BuildError, Built};
 use crate::transport_layout::LayoutError;
 use crate::transport_layout_json::push_layout;
-
-fn push_hex(bytes: &[u8], out: &mut String) {
-    for b in bytes {
-        let _ = write!(out, "{b:02x}");
-    }
-}
 
 fn refuse_text(head: &str, error: &DocError) -> String {
     let (position, reason, message) = match error {
@@ -134,9 +128,9 @@ fn success(head: &str, built: &Built) -> String {
         "{{{head},\"ok\":true,\"prefix_bytes\":{},\"unit\":\"",
         built.prefix_bytes
     );
-    push_hex(&built.unit, &mut out);
+    hex_onto(&built.unit, &mut out);
     out.push_str("\",\"body\":\"");
-    push_hex(&built.body, &mut out);
+    hex_onto(&built.body, &mut out);
     out.push_str("\",");
     push_layout(&built.layout, &mut out);
     out.push('}');
