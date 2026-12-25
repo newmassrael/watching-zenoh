@@ -27,13 +27,16 @@ use wz_integration_tests::common::{
     compile_pico_source, zenoh_pico_include_dirs, zenoh_pico_library_dir, PicoHeaderArm,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
-use wz_session_wire_fixtures::{craft_initack_wire_with_caps, T_MID_KEEP_ALIVE};
+use wz_session_wire_fixtures::{
+    craft_initack_wire_with_caps, craft_openack_wire, T_MID_KEEP_ALIVE,
+};
 
 /// The probe: `mode`, then `listen`, `connect` or `scout` (the scouting locator an open looks
 /// up its peers by) and the endpoints the key is given, each inserted in turn, then the code
-/// `z_open` returned; or `z_scout`, `locator` and the locator it scouts on, then the code
-/// `z_scout` returned.
+/// `z_open` returned, its connect timeout the one `PROBE_CONNECT_TIMEOUT_MS` states, where it is
+/// set; or `z_scout`, `locator` and the locator it scouts on, then the code `z_scout` returned.
 const PROBE: &str = r#"#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "zenoh-pico.h"
 
@@ -70,6 +73,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     zp_config_insert(z_loan_mut(config), Z_CONFIG_MODE_KEY, argv[1]);
+    const char *timeout_ms = getenv("PROBE_CONNECT_TIMEOUT_MS");
+    if (timeout_ms != NULL) {
+        zp_config_insert(z_loan_mut(config), Z_CONFIG_CONNECT_TIMEOUT_KEY, timeout_ms);
+    }
     for (int i = 3; i < argc; i++) {
         zp_config_insert(z_loan_mut(config), key_of(argv[2]), argv[i]);
     }
@@ -85,7 +92,23 @@ int main(int argc, char **argv) {
 
 /// What the probe built at `exe` prints for one case: `key` given each of `endpoints`.
 fn open_code(exe: &Path, mode: &str, key: &str, endpoints: &[String]) -> String {
-    let out = Command::new(exe)
+    open_code_within(exe, None, mode, key, endpoints)
+}
+
+/// [`open_code`] of a config that states a connect timeout of `timeout_ms`, where one is given.
+fn open_code_within(
+    exe: &Path,
+    timeout_ms: Option<u32>,
+    mode: &str,
+    key: &str,
+    endpoints: &[String],
+) -> String {
+    let mut probe = Command::new(exe);
+    probe.env_remove("PROBE_CONNECT_TIMEOUT_MS");
+    if let Some(timeout_ms) = timeout_ms {
+        probe.env("PROBE_CONNECT_TIMEOUT_MS", timeout_ms.to_string());
+    }
+    let out = probe
         .args([mode, key])
         .args(endpoints)
         .output_bounded()
@@ -247,21 +270,13 @@ fn an_unresolved_host_is_a_failed_open_a_later_try_may_change() {
 fn answered(exe: &Path, answer: &[u8]) -> (String, Vec<u8>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind the answering listener");
     let endpoint = format!("tcp/{}", listener.local_addr().expect("its address"));
-    let mut told = u16::try_from(answer.len())
-        .expect("one message")
-        .to_le_bytes()
-        .to_vec();
-    told.extend_from_slice(answer);
+    let answer = answer.to_vec();
     let far = std::thread::spawn(move || {
         let deadline = Instant::now() + CHILD_RUN_BOUND;
         let mut link = accept_before(&listener, deadline).expect("the probe dials the listener");
         link.set_read_timeout(Some(CHILD_RUN_BOUND))
             .expect("bound the reads of the link");
-        let mut len = [0u8; 2];
-        link.read_exact(&mut len).expect("the InitSyn's length");
-        let mut init_syn = vec![0u8; usize::from(u16::from_le_bytes(len))];
-        link.read_exact(&mut init_syn).expect("the InitSyn");
-        link.write_all(&told).expect("answer the InitSyn");
+        take_and_answer(&mut link, &answer).expect("answer the InitSyn");
         let mut after = Vec::new();
         link.read_to_end(&mut after).expect("read the link's end");
         after
@@ -306,6 +321,76 @@ fn a_refused_answer_names_its_cause_and_tells_the_peer() {
             },
         );
     }
+}
+
+/// Read the message the dialler sent on `link`, and answer it with `answer`, each behind its
+/// length.
+fn take_and_answer(link: &mut std::net::TcpStream, answer: &[u8]) -> std::io::Result<()> {
+    let mut len = [0u8; 2];
+    link.read_exact(&mut len)?;
+    let mut message = vec![0u8; usize::from(u16::from_le_bytes(len))];
+    link.read_exact(&mut message)?;
+    let mut told = u16::try_from(answer.len())
+        .expect("one message")
+        .to_le_bytes()
+        .to_vec();
+    told.extend_from_slice(answer);
+    link.write_all(&told)
+}
+
+/// Whether the first dial of `listener` came to a session: it is answered as a peer answers a
+/// handshake, and one that sends nothing came to none.
+fn serve_a_handshake(listener: &TcpListener) -> bool {
+    let deadline = Instant::now() + CHILD_RUN_BOUND;
+    let mut link = accept_before(listener, deadline).expect("a dial, the test's own at the last");
+    link.set_read_timeout(Some(CHILD_RUN_BOUND))
+        .expect("bound the reads of the link");
+    let init_ack = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x0a, 2048);
+    if take_and_answer(&mut link, &init_ack).is_err() {
+        return false;
+    }
+    take_and_answer(&mut link, &craft_openack_wire(0)).expect("take the OpenSyn");
+    let _ = link.read_to_end(&mut Vec::new());
+    true
+}
+
+/// A client whose first connect locator is silent and whose second answers, its connect timeout
+/// shorter than a handshake's own time: zenoh-pico waits the silent one's handshake out, past the
+/// timeout, and opens over the second, and wz answers at the timeout, as zenoh does:
+/// cell `z_open 0 scene-silent-endpoint-first`. The CONTROL is wz with no timeout stated, which
+/// tries each locator once and opens over the second. Turned red by an open that goes on past its
+/// timeout, or one that never leaves a silent endpoint.
+// wz-proves: api-compat-pico pico->wz partial
+#[test]
+#[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
+fn a_silent_endpoint_holds_an_open_to_its_timeout() {
+    let dir = tempfile::tempdir().expect("tempdir for the probe");
+    let (real, wz) = probes(dir.path());
+    let open = |exe, timeout_ms| {
+        let silent = TcpListener::bind("127.0.0.1:0").expect("bind the silent listener");
+        let answers = TcpListener::bind("127.0.0.1:0").expect("bind the answering listener");
+        let at = answers.local_addr().expect("its address");
+        // Both libraries walk the connect locators last inserted first.
+        let endpoints =
+            [&answers, &silent].map(|at| format!("tcp/{}", at.local_addr().expect("its address")));
+        let far = std::thread::spawn(move || serve_a_handshake(&answers));
+        let code = open_code_within(exe, timeout_ms, "client", "connect", &endpoints);
+        // Ends the wait of a listener no probe dialled; refused by one that served its dial.
+        drop(std::net::TcpStream::connect(at));
+        (code, far.join().expect("the listener's thread"))
+    };
+    assert_eq!(open(&wz, None), ("rc=0".to_owned(), true), "CONTROL");
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-silent-endpoint-first")],
+        Answer {
+            said: open(&real, Some(1_000)),
+            own: ("rc=0".to_owned(), true),
+        },
+        Answer {
+            said: open(&wz, Some(1_000)),
+            own: ("rc=-120".to_owned(), false),
+        },
+    );
 }
 
 /// `z_scout` on a locator its scout cannot open a link on answers on wz what it answers on the

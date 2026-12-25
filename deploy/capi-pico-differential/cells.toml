@@ -1209,6 +1209,11 @@
 # nothing. A listener over datagrams then holds its place until its own deadline.
 "z_open 0 scene-refused-answer" = "pico-defect `vendor/zenoh-pico/src/transport/manager.c` @ `ret = _z_unicast_open_client(&tp_param, zl, local_zid);` against `vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @ `1) in response to an OPEN message which is not accepted;` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::a_refused_answer_names_its_cause_and_tells_the_peer"
 
+# The first locator takes the connection and answers nothing, and the second answers. With a connect
+# timeout of 1000 ms the reference opens over the second at 10.1 s, once the silent handshake's own
+# time is over, and wz answers -120 at 1.0 s. Unstated, each tries both once and opens at 10 s.
+"z_open 0 scene-silent-endpoint-first" = "pico-defect `vendor/zenoh-pico/src/net/session.c` @ `if (!_z_backoff_sleep(&now, timeout_ms, &sleep_ms)) {` against `vendor/zenoh-pico/docs/config.rst` @ `Zenoh-Pico tries them until one succeeds or the configured timeout expires.` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::a_silent_endpoint_holds_an_open_to_its_timeout"
+
 # A number is kept: with `tout=400` an idle read the program makes waits 404 to 407 ms on zenoh-pico
 # and 400 ms on wz. In a session a thread of the library reads, it reaches nothing a program or a
 # peer sees.
