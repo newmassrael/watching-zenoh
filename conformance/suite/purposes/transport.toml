@@ -126,11 +126,11 @@ then = "The UT indicates the sample: the implementation read both KeepAlives, an
 [[purpose]]
 id = "TP-KA-4"
 requirements = ["B-KA-3"]
-configuration = "CF-UC-TWO-DIAL"
+configuration = "CF-UC-FOUR-DIAL"
 primitives = ["SESSION-OPEN"]
-with = "The UT has opened a peer session that listens, and lt1 and lt2 have each established a session with it, in which each LT stated a lease longer than the test case."
-when = "lt1 sends an Interest, and another a second after each answer; lt2 sends nothing."
-then = "lt2 reads a KeepAlive, or any other message at least once in each lease the implementation states, for two leases."
+with = "The UT has opened a peer session that listens, and lt1 has established a session with it, in which it stated a lease longer than the test case."
+when = "lt2, lt3 and lt4 each establish a session, two seconds after the one before; lt1 sends nothing more."
+then = "lt1 reads a KeepAlive, or any other message at least once in each lease the implementation states, for two leases."
 
 [[purpose]]
 id = "TP-CLOSE-1"

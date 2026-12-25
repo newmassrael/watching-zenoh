@@ -580,7 +580,8 @@ pub(crate) mod tests {
                 "CF-UC-IUT-DIALS" => (one, End::Accepts),
                 "CF-UC-LT-DIALS" => (one, End::Dials),
                 "CF-MC-GROUP" => (one, End::Group),
-                "CF-ROUTER-TWO" | "CF-UC-TWO-DIAL" => (&["lt1", "lt2"][..], End::Dials),
+                "CF-ROUTER-TWO" => (&["lt1", "lt2"][..], End::Dials),
+                "CF-UC-FOUR-DIAL" => (&["lt1", "lt2", "lt3", "lt4"][..], End::Dials),
                 other => panic!("{}: {other} is no configuration of a case yet", case.id),
             };
             // A pico-family build routes for no one.

@@ -6,7 +6,7 @@
 
 use super::*;
 
-const LINKS: [&str; 2] = ["lt1", "lt2"];
+const LINKS: [&str; 4] = ["lt1", "lt2", "lt3", "lt4"];
 const COOKIE_GIVEN: [u8; COOKIE] = [7; COOKIE];
 /// The id of the Requests it sends on, which is not the requester's.
 const OWN_REQUEST: u8 = 9;
@@ -27,7 +27,9 @@ struct Face {
 pub(super) struct Router {
     /// Its upper tester, and what writes its messages.
     writer: Implementation,
-    faces: [Face; 2],
+    faces: [Face; 4],
+    /// The face it took last.
+    last: usize,
     /// The role its InitAck states: 0 a router's, 1 a peer's.
     role: u8,
 }
@@ -50,6 +52,7 @@ impl Router {
         Router {
             writer,
             faces: Default::default(),
+            last: 0,
             role: 0,
         }
     }
@@ -67,7 +70,7 @@ impl Router {
         self.writer.link = LINKS[on];
         match self.writer.fault {
             Fault::KeepsNothing => {}
-            Fault::KeepsOneLink if on == 1 => {}
+            Fault::KeepsOneLink if on != self.last => {}
             // The final Interest of an id nothing has.
             Fault::KeepsByFrames => self.writer.frames(now, &[0x19, 1]),
             _ => self.writer.puts(now, &[0x04]),
@@ -104,7 +107,7 @@ impl Router {
         match message[0] {
             INIT_SYN if self.writer.fault == Fault::Silent => {}
             INIT_SYN => {
-                let client: [&[u8; 8]; 2] = [b"client-1", b"client-2"];
+                let client: [&[u8; 8]; 4] = [b"client-1", b"client-2", b"client-3", b"client-4"];
                 assert_eq!(message[1..3], [9, 0x72], "a client's");
                 assert_eq!(message[3..11], client[from][..]);
                 self.writer.peer_takes = usize::from(u16::from_le_bytes([SIZES[1], SIZES[2]]));
@@ -122,6 +125,7 @@ impl Router {
                 self.writer.puts(now, &[0x62, 0x0a, 0x05]);
                 if self.role == 1 {
                     self.faces[from].keeps = Some(now + KEEPS_EVERY);
+                    self.last = from;
                 }
             }
             FRAME => self.routes(from, &message[2..], now),
