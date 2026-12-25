@@ -15,7 +15,8 @@
 //! never called with the table's lock held, since a call may call the program back.
 //!
 //! A locator of datagrams (`udp/`) joins two sessions as well, each send one datagram, handed the
-//! other end whole beside the address it came from.
+//! other end whole beside the address it came from. A group's locator joins every session that
+//! names it: a send is one datagram, handed each other member whole beside the sender's address.
 #![allow(dead_code)]
 
 use std::cell::Cell;
@@ -28,8 +29,8 @@ use wz_capi_pico::app_transport::{
     zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
     zext_transport_received, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED,
     ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED,
-    ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
-    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
+    ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
 use wz_capi_pico::{
@@ -154,6 +155,8 @@ struct Carried {
     listeners: Vec<(CString, End)>,
     /// The two ends of each stream.
     streams: Vec<[End; 2]>,
+    /// Each member of each group, by the group's address, with the address it sends from.
+    members: Vec<(Vec<u8>, End, CString)>,
     /// The session's end of each stream whose other end the test holds: one it dialled itself
     /// ([`Streams::dial_bare`]), or a dial it took ([`Answers::Bare`]).
     bare: Vec<End>,
@@ -211,6 +214,16 @@ impl Carried {
         if self.recorded.contains(&end.transport) {
             self.handed.push((end, what));
         }
+    }
+
+    /// What `from` sends on a group goes to: every other member, each handed the address it sends
+    /// from. `None` for an end that is of no group.
+    fn members_beside(&self, from: End) -> Option<(Vec<End>, CString)> {
+        let mut members = self.members.iter();
+        let (group, _, source) = members.find(|(_, end, _)| *end == from)?;
+        let others = self.members.iter();
+        let others = others.filter(|(at, end, _)| at == group && *end != from);
+        Some((others.map(|(_, end, _)| *end).collect(), source.clone()))
     }
 
     /// The end what `from` sends goes to, and the address it comes from there, `None` on a stream.
@@ -712,6 +725,9 @@ impl Streams {
                 return ZEXT_LINK_OK;
             }
         }
+        if self.send_to_group(from, bytes) {
+            return ZEXT_LINK_OK;
+        }
         let toward = self.carried().toward(from);
         if let Some(under_way) = &mut self.carried().under_way {
             return match toward {
@@ -761,6 +777,23 @@ impl Streams {
             }
             _ => ZEXT_LINK_CLOSED,
         }
+    }
+
+    /// Carry `bytes` from `from` to every other member of its group, one datagram each: whether
+    /// `from` is of a group. A member with no room for it does not hear it, as a datagram is lost.
+    fn send_to_group(&self, from: End, bytes: &[u8]) -> bool {
+        let Some((others, source)) = self.carried().members_beside(from) else {
+            return false;
+        };
+        self.carried().note(from, Handed::Bytes(bytes.to_vec()));
+        for to in others {
+            if let Some(under_way) = &mut self.carried().under_way {
+                under_way.push((to, Arrival::Bytes(bytes.to_vec(), Some(source.clone()))));
+                continue;
+            }
+            let _ = self.hand(to, bytes, Some(&source));
+        }
+        true
     }
 
     /// Hand the session of `to` `bytes` on that link, from `source` on a datagram pair: what
@@ -817,6 +850,7 @@ impl Streams {
             let mut carried = self.carried();
             carried.note(end, Handed::Closed);
             carried.listeners.retain(|(_, listener)| *listener != end);
+            carried.members.retain(|(_, member, _)| *member != end);
             carried.late.retain(|(late, _)| *late != end);
             carried.unanswered.retain(|unanswered| *unanswered != end);
             let peer = carried.peer_of(end);
@@ -940,6 +974,14 @@ unsafe extern "C" fn opened(
                 return ZEXT_LINK_CLOSED;
             }
             carried.listeners.push((locator.to_owned(), end));
+            ZEXT_LINK_OK
+        }
+        ZEXT_LINK_GROUP => {
+            let mut carried = streams.carried();
+            carried.accepted += 1;
+            let from = format!("udp/192.0.2.{}:7447", 10 + u16::from(carried.accepted));
+            let from = CString::new(from).expect("a locator");
+            carried.members.push((address(locator).to_vec(), end, from));
             ZEXT_LINK_OK
         }
         ZEXT_LINK_STREAM_DIAL | ZEXT_LINK_DATAGRAM => streams.dial(end, locator),

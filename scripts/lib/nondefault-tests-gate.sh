@@ -221,12 +221,6 @@ an Mbed TLS build's test, run by lane C1co tls handshake drop event"
 a test that starts the TLS library's memory once for its process, run by lane C1co tls memory tls_memory_door"
     "wz-capi-pico|the_library_starts_on_the_memory_a_program_provides|\
 a test that starts the TLS library's memory once for its process, run by lane C1co tls memory memory_provider_tls_door"
-    # A pico session in two multicast groups (`tests/it/files/session_groups_sockets.rs`, a module
-    # of the merged target `it`): `#[ignore]` for the multicast route it needs, so a leg of this
-    # table, which never passes `--ignored`, would run none of it. Layer M runs it with
-    # `--ignored` (`pico-session-groups`).
-    "wz-capi-pico|files::session_groups_sockets::a_session_in_two_groups_hears_each_and_the_groups_stay_apart|\
-a test that needs a multicast route, run by Layer M with --ignored; this table never passes --ignored"
     # The C ABI's node beside a REAL zenohd (`tests/system/files/router_node_zenohd_interop.rs`, a
     # module of the target `wz_capi_c_system`, named by its path there; needs `router-node`; the last
     # three also need `advanced` and `group`): `#[ignore]` because it
