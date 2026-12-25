@@ -161,7 +161,6 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/send_response.scxml",
     "ats/templates/send_response_final.scxml",
     "ats/templates/send_session_close.scxml",
-    "ats/templates/send_session_put.scxml",
     "ats/templates/send_session_put_2000.scxml",
     "ats/templates/send_session_put_block.scxml",
     "ats/templates/send_split.scxml",

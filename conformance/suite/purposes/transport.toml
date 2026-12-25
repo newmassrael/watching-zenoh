@@ -93,7 +93,7 @@ requirements = ["B-BATCH-5"]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SESSION-PUT"]
 with = "A session is established in which the LT stated a batch size of 512 bytes."
-when = "The UT puts a payload of 2000 bytes on a/b."
+when = "The UT puts a payload of 2000 bytes on a/b with congestion control block."
 then = "No batch the implementation sends on the link is larger than 512 bytes, and the payload reaches the LT in Fragments."
 
 [[purpose]]
