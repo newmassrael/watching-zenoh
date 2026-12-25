@@ -1430,7 +1430,7 @@ A page is a line below, with the bytes in it that are not zero as the sessions s
 | place, and who writes it first | dialler, several / one | listener, several / one | goes by |
 |---|---:|---:|---|
 | the state's heads (`take_block`) | 88 / 88 | 86 / 86 | packed |
-| one bit of the faces a get asked (`get_legs::set_bit`) | 2 / 2 | | not written: the open owes no get |
+| the faces told of the first subscriber (`ToldRows::tell`, by `get_legs::set_bit`) | 2 / 2 | | its column beside the state's words |
 | the engine's fields, first page (`write_laid_out`) | 85 / 101 | 157 / 95 | packed |
 | the engine's fields, second page (its lock, its state) | 50 / 138 | 40 / 124 | packed |
 | the engine's fields, third page (`place_in`) | 980 / 847 | 979 / 849 | packed |
@@ -1514,7 +1514,7 @@ of three stays the step after it. The fields to go for it are named one by one b
 |---|---|---:|
 | the walk of the rows ends at the last one made (built) | this lane | 0, and eight faults |
 | the pools' head on one page, the clocks' places unwritten, the first engines' rows static (built) | this lane | 3 / 3 |
-| the plan's three words in the operation's hold (built); the get's bit not written | this lane | 3 / 1 |
+| the plan's three words in the operation's hold (built); the entities' told rows beside the words every declaration writes (built) | this lane | 3 / 1 |
 | the first queue in the block (`ALLOC-link-rows`) | the open's lane | 2 / 2 |
 | the engine's and the state's tables past their heads, and the limits' copies out | this lane | the packing |
 | row 0 of the faces apart from row 1 | the open's lane | the packing |
