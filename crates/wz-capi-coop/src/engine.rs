@@ -3815,6 +3815,11 @@ pub(crate) struct Takes {
     /// between two of the issue's holds.
     #[cfg(all(feature = "query", feature = "std"))]
     pub(crate) mid_issue: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
+    /// Set by a test: what a send whose first pass found no room runs once before it looks for what
+    /// held it back (`Session::passes_until_room`), with nothing held, as another thread may write
+    /// a face the list it is owed then.
+    #[cfg(all(feature = "std", wz_send_waits, not(wz_one_link)))]
+    pub(crate) found_no_room: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// Set by a test: what the first pass of a droppable put judged on every face
     /// (`held-publish-drop = every-face`), every face past the first found to take the put
     /// (`Session::legs_unheld`), or a put to a set every face of which promised it room
