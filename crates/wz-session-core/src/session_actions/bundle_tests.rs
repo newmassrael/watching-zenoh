@@ -5092,7 +5092,7 @@ mod lent_handshake {
         for width in [512, 1] {
             let link = LendingLink::of_width(width);
             let (actions, _binding) = opener(&link);
-            actions.write_close_on_this_link(0x02);
+            actions.close_here(super::super::ClosedBy::Machine, 0x02);
             assert_eq!(
                 *link.asked.lock().expect("the asks"),
                 asks_of_a_close(),
@@ -6716,8 +6716,7 @@ mod expiry_without_a_run {
     }
 }
 
-/// The session machine's Close, which no caller drains the window before (the application's close
-/// does), sends the batch a data conduit holds open in the link's one slot first: the Close does
+/// The session machine's Close sends the batch a data conduit holds open in the link's one slot first: the Close does
 /// not overtake data the session staged before it. Turned red by a Close handed to the link
 /// before the open batches are sent.
 #[cfg(all(
@@ -6740,11 +6739,17 @@ mod lent_control_order {
     use crate::reliability::Reliability;
     use crate::session_actions::SessionLinkActions;
 
-    /// A link of one slot, lent to one holder at a time, that keeps each message sent.
+    type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+
+    /// A link of one slot, lent to one holder at a time, that keeps each message sent, and beside
+    /// each frame whether its session's send gate stood open as it left.
+    #[derive(Default)]
     struct OneSlotLink {
         lent: AtomicBool,
         slot: Mutex<Vec<u8>>,
         sent: Mutex<Vec<Vec<u8>>>,
+        session: std::sync::OnceLock<std::sync::Weak<Actions>>,
+        open_at_send: Mutex<Vec<bool>>,
     }
 
     impl BoxedLinkDriver for OneSlotLink {
@@ -6783,6 +6788,10 @@ mod lent_control_order {
             let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
             self.sent.lock().expect("the sends").push(written);
             self.lent.store(false, Ordering::SeqCst);
+            if let Some(session) = self.session.get().and_then(std::sync::Weak::upgrade) {
+                let open = session.link.tx.transport_available.is_open();
+                self.open_at_send.lock().expect("the gate").push(open);
+            }
             LinkSendOutcome::Sent
         }
 
@@ -6791,12 +6800,65 @@ mod lent_control_order {
         }
     }
 
+    /// The send gate is shut before the batches still open leave, whoever ends the link and
+    /// whether a Close follows, so no sender opens a frame between the one walk that sends them
+    /// and the link's last write. The CONTROL is the flush a program asks for, which leaves the
+    /// gate open. Turned red by a close that sends the open batches before it shuts the gate
+    /// (`SessionLinkActions::close_here`, `SessionLinkActions::tell_link_end`).
+    #[test]
+    fn the_gate_is_shut_before_the_open_batches_leave_at_a_links_end() {
+        use crate::close_reason::CloseReason::Generic;
+        type Ends = fn(&Actions);
+        let ends: [(&str, bool, Ends); 5] = [
+            ("CONTROL: a flush", true, |a| {
+                let _ = a.batch_flush();
+            }),
+            ("the session's own ask", true, |a| {
+                a.send_close_with_reason(Generic)
+            }),
+            ("a told end", true, |a| a.tell_link_end(Generic)),
+            ("an untold end", false, |a| a.tell_link_end(Generic)),
+            ("the machine's close", true, |a| {
+                a.close_here(super::super::ClosedBy::Machine, 0)
+            }),
+        ];
+        for (at, (end, tells, ends)) in ends.into_iter().enumerate() {
+            let link = Arc::new(OneSlotLink {
+                slot: Mutex::new(alloc::vec![0; 2048]),
+                ..OneSlotLink::default()
+            });
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let mut params = params();
+            params.tx_queue.tells_its_end = tells;
+            let actions = Arc::new(
+                Actions::new_generic(sink, params, StillClock).expect("the heap has room"),
+            );
+            assert!(link.session.set(Arc::downgrade(&actions)).is_ok());
+            actions.enter_established();
+            assert_eq!(actions.batch_start(), Ok(()));
+            let key = crate::named_key::NamedKey::literal("home/order").expect("a key");
+            let put = actions.send_plain_put_qos(
+                key,
+                b"v",
+                None,
+                super::super::SendAs {
+                    reliable: true,
+                    express: false,
+                    priority: Priority::DEFAULT,
+                },
+            );
+            assert_eq!(put, Some(Ok(())), "{end}");
+            ends(&actions);
+            let open = link.open_at_send.lock().expect("the gate");
+            assert_eq!(open.first(), Some(&(at == 0)), "{end}");
+        }
+    }
+
     #[test]
     fn a_close_with_no_slot_free_sends_the_open_data_batch_before_it() {
         let link = Arc::new(OneSlotLink {
-            lent: AtomicBool::new(false),
             slot: Mutex::new(alloc::vec![0; 2048]),
-            sent: Mutex::new(Vec::new()),
+            ..OneSlotLink::default()
         });
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
         let actions =
@@ -6825,7 +6887,7 @@ mod lent_control_order {
             "CONTROL: which is the link's one slot, out"
         );
 
-        actions.write_close_on_this_link(0x02);
+        actions.close_here(super::super::ClosedBy::Machine, 0x02);
         let sent = link.sent.lock().expect("the sends");
         assert_eq!(sent.len(), 2, "the batch, then the Close");
         assert_eq!(
@@ -6843,16 +6905,15 @@ mod lent_control_order {
 
     /// What a session staged in its window leaves ahead of an end that says nothing
     /// (`TxQueueConf::tells_its_end`) as it leaves ahead of a told end's Close: the
-    /// tell writes the open batch to the link before the send gate closes, so the drain that ends
-    /// the link carries it. The CONTROL is the put staged in the link's one slot. Turned red by an
-    /// untold end that closes the gate over an open batch, whose data no later turn writes
+    /// tell writes the open batch to the link, so the drain that ends the link carries it. The
+    /// CONTROL is the put staged in the link's one slot. Turned red by an untold end that shuts the
+    /// gate and leaves the open batch, whose data no later turn writes
     /// (`SessionLinkActions::tell_link_end`).
     #[test]
     fn what_is_staged_leaves_ahead_of_an_end_that_says_nothing() {
         let link = Arc::new(OneSlotLink {
-            lent: AtomicBool::new(false),
             slot: Mutex::new(alloc::vec![0; 2048]),
-            sent: Mutex::new(Vec::new()),
+            ..OneSlotLink::default()
         });
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
         let mut params = params();
@@ -17492,7 +17553,7 @@ mod unframed_door {
             SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
                 .expect("the heap has room");
         let _ = actions.send_keep_alive_apart(Reliability::BestEffort);
-        actions.write_close_on_this_link(CloseReason::Generic as u8);
+        actions.close_here(super::super::ClosedBy::Machine, CloseReason::Generic as u8);
         actions.close_and_take_down(CloseReason::Expired);
         let writes = link.writes.lock().expect("no write panicked").clone();
         assert_eq!(
