@@ -215,6 +215,16 @@ when = "The LT sends two Pushes on a/b in three Fragments each, one on the relia
 then = "The UT indicates the sample of each Push, whole."
 
 [[purpose]]
+id = "TP-FRAG-5"
+requirements = ["B-FRAG-5", "B-FRAG-4", "B-FRAG-3"]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both state the patch 1, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first two Fragments of a Push on a/b, the first with the first marker, and leaves out the last, whose sequence number it passes over; then another Push in Fragments, the first with the first marker."
+then = "The UT indicates the sample of the second Push, whole, and none of the first."
+
+[[purpose]]
 id = "TP-JOIN-1"
 requirements = ["B-JOIN-1", "B-JOIN-2", "B-JOIN-4"]
 configuration = "CF-MC-GROUP"

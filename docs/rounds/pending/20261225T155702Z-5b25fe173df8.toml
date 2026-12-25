@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The conformance suite judges a message that starts after a lost Fragment, and three rules of a query
+on which the libraries could part.
+'''
+changes = '''
+- TP-FRAG-5: a message whose first Fragment is marked is received whole after one whose last Fragment was lost.
+- TP-REQ-3: a Request that reaches no queryable is indicated to none and ended with one ResponseFinal and no Response. TP-REQ-4: a reply goes to the get its id names, in any order, and one that comes after the end of its get to none. TP-REQ-5: a Response whose body is an Err is indicated as a reply that is an error.
+- The requirement B-RESP-4 states whose a Response is, and that one of no outstanding Request is ignored.
+- The made implementation holds its queryable and its gets, and has eight faults more.
+'''
+verification = '''
+- cargo test -p wz-conformance-suite --lib, the modules of the suite's files: 104 passed.
+- cargo test -p wz-conformance-run --lib, interpreted and catalog: 64 passed. The records: 4 passed.
+- cargo test -p wz-integration-tests conformance_cases_netns, live on six libraries: 2 passed, 39 cases.
+- Live, TP-FRAG-5 fails on zenoh-pico and on wz's library of its API and passes on the other four; the three query cases pass on all six.
+- clippy with -D warnings of wz-conformance-suite and wz-conformance-run: clean.
+'''
+carry = '''
+- TP-FRAG-5 passes on wz's library of zenoh-pico's API once the default of fragment-first-after-gap is restart; its file then says so.
+'''
