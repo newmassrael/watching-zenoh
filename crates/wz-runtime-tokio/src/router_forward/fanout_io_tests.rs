@@ -13,9 +13,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
-use std::thread::ThreadId;
-use std::time::{Duration, Instant};
+use std::task::{Context, Poll};
 
 use crate::owned_declare::build_declare_subscriber;
 use tokio::io::AsyncWrite;
@@ -76,48 +74,16 @@ impl InlineWrite for SenderWrite {
     }
 }
 
-/// Holds every write of the faces' writers until the test opens it, so that a writer cannot
-/// take each message alone by keeping pace with the routing thread: how many writes a face
-/// costs is then decided by what was staged for it, and not by the scheduler.
-#[derive(Default)]
-struct Gate {
-    open: AtomicBool,
-    waiting: Mutex<Vec<Waker>>,
-}
-
-impl Gate {
-    fn open(&self) {
-        self.open.store(true, Ordering::SeqCst);
-        for waker in self.waiting.lock().expect("gate").drain(..) {
-            waker.wake();
-        }
-    }
-
-    fn poll_open(&self, cx: &mut Context<'_>) -> Poll<()> {
-        if self.open.load(Ordering::SeqCst) {
-            return Poll::Ready(());
-        }
-        self.waiting.lock().expect("gate").push(cx.waker().clone());
-        // Read again once registered: an opening between the first read and the registration
-        // drained the list before this waker was in it.
-        if self.open.load(Ordering::SeqCst) {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    }
-}
-
-/// What a face's writer wrote: the thread of each write, and the bytes.
+/// What a face's writer wrote: how many writes, and the bytes.
 #[derive(Default)]
 struct Wire {
-    threads: Mutex<Vec<ThreadId>>,
+    writes: AtomicUsize,
     bytes: Mutex<Vec<u8>>,
 }
 
 impl Wire {
-    fn threads(&self) -> Vec<ThreadId> {
-        self.threads.lock().expect("wire threads").clone()
+    fn writes(&self) -> usize {
+        self.writes.load(Ordering::SeqCst)
     }
 
     fn puts(&self) -> usize {
@@ -125,27 +91,17 @@ impl Wire {
     }
 }
 
-/// The write half a face's writer task writes to, behind the gate.
-struct WriteHalf {
-    gate: Arc<Gate>,
-    wire: Arc<Wire>,
-}
+/// The write half a face's writer task writes to.
+struct WriteHalf(Arc<Wire>);
 
 impl AsyncWrite for WriteHalf {
     fn poll_write(
         self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
+        _cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if self.gate.poll_open(cx).is_pending() {
-            return Poll::Pending;
-        }
-        self.wire
-            .threads
-            .lock()
-            .expect("wire threads")
-            .push(std::thread::current().id());
-        self.wire
+        self.0.writes.fetch_add(1, Ordering::SeqCst);
+        self.0
             .bytes
             .lock()
             .expect("wire bytes")
@@ -187,18 +143,11 @@ fn face_over(sender: &Arc<SenderWrite>, peer: Zid) -> (Arc<SessionLinkActions>, 
     (actions, rx)
 }
 
-/// The writer task of a face over `rx`, on `rt`, writing behind `gate`; what it writes is
-/// recorded in the wire returned. The handle keeps the queue open while it is held.
-fn writer_of(
-    rt: &tokio::runtime::Runtime,
-    rx: OutboundRx,
-    gate: &Arc<Gate>,
-) -> (Arc<Wire>, WriterHandle) {
+/// The writer task of a face over `rx`, on `rt`; what it writes is recorded in the wire
+/// returned. The handle keeps the queue open while it is held.
+fn writer_of(rt: &tokio::runtime::Runtime, rx: OutboundRx) -> (Arc<Wire>, WriterHandle) {
     let wire = Arc::new(Wire::default());
-    let half = WriteHalf {
-        gate: Arc::clone(gate),
-        wire: Arc::clone(&wire),
-    };
+    let half = WriteHalf(Arc::clone(&wire));
     let writer = WriterHandle::spawn_on(rt.handle().clone(), rx, move |queue| {
         writer_task(half, queue)
     });
@@ -243,37 +192,37 @@ fn blocking_put() -> NetworkMessage {
 
 /// Sixteen client faces subscribed and one publishing, and a burst of puts routed on this
 /// thread. The routing thread writes to none of the faces: every put reaches each subscriber's
-/// link through that face's writer, on the runtime's threads, and a subscriber is written far
-/// fewer times than it is sent puts, because its writer takes what was staged for it at once.
+/// link through that face's writer, and a subscriber is written far fewer times than it is sent
+/// puts, because its writer takes what was staged for it at once.
 ///
-/// The gate holds the writers until the burst is routed. The routing thread is then the first
-/// to reach every quiet link, so a router that let a sender write its own message wrote there,
-/// and a writer cannot take the puts one by one by keeping pace with it.
+/// The writers run on a runtime of this thread, and so only once the burst is routed and the test
+/// turns it. The routing thread is then the first to reach every quiet link, so a router that let a
+/// sender write its own message wrote there, and a writer cannot take the puts one by one by
+/// keeping pace with it.
 #[test]
 fn a_router_fan_out_is_written_by_the_faces_writers_and_not_by_the_routing_thread() {
     const SUBSCRIBERS: usize = 16;
     const BURST: usize = 64;
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
+    // Every writer is ready from its first turn and writes until its queue is empty: a turn is
+    // more than each needs, and the rest are for one that yields between its writes.
+    const TURNS: usize = BURST;
+    let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("runtime");
-    let routing_thread = std::thread::current().id();
-    let gate = Arc::new(Gate::default());
     let sender = Arc::new(SenderWrite::default());
     let fwd = TokioRouter::with_clock(zid(0x01), router_clock());
 
     // Every session and writer stays alive to the end: a writer's handle dropped seals its queue.
     let mut held = Vec::new();
     let (publisher, rx) = face_over(&sender, zid(0xAA));
-    let (_, writer) = writer_of(&rt, rx, &gate);
+    let (_, writer) = writer_of(&rt, rx);
     fwd.register(PUBLISHER, &publisher);
     held.push((publisher, writer));
 
     let mut wires = Vec::new();
     for i in 0..SUBSCRIBERS {
         let (actions, rx) = face_over(&sender, zid(0xB0 + i as u8));
-        let (wire, writer) = writer_of(&rt, rx, &gate);
+        let (wire, writer) = writer_of(&rt, rx);
         let face = FaceId(100 + i as u64);
         fwd.register(face, &actions);
         forward_frame(
@@ -296,22 +245,15 @@ fn a_router_fan_out_is_written_by_the_faces_writers_and_not_by_the_routing_threa
     for _ in 0..BURST {
         forward_frame(&fwd, PUBLISHER, vec![blocking_put()]);
     }
-    gate.open();
-
-    // How long the wait for every write may run before the test names it stalled: a guard
-    // against a hang, never a verdict.
-    const STALL: Duration = Duration::from_secs(30);
-    let stall = Instant::now() + STALL;
-    for (i, wire) in wires.iter().enumerate() {
-        while wire.puts() < BURST {
-            assert!(
-                Instant::now() < stall,
-                "stalled with subscriber {i} written {} of the {BURST} puts",
-                wire.puts()
-            );
-            std::thread::sleep(Duration::from_millis(5));
+    assert!(
+        wires.iter().all(|wire| wire.writes() == 0),
+        "CONTROL: no writer ran beside the routing thread"
+    );
+    rt.block_on(async {
+        for _ in 0..TURNS {
+            tokio::task::yield_now().await;
         }
-    }
+    });
 
     assert_eq!(
         sender.writes(),
@@ -319,20 +261,15 @@ fn a_router_fan_out_is_written_by_the_faces_writers_and_not_by_the_routing_threa
         "the routing thread wrote to a face's link itself"
     );
     for (i, wire) in wires.iter().enumerate() {
-        let threads = wire.threads();
         assert_eq!(
             wire.puts(),
             BURST,
             "subscriber {i} was written each put once"
         );
         assert!(
-            threads.iter().all(|thread| *thread != routing_thread),
-            "subscriber {i} was written on the routing thread"
-        );
-        assert!(
-            threads.len() * 8 <= BURST,
+            wire.writes() * 8 <= BURST,
             "subscriber {i} took {} writes for {BURST} puts: its writer did not batch them",
-            threads.len()
+            wire.writes()
         );
     }
     drop(held);
