@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A sample now names the links' pool its payload lies in, not the buffer, and which buffer it is and whether the links have another free is asked by a callback that keeps the payload. Every Push handed paid for that walk and that division before, kept or not. This is step rxs-B4-1 of the receive, a structural replacement, carried onto the step that knows a repeated Push by what comes before its body.
+'''
+changes = '''
+- crates/wz-session-core/src/byte_cells.rs: CountedByteCells::payload_cell names the pool, PayloadCell::head finds the buffer where one is kept
+- crates/wz-session-core/src/sink.rs: SampleRef::payload_cell lives as long as the sample
+- crates/wz-capi-coop/src/engine.rs, push/receive.rs, push/repeats.rs: a Push read and a repeat name the pool; no walk for either
+- crates/wz-capi-pico/src/bytes.rs, pubsub.rs: a clone and a kept sample ask which buffer, copy where none is to be shared, and take no share for no byte
+- docs/size/steps/receive-hand.md and deploy/size-steps rows rxs-B4-1, rxs-B2
+'''
+verification = '''
+- wz-capi-coop push_runs: ran 19 with threads and 19 in one thread, none failed. With --all-features the module is not built and none ran
+- wz-capi-pico with push-runs, the clones and kept samples: ran 7, none failed
+- cargo clippy --all-targets -D warnings exit 0: wz-capi-pico with push-runs
+- Static gates: 18 exit 0
+- All of the above at c6f2f601319, on 1579e0e2cb1. The same change on an earlier tip of rxs-S1 also passed wz-session-core byte_cells, ran 25 with --all-features, and clippy of wz-session-core with --all-features and of wz-capi-coop with threads and push-runs
+- Images there over main bd451fe66a8, with rxs-V1 and rxs-S1 under it and before share_of_cell was one body: nostd +80, pdef +416, api +1,344, ship +1,184, RAM +0; rxs-S1's row names what pays its share
+'''
+carry = '''
+- Not measured on the front of a Push: the 31 to 33 instructions a repeated Push gave were read before it
+- A repeat of no payload names the pool too; its test asks the buffer of a record with bytes only
+'''
