@@ -239,13 +239,13 @@ mod tests {
         #[cfg(wz_owes_answers)]
         spans.extend([span(rows.owed.rows), span(rows.owed.bytes)]);
         #[cfg(feature = "ticker")]
-        spans.push(span(rows.jobs));
+        spans.extend([span(rows.jobs)]);
         #[cfg(feature = "replay-cache")]
-        spans.push(span(rows.waited));
+        spans.extend([span(rows.waited)]);
         #[cfg(wz_pushes_apart)]
         spans.extend(rows.published.map(span));
         #[cfg(wz_plans)]
-        spans.push(span(rows.plans));
+        spans.extend([span(rows.plans)]);
         let mut end = base.as_ptr() as usize;
         for (at, bytes) in spans {
             assert_eq!(at, end, "right after the table before it");
