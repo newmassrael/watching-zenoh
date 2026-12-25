@@ -534,8 +534,7 @@ pub use wz_session_core::locality;
 /// R311pk — the locator parse seam (`parse_any_locator` + the `AnyLocator`
 /// sum type its scheme-dispatch produces). Re-exported so a facade consumer
 /// (wz-ap-demo's `establish_link`) can turn a `--connect ws/...` argument
-/// into the typed locator that `session_open::dial_locator` dials — the
-/// same parse path `ws_e2e.rs` exercises in-process. Ungated (the locator
+/// into the typed locator that `session_open::dial_locator` dials. Ungated (the locator
 /// leaves parse-always regardless of which transport BACKEND is compiled),
 /// so naming it never depends on a `transport-link-*` feature.
 pub use wz_session_core::locator;
@@ -4874,10 +4873,8 @@ impl McastSocketConfig<'_> {
     ///
     /// R311y833 — gated on `transport-link-udp` as well as this impl's own
     /// `any(scouting-active, transport-multicast)`, because its callers are `UdpDriver`'s binds
-    /// and `UdpDriver`'s whole impl block carries the udp gate. The union
-    /// `wz-runtime-tokio-multicast-tests` forces — multicast ON, `transport-link-udp` OFF under
-    /// `--no-default-features` — would leave this method compiled and uncalled, which Layer C1cf
-    /// reads as dead code.
+    /// and `UdpDriver`'s whole impl block carries the udp gate. A build with the group and no
+    /// UDP link would leave this method compiled and uncalled.
     #[cfg(feature = "transport-link-udp")]
     fn neutral(&self) -> wz_host_net::multicast::SocketConfig<'_> {
         wz_host_net::multicast::SocketConfig {

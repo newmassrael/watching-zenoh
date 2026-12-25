@@ -696,9 +696,7 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * one block, and the session's rows add up to that block: the bytes the open
  * asked for, which the host rounds up to its pages. Two kinds of row lie
  * outside the block: the queues of the links over a program's transport,
- * where the library gives each link its own as the link opens, and the
- * process's machines. A library whose tables take their memory on use states
- * for each table, buffer and place the most it takes.
+ * where the library gives each link its own as the link opens, and the process's machines.
  *
  * COMMITTED. total_bytes is what the session has reserved. A library with the
  * commit-rows capability commits the rows of each table past the ones the open
@@ -715,9 +713,7 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  *
  * What the library makes beside the tables (its threads, the closures'
  * captures) is sized by no limit and is outside the rows, as are the objects
- * behind the handles a program holds, whose pools
- * zext_object_pool_get_kind reports, and, where the tables take their memory
- * on use, what a peer's declarations take. */
+ * behind the handles a program holds, whose pools zext_object_pool_get_kind reports. */
 
 /* The report of what a session holds, written by zext_session_get_memory:
  * the bytes of its rows, how many rows there are, whether every row is
@@ -1132,11 +1128,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_scout_in(z_moved_config_t *config,
  * the open's answer and not a second reckoning of it. Present only in a build
  * with the config-plan capability.
  *
- * In a build whose tables take their memory at their first row (the
- * tables-on-use form) the block is what the open takes, and the tables take
- * their own as they are first written. What a program lends apart from a
- * session is stated by the function of each: zext_object_pool_storage_size,
- * zext_history_storage_size, zext_scout_storage_size and their like.
+ * What a program lends apart from a session is stated by the function of each:
+ * zext_object_pool_storage_size, zext_history_storage_size, zext_scout_storage_size and their like.
  *
  * Since revision @abi-revision(config-plan). */
 
