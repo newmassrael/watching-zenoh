@@ -7570,6 +7570,45 @@
       "carry_forward_bullets": [
         "None"
       ]
+    },
+    "Round 7636": {
+      "decision_summary": "A link's replay leaves as one frame. An open that returns before its link is up declares into a session with no link, and the link's replay tells the router those declarations once it comes up; it sent each in a frame of its own. The replay of one turn, with the final of the initial interest, is now gathered in the window a session already has for a burst and sent when the turn ends. What is told, its order and what a refusal does are as they were, and a frame the link lost is a refusal of what it held.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_actions.rs: the end of a burst is one body, close_burst, which answers whether the link failed a frame of it.",
+        "crates/wz-capi-coop/src/engine/replay.rs: a replay of one turn is gathered and sent at the turn's end; a lost frame is refused as a declaration's own refusal is. A paced replay is as before.",
+        "crates/wz-capi-coop/src/tests: both opens tell a router the same declarations, a replay leaves in one frame or in as many as its batches need, and a replay whose frame is lost ends its link. The simulated stack refuses a datagram by its length.",
+        "docs/size/steps/open-engine-driven.md, section 8.4, and the step's register row."
+      ],
+      "verification_bullets": [
+        "cargo test --lib: wz-capi-coop in the features of its engine leg with a refusal that excludes, 123 passed; by default with queries, listeners and interest answers, 187 passed; wz-session-core, the burst and window tests, 30 passed.",
+        "Two mutations: a replay that gathers nothing fails the test of the one frame, and a lost frame taken as told fails the test of the lost frame.",
+        "cargo clippy --all-targets -D warnings: wz-capi-coop by default, in the features of its engine leg and with a refusal that excludes; wz-session-core and wz-capi-c by default; wz-capi-pico in its rich multi-threaded form: clean.",
+        "size-verdict.sh over the four images against the merge base 607d0a48d1: nostd, api, pdef and ship +0 of flash, static RAM +0 in each.",
+        "land_preflight.py --tip: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "What the step takes off the declarations of an open that returned is not measured.",
+        "An answer of several declarations to an interest still sends a frame for each; it can use the same window."
+      ]
+    },
+    "Round 7637": {
+      "decision_summary": "The tests of a session's action bundle compile again in the builds that keep a session's storage on the heap: the one that lays a kernel's parameters in place hands them held as its runtime holds a session's settings.",
+      "changes_bullets": [
+        "The test that writes a kernel's parameters where the kernel lies converts them to the runtime's hold of the settings before it writes them."
+      ],
+      "verification_bullets": [
+        "Lints of the session core with every target in its heap form, which refused the test's type before.",
+        "The bundle tests of that form: 296 pass and one, of a due lease judged by the deadlines its wake read, fails; it did not compile before this change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The failing test of a due lease is not explained yet: whether the code takes a lock it should not, or the test expects too much, is open."
+      ]
     }
   },
   "inventory_entries": {
