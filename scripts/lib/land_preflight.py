@@ -172,9 +172,12 @@ from git_tree import (  # noqa: E402
     FIXTURE_COMMIT_ENV,
     Fixture,
     GitError,
+    checkout_apart,
     clean_env,
     git,
+    held_submodules,
     in_scratch,
+    link_submodules,
     repo_env,
     scope_env,
     scratch_objects,
@@ -322,7 +325,8 @@ TIP_GATES = (
     # the arms of the gate modules the item changes, or that declare they read
     # a path it changes, and the selftest of a shell script it changes, each an arm that builds
     # nothing (changed_gate_selftests.py). Without it a
-    # table changed by one commit met the module that reads it only in a lane after the landing.
+    # table changed by one commit met the module that reads it only in a lane after the landing. What
+    # such an arm already says of main's tip is main's, and refuses no item.
     TipGate("arms", "scripts/lib/changed_gate_selftests.py",
             ("python3", "-I", "-B", "scripts/lib/changed_gate_selftests.py", "--range", "{base}..{head}"),
             tells=True),
@@ -780,55 +784,11 @@ def _with_theirs(root: Path, tree: str, theirs: str, paths: list[str]) -> str:
         return git(root, "write-tree", env=index).decode("ascii").strip()
 
 
-def _submodules(root: Path, at: Path) -> list[tuple[Path, Path]]:
-    """Each submodule of the checkout `at` that the checkout at `root` holds the files of, with those."""
-    top = Path(_text(root, "rev-parse", "--show-toplevel").strip())
-    links = [line.partition("\t")[2] for line in _text(at, "ls-files", "-s", "-z").split("\0")
-             if line.startswith("160000 ")]
-    return [(at / path, top / path) for path in links if (top / path).is_dir() and any(os.scandir(top / path))]
-
-
-def _linked(modules: list[tuple[Path, Path]], linked: bool) -> None:
-    """Each submodule's place in a checkout made a link to its files in another, or an empty directory."""
-    for place, files in modules:
-        if place.is_symlink():
-            place.unlink()
-        elif place.is_dir():
-            place.rmdir()
-        if linked:
-            place.parent.mkdir(parents=True, exist_ok=True)
-            place.symlink_to(files, target_is_directory=True)
-        else:
-            place.mkdir()
-
-
-def _checkout_apart(root: Path, commit: str, at: Path) -> None:
-    """`at` made a repository with a clean checkout of `commit`: the clone of `root`, by links, with a HEAD,
-    an index and an object store of its own. What a program run there asks git of the refs, the configuration or
-    what the clone keeps is the clone's; no variable of the environment says where the objects are, so none of a
-    gate's own programs loses them; and what is written there goes with the directory."""
-    common = Path(_text(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
-    objects = _text(root, "rev-parse", "--path-format=absolute", "--git-path", "objects").strip()
-    of = at / ".git"
-    for sub in ("info", "pack"):
-        (of / "objects" / sub).mkdir(parents=True)
-    (of / "objects" / "info" / "alternates").write_text(f"{objects}\n", encoding="utf-8")
-    for entry in os.scandir(common):
-        # Those of one checkout, and what another program holds the clone by.
-        if entry.name not in ("index", "objects", "logs", "worktrees", "config.worktree") \
-                and not entry.name.endswith(("HEAD", ".lock", ".pid")):
-            (of / entry.name).symlink_to(entry.path, target_is_directory=entry.is_dir())
-    (of / "HEAD").write_text(f"{commit}\n", encoding="ascii")
-    git(at, "read-tree", commit)
-    git(at, "checkout-index", "--all", "--index", "--quiet")
-    _linked(_submodules(root, at), True)
-
-
 def candidate(root: Path, base: str, head: str, at: Path, within: float = ENDS_SECS) -> str:
     """`at` made a checkout of the commit the integrator would make of `head` on `base` alone, and that commit;
     of `base`, and nothing, where git's merge of them conflicts. The merge is made there, by the drivers main
     declares and their programs as main holds them: a branch left main with an older copy of either."""
-    _checkout_apart(root, base, at)
+    checkout_apart(root, base, at)
     # The author of main's tip: the integrator's, whom the gates of a published name let by.
     name, email, date = _text(at, "log", "-1", "--format=%an%x00%ae%x00%ct", base).strip().split("\0")
     who = {f"GIT_{role}_{what}": value for role in ("AUTHOR", "COMMITTER")
@@ -841,11 +801,11 @@ def candidate(root: Path, base: str, head: str, at: Path, within: float = ENDS_S
                      env=who).decode("ascii").strip()
         # Read after the scope, by programs that know nothing of it.
         shutil.copytree(scope_env(at)["GIT_OBJECT_DIRECTORY"], at / ".git" / "objects", dirs_exist_ok=True)
-    modules = _submodules(root, at)
-    _linked(modules, False)
+    modules = held_submodules(root, at)
+    link_submodules(modules, False)
     git(at, "read-tree", "-m", "-u", "--no-recurse-submodules", base, commit)
     (at / ".git" / "HEAD").write_text(f"{commit}\n", encoding="ascii")
-    _linked(_submodules(root, at), True)
+    link_submodules(held_submodules(root, at), True)
     return commit
 
 
