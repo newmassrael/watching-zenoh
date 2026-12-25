@@ -5751,7 +5751,8 @@ enum BarePut {
     NotBare,
 }
 
-/// A bare put of `payload` on the publisher at `publisher`, one that brings nothing of its own, sent
+/// A bare put of `payload` on the publisher at `publisher`, one that brings nothing of its own but
+/// the levels `stated` lays over its publisher's, sent
 /// from the plan a take of its filter kept (`SessionApi::publish_kept`), before the write is made
 /// the family's ([`write_family`]) and in the door's own frame: the plan stands for every answer the
 /// family's judgements give such a put. The payload is read where the program holds it and spent
@@ -5763,6 +5764,7 @@ enum BarePut {
 unsafe fn bare_put(
     publisher: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
+    stated: Option<&WriteStatements>,
 ) -> BarePut {
     // SAFETY: the caller's.
     let Some(held) = (unsafe { held_payload(payload) }) else {
@@ -5773,13 +5775,15 @@ unsafe fn bare_put(
         on_plan(publisher, |engine, publisher, facts| {
             // What the publisher carries is read only once no plan of a put of a payload alone
             // stands: one of a publisher whose writes carry more never does.
-            let sent = match held.flat() {
-                Some(run) => engine.publish_kept(publisher.id(), run, facts),
-                None => put_pieces(engine, publisher.id(), held, facts),
+            let word = || facts.word().load(Ordering::Relaxed);
+            let sent = match (stated, held.flat()) {
+                (None, Some(run)) => engine.publish_kept(publisher.id(), run, facts),
+                (stated, _) => {
+                    let levels = stated.map_or(OwnLevels::NONE, |own| own.own_levels(word()));
+                    put_run(engine, publisher.id(), held, facts, levels)
+                }
             };
-            Some(sent.ok_or_else(|| {
-                PublisherBits(facts.word().load(Ordering::Relaxed)).fills(SampleKind::Put)
-            }))
+            Some(sent.ok_or_else(|| PublisherBits(word()).fills(SampleKind::Put)))
         })
     };
     match sent {
@@ -5789,25 +5793,53 @@ unsafe fn bare_put(
             // SAFETY: the caller's payload, let go of once: its bytes were read above and not
             // kept.
             unsafe { crate::bytes::z_bytes_drop(payload) };
-            BarePut::Sent(publish_code(sent))
+            BarePut::Sent(written(FilteredPut::Sent(sent), stated))
         }
         Some(Err(true)) => BarePut::NotBare,
         Some(Err(false)) | None => BarePut::NoPlan,
     }
 }
 
-/// [`bare_put`]'s send of a payload of several pieces, each read where it lies.
+/// [`bare_put`]'s send of a payload of several pieces, each read where it lies, or of one that
+/// rides by `levels` of its own.
 // Out of line: the walk of the pieces is no part of the frame a put of one piece goes through.
 #[inline(never)]
-fn put_pieces(
+fn put_run(
     engine: &crate::session::EngineHold,
     filter: wz_capi_port::FilterId,
     held: &ByteBuf,
     facts: &FilterFacts,
+    levels: OwnLevels,
 ) -> Option<Result<usize, FanoutError>> {
     ByteBuf::lend_run(Some(held), |run| {
-        engine.publish_kept_own(filter, run, facts, &KeptOwn::NONE)
+        engine.publish_kept_own(filter, run, facts, &KeptOwn::riding(levels))
     })
+}
+
+/// A write through a publisher's door, `stated` what a door of `crate::publication` states beside
+/// its options: a put of a payload alone, one that states no more than levels, is asked of the
+/// publisher's plan first ([`bare_put`]), and any other write, or one no plan stands for, is
+/// [`publisher_write`]'s.
+///
+/// # Safety
+/// As [`publisher_write`]'s.
+#[inline(always)]
+pub(crate) unsafe fn publisher_door(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+    mut write: WriteOf,
+    retry: DoorRetry,
+    stated: Option<&WriteStatements>,
+) -> ZResult {
+    let bare = write.kind == SampleKind::Put && write.options.is_null();
+    if bare && stated.is_none_or(WriteStatements::levels_alone) {
+        match bare_put(publisher, payload, stated) {
+            BarePut::Sent(answer) => return answer,
+            BarePut::NoPlan => write.asked = true,
+            BarePut::NotBare => {}
+        }
+    }
+    publisher_write(publisher, payload, write, retry, stated)
 }
 
 /// The payload a put moves in, read where the program holds it; `None` for a null place or one that
@@ -6234,15 +6266,8 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
-    let mut write = WriteOf::publisher_put(options);
-    if options.is_null() {
-        match bare_put(publisher, payload) {
-            BarePut::Sent(answer) => return answer,
-            BarePut::NoPlan => write.asked = true,
-            BarePut::NotBare => {}
-        }
-    }
-    publisher_write(publisher, payload, write, DoorRetry::NONE, None)
+    let write = WriteOf::publisher_put(options);
+    publisher_door(publisher, payload, write, DoorRetry::NONE, None)
 }
 
 crate::abi::retire_doors! {
