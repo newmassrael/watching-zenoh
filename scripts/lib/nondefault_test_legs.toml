@@ -693,11 +693,13 @@
 
 # Chunks of shared memory between two sessions (`zenoh-c-shared-memory`), by each way of putting one,
 # an advanced publisher's (`advanced`) among them, in the simulated world: the build of
-# `tests::get_shm_value` above.
+# `tests::get_shm_value` above, with the gate of an advanced publisher's links
+# (`link-history-gate`), which holds a chunk back as it does bytes.
 "wz-capi-c:session::coop_engine::tests::shared_memory:::5d69fc88" = "wz-capi-c|hook|session::coop_engine::tests::shared_memory::|"
 "wz-capi-c:session::coop_engine::tests::shared_memory:::5d69fc88 advanced" = ""
 "wz-capi-c:session::coop_engine::tests::shared_memory:::5d69fc88 app-transport" = ""
 "wz-capi-c:session::coop_engine::tests::shared_memory:::5d69fc88 config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::shared_memory:::5d69fc88 link-history-gate" = ""
 "wz-capi-c:session::coop_engine::tests::shared_memory:::5d69fc88 session-step" = ""
 "wz-capi-c:session::coop_engine::tests::shared_memory:::5d69fc88 time-base" = ""
 "wz-capi-c:session::coop_engine::tests::shared_memory:::5d69fc88 zenoh-c-shared-memory" = ""
