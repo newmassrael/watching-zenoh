@@ -3030,6 +3030,14 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         }
     }
 
+    /// Whether it is a matching listener's declared on a key, which counts the peers by the rule of
+    /// a matching status ([`PeerDeclarations::matching_declares`]) and not by where a write or a
+    /// get goes.
+    #[cfg(feature = "key-matching-listener")]
+    pub fn is_key_listeners(&self) -> bool {
+        matches!(self.owner, FilterOwner::KeyListener { .. })
+    }
+
     /// Whether it may hold a write of its entity back: every filter but one whose entity lifted it
     /// (`SessionTables::lift_write_filter`).
     pub fn holds_writes(&self) -> bool {
@@ -4786,13 +4794,65 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
 }
 
 /// Which ids a key expression declaration of the session's own may take
-/// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or a caller's rule of its
-/// own, one type for every caller of the engine so the key step is one body whichever asks it.
+/// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or [`OwnIds`], one type for
+/// every caller of the engine so the key step is one body whichever asks it.
 pub trait KeyIdRule {
     /// The first id from `from` on, never 0, that a declaration may take; `None` when it may take
     /// none up to the last. One question however many ids lie refused in a row, as a dictionary's
     /// do from 1 on.
     fn next_from(&self, from: ExprId) -> Option<ExprId>;
+
+    /// The id a declaration of `key` takes where no declaration stands under it, which no
+    /// declaration of another key takes: none unless the rule names one.
+    fn own_id(&self, _key: &str) -> Option<ExprId> {
+        None
+    }
+}
+
+/// The ids a key expression declaration of a session's own may take beside the key ids its
+/// deployment shares: a key of the dictionary the dictionary's own id for it, which names that key
+/// in this session's space too, and any other key none of the dictionary's. So an id alone says
+/// whether a declaration was of a key of the dictionary, which is what a link of the `shared` form
+/// sends no retraction by (`LinkKeys::withholds_retraction`).
+#[derive(Clone, Copy)]
+pub struct OwnIds<'a> {
+    #[cfg(feature = "shared-key-ids")]
+    shared: Option<&'a crate::shared_key_ids::KeyIds>,
+    #[cfg(not(feature = "shared-key-ids"))]
+    shared: core::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> OwnIds<'a> {
+    /// Beside the dictionary `ids`, `None` for a session that holds none.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn beside(ids: Option<&'a crate::shared_key_ids::KeyIds>) -> Self {
+        Self { shared: ids }
+    }
+
+    /// Of a session that holds no dictionary: any id.
+    pub fn any() -> Self {
+        Self {
+            #[cfg(feature = "shared-key-ids")]
+            shared: None,
+            #[cfg(not(feature = "shared-key-ids"))]
+            shared: core::marker::PhantomData,
+        }
+    }
+}
+
+impl KeyIdRule for OwnIds<'_> {
+    fn next_from(&self, from: ExprId) -> Option<ExprId> {
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(ids) = self.shared {
+            return ids.next_free_id(from);
+        }
+        Some(from)
+    }
+
+    #[cfg(feature = "shared-key-ids")]
+    fn own_id(&self, key: &str) -> Option<ExprId> {
+        self.shared.and_then(|ids| ids.id_of(key))
+    }
 }
 
 impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
@@ -5750,7 +5810,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
         let table = self.address();
         let kept = KeyMaker::key_found(&self.keys, lookup).map_err(unkept)?;
-        let id = self.mint_expr(usable).ok_or(RegisterError::IdsExhausted)?;
+        let id = self
+            .mint_expr(key, usable)
+            .ok_or(RegisterError::IdsExhausted)?;
         // The first hold is taken on the row where it is put, with no second look at the table.
         let lend = self.keyexprs_lend();
         let vacant = self
@@ -6138,11 +6200,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The next key expression id: from 1, past any still declared, any `usable` refuses and any
-    /// of the build's table, which every node holds declared already; `None` when every id is one
-    /// of those. The rows are searched for the id only once ids are minted again: two keys share
-    /// none before then.
-    fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
+    /// The id of a declaration of `key`: the one `usable` names for it while no declaration stands
+    /// under that, and the next otherwise: from 1, past any still declared, any `usable` refuses
+    /// and any of the build's table, which every node holds declared already; `None` when every id
+    /// is one of those. The rows are searched for the next id only once ids are minted again: two
+    /// keys share none before then.
+    fn mint_expr(&mut self, key: &str, usable: impl KeyIdRule) -> Option<ExprId> {
+        let own = usable.own_id(key);
+        if let Some(id) = own.filter(|id| keyexpr_row_by_id(self.keyexprs(), *id).is_none()) {
+            return Some(id);
+        }
         // Every id once, those `usable` passes at once among them.
         let mut left = usize::from(ExprId::MAX).saturating_add(1);
         while left != 0 {
@@ -10032,6 +10099,9 @@ enum FanReach {
     /// that asked for history.
     Tokens {
         historical: bool,
+        /// Whether the token is the session's own, which came over no face ([`PinnedFanOut::own`]).
+        #[cfg(feature = "link-sets")]
+        own: bool,
         /// The other holders of the token's key ([`PinnedFanOut::beside`]).
         #[cfg(feature = "liveliness-by-key")]
         beside: crate::link_restriction::KeyHolders,
@@ -10059,15 +10129,19 @@ impl FanReach {
             }
             Self::Tokens {
                 historical,
+                #[cfg(feature = "link-sets")]
+                own,
                 #[cfg(feature = "liveliness-by-key")]
                 beside,
             } => {
+                #[cfg(not(feature = "link-sets"))]
+                let own = false;
                 #[cfg(feature = "liveliness-by-key")]
                 if beside.reach(row.links) {
                     return false;
                 }
                 handed(row, KindRecord::Token)
-                    && row.links.admits(face)
+                    && (own || row.links.admits(face))
                     && (!historical || row.stated.history)
             }
         }
@@ -10222,6 +10296,8 @@ impl<'k> PinnedFanOut<'k> {
             planned: None,
             reach: FanReach::Tokens {
                 historical,
+                #[cfg(feature = "link-sets")]
+                own: false,
                 #[cfg(feature = "liveliness-by-key")]
                 beside: crate::link_restriction::KeyHolders::default(),
             },
@@ -10259,6 +10335,21 @@ impl<'k> PinnedFanOut<'k> {
         if let FanReach::Tokens { beside, .. } = &mut self.reach {
             *beside = holders;
         }
+        self
+    }
+
+    /// This walk, of a token of the session's own: no face is asked of a row's links, as none is of
+    /// a message of the session's own ([`Self::local`]).
+    pub fn own(self) -> Self {
+        #[cfg(feature = "link-sets")]
+        {
+            let mut walk = self;
+            if let FanReach::Tokens { own, .. } = &mut walk.reach {
+                *own = true;
+            }
+            walk
+        }
+        #[cfg(not(feature = "link-sets"))]
         self
     }
 

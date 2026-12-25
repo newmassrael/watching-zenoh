@@ -6363,7 +6363,7 @@ class _LegReach(NamedTuple):
 #: package are asked one after another, so the 32 MB read last serve them.
 _LEG_REACH = git_tree.Bounded(32 << 20, lambda _key, reach: git_tree.held_bytes(reach))
 #: What `lane_graph.gated_off` leaves out of a package of a `_LegReach`, by that one's key, the
-#: package and those of its features on that some source of it asks for: the 4 MB read last.
+#: package, those of its features on that some source of it asks for, and which of the two it is: the 4 MB read last.
 _GATED_OFF = git_tree.Bounded(4 << 20, lambda key, off: git_tree.held_bytes((key, off)))
 
 
@@ -6374,11 +6374,12 @@ def _leg_ask(leg: row_table.Leg) -> lane_graph.Ask:
     return lane_graph.Ask(names, "-default" not in leg.tokens)
 
 
-def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask) -> tuple[_LegReach, set[str]]:
+def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask, opened: bool = False) -> tuple[_LegReach, set[str]]:
     """(the `_LegReach` of a test of the package `key` in the form `ask`: the packages that form
     compiles (`lane_graph.feature_sets`), a dependency without its tests, and what they name
     outside themselves, a run-time read a test declares among it; the sources of those packages
-    the form's features leave out, `lane_graph.gated_off`)."""
+    the form's features leave out, or with `opened` those the compiler opens none of,
+    `lane_graph.gated_off`)."""
     tree = ctx.tree
     asks = {key: ask}
     sets = lane_graph.feature_sets(tree, ctx.spaces[root], asks)
@@ -6403,8 +6404,10 @@ def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask) -> tuple[_Leg
         if features is None:
             continue
         on = features & lane_graph.cfg_features(tree, files)
-        left_out |= _GATED_OFF.take((memo, k, on),
-                                    lambda files=files, on=on: lane_graph.gated_off(tree, files, on, reach.named))
+        roots = lane_graph.target_roots(tree, ctx.spaces[root].packages[k].dirs[0]) if opened else None
+        left_out |= _GATED_OFF.take((memo, k, on, opened),
+                                    lambda files=files, on=on, roots=roots: lane_graph.gated_off(
+                                        tree, files, on, reach.named, roots))
     return reach, left_out
 
 
@@ -9883,7 +9886,7 @@ def _run_by_build(tree: GitTree, ws: lane_graph.Workspace, compiled: Iterable[st
 
 def unopened(root: Path, rev: str, call: Call) -> frozenset[str]:
     """Of the files `build_record` lists for `call`, a compile of one package that runs no test of it, those the
-    compile opens none of: a module the features leave off (`lane_graph.gated_off`), and a file outside the packages it
+    compile opens none of: a module the features leave off (`lane_graph.gated_off` with its targets' roots), and a file outside the packages it
     builds that a source names and no `include!` does, so that it is read by a program that is not run. What a build script
     or a procedural macro names is read, since those run.
 
@@ -9897,7 +9900,7 @@ def unopened(root: Path, rev: str, call: Call) -> frozenset[str]:
     tree = ctx.tree
     (space, key), = pairs
     ws = ctx.spaces[space]
-    reach, left_out = _leg_reach(ctx, space, key, call.ask())
+    reach, left_out = _leg_reach(ctx, space, key, call.ask(), opened=True)
     sets = lane_graph.feature_sets(tree, ws, {key: call.ask()})
 
     def made() -> frozenset[str]:
@@ -14081,13 +14084,19 @@ def selftest() -> int:
             "crates/core/Cargo.toml": core_toml.replace('version = "0.1.0"', 'version = "0.1.0"\nbuild = "build.rs"', 1) + "\n[features]\nwide = []\n",
             "crates/core/build.rs": 'fn main() { println!("cargo:rerun-if-changed=../../gen/built.txt"); let _ = "../../gen/built.txt"; }\n',
             "crates/core/src/lib.rs": core_src + 'pub const N: &str = "../../gen/said.txt";\n#[cfg(feature = "wide")]\nmod wide;\n',
+            "crates/core/tests/wide_run.rs": '#![cfg(feature = "wide")]\n#[cfg(feature = "wide")]\nmod help;\n',
+            "crates/core/tests/help/mod.rs": "",
             "crates/core/src/wide.rs": "pub fn w() {}\n", "gen/built.txt": "b\n", "gen/said.txt": "s\n"}))
         core_files = {row[0] for row in build_record(fx7.root, brevs[-1], core_call, argv=plain, runner="scripts/lib/runner.py",
                                                      env_reader=reader)["inputs"]["files"]}
         shut = {c: unopened(fx7.root, brevs[-1], c) for c in (core_call, core_call._replace(features=("wide",)))}
         expect("a compile opens neither a file its sources only name nor a module its features leave off",
                {"gen/said.txt", "gen/built.txt", "gen/core.txt", "crates/core/src/wide.rs"} <= core_files
-               and shut[core_call] == {"gen/said.txt", "crates/core/src/wide.rs"}, (sorted(core_files), sorted(shut[core_call])))
+               and shut[core_call] >= {"gen/said.txt", "crates/core/src/wide.rs"}, (sorted(core_files), sorted(shut[core_call])))
+        # Red if the root of a target whose own `#![cfg]` is off is left out: the compiler opens it to read that line.
+        expect("a compile opens the root of a test its features turn off, and no module of it",
+               {"crates/core/tests/wide_run.rs", "crates/core/tests/help/mod.rs"} <= core_files
+               and shut[core_call] == {"gen/said.txt", "crates/core/src/wide.rs", "crates/core/tests/help/mod.rs"}, sorted(shut[core_call]))
         expect("one with the feature on opens the module", shut[core_call._replace(features=("wide",))] == {"gen/said.txt"},
                sorted(shut[core_call._replace(features=("wide",))]))
         expect("nothing is said to be unopened of a call of no package here",
@@ -14097,6 +14106,7 @@ def selftest() -> int:
                _included('read(include_bytes!(\n    "../a.bin"\n)); let x = "b"; include!(concat!(env!("D"), r#"/c"#));\n'
                          '#[path = "d.rs"]\nmod d;\nconst E: &str = "e";\n') == ("../a.bin", "D", "/c", "d.rs"))
         brevs.append(fx7.commit({"crates/core/Cargo.toml": core_toml, "crates/core/build.rs": None, "crates/core/src/wide.rs": None,
+                                 "crates/core/tests/wide_run.rs": None, "crates/core/tests/help/mod.rs": None,
                                  "crates/core/src/lib.rs": core_src}))
         # Red if a dependency's test-only code is an input of a build that compiles none of it, or
         # the dependency's own build does not hold it.

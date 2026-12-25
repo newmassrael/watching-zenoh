@@ -18,11 +18,24 @@ fn becoming_config() -> crate::tests::Stated {
     })
 }
 
-/// The hub on [`becoming_config`], and the address it is bound to.
-fn becoming_hub(sim: &Sim) -> (HandedSession, SocketAddr) {
-    let (hub, at) = handed_hub(sim, sim.open_ip_on(hub_host(), becoming_config()));
+/// The hub on `config`, which answers its peers' Interests where the build carries the answer, as
+/// every session that becomes a node does (`SessionPolicy::kept_from_node`), and the address it is
+/// bound to.
+fn answering_hub(sim: &Sim, config: crate::tests::Stated) -> (HandedSession, SocketAddr) {
+    let mut policy = crate::engine::resolve_policy(&config);
+    let answers = policy.select_interest_answer(wz_session_core::policy::InterestAnswer::On);
+    assert_eq!(answers.is_ok(), cfg!(feature = "interest-answer"));
+    let engine = sim
+        .open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
+        .expect("the hub opens");
+    let (hub, at) = handed_hub(sim, engine);
     let at = at.trim_start_matches("tcp/").parse();
     (hub, at.expect("the hub's endpoint names its address"))
+}
+
+/// The hub on [`becoming_config`], and the address it is bound to.
+fn becoming_hub(sim: &Sim) -> (HandedSession, SocketAddr) {
+    answering_hub(sim, becoming_config())
 }
 
 /// A peer that runs no engine, up on the hub at `at`, which declares a subscriber on [`KEY`].
@@ -190,16 +203,7 @@ fn telling_as_asked(sim: &Sim, becomes: bool) -> (HandedSession, SocketAddr) {
     } else {
         hub_config()
     };
-    let mut policy = crate::engine::resolve_policy(&config);
-    policy
-        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
-        .expect("a build carrying interest-answer admits it on");
-    let engine = sim
-        .open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
-        .expect("the hub opens");
-    let (hub, at) = handed_hub(sim, engine);
-    let at = at.trim_start_matches("tcp/").parse();
-    (hub, at.expect("the hub's endpoint names its address"))
+    answering_hub(sim, config)
 }
 
 /// The client that has the hub become a node asked for no subscriber, so it is told of none and
