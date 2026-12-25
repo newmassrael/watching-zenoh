@@ -667,8 +667,9 @@ fi
 
 # --- upstream's DEFAULT header arm -------------------------------------------
 #
-# A third CONFIGURE (no build) with no switch passed at all: the header a program
-# compiled against an unconfigured pico sees. It differs from the reference arm
+# A third CONFIGURE with no switch passed at all: the header a program compiled
+# against an unconfigured pico sees. Its library is built below, for the
+# conformance suite's upper tester of the build the suite's answers state. It differs from the reference arm
 # above where the reference turns switches on, most visibly in
 # `Z_FEATURE_UNSTABLE_API`, whose absence removes the `reliability`,
 # `source_info` and `cancellation_token` fields from the option structs
@@ -862,9 +863,10 @@ for bin in "${MCDECL_TARGETS[@]}"; do
     install -m 0755 "$src" "${INSTALL_DIR_MCDECL}/$bin"
 done
 
-# The integration arm's library, which `z_info` pulls in (an example is the only target that
-# builds it from this source directory).
+# The integration arm's library and the default arm's, which `z_info` pulls in (an example is the
+# only target that builds it from this source directory).
 cmake --build "${BUILD_DIR_INTEG}" --target z_info -j"$(nproc)" >&2
+cmake --build "${BUILD_DIR}-default" --target z_info -j"$(nproc)" >&2
 
 # The raw Ethernet arm's two library patches, the only patches here to the library rather than
 # to an example. Both make pico's raweth transport do what pico already does for its UDP group,
@@ -982,6 +984,7 @@ vendored_oracle_stamp_root "${BUILD_DIR_RETH}" "$_wzpico_token"
 vendored_oracle_stamp_root "${INSTALL_DIR_NOFRAG}" "$_wzpico_token"
 vendored_oracle_stamp_root "${BUILD_DIR_NOFRAG}" "$_wzpico_token"
 vendored_oracle_stamp_root "${BUILD_DIR_INTEG}" "$_wzpico_token"
+vendored_oracle_stamp_root "${BUILD_DIR}-default" "$_wzpico_token"
 
 # R2327b — verify the contract this script has just asserted, HERE, rather than
 # leaving a hosted lane to discover it. R2326 shipped a stamp that could never
@@ -1007,6 +1010,8 @@ vendored_oracle_assert_fresh "${INSTALL_DIR_NOFRAG}" build-zenoh-pico-cli \
 vendored_oracle_assert_fresh "${BUILD_DIR_NOFRAG}" build-zenoh-pico-cli \
     vendored_oracle_recipe_token "$VENDOR_DIR" "${BASH_SOURCE[0]}" || exit 1
 vendored_oracle_assert_fresh "${BUILD_DIR_INTEG}" build-zenoh-pico-cli \
+    vendored_oracle_recipe_token "$VENDOR_DIR" "${BASH_SOURCE[0]}" || exit 1
+vendored_oracle_assert_fresh "${BUILD_DIR}-default" build-zenoh-pico-cli \
     vendored_oracle_recipe_token "$VENDOR_DIR" "${BASH_SOURCE[0]}" || exit 1
 
 echo "build-zenoh-pico-cli: installed ${#TARGETS[@]} binaries to $INSTALL_DIR" >&2
