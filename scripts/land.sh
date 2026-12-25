@@ -39,7 +39,8 @@
 #      (`scripts/lib/land_preflight.py --check`; its words name the paths, the other side's
 #      commits on them and how to land the item). The program is the one of main's tip, taken out of
 #      the commit fetched, and never the folder's: a branch that left main before a repair of it would be
-#      judged by the program without the repair. What is judged is the merge, so an item that changes the
+#      judged by the program without the repair. It is kept in the clone's git directory (`wz-land-doors`)
+#      by the tree of main's scripts, for the calls that meet the same ones. What is judged is the merge, so an item that changes the
 #      program is asked its selftest there (gate `arms`). One that cannot be taken out or run is said, and
 #      nothing is submitted. It refuses too an item that changes nothing,
 #      beside round descriptors, that `origin/main` and the open items do not hold already, and
@@ -437,6 +438,7 @@ main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 # it, read from a copy, so a call that ends early leaves nothing staged. A validation that fails
 # records nothing, and the hook runs its own and says why.
 door=""
+door_made=""
 descriptor=""
 validating=""
 validated_index=""
@@ -446,7 +448,7 @@ left=()
 ahead=()
 # shellcheck disable=SC2317,SC2329 # called by the trap
 descriptor_undone() {
-    [[ -z "$door" ]] || rm -rf -- "$door"
+    [[ -z "$door_made" ]] || rm -rf -- "$door_made"
     # The validator reads the file, and a pass it records has to be of a tree that held it.
     [[ -z "$validating" ]] || wait "$validating" || true
     [[ -z "$validated_index" ]] || rm -f -- "$validated_index"
@@ -464,21 +466,51 @@ descriptor_undone() {
 }
 trap descriptor_undone EXIT
 
-# main's preflight, with the scripts it imports beside it (step 2 of the header). Called with nothing it says
-# its usage and ends in 2, which it cannot where a module of it is missing or does not parse; and python keeps
-# what it compiled for the calls after, which read it from here.
+# main's preflight, with the scripts it imports beside it (step 2 of the header), kept in the clone under the
+# name of the tree it was taken of: most submissions meet a main whose scripts an earlier one took out. Called with
+# nothing it says its usage and ends in 2, which it cannot where a module of it is missing or does not parse, and one
+# that did not is not kept; and python keeps what it compiled for the calls after, which read it from here.
+#
+# A call holds the lock of the door it reads for as long as it does, and one nobody took for DOOR_KEPT_MIN is
+# removed under the same lock: never from under a reader. The name is taken again where it went between the two.
+DOOR_KEPT_MIN=60
+door_held=""
+hold_door() {
+    [[ -d "$door" ]] || return 1
+    exec {door_held}<"$door" || return 1
+    flock -s "$door_held" || return 2
+    if [[ "$door" -ef "/dev/fd/$door_held" ]]; then
+        touch -c -- "$door"
+        return 0
+    fi
+    exec {door_held}<&-
+    return 1
+}
+make_door() {
+    local rc=0
+    mkdir -p -- "$doors" && door_made="$(mktemp -d "$doors/making.XXXXXX")" || return 1
+    git archive --format=tar "$main_tip" -- scripts | tar -x -C "$door_made" || return 1
+    said="$(python3 -I "$door_made/scripts/lib/land_preflight.py" 2>&1)" || rc=$?
+    [[ $rc -eq 2 && "$said" == "usage: "* ]] || return $((rc == 0 ? 1 : rc))
+    # Another call may have made it meanwhile, of the same tree: that one is as good.
+    mv -T -- "$door_made" "$door" 2>/dev/null || { [[ -d "$door" ]] && rm -rf -- "$door_made"; }
+}
+doors="$(git rev-parse --path-format=absolute --git-common-dir)/wz-land-doors"
+said=""
 step_rc=0
 step_begin
-door="$(mktemp -d "$(git rev-parse --absolute-git-dir)/wz-land-door.XXXXXX")" \
-    && git archive --format=tar "$main_tip" -- scripts | tar -x -C "$door" || step_rc=$?
-if [[ $step_rc -eq 0 ]]; then
-    said="$(python3 -I "$door/scripts/lib/land_preflight.py" 2>&1)" || step_rc=$?
-    if [[ $step_rc -eq 2 && "$said" == "usage: "* ]]; then
-        step_rc=0
-    elif [[ $step_rc -eq 0 ]]; then
-        step_rc=1
-    fi
-fi
+door="$doors/$(git rev-parse --verify -q "$main_tip:scripts")" || step_rc=$?
+while [[ $step_rc -eq 0 ]]; do
+    held_rc=0
+    hold_door || held_rc=$?
+    case "$held_rc" in
+    0) break ;;
+    1) make_door || step_rc=$? ;;
+    *) step_rc=$held_rc ;;
+    esac
+done
+# Another call's sweep may take one of them first.
+find "$doors" -mindepth 1 -maxdepth 1 -mmin "+$DOOR_KEPT_MIN" -exec flock -n {} rm -rf -- {} \; 2>/dev/null || true
 step_end door "$step_rc"
 if [[ $step_rc -ne 0 ]]; then
     steps_took
@@ -575,6 +607,7 @@ for round in ${left[@]+"${left[@]}"}; do
 done
 [[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
 python3 -I "$door/scripts/lib/land_preflight.py" --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
+exec {door_held}<&-
 step_end preflight "$preflight_rc"
 [[ $preflight_rc -eq 0 ]] || steps_took
 case "$preflight_rc" in

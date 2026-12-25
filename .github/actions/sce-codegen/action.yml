@@ -4,7 +4,7 @@
 # sce-codegen of vendor/sce (scripts/build-sce.sh), taken from the build an earlier run made at the
 # same source state when one was saved. The build is a function of what names its store entry --
 # the SCE revision, the submodule's own changes, the recipe and the toolchain ("The store" in
-# scripts/lib/sce-codegen-oracle.sh) -- and of the runner's image, which the key adds; the
+# scripts/lib/sce-codegen-store.sh) -- and of the runner's image, which the key adds; the
 # restored entry carries its stamp, which build-sce.sh compares with the tree before it takes it.
 # Cold, the build took 793 to 969 s of each formal-models shard on nightly runs 48024251886 and
 # 48069693628, a quarter of a 60-minute job; the entry is 21.9 MB with zstd. The caller checks the

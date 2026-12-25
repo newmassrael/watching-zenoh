@@ -5,7 +5,7 @@ are on their branch; section 5 says what each took and what is open. Sections 1 
 by, and section 2 says where the code took another way.
 Kind: a structural replacement, judged at its completion (section 6).
 Figures are **M** for a count of a run, **R** read from the source on `st-rx-door` 9e1b333940e, **E** estimated.
-The bodies the questions stand in (`turn_marked`, `row_turn`) and the taking of rare branches out of them are
+The bodies the questions stand in (`turn_marked` until `one-read-5b`, `row_turn`) and the taking of rare branches out of them are
 `rx-session.md`'s (rxs-O, rxs-U); this note owns the marks: who sets each, who clears it, and what a turn reads.
 
 ## 0. The cell
@@ -175,7 +175,7 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-7 | the walk asks its link what it holds once a take, and its end tells the answer (section 9.2, B) | `FaceRx::takes_on`, `ReadFacts::after_step` and the ask of the link where its facts are told | one ask of the link a turn | made |
 | ST-RX3-8 | the marked turn folds one instant a row, until when it rests, with 0 where it owes (section 9.2, C) | `SiteFacts::turned_to_rest`; the flag of what is left and the row's facts read apart from its dues in `turn_marked` | 4 lines **E** | made |
 | ST-RX3-9 | the arms no common turn takes are said cold, so they lie behind the bodies (section 9.3) | the arms between the turn's lines | not estimated: the count of the full lines is in 9.3 | made |
-| ST-RX3-10 | the marked turn is a pass of the pump over the rows the marks name, in the one walk of the rows (section 8.2) | `turn_marked` as a body of its own; the second loop over the rows | not estimated; the frames of 8.2 are its measure | not made here: `one-read-5b` makes one loop of the pump and the marked turn, which is this step |
+| ST-RX3-10 | the marked turn is a pass of the pump over the rows the marks name, in the one walk of the rows (section 8.2) | `turn_marked` as a body of its own; the second loop over the rows | not estimated; the frames of 8.2 are its measure | made by `one-read-5b`: the pump's loop is told which rows the marks name |
 | ST-RX3-11 | a declared token's key is composed in the room that hands it out (section 8.2) | the room of a key in the frame of `read_token_view` | 256 B of stack **E** | not made here: main has it, made by the step that reads a peer's declaration (`6eccb9562eb`) |
 | ST-RX3-12 | a tick that ended silent owes its KeepAlive, and the one send of a turn pays it (section 8.1) | the second send of a KeepAlive in `read_due`, and the second ask of a held link in one turn | the 80 of nostd | made |
 | ST-RX3-13 | a message on a key with a plan is walked by the rows the plan names (section 9.6) | the question put to every row of the table whether the plan names it | 1,396 instructions a message on two keys in turn with sixteen subscriptions **M** | made |
@@ -275,7 +275,7 @@ do not pay are taken off `row_step`, or not at all.
 | body | before | now | what it stands in for | the old body |
 |---|---:|---:|---|---|
 | `row_step` | 0 | 4,035 | `row_turn`, 3,226, whose walk it holds: +809 for the debts served and left behind one test, and the facts told only where a mark says so | gone |
-| `turn_marked` | 0 | 1,637 | a turn over the rows the marks name | none went: `pump`'s own loop stands beside it, 1,619 to 2,086, until `one-read-5b` |
+| `turn_marked` | 0 | 1,637 | a turn over the rows the marks name | gone since `one-read-5b`: `pump`'s own loop, 2,086, passes the rows no mark names |
 | `StreamFlow::receive` | 2,984 | 4,462 | the copying way, with the way that reads where the socket holds its bytes beside it in one body: +1,478 | the copying way stays, a kernel's socket has no other; `rxs-R1` gives the other a body of its own |
 | `try_read_by` of a link in the program | 0 | 1,138 | `try_read`, 979 | gone |
 

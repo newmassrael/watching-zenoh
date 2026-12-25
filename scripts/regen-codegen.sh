@@ -29,36 +29,37 @@ cd "$repo_root"
 # shellcheck source=scripts/lib/sce-codegen-oracle.sh
 source scripts/lib/sce-codegen-oracle.sh
 
-# Both generators are laid in the copy of the bx action by the two actions that make them, once for
-# the fleet, and the action holds the memory of a generation and not of their build: the one that
+# The generators are laid in the copy of the bx action by the actions that make them, once for the
+# fleet, and the action compiles nothing: it holds the memory of a generation and not of a build, and
+# in an account with nothing compiled the xtask alone was 12 to 14 minutes of a landing. The one that
 # finds none laid stops here. A call outside it takes what is laid too, or builds.
 sce_codegen_take regen-codegen || exit 1
-codec_gen_laid() {
-    WZ_ORACLE_STORE="$repo_root/products/codec-gen" bash scripts/build-codec-gen.sh --where 2>/dev/null
-}
-WZ_CODEC_GEN="$(codec_gen_laid)" || WZ_CODEC_GEN=""
-# `--where` names the checkout's own build where the store it is given holds none.
-[[ "$WZ_CODEC_GEN" == "$repo_root"/products/* ]] || WZ_CODEC_GEN=""
-if [[ -n "${BX_ACTION:-}" && -z "$WZ_CODEC_GEN" ]]; then
-    echo "regen-codegen: products/codec-gen holds no build of this tree's pin; the action of that name" \
-        "makes it, and $BX_ACTION names it in its inputs" >&2
-    exit 1
-fi
 
-# The codec leg runs `codec-gen`, the xtask's one module that links SCE's library, kept built for the
-# pin (scripts/build-codec-gen.sh), so the xtask below is compiled without that library, whose
-# compile was most of a regeneration's time.
-if [[ -z "$WZ_CODEC_GEN" ]] && ! WZ_CODEC_GEN="$(bash scripts/build-codec-gen.sh)"; then
-    echo "regen-codegen: refusing to regenerate — codec-gen could not be built" >&2
-    exit 1
-fi
+# Print the build of <program> (xtask or codec-gen, scripts/build-xtask.sh) this run takes.
+program_of() {
+    local found
+    # `--where` names the checkout's own build where the store it is given holds none.
+    if found="$(WZ_ORACLE_STORE="$repo_root/products/$1" bash scripts/build-xtask.sh "$1" --where 2>/dev/null)" \
+        && [[ "$found" == "$repo_root"/products/* ]]; then
+        printf '%s\n' "$found"
+    elif [[ -n "${BX_ACTION:-}" ]]; then
+        echo "regen-codegen: products/$1 holds no build of this tree's pin; the action of that name" \
+            "makes it, and $BX_ACTION names it in its inputs" >&2
+        return 1
+    elif ! bash scripts/build-xtask.sh "$1"; then
+        echo "regen-codegen: refusing to regenerate — $1 could not be built" >&2
+        return 1
+    fi
+}
+
+# The codec leg runs `codec-gen`, the one program that links SCE's library, so the xtask is compiled
+# without that library and again only when a list of documents or its own code moves.
+WZ_CODEC_GEN="$(program_of codec-gen)" || exit 1
 export WZ_CODEC_GEN
+xtask="$(program_of xtask)" || exit 1
 
 echo "regen-codegen: regenerating out/** via xtask (codegen SSOT)"
-# Cargo's own lines are left in: they are the progress of a build that takes long enough on one
-# core for a remote run that prints nothing to be ended as hung. `--release`, because a release
-# build is not incremental and so is the one a compiler cache serves.
-cargo run --release --no-default-features --manifest-path xtask/Cargo.toml -- regen
+"$xtask" regen
 
 # No list of what changed: asking git for one reads the tree's ignore and attribute files, which
 # what is generated does not depend on, and a run under bx names its own changes.

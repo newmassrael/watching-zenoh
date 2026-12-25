@@ -267,11 +267,11 @@ pub(crate) struct DeclareRow {
 // A row holds no address, so a shared library's loader writes none.
 const _: () = assert!(align_of::<DeclareRow>() < align_of::<*const c_void>());
 
-/// The body of every door that declares an entity. A null block, where the row needs one, and a
-/// null closure, where it takes one, are refused before anything is declared, the closure consumed;
-/// then the owned block is nulled, as pico nulls it before it declares
-/// (`querier->_val = _z_querier_null();`); then the row's kind declares and writes its handle into
-/// the owned block, none for a background door. A refused declaration leaves the block null.
+/// The body of every door that declares an entity. The owned block is nulled first, as pico nulls it
+/// before it declares (`querier->_val = _z_querier_null();`), so every refusal leaves it null; then a
+/// null block, where the row needs one, and a null closure, where it takes one, are refused before
+/// anything is declared, the closure consumed; then the row's kind declares and writes its handle
+/// into the owned block, none for a background door.
 ///
 /// Out of line in a build that declares many kinds (a query, a queryable or a liveliness plane
 /// adds four to eight rows), where one body serves every door. A build of the subscriber and the
@@ -411,15 +411,15 @@ unsafe fn declare_with(
     options: *const c_void,
     stated: Stated,
 ) -> ZResult {
+    if !out.is_null() {
+        // SAFETY: the caller's: `out` is a writable block of `out_bytes`.
+        unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
+    }
     if (row.needs_block && out.is_null()) || (row.takes_closure && callback.is_null()) {
         // SAFETY: the caller's: `callback` is null or a valid moved closure, which lies as the
         // block every closure shares.
         unsafe { crate::abi::closure_drop(callback.cast()) };
         return Z_ERR_NULL;
-    }
-    if !out.is_null() {
-        // SAFETY: the caller's: `out` is a writable block of `out_bytes`.
-        unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
     }
     match &row.declare {
         #[cfg(any(feature = "connectivity", test))]
@@ -941,8 +941,9 @@ mod tests {
     }
 
     /// An owned door with no out-parameter, and a door that moves a closure in with none, are
-    /// refused before the kind is asked, the closure of the first let go of once. Turned red by a
-    /// body that asks the kind first, or one that leaves the closure with the caller.
+    /// refused before the kind is asked, the closure of the first let go of once and the block of
+    /// the second left null. Turned red by a body that asks the kind first, one that leaves the
+    /// closure with the caller, or one that refuses the closure before it nulls the block.
     #[test]
     fn a_door_refused_for_its_arguments_asks_no_kind() {
         let asked = ASKED.get();
@@ -977,8 +978,9 @@ mod tests {
         assert_eq!(CLOSURE_DROPS.get(), drops + 1, "the closure dropped once");
         assert!(closure.call.is_null(), "and its block nulled");
         assert_eq!(
-            out, [0xAAusize; 4],
-            "a door refused for its arguments writes nothing"
+            out,
+            [0, 0, 0, 0xAA],
+            "a door refused for its arguments leaves its block null"
         );
     }
 
