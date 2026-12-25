@@ -234,7 +234,7 @@ impl Drop for GroupSocket {
 #[cfg(all(test, feature = "time-base"))]
 mod tests {
     use core::ffi::c_void;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::ffi::CString;
     use std::sync::Arc;
 
@@ -410,41 +410,59 @@ mod tests {
     /// What a scout's callback does with each zid it is told.
     type OnZid<'a> = &'a dyn Fn([u8; 16]);
 
-    unsafe extern "C" fn tell(hello: *mut z_loaned_hello_t, context: *mut c_void) {
-        // SAFETY: the context is the `OnZid` of a scout this frame's caller has not left, and the
-        // Hello is lent for the call.
-        unsafe { (*context.cast::<OnZid<'_>>())(z_hello_zid(hello).id) };
+    /// A scout's closure: whom it tells, and how often the scout let it go.
+    struct Told<'a> {
+        on_zid: OnZid<'a>,
+        let_go: Cell<usize>,
     }
 
-    /// A closure that tells `on_zid`, which outlives the scout it is moved into.
-    fn telling(on_zid: &OnZid<'_>) -> z_owned_closure_hello_t {
-        // SAFETY: a zeroed handle is the null one, which the constructor overwrites.
-        unsafe {
+    unsafe extern "C" fn tell(hello: *mut z_loaned_hello_t, context: *mut c_void) {
+        // SAFETY: the context is the `Told` of a scout this frame's caller has not left, and the
+        // Hello is lent for the call.
+        unsafe { ((*context.cast::<Told<'_>>()).on_zid)(z_hello_zid(hello).id) };
+    }
+
+    unsafe extern "C" fn let_go(context: *mut c_void) {
+        // SAFETY: as `tell`.
+        let told = unsafe { &*context.cast::<Told<'_>>() };
+        told.let_go.set(told.let_go.get() + 1);
+    }
+
+    /// What `scouts` answers for a closure that tells `on_zid`, which it lets go of once.
+    fn telling(
+        on_zid: OnZid<'_>,
+        scouts: impl FnOnce(&mut z_owned_closure_hello_t) -> ZResult,
+    ) -> ZResult {
+        let told = Told {
+            on_zid,
+            let_go: Cell::new(0),
+        };
+        // SAFETY: a zeroed handle is the null one, which the constructor overwrites; the context
+        // outlives the scout.
+        let mut closure = unsafe {
             let mut closure: z_owned_closure_hello_t = core::mem::zeroed();
-            let context = core::ptr::from_ref(on_zid).cast_mut().cast::<c_void>();
-            assert_eq!(
-                z_closure_hello(&mut closure, Some(tell), None, context),
-                Z_OK
-            );
+            let context = (&raw const told).cast_mut().cast::<c_void>();
+            let made = z_closure_hello(&mut closure, Some(tell), Some(let_go), context);
+            assert_eq!(made, Z_OK);
             closure
-        }
+        };
+        let answered = scouts(&mut closure);
+        assert_eq!(told.let_go.get(), 1, "the scout let its closure go once");
+        answered
     }
 
     /// Scout through `door` for `budget_ms` of `time`, `on_zid` told each node found.
     fn scout(door: Door, time: &WorldTime, budget_ms: u64, on_zid: OnZid<'_>) -> ZResult {
         let mut config = scouting(time, budget_ms);
         match door {
-            Door::Own => {
-                let mut closure = telling(&on_zid);
-                // SAFETY: live values the scout consumes, the closure's context this frame's.
-                unsafe {
-                    z_scout(
-                        z_config_move(&mut config),
-                        z_closure_hello_move(&mut closure),
-                        core::ptr::null(),
-                    )
-                }
-            }
+            // SAFETY: live values the scout consumes.
+            Door::Own => telling(on_zid, |closure| unsafe {
+                z_scout(
+                    z_config_move(&mut config),
+                    z_closure_hello_move(closure),
+                    core::ptr::null(),
+                )
+            }),
             #[cfg(feature = "scout-storage")]
             Door::Lent => {
                 let need = storage_size(&config);
@@ -481,18 +499,17 @@ mod tests {
         on_zid: OnZid<'_>,
     ) -> ZResult {
         assert!(len <= core::mem::size_of_val(storage));
-        let mut closure = telling(&on_zid);
-        // SAFETY: live values the scout consumes, the closure's context this frame's, and `len`
-        // bytes of the test's nothing else reaches during the call.
-        unsafe {
+        // SAFETY: live values the scout consumes, and `len` bytes of the test's nothing else reaches
+        // during the call.
+        telling(on_zid, |closure| unsafe {
             crate::scout::zext_scout_in(
                 z_config_move(&mut config),
-                z_closure_hello_move(&mut closure),
+                z_closure_hello_move(closure),
                 core::ptr::null(),
                 storage.as_mut_ptr().cast(),
                 len,
             )
-        }
+        })
     }
 
     /// A scout asked from inside a scout's callback runs a window of its own for its whole budget
@@ -560,7 +577,7 @@ mod tests {
     }
 
     /// A scout through `zext_scout_in` finds the node `z_scout` finds (the CONTROL), writes nothing
-    /// past the bytes `zext_scout_storage_size` answered, and holds nothing once it returns: the
+    /// outside the bytes `zext_scout_storage_size` answered, and holds nothing once it returns: the
     /// same storage zeroed and scouted again finds the same node. Turned red by a window laid past
     /// the size the door answers, or one that keeps what it needs anywhere but the storage it is
     /// lent.
@@ -584,9 +601,10 @@ mod tests {
         assert!(need > 0);
         const PAST: Aligned = Aligned([0xA5; 16]);
         let held = need.div_ceil(16);
-        let mut storage = vec![PAST; held + 1];
+        let mut around = vec![PAST; held + 2];
         for round in 0..2 {
-            let scouted = scout_in(scouting(&time, BUDGET_MS), &mut storage, need, keep);
+            let storage = &mut around[1..];
+            let scouted = scout_in(scouting(&time, BUDGET_MS), storage, need, keep);
             assert_eq!(scouted, Z_OK, "round {round}");
             assert_eq!(found.take(), [id(&NODE)], "round {round}");
             let past = storage[held - 1].0[(need - 1) % 16 + 1..].iter();
@@ -596,6 +614,7 @@ mod tests {
             );
             storage[..held].fill(Aligned([0; 16]));
             storage[held - 1].0[(need - 1) % 16 + 1..].fill(0xA5);
+            assert_eq!(around[0], PAST, "round {round}: nor anything before them");
         }
         assert_eq!(group.scouts(), 3, "each scout sent a Scout of its own");
     }

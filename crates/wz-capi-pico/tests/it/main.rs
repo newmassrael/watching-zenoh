@@ -100,6 +100,17 @@ mod still_program;
 #[path = "../support/program_streams.rs"]
 mod streams;
 
+// The readers of what the sessions of that world sent.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive",
+    any(feature = "multi-thread", feature = "single-thread")
+))]
+#[path = "../support/program_wire.rs"]
+mod wire;
+
 // A publisher of that world whose samples a subscriber hears, for the files that read what a put
 // costs.
 #[cfg(all(
