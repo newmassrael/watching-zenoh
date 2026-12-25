@@ -2111,7 +2111,8 @@ mod tests {
     /// The one reach reads the criterion's kind: a publisher is reached by an intersecting row
     /// whatever its completeness, and a querier that asks for complete answers is not answered by
     /// an incomplete one, while an ordinary querier is.
-    #[cfg(feature = "session-matching")]
+    // The queryable's key is a pattern.
+    #[cfg(all(feature = "session-matching", feature = "keyexpr-wildcard-double"))]
     #[test]
     fn a_querier_is_answered_by_completeness_and_a_publisher_by_intersection() {
         let mut table = Table::default();

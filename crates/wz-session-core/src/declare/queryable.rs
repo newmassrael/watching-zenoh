@@ -1987,9 +1987,12 @@ mod tests {
     /// conjunct is held fixed.
     ///
     /// Gated on `keyexpr-includes`, which owns the directional matcher the
-    /// positive arm needs; `session-matching` forwards it, so every build
-    /// that can ask this question runs this test.
-    #[cfg(feature = "keyexpr-includes")]
+    /// positive arm needs, and on the wildcards its keys are written with.
+    #[cfg(all(
+        feature = "keyexpr-includes",
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double"
+    ))]
     #[test]
     fn an_all_complete_criterion_demands_inclusion_not_intersection() {
         let mut reg = RemoteQueryableRegistry::new();
