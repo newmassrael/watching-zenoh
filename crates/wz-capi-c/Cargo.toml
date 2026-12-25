@@ -1168,6 +1168,11 @@ path = "tests/it/main.rs"
 name = "wz_capi_c_heap_over_links"
 path = "tests/system/heap_over_links.rs"
 
+# What two linked peers make resident, read over the whole process, so a process of its own too.
+[[test]]
+name = "wz_capi_c_peer_open_resident"
+path = "tests/system/peer_open_resident.rs"
+
 # The tests whose subject is the host itself (`docs/design/system-test-place.md`), a process of
 # their own.
 [[test]]

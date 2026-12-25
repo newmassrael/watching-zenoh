@@ -261,6 +261,20 @@ fn main() {
         println!("cargo:rustc-cfg=wz_data_send");
     }
 
+    // Whether a message that carries an express bit drains its conduit behind it
+    // (`SessionLinkActions::flush_express`): a build that batches on a unicast session and sends a
+    // put, a query or a reply. The condition of that drain and of what only it asks of the conduits,
+    // stated once, so that a build that sends none of the three compiles neither.
+    println!("cargo:rustc-check-cfg=cfg(wz_express_drain)");
+    let express_drain = on("CARGO_FEATURE_TRANSPORT_BATCHING")
+        && unicast_runtime_items
+        && ((on("CARGO_FEATURE_CODEC_PUSH") && on("CARGO_FEATURE_ALLOC"))
+            || on("CARGO_FEATURE_CODEC_REQUEST")
+            || on("CARGO_FEATURE_CODEC_RESPONSE"));
+    if express_drain {
+        println!("cargo:rustc-cfg=wz_express_drain");
+    }
+
     // Whether a send made under promised room goes on to its end
     // (`SessionLinkActions::promise_frames`): a chain longer than the link's ring is promised the
     // room of its first fragment, and its place keeps the rest for the sender that comes back for
