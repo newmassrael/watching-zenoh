@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a landing derives: it wrote docs/test-legs/owed.toml, the tests no leg runs, from every source of the workspace, for nearly every candidate. The table is a function of the tree, refused nothing and had one reader, the census of the night, and its unit was 53 to 204 s of a round's derive on 2026-12-25. What main hears of its static gates: after each landing they were judged in one set with the forms, whose turn of some 1,500 units had not ended after 95 minutes on 2026-12-25, and a turn's answers are read at its end. The hosted run of the same gates, where one ran to its end, was cut off by its own limit.
+'''
+changes = '''
+- No landing writes the tests owed a leg: the action, the table, its merge and what wrote and compared it are gone.
+- The census reads the list from the sources once a night, leaves it beside its units, and the night keeps it as the artifact tests-owed-a-leg; docs/agent-reference.md says how a lane reads it.
+- The gate of an item reads the commit it left main at in place of the table: only the packages the item leaves a test of without a leg, and only the sources it moved.
+- The lanes E19, C0, C0s and C0wv are a set of their own of [land] after, named first, whose turn asks for the parts main moved and for those with no answer.
+- While a turn of that set runs another asks for nothing, so main's tip is asked when it ends and not once a landing.
+- The plan of the forms asks for no lane; both plans are printed by one function.
+'''
+verification = '''
+- leg_filter_gate.py --selftest passes 37 cases, with a test main owes in a source the item moves, a feature its test did not ask for before, and the list of a workspace that is not read; derive_outputs_gate.py --selftest and --check pass over the 14 derives left.
+- On the last twenty merges of main the gate of an item says what it said. The list it reads is the table each tree held, but for two merges whose table the landing's next commit wrote anew, and there the two agree.
+- Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify.
+- postsubmit_forms.py --selftest passes, with arms for a part that moved, one with no answer, a red answered at its stamp, a turn beside a running one and a lane its reader gives no unit.
+'''
+carry = '''
+- The night's first list is made by the first census after this lands; until then the last table of the history is the list.
+- A landing nothing lands after while a turn runs is not asked for; bx is asked to start the newest landing's turn alone.
+- What a turn of the set costs is to be read from its first one.
+'''
