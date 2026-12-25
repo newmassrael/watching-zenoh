@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The seventh step of app-transport-lend: the answer of a send over a program's link looks for the link's row once. It had found the row, and looked for it again to ask whether the row goes; it now asks the link it found, as the let go of a message's bytes does, and looks again only where the row goes. The search was 45 instructions a send as last counted; what the step takes is not measured.
+
+The design note records the replacement measured at e5968c0080f, instructions a message at 8, 64 and 1,024 bytes. With threads: the capability off 3,459, 3,481 and 3,740; on and not lent 3,387, 3,398 and 3,554; on and lent 3,326.5, 3,326.5 and 3,379.5. With one thread: 3,035, 3,057 and 3,314; 2,956, 2,967 and 3,121; 2,895.5, 2,895.5 and 2,946.5.
+
+A program's stack gains only where it asks for the place ahead. What changes in it: one zext_receive_place_t for each link's row, struct_size set and data NULL while none is lent; zext_transport_receive_lend where a receive is armed and the row has no place; where the receive ends, the bytes in the place and zext_transport_receive_commit with their count, which fills in the next place, in the stead of zext_transport_received; a refusal for no room leaves the bytes with the network until the link is told drained; and a place still lent is given back by a commit of 0 before the link's close.
+'''
+changes = '''
+- crates/wz-session-core/src/app_link_table.rs: send_answered asks the link it found whether it is done, and frees the row only then
+- docs/size/steps/link-reads-into-the-place.md sections 7 and 8: the three arms measured, and the step
+- deploy/size-steps: the row app-transport-lend-7 with its pending record
+'''
+verification = '''
+- wz-session-core with app-link-lend, at cafb41d9ef2: the two tests of a link that went while its send was out, 2 passed, one of them new
+- clippy with warnings denied, exit 0: wz-session-core default, all features, and the two listed forms of the crate, at cafb41d9ef2; app-link without the lend at 14663a02c8e
+- Images at cafb41d9ef2 against main 0d401aa54ed, with the replies' store it stands on: nostd +64, pdef -736, api -704 flash, +0 RAM; none holds a symbol of the link table, so the step's own share is 0; ship not measured
+- 18 static gates exit 0
+'''
+carry = '''
+- The step's instructions are not measured, nor its share of a send.
+- The commit of a lent place is 217 instructions and the let go 115; one without the table's lock needs a model first.
+'''
