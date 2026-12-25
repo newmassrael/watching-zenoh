@@ -164,7 +164,7 @@ impl ProcessRows {
         }
         #[cfg(not(feature = "clock-quality"))]
         {
-            caps::CLOCK_MAX_FORWARD_STEP_MS
+            RuntimeLimits::BUILD.clock_max_forward_step_ms()
         }
     }
 

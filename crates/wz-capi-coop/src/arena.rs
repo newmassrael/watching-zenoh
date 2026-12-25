@@ -4059,6 +4059,15 @@ const fn lent_under(
     }
 }
 
+/// The limit `limit` as the plan's walk and a report each ask for it: `value`, the session's, and
+/// `CEILING`, the build's, a const of the caller's as every ceiling of storage is ([`lent`]).
+const fn under<const CEILING: usize>(
+    limit: ArenaLimit,
+    value: Quota,
+) -> (ArenaLimit, Quota, usize) {
+    (limit, value, CEILING)
+}
+
 /// Whether a session's links share a pool of receive buffers, as a build that listens lends them
 /// (`RX_POOL_BUFFERS`), rather than each link holding a buffer of its own, as a link does where
 /// the tables take their memory on use. Each link's transmit ring is its own in every form.
@@ -4132,11 +4141,7 @@ const fn reassembly_pool(
 /// The limit the session's chains are lent under, the session's value of it and the build's, which
 /// a session lowers and never raises.
 const fn reassembly_chains_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
-    (
-        ArenaLimit::ReassemblyChains,
-        limits.reassembly_chains(),
-        caps::REASSEMBLY_CHAINS,
-    )
+    under::<{ caps::REASSEMBLY_CHAINS }>(ArenaLimit::ReassemblyChains, limits.reassembly_chains())
 }
 
 /// The chain buffers of a session whose links and groups claim `claimed` at once
@@ -4209,10 +4214,9 @@ const fn receive_buffers(links: usize, limits: LaidLimits<'_>) -> Result<usize, 
 /// The limit the links' shared pool of receive buffers is lent under ([`receive_buffers`]), the
 /// session's value of it and the build's.
 const fn rx_pool_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
-    (
+    under::<{ caps::RX_POOL_BUFFERS }>(
         ArenaLimit::RxPoolBuffers,
         Quota::at_most(limits.rx_pool_buffers()),
-        caps::RX_POOL_BUFFERS,
     )
 }
 
@@ -4367,10 +4371,9 @@ pub(crate) const fn key_bytes(limits: &SessionLimits) -> Result<usize, ArenaRefu
 
 /// The limit the session's key blocks are lent under, the session's value of it and the build's.
 const fn key_bytes_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
-    (
+    under::<{ caps::KEY_ARENA_BYTES }>(
         ArenaLimit::KeyArenaBytes,
         Quota::at_most(limits.key_arena_bytes()),
-        caps::KEY_ARENA_BYTES,
     )
 }
 
@@ -4379,21 +4382,16 @@ const fn key_bytes_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
 /// and of the requests a dispatch refused for want of one. A build without `queryable` holds none.
 #[cfg(feature = "queryable")]
 const fn held_queries_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
-    (
-        ArenaLimit::MaxPendingFinals,
-        limits.max_pending_finals(),
-        caps::MAX_PENDING_FINALS,
-    )
+    under::<{ caps::MAX_PENDING_FINALS }>(ArenaLimit::MaxPendingFinals, limits.max_pending_finals())
 }
 
 /// The limit the replies the gets that consolidate hold to their Finals at once, of every get of
 /// the session, are lent under (`MAX_PENDING_REPLIES`), the session's value of it and the build's.
 #[cfg(feature = "query")]
 const fn held_replies_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
-    (
+    under::<{ caps::MAX_PENDING_REPLIES }>(
         ArenaLimit::MaxPendingReplies,
         limits.max_pending_replies(),
-        caps::MAX_PENDING_REPLIES,
     )
 }
 
@@ -4425,6 +4423,21 @@ pub(crate) struct CountedRows {
 impl CountedRows {
     /// The rows of a session of the build's limits.
     pub(crate) const BUILD: Result<Self, ArenaRefused> = Self::of(LaidLimits::BUILD);
+
+    /// No row of any kind.
+    const NONE: Self = {
+        let rows = EntityRows {
+            kinds: [0; ENTITY_KINDS],
+            keyexprs: 0,
+            history_queryables: 0,
+        };
+        Self {
+            tables: rows.table_rows(0),
+            kinds: rows.kind_rows(),
+            #[cfg(feature = "queryable")]
+            held_queries: 0,
+        }
+    };
 
     /// The rows `limits` count, refused where a limit of the session's entities is over the
     /// build's value ([`entity_rows`]).
@@ -4489,9 +4502,14 @@ pub(crate) struct LentCounts<'p> {
 impl LentCounts<'static> {
     /// The rows of a session of the build's limits, which no limit of the build refuses.
     pub(crate) const BUILD: Self = {
+        assert!(
+            CountedRows::BUILD.is_ok(),
+            "the build's limits are under the build's own bounds"
+        );
         const ROWS: CountedRows = match CountedRows::BUILD {
             Ok(rows) => rows,
-            Err(_) => panic!("the build's limits are under the build's own bounds"),
+            // Never read: the assertion stops the build that would read it.
+            Err(_) => CountedRows::NONE,
         };
         const TABLES: TableRows = ROWS.tables;
         const KINDS: KindRows = ROWS.kinds;
@@ -4851,10 +4869,9 @@ const fn rows_within(
 /// the open by its name.
 #[cfg(feature = "queryable")]
 const fn reply_payload_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
-    (
+    under::<{ caps::MAX_REPLY_PAYLOAD_BYTES }>(
         ArenaLimit::MaxReplyPayloadBytes,
         limits.max_reply_payload_bytes(),
-        caps::MAX_REPLY_PAYLOAD_BYTES,
     )
 }
 
