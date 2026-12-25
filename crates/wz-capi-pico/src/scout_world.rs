@@ -254,6 +254,7 @@ mod tests {
         z_owned_session_t, zp_config_insert,
     };
     use wz_host_test_support::still_clock::StillClock;
+    use wz_session_core::placed::ValuePlace;
     use wz_session_core::policy::{LookupAfterLoss, SessionPolicy};
     use wz_session_core::scouting_host::window::IDLE_WAIT_MS;
 
@@ -357,9 +358,17 @@ mod tests {
     #[test]
     fn a_plain_sessions_lookup_looks_again_after_a_loss() {
         let looks_again = |policy: &SessionPolicy| {
-            crate::scout::look_ask(&ConfigState::default(), policy)
-                .expect("the default group is one to scout on")
-                .after_loss
+            let mut place = core::mem::MaybeUninit::uninit();
+            let asked = crate::scout::look_ask(
+                &ConfigState::default(),
+                policy,
+                ValuePlace::new(&mut place),
+            )
+            .expect("the default group is one to scout on");
+            let wz_capi_coop::DialFrom::LookedUp(ask) = &*asked else {
+                panic!("a lookup writes its ask");
+            };
+            ask.after_loss
         };
         let mut policy = crate::session::opening_policy();
         assert!(looks_again(&policy));

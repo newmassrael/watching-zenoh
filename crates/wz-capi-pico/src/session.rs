@@ -72,6 +72,7 @@ use crate::result::{
     Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES, Z_ERR_TRANSPORT_RX_FAILED, Z_NO_DATA_PROCESSED,
 };
 use wz_capi_coop::open_source::RowText;
+use wz_capi_coop::CoopConfig;
 #[cfg(not(feature = "multi-thread"))]
 use wz_capi_coop::{ReadTook, TransportHeld};
 use wz_capi_port::BatchStep;
@@ -6292,7 +6293,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     #[cfg(feature = "link-settings")] link_settings: wz_session_core::link_settings::LinkStatements,
     beside: &'a mut OpenBeside<'t>,
     #[cfg(feature = "session-groups")] listed: &'a mut Vec<wz_capi_port::group::GroupJoin<&'t str>>,
-    (config_at, ahead): (
+    (mut config_at, ahead): (
         ValuePlace<'a, wz_capi_coop::CoopConfig>,
         Option<wz_capi_coop::open_ahead::AheadRef<'a>>,
     ),
@@ -6315,14 +6316,18 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // loss under the session's `lookup-after-loss` policy, as pico's reopen runs the whole open
     // again; a build without scouting was refused such a config by the reading. The lookup runs
     // under the snapshot of the open it finds a node for.
+    // Written first, in the config's own place, and the rest of the config round it: its refusal is
+    // the first of this stage's, and its value is never one of this frame's.
+    // SAFETY: the address of a field of the config the place is for.
+    let dial_place = unsafe { config_at.part(|at| core::ptr::addr_of_mut!((*at).dial_from)) };
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     let dial_from = if reading.scouts {
-        wz_capi_coop::DialFrom::LookedUp(crate::scout::look_ask(cfg, policy)?)
+        crate::scout::look_ask(cfg, policy, dial_place)?
     } else {
-        wz_capi_coop::DialFrom::Listed
+        dial_place.write(wz_capi_coop::DialFrom::Listed)
     };
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-    let dial_from = wz_capi_coop::DialFrom::Listed;
+    let dial_from = dial_place.write(wz_capi_coop::DialFrom::Listed);
     let dial_whatami = reading.open.dial_whatami;
     let group = reading.group;
     // The table of the config's `zext/e2e`, made from the statement the document door judged,
@@ -6428,18 +6433,16 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         #[cfg(feature = "link-settings")]
         pico_unicast_batch(limits),
     );
-    Ok(place.write(wz_capi_coop::open_source::OpenInput {
-        // The engine's config, written where the caller gave it a place: the session's own, or one
-        // the open moves it to the session from.
-        config: config_at.write(wz_capi_coop::CoopConfig {
+    let write_config = |at: *mut CoopConfig| {
+        wz_session_core::write_fields!(at, CoopConfig {
             endpoints: *dial_list,
             // A peer's stated endpoints are each a peer of its own; a client's alternatives.
-            dial_set,
+            dial_set: dial_set,
             persistence: reading.persistence.engine(),
             whatami: dial_whatami,
             zid: reading.zid,
             // The node's own address the config states, which heads a zid the engine derives.
-            owned_address,
+            owned_address: owned_address,
             // The numbers of pico's value build switches, as the open's snapshot holds
             // them: the batch size and lease its InitSyn carries (`BATCH_UNICAST_SIZE`,
             // `Z_TRANSPORT_LEASE`), the largest message it rejoins (`FRAG_MAX_SIZE`), how
@@ -6448,36 +6451,35 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             batch_size: pico_unicast_batch(limits),
             lease_ms: pico_lease_ms(limits),
             keep_alive: pico_keep_alive(limits),
-            sn_resolution,
-            link_rx,
+            sn_resolution: sn_resolution,
+            link_rx: link_rx,
             // Built in the dialect below (`pico_link_policy`).
-            tx_queue,
+            tx_queue: tx_queue,
             timeouts: pico_session_timeouts(limits),
             open_timeout_ms: pico_open_timeout_ms(limits),
             redial_ms: reconnect.map(|(wait, _)| wait),
             reconnect: reconnect.map_or(wz_capi_coop::Reconnect::AT_ONCE, |(_, pace)| pace),
-            dial_from,
             // A read waits on the link as long as pico's socket receive times out, its
             // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
-            idle_wait_ms,
+            idle_wait_ms: idle_wait_ms,
             // The bounds of an accept are the session's limits: the faces it holds besides
             // its dial (`MAX_FACES`) and the handshakes under way (`MAX_ACCEPT_PENDING`), at
             // the pico preset pico's own, ten peers and one handshake at a time.
             listen: listen_list,
-            accept_pending,
+            accept_pending: accept_pending,
             #[cfg(feature = "listen-set")]
-            listen_shares,
+            listen_shares: listen_shares,
             #[cfg(not(feature = "listen-set"))]
             listen_shares: Default::default(),
-            max_faces,
+            max_faces: max_faces,
             // The group the listen endpoint names, when it names one.
             groups: groups.len(),
             // The word of the session's time base, which its assembly sets
             // (`Session::assemble_timed`).
             clock_moves: None,
             // The clock pico's session stamps with, whatever its role, in the engine's place.
-            node_clock,
-            process_rows,
+            node_clock: node_clock,
+            process_rows: process_rows,
             // A peer this session meets as a peer is told the Final of the initial interest
             // after its replay, over its first transport only where its policy says so.
             initial_final: initial_final(policy),
@@ -6542,7 +6544,18 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             sample_judge: None,
             // zenoh-pico keeps no transport counters.
             stats: None,
-        }),
+        } in_place {
+            // Written above, before anything after it could refuse the open.
+            dial_from => |_at: *mut wz_capi_coop::DialFrom| {},
+        });
+    };
+    dial_from.keep();
+    Ok(place.write(wz_capi_coop::open_source::OpenInput {
+        // The engine's config, written where the caller gave it a place: the session's own, or one
+        // the open moves it to the session from.
+        // SAFETY: `write_config` names every field, or it does not compile, and writes each at the
+        // pointer it is given; the one it leaves was written there and kept.
+        config: unsafe { config_at.write_with(write_config) },
         // The session limits the config states, which the engine's tables are held to, where
         // the reading stated them: the open writes them once, into the session.
         limits,
