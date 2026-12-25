@@ -364,7 +364,7 @@ struct Meta {
     /// Counted in 32 bits from its table's floor; a handle names the low half ([`Self::named`]),
     /// so the slot serves no more of them than that half tells apart ([`Core::next_generation`]).
     /// The table of a [`ChainSlots`] counts none: there it is the floor, zero, of a free slot, and
-    /// of a held one the word [`ChainRow`] reads and writes, which nothing else does.
+    /// of a held one the word [`ChainedMark`] reads and writes, which nothing else does.
     generation: u32,
     /// One word for two uses that never meet: the link of the next free slot ([`link`]) or
     /// [`NIL`] while the slot is free, or the next row of its chain while a chain holds it
@@ -417,9 +417,9 @@ impl Meta {
 /// The metadata of a slot a chain holds, as a chain's row reads it: the next row and the run, in the
 /// words that hold a slot map's pins and generation. Made for a held slot of a [`ChainSlots`] alone
 /// ([`ChainHead::held`]), whose slots no handle names and no pin holds, so no word is read as both.
-struct ChainRow<'m>(&'m mut Meta);
+struct ChainedMark<'m>(&'m mut Meta);
 
-impl ChainRow<'_> {
+impl ChainedMark<'_> {
     /// The place of the next row of the chain, if any.
     fn next(&self) -> Option<u16> {
         // Below `MAX_CHAIN_SLOTS`, a `u16`.
@@ -957,10 +957,10 @@ impl ChainHead {
     }
 
     /// What `work` makes of the held slot at `at`, as its chain's row; `None` past the slots made.
-    fn held<R>(&mut self, at: u16, work: impl FnOnce(ChainRow<'_>) -> R) -> Option<R> {
+    fn held<R>(&mut self, at: u16, work: impl FnOnce(ChainedMark<'_>) -> R) -> Option<R> {
         let (_, mut meta) = self.slots();
         meta.get_mut(usize::from(at))
-            .map(|slot| work(ChainRow(slot)))
+            .map(|slot| work(ChainedMark(slot)))
     }
 }
 

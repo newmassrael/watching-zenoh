@@ -1350,7 +1350,6 @@ both ends in the room of one. A bit of the count says the ids do not climb.
 
 | case | before | after |
 |---|---|---|
-| the newest row's id | the whole chain | the first row read |
 | an id past the newest, where ids climb | the whole chain, to find that no row holds it | the first row read, and none held |
 | a row between | the walk | the walk, one body of it (`place_of_id`) |
 | an id of a chain whose ids do not climb | the walk | the walk |
@@ -1383,8 +1382,13 @@ counting: its slot is as far past the first row's as its id is past that row's, 
 | a pool that holds no row | its slots are handed out from the first again, so a table filled again is a run again |
 
 The note takes the word a slot map's slot counts its generations in. No handle names a slot of a chain, so a chain
-counts none; a chain's slot is read through a type of its own (`ChainRow`), which alone reads the word as a run.
+counts none; a chain's slot is read through a type of its own (`ChainedMark`), which alone reads the word as a run.
 Memory: a slot is as large as it was, and a pool's head keeps the count of slots it touched in the span it had, whose
 bytes are rounded up to sixteen.
 
-What goes: the walk of the rows of a run, in `find_id` and in `place_of_id`; the one walk left starts past the run.
+What goes: the walk of the rows of a run, and the second lookup: `find_id` is deleted, and a sample's key, a declaration
+and an undeclaration ask `place_of_id` alone, whose one walk starts past the run.
+
+A walk over a table kept the place it was to read next, so to start one, to step it and to take a row out of it each read
+a link. It keeps the row before and how many rows are left instead: a start reads nothing, a step reads one link, and a
+row taken out leaves the walk where it stood. `start`, `after` and the walk's second step are deleted.
