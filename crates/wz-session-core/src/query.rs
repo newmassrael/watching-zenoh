@@ -2421,6 +2421,17 @@ impl QueryPeer {
         self.shm.set_handoff(handoff);
     }
 
+    /// transport-shm -- whether this registry acknowledges the peer's slices through `handoff`
+    /// ([`crate::extshm::ShmReceiveState::acknowledges_through`]): what a face of several links
+    /// asks before each record, whose slices are owed to the peer of the link they came in on.
+    #[cfg(feature = "transport-shm")]
+    pub fn acknowledges_shm_through(
+        &self,
+        handoff: Option<&alloc::sync::Arc<dyn crate::extshm::ShmHandoff>>,
+    ) -> bool {
+        self.shm.acknowledges_through(handoff)
+    }
+
     /// transport-shm -- let go of the resolver and the handoff the session installed, with the
     /// face whose tables are released where they lie (`ShmReceiveState::let_go`).
     #[cfg(feature = "transport-shm")]

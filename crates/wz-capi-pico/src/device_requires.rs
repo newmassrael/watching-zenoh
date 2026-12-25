@@ -585,7 +585,7 @@ mod tests {
         let joining = |endpoint: &str| {
             let mut cfg = config(&[(Z_CONFIG_CONNECT_KEY, endpoint)]);
             cfg.policies
-                .state_policy("connect-joins-group", "on")
+                .state_policy(b"connect-joins-group", b"on")
                 .expect("a build with the capability allows the policy on");
             requirement_of(&cfg)
         };

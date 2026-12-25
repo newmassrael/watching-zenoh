@@ -596,6 +596,49 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
     });
 }
 
+/// A close ends a get that a query kept by the session's own queryable holds open: its callback is
+/// let go of by the time the close returns, a reply to the kept query after it reaches nobody, and
+/// the program's letting go of the query ends nothing more. The CONTROL is the get, open as the
+/// session closes. Turned red by a close that leaves the get to the kept query's last hold
+/// (`Session::retire_gets_by`).
+#[test]
+fn a_close_ends_a_get_a_kept_query_holds_open() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        settle(&sim, &router, &engine, Command::Silence);
+        let kept: Arc<wz_host_sync::Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(
+            &engine,
+            "demo/lq/**",
+            Locality::Any,
+            move |engine, _query, row| {
+                *slot.lock() = engine.keep_query(row).expect("room to keep the query");
+            },
+        );
+        let (asked, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::SessionLocal), None);
+        assert!(asked.is_ok(), "{asked:?}");
+        sim.rest(&engine);
+        assert!(
+            !leg.lock().unwrap().ended,
+            "CONTROL: the kept query holds the get open"
+        );
+        let held = kept.lock().take().expect("the kept query");
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert!(leg.lock().unwrap().ended, "the close ended the get");
+        let _ = engine.reply_query(
+            held,
+            "demo/lq/a",
+            &(&AnswerParts::keyed("demo/lq/a", b"late")).into(),
+            wz_session_core::query_sink::ReplyFrom::default(),
+        );
+        engine.release_query(held);
+        assert!(leg.lock().unwrap().replies.is_empty(), "nothing was handed");
+    });
+}
+
 /// A matching listener and a write filter on the queryables' plane that count the session's own
 /// queryables match once one is declared and no more once it is retracted, with no peer declaring
 /// any; the ones that do not count them match nothing. A queryable that admits only a peer's query

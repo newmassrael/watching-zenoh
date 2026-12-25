@@ -415,6 +415,11 @@ pub(crate) trait RecordActions {
     /// session holds it now (`registry::ShmStamp`); `None` for a face no handshake stamps.
     #[cfg(feature = "transport-shm")]
     fn shm_stamp(&self) -> Option<super::registry::ShmStamp>;
+
+    /// The means of acknowledging the slices the face's link's peer sends on that link, `None` for a
+    /// face no handshake stamps.
+    #[cfg(all(feature = "transport-shm", wz_face_joins))]
+    fn shm_handoff(&self) -> Option<super::registry::LinkHandoff>;
 }
 
 /// A link's records are answered by its session's actions, to its one peer.
@@ -476,10 +481,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
         Some(super::registry::ShmStamp {
             negotiated: self.is_shm(),
             protocols: self.shm_peer_protocols(),
-            handoff: self
-                .shm_take_handoff_update()
-                .map(|update| update.map(alloc::sync::Arc::from)),
+            handoff: self.shm_rx_handoff(),
         })
+    }
+
+    #[cfg(all(feature = "transport-shm", wz_face_joins))]
+    fn shm_handoff(&self) -> Option<super::registry::LinkHandoff> {
+        Some(self.shm_rx_handoff())
     }
 }
 
@@ -582,6 +590,14 @@ where
     fn shm_stamp(&self) -> Option<super::registry::ShmStamp> {
         match self {
             FaceSink::Link(link) => link.shm_stamp(),
+            FaceSink::Group(_) => None,
+        }
+    }
+
+    #[cfg(all(feature = "transport-shm", wz_face_joins))]
+    fn shm_handoff(&self) -> Option<super::registry::LinkHandoff> {
+        match self {
+            FaceSink::Link(link) => link.shm_handoff(),
             FaceSink::Group(_) => None,
         }
     }
@@ -1339,9 +1355,40 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             if self.engine.closed.load(Ordering::Acquire) {
                 return None;
             }
-            return Some(super::LiveCore::of(held));
+            return self.for_own_link(Some(super::LiveCore::of(held)));
         }
-        self.engine.live()
+        self.for_own_link(self.engine.live())
+    }
+
+    /// `held`, the session taken for one record or event of this step's link, with the face's tables
+    /// acknowledging the slices of shared memory it carries by that link's own counters
+    /// (`Dispatch::acknowledge_by`): a face several links carry has one set of tables. A session
+    /// that runs no multilink extension joins no link to a face, whose stamp stands
+    /// (`registry::ShmStamp`).
+    #[cfg(all(feature = "transport-shm", wz_face_joins))]
+    fn for_own_link<'h>(
+        &self,
+        held: Option<LiveCore<'h, L, C, Abi>>,
+    ) -> Option<LiveCore<'h, L, C, Abi>> {
+        let mut held = held?;
+        let core = &mut held.0;
+        if core.engine.transport.peer_links.is_some() {
+            if let Some(handoff) = self.records.answer.shm_handoff() {
+                core.hand().acknowledge_by(self.records.face, handoff);
+            }
+        }
+        Some(held)
+    }
+
+    /// A build that joins no link to a face, or reads no shared memory, has nothing of one link to
+    /// write.
+    #[cfg(not(all(feature = "transport-shm", wz_face_joins)))]
+    #[inline(always)]
+    fn for_own_link<'h>(
+        &self,
+        held: Option<LiveCore<'h, L, C, Abi>>,
+    ) -> Option<LiveCore<'h, L, C, Abi>> {
+        held
     }
 
     /// Let go of the hold the step is made under, and whether there was one: at the step's end,
@@ -2294,8 +2341,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if self.engine.closed.load(Ordering::Acquire) {
             return;
         }
-        self.engine
-            .hand_lent_push_held(super::LiveCore::of(held), self.records.face, record);
+        if let Some(held) = self.for_own_link(Some(super::LiveCore::of(held))) {
+            self.engine
+                .hand_lent_push_held(held, self.records.face, record);
+        }
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         {
             *self.records.after_pushes = true;
@@ -2756,7 +2805,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // a record's arm: its key's note, its judging and its keeping were done as it was first read.
     #[cfg(wz_owes_answers)]
     fn kept_request(&mut self, record: InPlaceRecord<'_, '_>) {
-        if let Some(held) = self.engine.live() {
+        if let Some(held) = self.for_own_link(self.engine.live()) {
             self.request(held, &record);
         }
     }
@@ -2877,6 +2926,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn take_repeats(
         &mut self,
         rest: &[u8],
+        frame: wz_session_core::link::UnitFrame<'_>,
         reliable: bool,
         priority: wz_session_core::qos::Priority,
     ) -> usize {
@@ -2905,7 +2955,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let link_joined = || false;
         let read = engine.hand_repeats(
             self.records.repeats,
-            rest,
+            (rest, frame),
             (self.records.face, reliable, priority),
             link_joined,
         );
@@ -6637,41 +6687,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     unsafe fn reader_drop_raw(_data: *const ()) {}
 }
 
-/// The wake of every owner that holds a face of the session (`Session::wake_owners`), which the
-/// session's ports and dialled links wake beside its seat (`PortWakers::owners`).
-#[cfg(all(wz_owners, feature = "quic"))]
-struct OwnersWake<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
-    session: NonNull<Session<L, C, Abi>>,
-}
-
-// SAFETY: the session is reached by other threads already, and what a wake reads of it, the pool it
-// gives its faces to and where it lies, any of them reads. It lies where it was made until its
-// drop, which takes this back from the one cell that holds it before a field of the session goes
-// (`PortWakeOwner::wake_owners_with`): a wake under way holds that cell's lock, so none outlives it.
-#[cfg(all(wz_owners, feature = "quic"))]
-unsafe impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Send
-    for OwnersWake<L, C, Abi>
-{
-}
-
-// SAFETY: as for `Send`.
-#[cfg(all(wz_owners, feature = "quic"))]
-unsafe impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Sync
-    for OwnersWake<L, C, Abi>
-{
-}
-
 #[cfg(all(wz_owners, feature = "quic"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    alloc::task::Wake for OwnersWake<L, C, Abi>
+    Session<L, C, Abi>
 {
-    fn wake(self: alloc::sync::Arc<Self>) {
-        self.wake_by_ref();
+    /// What the wake of every owner that holds a face of the session does with its one word, the
+    /// session's place (`Self::owners_waker`): a clone is the same word, and a drop lets go of
+    /// nothing.
+    const OWNERS_VTABLE: core::task::RawWakerVTable = core::task::RawWakerVTable::new(
+        Self::owners_clone_raw,
+        Self::owners_wake_raw,
+        Self::owners_wake_raw,
+        Self::reader_drop_raw,
+    );
+
+    /// # Safety
+    /// `data` is the place of a session of this type (`Self::owners_waker`).
+    unsafe fn owners_clone_raw(data: *const ()) -> core::task::RawWaker {
+        core::task::RawWaker::new(data, &Self::OWNERS_VTABLE)
     }
 
-    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
-        // SAFETY: the session outlives every wake made of this (the `Send` above).
-        unsafe { self.session.as_ref() }.wake_owners();
+    /// Wake every owner that holds a face of the session.
+    ///
+    /// # Safety
+    /// `data` is the place of a session of this type (`Self::owners_waker`) that stands.
+    unsafe fn owners_wake_raw(data: *const ()) {
+        // SAFETY: the caller's.
+        unsafe { &*data.cast::<Self>() }.wake_owners();
     }
 }
 
@@ -11196,13 +11238,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.pool().wake_session(self.pooled_at());
     }
 
-    /// A waker of every owner holding a face of the session, for the session's cell of its ports'
-    /// wake alone (`OwnersWake`).
+    /// A waker of every owner holding a face of the session, which the session's ports and dialled
+    /// links wake beside its seat (`PortWakers::owners`): for the session's cell of its ports' wake
+    /// alone. It is the session's place and takes no memory, as it is made by the turn that begins
+    /// the links, after the open.
     #[cfg(all(wz_owners, feature = "quic"))]
     pub(super) fn owners_waker(&self) -> core::task::Waker {
-        core::task::Waker::from(alloc::sync::Arc::new(OwnersWake {
-            session: NonNull::from(self),
-        }))
+        let raw = core::task::RawWaker::new(core::ptr::from_ref(self).cast(), &Self::OWNERS_VTABLE);
+        // SAFETY: the word is the session's place, which every function of the table reads as a
+        // session of this type. It is reached by other threads already, and what a wake reads of
+        // it, the pool it gives its faces to and where it lies, any of them reads. It lies where it
+        // was made until its drop, which takes the waker back from the one cell that holds it
+        // before a field of the session goes (`PortWakeOwner::wake_owners_with`): a wake under way
+        // holds that cell's lock, so none outlives it.
+        unsafe { core::task::Waker::from_raw(raw) }
     }
 
     /// Whether the calling thread is an owner in a turn of this session: a stop or a start of the
