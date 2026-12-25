@@ -880,7 +880,17 @@ impl IdReaders {
 /// The bindings an id may have had before the one it has, over every id, past
 /// which a table is asked to give up the ones no held row reads: below it a pass
 /// over what is held costs more than the bindings do.
-const SUPERSEDED_FLOOR: usize = 256;
+pub(crate) const SUPERSEDED_FLOOR: usize = 256;
+
+/// What a list keeps of the key ids its gone rows declared, for a reader of the
+/// lists ([`KeyexprSpaces::take_in`]).
+pub(crate) struct GoneIds<'a> {
+    /// Whose ids the two directions of the list declare.
+    pub(crate) owners: [SpaceOwner; 2],
+    pub(crate) taken: &'a crate::taken_ids::TakenIds,
+    /// Where in the list the reader stood, for one that had read some of it.
+    pub(crate) mark: Option<&'a crate::ListMark>,
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct KeyexprSpaces {
@@ -961,14 +971,68 @@ impl KeyexprSpaces {
         }
     }
 
-    /// Begin knowing what `known` read on the wire, each binding from the packet
-    /// that made it on: the declarations whose rows a ceiling took are in no list
-    /// this table will be read over. The ids a declaration text fixed are this
-    /// table's own.
-    pub(crate) fn know(&mut self, known: &Self) {
-        self.tables = known.tables.clone();
-        self.superseded = known.superseded;
-        self.superseded_after_forget = known.superseded_after_forget;
+    /// Take in what `lists` keep of the rows they hold no more, each declaration
+    /// from the packet that carried it on, and none a table already has from the
+    /// row itself.
+    ///
+    /// Where declarations this table's reader had not reached are kept no more, an
+    /// id bound before them that no list names after its last gone row names none
+    /// from here on: what it had named may have been withdrawn since.
+    pub(crate) fn take_in(&mut self, lists: &[GoneIds<'_>]) {
+        for unreached in lists {
+            let left_out = unreached.taken.left_out();
+            if unreached
+                .mark
+                .is_none_or(|mark| mark.produced >= left_out.produced)
+            {
+                continue;
+            }
+            for owner in unreached.owners {
+                let named = |id: u64| {
+                    lists.iter().any(|list| {
+                        [Direction::A, Direction::B].into_iter().any(|side| {
+                            list.owners[dir_index(side)] == owner && list.taken.names(side, id)
+                        })
+                    })
+                };
+                let Some(table) = self.tables.get_mut(&owner) else {
+                    continue;
+                };
+                for (id, history) in table.iter_mut() {
+                    let last = history.0.last().map(|(at, _)| *at);
+                    if last.is_some_and(|at| at <= left_out.packet) && !named(*id) {
+                        self.superseded -= history.0.len() - 1;
+                        history.0.clear();
+                    }
+                }
+            }
+        }
+        for GoneIds {
+            owners,
+            taken,
+            mark,
+        } in lists
+        {
+            for made in taken.declarations_from(mark.map_or(0, |mark| mark.produced)) {
+                if mark.is_none_or(|mark| !mark.took(made.produced)) {
+                    let owner = owners[dir_index(made.direction)];
+                    self.bind(owner, made.id, made.packet, made.name.clone());
+                }
+            }
+        }
+    }
+
+    /// Say what `owner`'s `id` names from packet `at` on, `None` for no key. An id
+    /// that was never bound names none without a history that says so.
+    fn bind(&mut self, owner: SpaceOwner, id: u64, at: usize, name: Option<String>) {
+        let history = match &name {
+            Some(_) => self.tables.entry(owner).or_default().entry(id).or_default(),
+            None => match self.tables.get_mut(&owner).and_then(|t| t.get_mut(&id)) {
+                Some(history) => history,
+                None => return,
+            },
+        };
+        self.superseded += usize::from(history.put(at, name));
     }
 
     /// The bindings kept that others came after.
@@ -1147,17 +1211,9 @@ impl KeyexprSpaces {
     /// `Err` names the DECLARER's space and id when nothing resolved, matching
     /// what [`Self::resolve`] reports for the same reference, and is also what
     /// an ambiguous scope yields: two candidate bases and no bit to choose.
-    fn resolve_declared<S: WireexprStorage>(
-        &self,
-        direction: Direction,
-        body: &WireexprOwnedVariant<S>,
-    ) -> Result<String, (Direction, u64)> {
-        let (id, suffix) = wz_session_core::wireexpr_resolve::id_and_suffix(body);
-        self.resolve_declared_parts(direction, wz_session_core::wire_id::peer_key(id), suffix)
-    }
-
-    /// The same resolution of a declared keyexpr, from the PARTS a reader has
-    /// when it holds a walked field tree rather than a decoded message.
+    ///
+    /// Taken from the PARTS a reader has, whether it holds a decoded message or a
+    /// walked field tree.
     ///
     /// A field-tree reader derives the table of an ordinary key expression from
     /// the `mapping` node the walk records ([`Self::resolve_parts`]). A
@@ -1171,20 +1227,9 @@ impl KeyexprSpaces {
         id: u64,
         suffix: Option<&str>,
     ) -> Result<String, (Direction, u64)> {
-        if id == 0 {
-            return Ok(suffix.unwrap_or("").to_string());
-        }
-        let declarer = self.resolve_parts(direction, id, suffix);
-        let receiver = self.resolve_parts(direction.peer(), id, suffix);
-        match (declarer, receiver) {
-            (Ok(a), Ok(b)) if a == b => Ok(a),
-            // Both spaces claim the id under different literals; see the
-            // session-plane rule for why a coin flip is worse than a refusal.
-            (Ok(_), Ok(_)) => Err((direction, id)),
-            (Ok(a), Err(_)) => Ok(a),
-            (Err(_), Ok(b)) => Ok(b),
-            (Err(e), Err(_)) => Err(e),
-        }
+        declared_name(direction, id, suffix, |space, id| {
+            self.binding_at(self.side(space), id).map(str::to_string)
+        })
     }
 
     /// R311y701 (PF2) — the same resolution, from the PARTS a reader has when
@@ -1245,41 +1290,16 @@ impl KeyexprSpaces {
     /// [`Self::absorb_in_order`], which a reader that keeps the table between
     /// calls takes too.
     pub fn absorb_frame(&mut self, frame: &PassiveFrame) {
-        let batch = match &frame.carried {
-            Carried::Batch(batch) => batch,
-            #[cfg(feature = "reassembly")]
-            Carried::Reassembled { batch, .. } => batch,
-            Carried::Undecompressible => return,
-            #[cfg(feature = "reassembly")]
-            Carried::FragmentWithoutResolution => return,
-            Carried::Nothing => return,
-            #[cfg(feature = "reassembly")]
-            Carried::Fragment { .. } => return,
-        };
-        #[cfg(feature = "network-codecs")]
-        for (message, _) in batch.records() {
-            if let NetworkMessage::Declare(d) = message {
-                self.absorb(frame.direction, d);
-            }
+        for declare in declares_in(frame) {
+            self.absorb(frame.direction, declare);
         }
-        // Without `network-codecs` there is no `Declare` variant to match, and
-        // a build that cannot read one resolves only `id == 0` literals -- the
-        // honest reach of that decoder, stated the way `observe_message` states
-        // it one type over.
-        #[cfg(not(feature = "network-codecs"))]
-        let _ = batch;
     }
 
     /// Whether `frame` carries a `Declare`, which is what
     /// [`Self::absorb_frame`] takes of one.
     #[cfg(feature = "dissect")]
     pub(crate) fn declares(frame: &PassiveFrame) -> bool {
-        let (Carried::Batch(batch) | Carried::Reassembled { batch, .. }) = &frame.carried else {
-            return false;
-        };
-        batch
-            .records()
-            .any(|(message, _)| matches!(message, NetworkMessage::Declare(_)))
+        declares_in(frame).next().is_some()
     }
 
     /// Absorb one `Declare` travelling in `direction` into the DECLARER's
@@ -1288,14 +1308,13 @@ impl KeyexprSpaces {
     /// A `DeclKexpr`'s own keyexpr may itself be aliased, so it is resolved
     /// against the tables as they stand before being bound — the composition
     /// rule `wireexpr_resolve::absorb_keyexpr_into` uses, through
-    /// `Self::resolve_declared` (named in a code span, not linked: it is
-    /// private, and a public doc that links a private item is a C1bz finding)
+    /// [`Self::resolve_declared_parts`]
     /// rather than [`Self::resolve`], because the D_KEXPR header carries no
     /// mapping bit for the arm to have come from
-    /// (R2385). An alias whose base does not resolve binds NOTHING: a half-known
-    /// prefix would make every later reference to the new id confidently wrong,
-    /// and so does an AMBIGUOUS one, which is why two disagreeing spaces bind
-    /// nothing either.
+    /// (R2385). From an alias whose base does not resolve on, the id
+    /// names NOTHING: a half-known prefix would make every later reference to it
+    /// confidently wrong, and so would the key it had before; and so does an
+    /// AMBIGUOUS one, which is why two disagreeing spaces bind nothing either.
     pub fn absorb(
         &mut self,
         direction: Direction,
@@ -1303,49 +1322,16 @@ impl KeyexprSpaces {
             wz_session_core::transport_profile::TransportStorage,
         >,
     ) {
-        use wz_codecs::declare::DeclareOwnedVariant;
-        match &declare.body {
-            DeclareOwnedVariant::CodecZenohDeclKexpr(d) => {
-                // The id is minted in the SENDER's space regardless of the
-                // mapping bit on the keyexpr it names. R2457 — the sender's
-                // SESSION space where one is known, which is what puts a
-                // declaration sent on link 1 in reach of a reference sent on
-                // link 2.
-                if let Ok(literal) = self.resolve_declared(direction, &d.keyexpr.body) {
-                    // R2513 — APPENDED with the anchor it went past at, rather
-                    // than overwriting. See `tables`: with no anchor set this is
-                    // last-write-wins, which is what the map did.
-                    let at = self.at;
-                    let over = self
-                        .tables
-                        .entry(self.side(direction))
-                        .or_default()
-                        .entry(wz_session_core::wire_id::declared_peer_key(d.id))
-                        .or_default()
-                        .put(at, Some(literal));
-                    self.superseded += usize::from(over);
-                }
-            }
-            DeclareOwnedVariant::CodecZenohUndeclKexpr(u) => {
-                // Symmetric with the bind: an UNDECLARE withdraws the id from
-                // the space that minted it, which is the session's and not the
-                // link's. A withdrawal on the second link of a session must
-                // reach the binding the first link made.
-                // R2513 — the withdrawal is APPENDED too, so a reader anchored
-                // BEFORE it still sees the binding that was live then. Only for
-                // an id this space actually bound: an undeclare for an unknown
-                // id changed nothing when this was a `remove`, and creating a
-                // history for it here would make `bound` count a phantom.
-                let at = self.at;
-                if let Some(table) = self.tables.get_mut(&self.side(direction)) {
-                    if let Some(history) =
-                        table.get_mut(&wz_session_core::wire_id::declared_peer_key(u.id))
-                    {
-                        self.superseded += usize::from(history.put(at, None));
-                    }
-                }
-            }
-            _ => {}
+        let named = binding_of(direction, declare, |space, id| {
+            self.binding_at(self.side(space), id).map(str::to_string)
+        });
+        if let Some((id, name)) = named {
+            // R2457 — the sender's SESSION space where one is known, which is
+            // what puts a declaration sent on link 1 in reach of a reference sent
+            // on link 2, and a withdrawal on one of the other's binding. R2513 —
+            // APPENDED with the anchor it went past at, so a reader anchored
+            // before it still sees the binding that was live then.
+            self.bind(self.side(direction), id, self.at, name);
         }
     }
 
@@ -1417,6 +1403,85 @@ impl KeyexprSpaces {
     }
 }
 
+/// The `Declare`s `frame` carries, in their order: none of a frame with no batch
+/// that was read. Without `network-codecs` no `Declare` is told from another
+/// record, and there is none to say.
+pub(crate) fn declares_in(
+    frame: &PassiveFrame,
+) -> impl Iterator<
+    Item = &wz_codecs::declare::DeclareOwned<wz_session_core::transport_profile::TransportStorage>,
+> {
+    let batch = match &frame.carried {
+        Carried::Batch(batch) => Some(batch),
+        #[cfg(feature = "reassembly")]
+        Carried::Reassembled { batch, .. } => Some(batch),
+        Carried::Undecompressible | Carried::Nothing => None,
+        #[cfg(feature = "reassembly")]
+        Carried::FragmentWithoutResolution | Carried::Fragment { .. } => None,
+    };
+    batch
+        .into_iter()
+        .flat_map(|batch| batch.records())
+        .filter_map(|(message, _)| match message {
+            #[cfg(feature = "network-codecs")]
+            NetworkMessage::Declare(declare) => Some(&**declare),
+            _ => None,
+        })
+}
+
+/// What `declare`, sent in `direction`, makes of a key id: the id, minted in the
+/// sender's space whatever space the key it is bound to is written in, and the key
+/// it names from there on; `None` for a declaration that binds no id. `named` says
+/// what an id of a space names where the declaration stands.
+///
+/// An id names NO key once it is withdrawn, and also where the key it is bound to
+/// is an alias that does not resolve: a half-known prefix would make every later
+/// reference to it wrong, and so would the key it had before.
+pub(crate) fn binding_of(
+    direction: Direction,
+    declare: &wz_codecs::declare::DeclareOwned<
+        wz_session_core::transport_profile::TransportStorage,
+    >,
+    named: impl Fn(Direction, u64) -> Option<String>,
+) -> Option<(u64, Option<String>)> {
+    use wz_codecs::declare::DeclareOwnedVariant;
+    match &declare.body {
+        DeclareOwnedVariant::CodecZenohDeclKexpr(d) => {
+            let (id, suffix) = wz_session_core::wireexpr_resolve::id_and_suffix(&d.keyexpr.body);
+            let base = wz_session_core::wire_id::peer_key(id);
+            Some((
+                wz_session_core::wire_id::declared_peer_key(d.id),
+                declared_name(direction, base, suffix, named).ok(),
+            ))
+        }
+        DeclareOwnedVariant::CodecZenohUndeclKexpr(u) => {
+            Some((wz_session_core::wire_id::declared_peer_key(u.id), None))
+        }
+        _ => None,
+    }
+}
+
+/// The key a `DeclKexpr` sent in `direction` declares, from the id and the suffix
+/// it is written with ([`KeyexprSpaces::resolve_declared_parts`]).
+fn declared_name(
+    direction: Direction,
+    id: u64,
+    suffix: Option<&str>,
+    named: impl Fn(Direction, u64) -> Option<String>,
+) -> Result<String, (Direction, u64)> {
+    let suffix = suffix.unwrap_or("");
+    if id == 0 {
+        return Ok(suffix.to_string());
+    }
+    match (named(direction, id), named(direction.peer(), id)) {
+        // Both spaces claim the id under different literals; see the
+        // session-plane rule for why a coin flip is worse than a refusal.
+        (Some(a), Some(b)) if a != b => Err((direction, id)),
+        (Some(base), _) | (None, Some(base)) => Ok(base + suffix),
+        (None, None) => Err((direction, id)),
+    }
+}
+
 /// R2515 (open-debt item 713) — absorb every declaration of the capture, in
 /// CAPTURE order, each stamped with the packet that carried it. Binds only;
 /// nothing is resolved here.
@@ -1459,6 +1524,7 @@ pub fn absorb_every_declaration(
     grouping: &crate::node::SessionGrouping,
     spaces: &mut KeyexprSpaces,
 ) {
+    spaces.take_in(&d.gone_ids(&crate::OrderMarks::default(), grouping));
     // The declarations are taken and no payload.
     for (_flow, list, packet, frame) in d.message_frames_in_capture_order().reading(0) {
         spaces.absorb_in_order(grouping, list, packet, &frame);
@@ -3142,10 +3208,6 @@ impl crate::ordered_fold::OrderedFold for AggFold {
         alloc::vec![&mut self.spaces]
     }
 
-    fn key_ids(&self) -> Option<&KeyexprSpaces> {
-        Some(&self.spaces)
-    }
-
     fn moving_facts(&self) -> crate::filter::MovingFacts {
         self.filter.moving_facts()
     }
@@ -3518,7 +3580,7 @@ pub(crate) mod tests {
     }
 
     /// `UndeclKexpr`: drop `id` from the SENDER's space.
-    fn undeclare_kexpr(id: u64) -> Vec<u8> {
+    pub(crate) fn undeclare_kexpr(id: u64) -> Vec<u8> {
         wz_codecs::lent::Declare {
             body: wz_codecs::lent::DeclareVariant::CodecZenohUndeclKexpr(
                 wz_codecs::lent::UndeclKexpr {

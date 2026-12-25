@@ -913,7 +913,7 @@ fn observed_value<'d>(doc: &'d str, key: &str) -> &'d str {
 /// every message it observed: at every step its planes are the planes of a
 /// capture that kept every message, a step after a trim folds only what
 /// arrived, and the declaration a ceiling took first still names the records
-/// after it, where a census of what is held calls them unresolved.
+/// after it, as it does in a census of what is held.
 #[test]
 fn a_history_census_goes_on_across_trims_and_counts_everything_observed() {
     let mut t = Twin::new(6);
@@ -983,9 +983,12 @@ fn a_history_census_goes_on_across_trims_and_counts_everything_observed() {
         "the records keep the key their trimmed declaration gave: {history}"
     );
     assert!(
-        !planes_of(&held_only).contains("\"demo/temp\""),
-        "a census of what is held must have lost the declaration, or this \
-         fixture never trimmed it: {held_only}"
+        planes_of(&held_only).contains("\"declarations\":0,"),
+        "no list holds the declaration: {held_only}"
+    );
+    assert!(
+        planes_of(&held_only).contains("\"demo/temp\""),
+        "and the records it named have their key all the same: {held_only}"
     );
 }
 
