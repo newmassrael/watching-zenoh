@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A slice or a string the program makes with no deleter holds no block of the process pools: it describes the program's bytes, dropping it does nothing, and making it is no longer refused for want of room. Its view reads its extent as its length, so the mark of bytes that stand goes on only when a payload takes the value over; that payload and its clones then read the bytes where they lie. A value made with a deleter is as it was. The loan of a slice or a string is its own place whatever it holds, as zenoh-pico's is: a null, dropped or emptied one lent null before, which a program that hands a loan on unasked read as a pointer.
+'''
+changes = '''
+- wz-capi-pico bytes: z_slice_from_buf and z_string_from_str with a null deleter take no pool block, made by the body that makes a static payload
+- wz-capi-pico bytes: z_bytes_from_slice and z_bytes_from_string mark such a payload as standing, so its clone copies nothing
+- wz-capi-pico bytes: the constructors read a null source of no bytes as an empty one at one place
+- wz-capi-pico bytes: z_slice_loan, z_string_loan and their mutable forms answer the address they are given, no value asked about
+'''
+verification = '''
+- on b855b9b57349b6faafa9f921b779f8d5d2f9bd71, merge base 2758dc56db7: size nostd, api and pdef -32 bytes of flash each and 0 of RAM; ship was not measured
+- the lib tests of wz-capi-pico named bytes, heap_refusal_tests, keyexpr, encoding, string_array and serde: 122 passed in its default form; bytes, heap_refusal_tests and string_array: 74 passed in the form of one thread
+- control: a loan null for a value with no view fails the new test of the loan (on this commit); the length left marked fails both tests of the unowned values (on e171ac440c4); the taken-over payload left unmarked fails one, and a block taken again fails both (on 098648a3125)
+- clippy rc 0, all targets, wz-capi-pico in its default form and in the form of one thread
+- land_preflight.py --tip onto 025412f6bbc6: rc 0; 14 static gates and 4 wz-verify gates rc 0, each by its exit code
+'''
+carry = '''
+- No test drops such a string that another library made: none makes one yet, and the refusals of the additional library are the first.
+'''
