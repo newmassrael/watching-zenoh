@@ -100,14 +100,14 @@ subscriber declared to a session that writes the key and watches it, one listene
 relations.
 
 A text relates to itself in every way where it is a key at all: a chunk covers itself, and a verbatim one its equal alone.
-The receive path had the rule already (`keyexpr_intersects_asked`: a key equal to a pattern has the pattern's facts), so
-a row that keeps its key's facts answers an equal key by one compare of the texts. The watches and the filters keep them
-now, as the entities did, and are asked through one door (`keyexpr_intersects_known`). Two keys that differ are walked as they
-were, whichever way they are named: two numbers may name keys that meet.
+The receive path had the rule already (`keyexpr_intersects_asked`: a key equal to a pattern has the pattern's facts). The
+relation of two keys answers by it now, reading the one text once. A row that keeps its key's facts reads neither: the
+watches keep them, as the entities did (`keyexpr_intersects_known`), and a filter keeps that its own key met it once. Two
+keys that differ are walked as they were, whichever way they are named: two numbers may name keys that meet.
 
 | what is asked | before | after |
 |---|---|---|
-| a filter, of a declaration on its key | two texts walked | one compare |
+| a filter, of a declaration on its key | two texts walked | one compare, once the first was read |
 | a watch, of a declaration on its key | two texts walked, as it is heard and as it is handed | one compare, as it is heard |
 | the session's own subscribers, of a filter's key | two texts walked for each | one compare for each |
 | any of them, of another key | two texts walked | two texts walked |
@@ -134,11 +134,12 @@ nothing. A declaration that goes between two calls moves none of the others.
 A filter's verdict is written again as any hold lets go of the session with something moved, and it holds two halves: the
 session's own entities and the peers'. A peer's declaration moves the second alone, and both were read. The first is the
 verdict's own word now, where nothing else moved since it was written. Where it did, the session's own subscribers are walked
-once for the two answers read of them, what a publisher's filter lets through and whether a write is wanted here.
+once for the two answers read of them, what a publisher's filter lets through and whether a write is wanted here. A build
+that delivers nothing to its own entities keeps no first half, and none of this.
 
 A listener is told by the peers' answer before the session's own entities are walked, since the row keeps the one for the
 verdict that asks it next.
 
 What goes with the three: the count of the declarations a catch-up told, the plane and the row a held event kept, and
 the walk of a peer's declarations that lent the arena's key of each (`iter_declared_held`, three bodies). Memory: a
-filter's row keeps three marks of its key and a held event a mark for each watch.
+filter's row keeps one mark of its key and a held event a mark for each watch.
