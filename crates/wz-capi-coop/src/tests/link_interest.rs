@@ -1090,7 +1090,7 @@ mod searches {
     }
 
     /// Read `engine` until `done`, fewer than [`READS`] of the reads awake: one whose wait spent its
-    /// bound gives the turn to the other threads, as the world's sleep moves its clock alone.
+    /// bound of the world's clock sleeps on the checker's too, so the other threads have that time.
     fn reads_until(sim: &Sim, engine: &IpEngine, what: &str, done: impl Fn() -> bool) {
         let mut awake = 0;
         while !done() {
@@ -1100,7 +1100,7 @@ mod searches {
                 awake += 1;
                 assert!(awake < READS, "{what}");
             } else {
-                wz_host_sync::yield_now();
+                wz_host_sync::sleep_us(1);
             }
         }
     }

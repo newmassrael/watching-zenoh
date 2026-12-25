@@ -29,7 +29,7 @@ fn quiet() -> wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback> {
 /// so its own let go takes none. Turned red by a let go that reads no tell (`SendTell` left out of
 /// `SendHeld`), or a read that leaves none (`Session::try_send_for_read`); a read that waits for
 /// the lock never returns, its holder being the test's own thread.
-#[cfg(all(feature = "std", wz_owes_answers))]
+#[cfg(all(feature = "std", not(wz_in_place)))]
 #[test]
 fn a_read_that_finds_the_send_lock_held_is_told_by_its_holder_as_it_lets_go() {
     let router = Router::start(CatchAll::None);
