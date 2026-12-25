@@ -112,7 +112,6 @@ impl Drop for Wake {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::thread;
 
     use super::*;
 
@@ -152,16 +151,11 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
-    /// Without the wake the wait would outlast the test.
     #[test]
-    fn a_wait_ends_by_the_cancel_and_not_by_its_time() {
+    fn a_wait_says_whether_the_run_is_cancelled() {
         let cancel = Cancel::default();
-        let waiting = {
-            let cancel = cancel.clone();
-            thread::spawn(move || cancel.wait(Duration::from_secs(86_400)))
-        };
+        assert!(!cancel.wait(Duration::ZERO));
         cancel.cancel();
-        assert!(waiting.join().expect("the waiter"));
-        assert!(!Cancel::default().wait(Duration::ZERO));
+        assert!(cancel.wait(Duration::MAX), "a cancelled run waits no time");
     }
 }

@@ -450,10 +450,8 @@ fn closed_by(error: &io::Error) -> Closed {
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, TcpListener};
-    use std::sync::mpsc::{self, Receiver, TryRecvError};
+    use std::sync::mpsc::{self, Receiver};
     use std::sync::Mutex;
-
-    use wz_host_test_support::stall::until;
 
     use super::*;
     use crate::clock::WallClock;
@@ -473,15 +471,6 @@ mod tests {
         framing: Framing,
         tap: Option<LinkTap>,
     ) -> (StreamLink, Receiver<Heard>, TcpStream) {
-        cancellable(framing, tap, &Cancel::default())
-    }
-
-    /// [`linked_tapped`], whose run `cancel` cancels.
-    fn cancellable(
-        framing: Framing,
-        tap: Option<LinkTap>,
-        cancel: &Cancel,
-    ) -> (StreamLink, Receiver<Heard>, TcpStream) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
         let lower = TcpStream::connect(listener.local_addr().expect("the listener's address"))
             .expect("dial loopback");
@@ -489,8 +478,9 @@ mod tests {
         peer.set_read_timeout(Some(WAIT)).expect("read timeout");
         let (events, arrivals) = mpsc::channel();
         let clock = Arc::new(WallClock::starting_now());
+        let cancel = Cancel::default();
         let link =
-            StreamLink::over(lower, framing, clock, 3, events, tap, cancel).expect("the link");
+            StreamLink::over(lower, framing, clock, 3, events, tap, &cancel).expect("the link");
         (link, arrivals, peer)
     }
 
@@ -722,92 +712,6 @@ mod tests {
             self.0.lock().unwrap().push((direction, at));
             Ok(())
         }
-    }
-
-    /// A tap that keeps nothing.
-    struct Full;
-
-    impl Tap for Full {
-        fn octets(
-            &self,
-            _link: &TappedLink,
-            _direction: Direction,
-            _at: Duration,
-            _octets: &[u8],
-        ) -> io::Result<()> {
-            Err(io::Error::new(io::ErrorKind::StorageFull, "full"))
-        }
-    }
-
-    #[test]
-    fn a_tap_that_refuses_octets_is_heard_and_the_link_goes_on() {
-        let tap = LinkTap {
-            tap: Arc::new(Full),
-            port: "link".to_string(),
-            interface: None,
-        };
-        let (mut link, arrivals, mut peer) = linked_tapped(Framing::Batch, Some(tap));
-        let message = batch(&[1]);
-        assert_eq!(link.write(&message, None), Ok(0..=0));
-        let mut written = vec![0u8; message.len()];
-        peer.read_exact(&mut written).expect("the write");
-        assert_eq!(written, message);
-        assert_eq!(
-            arrivals.recv_timeout(WAIT),
-            Ok(Heard::Untapped(
-                3,
-                HostError {
-                    kind: io::ErrorKind::StorageFull,
-                    text: "full".to_string(),
-                }
-            ))
-        );
-    }
-
-    /// The gap outlasts the test, and the peer never reads: only the cancel ends the write.
-    #[test]
-    fn a_cancel_ends_a_split_that_waits_and_closes_the_link() {
-        let cancel = Cancel::default();
-        let (mut link, _arrivals, mut peer) = cancellable(Framing::Batch, None, &cancel);
-        let message = batch(&[1, 2, 3]);
-        let split = Split {
-            first_octets: 2,
-            gap: Duration::from_secs(86_400),
-        };
-        let writer = thread::spawn(move || link.write(&message, Some(split)));
-        let mut first = [0u8; 2];
-        peer.read_exact(&mut first).expect("the first write");
-        cancel.cancel();
-        let written = writer.join().expect("the writer");
-        assert_eq!(written, Err(WriteRefused::Cancelled));
-        let mut rest = Vec::new();
-        peer.read_to_end(&mut rest).expect("the end of the stream");
-        assert_eq!(rest, []);
-    }
-
-    /// The peer sends the first octet of a length and no more, and stays: the reader has read the
-    /// octet and asks for the next, and only the cancel ends that read.
-    #[test]
-    fn a_cancel_ends_a_read_that_waits_inside_a_message() {
-        let cancel = Cancel::default();
-        let kept = Arc::new(Kept::default());
-        let tap = LinkTap {
-            tap: Arc::clone(&kept) as Arc<dyn Tap>,
-            port: "link".to_string(),
-            interface: None,
-        };
-        let (_link, arrivals, mut peer) = cancellable(Framing::Batch, Some(tap), &cancel);
-        peer.write_all(&[3]).expect("the first octet of a length");
-        until("the read of the first octet", || {
-            !kept.0.lock().unwrap().is_empty()
-        });
-        assert_eq!(arrivals.try_recv(), Err(TryRecvError::Empty));
-        cancel.cancel();
-        let ended = until("the end of the read", || arrivals.try_recv().ok());
-        let Heard::Link(Arrival { event, .. }) = ended else {
-            panic!("{ended:?} is no arrival");
-        };
-        assert!(matches!(event, LinkEvent::Closed { .. }), "{event:?}");
     }
 
     /// A writer that takes `takes` octets, then answers as `then` says.

@@ -4932,9 +4932,9 @@ name = "wz-conformance-run"
 version = "0.1.0"
 dependencies = [
  "sce-rust-runtime",
- "socket2",
  "wz-conformance-lt",
  "wz-conformance-suite",
+ "wz-host-test-support",
 ]
 
 [[package]]

@@ -761,8 +761,6 @@ mod tests {
     use std::sync::Mutex;
 
     use sce_rust_runtime::json::Value;
-    use socket2::SockRef;
-    use wz_host_test_support::stall::until;
 
     use super::*;
     use crate::clock::WallClock;
@@ -841,18 +839,6 @@ mod tests {
             first,
             last,
         })
-    }
-
-    /// Everything `peer` was sent, once the lower tester has shut the link.
-    fn sent_until_shut(mut peer: TcpStream) -> Vec<u8> {
-        peer.set_nonblocking(true).expect("a stream that is asked");
-        let mut sent = Vec::new();
-        until("the link's end", || match peer.read_to_end(&mut sent) {
-            Ok(_) => true,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
-            Err(error) => panic!("the link ended by {error}"),
-        });
-        sent
     }
 
     fn listener() -> TcpListener {
@@ -1350,49 +1336,6 @@ mod tests {
         );
     }
 
-    /// A tap that keeps nothing.
-    struct Full;
-
-    impl Tap for Full {
-        fn octets(
-            &self,
-            _link: &TappedLink,
-            _direction: Direction,
-            _at: Duration,
-            _octets: &[u8],
-        ) -> io::Result<()> {
-            Err(io::Error::new(io::ErrorKind::StorageFull, "full"))
-        }
-    }
-
-    /// The run asks for nothing after the send, so only the adapter's end hears the refusal.
-    #[test]
-    fn a_tap_that_refuses_the_last_octets_is_a_fault_once_the_adapter_is_gone() {
-        let implementation = listener();
-        let mut adapter = LiveAdapter::new(Environment {
-            tap: Some(Arc::new(Full)),
-            ..on(WallClock::starting_now())
-        });
-        let end = LinkEnd::Dial {
-            to: implementation.local_addr().unwrap(),
-            from: None,
-        };
-        adapter.link("link", end, BATCH, None).expect("the link");
-        adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
-        let faults = adapter.faults();
-        drop(adapter);
-        assert_eq!(
-            *faults.lock().unwrap(),
-            [Fault::Untapped {
-                port: "link".to_string(),
-                error: HostError {
-                    kind: io::ErrorKind::StorageFull,
-                    text: "full".to_string(),
-                },
-            }]
-        );
-    }
-
     #[test]
     fn a_send_that_is_not_carried_crosses_as_no_octets() {
         let mut adapter = live();
@@ -1405,39 +1348,6 @@ mod tests {
                 octets: None,
             }]
         );
-    }
-
-    #[test]
-    fn an_upper_tester_that_does_not_listen_is_told_from_a_link() {
-        // Bound and not listening, so the address refuses a dial for as long as it is held.
-        let held = Socket::new(Domain::IPV4, Type::STREAM, None).expect("a socket");
-        held.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into())
-            .expect("bind loopback");
-        let gone = held.local_addr().unwrap().as_socket().unwrap();
-        let mut adapter = live();
-        let refused = adapter
-            .dial_tmp("ut", gone, "TmpUpper", 8)
-            .expect_err("nothing listens");
-        assert_eq!(refused.what, Opening::UpperTester);
-        assert!(
-            matches!(refused.why, Unmade::Undialled { to, from: None, .. } if to == gone),
-            "{refused:?}"
-        );
-        assert!(adapter.slots.is_empty());
-    }
-
-    #[test]
-    fn the_channel_to_the_upper_tester_is_dialled() {
-        let channel = listener();
-        let to = channel.local_addr().unwrap();
-        let mut adapter = live();
-        adapter
-            .dial_tmp("ut", to, "TmpUpper", 8)
-            .expect("the channel");
-        let (peer, _) = channel.accept().expect("the dial");
-        adapter.send("ut", &octets("TmpLower", &[0xa1]), 0);
-        drop(adapter);
-        assert_eq!(sent_until_shut(peer), [0, 0, 0, 1, 0xa1]);
     }
 
     /// The clock moves a second each time it is read, and the host's does not decide.
@@ -1481,90 +1391,6 @@ mod tests {
             Ok(false)
         });
         assert!(matches!(undone, Err(Undone::Cancelled)), "{undone:?}");
-    }
-
-    /// The tick outlasts the test, so only the cancel ends the wait; and the other end of the
-    /// link neither reads nor closes, so only the cancel ends the link's reading.
-    #[test]
-    fn a_cancel_ends_the_wait_for_an_input_and_what_follows_it() {
-        let implementation = listener();
-        let environment =
-            Environment::on(WallClock::starting_now(), Duration::from_secs(86_400), WAIT);
-        let cancel = environment.cancel.clone();
-        let mut adapter = LiveAdapter::new(environment);
-        let end = LinkEnd::Dial {
-            to: implementation.local_addr().unwrap(),
-            from: None,
-        };
-        adapter.link("link", end, BATCH, None).expect("the link");
-        adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
-        let (peer, _) = implementation.accept().expect("the dial");
-        let waiting = thread::spawn(move || (adapter.next_input(), adapter));
-        cancel.cancel();
-        let (answered, mut adapter) = waiting.join().expect("the run");
-        assert_eq!(answered, None);
-        assert!(adapter.take_inputs_due(Instant::MAX).is_empty());
-        adapter.send("link", &octets(BATCH, &batch(&[2])), 0);
-
-        assert_eq!(
-            sent_until_shut(peer),
-            batch(&[1]),
-            "nothing is sent after the cancel"
-        );
-        assert_eq!(adapter.crossings().lock().unwrap().len(), 1);
-        let faults = adapter.faults();
-        drop(adapter);
-        assert_eq!(*faults.lock().unwrap(), []);
-    }
-
-    /// The message is far larger than what the two sockets hold, and the upper tester takes one
-    /// octet of it: the run is in the write, and only the cancel ends it.
-    #[test]
-    fn a_cancel_ends_a_write_that_waits_for_the_other_end() {
-        const HELD: usize = 16 * 1024;
-        const MAX: u32 = 1 << 20;
-        let upper = listener();
-        // The accepted socket has the listener's bound.
-        SockRef::from(&upper)
-            .set_recv_buffer_size(HELD)
-            .expect("a bound on what waits to be read");
-        let lower = TcpStream::connect(upper.local_addr().unwrap()).expect("the dial");
-        SockRef::from(&lower)
-            .set_send_buffer_size(HELD)
-            .expect("a bound on what waits to be sent");
-        let (mut peer, _) = upper.accept().expect("the dial");
-
-        let kept = Kept::default();
-        let environment = Environment {
-            tap: Some(Arc::new(kept.clone())),
-            ..on(WallClock::starting_now())
-        };
-        let cancel = environment.cancel.clone();
-        let mut adapter = LiveAdapter::new(environment);
-        adapter
-            .tmp("ut", lower, "TmpUpper", MAX)
-            .expect("the channel");
-        let message = vec![0x5a; MAX as usize];
-        let mut frame = MAX.to_be_bytes().to_vec();
-        frame.extend_from_slice(&message);
-        let sending = thread::spawn(move || {
-            adapter.send("ut", &octets("TmpLower", &message), 0);
-            adapter
-        });
-        let mut sent = vec![0u8];
-        peer.read_exact(&mut sent).expect("the write has begun");
-        cancel.cancel();
-        until("the end of the send", || sending.is_finished());
-        let adapter = sending.join().expect("the run");
-
-        assert_eq!(adapter.next_input(), None);
-        assert_eq!(*adapter.faults().lock().unwrap(), []);
-        sent.extend(sent_until_shut(peer));
-        assert!(sent.len() < frame.len(), "all {} octets left", sent.len());
-        assert!(frame.starts_with(&sent));
-        let kept = kept.0.lock().unwrap();
-        let told: Vec<_> = kept.iter().map(|(_, to, _, octets)| (to, octets)).collect();
-        assert_eq!(told, [(&Direction::ToImplementation, &sent)]);
     }
 
     #[test]

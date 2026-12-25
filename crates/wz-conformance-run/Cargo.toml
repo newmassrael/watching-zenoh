@@ -35,8 +35,19 @@ wz-conformance-lt = { path = "../wz-conformance-lt" }
 wz-conformance-suite = { path = "../wz-conformance-suite" }
 
 [dev-dependencies]
-# An address that refuses a dial for as long as a test holds it: a socket bound and not listening.
-socket2 = "0.6"
+# The one wait of a test whose subject is the host, and an address that refuses a dial.
+wz-host-test-support = { path = "../wz-host-test-support" }
+
+# The tests that run a test case and reach nothing of the host, and those whose subject is the host
+# itself, each as one executable named after the crate: a run of several packages prints a test by
+# its executable's name alone (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_conformance_run_it"
+path = "tests/it/main.rs"
+
+[[test]]
+name = "wz_conformance_run_system"
+path = "tests/system/main.rs"
 
 [lints]
 workspace = true
