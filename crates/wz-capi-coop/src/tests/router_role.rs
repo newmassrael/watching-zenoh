@@ -2296,7 +2296,7 @@ mod routed_queries {
             let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
             let slot = kept.clone();
             let session = EngineHold::downgrade(hub.holder());
-            let answering = session.clone();
+            let answering = EngineHold::downgrade(hub.holder());
             hub.declare_entity_on_wire(
                 ASKED,
                 WireKey::literal(),
