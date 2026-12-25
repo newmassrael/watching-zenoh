@@ -572,8 +572,11 @@ text read with no build:
   test. One that was made clean and is still there makes room for none. A crate made later starts at
   none.
 - **Benches**, by their directory: a file below a `benches/` of its crate measures the clock, which
-  is no source of it; any other is. One that needs a private item stands in a `benches/` among the
-  crate's unit tests, asked for by name (`#[ignore]`). That a bench judges no time is
+  is no source of it, and what threads cost each other, which is none where the bench judges nothing
+  (no assertion, no panic of its own, no exit): what threads come to depends on how the host schedules
+  them. On one thread it may assert that it measured what it names. Any other source is one. A bench
+  that needs a private item stands in a `benches/` among the crate's unit tests, asked for by name
+  (`#[ignore]`). That a bench judges no time, sleeps nowhere and bounds no wait is
   `host_test_rule_gate`'s to hold.
 - **Findings**: beside those, a population of zero modules in either tree (the gate lost its
   subject) and a named commit this clone does not have. A lane names none: it reads the tree, and

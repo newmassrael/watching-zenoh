@@ -216,11 +216,19 @@ if [[ -z "$bx_bin" ]]; then
     echo "land: no bx on PATH or at ~/.local/bin/bx; the landing queue is reached through it" >&2
     exit 2
 fi
+# say_main_forms: what is known of main's forms, by the copy of the program that wrote it
+# (`postsubmit_forms.COPY`), which no session moves to another commit; by this tree's before a turn made one.
+say_main_forms() {
+    local copy
+    copy="$(git rev-parse --path-format=absolute --git-common-dir)/../.claude/worktrees/postsubmit-forms"
+    [[ -f "$copy/scripts/lib/postsubmit_forms.py" ]] || copy="$repo_root"
+    python3 -I -B "$copy/scripts/lib/postsubmit_forms.py" --show
+}
 if [[ $status -eq 1 ]]; then
     "$bx_bin" --land-queue
     status_rc=0
     python3 -I -B scripts/lib/queue_forms.py --show || status_rc=$?
-    python3 -I -B scripts/lib/postsubmit_forms.py --show || status_rc=$?
+    say_main_forms || status_rc=$?
     exit "$status_rc"
 fi
 if [[ -n "$wait_item" && ( ${#ledger_args[@]} -gt 0 || ${#after_args[@]} -gt 0 || -n "$commit_arg" || $ledger_only -eq 1 ) ]]; then
@@ -635,7 +643,7 @@ echo "LAND_ITEM=$id"
 echo "land: submitted as item $seq; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
 python3 -I -B scripts/lib/queue_forms.py --start \
     || echo "land: the compile of the queue's tip was not started (above); the item is submitted all the same" >&2
-python3 -I -B scripts/lib/postsubmit_forms.py --show \
+say_main_forms \
     || echo "land: what is known of main's forms could not be read (above); the item is submitted all the same" >&2
 python3 -I -B scripts/lib/postsubmit_forms.py --start \
     || echo "land: the compile of main's forms was not started (above); the item is submitted all the same" >&2

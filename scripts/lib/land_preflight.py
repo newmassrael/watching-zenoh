@@ -1650,6 +1650,14 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # Red when a submission says nothing of main's forms, or starts none.
         expect("land.sh: a submission says what is known of main's forms and starts their compile",
                (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--start"])
+        # Red when what is known is asked of the folder, which a session may be moving, where the tier has its own copy.
+        copied = root.joinpath(".claude", "worktrees", "postsubmit-forms", "scripts", "lib", "postsubmit_forms.py")
+        copied.parent.mkdir(parents=True)
+        copied.write_text("import sys\nprint('the copy was asked', *sys.argv[1:])\n", encoding="utf-8")
+        rc, said, _, _ = land(own, "--status")
+        expect("land.sh: what is known of main's forms is asked of the tier's own copy",
+               "the copy was asked --show" in said, (rc, said))
+        shutil.rmtree(root / ".claude")
         # The preflight asked is main's. Red when the folder's own answers, or stands in for one main's tip
         # does not hold or cannot run.
         git(root, "reset", "-q", "--hard", own)
