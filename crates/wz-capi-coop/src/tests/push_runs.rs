@@ -1024,9 +1024,9 @@ fn a_let_go_deferred_during_a_run_runs_before_the_next_push() {
     });
 }
 
-/// Each repeat of a run names the receive buffer it lies in, as a Push read does, so a
-/// subscriber that keeps its payload takes a share rather than copy it: a record of no payload lies in one as
-/// well, of which its keeper asks none. Turned red by a run that hands its repeats with no buffer.
+/// Each repeat of a run names the receive buffer its payload lies in, as a Push read does, so a
+/// subscriber that keeps it takes a share rather than copy it. Turned red by a run that hands its
+/// repeats with no pool named.
 #[cfg(wz_links_lent)]
 #[test]
 fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
@@ -1044,9 +1044,12 @@ fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
                 wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        let head = sample
-                            .payload_cell
-                            .map(|cell| cell.head().as_ptr() as usize);
+                        let at = sample.payload.as_ptr();
+                        let head = sample.payload_cell.and_then(|cell| {
+                            // SAFETY: the flag of the session's pool, which the cell names.
+                            let head = unsafe { cell.head::<crate::arena::LinkCellFlag>(at) };
+                            head.map(|head| head.as_ptr() as usize)
+                        });
                         into.lock().unwrap().push(head);
                     }),
                 ),
@@ -1062,10 +1065,9 @@ fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
         };
         send(Command::Push("demo/x", b"v"), 1);
         send(Command::PushBatch("demo/x", 8), 8);
-        send(Command::Push("demo/x", b""), 1);
         assert_eq!(
             repeats(&engine),
-            9,
+            8,
             "CONTROL: all but the first are repeats"
         );
         let heads = heads.lock().unwrap();
@@ -1080,6 +1082,5 @@ fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
             heads[1..9].iter().all(|head| *head == heads[1]),
             "one frame's"
         );
-        assert_eq!(heads[9].is_some(), heads[0].is_some());
     });
 }

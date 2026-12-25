@@ -160,7 +160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // share of that buffer.
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = self.rx_shares.cell_of(sample.payload);
+            sample.payload_cell = self.rx_shares.cell();
         }
         #[cfg(feature = "stamp-received")]
         if !self.stamp_received(sample, &mut stamp) {
@@ -372,7 +372,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = self.rx_shares.cell_of(sample.payload);
+            sample.payload_cell = self.rx_shares.cell();
         }
         // As the hand with the session held stamps it, before any subscriber is handed it.
         #[cfg(feature = "stamp-received")]
