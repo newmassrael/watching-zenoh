@@ -3145,8 +3145,25 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// entity said: read off the levels the row's facts word keeps ([`FilterFacts::levels`]).
     #[cfg(feature = "alloc")]
     pub fn plain_params(&self) -> Option<crate::publish_options::PlainPutParams> {
+        self.plain_params_by(None)
+    }
+
+    /// The facts a write that states the levels `own` is sent the plain way from: plain where the
+    /// entity's writes are, and sent by those levels, or by the entity's ([`Self::plain_params`])
+    /// where it states none.
+    #[cfg(feature = "alloc")]
+    pub fn plain_params_by(
+        &self,
+        own: Option<QosLevels>,
+    ) -> Option<crate::publish_options::PlainPutParams> {
         self.plain.get()?;
-        self.words.facts.levels().plain_params()
+        let word = || {
+            self.words
+                .facts
+                .word()
+                .load(core::sync::atomic::Ordering::Relaxed)
+        };
+        QosLevels::plain_params_in(own.map_or_else(word, QosLevels::to_bits))
     }
 
     /// Whether the session's own entities count.
@@ -4625,18 +4642,20 @@ pub enum ReplyAdmitted<C> {
     Dropped,
 }
 
-/// The request id the get `handle` names carries on every leg: the handle's word, never zero. A
+/// The request id the get `handle` names carries on every leg: the handle's word with its
+/// generation just above the row ([`crate::wire_id::request_id_of_word`]), never zero. A
 /// row held again is taken at another generation, so the id of the get it held before names no
 /// get; an id is held again only once its row's generation wraps.
 pub fn request_of(handle: PendingGetHandle) -> RequestId {
-    handle.to_bits().get()
+    crate::wire_id::request_id_of_word(handle.to_bits().get())
 }
 
 /// The get whose legs carry `request`, read off the id with no look at the tables: [`request_of`]
 /// read back, `None` for an id no handle makes. Whether that get stands, and is a query's, is its
 /// row's to say (`SessionTables::admit_reply`, [`SessionTables::pending_get`]).
 pub fn get_of_request(request: RequestId) -> Option<PendingGetHandle> {
-    PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)
+    let word = crate::wire_id::request_word(request);
+    PendingGetHandle::from_bits(core::num::NonZeroU32::new(word)?)
 }
 
 /// What a get is begun with ([`SessionTables::begin_get`]): each field a column of the row it

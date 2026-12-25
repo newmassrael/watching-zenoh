@@ -604,10 +604,11 @@ fn a_gets_leg_carries_the_id_of_its_row() {
         assert_eq!(issued, Ok(1));
         sim.reads_until(&engine, "the second get to end", || ended(&second));
         // The first get takes the table's first row at its first generation, the second the same
-        // row at the next: the handle's word, its index in the low half and its generation above.
+        // row at the next: the index in the low byte and the generation just above, two bytes on
+        // the wire.
         assert_eq!(
             router.seen(|s| s.request_ids.clone()),
-            vec![1, (1 << 16) | 1]
+            vec![1, (1 << 8) | 1]
         );
     });
 }
@@ -1481,6 +1482,7 @@ fn a_get_under_a_token_ended_by_its_answer_leaves_the_token_its_later_gets_alone
 #[test]
 fn a_cancel_told_again_ends_no_later_get_of_the_same_row() {
     use wz_capi_port::cancellation::{FanCanceller, FanKey};
+    use wz_session_core::wire_id::request_word;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim, sim.config(), Command::Silence);
@@ -1488,28 +1490,32 @@ fn a_cancel_told_again_ends_no_later_get_of_the_same_row() {
         let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), under(&token));
         assert_eq!(issued, Ok(1));
         sim.rest(&engine);
-        let first_rid = router
-            .seen(|s| s.request_ids.last().copied())
-            .expect("the first get's query");
+        let first_word = request_word(
+            router
+                .seen(|s| s.request_ids.last().copied())
+                .expect("the first get's query"),
+        );
         token.cancel();
         token.cancel();
         assert!(ended(&first), "the first cancel ended the get");
         let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(issued, Ok(1));
         sim.rest(&engine);
-        let later_rid = router
-            .seen(|s| s.request_ids.last().copied())
-            .expect("the later get's query");
+        let later_word = request_word(
+            router
+                .seen(|s| s.request_ids.last().copied())
+                .expect("the later get's query"),
+        );
         assert_eq!(
-            (later_rid & 0xffff, later_rid >> 16),
-            (first_rid & 0xffff, (first_rid >> 16) + 1),
+            (later_word & 0xffff, later_word >> 16),
+            (first_word & 0xffff, (first_word >> 16) + 1),
             "CONTROL: the later get took the first's row at its next generation"
         );
         let canceller: &dyn FanCanceller = &*engine;
-        canceller.cancel_fan(FanKey::of_row(u64::from(first_rid)));
-        canceller.cancel_fan(FanKey::of_row(u64::from(first_rid)));
+        canceller.cancel_fan(FanKey::of_row(u64::from(first_word)));
+        canceller.cancel_fan(FanKey::of_row(u64::from(first_word)));
         assert!(!ended(&later), "the later get of the same row stands");
-        canceller.cancel_fan(FanKey::of_row(u64::from(later_rid)));
+        canceller.cancel_fan(FanKey::of_row(u64::from(later_word)));
         assert!(ended(&later), "its own row word ends it");
         assert!(later.lock().unwrap().replies.is_empty());
     });
