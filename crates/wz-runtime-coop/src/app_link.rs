@@ -6139,7 +6139,7 @@ mod tests {
             check(|| {
                 let (_script, transport) = transport();
                 let waits = AppWaits::new(transport.clone());
-                let socket =
+                let mut socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
                 let on = [LinkWait::input(
                     socket.input_wait().expect("a wait for the owner"),
@@ -6300,7 +6300,7 @@ mod tests {
                 use crate::session_drive::SessionWake;
                 let (_script, transport) = transport();
                 let waits = AppWaits::new(transport.clone());
-                let socket =
+                let mut socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
                 // The open's answer marks the link until a read finds it empty.
                 let unread = socket.try_recv(&mut [0u8; 8]);
