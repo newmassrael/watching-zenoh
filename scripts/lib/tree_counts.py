@@ -10,7 +10,9 @@ names, and a part is kept (`Kept`) by the content of those files and by the sour
 every module of scripts/lib it imports. A part that read a file it did not name is kept by that file too.
 
 This module holds what the counting modules share and nothing that compares, so what a kept part is named
-by does not move with the comparison. Its arms are in the selftest of `held_counts.py`.
+by does not move with the comparison.
+
+    tree_counts.py --selftest
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import collections
 import hashlib
 import json
 import sys
+import tempfile
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -140,3 +143,79 @@ class Kept:
             reads = more
         self._write(self._at(tree, part, reads), {"counts": counts})
         return counts
+
+
+# -- selftest -----------------------------------------------------------------------------------------------
+
+
+def selftest() -> int:
+    import git_tree
+
+    ended: list[bool] = []
+
+    def expect(what: str, got: object, want: object) -> None:
+        ended.append(got == want)
+        if got != want:
+            print(f"tree-counts selftest FAIL: {what}: got {got!r}, want {want!r}")
+
+    def counts(**held: dict[str, int]) -> Counts:
+        return {f"g/{name}": (of, "write fewer") for name, of in held.items()}
+
+    expect("the counts of the parts are the whole's", merged([counts(a={"x": 1}), counts(a={"x": 1, "y": 1}, b={})]),
+           counts(a={"x": 2, "y": 1}, b={}))
+    # The store is this selftest's own.
+    with tempfile.TemporaryDirectory(prefix="tree-counts-") as scratch:
+        def lines(files: dict[str, str], keep: Callable, reads: tuple[str, ...] = ("d", "one"),
+                  asks: tuple[str, ...] = ("d/a", "one")) -> Counts:
+            tree = git_tree.MemoryTree(files)
+            return keep(tree, "p", reads, lambda: counts(a={p: len((tree.text(p) or "").split()) for p in asks}))
+
+        def again(files: dict[str, str], module: str = "tree_counts", **more: tuple[str, ...]) -> tuple[Counts, int]:
+            keep = Kept(Path(scratch), module)
+            return lines(files, keep, **more), keep.made
+
+        had = {"d/a": "1 2", "one": "1", "d.b": "1"}
+        want = counts(a={"d/a": 2, "one": 1})
+        expect("a part is counted", again(had), (want, 1))
+        expect("and told again", again(had), (want, 0))
+        # Red when a part is named by the whole tree, and so counted again for a file it does not read.
+        expect("whatever else moved", again({**had, "d.b": "2", "e": "1"}), (want, 0))
+        # Red when a part is told of files that are not those it was counted of.
+        expect("one of its files moved", again({**had, "d/a": "1"}), (counts(a={"d/a": 1, "one": 1}), 1))
+        expect("one was added", again({**had, "d/b": "1"})[1], 1)
+        expect("one is gone", again({"d/a": "1 2"}), (counts(a={"d/a": 2, "one": 0}), 1))
+        expect("another module's is its own", again(had, "git_tree"), (want, 1))
+        # Red when a count that read a file the part does not name is told after that file moved.
+        beyond = {"reads": ("one",)}
+        expect("a part that reads more than it names is kept", (again(had, **beyond), again(had, **beyond)),
+               ((want, 1), (want, 0)))
+        moved = {**had, "d/a": "1"}
+        expect("by that file too", (again(moved, **beyond), again(moved, **beyond), again(had, **beyond)),
+               ((counts(a={"d/a": 1, "one": 1}), 1), (counts(a={"d/a": 1, "one": 1}), 0), (want, 0)))
+        # Red when what a pattern matched is taken for the content of files.
+        listing = Kept(Path(scratch), "tree_counts")
+        for files, n in ((had, 1), ({**had, "d/b": "1"}, 2)):
+            tree = git_tree.MemoryTree(files)
+            expect("a part that lists what it does not name is counted each time",
+                   listing(tree, "q", ("one",), lambda: counts(a={"d": len(tree.glob("d/*"))})), counts(a={"d": n}))
+        for bad in ("[1]", '{"counts": 1}', '{"reads": []}', "{"):
+            for kept in Path(scratch).glob("*.json"):
+                kept.write_text(bad, encoding="utf-8")
+            expect(f"the record {bad} is counted over", (again(had), again(had)), ((want, 1), (want, 0)))
+        expect("nothing is kept unasked", lines(had, anew), want)
+    print(f"tree-counts selftest: {ended.count(True)}/{len(ended)} arm(s) pass")
+    return 0 if all(ended) else 1
+
+
+def main(argv: list[str]) -> int:
+    if argv != ["--selftest"]:
+        print("usage: tree_counts.py --selftest", file=sys.stderr)
+        return 2
+    return selftest()
+
+
+if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
+    sys.exit(main(sys.argv[1:]))

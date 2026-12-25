@@ -58,7 +58,7 @@ from typing import Callable, Iterable
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tree_counts import NO_BASE, Counts, Kept, anew, merged, tallied  # noqa: E402
+from tree_counts import NO_BASE, Counts, Kept  # noqa: E402
 
 #: The modules here that count: each has `counted(tree, keep) -> Counts` (`tree_counts.py`), and raises
 #: where it cannot. The gates of tools/wz-verify that count are asked together (`rust_counts`).
@@ -450,48 +450,6 @@ def selftest() -> int:
     for name in MODULES:
         expect(f"{name} counts", callable(getattr(importlib.import_module(name), "counted", None)), True)
 
-    # A count made in parts and kept. The store is this selftest's own.
-    expect("the counts of the parts are the whole's", merged([counts(a={"x": 1}), counts(a={"x": 1, "y": 1}, b={})]),
-           counts(a={"x": 2, "y": 1}, b={}))
-    with tempfile.TemporaryDirectory(prefix="held-counts-") as scratch:
-        def lines(files: dict[str, str], keep: Callable, reads: tuple[str, ...] = ("d", "one"),
-                  asks: tuple[str, ...] = ("d/a", "one")) -> Counts:
-            tree = git_tree.MemoryTree(files)
-            return keep(tree, "p", reads, lambda: counts(a={p: len((tree.text(p) or "").split()) for p in asks}))
-
-        def again(files: dict[str, str], module: str = "tree_counts", **more: tuple[str, ...]) -> tuple[Counts, int]:
-            keep = Kept(Path(scratch), module)
-            return lines(files, keep, **more), keep.made
-
-        had = {"d/a": "1 2", "one": "1", "d.b": "1"}
-        want = counts(a={"d/a": 2, "one": 1})
-        expect("a part is counted", again(had), (want, 1))
-        expect("and told again", again(had), (want, 0))
-        # Red when a part is named by the whole tree, and so counted again for a file it does not read.
-        expect("whatever else moved", again({**had, "d.b": "2", "e": "1"}), (want, 0))
-        # Red when a part is told of files that are not those it was counted of.
-        expect("one of its files moved", again({**had, "d/a": "1"}), (counts(a={"d/a": 1, "one": 1}), 1))
-        expect("one was added", again({**had, "d/b": "1"})[1], 1)
-        expect("one is gone", again({"d/a": "1 2"}), (counts(a={"d/a": 2, "one": 0}), 1))
-        expect("another module's is its own", again(had, "git_tree"), (want, 1))
-        # Red when a count that read a file the part does not name is told after that file moved.
-        beyond = {"reads": ("one",)}
-        expect("a part that reads more than it names is kept", (again(had, **beyond), again(had, **beyond)),
-               ((want, 1), (want, 0)))
-        moved = {**had, "d/a": "1"}
-        expect("by that file too", (again(moved, **beyond), again(moved, **beyond), again(had, **beyond)),
-               ((counts(a={"d/a": 1, "one": 1}), 1), (counts(a={"d/a": 1, "one": 1}), 0), (want, 0)))
-        # Red when what a pattern matched is taken for the content of files.
-        listing = Kept(Path(scratch), "tree_counts")
-        for files, n in ((had, 1), ({**had, "d/b": "1"}, 2)):
-            tree = git_tree.MemoryTree(files)
-            expect("a part that lists what it does not name is counted each time",
-                   listing(tree, "q", ("one",), lambda: counts(a={"d": len(tree.glob("d/*"))})), counts(a={"d": n}))
-        for bad in ("[1]", '{"counts": 1}', '{"reads": []}', "{"):
-            for kept in Path(scratch).glob("*.json"):
-                kept.write_text(bad, encoding="utf-8")
-            expect(f"the record {bad} is counted over", (again(had), again(had)), ((want, 1), (want, 0)))
-        expect("nothing is kept unasked", lines(had, anew), want)
     # Red when a module's source, or one it imports, can move and its kept counts stay.
     from changed_gate_selftests import LIB_PREFIX, import_closure
 
