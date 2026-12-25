@@ -2782,6 +2782,8 @@ mod tests {
 
     /// A session of the cooperative engine opened by `z_open` from a config stating `entries`,
     /// with the batch this build's links hold, and the code the open answered.
+    // Its users are the refusals of what a build leaves off, and a build may leave none of it off.
+    #[allow(dead_code)]
     unsafe fn open_stating(entries: &[(&str, String)]) -> (ZResult, z_owned_session_t) {
         // SAFETY: the config is a local of this function's, handed on by move.
         unsafe { open_config_of(config_stating(entries)) }
@@ -2818,6 +2820,7 @@ mod tests {
     }
 
     /// The session `z_open` opens from `cfg`, and the code it answered.
+    #[allow(dead_code)] // As [`open_stating`]'s.
     unsafe fn open_config_of(cfg: z_owned_config_t) -> (ZResult, z_owned_session_t) {
         // SAFETY: the config is handed on by move.
         unsafe {
@@ -2828,6 +2831,7 @@ mod tests {
     }
 
     /// The session `open` opens from `cfg`, and the code it answered.
+    #[allow(dead_code)] // As [`open_stating`]'s.
     unsafe fn open_config_by(
         mut cfg: z_owned_config_t,
         open: impl FnOnce(*mut z_owned_session_t, *mut z_moved_config_t) -> ZResult,

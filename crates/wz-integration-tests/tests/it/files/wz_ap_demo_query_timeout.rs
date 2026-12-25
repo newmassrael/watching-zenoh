@@ -81,7 +81,8 @@ use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, emitted_query_rid, read_captured, wait_for_substring,
-    wz_e2e_silent_peer_binary, DemoRun, PortReservation, COOP_RUN, TOKIO_RUN,
+    wz_ap_demo_binary_with, wz_e2e_silent_peer_binary, DemoRun, PortReservation, COOP_RUN,
+    TOKIO_RUN,
 };
 
 /// The engine the initiator stands on, and how its line of a get's end names the get.
@@ -118,7 +119,7 @@ fn wz_ap_demo_query_timeout_fires_final_callback_on_the_coop_engine() {
 }
 
 fn times_out(engine: &Engine) {
-    let demo = (engine.run.demo)();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     assert_demo_binary_newer_than_sources(&demo);
     let silent_peer = wz_e2e_silent_peer_binary();
     let port_res = PortReservation::pick();

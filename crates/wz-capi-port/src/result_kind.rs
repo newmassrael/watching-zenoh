@@ -63,6 +63,8 @@ result_kinds! {
     NoTransport,
     /// The session could not be opened.
     OpenFailed,
+    /// The far end of a session's open answered with sizes past those it was offered.
+    OpenSizesRefused,
     /// What the call was to send was not sent.
     SendFailed,
     /// A peer sent a message the session did not expect.
@@ -185,6 +187,6 @@ mod tests {
                 "{kind:?} is listed twice"
             );
         }
-        assert_eq!(ResultKind::ALL.len(), 72);
+        assert_eq!(ResultKind::ALL.len(), 73);
     }
 }
