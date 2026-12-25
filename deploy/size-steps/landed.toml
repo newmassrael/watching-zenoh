@@ -2686,3 +2686,15 @@ change = "Ie2ef1a27da5bbfe560a565e4b923b0ba3aadddb9"
 [[landed]]
 step = "ODT-2"
 change = "Id27ffbd8b20f9d67ea068d6fc8e908727c8ab33b"
+
+[[landed]]
+step = "DRX-14-first"
+change = "I29cc80b6346cec58989d2284c3deb605dbe74092"
+
+[[landed]]
+step = "SAY-4"
+change = "I5ca609924c75f1a8c21c951da3b5d1ae7757ee12"
+
+[[landed]]
+step = "SAY-5"
+change = "I2f95baa4ae96c3ffb215e30e7ad17bdf79556499"

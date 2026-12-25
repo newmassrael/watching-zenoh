@@ -143,7 +143,7 @@ CONTRACT_TEXTS = (Path("crates/wz-capi-pico/tests/c/pico_app_transport.c"), Path
                   Path("crates/wz-app-frame/catalog/synthetic.json5"))
 SCHEMA = "wz-manual/1"
 LANGS = ("en", "ko")
-ARMS = {"multi": "multi-threaded", "single": "single-threaded"}
+ARMS = {"multi": capi_headers.MULTI_THREADED, "single": capi_headers.SINGLE_THREADED}
 ASSETS = ("style.css", "manual.js")
 PAGE_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 # The ids the generated pages take; a page of a directory may not take one. The revisions of the
@@ -257,7 +257,7 @@ class Header:
     path: Path
     page: str
     units: list[Unit]
-    text: str  # as a package holds it (capi_headers.shipped_text)
+    text: str  # each note's revision written in (capi_headers.numbered_text), its lines the file's
 
 
 def is_public(name: str) -> bool:
@@ -412,10 +412,12 @@ def lex(text: str) -> list[tuple]:
     return events
 
 
-def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str]]:
+def parse_header(text: str, shown: str, page: str, lines: list[int] | None = None) -> tuple[list[Unit], list[str]]:
     """The units of a header: its opening comment, its sections (a comment whose first line is a
     rule of '=' or '-'), its notes (a comment with no declaration under it) and its blocks of
-    declarations, each with the comment above it."""
+    declarations, each with the comment above it. 'lines' is the line of the file each line of
+    'text' is, where 'text' is not the whole file (capi_headers.arm_text): every line said is the
+    file's."""
     try:
         events = lex(text)
     except ValueError as err:
@@ -431,6 +433,9 @@ def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str
     guard_name: str | None = None
     banner_open = False
     used: dict[str, int] = {}
+
+    def at(line: int) -> int:
+        return line if lines is None else lines[line - 1]
 
     def uid(base: str) -> str:
         used[base] = used.get(base, 0) + 1
@@ -496,7 +501,7 @@ def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str
                 frames[-1].update(skip=False, feats=())
             elif verb == "endif":
                 if not frames:
-                    findings.append(f"{shown}:{event[1]}: an #endif with no #if")
+                    findings.append(f"{shown}:{at(event[1])}: an #endif with no #if")
                 else:
                     frames.pop()
             elif verb == "define" and not skipped():
@@ -555,6 +560,10 @@ def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str
     flush_pending()
     if frames:
         findings.append(f"{shown}: an #if that does not end")
+    for unit in units:
+        unit.line = at(unit.line)
+        for decl in unit.decls:
+            decl.line = at(decl.line)
     return units, findings
 
 
@@ -1026,12 +1035,14 @@ def reference_facts(root: Path) -> tuple[list[Header], dict | None, list[str]]:
             findings.append(f"{INCLUDE.as_posix()}/{shown}: missing")
             continue
         try:
-            # Line ends as a text read is given them, as the header was read before it was staged.
-            text = capi_headers.shipped_text(path, root).replace("\r\n", "\n")
+            # Line ends as a text read is given them, as the header was read before it was staged. The
+            # facts are of the library in either threading arm, so each unit holds the lines of both.
+            text = capi_headers.numbered_text(path, root).replace("\r\n", "\n")
+            both_arms, lines = capi_headers.arm_text(text, capi_headers.BOTH, f"{INCLUDE.as_posix()}/{shown}")
         except capi_headers.Unshippable as err:
-            findings.append(f"{INCLUDE.as_posix()}/{shown}: {err}")
+            findings.append(str(err))
             continue
-        units, more = parse_header(text, shown, page)
+        units, more = parse_header(both_arms, shown, page, lines)
         findings += [f"{INCLUDE.as_posix()}/{f}" for f in more]
         headers.append(Header(shown, path, page, units, text))
     try:
@@ -2818,6 +2829,25 @@ def selftest() -> int:
                 finally:
                     put(path, before)
 
+            armed = FIXTURE_A.replace(
+                "/* A handle, opaque.\n", "/* A handle, opaque.\n * @arm(multi-threaded)\n * Multi-threaded: m.\n"
+                " * @arm-end\n * @arm(single-threaded)\n * Single-threaded: s, by zp_spin.\n * @arm-end\n")
+            put(a_path, armed)
+            read = next(h for h in reference_facts(root)[0] if h.shown == "zext/a.h")
+            handle = next(u for u in read.units if u.uid == "zext_owned_thing_t")
+            under = armed.split("\n").index("  void *_handle; /* opaque */")
+            expect("a unit of the reference holds the lines of both threading arms, without their marks",
+                   handle.doc.startswith("A handle, opaque.\nMulti-threaded: m.\nSingle-threaded: s, by zp_spin.\n"),
+                   handle.doc)
+            expect("a line past a mark is the header's own", handle.line == under, (handle.line, under))
+            expect("a header with a block of each arm is no finding", reference_check(root)[1] == [],
+                   reference_check(root)[1])
+            put(a_path, armed.replace(" * @arm-end\n", "", 1))
+            found = reference_check(root)[1]
+            expect("a mark that is refused is one finding, and --check exits 1",
+                   len(found) == 1 and has(found, "zext/a.h:", "inside the one")
+                   and run(["--check"], root, sink, sink) == 1, found)
+            put(a_path, FIXTURE_A)
             expect("the clean fixture's reference says no word of the core's design",
                    not any("says" in f for f in reference_check(root)[1]), reference_check(root)[1])
             put(root / CONVENTIONS, "# Conventions\n\n### L2. Every handle has the full set of forms\n")

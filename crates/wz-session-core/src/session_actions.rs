@@ -2372,24 +2372,8 @@ impl<R: SessionRuntime> LinkState<R> {
     /// only ever the any-tier fallback, which is fail-closed rather than a
     /// guess.
     ///
-    /// Gated on the EXACT union of its sole caller, [`TxRoute::select_link`],
-    /// and not on `transport-multilink` alone. The field it reads and the setter
-    /// that writes it need only that feature, but this reader has one caller, and
-    /// a `transport-multilink`-only build with no data-send codec omits that
-    /// caller (see its own doc), which left this method dead under `-D warnings`
-    /// and reddened Layer C1ba's standalone clippy leg. The two move together.
-    #[cfg(all(
-        feature = "transport-multilink",
-        feature = "session-unicast",
-        any(
-            all(
-                not(feature = "tx-lend-only"),
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            wz_data_send
-        )
-    ))]
+    /// Built where [`SessionLinkActions::holds_link_as`], its caller in every such build, is.
+    #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
     pub(crate) fn reliability(&self) -> Option<crate::reliability::Reliability> {
         self.class.reliability().or_else(|| {
             self.tx.facts().kind().map(|kind| {
@@ -8295,6 +8279,51 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             !core::ptr::eq(p, target)
         });
         links.len()
+    }
+
+    /// Whether a link of the session carries the priorities and delivers with the reliability a
+    /// link to `locator` would: what upstream asks of the transport it holds to a node before it
+    /// opens another link to it (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `l.priorities == priorities`). The priorities are those `prio=` states, and the class what
+    /// `rel=` states, else what the scheme's link delivers with; a locator whose metadata does not
+    /// read states neither.
+    #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+    pub fn holds_link_as(&self, locator: &str) -> bool {
+        use crate::reliability::Reliability;
+        let view = crate::endpoint::read_endpoint(locator);
+        #[cfg(feature = "session-extqos")]
+        let stated = crate::extqos::qos_link_from_metadata(view.metadata)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        #[cfg(feature = "session-extqos")]
+        let class = stated.reliability;
+        let of_scheme = || {
+            if crate::link::LinkKind::scheme_is_reliable(view.scheme.as_str()) {
+                Reliability::Reliable
+            } else {
+                Reliability::BestEffort
+            }
+        };
+        #[cfg(feature = "session-extqos")]
+        let class = class.unwrap_or_else(of_scheme);
+        #[cfg(not(feature = "session-extqos"))]
+        let class = of_scheme();
+        let same = |link: &LinkState<R>| {
+            #[cfg(feature = "session-extqos")]
+            if link.class.band() != stated.priorities {
+                return false;
+            }
+            link.reliability() == Some(class)
+        };
+        let links = self
+            .links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if links.is_empty() {
+            return same(&self.link);
+        }
+        links.iter().any(|link| same(link))
     }
 
     /// Total links in the aggregation set (alive or not). `0` for a single-link
