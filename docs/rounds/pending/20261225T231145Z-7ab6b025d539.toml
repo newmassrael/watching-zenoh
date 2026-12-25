@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every test that starts an io_uring ring is run by the one lane that asks its machine for a ring. The wide leg of the runtime built them too and ran them on machines whose kernel refuses the call, where they failed as if the code had; it now names them and leaves them to that lane, and raises no limit for them. The verdict of the upstream suite names the tests that failed beside the count that fell below its row.
+'''
+changes = '''
+- scripts/lib/nondefault-tests-gate.sh: 31 ring tests handed to Layer C1br, the leg's provisioning deleted.
+- scripts/run-ci.sh: C1br builds TLS too, which the expiring link's witness is compiled under.
+- scripts/lib/z8_expectation_gate.py and its port: a file below its row is said with its failed tests.
+- scripts/lib/z8_upstream_suite.py: a row names its failed tests whole, and counts the ones left out.
+- docs/rounds/pending: the debt of an open the program turns, whose connect phase nothing bounds.
+'''
+verification = '''
+- Selftests of z8_expectation_gate and z8_upstream_suite: exit 0; the port's 8 tests and the retired script gate's 6 passed. In the fleet's sandbox io_uring_setup answers ENOSYS: C1br's selection run there without its probe failed each ring test on that and passed the ones that start none, so no ring test was seen green, the added TLS witness included. Clippy of wz-verify and of wz-runtime-tokio with runtime-tokio-uring,transport-link-tls: exit 0. 18 static gates: exit 0. The door's --tip on the branch merged with main: rc 0. The C1br lane and the wide leg were not run.
+'''
+carry = '''
+- A machine of the fleet has no ring, so C1br declines there and the hosted run alone runs these tests. Two tests of wz-verify are red on main: change_refuses_a_new_gate_no_lane_runs and discard_site_lint_allowed_list_is_well_formed (56 rows, 55 stated).
+'''

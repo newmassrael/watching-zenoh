@@ -1,0 +1,5 @@
+[[inventory_add]]
+id      = "debt-program-turned-open-has-no-connect-bound"
+status  = "active"
+reason  = '''OPEN (filed 2026-12-26; not a defect of the opens the runtime turns). An open the runtime turns ends its connect phase at the configured `connect/timeout_ms`: its start window holds the phase's deadline and answers a connect timeout. A session the PROGRAM turns, by its own steps or through a driver it holds, has no start window, so nothing reads that deadline and the connect phase lasts as long as the program keeps stepping. TARGET SHAPE, one state machine: the first step arms the connect phase's deadline on the session's clock, and each step reads it and answers the same failure the window answers; the window then reads that one deadline and keeps none of its own. PAY AFTER the tokio engine is removed. DONE WHEN a simulated-world test turns an open by hand against a peer that never answers, passes the bound, and reads the same failure the runtime-turned open gives.'''
+source  = "open-debt register"
