@@ -544,7 +544,7 @@
 "C1v :: wz-runtime-tokio|src/lib.rs|accept_loop::tests::under_a_fixed_cookie_a_flood_of_init_syns_is_bounded_by_the_pending_bound" = "wz-capi-coop's a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy holds it"
 "C1v :: wz-runtime-tokio|tests/ws_e2e.rs|a_named_ws_locator_resolves_on_both_the_dial_and_the_bind_half" = "wz-capi-coop tests::listen_names and wz-runtime-coop faces dial a host at each of its addresses"
 "C1v :: wz-runtime-tokio|tests/ws_e2e.rs|a_ws_link_disables_nagle_on_both_the_dial_and_the_accept_half" = "wz-runtime-posix system stream, nagle_is_off and an_accepted_connection_names_both_its_ends_and_has_nagle_off"
-"C1v :: wz-runtime-tokio|tests/ws_e2e.rs|an_unreachable_ws_name_fails_as_a_dial_not_as_an_unsupported_scheme" = "wz-capi-coop tests::listen_names, a_host_resolved_later_is_dialled_by_the_opens_retry"
+"C1v :: wz-runtime-tokio|tests/ws_e2e.rs|an_unreachable_ws_name_fails_as_a_dial_not_as_an_unsupported_scheme" = "wz-runtime-coop dial::tests, a_host_of_no_address_is_refused_as_not_taken"
 "C1v :: wz-runtime-tokio|tests/ws_e2e.rs|the_sequential_accept_seam_serves_two_ws_clients_from_one_bind" = "wz-runtime-coop ws_link::links, a_listener_leaves_a_connection_queued_while_its_table_is_full"
 "C1w :: wz-runtime-tokio|src/lib.rs|accept_loop::tests::a_held_face_carries_the_peer_zid_from_the_handshake" = "wz-capi-coop's a_message_names_the_node_at_the_far_end_of_its_link holds it"
 "C1w :: wz-runtime-tokio|src/lib.rs|accept_loop::tests::a_link_past_the_pending_bound_is_closed_unanswered_and_counted" = "wz-capi-coop's a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy holds it"
