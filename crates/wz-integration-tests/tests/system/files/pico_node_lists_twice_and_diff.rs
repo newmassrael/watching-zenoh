@@ -17,10 +17,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun, BASE_NETWORK};
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
-    zenoh_pico_shared_library,
+    zenoh_pico_shared_library, PicoLibraryForm,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
@@ -209,12 +210,24 @@ fn a_client_lists_the_peer_it_dialled_as_each_library_does() {
 
 /// A client that dialled a peer is no peer of it, as the header's word is, and no router: neither
 /// list of wz's names it, where zenoh-pico's body hands every node a peer's session holds as a
-/// peer. Turned red by a peers' list of every node that is no router.
+/// peer. Turned red by a peers' list of every node that is no router. The program listens on a port
+/// of a network of the test's own.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]
 fn a_peer_lists_no_client_that_dialled_it_on_wz_alone() {
+    if enter_network(
+        BASE_NETWORK,
+        &libtest_name!(a_peer_lists_no_client_that_dialled_it_on_wz_alone),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // Through the registered resolver, not a path join: Layer A4 reads a test's foreign class off
     // the resolver functions its call graph names.
     let reference = zenoh_pico_shared_library();
@@ -229,10 +242,7 @@ fn a_peer_lists_no_client_that_dialled_it_on_wz_alone() {
     let lists = |libdir: &Path, name: &str| {
         let probe = compiled(dir.path(), libdir, name, LISTENING);
         let run = Command::new(&probe)
-            .arg(format!(
-                "tcp/127.0.0.1:{}",
-                wz_host_test_support::free_port()
-            ))
+            .arg("tcp/127.0.0.1:7447")
             .env("LD_LIBRARY_PATH", libdir)
             .output_bounded()
             .unwrap_or_else(|why| panic!("cannot run {}: {why}", probe.display()));
