@@ -253,11 +253,13 @@ pub mod ws;
 // The Windows host's arithmetic, compiled where the tests run so that a Linux build checks it.
 #[cfg(any(windows, test))]
 mod windows_arith;
-// When a mark of a socket queues a packet on its port, compiled where the tests run as well.
-#[cfg(any(all(windows, feature = "alloc"), test))]
+// When a mark of a socket queues a packet on its port: the heap profile's, whose sockets keep
+// receives standing on a port. Compiled where the tests run as well.
+#[cfg(any(all(windows, feature = "alloc", not(feature = "session-slot")), test))]
 mod windows_marks;
-// Whether an overlapped call leaves a packet on its port, compiled where the tests run as well.
-#[cfg(any(all(windows, feature = "alloc"), test))]
+// Whether an overlapped call leaves a packet on its port, for the same sockets. Compiled where the
+// tests run as well.
+#[cfg(any(all(windows, feature = "alloc", not(feature = "session-slot")), test))]
 mod windows_packets;
 
 #[cfg(unix)]

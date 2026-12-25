@@ -1669,15 +1669,11 @@ mod tests {
             packed_id: u32::MAX,
             schema: Some(b"application/x-schema".repeat(3)),
         };
+        let source = SourceInfo::of_padded(&[0xCD; 16], u32::MAX, u32::MAX);
         let everything = PushMetadata {
             timestamp: Some(&stamp),
             encoding: Some(encoded.view()),
-            source_info: Some(SourceInfo {
-                zid: [0xCD; 16],
-                zid_len: 16,
-                eid: u32::MAX,
-                sn: u32::MAX,
-            }),
+            source_info: Some(&source),
             attachment: Some(&[7; 300]),
             qos: Some(QosLevel::DEFAULT.with_congestion(CongestionControl::Block)),
             #[cfg(feature = "pubsub-ts-stack")]
