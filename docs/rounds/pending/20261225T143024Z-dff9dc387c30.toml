@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every test binary ends where a thread that is no test's panics
+
+The harness judges a test by the thread it runs it on, so a panic on a reader the library started or
+on a worker of a runtime was lost and the test read as green. The crate that ends the process there
+was on main and linked by one test binary. The root of each target of the workspace that cargo runs
+tests of now links it, 293 roots, and a gate holds each root to it by cargo's own answer, so a new
+crate or a new test file is held on the day it is made. The one test found that has a thread of the
+host panic on purpose says so on that thread.
+'''
+changes = '''
+- crates/*/src/lib.rs, crates/*/src/main.rs, crates/*/tests: the hook linked in the root of each target with tests
+- crates/*/Cargo.toml, Cargo.lock: the dev-dependency wz-test-panics in 129 packages
+- crates/wz-runtime-tokio/tests/it/files/deferred_fire_infra.rs: the thread whose job panics is said to be meant to
+- tools/wz-verify/wz-verify/src/gates/test_panic_hook_gate.rs: the gate, which leaves out the hook's own library
+- scripts/run-ci.sh: the gate and its selftest in the layer of the test discipline
+'''
+verification = '''
+- test_panic_hook_gate's own tests: 2 passed; red with the hook's own library held to the rule
+- a_batch_whose_job_panics_is_settled: 1 passed; with no mark on its thread the process ends by SIGABRT, naming the thread
+- wz-runtime-coop, the lockset tests, whose searches panic on the model's threads: 11 passed
+- clippy of wz-heap, wz-capi-coop with every feature, wz-capi-pico, zenoh-macros: 0
+- The static and ported gates: 0; land_preflight --tip: 0
+'''
+carry = '''
+- The whole suites were not run by this lane: a thread that already panicked unseen in one now ends its process, and is a defect of the code it names
+- The other workspaces (tools, deploy, conformance, the fuzz targets) are not held by the gate
+'''
