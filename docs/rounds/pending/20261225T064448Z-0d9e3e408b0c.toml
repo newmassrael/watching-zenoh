@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test that only a build without a feature compiles is run by a leg that builds the package so. A leg takes the module of such tests, not one test.
+'''
+changes = '''
+- Three legs of wz-capi-c in the build with os-host and peer alone run the engine's tests, the events' tests and the listener's authentication; ten tests no leg ran are among them. Six legs of one test each in that build are deleted with their weight rows, since the engine's leg holds them.
+'''
+verification = '''
+- The three filters pass in that build: 23 tests with 2 ignored, 15 and 4, the ten among them. The static gates and the landing preflight pass. Not run: Layer C1bnl over the changed table.
+'''
+carry = '''
+- The ten rows of owed.toml are the landing's to take out.
+'''
