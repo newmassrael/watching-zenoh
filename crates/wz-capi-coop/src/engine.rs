@@ -115,9 +115,9 @@ use wz_session_core::session_tables::own_key::{
 use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
     kind, DeclaredEntity, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, Going,
-    InterestKind, KeyGoes, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle,
-    MatchingOn, OwnIds, Plane, Retracting, RowCallbacks, SessionTables, StaleWord, Undone,
-    WriteFilterHandle, RETIRES, WRITE_FILTERS_KEEP_PEERS,
+    InterestKind, KeyGoes, KeyexprDeclared, KeyexprHandle, KeyexprRef, ListenerAsk,
+    MatchingListenerHandle, MatchingOn, OwnIds, Plane, Retracting, RowCallbacks, SessionTables,
+    StaleWord, Undone, WriteFilterHandle, RETIRES, WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(any(
@@ -6963,6 +6963,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Dec
         router_among(self.faces)
     }
 
+    fn peer_reaches(&self, key: &str) -> bool {
+        peer_reaches(self.faces, key)
+    }
+
     #[cfg(feature = "open-plan")]
     fn stands_on(&mut self, key: &str, origin: Option<Locality>) -> bool {
         self.stood = match origin {
@@ -6977,6 +6981,22 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Dec
         };
         self.stood.is_some()
     }
+}
+
+/// Whether a peer of a face in `faces` declared a subscriber or a queryable whose key meets `key`
+/// or a key beneath it: what a key held back for a peer's match waits for
+/// (`SessionTables::holds_for_match`).
+// Out of line: a declaration, the program's key and the walk of the held-back keys share this one
+// body.
+#[inline(never)]
+fn peer_reaches(faces: &impl registry::FaceSets, key: &str) -> bool {
+    use wz_session_core::declare::remote::KeyRule;
+    let queryables = Plane::Queryables {
+        complete_required: false,
+    };
+    [Plane::Subscribers, queryables]
+        .into_iter()
+        .any(|plane| registry::FaceSets::any_declares(faces, plane, key, KeyRule::Beneath))
 }
 
 /// Whether some peer of the session is a router, as the facts of the faces in `faces` name it.
@@ -13301,6 +13321,22 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// judge.
     fn write_verdicts_at(&self, published: Published<'_>);
 
+    /// Whether a key held back for a peer's match has one now, which the verdicts' writer finds
+    /// ([`Self::write_verdicts_at`]) and the hold's thread tells with the session free
+    /// (`Session::tell_matching`). Always `false` where the session holds back none so.
+    fn key_awaits_telling(&self) -> bool;
+
+    /// Tell every link, through `legs`, each key held back for a peer's match that has one. A key a
+    /// client's one link refused is held back again.
+    fn tell_matched_keys(&mut self, legs: &mut Legs<'_, C, L, Abi>)
+    where
+        C: Clone;
+
+    /// Move the key of the row `declared`, which the program declared now, to the wire where the
+    /// session holds it back for a peer's match and one stands already: whether it did, for the
+    /// caller to tell it.
+    fn tells_matched(&mut self, declared: &KeyexprDeclared, key: &str) -> bool;
+
     /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
     /// key it declares and a local declaration are judged, and on the replies of its own
     /// queryables; each face is given it as its link comes up (`Self::link_tables`). Before the
@@ -13510,6 +13546,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let own_stands = wz_session_core::session_tables::OWN_COUNTED
             && before.is_some_and(|before| before.with_written_of(inputs) == inputs);
         let tables = tables(&self.app);
+        // A key held back until a peer declares what it names is told by the thread that lets this
+        // hold go, as a matching listener is. Only a peer's write can give one its match: a key's
+        // own declaration asks the peers itself.
+        if tables.holds_for_match()
+            && before.is_none_or(|before| before.plans.written != inputs.plans.written)
+            && self.key_awaits_telling()
+        {
+            self.matching.owe();
+        }
         // A prepared put stands on what a plan and a verdict do, and on its row's way and node,
         // which a hold that moved one of them writes through here too: every one is forgotten, and
         // the next take of a bare put of its filter keeps it again (`Session::keep_plan`).
@@ -13781,6 +13826,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // Where the tables keep what each face was told, it is told to none from here on.
         tables_mut(&mut self.app).untell(DeclaredRow::of(handle));
         self.announce(DeclaredRow::of(handle), false, legs);
+    }
+
+    #[inline(always)]
+    fn key_awaits_telling(&self) -> bool {
+        tables(&self.app)
+            .held_back_for(|key| peer_reaches(&self.faces, key))
+            .is_some()
+    }
+
+    fn tell_matched_keys(&mut self, legs: &mut Legs<'_, C, L, Abi>)
+    where
+        C: Clone,
+    {
+        // Where the tables keep nothing of what a face was told, a key a client's link refused is
+        // told by no later write, so its refusal is answered here.
+        let whole = !CoopTables::<Abi>::TOLD_KEPT;
+        while let Some(key) = tables(&self.app).held_back_for(|key| peer_reaches(&self.faces, key))
+        {
+            if tables_mut(&mut self.app).tell_keyexpr(key).is_none() {
+                return;
+            }
+            if self.announce(DeclaredRow::of(key), whole, legs) {
+                tables_mut(&mut self.app).untell_keyexprs(&[Some(key)]);
+                return;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn tells_matched(&mut self, declared: &KeyexprDeclared, key: &str) -> bool {
+        tables(&self.app).holds_for_match()
+            && !declared.told
+            && peer_reaches(&self.faces, key)
+            && tables_mut(&mut self.app)
+                .tell_keyexpr(declared.handle)
+                .is_some()
     }
 
     #[cfg(feature = "liveliness")]
@@ -19783,8 +19864,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand out, with no lock held, the verdicts the producer's hold left owed (`owed`): the hold
     /// that judged the filters found a listener's status moved (`CoreGuard::let_go_telling`,
-    /// `Self::matching_moved`), or it declared a listener, which is owed its first verdict whether
-    /// or not a filter's status changed. Called by the producer on its own thread once it let go of
+    /// `Self::matching_moved`), or a key held back for a peer's match that has one, told first
+    /// (`Declarations::tell_matched_keys`), or it declared a listener, which is owed its first
+    /// verdict whether or not a filter's status changed. Called by the producer on its own thread once it let go of
     /// that hold, as zenoh-pico calls each callback
     /// where the filter's state changed (`vendor/zenoh-pico/src/net/filtering.c` @
     /// `_z_write_filter_ctx_update_state`). Each listener owed its verdict is told one at a time,
@@ -19800,6 +19882,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let Some(held) = self.live() else {
             return;
+        };
+        // A key a peer's declaration names goes first, so a listener that puts as it is told names
+        // it by its id.
+        let held = if held.0.key_awaits_telling() {
+            drop(held);
+            let _ = self.planned_rows(|core, legs| core.tell_matched_keys(legs));
+            let Some(held) = self.live() else {
+                return;
+            };
+            held
+        } else {
+            held
         };
         self.pin_and_call(held, pinned::Walk::Verdict(false), false);
     }
@@ -25914,7 +26008,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let declared = declared?;
             let row = DeclaredRow::of(declared.handle);
             if declared.new {
-                if declared.told && core.announce(row, true, legs) {
+                let told = declared.told || core.tells_matched(&declared, keyexpr);
+                if told && core.announce(row, true, legs) {
                     tables_mut(&mut core.app).let_go_of_keyexpr(declared.handle, KeyGoes::WithRow);
                     return Err(Declined::ExceedsCapacity);
                 }
