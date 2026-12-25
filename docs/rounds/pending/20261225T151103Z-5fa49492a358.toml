@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Give the code z_open answers when its peer states larger sizes than it was asked for a public name. The library answered -101, zenoh-pico's reserved _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION, and zext/errors.h had no name for it, which the library's own test of its codes refuses.
+'''
+changes = '''
+- zext/errors.h: ZEXT_ERR_TRANSPORT_OPEN_SN_RESOLUTION (-101), and what z_open answers it for.
+- a pending ABI record of the addition.
+'''
+verification = '''
+- wz-capi-pico --lib result::, 5 passed; every_code_has_a_public_name failed before the name was added.
+- 14 static gates exit 0; the preflight of the tip exits 0.
+- a header alone changed: no size was measured and no clippy run.
+'''
+carry = '''
+- none.
+'''
