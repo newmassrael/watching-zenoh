@@ -15,6 +15,9 @@ use std::sync::Mutex;
 // The one wait of a test on the host for an event of the code under test.
 pub mod stall;
 
+// A stock zenohd read as up from the dial it makes once its listeners are bound.
+pub mod dial_back;
+
 // The time of a simulated world, which stands still until the test moves it.
 pub mod still_clock;
 

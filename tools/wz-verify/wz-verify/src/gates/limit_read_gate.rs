@@ -86,19 +86,14 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes the registry's table of face table sets from the build's faces and task cells; a session's limits hold the faces it admits to fewer through ArenaPlan::of",
     ),
     Site::new(
-        "crates/wz-capi-coop/src/held_memory.rs",
-        "build_rows",
-        "the report of the bytes a session's block holds, which holds the key arena at the size the constant gives its storage whatever fewer bytes a session's limits let it fill",
-    ),
-    Site::new(
         "crates/wz-capi-pico/src/process_pool.rs",
         "BUILT_TOKENS",
         "a constant that sizes the process's pool of cancellation tokens from the gets each session's tables hold at most, as TOKEN_PLACES sizes a kernel's table; the pool is reserved for the process, apart from any session's limits",
     ),
     Site::new(
         "crates/wz-capi-pico/src/session.rs",
-        "REGION_DIALS",
-        "a constant that sizes the rows a region the build lays out holds the endpoints a session dials in; a session that dials more than its limits allow is refused at its open by that limit",
+        "OPEN_DIALS",
+        "a constant that sizes the rows a region the build lays out holds the endpoints a session dials in, and the list an open reads them into; a session that dials more than its limits allow is refused at its open by that limit",
     ),
     Site::new(
         "crates/wz-session-core/src/link_settings.rs",
@@ -149,11 +144,6 @@ pub const ALLOWED: &[Site] = &[
         "crates/wz-capi-core/src/drive.rs",
         "drive_peer",
         "the face numbers a scouted peer is given, counted past every face of the build's connect rows (MAX_STATIC_CONNECT), the numbering the connect table's storage lays out",
-    ),
-    Site::new(
-        "crates/wz-capi-pico/src/endpoint.rs",
-        "<module>",
-        "the import of the bound a judged endpoint's text is refused past: the engine writes the text into a row of the build's MAX_LOCATOR_LEN, which no session's limits raise",
     ),
     Site::new(
         "crates/wz-session-core/src/face_listener_rows.rs",
