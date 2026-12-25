@@ -63,7 +63,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -71,6 +70,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import capability_cost_gate  # noqa: E402  (the size cases, their libraries and their code bodies)
+import symbol_listing  # noqa: E402  (a library's symbols by their names)
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = Path("deploy/tokio_share.json")
@@ -175,9 +175,7 @@ def read_libraries(cases: Mapping[str, object]) -> dict[str, tuple[int, int] | N
         if not lib.is_file():
             out[case_id] = None
             continue
-        listing = subprocess.run(["nm", "-S", "-C", "--defined-only", str(lib)],
-                                 capture_output=True, text=True, check=True).stdout
-        out[case_id] = share(listing)
+        out[case_id] = share(symbol_listing.defined(lib, "-S"))
     return out
 
 

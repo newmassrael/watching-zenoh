@@ -5486,7 +5486,7 @@ mod lent_frame_refusal {
     ))]
     #[test]
     fn a_put_written_from_its_head_makes_the_frames_its_parts_make() {
-        use crate::session_actions::{EgressAsk, HeadPut, KeptPut, Probed, PushAsk};
+        use crate::session_actions::{EgressAsk, HeadPut, KeptKey, KeptPut, Probed, PushAsk};
         let id = crate::wire_key::MappedId::new(7).expect("not zero");
         let key = crate::named_key::NamedKey::under(
             "home/head",
@@ -5530,9 +5530,10 @@ mod lent_frame_refusal {
             let sent = link.sent.lock().expect("the sends");
             sent.clone()
         };
+        let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
         let headed = |actions: &Actions, reliable: bool, value: &'static [u8]| {
             let put = HeadPut::of(head, crate::byte_run::RunRef::of(value));
-            let put = KeptPut::of(key, &put, &None, send(reliable), ());
+            let put = KeptPut::of(kept_key, &put, &None, send(reliable), ());
             assert_eq!(
                 actions.send_kept(&put, PushAsk::Send(EgressAsk::Admission)),
                 Some(Ok(Probed::Sent))
@@ -5567,7 +5568,7 @@ mod lent_frame_refusal {
     ))]
     #[test]
     fn a_stream_of_long_puts_lays_each_of_them_once() {
-        use crate::session_actions::{EgressAsk, HeadPut, KeptPut, Probed, PushAsk};
+        use crate::session_actions::{EgressAsk, HeadPut, KeptKey, KeptPut, Probed, PushAsk};
         let id = crate::wire_key::MappedId::new(7).expect("not zero");
         let key = crate::named_key::NamedKey::under(
             "home/head",
@@ -5597,11 +5598,12 @@ mod lent_frame_refusal {
         // Within the batch `params` negotiates, which would leave a longer put in fragments, and
         // past what a batch holding another of it has left.
         const LONG: &[u8] = &[0x5a; 900];
+        let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
         let before = laid();
         actions.batch_start().expect("a window");
         for _ in 0..PUTS {
             let put = HeadPut::of(head, crate::byte_run::RunRef::of(LONG));
-            let put = KeptPut::of(key, &put, &None, send, ());
+            let put = KeptPut::of(kept_key, &put, &None, send, ());
             assert_eq!(
                 actions.send_kept(&put, PushAsk::Send(EgressAsk::Admission)),
                 Some(Ok(Probed::Sent))
