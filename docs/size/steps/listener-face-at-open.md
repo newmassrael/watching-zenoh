@@ -1294,7 +1294,11 @@ the build and the plan's offsets give again, are 61 words more, 488 B. That leav
 **Four writes the open owes nobody**, found by the same print in the listener:
 
 1. `RoomTable::over` writes an empty room for every face, 32 B apart: eight pages at 1,000 faces.
-2. The owners' table writes a word for every two faces: a page.
+   Taken away (`AO-late-marks`): the open writes none, and a face that takes a place writes the ones
+   before it.
+2. The owners' table writes a word for every two faces: a page, and its bytes part the engine's
+   fields. Taken away with it: a mark of zero is a row nobody owns, the first eight marks stay among
+   the fields and the rest lie last in the engine's row of the arena.
 3. The dial role's row is made in a session that dials nobody, ahead of the first face's: pages 13
    and 14 of the listener in section 8.17's map, 444 B not zero. `AO-dial-place` makes none.
 4. A third row is written though one face was taken: a port's look asks for the place of its next
@@ -1515,6 +1519,7 @@ of three stays the step after it. The fields to go for it are named one by one b
 | the walk of the rows ends at the last one made (built) | this lane | 0, and eight faults |
 | the pools' head on one page, the clocks' places unwritten, the first engines' rows static (built) | this lane | 3 / 3 |
 | the plan's three words in the operation's hold (built); the entities' told rows beside the words every declaration writes (built) | this lane | 3 / 1 |
+| the owners' marks past the first eight and the rooms of faces no link took, written by no open (built, `AO-late-marks`) | this lane | the packing |
 | the first queue in the block (`ALLOC-link-rows`) | the open's lane | 2 / 2 |
 | the engine's and the state's tables past their heads, and the limits' copies out | this lane | the packing |
 | row 0 of the faces apart from row 1 | the open's lane | the packing |

@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The records of `conformance/suite/ats/records`, one of a live run of each test case on each of
-//! two implementations, replayed with no implementation: each ends with the verdict its run ended
-//! with. A directory is named by the upper tester the run was above.
+//! two implementations whose answers select it, replayed with no implementation: each ends with the
+//! verdict its run ended with. A directory is named by the upper tester the run was above.
 //!
 //! `wz-integration-tests` prints the record of every run it makes
 //! (`tests/system/files/conformance_cases_netns.rs`), which is what a file here holds. A test case whose
@@ -35,13 +35,16 @@ macro_rules! records {
 /// Each record: its upper tester, its test case, the verdict of its run and its text.
 const RECORDS: &[(&str, &str, Verdict, &str)] = records![
     "zenoh-pico":
-        "TP-OPEN-2" Fail, "TP-INT-1" Fail,
+        "TP-CLOSE-1" Fail, "TP-CLOSE-2" Pass,
+        "TP-OPEN-2" Fail, "TP-INT-1" Fail, "TP-BATCH-1" Pass,
         "TP-INIT-1" Pass, "TP-INIT-2" Pass, "TP-INIT-3" Fail, "TP-OPEN-1" Pass, "TP-EXT-1" Pass,
         "TP-EXT-2" Pass, "TP-BATCH-2" Pass, "TP-SN-1" Pass, "TP-FRAG-1" Pass, "TP-PUSH-1" Pass,
         "TP-PUSH-2" Pass, "TP-DECL-1" Pass, "TP-DECL-2" Pass, "TP-REQ-1" Pass, "TP-REQ-2" Pass,
         "TP-KE-1" Pass;
     "wz-zenoh-c":
-        "TP-OPEN-2" Pass, "TP-INT-1" Pass,
+        "TP-CLOSE-1" Pass, "TP-CLOSE-2" Pass,
+        "TP-OPEN-2" Pass, "TP-INT-1" Pass, "TP-ROUTE-1" Pass, "TP-ROUTE-2" Pass,
+        "TP-BATCH-1" Pass,
         "TP-INIT-1" Pass, "TP-INIT-2" Pass, "TP-INIT-3" Pass, "TP-OPEN-1" Pass, "TP-EXT-1" Pass,
         "TP-EXT-2" Pass, "TP-BATCH-2" Pass, "TP-SN-1" Pass, "TP-FRAG-1" Pass, "TP-PUSH-1" Pass,
         "TP-PUSH-2" Pass, "TP-DECL-1" Pass, "TP-DECL-2" Pass, "TP-REQ-1" Pass, "TP-REQ-2" Pass,

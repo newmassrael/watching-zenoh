@@ -540,6 +540,7 @@ enum Command {
     /// Send the final of the initial declarations, as a peer does once it has declared what it
     /// held when the link came up.
     #[cfg(any(
+        all(feature = "push", feature = "listen"),
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
         feature = "declaration-sync-lose-link"
@@ -2440,6 +2441,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 return false;
             }
             #[cfg(any(
+                all(feature = "push", feature = "listen"),
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event",
                 feature = "declaration-sync-lose-link"
@@ -7745,8 +7747,13 @@ mod declare_on_interest;
 mod dial_in_flight;
 // A step that dials waits for no connection, and the open sleeps for the one it waits for.
 mod redial_step;
+// When the answers an open waits for come.
+#[cfg(all(feature = "push", feature = "listen"))]
+mod open_answer;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
+// A session whose open returned before its links, which its steps open.
+mod returning_open;
 // What a session's open writes beside its state, and how the words of its life move.
 mod session_holders;
 // Two closes that wait for their session's threads, asked at once on two threads of the model
@@ -8189,6 +8196,10 @@ mod close_ports;
 // What a session's close tells the peer of each of its links.
 mod close_tells;
 // What a session's close writes of what its links hold, and how long it waits for their room.
+// Two sessions of one thread, each a peer of the other: what the close of the first leaves to the
+// reads of the second.
+#[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+mod close_beside;
 #[cfg(feature = "push")]
 mod close_drain;
 // The locators a listening session's ports are reached at.

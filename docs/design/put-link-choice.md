@@ -1089,6 +1089,30 @@ the hold's question tests one bit and the count is one shift. The sender's own c
 its message was lost. The conduit of a message and what it is pushed on (`Conduit`, `PushOn`) state the
 order of their fields, so the channel and the ride are handed on as one word whatever values a field has.
 
+**What a put hands on is read as it was written (LC-K8).** A value stored in pieces and loaded whole makes
+the load wait until the pieces reach the cache: about a dozen cycles each time, and a bare put did it
+twice. The head of a kept put went from its slot's words into the fields of an enum, four stores, and
+`Session::publish_kept` loaded the first eight of its bytes at once. The hold of a face's place came back
+from `FaceSite::hold_send` through memory as three words, and `Session::legs_unheld` copied it to its own
+frame sixteen bytes at a time. Now the kept put keeps the slot's words as they are (`Kept`), its head is
+laid from them where it is handed on, and its faces' lists are read beside it, so the rest of it needs no
+frame. A send held as a value (`SiteSend`) names the place by its site and keeps the hold as its mark
+alone, two registers' worth, checked as the build is made; its drop hands both to one out-of-line body.
+
+A write's own quality was solved twice: the door read the stated members into fields, and the engine
+asked the fields again whether they are plain. The door now lays what is stated over the publisher's word
+as bits (`StatedLevels::over`), the word goes to the end, and it holds the byte the wire carries, so the
+plain way reads that byte and nothing decodes the word between.
+
+| a put in an open window, one thread | instructions | stores |
+|---|---:|---:|
+| bare | 951.8 to 890.8 | 211.9 to 189.9 |
+| with a priority of its own | 1,755.8 to 1,556.8 | 359.9 to 334.9 |
+| stated express | 2,976.2 to 2,787.2 | 604.1 to 579.1 |
+
+Counted by stepping the processor through sixteen puts of a paired session over the program's transport, in
+the features the package's one-thread library of a peer is built with; the program's own part is in both.
+
 **What the lines of LC-K to LC-K6 are.**
 
 | | added | removed |

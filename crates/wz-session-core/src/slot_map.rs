@@ -718,6 +718,19 @@ impl Core {
         }
     }
 
+    /// Put the held slot at `at` of a chain table back on the free list, last, at the generation it
+    /// has: no handle names a chain's row, so none can name a later one, and a slot that counted
+    /// its rows would be spent by a peer that fills and empties its table for long enough.
+    fn give_back(&mut self, mut meta: MarksMut<'_>, at: usize) {
+        let Some(slot) = meta.get_mut(at) else {
+            return;
+        };
+        slot.link = NIL;
+        slot.state = State::Free;
+        self.held = self.held.saturating_sub(1);
+        self.link_free(meta, at);
+    }
+
     /// The step of [`Self::free`] in the slot itself, found: whether it goes on the free list, a
     /// slot kept or spent being on none.
     #[inline(always)]
@@ -917,8 +930,9 @@ pub const MAX_CHAIN_SLOTS: usize = MAX_SLOTS.saturating_sub(1);
 /// A slot table laid in an arena whose rows the tables of many owners hold, each the rows it holds
 /// in a chain through the slots' metadata: a relation every face of a session shares, a face's table
 /// the chain of the rows its peer holds (`crate::row_pool`). It is a slot map of the lent policy
-/// whose head lies in its own span: the same slots and core, its slots taken, added and freed
-/// by the same bodies as every lent and region table's (`take_span_slot`, `Core::free`). A live slot's link, which a free slot spends on the free list,
+/// whose head lies in its own span: the same slots and core, its slots taken and added by the same
+/// bodies as every lent and region table's (`take_span_slot`), and given back with no generation
+/// counted (`Core::give_back`). A live slot's link, which a free slot spends on the free list,
 /// names the next row of its chain. No handle names a row of it and no row is pinned: an owner
 /// reaches its rows by its chain.
 ///
@@ -1062,7 +1076,7 @@ impl ChainSlots {
         })
     }
 
-    /// Put the held slot at `at` back on the free list, its generation moved on.
+    /// Put the held slot at `at` back on the free list, however many rows it served.
     ///
     /// # Safety
     /// The slot is held, its row holds no item (it was moved out or dropped), and no chain links to
@@ -1071,7 +1085,7 @@ impl ChainSlots {
     pub unsafe fn release(self, at: u16) {
         self.with(|head| {
             let (core, meta) = head.slots();
-            core.free(meta, usize::from(at));
+            core.give_back(meta, usize::from(at));
         });
     }
 

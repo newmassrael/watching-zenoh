@@ -280,6 +280,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             orphan.retire();
         }
     }
+
+    /// A session closed while the peers of its links were still to be read to their ends stands
+    /// until they are (`wz_runtime_coop::reading_out`); one in memory the program uses again from here on is
+    /// waited for instead.
+    #[cfg(wz_reads_out_beside)]
+    fn stands_on(&self) -> bool {
+        if self.lock().0.holds._state.goes_back_at_the_drop() {
+            self.reading_out.wait();
+        }
+        self.reading_out.let_go()
+    }
+}
+
+#[cfg(wz_reads_out_beside)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    wz_runtime_coop::reading_out::ReadsOut for Session<L, C, Abi>
+{
+    fn read_out(&self, waited_us: u64, waits: bool) -> bool {
+        self.read_out_standing(waited_us, waits)
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
