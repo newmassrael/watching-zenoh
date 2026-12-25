@@ -779,7 +779,8 @@ pub enum LinkKey {
     /// [`TOUT_KEY`], taken whatever its value, which the zenoh-pico library reads and no engine.
     Tout,
     /// `iface` (`crate::group_locator::IFACE_KEY`): the interface a `udp/` dial's socket is
-    /// placed on, whose value that dial reads where it places the socket.
+    /// placed on, and with `link-socket-place` every link's of [`SOCKET_PLACE_KEYS`], whose value
+    /// the dial or the listener reads where it places the socket.
     Iface,
     /// [`SO_SNDBUF`].
     SoSndbuf,
@@ -875,8 +876,8 @@ impl LinkKey {
         (Self::Batching, cfg!(feature = "link-settings")),
         (Self::Join, true),
         (Self::Ttl, GROUP_KEYS),
-        (Self::Bind, GROUP_KEYS),
-        (Self::Dscp, GROUP_KEYS),
+        (Self::Bind, GROUP_KEYS || PLACE_KEYS),
+        (Self::Dscp, GROUP_KEYS || PLACE_KEYS),
         (Self::RetryPeriodInitMs, cfg!(feature = "link-times")),
         (Self::RetryPeriodMaxMs, cfg!(feature = "link-times")),
         (
@@ -1156,6 +1157,15 @@ impl LinkKeys {
     };
 }
 
+/// The keys of an endpoint's config that say where the socket of its link is bound and how its
+/// packets are marked (`link-socket-place`): the NIC, a dial's own address and the traffic class,
+/// which upstream's tcp, tls, udp and quic links read (`io/zenoh-link-commons/src/lib.rs` @
+/// `pub const BIND_SOCKET: &str = "bind";`).
+pub const SOCKET_PLACE_KEYS: LinkKeys = LinkKeys::NONE
+    .with(LinkKey::Iface)
+    .with(LinkKey::Bind)
+    .with(LinkKey::Dscp);
+
 /// The keys a link's statement reads of its endpoint (`link-settings`): its batch and whether it
 /// batches at all.
 pub const BATCH_KEYS: LinkKeys = LinkKeys::NONE
@@ -1272,6 +1282,10 @@ fn key_name_at(at: usize) -> &'static str {
 /// that reading goes past a key it does not know and would drop them unrefused.
 const GROUP_KEYS: bool = cfg!(feature = "multicast-locator-keys")
     || matches!(PairRule::OF_THE_BUILD.unknown, UnknownKey::PassOver);
+
+/// Whether the links of the build place their sockets as their endpoints state
+/// ([`SOCKET_PLACE_KEYS`]).
+const PLACE_KEYS: bool = cfg!(feature = "link-socket-place");
 
 /// Whether the build has a link made of a `tls/` endpoint's material.
 const TLS_KEYS: bool = cfg!(feature = "carries-tls-material-at-link");
@@ -1751,6 +1765,25 @@ mod tests {
         UnixpipeLocatorText, UnixpipeTextError,
     };
     use crate::text_out::FixedText;
+
+    /// The keys of a socket's place are read where the build's links place their sockets
+    /// (`link-socket-place`), or where it has a group's link, whose keys two of them are; any other
+    /// build reads them as keys no link knows, which ends zenoh-pico's reading. Turned red by a row
+    /// left out of a build that places sockets, or read by one that has no use for it.
+    #[test]
+    fn a_sockets_place_is_read_where_the_build_places_sockets() {
+        use super::{read_link_config, LinkKey, PairRule, GROUP_KEYS, SOCKET_PLACE_KEYS};
+        let built = cfg!(feature = "link-socket-place") || GROUP_KEYS;
+        for (key, text) in [
+            (LinkKey::Bind, "bind=10.0.0.9:0;tout=5"),
+            (LinkKey::Dscp, "dscp=0x28;tout=5"),
+        ] {
+            let keys = SOCKET_PLACE_KEYS.with(LinkKey::Tout);
+            let read = read_link_config(text, keys, PairRule::PICO);
+            assert_eq!(read.words.get(key).is_some(), built, "{text}");
+            assert_eq!(read.words.get(LinkKey::Tout), built.then_some("5"));
+        }
+    }
 
     /// A link of a pre-shared key reads `psk`, `psk_identity` and `transport` beside its material
     /// where the build has one (`carries-tls-psk-at-link`), so zenoh-pico's rule reads past them to

@@ -248,6 +248,8 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
             "TP-REQ-2 pass pass",
             "TP-INT-1 fail fail",
             "TP-KE-1 pass pass",
+            "TP-ROUTE-1 excluded excluded",
+            "TP-ROUTE-2 excluded excluded",
         ],
     );
 }
@@ -289,6 +291,8 @@ fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
             "TP-REQ-2 pass pass pass pass",
             "TP-INT-1 pass pass pass pass",
             "TP-KE-1 pass pass pass pass",
+            "TP-ROUTE-1 pass pass pass pass",
+            "TP-ROUTE-2 pass pass pass pass",
         ],
     );
 }

@@ -14,9 +14,13 @@ use wz_conformance_lt::clock::instant_of;
 
 use crate::catalog::tests::{environment, pics};
 use crate::catalog::{cases, prepare};
-use crate::{At, Cancel, Clock, ComponentEnd, Outcome, Over, Record, Verdict};
+use crate::{At, Cancel, Clock, ComponentEnd, Outcome, Over, Pics, PicsAnswer, Record, Verdict};
 
 use super::*;
+
+mod router;
+
+use router::Router;
 
 /// What a made implementation, or its upper tester, does otherwise than the protocol says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +45,12 @@ enum Fault {
     GivesHeldCookie,
     /// It declares to an Interest what the Interest does not match, too.
     DeclaresUnmatched,
+    /// It answers no Interest.
+    AnswersNoInterest,
+    /// It sends a Push back on the face it came from.
+    RoutesBack,
+    /// It sends a Push on to a face that declared nothing the Push matches.
+    RoutesUnmatched,
     /// It opens over an InitAck wider than its InitSyn.
     TakesWider,
     /// Its OpenSyn states a lease the PICS does not.
@@ -120,6 +130,8 @@ enum Fault {
 /// Its octets are written here by hand, by no codec of the suite.
 struct Implementation {
     fault: Fault,
+    /// The test link it sends on.
+    link: &'static str,
     /// What it has sent and the lower tester has not taken, each with its instant.
     sent: Vec<(Instant, &'static str, Vec<u8>)>,
     /// The handle of the last entity it made.
@@ -164,7 +176,7 @@ impl Implementation {
     fn puts(&mut self, now: Instant, message: &[u8]) {
         let mut batch = u16::try_from(message.len()).unwrap().to_le_bytes().to_vec();
         batch.extend_from_slice(message);
-        self.says("link", now, batch);
+        self.says(self.link, now, batch);
     }
 
     /// The upper tester's message of the variant `of`, whose record is the CBOR `record`.
@@ -794,8 +806,15 @@ impl SystemAdapter for Implementation {
     }
 }
 
+/// The answers of a pico-family build, but for the role of a router, which a made one takes too.
+fn answers() -> Pics {
+    let mut answers = pics("pico");
+    answers.insert("T-ROLE-ROUTER".to_string(), PicsAnswer::Support(true));
+    answers
+}
+
 fn prepared(id: &str) -> Prepared {
-    prepare(id, &pics("pico"), &environment()).unwrap()
+    prepare(id, &answers(), &environment()).unwrap()
 }
 
 /// The run of the test case of `id`, and what crossed in it.
@@ -807,6 +826,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
     let case = executable(prepared).unwrap();
     let implementation = Implementation {
         fault,
+        link: "link",
         sent: Vec::new(),
         handle: 0,
         listens: false,
@@ -821,7 +841,11 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         first_write: None,
     };
     let codecs = case.test_case.codecs;
-    let recorder = RecordingAdapter::wrapping(Box::new(implementation), codecs);
+    let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
+        "CF-ROUTER-TWO" => Box::new(Router::above(implementation)),
+        _ => Box::new(implementation),
+    };
+    let recorder = RecordingAdapter::wrapping(adapter, codecs);
     let crossed = recorder.record();
     let result = TestCaseRun::new(
         case.test_case.configuration,
@@ -1092,11 +1116,48 @@ const VERDICTS: &[(&str, &[(Fault, Verdict)])] = &[
             (Fault::NoUpperTester, Verdict::Inconclusive),
         ],
     ),
+    (
+        "TP-ROUTE-1",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::RoutesBack, Verdict::Fail),
+            (Fault::RoutesUnmatched, Verdict::Fail),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::SendsOther, Verdict::Fail),
+            (Fault::NamesOther, Verdict::Fail),
+            (Fault::NamesUndeclared, Verdict::Fail),
+            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
+            (Fault::AnswersNoInterest, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
+    (
+        "TP-ROUTE-2",
+        &[
+            (Fault::None, Verdict::Pass),
+            (Fault::NamesWhole, Verdict::Pass),
+            (Fault::SendsNothing, Verdict::Fail),
+            (Fault::SendsOther, Verdict::Fail),
+            (Fault::NamesOther, Verdict::Fail),
+            (Fault::NamesUndeclared, Verdict::Fail),
+            (Fault::AnswersOtherId, Verdict::Fail),
+            (Fault::AnswersTwice, Verdict::Fail),
+            (Fault::EndsFirst, Verdict::Fail),
+            (Fault::EndsTwice, Verdict::Fail),
+            (Fault::NeverEnds, Verdict::Fail),
+            (Fault::NamesOneOfSeveral, Verdict::Inconclusive),
+            (Fault::AnswersNoInterest, Verdict::Inconclusive),
+            (Fault::Silent, Verdict::Inconclusive),
+            (Fault::NoUpperTester, Verdict::Inconclusive),
+        ],
+    ),
 ];
 
 #[test]
 fn every_case_passes_what_conforms_and_not_what_does_not() {
-    let listed = cases(&pics("pico")).unwrap();
+    let listed = cases(&answers()).unwrap();
     let judged: Vec<&str> = VERDICTS.iter().map(|(id, _)| *id).collect();
     let listed: Vec<&str> = listed.iter().map(|case| case.id.as_str()).collect();
     assert_eq!(judged, listed, "every case of the suite is judged here");
@@ -1169,10 +1230,7 @@ fn a_link_has_the_control_port_of_its_component() {
 fn an_id_of_a_request_past_the_agreed_resolution_fails() {
     let mut pics = pics("pico");
     let mut verdict = |bits: &str| {
-        pics.insert(
-            "T-RID-RES".to_string(),
-            wz_conformance_suite::PicsAnswer::Value(bits.to_string()),
-        );
+        pics.insert("T-RID-RES".to_string(), PicsAnswer::Value(bits.to_string()));
         let prepared = prepare("TP-REQ-2", &pics, &environment()).unwrap();
         recorded_of(&prepared, Fault::None).0
     };

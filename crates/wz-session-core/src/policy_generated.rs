@@ -2948,8 +2948,9 @@ impl Default for LinkRefusal {
 /// unicast link fails: a message out of its step, sizes or extensions it refuses, or an
 /// answer that does not come in time. `close-with-reason` is zenoh's: the peer is sent a
 /// Close with the reason, then the link is closed. `fin`, as zenoh-pico's dial and accept
-/// do, writes nothing and closes the link, and the peer reads the end of the stream. The
-/// session's own record of why the link ended is the same under either value. An
+/// do, writes nothing and closes the link: the peer reads the end of the stream, and the
+/// peer of a link over datagrams reads nothing and holds its place until its own deadline.
+/// The session's own record of why the link ended is the same under either value. An
 /// established session that closes tells its peer under either value, and a peer a full
 /// listener has no room for, or a link the link admission refuses for another to the same
 /// node, is answered by link-refusal.
@@ -2978,7 +2979,7 @@ impl EstablishmentFailure {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Fin)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::CloseWithReason)
     }
 }
 
@@ -3515,16 +3516,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("initial-push-remote", Original::Zenoh, "north-bound-peer"),
     ("link-refusal", Original::ZenohC, "close-with-reason"),
     ("link-refusal", Original::Zenoh, "close-with-reason"),
-    (
-        "establishment-failure",
-        Original::ZenohC,
-        "close-with-reason",
-    ),
-    (
-        "establishment-failure",
-        Original::Zenoh,
-        "close-with-reason",
-    ),
     ("lease-expiry", Original::ZenohC, "after-last-receipt"),
     ("lease-expiry", Original::Zenoh, "after-last-receipt"),
     ("endpoint-pair-rule", Original::ZenohC, "zenoh"),
@@ -4384,7 +4375,6 @@ impl SessionPolicy {
             initial_push_interest_id: Bound::inside(InitialPushInterestId::of_original(original)),
             initial_push_remote: Bound::inside(InitialPushRemote::of_original(original)),
             link_refusal: Bound::inside(LinkRefusal::of_original(original)),
-            establishment_failure: Bound::inside(EstablishmentFailure::of_original(original)),
             lease_expiry: Bound::inside(LeaseExpiry::of_original(original)),
             endpoint_pair_rule: Bound::inside(EndpointPairRule::of_original(original)),
             known_peer_mismatch: Bound::inside(KnownPeerMismatch::of_original(original)),
@@ -4574,11 +4564,6 @@ impl SessionPolicy {
             InitialPushRemote::STATED,
         )?;
         pick.select(self, Self::select_link_refusal, LinkRefusal::STATED)?;
-        pick.select(
-            self,
-            Self::select_establishment_failure,
-            EstablishmentFailure::STATED,
-        )?;
         pick.select(self, Self::select_lease_expiry, LeaseExpiry::STATED)?;
         pick.select(
             self,
@@ -18632,20 +18617,10 @@ impl PolicyValue for EstablishmentFailure {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
-    )
-    .keeping(
-        option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE_ALLOWS_CLOSE_WITH_REASON"),
-        Self::CloseWithReason as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE_ALLOWS_CLOSE_WITH_REASON"),
-        Self::CloseWithReason as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Fin,
+        None => Self::CloseWithReason,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -18655,43 +18630,6 @@ impl PolicyValue for EstablishmentFailure {
 
     fn index(self) -> usize {
         self as usize
-    }
-}
-
-impl EstablishmentFailure {
-    /// Whether the build's environment states `establishment-failure` (`WZ_POLICY_ESTABLISHMENT_FAILURE`), which
-    /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::CloseWithReason,
-            Original::Zenoh => Self::CloseWithReason,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => {
-                option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE_ALLOWS_CLOSE_WITH_REASON")
-            }
-            Original::Zenoh => {
-                option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE_ALLOWS_CLOSE_WITH_REASON")
-            }
-            _ => None,
-        };
-        stated.is_some()
     }
 }
 
@@ -20650,7 +20588,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("initial-push-remote", "any-role"),
         Statement::new("link-refusal", "fin"),
-        Statement::new("establishment-failure", "fin"),
+        Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),
         Statement::new("endpoint-pair-rule", "pico"),
         Statement::new("peer-asks-peers-entities", "when-a-router"),
@@ -20833,7 +20771,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("initial-push-remote", "any-role"),
         Statement::new("link-refusal", "fin"),
-        Statement::new("establishment-failure", "fin"),
+        Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),
         Statement::new("endpoint-pair-rule", "pico"),
         Statement::new("peer-asks-peers-entities", "when-a-router"),
@@ -21415,7 +21353,7 @@ const OWN_ZENOH_PICO: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "establishment-failure",
-        "fin",
+        "close-with-reason",
         <EstablishmentFailure as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21575,7 +21513,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("initial-push-interest-id", "zero"),
         Statement::new("initial-push-remote", "any-role"),
         Statement::new("link-refusal", "fin"),
-        Statement::new("establishment-failure", "fin"),
+        Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),
         Statement::new("endpoint-pair-rule", "pico"),
         Statement::new("peer-asks-peers-entities", "when-a-router"),
