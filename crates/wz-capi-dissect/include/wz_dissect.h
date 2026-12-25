@@ -8176,14 +8176,17 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  * this was so, those bytes were held under no ceiling and in no figure.
  *
  * WHAT ARRIVES IS READABLE FIRST. The newest bodies go last, so when what arrived
- * between two of your calls comes to less than the ceiling, every one of those
- * bodies is there for the second call, however much the handle had held before.
- * When MORE than the ceiling arrives between two calls, the oldest of it has gone
- * before you could ask: those rows are issued, numbered and written like any
- * other, with the answers above, and `dropped_by_limits.bodies` moves by as many.
+ * between two of your calls comes to less than HALF the ceiling, every one of
+ * those bodies is there for the second call, however much the handle had held
+ * before; the other half may be what older messages left. When more than that
+ * arrives between two calls, the oldest of it may have gone before you could ask:
+ * those rows are issued, numbered and written like any other, with the answers
+ * above, and `dropped_by_limits.bodies` moves by as many. Only where what stays
+ * of the messages is itself past half does a message go before it is issued, and
+ * `dropped_by_limits.frames` moves by it.
  * A message larger than the whole ceiling is one of those: it is decoded and has
  * its record and rows, and its body is gone as it completes. Set the ceiling
- * above what arrives between two of your calls, or call more often.
+ * above twice what arrives between two of your calls, or call more often.
  *
  * Each body it takes is counted in `dropped_by_limits.bodies` and its bytes in
  * `body_bytes`, and the ceiling is echoed as
