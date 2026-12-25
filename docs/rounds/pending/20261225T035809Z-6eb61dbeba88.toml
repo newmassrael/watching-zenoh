@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of the program link read their sockets without holding them alone, so the form of the cooperative runtime that the model checker compiles still did not build after the commit 4c1a0cfcb05; two more calls are put right here. This round also corrects the one that landed 4c1a0cfcb05: it says that 49 tests of wz-runtime-coop passed. Those 49 were tests of wz-capi-coop without its default features; the form of wz-runtime-coop had failed to compile, and no test of it had run.
+'''
+changes = '''
+- crates/wz-runtime-coop/src/app_link.rs: the program link's tests hold their sockets alone where they receive
+'''
+verification = '''
+- cargo test -p wz-runtime-coop with model and app-link, filter app_link::tests::searches::, 18 passed and 0 failed
+- corrected of the earlier round: the 49 tests passed belong to wz-capi-coop without default features
+'''
+carry = '''
+- the callers of the Windows and Zephyr forms were read and not compiled
+- the check that compiles every form of main after a landing lagged behind the landings by hours; its repair is under way in its own change
+'''
