@@ -49,6 +49,15 @@ pub struct HandledLists {
 }
 
 impl HandledLists {
+    /// The number of a link that comes up now, after every one `others` were told of.
+    pub fn next_link(others: impl Iterator<Item = Self>) -> u32 {
+        others
+            .map(|other| other.told)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+    }
+
     /// The gateway behind the link `link`, which has just come up: the list it is told first names
     /// every link before it, and its declarations wait for the older gateways.
     pub fn of_new(link: u32) -> Self {
@@ -75,6 +84,11 @@ impl HandledLists {
     pub fn ask(&mut self, id: u64) {
         self.asked = self.told;
         self.question = id;
+    }
+
+    /// The Interest id of the last question sent to this gateway, 0 before the first.
+    pub fn question(&self) -> u64 {
+        self.question
     }
 
     /// No question can be sent to this gateway: nothing waits for it.

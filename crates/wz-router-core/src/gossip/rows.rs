@@ -1332,8 +1332,6 @@ pub struct GossipTable<S: GossipStore> {
     changed: u32,
     /// How many faces are still to be told something.
     owing: usize,
-    /// How many links to gateways came up, which numbers each ([`HandledLists`]).
-    gateway_links: u32,
 }
 
 impl<S: GossipStore> GossipTable<S> {
@@ -1374,7 +1372,6 @@ impl<S: GossipStore> GossipTable<S> {
             freed: 0,
             changed: 0,
             owing: 0,
-            gateway_links: 0,
         })
     }
 
@@ -1673,9 +1670,10 @@ impl<S: GossipStore> GossipTable<S> {
         };
         row.linked = true;
         row.south = gateway;
+        let faces = self.store.faces().iter().flatten();
+        let link = HandledLists::next_link(faces.map(|row| row.lists));
         if gateway {
-            self.gateway_links = self.gateway_links.wrapping_add(1).max(1);
-            row.lists = HandledLists::of_new(self.gateway_links);
+            row.lists = HandledLists::of_new(link);
         }
         self.put_face(slot, row);
         if let Some(own) = self.node_mut(SELF_ROW) {
@@ -1722,11 +1720,16 @@ impl<S: GossipStore> GossipTable<S> {
                     self.owe_list(index, |_, each| each(SELF_ROW, Details::LinksOnly));
                 }
                 if gateway && south {
-                    let link = self.gateway_links;
                     if let Some(Some(row)) = self.store.faces_mut().get_mut(index) {
                         row.lists.tell(link);
                     }
                 }
+            }
+        }
+        // A link no older gateway was told of waits for none.
+        if gateway && !self.waits(face) {
+            if let Some(Some(row)) = self.store.faces_mut().get_mut(slot) {
+                row.lists.go_on();
             }
         }
     }
@@ -1766,6 +1769,13 @@ impl<S: GossipStore> GossipTable<S> {
         self.face_at(face)
             .and_then(|at| self.store.faces_mut().get_mut(at)?.as_mut())
             .is_some_and(|row| row.lists.answer(id))
+    }
+
+    /// The Interest id of the question the face `face` was last asked, 0 where it was asked none.
+    pub fn question(&self, face: u64) -> u64 {
+        self.face_at(face)
+            .and_then(|at| self.face_row(at))
+            .map_or(0, |row| row.lists.question())
     }
 
     /// Whether the declarations of the link of the face `face` wait for an older gateway to handle the
@@ -2508,7 +2518,7 @@ mod tests {
             let left = table.tell(face, &mut Owed::growing(&mut bytes), |list| {
                 lists.push((face, list.to_vec()));
                 true
-            });
+            }) && table.ask_handled(face, || Asked::Never);
             assert!(!left, "a list a face took is owed no more");
         }
         assert!(!table.owes_lists(), "every face took its list");
@@ -3474,6 +3484,54 @@ mod tests {
             1,
             "a new face is owed its own"
         );
+    }
+
+    /// A new gateway's link waits until each older gateway answers the question behind the list that
+    /// names it, or goes; the question is owed until the link takes it, behind the list alone. A
+    /// peer is asked nothing and waits for none. Turned red by a question sent before its list, one
+    /// forgotten where the link had no room, or a face named again once it went on.
+    #[test]
+    fn a_new_gateways_link_waits_for_the_older_ones_to_handle_the_list_that_names_it() {
+        fn check<S: GossipStore>(store: S) {
+            let mut table = GossipTable::new(store, &zid(9), WhatAmI::Peer).expect("a zid");
+            let up = |table: &mut GossipTable<S>, n: u8, wire| {
+                table.face_up(u64::from(n), identity(n, wire, None).seen());
+            };
+            let tell = |table: &mut GossipTable<S>, face| {
+                table.tell(face, &mut Owed::growing(&mut Vec::new()), |_| true)
+            };
+            let unasked = || panic!("nothing is asked here");
+            up(&mut table, 4, WIRE_PEER);
+            up(&mut table, 1, WIRE_ROUTER);
+            for face in [4, 1] {
+                assert!(!tell(&mut table, face) && !table.ask_handled(face, unasked));
+            }
+            assert!(!table.waits(1), "the first gateway waits for none");
+
+            up(&mut table, 2, WIRE_ROUTER);
+            up(&mut table, 5, WIRE_PEER);
+            assert!(table.waits(2) && !table.waits(1) && !table.waits(5));
+            assert!(table.ask_handled(1, unasked), "not before the list");
+            assert!(tell(&mut table, 1), "the question is owed behind it");
+            assert!(table.ask_handled(1, || Asked::NoRoom) && table.owes_list(1));
+            assert!(!table.ask_handled(1, || Asked::Under(7)) && !table.owes_list(1));
+            assert_eq!((table.question(1), table.question(2)), (7, 0));
+            assert!(!tell(&mut table, 2) && !table.ask_handled(2, unasked));
+            assert!(!table.answered(1, 6) && !table.answered(2, 7));
+            assert_eq!(table.take_waited(), None);
+            assert!(table.answered(1, 7) && !table.waits(2));
+            assert_eq!(table.take_waited(), Some(2));
+            assert_eq!(table.take_waited(), None, "each once");
+
+            up(&mut table, 3, WIRE_ROUTER);
+            assert!(table.waits(3));
+            table.face_down(1);
+            assert!(table.waits(3), "the second is waited for still");
+            table.face_down(2);
+            assert_eq!(table.take_waited(), Some(3));
+        }
+        check(Ample::new());
+        check(GrowingGossipStore::new());
     }
 
     /// What a face is owed of a node let go of is not told of the node that takes its row: the

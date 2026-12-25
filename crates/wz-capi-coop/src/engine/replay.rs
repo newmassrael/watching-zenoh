@@ -1597,6 +1597,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return held;
         };
         held.ended = !place.replay.owes_end();
+        held.waits = place.replay.waits_for_gateways();
+        #[cfg(feature = "gossip")]
+        if let Some(gossip) = &self.engine.gossip {
+            held.question = gossip.question(place.id);
+        }
         let asks = place.replay.asks();
         super::tables(&self.app).each_told_to::<Delta<'_>>(at, &mut |row, said| {
             if !asks.asked(row, &said) {

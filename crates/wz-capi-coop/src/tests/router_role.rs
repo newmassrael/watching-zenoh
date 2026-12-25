@@ -5968,8 +5968,22 @@ mod two_gateways {
         )
     }
 
-    /// A peer that dials both gateways, each a peer of its own, a node itself where `node`.
-    fn peer(sim: &Sim, node: bool) -> HandedSession {
+    /// The port the peer listens on.
+    const PEER_PORT: u16 = 7448;
+
+    /// What routes for the peer.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Peer {
+        /// Nothing: it is no node.
+        Plain,
+        /// Its node, made as it opened.
+        Node,
+        /// The node it becomes at its first client.
+        NodeAtSouth,
+    }
+
+    /// A peer that dials both gateways, each a peer of its own.
+    fn peer(sim: &Sim, kind: Peer) -> HandedSession {
         let [one, two, last] = HOSTS;
         sim.open_handed(
             host(last),
@@ -5978,7 +5992,8 @@ mod two_gateways {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(0xc5),
                     gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
-                    node: node.then(node_ask),
+                    node: (kind == Peer::Node).then(node_ask),
+                    node_at_south: (kind == Peer::NodeAtSouth).then(node_ask),
                     dial_set: crate::DialSet::Every,
                     persistence: crate::OpenPersistence {
                         connect: crate::OpenRetry::For { ms: 10_000 },
@@ -5987,50 +6002,74 @@ mod two_gateways {
                     ..config
                 })
                 .dial([one, two].map(|to| format!("tcp/{}", at(to))).to_vec())
-                .listen(vec![format!("tcp/{}:0", host(last))]),
+                .listen(vec![format!("tcp/{}:{PEER_PORT}", host(last))]),
         )
     }
 
-    /// What the peer hears of a put made while the network still holds what the peer tells its first
-    /// gateway since it dialled the second, then of one made once the first has read it. The
-    /// CONTROLs are that the peer heard the put before the second gateway was there once, and that
-    /// the second holds the peer's subscriber in the end.
-    fn heard_while_the_first_reads_late(seed: u64, node: bool) -> [Vec<Vec<u8>>; 2] {
-        let sim = Sim::new(seed);
-        let [first, second, last] = HOSTS;
-        let (north, north_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
-        let one = gateway(&sim, first, 0xb3, &north_at);
-        let two = gateway(&sim, second, 0xb4, &north_at);
-        sim.end_dials_unanswered(host(last), at(second));
-        let peer = peer(&sim, node);
-        let hears = hearing(&peer, KEY);
-        sim.turns_until("the first gateway to hold the peer", || one.faces_up() == 2);
-        settle(&sim);
-        put(&north, KEY, b"one gateway");
-        sim.turns_to_rest();
-        assert_eq!(heard(&hears), [b"one gateway".to_vec()], "CONTROL");
+    /// A peer up on both gateways, with a subscriber on [`KEY`] the first holds, and nothing of what
+    /// it told the first since it dialled the second read there yet.
+    struct Late {
+        sim: Sim,
+        north: HandedSession,
+        one: HandedSession,
+        two: HandedSession,
+        peer: HandedSession,
+        hears: Heard,
+    }
 
-        sim.hold_input_at(at(first));
-        sim.answer_dials(host(last), at(second));
-        sim.turns_with_time(10, "the second gateway to hold the peer", || {
-            two.faces_up() == 2
-        });
-        sim.turns_to_rest();
-        put(&north, KEY, b"in between");
-        sim.turns_to_rest();
-        let between = heard(&hears).split_off(1);
+    impl Late {
+        /// The CONTROL is that the peer heard a put before the second gateway was there once.
+        fn new(seed: u64, kind: Peer) -> Self {
+            let sim = Sim::new(seed);
+            let [first, second, last] = HOSTS;
+            let (north, north_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+            let one = gateway(&sim, first, 0xb3, &north_at);
+            let two = gateway(&sim, second, 0xb4, &north_at);
+            sim.end_dials_unanswered(host(last), at(second));
+            let peer = peer(&sim, kind);
+            let hears = hearing(&peer, KEY);
+            sim.turns_until("the first gateway to hold the peer", || one.faces_up() == 2);
+            settle(&sim);
+            put(&north, KEY, b"one gateway");
+            sim.turns_to_rest();
+            assert_eq!(heard(&hears), [b"one gateway".to_vec()], "CONTROL");
 
-        sim.carry_input_at(at(first));
-        settle(&sim);
-        assert_eq!(
-            two.router_holds_remote_subscriber(KEY),
-            Some(true),
-            "CONTROL"
-        );
-        put(&north, KEY, b"two gateways");
-        sim.turns_to_rest();
-        let after = heard(&hears).split_off(1 + between.len());
-        [between, after]
+            sim.hold_input_at(at(first));
+            sim.answer_dials(host(last), at(second));
+            sim.turns_with_time(10, "the second gateway to hold the peer", || {
+                two.faces_up() == 2
+            });
+            sim.turns_to_rest();
+            Self {
+                sim,
+                north,
+                one,
+                two,
+                peer,
+                hears,
+            }
+        }
+
+        /// Whether the second gateway holds the peer's subscriber.
+        fn second_holds(&self) -> bool {
+            self.two.router_holds_remote_subscriber(KEY) == Some(true)
+        }
+
+        /// What the peer hears of a put made while the first gateway reads late, then of one made
+        /// once it has read. The CONTROL is that the second holds the peer's subscriber in the end.
+        fn heard(self) -> [Vec<Vec<u8>>; 2] {
+            put(&self.north, KEY, b"in between");
+            self.sim.turns_to_rest();
+            let between = heard(&self.hears).split_off(1);
+
+            self.sim.carry_input_at(at(HOSTS[0]));
+            settle(&self.sim);
+            assert!(self.second_holds(), "CONTROL");
+            put(&self.north, KEY, b"two gateways");
+            self.sim.turns_to_rest();
+            let after = heard(&self.hears).split_off(1 + between.len());
+            [between, after]
+        }
     }
 
     /// Each of the two puts once.
@@ -6047,7 +6086,7 @@ mod two_gateways {
     #[test]
     fn a_put_reaches_a_peer_once_while_its_older_gateway_has_not_read_of_the_newer() {
         each_seed(|seed| {
-            assert_eq!(heard_while_the_first_reads_late(seed, false), once_each());
+            assert_eq!(Late::new(seed, Peer::Plain).heard(), once_each());
         });
     }
 
@@ -6055,8 +6094,72 @@ mod two_gateways {
     #[test]
     fn a_put_reaches_a_peer_node_once_while_its_older_gateway_has_not_read_of_the_newer() {
         each_seed(|seed| {
-            assert_eq!(heard_while_the_first_reads_late(seed, true), once_each());
+            assert_eq!(Late::new(seed, Peer::Node).heard(), once_each());
         });
+    }
+
+    /// The same of a peer that becomes a node, at its first client, while the first gateway reads
+    /// late: the router goes on waiting where its session waited. Turned red by a router told
+    /// nothing of the wait (`HeldByPeer::waits`).
+    #[test]
+    fn a_put_reaches_a_peer_once_that_becomes_a_node_while_its_older_gateway_reads_late() {
+        each_seed(|seed| {
+            let late = Late::new(seed, Peer::NodeAtSouth);
+            assert!(!late.peer.router_made(), "CONTROL");
+            let last = HOSTS[2];
+            let client = late.sim.tcp_stand_in_dialling(
+                host(6),
+                SocketAddr::new(host(last), PEER_PORT),
+                0xd6,
+                WhatAmI::Client,
+            );
+            late.sim.turns_until("the peer to become a node", || {
+                client.established() && late.peer.router_made()
+            });
+            late.sim.turns_to_rest();
+            assert_eq!(late.heard(), once_each());
+        });
+    }
+
+    /// A gateway that never says it has handled the list is waited for a second and no longer, by a
+    /// session and by a node's router. Turned red by a wait with no end, or by one that ends at once.
+    #[test]
+    fn a_new_gateway_is_told_after_a_second_where_the_older_answers_nothing() {
+        for kind in [Peer::Plain, Peer::Node] {
+            each_seed(|seed| {
+                let late = Late::new(seed, kind);
+                assert!(!late.second_holds());
+                late.sim.advance_ms(900);
+                late.sim.turns_to_rest();
+                assert!(!late.second_holds(), "a second is not over");
+                late.sim.advance_ms(100);
+                settle(&late.sim);
+                assert!(late.second_holds(), "a second is over");
+            });
+        }
+    }
+
+    /// A gateway that goes while it is waited for is waited for no more, by a session and by a
+    /// node's router. Turned red by a wait that only an answer or the second ends.
+    #[test]
+    fn a_new_gateway_is_told_at_once_where_the_older_goes() {
+        for kind in [Peer::Plain, Peer::Node] {
+            each_seed(|seed| {
+                let Late {
+                    sim,
+                    one,
+                    two,
+                    north: _north,
+                    peer: _peer,
+                    ..
+                } = Late::new(seed, kind);
+                let holds = || two.router_holds_remote_subscriber(KEY) == Some(true);
+                assert!(!holds(), "CONTROL");
+                drop(one);
+                sim.turns_to_rest();
+                assert!(holds());
+            });
+        }
     }
 }
 

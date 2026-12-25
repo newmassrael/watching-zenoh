@@ -250,6 +250,12 @@ impl SessionGossip {
         })
     }
 
+    /// The Interest id of the question the face `face` was last asked (`GossipTable::question`).
+    #[cfg(feature = "router")]
+    pub(super) fn question(&self, face: FaceId) -> u64 {
+        self.table.table().question(face)
+    }
+
     /// Whether what the session declares waits to be told the face `face` (`GossipTable::waits`).
     pub(super) fn waits(&self, face: FaceId) -> bool {
         self.table.table().waits(face)
