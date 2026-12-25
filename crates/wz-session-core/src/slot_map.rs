@@ -21,7 +21,7 @@
 //!
 //! # Kept slots
 //!
-//! A slot may be kept ([`RawSlots::keep`]): its row leaves it as any row does, handed back now or
+//! A slot may be kept ([`Entry::keep`]): its row leaves it as any row does, handed back now or
 //! by its last unpin, but no row takes the slot, and it keeps its generation and its place in the
 //! table's count, until it is let go of ([`RawSlots::let_go_kept`]). What the peers of a session
 //! still hold of a row that went is told off its slot so, and a table whose slots are kept is full
@@ -340,7 +340,7 @@ enum State {
     Live,
     /// A row removed while pinned, kept until its last pin is given back.
     Retired,
-    /// No row, and off the free list: a slot kept past its row ([`Core::keep`]).
+    /// No row, and off the free list: a slot kept past its row ([`Entry::keep`]).
     Kept,
     /// No row, and off the free list for good: freed at the last generation its session's tables
     /// name it by apart from every other of its own ([`Core::next_generation`]).
@@ -363,6 +363,8 @@ impl State {
 struct Meta {
     /// Counted in 32 bits from its table's floor; a handle names the low half ([`Self::named`]),
     /// so the slot serves no more of them than that half tells apart ([`Core::next_generation`]).
+    /// The table of a [`ChainSlots`] counts none: there it is the floor, zero, of a free slot, and
+    /// of a held one the word [`ChainedMark`] reads and writes, which nothing else does.
     generation: u32,
     /// One word for two uses that never meet: the link of the next free slot ([`link`]) or
     /// [`NIL`] while the slot is free, or the next row of its chain while a chain holds it
@@ -370,7 +372,7 @@ struct Meta {
     /// One word keeps the slot at 8 bytes with its generation at 32 bits.
     link: u16,
     state: State,
-    /// Whether the slot is kept once its row leaves it ([`Core::keep`]).
+    /// Whether the slot is kept once its row leaves it ([`Entry::keep`]).
     keep: bool,
 }
 
@@ -409,6 +411,35 @@ impl Meta {
     fn holds(&self, handle: RawHandle, retired_too: bool) -> bool {
         self.named() == handle.generation()
             && (self.state == State::Live || (retired_too && self.state == State::Retired))
+    }
+}
+
+/// The metadata of a slot a chain holds, as a chain's row reads it: the next row and the run, in the
+/// words that hold a slot map's pins and generation. Made for a held slot of a [`ChainSlots`] alone
+/// ([`ChainHead::held`]), whose slots no handle names and no pin holds, so no word is read as both.
+struct ChainedMark<'m>(&'m mut Meta);
+
+impl ChainedMark<'_> {
+    /// The place of the next row of the chain, if any.
+    fn next(&self) -> Option<u16> {
+        // Below `MAX_CHAIN_SLOTS`, a `u16`.
+        linked(self.0.link).map(|next| next as u16)
+    }
+
+    /// Make `next` the next row of the chain, or end the chain here.
+    fn set_next(&mut self, next: Option<u16>) {
+        self.0.link = next.map_or(NIL, |next| link(usize::from(next)));
+    }
+
+    /// The run the chain's owner noted here, none as the slot is taken.
+    fn run(&self) -> u16 {
+        // Written by `set_run` alone, a `u16`, and zero in a slot taken.
+        self.0.generation as u16
+    }
+
+    /// Note `run` here.
+    fn set_run(&mut self, run: u16) {
+        self.0.generation = u32::from(run);
     }
 }
 
@@ -797,16 +828,7 @@ impl Core {
         Some(Retired::Now(at))
     }
 
-    /// Keep the slot of the live or retired row `handle` names once its row
-    /// leaves it: no row takes it until [`Self::let_go`]. `false` when it names no such row.
-    #[inline(never)]
-    fn keep(mut meta: MarksMut<'_>, handle: RawHandle) -> bool {
-        Self::find_slot(&mut meta, handle, true)
-            .map(|slot| slot.keep = true)
-            .is_some()
-    }
-
-    /// Let go of the slot `handle` names, kept ([`Self::keep`]): freed now where its
+    /// Let go of the slot `handle` names, kept ([`Entry::keep`]): freed now where its
     /// row left it, or by its row's leaving. `false` when it names no slot kept.
     #[inline(never)]
     fn let_go(&mut self, mut meta: MarksMut<'_>, handle: RawHandle) -> bool {
@@ -894,6 +916,9 @@ struct ChainHead {
     column: NonNull<u8>,
     peak: u16,
     refused: u16,
+    /// The most slots made at once, before the table last made its first slot again
+    /// ([`Self::start_again`]).
+    touched: u16,
 }
 
 impl ChainHead {
@@ -908,6 +933,25 @@ impl ChainHead {
         // ([`ChainSlots`]'s invariant).
         let meta = unsafe { MarksMut::over(self.marks_at()) };
         (&mut self.core, meta)
+    }
+
+    /// Where no slot is held, make the slots again from the first as they are taken: the slots then
+    /// taken follow one another, whatever order they were let go of in, and an owner that takes them
+    /// in turn finds its rows by counting ([`crate::row_pool`]).
+    fn start_again(&mut self) {
+        if self.core.held == 0 {
+            self.touched = self.touched.max(self.cols.slots);
+            self.cols.slots = 0;
+            self.core.free = NIL;
+            self.core.last = NIL;
+        }
+    }
+
+    /// What `work` makes of the held slot at `at`, as its chain's row; `None` past the slots made.
+    fn held<R>(&mut self, at: u16, work: impl FnOnce(ChainedMark<'_>) -> R) -> Option<R> {
+        let (_, mut meta) = self.slots();
+        meta.get_mut(usize::from(at))
+            .map(|slot| work(ChainedMark(slot)))
     }
 }
 
@@ -1034,6 +1078,7 @@ impl ChainSlots {
                 column: first,
                 peak: 0,
                 refused: 0,
+                touched: 0,
             });
         }
         Self { base: head }
@@ -1084,30 +1129,47 @@ impl ChainSlots {
     #[inline(never)]
     pub unsafe fn release(self, at: u16) {
         self.with(|head| {
+            // A free slot is at its table's floor.
+            let _ = head.held(at, |mut row| row.set_run(0));
             let (core, meta) = head.slots();
             core.give_back(meta, usize::from(at));
+            head.start_again();
         });
     }
 
     /// The row after the held one at `at` in its chain, if any.
     pub fn next(self, at: u16) -> Option<u16> {
-        self.with(|head| {
-            let (_, meta) = head.slots();
-            meta.read()
-                .get(usize::from(at))
-                .and_then(|slot| linked(slot.link))
-                // Below `MAX_CHAIN_SLOTS`, a `u16`.
-                .map(|next| next as u16)
-        })
+        self.with(|head| head.held(at, |row| row.next())).flatten()
     }
 
     /// Make `next` follow the held row at `at` in its chain, or end the chain there.
     pub fn set_next(self, at: u16, next: Option<u16>) {
-        self.with(|head| {
-            if let Some(slot) = head.slots().1.get_mut(usize::from(at)) {
-                slot.link = next.map_or(NIL, |next| link(usize::from(next)));
-            }
-        });
+        let _ = self.with(|head| head.held(at, |mut row| row.set_next(next)));
+    }
+
+    /// The run noted at the held row at `at` ([`Self::set_run`]): zero from when it is taken.
+    ///
+    /// # Safety
+    /// The slot at `at` is held.
+    #[inline(always)]
+    pub(crate) unsafe fn run(self, at: u16) -> u16 {
+        // SAFETY: the metadata of a slot made, as the caller's holds, reached by this alone while
+        // `with` lends the head.
+        self.with(|head| unsafe {
+            ChainedMark(
+                head.marks_at()
+                    .place(usize::from(at))
+                    .cast::<Meta>()
+                    .as_mut(),
+            )
+            .run()
+        })
+    }
+
+    /// Note at the held row at `at` how many rows of its chain from it on its owner finds by
+    /// counting ([`crate::row_pool`]), kept until the row is released.
+    pub(crate) fn set_run(self, at: u16, run: u16) {
+        let _ = self.with(|head| head.held(at, |mut row| row.set_run(run)));
     }
 
     /// The place of the row at `at`, the rows `stride` bytes each.
@@ -1129,7 +1191,11 @@ impl ChainSlots {
             rows: usize::from(head.cols.room),
             used: usize::from(head.core.held),
             peak: usize::from(head.peak),
-            untouched: usize::from(head.cols.room.saturating_sub(head.cols.slots)),
+            untouched: usize::from(
+                head.cols
+                    .room
+                    .saturating_sub(head.touched.max(head.cols.slots)),
+            ),
             refused: u32::from(head.refused),
         })
     }
@@ -1585,14 +1651,7 @@ impl<L: RowLayout> RawSlots<'_, L> {
         Core::pin(self.marks.reborrow(), handle)
     }
 
-    /// Keep the slot of the live or retired row `handle` names once its row leaves it, at its
-    /// generation, so no row takes it and `handle` names it still to [`Self::let_go_kept`]:
-    /// `false` when it names no such row.
-    pub fn keep(&mut self, handle: RawHandle) -> bool {
-        Core::keep(self.marks.reborrow(), handle)
-    }
-
-    /// Let go of the slot `handle` names, kept ([`Self::keep`]): free now where its row left it,
+    /// Let go of the slot `handle` names, kept ([`Entry::keep`]): free now where its row left it,
     /// or once its row leaves it. `false` when `handle` names no slot kept.
     pub fn let_go_kept(&mut self, handle: RawHandle) -> bool {
         self.core.let_go(self.marks.reborrow(), handle)
@@ -2485,31 +2544,21 @@ unsafe fn add_free_span_slot(
     core.adopt(marks, at);
 }
 
-/// Keep the slot `handle` names past its row (`held`, [`Core::keep`]) or let go of it
-/// ([`Core::let_go`]), in a table whose set lends it its rows: the one body every such table does it
-/// by, which reads where the slots lie in the frame that reads the slot.
+/// Let go of the slot `handle` names, kept past its row ([`Core::let_go`]), in a table whose set lends
+/// it its rows: the one body every such table does it by, which reads where the slots lie in the frame
+/// that reads the slot.
 ///
 /// # Safety
 /// `cols` and `set` are `core`'s table's columns and what its set lends them, reached by nothing else
 /// during the call.
 #[inline(never)]
-unsafe fn hold_span_slot(
-    core: &mut Core,
-    cols: &SpanCols,
-    set: SetHandle,
-    handle: RawHandle,
-    held: bool,
-) {
+unsafe fn let_go_span_slot(core: &mut Core, cols: &SpanCols, set: SetHandle, handle: RawHandle) {
     let Some(marks) = cols.marks(set) else {
         return;
     };
     // SAFETY: the metadata of the slots made, which the caller's contract gives this call alone.
     let marks = unsafe { MarksMut::over(marks) };
-    if held {
-        Core::keep(marks, handle);
-    } else {
-        core.let_go(marks, handle);
-    }
+    core.let_go(marks, handle);
 }
 
 /// What the body that takes a slot for every table whose set lends it its rows (`take_span_slot`)
@@ -2869,21 +2918,15 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
         }
     }
 
-    /// Keep the slot `handle` names past its row while `held` ([`RawSlots::keep`]), or let go of it
-    /// ([`RawSlots::let_go_kept`]), `lend` what the table's set lends it: in one call, where the
-    /// raw slots would be made first.
-    pub fn hold_slot(&mut self, lend: SlotsLend<T, N, P, H>, handle: RawHandle, held: bool) {
+    /// Let go of the slot `handle` names, kept past its row ([`RawSlots::let_go_kept`]), `lend`
+    /// what the table's set lends it: in one call, where the raw slots would be made first.
+    pub fn let_go_kept(&mut self, lend: SlotsLend<T, N, P, H>, handle: RawHandle) {
         if let Some((cols, set)) = self.cols.spans(lend) {
             // SAFETY: the table's columns and what its set lends them, borrowed for the call.
-            unsafe { hold_span_slot(&mut self.core, cols, set, handle, held) };
+            unsafe { let_go_span_slot(&mut self.core, cols, set, handle) };
             return;
         }
-        let mut slots = self.lend(lend).into_raw();
-        if held {
-            slots.keep(handle);
-        } else {
-            slots.let_go_kept(handle);
-        }
+        self.lend(lend).into_raw().let_go_kept(handle);
     }
 
     /// [`Self::lend`], with a slot added first, free, when none is free and the table may still
@@ -3637,6 +3680,15 @@ impl<K, T, H> Entry<'_, K, T, H> {
     /// ([`SlotsMut::release`]).
     pub fn pin(&mut self) -> bool {
         Core::pin_at(self.marks.reborrow(), self.at)
+    }
+
+    /// Keep the slot once the row leaves it, at its generation, so no row takes it and the row's
+    /// handle names it still to [`RawSlots::let_go_kept`].
+    pub fn keep(&mut self) {
+        // The look found the slot in this column.
+        if let Some(slot) = self.marks.get_mut(self.at) {
+            slot.keep = true;
+        }
     }
 
     /// Remove the row, as [`SlotsMut::remove`] does: handed back now, or by its last unpin when it

@@ -1,0 +1,13 @@
+title = "an id a peer counted up is found by counting from its first row, with no walk of the rows between"
+design = "docs/size/steps/decl-receive.md"
+section = "15"
+status = "branch"
+branch = "drx-run-1225"
+change = "I8b10ed5b96adefd2149ffa461e75bb17082e6508"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-14-ids"]
+estimate = [40, 160]
+deletes = ["the walk of a run's rows for an id between the first and the newest"]
+# Its bytes stand in the row of DRX-14-ids, which was measured with it.

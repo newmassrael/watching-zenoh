@@ -252,7 +252,7 @@ fn read_text(corpus: &Corpus, path: &str) -> Result<String, String> {
 pub fn package_manifest_names(corpus: &Corpus, crates: &str) -> BTreeMap<String, String> {
     let prefix = format!("{crates}/");
     let mut names = BTreeMap::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&[format!("{prefix}*/Cargo.toml")]) {
         let Some(rest) = file.path().strip_prefix(&prefix) else {
             continue;
         };
@@ -568,7 +568,7 @@ fn decode_ignore(bytes: &[u8]) -> String {
 fn cfg_site_counts(corpus: &Corpus, crates: &str) -> HashMap<String, usize> {
     let prefix = format!("{crates}/");
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&[format!("{prefix}**/*.rs")]) {
         let path = file.path();
         if !path.starts_with(&prefix) || !path.ends_with(".rs") {
             continue;

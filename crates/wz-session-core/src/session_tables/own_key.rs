@@ -245,6 +245,14 @@ pub struct KeyStated {
     /// Whether the session's closed key gate admits the key in the entity's role first
     /// ([`RowAsk::gated_kind`]).
     pub gated: bool,
+    /// Whether the declaration is refused while the session's links are lost and it refuses a
+    /// write to them, which the caller of [`SessionTables::declare`] judges under its take: for an
+    /// ABI whose declaration fails with its first send.
+    pub needs_link: bool,
+    /// What the loan of the entity's key names as its owner
+    /// ([`KeyLoan::own`](super::KeyLoan::own)), null for an ABI that writes the loan's words
+    /// itself or lends no key.
+    pub owner: *const (),
 }
 
 impl KeyStated {
@@ -261,6 +269,8 @@ impl KeyStated {
             retracts,
             announced: true,
             gated: false,
+            needs_link: false,
+            owner: core::ptr::null(),
         }
     }
 
@@ -509,7 +519,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         stated: &KeyStated,
         links: Option<RowLinks>,
         longest: Quota,
-        entity: RowAsk<'k, '_, C>,
+        entity: &mut RowAsk<'k, '_, C>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
         usable: impl KeyIdRule,
         side: &mut impl DeclareSide,
@@ -580,8 +590,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             },
         };
         let mut id = 0;
-        let written = match entity {
-            RowAsk::Listener(place) => match place.take() {
+        let written = match *entity {
+            RowAsk::Listener(ref mut place) => match place.take() {
                 None => Err(RefusedAt::Entity(Unnamed::NotBuilt)),
                 #[cfg_attr(not(feature = "declaration-aggregation"), allow(unused_mut))]
                 Some(mut ask) => {
@@ -643,7 +653,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     #[cfg(feature = "publish-statements")]
                     node,
                     #[cfg(feature = "alloc")]
-                    plain: (plain && node.is_none() && own.id != 0).then_some(own),
+                    plain: plain && node.is_none() && own.id != 0,
                 };
                 // A publisher's filter an aggregate includes asks nothing of its own where it would
                 // ask: the aggregate's filter asks for it, once for every publisher under it.
@@ -684,6 +694,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 return Err(at);
             }
         };
+        entity.owned_by(stated.owner);
         // The caller's declaration and the entity's own, each moved to the wire with this first
         // entity; one made now goes whatever the session rules of a key declared alone. Where each
         // stood was read as it was found, so no row is looked for again but to move it.

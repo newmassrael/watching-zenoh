@@ -1,33 +1,43 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A made router two clients dial, over the made implementation that writes its messages.
+//! A made router two clients dial, over the made implementation that writes its messages; and a made
+//! peer they dial, which routes nothing and keeps each of its links.
 
 use super::*;
 
-const LINKS: [&str; 2] = ["lt1", "lt2"];
+const LINKS: [&str; 4] = ["lt1", "lt2", "lt3", "lt4"];
 const COOKIE_GIVEN: [u8; COOKIE] = [7; COOKIE];
 /// The id of the Requests it sends on, which is not the requester's.
 const OWN_REQUEST: u8 = 9;
+/// A quarter of the ten seconds its lease has.
+const KEEPS_EVERY: Instant = 2_500_000;
 
 /// What one client declared, and the id of the Request it waits on.
 #[derive(Default)]
 struct Face {
-    subscribed: Option<String>,
+    /// The id and the key expression of each subscriber.
+    subscribed: Vec<(u8, String)>,
     queryable: Option<String>,
     request: u8,
+    /// When it sends its next KeepAlive on the link.
+    keeps: Option<Instant>,
 }
 
 pub(super) struct Router {
     /// Its upper tester, and what writes its messages.
     writer: Implementation,
-    faces: [Face; 2],
+    faces: [Face; 4],
+    /// The face it took last.
+    last: usize,
+    /// The role its InitAck states: 0 a router's, 1 a peer's.
+    role: u8,
 }
 
 /// Whether `key` is below the `x` of a declared `x/*`.
-fn below(declared: &Option<String>, key: &str) -> bool {
-    let declared = declared.as_deref().and_then(|of| of.strip_suffix('*'));
-    declared.is_some_and(|before| key.starts_with(before))
+fn below(declared: &str, key: &str) -> bool {
+    let before = declared.strip_suffix('*');
+    before.is_some_and(|before| key.starts_with(before))
 }
 
 /// The key expression written whole at the start of `octets`, and what follows it.
@@ -42,6 +52,28 @@ impl Router {
         Router {
             writer,
             faces: Default::default(),
+            last: 0,
+            role: 0,
+        }
+    }
+
+    pub(super) fn peer_above(writer: Implementation) -> Self {
+        Router {
+            role: 1,
+            ..Self::above(writer)
+        }
+    }
+
+    /// Sends on the face `on` what keeps its link, and says when it next does.
+    fn keeps(&mut self, on: usize, now: Instant) {
+        self.faces[on].keeps = Some(now + KEEPS_EVERY);
+        self.writer.link = LINKS[on];
+        match self.writer.fault {
+            Fault::KeepsNothing => {}
+            Fault::KeepsOneLink if on != self.last => {}
+            // The final Interest of an id nothing has.
+            Fault::KeepsByFrames => self.writer.frames(now, &[0x19, 1]),
+            _ => self.writer.puts(now, &[0x04]),
         }
     }
 
@@ -75,12 +107,12 @@ impl Router {
         match message[0] {
             INIT_SYN if self.writer.fault == Fault::Silent => {}
             INIT_SYN => {
-                let client: [&[u8; 8]; 2] = [b"client-1", b"client-2"];
+                let client: [&[u8; 8]; 4] = [b"client-1", b"client-2", b"client-3", b"client-4"];
                 assert_eq!(message[1..3], [9, 0x72], "a client's");
                 assert_eq!(message[3..11], client[from][..]);
                 self.writer.peer_takes = usize::from(u16::from_le_bytes([SIZES[1], SIZES[2]]));
                 let ack: [&[u8]; 5] = [
-                    &[0x61, 9, 0x30],
+                    &[0x61, 9, 0x30 | self.role],
                     &ZID,
                     &SIZES,
                     &[COOKIE as u8],
@@ -91,6 +123,10 @@ impl Router {
             OPEN_SYN => {
                 assert_eq!(message[4..], COOKIE_GIVEN);
                 self.writer.puts(now, &[0x62, 0x0a, 0x05]);
+                if self.role == 1 {
+                    self.faces[from].keeps = Some(now + KEEPS_EVERY);
+                    self.last = from;
+                }
             }
             FRAME => self.routes(from, &message[2..], now),
             other => panic!("{other} is not sent to a router"),
@@ -113,7 +149,8 @@ impl Router {
             PUSH => {
                 let (key, body) = whole(&message[1..]);
                 let body = self.body(body);
-                let matches = below(&self.faces[to].subscribed, &key);
+                let mut subscribed = self.faces[to].subscribed.iter();
+                let matches = subscribed.any(|(_, of)| below(of, &key));
                 if fault != Fault::SendsNothing && (matches || fault == Fault::RoutesUnmatched) {
                     self.sends(to, now, &[0x1d], &key, &body);
                 }
@@ -125,7 +162,9 @@ impl Router {
                 let (key, rest) = whole(&message[2..]);
                 assert_eq!(rest, [0x34, 1, 0x03], "a Query to all");
                 self.faces[from].request = message[1];
-                if below(&self.faces[to].queryable, &key) && fault != Fault::SendsNothing {
+                let queryable = self.faces[to].queryable.as_deref();
+                let matches = queryable.is_some_and(|of| below(of, &key));
+                if matches && fault != Fault::SendsNothing {
                     self.sends(to, now, &[0x1c, OWN_REQUEST], &key, &[0x03]);
                 }
                 if fault == Fault::EndsFirst {
@@ -159,14 +198,33 @@ impl Router {
         }
     }
 
-    /// Takes the declaration of a subscriber, or of a complete queryable, of the face `from`.
+    /// Takes the declaration of a subscriber, or of a complete queryable, of the face `from`, or the
+    /// undeclaration of a subscriber.
     fn takes_declaration(&mut self, from: usize, declaration: &[u8]) {
         const SUBSCRIBER: u8 = 0x22;
         const QUERYABLE: u8 = 0xa4;
-        let (key, rest) = whole(&declaration[2..]);
+        const UNDECLARED: u8 = 0x03;
+        const UNDECLARED_WITH_KEY: u8 = 0x83;
+        let (id, subscribed) = (declaration[1], &mut self.faces[from].subscribed);
         match declaration[0] {
-            SUBSCRIBER => self.faces[from].subscribed = Some(key),
+            UNDECLARED | UNDECLARED_WITH_KEY if self.writer.fault == Fault::KeepsUndeclared => {}
+            UNDECLARED if self.writer.fault == Fault::NeedsUndeclaredKey => {}
+            UNDECLARED => subscribed.retain(|(of, _)| *of != id),
+            UNDECLARED_WITH_KEY => {
+                // The flag N, no scope and the text.
+                let [0x5f, length, 0x01, 0, key @ ..] = &declaration[2..] else {
+                    panic!("{declaration:?} has no wire expression written whole");
+                };
+                assert_eq!(usize::from(*length), key.len() + 2);
+                subscribed.retain(|(of, held)| *of != id || held.as_bytes() != key);
+            }
+            SUBSCRIBER => {
+                let (key, rest) = whole(&declaration[2..]);
+                assert_eq!(rest, []);
+                subscribed.push((id, key));
+            }
             QUERYABLE => {
+                let (key, rest) = whole(&declaration[2..]);
                 assert_eq!(rest, [0x21, 1], "complete");
                 self.faces[from].queryable = Some(key);
             }
@@ -187,10 +245,16 @@ impl SystemAdapter for Router {
     }
 
     fn next_input(&self) -> Option<Instant> {
-        self.writer.next_input()
+        let keeps = self.faces.iter().filter_map(|face| face.keeps);
+        keeps.chain(self.writer.next_input()).min()
     }
 
     fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
+        for on in 0..LINKS.len() {
+            if self.faces[on].keeps.is_some_and(|at| at <= now) {
+                self.keeps(on, now);
+            }
+        }
         self.writer.take_inputs_due(now)
     }
 }

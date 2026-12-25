@@ -20,6 +20,9 @@
 
 #![cfg_attr(not(any(test, feature = "std")), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 #[cfg(any(
     feature = "routing-peer",
     feature = "routing-regions",
@@ -61,6 +64,10 @@ pub mod gossip;
 // by; and counts what a call of the router keeps of it.
 #[cfg(all(test, any(feature = "gossip", feature = "routing-peer")))]
 mod test_heap;
+
+// What each gateway of a peer has handled of the peer's lists, which its new links wait for.
+#[cfg(any(feature = "gossip", feature = "routing-peer"))]
+pub mod handled_lists;
 
 // The hashers of the tables, by who chooses the keys they hash.
 #[cfg(feature = "routing-peer")]

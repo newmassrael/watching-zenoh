@@ -497,7 +497,7 @@ pub(crate) unsafe fn declare_on_filter(
         // its size to it).
         unsafe {
             slot.cast::<crate::entity_handle::EntityHandle>()
-                .write(crate::entity_handle::EntityHandle::keyless(engine, row));
+                .write(crate::entity_handle::EntityHandle::declared(engine, row));
         }
     }
     // No handle will undeclare a background listener: its filter retires it with the entity.

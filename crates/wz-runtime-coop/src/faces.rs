@@ -60,7 +60,7 @@ use crate::session_drive::{LinkListener, Locator, PortOpen};
 use crate::stream_link::DialPeer;
 #[cfg(feature = "listen")]
 use crate::stream_link::Taken;
-use crate::sync::{Lend, LockKind, PlaceHold, PlaceLock};
+use crate::sync::{Lend, LockKind, PlaceHold, PlaceLock, RankHeld};
 #[cfg(feature = "listen-in-background")]
 use wz_session_core::link_life::RetryPace;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -635,7 +635,7 @@ pub trait WireParts: FaceParts {
     /// Whether the faces of the parts' session share its send lock, which a send takes before it
     /// tries a face's place: each hold of the place that a send could meet is then made under that
     /// lock or the session's, checked in a debug build
-    /// ([`RankHeld::check_place_under_send_lock`](crate::sync::RankHeld::check_place_under_send_lock)).
+    /// ([`RankHeld::check_place_under_send_lock`]).
     const UNDER_SEND_LOCK: bool = false;
 
     /// What the record of the parts' link keeps of what the link counts
@@ -1269,12 +1269,33 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         // Taken once the place is held, so the count it marks is of the writes before this one.
         #[cfg(wz_link_owes)]
         let mark = self.facts.write_mark();
+        const { SiteSend::<K, P>::IN_TWO_REGISTERS };
         Some(SiteSend {
             site: self,
-            held: ManuallyDrop::new(held),
+            held: ManuallyDrop::new(PlaceHold::keep(held)),
+            _lent: core::marker::PhantomData,
             #[cfg(wz_link_owes)]
             mark,
         })
+    }
+
+    /// The end of a send held as a value ([`SiteSend`]): what it wrote told, and its hold, kept as
+    /// `held`, let go of.
+    ///
+    /// # Safety
+    /// As for [`PlaceLock::held_again`] of the site's place.
+    // Out of line: every send held as a value lets the place go through this one body.
+    #[inline(never)]
+    unsafe fn send_ends(&self, held: RankHeld, #[cfg(wz_link_owes)] mark: WriteMark) {
+        // SAFETY: the caller's contract.
+        let held = unsafe { self.place.held_again(held) };
+        #[cfg(wz_link_owes)]
+        let mut held = held;
+        #[cfg(wz_link_owes)]
+        if let Some(parts) = parts_in(&mut held) {
+            self.tell_written(mark, parts);
+        }
+        self.let_go_here(held);
     }
 
     /// [`Self::hold_send`] that waits for nothing ([`PlaceLock::try_hold_place`]): the send,
@@ -1314,7 +1335,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         let mark = self.facts.write_mark();
         Lend::Lent(SiteSend {
             site: self,
-            held: ManuallyDrop::new(held),
+            held: ManuallyDrop::new(PlaceHold::keep(held)),
+            _lent: core::marker::PhantomData,
             #[cfg(wz_link_owes)]
             mark,
         })
@@ -1323,20 +1345,45 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
 /// A send on a face's link held as a value ([`FaceSite::hold_send`]): the parts, held until the
 /// send drops, and the change left to the place meanwhile carried out as it lets go, as a lend of
-/// them carries it out.
+/// them carries it out. The site is what names the place held, so a send is handed back by
+/// [`FaceSite::hold_send`] in two registers and is never put together in its caller's frame.
 pub struct SiteSend<'a, K: LockKind, P: WireParts> {
     site: &'a FaceSite<K, P>,
-    /// Let go of in the send's drop, once the change left meanwhile is made.
-    held: ManuallyDrop<PlaceHold<'a, K, InPlace<P>>>,
+    /// The hold of the site's place, kept as its mark alone ([`PlaceHold::keep`]) and made again in
+    /// the send's drop, which lets it go once the change left meanwhile is made.
+    held: ManuallyDrop<RankHeld>,
+    /// The place's value, reached through the hold: shared between threads only where it may be.
+    _lent: core::marker::PhantomData<&'a mut InPlace<P>>,
     /// The count of the link's writes as the send took the place ([`FaceSite::tell_written`]).
     #[cfg(wz_link_owes)]
     mark: WriteMark,
 }
 
 impl<K: LockKind, P: WireParts> SiteSend<'_, K, P> {
+    /// A debug build's mark of the hold is words of its own.
+    const IN_TWO_REGISTERS: () = assert!(
+        core::mem::size_of::<RankHeld>() != 0
+            || core::mem::size_of::<Option<Self>>() <= 2 * core::mem::size_of::<usize>()
+    );
+
+    /// What the place holds.
+    #[inline(always)]
+    fn place(&self) -> &InPlace<P> {
+        // SAFETY: the send holds the place until it drops, so nothing else reaches the value, and
+        // the borrow of the send keeps every other reach through it out.
+        unsafe { &*self.site.place.value_ptr() }
+    }
+
+    /// [`Self::place`], to be written.
+    #[inline(always)]
+    fn place_mut(&mut self) -> &mut InPlace<P> {
+        // SAFETY: as for `Self::place`, and the send is borrowed whole.
+        unsafe { &mut *self.site.place.value_ptr() }
+    }
+
     /// The link the held parts hold, while they hold one.
     pub fn link(&self) -> Option<LentLink<'_, P::Session>> {
-        match &**self.held {
+        match self.place() {
             InPlace::Parts(parts) => parts.link(),
             InPlace::Gone(_) => None,
         }
@@ -1346,23 +1393,26 @@ impl<K: LockKind, P: WireParts> SiteSend<'_, K, P> {
 impl<K: LockKind, P: SendParts> SiteSend<'_, K, P> {
     /// The send part; `None` only for parts the place no longer holds, which a hold never finds.
     pub fn tx(&mut self) -> Option<&mut P::Tx> {
-        let place: &mut InPlace<P> = &mut self.held;
-        parts_in(place).map(SendParts::tx)
+        parts_in(self.place_mut()).map(SendParts::tx)
     }
 }
 
 impl<K: LockKind, P: WireParts> Drop for SiteSend<'_, K, P> {
-    // Out of line: every send held as a value lets the place go through this one body.
-    #[inline(never)]
+    // Handed on by value, so a send dropped where it was held is never written to a frame.
+    #[inline(always)]
     fn drop(&mut self) {
-        #[cfg(wz_link_owes)]
-        if let Some(parts) = parts_in(&mut self.held) {
-            self.site.tell_written(self.mark, parts);
-        }
-        // SAFETY: the hold is taken here alone, once, and is not reached after: the send is being
-        // dropped.
+        // SAFETY: the hold's mark is taken here alone, once, and is not reached after: the send is
+        // being dropped.
         let held = unsafe { ManuallyDrop::take(&mut self.held) };
-        self.site.let_go_here(held);
+        // SAFETY: the mark is of this send's hold of the site's place, kept as the send was made and
+        // made again nowhere else.
+        unsafe {
+            self.site.send_ends(
+                held,
+                #[cfg(wz_link_owes)]
+                self.mark,
+            );
+        }
     }
 }
 
@@ -2392,6 +2442,30 @@ fn on_row_link<R: SiteRow, U>(row: &R, f: impl FnOnce(LentLink<'_, SessionOf<R>>
     }
 }
 
+/// The hold of the place of the face the link placed from `row` joined ([`SiteRow::face_site`]), by
+/// a try that waits for nothing: [`Lend::Held`] while another holder has it, and [`Lend::Empty`]
+/// for a link its own place alone keeps.
+#[inline(always)]
+fn hold_face<R: SiteRow>(row: &R) -> Lend<SitePlacing<'_, R::Kind, R::Parts>> {
+    match row.face_site() {
+        None => Lend::Empty,
+        Some(face) => face.try_hold_for_placing().map_or(Lend::Held, Lend::Lent),
+    }
+}
+
+/// [`on_row_link`] for what may write on the link: made with the place of the face the link joined
+/// held too, and [`Lend::Held`] while another holder has either.
+#[inline(always)]
+fn on_written_link<R: SiteRow, U>(
+    row: &R,
+    f: impl FnOnce(LentLink<'_, SessionOf<R>>) -> U,
+) -> Lend<U> {
+    match hold_face(row) {
+        Lend::Held => Lend::Held,
+        _face => on_row_link(row, f),
+    }
+}
+
 /// How long until the link placed from `row` is to be stepped whatever input comes
 /// ([`FaceWire::step_due_ms`]), read through a try of its place: a link another thread holds
 /// now is that holder's to step, and bounds no wait of this one's.
@@ -2475,6 +2549,20 @@ pub trait SiteRow {
     /// The end the link's session is ended by: where each face's end lies in its face, what names
     /// the face whose place the view reaches.
     fn end(&self) -> Self::End;
+
+    /// The send place of the face the row's link joined, where it is another row's and a lock of
+    /// its own: that face's sends write on the joined link holding that place and not the row's,
+    /// so every write on the link is made under it. `None` for a link its own place alone keeps.
+    #[inline(always)]
+    fn face_site(&self) -> Option<&FaceSite<Self::Kind, Self::Parts>> {
+        None
+    }
+
+    /// Leave the link's close to the look that loses it, which holds the place
+    /// [`Self::face_site`] names: asked where a close found that place held. Never asked of a
+    /// row that names none.
+    #[inline(always)]
+    fn leave_close(&self) {}
 }
 
 /// How an engine reads the send place and the end of one of its peers' rows ([`PeerRow`]): what a
@@ -2492,6 +2580,20 @@ pub trait PeerSite: PeerParts + Sized {
 
     /// The end the link's session in `row` is ended by.
     fn end(row: &PeerRow<Self>) -> Self::End;
+
+    /// The send place of the face the link in `row` joined ([`SiteRow::face_site`]).
+    #[inline(always)]
+    fn face_site(row: &PeerRow<Self>) -> Option<&FaceSite<Self::Kind, Self::Parts>> {
+        let _ = row;
+        None
+    }
+
+    /// Leave the close of the link in `row` to the look that loses it
+    /// ([`SiteRow::leave_close`]).
+    #[inline(always)]
+    fn leave_close(row: &PeerRow<Self>) {
+        let _ = row;
+    }
 }
 
 /// A peer's row as a view of its link reads it, through its engine ([`PeerSite`]).
@@ -2508,6 +2610,16 @@ impl<K: PeerSite> SiteRow for PeerRow<K> {
     #[inline(always)]
     fn end(&self) -> K::End {
         K::end(self)
+    }
+
+    #[inline(always)]
+    fn face_site(&self) -> Option<&FaceSite<K::Kind, K::Parts>> {
+        K::face_site(self)
+    }
+
+    #[inline(always)]
+    fn leave_close(&self) {
+        K::leave_close(self);
     }
 }
 
@@ -2570,11 +2682,24 @@ impl<'a, R: SiteRow> SiteWire<'a, R> {
         self.row().site().facts().read()
     }
 
-    /// `f` on the link of the parts when the place is free now (`on_row_link`); nothing while
+    /// `f` on the link of the parts when it may be written now (`on_written_link`); nothing while
     /// another holder has the place.
     #[inline(always)]
     fn act(&self, f: impl FnOnce(LentLink<'_, SessionOf<R>>)) {
-        let _ = on_row_link(self.row(), f);
+        let _ = on_written_link(self.row(), f);
+    }
+
+    /// Close the link, or leave its close to the holder of the place: the row's
+    /// ([`FaceSite::close_or_next`]), or, for a link that joined another row's face, that face's,
+    /// whose holder reaches the face's own link alone, so the close goes to the look that loses
+    /// the link ([`SiteRow::leave_close`]).
+    #[inline(always)]
+    fn close_or_leave(&self) {
+        let row = self.row();
+        match hold_face(row) {
+            Lend::Held => row.leave_close(),
+            _face => row.site().close_or_next(),
+        }
     }
 }
 
@@ -2612,7 +2737,7 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
     /// Told as a close ([`FaceWire::close`]): the end of an established link, left to the
     /// place's holder when another thread holds it.
     fn end(&self) {
-        self.row().site().close_or_next();
+        self.close_or_leave();
     }
 
     /// Told through a lend of the place: a link another thread holds now is told nothing here,
@@ -2687,13 +2812,13 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
     /// The establishment is read by the holder that tells the close, so a link another thread
     /// holds now is closed once it lets go, as far as it is established then.
     fn close(&self) {
-        self.row().site().close_or_next();
+        self.close_or_leave();
     }
 
     // Nothing is written while another holder has the place, and nothing is answered failed.
     #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
-        match on_row_link(self.row(), |link| link.write_owed_now()) {
+        match on_written_link(self.row(), |link| link.write_owed_now()) {
             Lend::Lent(wrote) => wrote,
             Lend::Held | Lend::Empty => Ok(()),
         }
@@ -2708,7 +2833,7 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
     /// now is [`CloseTurn::Held`], for a later turn to reach, or for its holder to close whole
     /// as it lets go. A place that holds no link has nothing to drain.
     fn close_turn(&self, now_us: u64) -> CloseTurn {
-        match on_row_link(self.row(), |link| link.close_turn(now_us)) {
+        match on_written_link(self.row(), |link| link.close_turn(now_us)) {
             Lend::Lent(turn) => turn,
             Lend::Held => CloseTurn::Held,
             Lend::Empty => CloseTurn::Ended,
@@ -2841,7 +2966,7 @@ impl<R: SiteRow> LendsSession for SiteWire<'_, R> {
     type Session = SessionOf<R>;
 
     fn try_session<U>(&self, f: impl FnOnce(&Self::Session) -> U) -> Lend<U> {
-        on_row_link(self.row(), |link| f(link.session))
+        on_written_link(self.row(), |link| f(link.session))
     }
 }
 
@@ -4596,10 +4721,18 @@ impl<
     /// the stack chose where 0 was asked for.
     #[cfg(feature = "listen")]
     pub fn listening(&self) -> impl Iterator<Item = Locator> + '_ {
-        self.held_ports()
-            .filter(|listening| Self::port_listens(listening))
-            .filter_map(|listening| listening.listener.as_ref())
-            .map(|listener| listener.local())
+        self.listening_rows().map(|(_, at)| at)
+    }
+
+    /// [`Self::listening`], each with the row its port has in the list the session listens on,
+    /// which names its endpoint (`EndpointTexts::listen_text`).
+    #[cfg(feature = "listen")]
+    pub fn listening_rows(&self) -> impl Iterator<Item = (usize, Locator)> + '_ {
+        let ports = self.ports.rows().iter().enumerate();
+        ports.filter_map(|(row, port)| {
+            let listening = port.held().filter(|port| Self::port_listens(port))?;
+            Some((row, listening.listener.as_ref()?.local()))
+        })
     }
 
     /// Hold the ports while `held`, or let them go: a held port has no connection taken off it
@@ -9600,6 +9733,9 @@ mod tests {
         site: &'s FaceSite<K, ApartParts>,
         end: Rc<HeldEnd>,
         reads: Cell<u32>,
+        /// The place of the face the row's link joined, and how often its close was left.
+        face: Option<&'s FaceSite<K, ApartParts>>,
+        left: Cell<u32>,
     }
 
     impl<'s, K: LockKind> OnSite<'s, K> {
@@ -9609,6 +9745,16 @@ mod tests {
                 site,
                 end,
                 reads: Cell::new(0),
+                face: None,
+                left: Cell::new(0),
+            }
+        }
+
+        /// The row, its link joined to the face whose place is `face`.
+        fn joined_to(self, face: &'s FaceSite<K, ApartParts>) -> Self {
+            Self {
+                face: Some(face),
+                ..self
             }
         }
     }
@@ -9626,6 +9772,14 @@ mod tests {
         fn end(&self) -> Rc<HeldEnd> {
             self.reads.set(self.reads.get() + 1);
             Rc::clone(&self.end)
+        }
+
+        fn face_site(&self) -> Option<&FaceSite<K, ApartParts>> {
+            self.face
+        }
+
+        fn leave_close(&self) {
+            self.left.set(self.left.get() + 1);
         }
     }
 
@@ -9710,6 +9864,53 @@ mod tests {
             "the next link's parts are not let go of"
         );
         assert_eq!(next.load(Ordering::SeqCst), 0, "nor closed");
+    }
+
+    /// A link that joined another row's face is written with that face's place held as well as its
+    /// own: while another holder has the face's place, its close is told nothing and is left to the
+    /// look that loses it, a turn of its close finds it held, and no send reaches its session; and
+    /// the holder, which reaches the face's own link alone, makes none of it as it lets go. The
+    /// CONTROL is a row that joined none, which the held place keeps from nothing. Turned red by a
+    /// view that tries the row's place alone (`hold_face`), which would write beside the face's
+    /// send.
+    #[test]
+    fn a_joined_link_is_written_under_the_place_of_its_face() {
+        let aborted = Rc::new(Cell::new(0));
+        let (ended, faces) = (Ended::default(), Ended::default());
+        let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
+        let face = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
+        assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+        assert!(face.hold(held_parts(&aborted, &faces)).is_none());
+        let told = |ended: &Ended| ended.load(Ordering::SeqCst);
+        let own = OnSite::new(&site, Rc::new(HeldEnd::default()));
+        // SAFETY: the row outlives every read of the link.
+        let placed = unsafe { PlacedLink::new(&own, None, None) };
+        assert!(face.lend(|_| placed.wire().close()).is_some());
+        assert_eq!(told(&ended), 1, "CONTROL: a link of no face but its own");
+
+        let row = OnSite::new(&site, Rc::new(HeldEnd::default())).joined_to(&face);
+        // SAFETY: the row outlives every read of the link.
+        let placed = unsafe { PlacedLink::new(&row, None, None) };
+        let at = placed.wire();
+        at.close();
+        assert_eq!(
+            (told(&ended), row.left.get()),
+            (2, 0),
+            "closed at once with the face's place free"
+        );
+        let inside = face.lend(|_| {
+            at.close();
+            FaceSession::end(&at);
+            let turn = at.close_turn(0);
+            let sent = at.try_session(|_| ());
+            (told(&ended), turn, matches!(sent, Lend::Held))
+        });
+        assert_eq!(inside, Some((2, CloseTurn::Held, true)));
+        assert_eq!(
+            (told(&ended), told(&faces), row.left.get()),
+            (2, 0, 2),
+            "each close was left to the look, and the holder told neither link"
+        );
     }
 
     /// A change left while the place is held is kept in its lock's word and made by the holder as

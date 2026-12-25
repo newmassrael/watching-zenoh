@@ -121,14 +121,28 @@ fn reserve_block(
     let refused = ArenaRefused::NoMemory { bytes: ask.bytes };
     // The head holds the count, so the layout is never of no bytes, which the memory's contract
     // asks.
+    let reserve = || {
+        #[cfg(not(wz_rows_late))]
+        {
+            memory.reserve(ask.layout)
+        }
+        #[cfg(wz_rows_late)]
+        match rows_late {
+            Some(_) => memory.reserve_late(ask.layout),
+            None => memory.reserve(ask.layout).map(|base| (base, None)),
+        }
+    };
+    let reserved = reserve();
+    // The sessions whose links are still read to their peers' ends hold theirs until then.
+    #[cfg(wz_reads_out_beside)]
+    let reserved = match reserved {
+        None if wz_runtime_coop::reading_out::wait_for_all() => reserve(),
+        reserved => reserved,
+    };
     #[cfg(not(wz_rows_late))]
-    let base = memory.reserve(ask.layout).ok_or(refused)?;
+    let base = reserved.ok_or(refused)?;
     #[cfg(wz_rows_late)]
-    let (base, door) = match rows_late {
-        Some(_) => memory.reserve_late(ask.layout),
-        None => memory.reserve(ask.layout).map(|base| (base, None)),
-    }
-    .ok_or(refused)?;
+    let (base, door) = reserved.ok_or(refused)?;
     #[cfg(wz_rows_late)]
     if let (Some(door), Some(rows_at)) = (door, rows_late) {
         debug_assert!(
@@ -514,6 +528,26 @@ impl<S: ZeroEmpty> ImageState<S> {
                 .layout
                 .size()
         }
+    }
+
+    /// Whether the memory the block came from gives each link over a program's transport past the
+    /// first its queue apart from it ([`ArenaMemory::link_queues`]).
+    #[cfg(all(feature = "memory-rows", wz_queues_parted))]
+    pub(crate) fn queues_apart(&self) -> bool {
+        // SAFETY: as `Self::block_bytes`'s: the hold's count is the first field of the block's head,
+        // which names its memory for as long as the block is held.
+        let memory = unsafe { (*self._hold.kept().cast::<ImageKept>().as_ptr()).memory };
+        memory.link_queues().is_some()
+    }
+
+    /// Whether the program uses the block again as its last holder lets go
+    /// ([`ArenaMemory::goes_back_at_the_drop`]).
+    #[cfg(wz_reads_out_beside)]
+    pub(crate) fn goes_back_at_the_drop(&self) -> bool {
+        // SAFETY: as `Self::block_bytes`'s: the hold's count is the first field of the block's head,
+        // which names its memory for as long as the block is held.
+        let memory = unsafe { (*self._hold.kept().cast::<ImageKept>().as_ptr()).memory };
+        memory.goes_back_at_the_drop()
     }
 
     /// The first byte of the block and the account of its pages, for an owner that asked to commit

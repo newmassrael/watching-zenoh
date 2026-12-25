@@ -3,7 +3,7 @@
 
 //! The test cases of the zenoh conformance test suite, run over a link on wz and on upstream's
 //! library of the same API, side by side: what each implementation's own answers select is run on
-//! it, and its verdicts are held to the ones written here.
+//! it, and its verdicts are held to the ones `conformance/suite/ats/expected` states.
 //!
 //! The test system is this file: it starts the upper tester above the library for each case and
 //! stops it after, and calls `wz_conformance_run` as any test system does. Each test runs in a
@@ -13,15 +13,19 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use socket2::SockRef;
-use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
+use wz_codegen_build::{data_dir, enter_network, libtest_name, NetworkRun};
 use wz_conformance_run::{
-    cases, prepare, run, Cancel, Outcome, Over, Pics, Pixit, Selected, WallClock,
+    cases, prepare, run, Cancel, Carrier, Direction, Outcome, Over, Pics, Pixit, Selected, Tap,
+    TappedLink, WallClock,
 };
+use wz_conformance_suite::expected::{self, Expected, OF_PICO, OF_ZENOH};
 use wz_conformance_suite::upper::{pics_of, UpperTester, UpperTesterFile};
 use wz_conformance_suite::{CitedAnswers, Suite};
+use wz_integration_tests::tcp_queues::{Held, TABLE};
 
 const NETWORK: &str = "multicast-loopback";
 
@@ -47,6 +51,40 @@ impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// What the kernel holds of what the lower tester wrote, each time octets cross a link or the upper
+/// tester's channel. A test case that ends without the answer it waited for closes its link, so the
+/// line of that Close says whether the implementation had read what it did not answer.
+#[derive(Default)]
+struct Holdings(Mutex<(Vec<TappedLink>, Vec<String>)>);
+
+impl Tap for Holdings {
+    fn octets(
+        &self,
+        link: &TappedLink,
+        direction: Direction,
+        at: Duration,
+        octets: &[u8],
+    ) -> std::io::Result<()> {
+        let table = std::fs::read_to_string(TABLE)?;
+        let mut kept = self.0.lock().expect("the lines kept");
+        let (links, lines) = &mut *kept;
+        // The kernel holds nothing of a datagram for its writer.
+        if link.carrier == Carrier::Tcp && !links.contains(link) {
+            links.push(link.clone());
+        }
+        let (at, count) = (at.as_micros(), octets.len());
+        lines.push(format!(
+            "{at} us: {count} octets {direction:?} on {}",
+            link.port
+        ));
+        for link in links {
+            let held = Held::of(&table, link.local, link.peer);
+            lines.push(format!("  {}: {held}", link.port));
+        }
+        Ok(())
     }
 }
 
@@ -85,6 +123,8 @@ fn environment() -> Pixit {
     let locators = [
         ("X-LT-LOCATORS", "tcp/127.0.0.1:7447"),
         ("X-IUT-LOCATORS", "tcp/127.0.0.1:7448"),
+        ("X-GROUP-LOCATOR", "udp/224.0.0.224:7446#iface=lo"),
+        ("X-LT-GROUP-INTERFACE", "127.0.0.1"),
     ]
     .map(|(item, locator)| (item.to_owned(), locator.to_owned()));
     let batch = (
@@ -112,11 +152,16 @@ fn verdicts(id: &str) -> Vec<(String, String)> {
             .unwrap_or_else(|why| panic!("{case} on {id} is not run: {why}"));
         let (upper_tester, upper) = Running::started(&program, &tester.implementation);
         let mut log = Vec::new();
+        let holdings = Arc::new(Holdings::default());
+        let tap = Some(Arc::clone(&holdings) as Arc<dyn Tap>);
         let ended = run(
             &prepared,
-            Over::Live { upper, tap: None },
+            Over::Live { upper, tap },
             Arc::new(WallClock::starting_now()),
-            &mut |record| log.push(record.json.to_owned()),
+            &mut |record| {
+                let unsent = record.unsent.map(|why| format!(" NOT SENT: {why}"));
+                log.push(format!("{}{}", record.json, unsent.unwrap_or_default()));
+            },
             &Cancel::default(),
         );
         drop(upper_tester);
@@ -133,6 +178,8 @@ fn verdicts(id: &str) -> Vec<(String, String)> {
         if verdict != wz_conformance_run::Verdict::Pass {
             println!("{case} on {id}: {} {error:?}", verdict.name());
             log.iter().for_each(|line| println!("  {line}"));
+            let (_, held) = &*holdings.0.lock().expect("the lines kept");
+            held.iter().for_each(|line| println!("  {line}"));
         }
         verdict.name().to_owned()
     };
@@ -147,9 +194,11 @@ fn verdicts(id: &str) -> Vec<(String, String)> {
     listed.into_iter().map(verdict_of).collect()
 }
 
-/// Holds the verdicts of the upper testers `ids` to `table`, a line for each test case: its id and
-/// a verdict for each of `ids`.
-fn hold(ids: &[&str], table: &[&str]) {
+/// Holds the verdicts on the libraries of the upper testers `ids` to what
+/// `conformance/suite/ats/expected` says of them, a line for each test case: its id and a verdict for
+/// each of `ids`.
+fn hold(ids: &[&str]) {
+    let expected = expected::read(&data_dir("conformance/suite/ats/expected")).expect("verdicts");
     let ran: Vec<Vec<(String, String)>> = ids.iter().map(|id| verdicts(id)).collect();
     let line = |at: usize| {
         let mut line = ran[0][at].0.clone();
@@ -159,64 +208,32 @@ fn hold(ids: &[&str], table: &[&str]) {
         line
     };
     let lines: Vec<String> = (0..ran[0].len()).map(line).collect();
-    assert_eq!(lines, table, "the verdicts on {ids:?}");
+    let said = |(case, of): &(String, Expected)| {
+        ids.iter().fold(case.clone(), |line, id| {
+            format!("{line} {}", of.libraries[*id])
+        })
+    };
+    let said: Vec<String> = expected.iter().map(said).collect();
+    assert_eq!(lines, said, "the verdicts on {ids:?}");
 }
 
 /// zenoh-pico as its own CMake configures it, and wz's library of its API.
-///
-/// TP-INIT-3 fails on both. zenoh ends a refused establishment with a Close of reason invalid
-/// (`io/zenoh-transport/src/unicast/establishment/open.rs` @ `if i_fsn_res > m_fsn_res {`), the
-/// source of B-INIT-8. zenoh-pico's open returns without one
-/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), and wz's library does as it does under the
-/// `fin` of the policy `establishment-failure`.
-///
-/// TP-OPEN-2 and TP-INT-1 fail on both. A listening zenoh-pico states an empty cookie and reads none
-/// back (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `_z_slice_t cookie = _z_slice_null();`), and it takes an Interest over a unicast link without an
-/// answer (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`). wz's library
-/// does both as it does without `accept-cookie` and `interest-answer`, which its default build
-/// leaves off.
-// wz-proves: none -- the suite judges wz's library here and the table states each verdict; no claim of the store names it yet
+// wz-proves: none -- the suite judges wz's library here and the suite states each verdict; no claim of the store names it yet
 #[test]
-#[ignore = "links the CMake-built libzenohpico.so and wz's pico C library; run by run-ci Layer C1cc"]
+#[ignore = "links the CMake-built libzenohpico.so and wz's pico C library; run by run-ci Layer C1ut"]
 fn the_test_cases_on_zenoh_pico_and_on_wz() {
     let this = libtest_name!(the_test_cases_on_zenoh_pico_and_on_wz);
     let fixtures = ["upper-tester-zenoh-pico", "upper-tester-wz-pico"];
     if enter_network(NETWORK, &this, &fixtures) == NetworkRun::RanInChild {
         return;
     }
-    hold(
-        &["zenoh-pico", "wz-pico"],
-        &[
-            "TP-INIT-1 pass pass",
-            "TP-INIT-2 pass pass",
-            "TP-INIT-3 fail fail",
-            "TP-OPEN-1 pass pass",
-            "TP-OPEN-2 fail fail",
-            "TP-EXT-1 pass pass",
-            "TP-EXT-2 pass pass",
-            "TP-BATCH-2 pass pass",
-            "TP-SN-1 pass pass",
-            "TP-FRAG-1 pass pass",
-            "TP-PUSH-1 pass pass",
-            "TP-PUSH-2 pass pass",
-            "TP-DECL-1 pass pass",
-            "TP-DECL-2 pass pass",
-            "TP-REQ-1 pass pass",
-            "TP-REQ-2 pass pass",
-            "TP-INT-1 fail fail",
-            "TP-KE-1 pass pass",
-            "TP-ROUTE-1 excluded excluded",
-            "TP-ROUTE-2 excluded excluded",
-        ],
-    );
+    hold(&OF_PICO);
 }
 
 /// Upstream's crate of the Rust API and its library of zenoh-c's API, and wz's of each.
-// wz-proves: none -- the suite judges wz's libraries here and the table states each verdict; no claim of the store names it yet
+// wz-proves: none -- the suite judges wz's libraries here and the suite states each verdict; no claim of the store names it yet
 #[test]
-#[ignore = "links upstream's zenoh crate, the zenoh-c oracle and the wz-capi-c of its arm; run by run-ci Layer C1cc"]
+#[ignore = "links upstream's zenoh crate, the zenoh-c oracle and the wz-capi-c of its arm; run by run-ci Layer C1ut"]
 fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
     let this = libtest_name!(the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each);
     let fixtures = [
@@ -228,29 +245,5 @@ fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
     if enter_network(NETWORK, &this, &fixtures) == NetworkRun::RanInChild {
         return;
     }
-    hold(
-        &["zenoh", "wz-zenoh", "zenoh-c", "wz-zenoh-c"],
-        &[
-            "TP-INIT-1 pass pass pass pass",
-            "TP-INIT-2 pass pass pass pass",
-            "TP-INIT-3 pass pass pass pass",
-            "TP-OPEN-1 pass pass pass pass",
-            "TP-OPEN-2 pass pass pass pass",
-            "TP-EXT-1 pass pass pass pass",
-            "TP-EXT-2 pass pass pass pass",
-            "TP-BATCH-2 pass pass pass pass",
-            "TP-SN-1 pass pass pass pass",
-            "TP-FRAG-1 pass pass pass pass",
-            "TP-PUSH-1 pass pass pass pass",
-            "TP-PUSH-2 pass pass pass pass",
-            "TP-DECL-1 pass pass pass pass",
-            "TP-DECL-2 pass pass pass pass",
-            "TP-REQ-1 pass pass pass pass",
-            "TP-REQ-2 pass pass pass pass",
-            "TP-INT-1 pass pass pass pass",
-            "TP-KE-1 pass pass pass pass",
-            "TP-ROUTE-1 pass pass pass pass",
-            "TP-ROUTE-2 pass pass pass pass",
-        ],
-    );
+    hold(&OF_ZENOH);
 }

@@ -227,6 +227,8 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
                 retracts: true,
                 announced: false,
                 gated: true,
+                needs_link: false,
+                owner: core::ptr::null(),
             };
             let mut order = Some(ListenerAsk::token(()));
             let (token, _) = session
@@ -331,6 +333,8 @@ fn on_its_own_key() -> wz_session_core::session_tables::own_key::KeyStated {
         retracts: true,
         announced: false,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 
@@ -338,18 +342,23 @@ fn on_its_own_key() -> wz_session_core::session_tables::own_key::KeyStated {
 /// retracted in one with the key's retraction, in the order a session that sends each apart tells
 /// them; a build that sends each apart tells them in two. A token and a liveliness subscriber,
 /// whose message is an Interest, are told alike, and so is a subscriber that asks for its history
-/// whether it is handed a token first or the session knows none it hears. The CONTROL is the peer,
+/// whether it is handed a token first or the session knows none it hears. The key of a subscriber
+/// that hears its own session alone, which is told to no peer, goes alone. The CONTROL is the peer,
 /// which holds the token and lets go of it. Turned red by an engine that hands its link the two
-/// apart (`Beside::on`, `wz_session_control::owed::write_owed`) or in the other order, and by a key
-/// told ahead of the history its ask waits for (`Session::declare_row`'s `held_back`).
+/// apart (`Beside::on`, `Replays::tell_made`, `wz_session_control::owed::write_owed`) or in the
+/// other order, by a key passed over with the entity that tells nothing (`Replays::tell_made`), and
+/// by a key told ahead of the history its ask waits for (`Session::declare_row`'s `held_back`).
 #[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
 #[test]
 fn an_entity_and_its_own_key_are_told_in_one_frame() {
     use super::sim::{SESSION_HOST, STAND_IN_AT};
     use super::{client_config, config_zid, ROUTER_ZID};
+    use wz_capi_port::SubscriberSink;
     use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::locality::Locality;
     use wz_session_core::session_tables::own_key::RowAsk;
     use wz_session_core::session_tables::ListenerAsk;
+    use wz_session_core::sink::SampleRef;
     use wz_session_core::wire_dialect::WireDialect;
     use wz_session_core::WhatAmI;
 
@@ -395,6 +404,17 @@ fn an_entity_and_its_own_key_are_told_in_one_frame() {
             frames_of("undeclare-token", "undeclare-keyexpr"),
         );
         assert_eq!(remote.seen(|seen| seen.tokens.len()), 0, "CONTROL");
+        let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+        let own = declare(
+            "demo/own",
+            ListenerAsk::subscriber(Locality::SessionLocal, sink),
+        );
+        told(
+            "a key whose entity tells its peer nothing",
+            vec![vec!["keyexpr"]],
+        );
+        session.undeclare_entity(own);
+        told("that key retracted alone", vec![vec!["undeclare-keyexpr"]]);
         let heard = Heard::default();
         let into = heard.clone();
         let watch = |history: bool| {

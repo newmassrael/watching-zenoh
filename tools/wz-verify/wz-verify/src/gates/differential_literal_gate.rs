@@ -195,7 +195,7 @@ fn tree_of(corpus: &Corpus) -> Tree {
     let prefix = format!("{TEST_DIR}/");
     let mut listed = false;
     let mut files: Vec<(String, String)> = Vec::new();
-    for (rel, entry) in corpus.entries() {
+    for (rel, entry) in corpus.entries_in(&[format!("{prefix}**")]) {
         if !rel.starts_with(&prefix) {
             continue;
         }

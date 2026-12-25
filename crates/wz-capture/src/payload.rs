@@ -2285,6 +2285,23 @@ impl PayloadFold {
         self.spaces.fix_key_ids(bindings);
     }
 
+    /// The key ids this fold knows, for one that begins over the same lists
+    /// ([`Self::know`]), which `moves` says the places of now.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn known(&self, moves: &crate::list_moves::ListMoves) -> crate::agg::KeyexprSpaces {
+        let mut known = self.spaces.clone();
+        known.relist(moves);
+        known
+    }
+
+    /// Begin knowing the ids `known` declares, each from the packet that declared
+    /// it on: the declarations whose rows a ceiling took are in no list this fold
+    /// will read. Before [`Self::fix_key_ids`], whose ids it replaces.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn know(&mut self, known: crate::agg::KeyexprSpaces) {
+        self.spaces = known;
+    }
+
     /// The census as it stands, for a caller that keeps folding.
     pub(crate) fn census(&self) -> PayloadCensus {
         self.census.clone()
@@ -2307,14 +2324,12 @@ impl PayloadFold {
 
     /// How many rows the plane holds a verdict for: what it keeps that grows
     /// with the messages it has taken.
-    #[cfg(feature = "dissect")]
     pub(crate) fn kept_entries(&self) -> usize {
         self.census.row_verdicts.len()
     }
 
     /// Give up the verdicts of the rows `keep` says no to: the rows no list
     /// holds any more, which nothing will ask for again.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     pub(crate) fn forget_rows(&mut self, keep: &impl Fn(&RowKey) -> bool) {
         self.census.row_verdicts.retain(keep);
     }
@@ -2357,6 +2372,12 @@ impl crate::ordered_fold::OrderedFold for PayloadFold {
         spaces.relist(moves);
         if let Some(judging) = e2e {
             judging.relist(moves);
+        }
+    }
+
+    fn let_go(&mut self, list: usize) {
+        if let Some(judging) = &mut self.e2e {
+            judging.let_go(list);
         }
     }
 

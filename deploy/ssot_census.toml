@@ -2707,6 +2707,7 @@ bytes = 3206
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["codec"]
+allow = "two concepts named alike: the types share no member"
 sites = [
   "crates/wz-capture/src/filter.rs:533",
   "crates/wz-session-core/src/driver_loop.rs:1063",
@@ -5733,21 +5734,20 @@ register = []
 why = "3 members, the same set, in 2 crates"
 
 [[type_twin]]
-key = "shape:DeclaredKind=GroupDeclaration=Plane=ResourceLabel=RetractedEntity"
-count = 5
-bytes = 1390
+key = "shape:DeclaredKind=GroupDeclaration=ResourceLabel=RetractedEntity"
+count = 4
+bytes = 1014
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
   "crates/wz-package-face/src/lib.rs:52",
-  "crates/wz-router-core/src/router_forward/declaration_ids.rs:35",
-  "crates/wz-session-core/src/declare_form.rs:28",
-  "crates/wz-session-core/src/declare_form.rs:119",
+  "crates/wz-session-core/src/declare_form.rs:32",
+  "crates/wz-session-core/src/declare_form.rs:133",
   "crates/wz-session-core/src/stats_registry.rs:176",
 ]
 source = "crates/wz-package-face/src/lib.rs"
 register = []
-why = "3 members, the same set, in 3 crates"
+why = "3 members, the same set, in 2 crates"
 
 [[type_twin]]
 key = "shape:Edge=PicoBound=ResolvedBound=TimeBound"

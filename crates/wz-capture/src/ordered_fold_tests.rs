@@ -507,27 +507,6 @@ fn a_message_that_sorts_before_one_already_folded_is_taken_from_there() {
     );
 }
 
-/// A ceiling on the frames a flow keeps trims the front, which renumbers every
-/// position behind it, so the fold begins again at each trim and still writes the
-/// document a fresh fold writes.
-#[test]
-fn a_trimmed_list_begins_again_and_still_equals() {
-    let limits = DissectionLimits {
-        frames_per_flow: Some(6),
-        ..DissectionLimits::default()
-    };
-    let mut g = Growing::new(Dissection::with_limits(limits), "");
-    for (i, record) in session_records().iter().enumerate() {
-        g.udp(i % 2 == 0, 40000, 7447, record);
-        g.ask(&alloc::format!("record {i}"));
-    }
-    // The list is trimmed from the sixth message on, so the later steps begin
-    // again each time; the earlier ones continued.
-    let stats = g.memory.stats();
-    assert!(stats.restarts > PLANES, "{stats:?}");
-    assert!(stats.resumes > 0, "{stats:?}");
-}
-
 /// A memory is for ONE selector: the same one continues, another begins again,
 /// and each answer equals a fresh fold under its own selector.
 #[test]
@@ -857,14 +836,12 @@ fn a_flow_word_that_moves_begins_a_fold_that_reads_it_and_no_other() {
 
 /// Two captures fed the same packets on one datagram flow: one that keeps
 /// `per_flow` messages and one that keeps every message.
-#[cfg(feature = "dissect")]
 struct Twin {
     bounded: Dissection,
     whole: Dissection,
     packets: usize,
 }
 
-#[cfg(feature = "dissect")]
 impl Twin {
     fn new(per_flow: usize) -> Self {
         Self {
@@ -910,7 +887,6 @@ impl Twin {
 /// The planes of a census document: what every census of the same messages
 /// writes alike, without `observed` and `dropped_by_limits`, which say what one
 /// capture holds and lost.
-#[cfg(feature = "dissect")]
 fn planes_of(doc: &str) -> &str {
     let from = doc.find(",\"keyexprs\":").expect("the planes");
     let to = doc.find(",\"dropped_by_limits\":").expect("the losses");
@@ -918,7 +894,6 @@ fn planes_of(doc: &str) -> &str {
 }
 
 /// The raw value of `key` in a census document's `observed` object.
-#[cfg(feature = "dissect")]
 fn observed_value<'d>(doc: &'d str, key: &str) -> &'d str {
     let open = "\"observed\":{";
     let at = doc.find(open).expect("the observed object") + open.len();
@@ -939,11 +914,10 @@ fn observed_value<'d>(doc: &'d str, key: &str) -> &'d str {
 /// capture that kept every message, a step after a trim folds only what
 /// arrived, and the declaration a ceiling took first still names the records
 /// after it, where a census of what is held calls them unresolved.
-#[cfg(feature = "dissect")]
 #[test]
 fn a_history_census_goes_on_across_trims_and_counts_everything_observed() {
     let mut t = Twin::new(6);
-    let mut memory = CensusMemory::over_history();
+    let mut memory = CensusMemory::new();
     let any = Filter::any();
     t.wire(true, &init_wire(ZID_A));
     t.wire(false, &init_wire(ZID_B));
@@ -1019,14 +993,13 @@ fn a_history_census_goes_on_across_trims_and_counts_everything_observed() {
 /// caller asking once per twenty pushes on a list that holds six reads the hole,
 /// exactly, and one asking at every push, or a census over the capture, reads
 /// none.
-#[cfg(feature = "dissect")]
 #[test]
 fn a_history_census_counts_what_left_before_it_was_folded() {
     let any = Filter::any();
     let record = |round: u8| frame_carrying(&push(sender_space(7, None), &[round; 12]));
 
     let mut slow = Twin::new(6);
-    let mut memory = CensusMemory::over_history();
+    let mut memory = CensusMemory::new();
     slow.wire(true, &frame_carrying(&declare_kexpr(7, "demo/temp")));
     let first = census_json_where_resumable(&slow.bounded, &any, &mut memory);
     assert_eq!(observed_value(&first, "unobserved"), "0", "{first}");
@@ -1064,7 +1037,7 @@ fn a_history_census_counts_what_left_before_it_was_folded() {
     );
 
     let mut fast = Twin::new(6);
-    let mut memory = CensusMemory::over_history();
+    let mut memory = CensusMemory::new();
     fast.wire(true, &frame_carrying(&declare_kexpr(7, "demo/temp")));
     census_json_where_resumable(&fast.bounded, &any, &mut memory);
     for round in 0..20u8 {
@@ -1085,11 +1058,10 @@ fn a_history_census_counts_what_left_before_it_was_folded() {
 /// A census over its history gives up what its planes keep of the rows no list
 /// holds, and its document does not move for it: the entries kept stay near
 /// what the lists hold, where every row ever folded would be kept otherwise.
-#[cfg(feature = "dissect")]
 #[test]
 fn a_history_census_gives_up_the_rows_no_list_holds() {
     let mut t = Twin::new(6);
-    let mut memory = CensusMemory::over_history();
+    let mut memory = CensusMemory::new();
     let any = Filter::any();
     t.wire(true, &frame_carrying(&declare_kexpr(7, "demo/temp")));
     census_json_where_resumable(&t.bounded, &any, &mut memory);
@@ -1128,11 +1100,10 @@ fn a_history_census_gives_up_the_rows_no_list_holds() {
 /// A census over its history whose exchanges still open alone outgrow four
 /// times what the lists hold begins its planes again over what is held, and
 /// says so: `trimmed` is 0 and the planes are a census of what is held.
-#[cfg(feature = "dissect")]
 #[test]
 fn a_history_census_whose_open_exchanges_outgrow_the_holding_begins_again() {
     let mut t = Twin::new(6);
-    let mut memory = CensusMemory::over_history();
+    let mut memory = CensusMemory::new();
     let any = Filter::any();
     t.wire(
         true,
@@ -1191,11 +1162,10 @@ fn a_history_census_whose_open_exchanges_outgrow_the_holding_begins_again() {
 /// node census takes the two INITs, the grouping they leave is the one the
 /// planes were folded under, and the planes go on across the trims they have
 /// already gone on across, still counting what the lists no longer hold.
-#[cfg(feature = "dissect")]
 #[test]
 fn a_history_census_goes_on_when_its_nodes_say_who_they_are_again() {
     let mut t = Twin::new(6);
-    let mut memory = CensusMemory::over_history();
+    let mut memory = CensusMemory::new();
     let any = Filter::any();
     t.wire(true, &init_wire(ZID_A));
     t.wire(false, &init_wire(ZID_B));

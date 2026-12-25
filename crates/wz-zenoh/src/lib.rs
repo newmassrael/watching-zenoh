@@ -21,6 +21,9 @@
 // resolve until then (docs/zenoh-api-on-the-engine.md, section 6).
 #![allow(rustdoc::broken_intra_doc_links)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The macros of `zenoh-core` (`zlock!`, `zconfigurable!`), which the handlers and the size of the
 // channel they read use, and those of `zenoh-result` (`bail!`, `zerror!`), which the configuration,
 // the handlers and the cancellation token of the `unstable` arm use; upstream takes them for the

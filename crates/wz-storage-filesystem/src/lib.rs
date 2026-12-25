@@ -76,6 +76,9 @@
 //! same directory while the first lives -- another wz store, or zenohd. A store
 //! is single-threaded (`&mut self` serializes every mutation).
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod datainfo;
 pub mod keypath;
 

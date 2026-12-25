@@ -217,7 +217,7 @@ impl WriteFilter {
     /// stands.
     pub(crate) fn asked_key(&self) -> &str {
         // SAFETY: the loan's first words are the key's text where the filter's row keeps it, a
-        // `str` there, lent at the declaration (`crate::keyexpr::write_row_owner`) and
+        // `str` there, lent at the declaration (`crate::keyexpr::row_owner`) and
         // standing at one address until the filter is undeclared, which is when the querier goes.
         unsafe {
             let loan = &*self.key_words().as_ptr().cast::<z_loaned_keyexpr_t>();
@@ -398,7 +398,6 @@ pub(crate) static QUERIER: crate::door::DeclareRow = crate::door::DeclareRow {
 pub(crate) const QUERIER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Querier,
     retraction: crate::door::Retraction::ById,
-    lends_key: true,
     door: crate::refusal::Door::WriteFilter,
     encoding_at: crate::door::encoding_place(
         crate::option_fields::field_at!(z_querier_options_t, encoding: *mut c_void),
@@ -865,12 +864,12 @@ mod handle_tests {
 
     /// What `z_querier_keyexpr` lends is the key the querier's filter's row keeps, in the row's own
     /// words: its bytes, not the caller's, named on the wire by the declaration made for the whole
-    /// key; the block holds no count of the engine; once the session is closed the loan is null and
+    /// key; the block holds no count of the engine; once the session is closed the loan stands and
     /// a get is refused with `Z_ERR_SESSION_CLOSED`, and the undeclaration still answers `Z_OK`,
     /// takes no count and leaves the block null.
     ///
     /// Turned red by a handle not written into the block (`door::declare_entity`), a loan that lies
-    /// anywhere but the row's words or names no declaration, a lend that reads past a close
+    /// anywhere but the row's words or names no declaration, a loan that goes with the close
     /// (`FilterHandle::loaned_keyexpr`), or a block that counts the engine (`EntityHandle::of`).
     #[test]
     #[cfg_attr(
@@ -1082,12 +1081,12 @@ mod handle_tests {
     }
 
     /// A querier kept past its session keeps none of its engine: the session's drop drops the
-    /// engine, and then no key is lent, a get is refused with `Z_ERR_SESSION_CLOSED` as pico's get
+    /// engine, and then its key is lent as zenoh-pico's querier lends its own, a get is refused with `Z_ERR_SESSION_CLOSED` as pico's get
     /// through a querier answers with no session, its closure let go of, a matching status is
     /// refused with `Z_ERR_SESSION_CLOSED`, and the undeclaration answers `Z_OK`, as zenoh-pico's
     /// does, and leaves the block null. Turned red by a handle that counts the engine
     /// (`EngineHold::weak` in `EntityHandle::of`): the engine then stands past the session's
-    /// drop.
+    /// drop; and by a key lent of a held engine alone (`FilterHandle::loaned_keyexpr`).
     #[test]
     #[cfg_attr(
         miri,
@@ -1126,7 +1125,11 @@ mod handle_tests {
                 engine.hold().is_none(),
                 "the session's drop dropped its engine"
             );
-            assert!(z_querier_keyexpr(loaned).is_null(), "no key is lent");
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(z_querier_keyexpr(loaned)),
+                Some(key),
+                "the querier's key is its own"
+            );
             let mut reply: crate::get::z_owned_closure_reply_t = core::mem::zeroed();
             assert_eq!(
                 crate::get::z_closure_reply(&mut reply, None, None, core::ptr::null_mut()),

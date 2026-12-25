@@ -377,3 +377,45 @@ fn a_cache_of_no_sample_and_a_closed_session_are_refused() {
             .is_err());
     });
 }
+
+/// An advanced publisher's matching status follows the subscribers of its key on another node: none
+/// before one is declared, one while it stands, none again once it is undeclared. Turned red by a
+/// status that answers from the publisher's own declarations, or one read once.
+#[test]
+fn an_advanced_publishers_matching_follows_the_subscribers_of_its_key() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [writer, reader] = pair(&world);
+        let key = "zext/publisher/matching";
+        let publisher = writer
+            .declare_publisher(key)
+            .cache(CacheConfig::default())
+            .wait()
+            .expect("an advanced publisher is declared");
+        let matching = || {
+            world.turns_to_rest();
+            publisher
+                .matching_status()
+                .wait()
+                .expect("the publisher's matching status")
+                .matching()
+        };
+        assert!(!matching(), "CONTROL: no subscriber yet");
+        let other = reader
+            .declare_subscriber("zext/publisher/other")
+            .wait()
+            .expect("a subscriber of another key is declared");
+        assert!(!matching(), "CONTROL: a subscriber of another key");
+        let subscriber = reader
+            .declare_subscriber(key)
+            .wait()
+            .expect("a subscriber is declared");
+        assert!(matching());
+        subscriber
+            .undeclare()
+            .wait()
+            .expect("the subscriber is undeclared");
+        assert!(!matching(), "undeclared");
+        drop(other);
+    });
+}

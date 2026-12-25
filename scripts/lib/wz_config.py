@@ -292,11 +292,14 @@ Usage:
 
 from __future__ import annotations
 
+import collections
 import functools
 import hashlib
 import importlib
 import importlib.util
 import argparse
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -309,8 +312,10 @@ import textwrap
 from collections.abc import Callable
 from typing import NamedTuple
 
-# The siblings this module imports where it needs them.
+# The siblings, most of them imported where they are needed.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DECL =ROOT / "deploy" / "wz-config.toml"
@@ -424,257 +429,6 @@ COPYRIGHT = "SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael"
 # ---------------------------------------------------------------------------------------------
 
 
-# A key of a table header as the reader takes it: bare, or quoted with no escape in it.
-TOML_HEADER_KEY = r"[A-Za-z0-9_-]+|'[^'\n]*'|\"[^\"\\\n]*\""
-
-
-def _header_key(written: str) -> str:
-    """The key a header names: a quoted one without its quotes."""
-    return written[1:-1] if written[:1] in ("'", '"') else written
-
-
-_INLINE_KEY = re.compile(r"\s*([A-Za-z0-9_-]+)\s*=\s*")
-_INLINE_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
-_INLINE_INTEGER = re.compile(r"-?[0-9]+(?![0-9A-Za-z_.:+-])")
-_INLINE_BOOLEAN = re.compile(r"(?:true|false)(?![A-Za-z0-9_-])")
-
-
-def _inline_value(text: str, at: int, number: int) -> tuple[object, int]:
-    """The value of `text` that starts at `at` past any blank, of the shapes an inline table holds
-    (`read_decl_toml`), and where it ends: a basic string, an integer, a boolean, an inline table
-    of bare keys, each once, to such values, or an array of such values, the last comma there or
-    not."""
-    at = len(text) - len(text[at:].lstrip())
-    if text.startswith("{", at):
-        table: dict = {}
-        at = len(text) - len(text[at + 1:].lstrip())
-        if text.startswith("}", at):
-            return table, at + 1
-        while True:
-            key = _INLINE_KEY.match(text, at)
-            if key is None:
-                raise ValueError(f"line {number}: an inline table's key is bare: {text[at:]!r}")
-            if key.group(1) in table:
-                raise ValueError(f"line {number}: key `{key.group(1)}` of an inline table is set twice")
-            table[key.group(1)], at = _inline_value(text, key.end(), number)
-            at = len(text) - len(text[at:].lstrip())
-            if text.startswith(",", at):
-                at += 1
-                continue
-            if text.startswith("}", at):
-                return table, at + 1
-            raise ValueError(f"line {number}: an inline table's entries are parted by commas and it "
-                             f"closes on its line: {text[at:]!r}")
-    if text.startswith("[", at):
-        items: list = []
-        at += 1
-        while True:
-            at = len(text) - len(text[at:].lstrip())
-            if text.startswith("]", at):
-                return items, at + 1
-            item, at = _inline_value(text, at, number)
-            items.append(item)
-            at = len(text) - len(text[at:].lstrip())
-            if text.startswith(",", at):
-                at += 1
-            elif not text.startswith("]", at):
-                raise ValueError(f"line {number}: an array's elements are parted by commas and it "
-                                 f"closes on its line: {text[at:]!r}")
-    for shape, read in ((_INLINE_STRING, json.loads), (_INLINE_INTEGER, int),
-                        (_INLINE_BOOLEAN, lambda word: word == "true")):
-        found = shape.match(text, at)
-        if found:
-            return read(found.group(0)), found.end()
-    raise ValueError(f"line {number}: not a string, an integer, a boolean, an inline table or an "
-                     f"array: {text[at:]!r}")
-
-
-def _inline_line(rest: str, number: int) -> object:
-    """The value `rest`, the whole of what follows a key's `=` on line `number`: an inline table
-    or an array of inline tables (`_inline_value`), nothing after it."""
-    value, end = _inline_value(rest, 0, number)
-    if rest[end:].strip():
-        raise ValueError(f"line {number}: something follows an inline value: {rest[end:].strip()!r}")
-    return value
-
-
-#: How many texts `read_decl_toml` keeps the reading of: more than a run over one tree asks again and
-#: again (the declaration, the registers and their pending records), and few enough that one over
-#: many commits holds little.
-TOML_TEXTS_KEPT = 64
-
-
-@functools.lru_cache(maxsize=TOML_TEXTS_KEPT)
-def _toml_read(text: str) -> bytes:
-    """`_read_toml` of `text`, as bytes a caller's copy is made from."""
-    return pickle.dumps(_read_toml(text), pickle.HIGHEST_PROTOCOL)
-
-
-def read_decl_toml(text: str) -> dict:
-    """The TOML of `text` (`_read_toml`), a copy of the caller's own: one text is read once a process
-    however many ask, since one run resolves many builds from one declaration."""
-    return pickle.loads(_toml_read(text))
-
-
-def _read_toml(text: str) -> dict:
-    """The declaration file's TOML, read without `tomllib`.
-
-    `tomllib` is stdlib from python 3.11 and the hosted floor is 3.10, so importing it died in
-    Layer C0 on the first hosted run of the reader this one grew from. The declaration uses one
-    small shape and this reads exactly that: `[table]` and `[[array of tables]]` headers, and
-    `[array.table]`, a table of the last element of an array of tables opened before it (a
-    profile's `[profile.policies]`), or of a table, which it defines when nothing has, as TOML
-    does (a cargo configuration's `[target.<triple>]`), and so on for a header of more keys, each
-    key before the last a table it defines when nothing has (a cargo configuration's
-    `[profile.<name>.package.<crate>]`); a header's key bare, or quoted with no
-    escape in it (`[target.'cfg(unix)']`), the quotes not part of it; `key = value` on ONE
-    line, the value a string, an integer, a boolean, an array of strings or a non-empty array of
-    integers (a limit's `range`), or an inline table of bare keys, each once, to strings, integers,
-    booleans, inline tables and arrays of them (a policy's `wire_codes`), or an array of such tables
-    (an action's `sources` in bx.toml), each on its line; an
-    array of strings that runs over lines, its strings parted by commas, as many to a line as the lines
-    hold, the last comma there or not, whether its first string is on the line of its `[` or after it
-    (a Cargo.lock's `dependencies`, which `derived_merge.py` reads with this, or bx.toml's
-    `[land.merge.<name>] paths`, which `merge_keeps_parents_gate.py` reads); a `'''`
-    literal string whose lines run to the closing `'''` (the newline right after the opening
-    delimiter is not part of it, as TOML says), or one closed on the line it opens (`'''text'''`,
-    with no `'''` inside); a one-line literal string `'...'` with no `'` in it (a regular
-    expression of bx.toml, `kconfig_tool_prefix`); `#` comments on lines of their own. Anything else is refused by line
-    number rather than skipped, so the file cannot grow a shape this reader silently drops.
-    `--selftest` holds it to `tomllib` wherever the interpreter has one.
-
-    It is the repository's one reader of TOML for a script that runs on the floor interpreter:
-    a ledger round's descriptor (`round_descriptor.py`) and the cargo configuration files a size
-    case names (`capability_cost_gate.read_config_tables`) are read with it too.
-    """
-    root: dict = {}
-    table = root
-    lines = text.splitlines()
-    number = 0
-    while number < len(lines):
-        raw = lines[number]
-        number += 1
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        header = re.fullmatch(rf"\[\[({TOML_HEADER_KEY})\]\]|\[({TOML_HEADER_KEY})\]", line)
-        if header:
-            if header.group(1) is not None:
-                name = _header_key(header.group(1))
-                tables = root.setdefault(name, [])
-                if not isinstance(tables, list):
-                    raise ValueError(f"line {number}: `[[{name}]]` names a key set before it as "
-                                     "no array of tables")
-                table = {}
-                tables.append(table)
-            else:
-                name = _header_key(header.group(2))
-                table = root.setdefault(name, {})
-                if not isinstance(table, dict):
-                    raise ValueError(f"line {number}: `[{name}]` names a key set before it as "
-                                     "no table")
-            continue
-        sub = re.fullmatch(rf"\[((?:{TOML_HEADER_KEY})(?:\.(?:{TOML_HEADER_KEY}))+)\]", line)
-        if sub:
-            keys = [_header_key(key) for key in re.findall(TOML_HEADER_KEY, sub.group(1))]
-            owner = root
-            for depth, key in enumerate(keys[:-1]):
-                node = owner.setdefault(key, {})
-                if isinstance(node, list):
-                    node = node[-1] if node else None
-                if not isinstance(node, dict):
-                    raise ValueError(f"line {number}: `[{'.'.join(keys)}]` names a value at "
-                                     f"`{'.'.join(keys[:depth + 1])}`, not a table or an array of tables")
-                owner = node
-            child = keys[-1]
-            if child in owner:
-                raise ValueError(f"line {number}: `{child}` of `{'.'.join(keys[:-1])}` is set twice")
-            table = owner[child] = {}
-            continue
-        pair = re.fullmatch(r"([A-Za-z0-9_-]+)\s*=\s*(.+)", line)
-        if not pair:
-            raise ValueError(f"line {number}: not a shape this reader knows: {line!r}")
-        key, rest = pair.group(1), pair.group(2)
-        if rest == "'''":
-            start = number
-            body: list[str] = []
-            while number < len(lines) and lines[number] != "'''":
-                body.append(lines[number])
-                number += 1
-            if number == len(lines):
-                raise ValueError(f"line {start}: a ''' string is never closed")
-            number += 1
-            value: object = "\n".join(body) + "\n"
-        elif re.fullmatch(r"'''(?:(?!''').)*'''", rest):
-            value = rest[3:-3]
-        elif rest.startswith("'''"):
-            raise ValueError(f"line {number}: a ''' string opens a line of its own")
-        elif re.fullmatch(r"'[^'\n]*'", rest):
-            value = rest[1:-1]
-        elif rest.startswith("{") or re.match(r"\[\s*\{", rest):
-            # An inline table on one line (a policy's `wire_codes`), or an array of them (bx.toml's
-            # `sources` of an action).
-            value = _inline_line(rest, number)
-        else:
-            try:
-                value = json.loads(rest)
-            except ValueError:
-                if not rest.startswith("["):
-                    raise ValueError(
-                        f"line {number}: value is not a one-line string, integer, boolean or array"
-                    ) from None
-                value, number = _string_array_lines(lines, number, rest[1:])
-            # `true` and `false` are spelled alike in TOML and JSON; a bool is an int to Python, so it
-            # is named first and on purpose.
-            if not (
-                isinstance(value, (bool, str, int))
-                or (isinstance(value, list) and all(isinstance(x, str) for x in value))
-                or (isinstance(value, list) and value
-                    and all(isinstance(x, int) and not isinstance(x, bool) for x in value))
-            ):
-                raise ValueError(f"line {number}: value is not a string, integer, boolean, string "
-                                 "array or integer array")
-        if key in table:
-            raise ValueError(f"line {number}: key `{key}` is set twice")
-        table[key] = value
-    return root
-
-
-_ARRAY_STRING = re.compile(r'\s*("(?:[^"\\\n]|\\.)*")\s*(,?)')
-
-
-def _string_array_lines(lines: list[str], opened: int, first: str) -> tuple[list[str], int]:
-    """The strings of the array whose `[` opens on line `opened` (1-based), `first` being what
-    follows the `[` there, and the line of the `]` that closes it: strings parted by commas, as
-    many to a line as the lines hold, the last comma there or not."""
-    items: list[str] = []
-    parted = True
-    for number in range(opened, len(lines) + 1):
-        text = (first if number == opened else lines[number - 1]).strip()
-        at = 0
-        while at < len(text):
-            if text[at] == "]":
-                if text[at + 1:].strip():
-                    raise ValueError(f"line {number}: something follows the `]` that closes an array: "
-                                     f"{text[at + 1:].strip()!r}")
-                return items, number
-            m = _ARRAY_STRING.match(text, at)
-            if m is None:
-                raise ValueError(f"line {number}: an element of an array that runs over lines is a "
-                                 f"string: {text[at:]!r}")
-            if not parted:
-                raise ValueError(f"line {number}: no comma parts this element from the one before it")
-            item = json.loads(m.group(1))
-            if not isinstance(item, str):
-                raise ValueError(f"line {number}: an element of an array that runs over lines is a string")
-            items.append(item)
-            parted = m.group(2) == ","
-            at = m.end()
-            while at < len(text) and text[at].isspace():
-                at += 1
-    raise ValueError(f"line {opened}: an array that runs over lines is never closed")
-
-
 class DeclarationRefused(ValueError):
     """A declaration this reader's rules refuse, the findings in its words: what the declaration
     says, not a fault of the reader, so a reader of many commits can tell the two apart."""
@@ -686,10 +440,17 @@ class DeclarationRefused(ValueError):
 UNJUDGED_ENV = "WZ_DECL_JUDGED_ELSEWHERE"
 
 
+@functools.lru_cache(maxsize=4)
+def _decl_kept(text: str) -> bytes:
+    """`read_decl_toml(text)`, kept: resolving one build loads the declaration three times, and a gate
+    resolves a build an arm. As bytes, so each load is a reading of its own to change."""
+    return pickle.dumps(read_decl_toml(text), pickle.HIGHEST_PROTOCOL)
+
+
 def load_decl(path: pathlib.Path = DECL, *, validate: bool | None = None) -> dict:
     """The declaration at `path`, validated (`decl_of`), or with `validate` false read as it
     stands (`decl_shape`); `validate` None validates unless `UNJUDGED_ENV` is set."""
-    data = read_decl_toml(path.read_text(encoding="utf-8"))
+    data = pickle.loads(_decl_kept(path.read_text(encoding="utf-8")))
     if validate is None:
         validate = not os.environ.get(UNJUDGED_ENV)
     return decl_of(data) if validate else decl_shape(data)
@@ -3541,7 +3302,7 @@ POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis"}
+               "original_default", "defect", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis"}
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3623,6 +3384,14 @@ CARRIER_FEATURE_PREFIX = "carries-"
 # one original's behaviour, and each other original's own build (its defconfig, its statement, the
 # session an ABI that stands in for it opens, `SessionPolicy::of_original`) has its own.
 ORIGINAL_DEFAULT_KEY = "original_default"
+# The cell of deploy/capi-pico-differential/cells.toml that judges zenoh-pico the defective side in
+# what a policy decides, as its key there. wz keeps the promise and never the defect (owner,
+# 2026-12-24), so the policy's `default` is what upstream runs, zenoh-pico's own value stays in
+# `ORIGINAL_DEFAULT_KEY`, and an ABI that stands in for zenoh-pico runs the `default`. This reader
+# holds the form; that the cell judges so, and names the policy and its default, is held where the
+# table is read (`capi_pico_differential.py --check`), so a row moves no build's inputs.
+DEFECT_KEY = "defect"
+_DEFECT_CELL = re.compile(r"[A-Za-z_]\w* \d+ [a-z0-9-]+")
 
 
 # The feature of `wz-session-core` a build has when it serves the ABI that stands in for an
@@ -3645,10 +3414,16 @@ def carrier_feature(pol: dict) -> str | None:
     return f"{CARRIER_FEATURE_PREFIX}{cid}" if cid is not None else None
 
 
-def original_policy_default(pol: dict, original: str) -> str:
+def original_own_value(pol: dict, original: str) -> str:
     """The value `original`'s own default build gives `pol`: the policy's `default`, unless the
     policy states that original's own (`ORIGINAL_DEFAULT_KEY`)."""
     return (pol.get(ORIGINAL_DEFAULT_KEY) or {}).get(original, pol["default"])
+
+
+def original_policy_default(pol: dict, original: str) -> str:
+    """The value a build that stands in for `original` gives `pol`: that original's own
+    (`original_own_value`), but where zenoh-pico's own is a defect (`DEFECT_KEY`) the `default`."""
+    return pol["default"] if DEFECT_KEY in pol and original == "zenoh-pico" else original_own_value(pol, original)
 
 
 def held_on_by_problems(pid: str, pol: dict, data: dict) -> list[str]:
@@ -4060,13 +3835,22 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
     """What is wrong with a policy's `original_default`: a table of an original (`BASE_ABI`) to
     the value its own build gives the policy, one of the policy's values; zenoh-pico's the
     `default`, which is the core's default (zenoh-pico's is stated in every policy,
-    `pico_statement_findings`), and zenoh's or zenoh-c's not the `default`; a value of a carried
+    `pico_statement_findings`), and not the `default` where it is a defect (`DEFECT_KEY`); and zenoh's or zenoh-c's not the `default`; a value of a carried
     policy other than its first, which a build without the capability runs (`built_default`),
     only for an original whose ABI the capability reaches (`cap_abis`, each capability's
     `abis`)."""
+    where = f"policy `{pid}`"
+    defect = pol.get(DEFECT_KEY)
+    if DEFECT_KEY in pol and (not isinstance(defect, str) or not _DEFECT_CELL.fullmatch(defect)):
+        return [f"{where}: `{DEFECT_KEY}` is {defect!r}, not the key of a cell that judges zenoh-pico "
+                "the defective side (deploy/capi-pico-differential)"]
     if ORIGINAL_DEFAULT_KEY not in pol:
         return []
-    where = f"policy `{pid}`"
+    first = "off" if pol.get("kind") == "bool" else (pol.get("choices") or [None])[0]
+    if DEFECT_KEY in pol and "capability" in pol and first != pol.get("default"):
+        return [f"{where}: a build without capability {pol['capability']!r} has its first value {first!r} alone, "
+                f"which is not the `default` that keeps the promise the cell of its `{DEFECT_KEY}` judges "
+                "broken: every build carries the code of a judged defect's cure, or the first value is the cure"]
     own = pol[ORIGINAL_DEFAULT_KEY]
     if not isinstance(own, dict) or not own:
         return [f"{where}: `{ORIGINAL_DEFAULT_KEY}` is a table of an original to its own value"]
@@ -4081,10 +3865,14 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
         elif value == pol.get("default") and original != "zenoh-pico":
             out.append(f"{where}: {original}'s value is its `default`; state it only where "
                        f"{original}'s own build differs")
-        elif value != pol.get("default") and original == "zenoh-pico":
+        elif value == pol.get("default") and DEFECT_KEY in pol and original == "zenoh-pico":
+            out.append(f"{where}: its `default` is zenoh-pico's own value {value!r}, which the cell of "
+                       f"its `{DEFECT_KEY}` judges a defect; the default is what upstream runs")
+        elif value != pol.get("default") and DEFECT_KEY not in pol and original == "zenoh-pico":
             out.append(f"{where}: zenoh-pico's value is {value!r} and its `default` "
                        f"{pol.get('default')!r}; the default is zenoh-pico's own value, and an "
-                       "original that runs another states it here")
+                       "original that runs another states it here; where a cell judges zenoh-pico's "
+                       f"value a defect, the policy names it in `{DEFECT_KEY}`")
         elif ("capability" in pol and value != values[0]
               and BASE_ABI[original] not in cap_abis.get(pol["capability"], [])):
             out.append(f"{where}: {original}'s value is {value}, and capability "
@@ -4102,9 +3890,9 @@ _NOTE_ORIGINAL = re.compile(
 
 def note_original_value_problems(pid: str, pol: dict) -> list[str]:
     """What a policy's `upstream` note says an original runs, against the value its own build
-    gives the policy (`original_policy_default`). A sentence of the note that names one of the
+    gives the policy (`original_own_value`). A sentence of the note that names one of the
     policy's values in a code span says that each original it names outside its code spans runs
-    that value; a sentence that names a value other than the `default` names the original that
+    that value, a defect of zenoh-pico's too (`original_own_value`); a sentence that names a value other than the `default` names the original that
     runs it, and names one value, so the original it speaks of is plain. An original's behaviour
     is then stated where its defconfig, its statement and its ABI's sessions read it
     (`ORIGINAL_DEFAULT_KEY`), and not in prose alone."""
@@ -4137,7 +3925,7 @@ def note_original_value_problems(pid: str, pol: dict) -> list[str]:
                        "no original that runs it; a value other than the default is an original's "
                        f"own, named with it and stated in `[policy.{ORIGINAL_DEFAULT_KEY}]`")
         for original in originals:
-            own = original_policy_default(pol, original)
+            own = original_own_value(pol, original)
             if own != value:
                 out.append(f"{where}: its upstream note says {original} runs `{value}`, and "
                            f"{original}'s own value is `{own}`; state {original}'s own value in "
@@ -4962,10 +4750,10 @@ def workspace_dependencies(crate: str) -> dict[str, tuple[str, bool, bool, list[
     and a reader of single lines left each of them out without a word."""
     crates = (ROOT / "crates").resolve()
     manifest = crates / crate / "Cargo.toml"
-    for package in workspace_packages():
-        if pathlib.Path(package["manifest_path"]).resolve() == manifest:
-            return build_dependencies(package, crates)
-    raise KeyError(f"{manifest} is not a package of the crates workspace")
+    package = _packages_by_manifest().get(manifest)
+    if package is None:
+        raise KeyError(f"{manifest} is not a package of the crates workspace")
+    return build_dependencies(package, crates)
 
 
 def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
@@ -8291,11 +8079,10 @@ def built_default(pol: dict, carried: bool) -> str:
 
 
 def own_defaults(pol: dict) -> dict[str, str]:
-    """The originals whose own build gives `pol` a value other than its declared default, and that
-    value (`ORIGINAL_DEFAULT_KEY`), in the order of `BASE_ABI`."""
-    own = pol.get(ORIGINAL_DEFAULT_KEY) or {}
-    return {original: own[original] for original in BASE_ABI
-            if own.get(original, pol["default"]) != pol["default"]}
+    """The originals whose stand-in runs `pol` at a value other than its declared default, and that
+    value (`original_policy_default`), in the order of `BASE_ABI`."""
+    return {original: original_policy_default(pol, original) for original in BASE_ABI
+            if original_policy_default(pol, original) != pol["default"]}
 
 
 def rust_of_original_init(field: str, name: str) -> list[str]:
@@ -9860,25 +9647,28 @@ def dependency_dir(dep: dict) -> pathlib.Path:
 
 
 @functools.cache
-def workspace_features() -> dict:
-    """Every workspace package's `[features]` table, keyed by manifest path (`workspace_packages`)."""
-    return {
-        pathlib.Path(p["manifest_path"]).resolve(): p["features"]
-        for p in workspace_packages()
-    }
+def _packages_by_manifest() -> dict[pathlib.Path, dict]:
+    """`workspace_packages`, each by its manifest's path."""
+    return {pathlib.Path(p["manifest_path"]).resolve(): p for p in workspace_packages()}
 
 
+@functools.cache
 def manifest_features(path: pathlib.Path) -> dict:
-    feats = workspace_features().get(path.resolve())
-    if feats is None:
-        raise KeyError(f"{path} is not a package of the crates workspace")
-    return feats
+    """The `[features]` of the manifest at `path`, as cargo gives them and read of that file alone
+    (`sce_feature_model.manifest_features`): cargo opens every manifest of the workspace and looks for every
+    target's source to answer it, so whatever asked would be made again for a change of any of them."""
+    import sce_feature_model
+
+    try:
+        return sce_feature_model.manifest_features(path.read_text(encoding="utf-8"))
+    except ValueError as err:
+        raise OSError(f"{path}: {err}") from err
 
 
 @functools.cache
 def manifest_package(manifest: pathlib.Path) -> dict:
     """The package `manifest` names, as `cargo metadata --no-deps` describes it, which may be a
-    workspace of its own (an image under `deploy/`): asked of cargo, as [`workspace_features`]
+    workspace of its own (an image under `deploy/`): asked of cargo, as [`workspace_packages`]
     does, for the same reason."""
     proc = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline",
@@ -10299,7 +10089,44 @@ def zephyr_kconfiglib_module():
     return module
 
 
-def resolve(fragments: list[pathlib.Path], kconfiglib=None, original: str | None = None):
+class _Kept(NamedTuple):
+    """A resolved configuration a process asks for again, and what it stated when it was resolved."""
+
+    kconf: object
+    stated: tuple
+
+
+#: How many of them a process holds: a gate resolves the one or two builds it is about over and over.
+RESOLVED_KEPT = 8
+_RESOLVED: collections.OrderedDict[tuple, _Kept] = collections.OrderedDict()
+
+
+def _stated(kconf) -> tuple:
+    return tuple(sym.user_value for sym in kconf.unique_defined_syms)
+
+
+def resolve(fragments: list[pathlib.Path], kconfiglib=None, original: str | None = None, own: bool = False):
+    """The configuration `resolved_anew` gives, one answer a process for one content of the declaration, the
+    generated Kconfig and the fragments: reading the Kconfig is most of what a resolution takes. No caller
+    changes it, which is asked each time it is given again; one that sets a value over it asks for its `own`."""
+    kconfiglib = kconfiglib or kconfiglib_module()
+    if own or kconfiglib is None:
+        return resolved_anew(fragments, kconfiglib, original)
+    read = [DECL, *sorted(KCONFIG_ROOT.parent.glob("Kconfig*")), *sorted(CONFIGS.glob("*_defconfig")), *fragments]
+    key = (id(kconfiglib), original, os.environ.get(UNJUDGED_ENV), *((p.name, p.read_bytes()) for p in read))
+    held = _RESOLVED.get(key)
+    if held is None:
+        kconf = resolved_anew(fragments, kconfiglib, original)
+        held = _RESOLVED[key] = _Kept(kconf, _stated(kconf))
+        if len(_RESOLVED) > RESOLVED_KEPT:
+            _RESOLVED.popitem(last=False)
+    elif _stated(held.kconf) != held.stated:
+        raise AssertionError("a resolved configuration was changed by a caller that did not ask for its own")
+    _RESOLVED.move_to_end(key)
+    return held.kconf
+
+
+def resolved_anew(fragments: list[pathlib.Path], kconfiglib=None, original: str | None = None):
     """The configuration the generated Kconfig gives when `fragments` are merged in order onto
     its defaults, a later fragment overriding an earlier one, read by `kconfiglib` (the pinned
     interpreter when not given).
@@ -10829,12 +10656,12 @@ def resolved_build(decl: dict, abi: str, kconf,
             + session_profiles_env(resolved_session_profiles(kconf)))
 
 
-def configuration_of(abi: str, presets: list[pathlib.Path]):
+def configuration_of(abi: str, presets: list[pathlib.Path], own: bool = False):
     """The resolved configuration of the build of `abi` the presets name, or with none of its
     original's defconfig alone: a build that names no preset is the ABI's own preset, never the
     host defaults of its limits. A caller that needs the feature list as well as the build reads
     it from this same configuration (`resolved_features`)."""
-    return resolve(presets) if presets else resolve([], original=ORIGINAL_OF_ABI[abi])
+    return resolve(presets, own=own) if presets else resolve([], original=ORIGINAL_OF_ABI[abi], own=own)
 
 
 def with_capabilities(decl: dict, kconf, turn_on: list[str]):
@@ -10860,8 +10687,8 @@ def build_of(decl: dict, abi: str, presets: list[pathlib.Path],
              turn_on: list[str] | None = None) -> tuple[list[str], list[str]]:
     """The build of `abi` the presets name (`resolved_build` of `configuration_of`), with the
     capabilities of `turn_on` turned on over it (`with_capabilities`)."""
-    return resolved_build(decl, abi, with_capabilities(decl, configuration_of(abi, presets), turn_on or []),
-                          presets)
+    kconf = configuration_of(abi, presets, own=bool(turn_on))
+    return resolved_build(decl, abi, with_capabilities(decl, kconf, turn_on or []), presets)
 
 
 # The conformance statement of one build, in the
@@ -11827,6 +11654,17 @@ def _profile_counts(stated: dict) -> tuple[str, int, str | None]:
     flag = next((line for line in text if "_CARRIED: [bool" in line), None)
     gated = sum(1 for line in text if line.startswith('        #[cfg(feature = "carries-'))
     return asserted.split(" == ")[1].removesuffix(");"), gated, flag
+
+
+def _run_here(*words: str) -> tuple[int, str]:
+    """What a run of this file given `words` exits with and prints, asked of `main` in this process."""
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            code = main(list(words))
+        except SystemExit as exc:
+            code = exc.code
+    return code, printed.getvalue()
 
 
 def cmd_selftest() -> int:
@@ -12851,7 +12689,8 @@ def cmd_selftest() -> int:
                {"WZ_LIMIT_NO_SUCH_LIMIT": "1"}, {lim0["kconfig"]: "0x10"}, {lim0["kconfig"]: ""},
                {lim0["kconfig"]: str(1 << 64)}, {pol0["kconfig"]: "maybe"}))
            and not _refuses_env(decl, {lim0["kconfig"]: str((1 << 64) - 1)}))
-    vectors = statement_vectors(decl)
+    emitted_vectors = emit_statement_vectors(decl)
+    vectors = json.loads(emitted_vectors)["vectors"]
     alone = {(v["abi"], v["features"][0]) for v in vectors
              if v["case"].endswith(" alone") and len(v["features"]) == 1}
     stated_env = {(name, value) for v in vectors for name, value in v["env"].items()}
@@ -12901,6 +12740,7 @@ def cmd_selftest() -> int:
                != value
                for pol in plain_pols for value in policy_values(pol) if value != pol["default"]
                if any(unstated_policy_value(pol, abi, [], {}) != value for abi in ABIS)))
+    parameter_ranges = {lim["kconfig"]: lim["range"] for lim in decl["limits"] if lim["kind"] == "parameter"}
     vectors = [v for v in vectors if not v.get("refused")]
     by_case = {(v["abi"], v["case"]): v["digest"] for v in vectors}
     twins = [(abi, case, twin) for (abi, case) in by_case for c, twin in same_as.items()
@@ -12915,10 +12755,11 @@ def cmd_selftest() -> int:
                      for v in vectors if v["case"] == f"{pol['id']} {value} with {pol['capability']}"
                      and unstated_policy_value(pol, v["abi"], [pol["capability"]], {}) == value]
     twin_cases = set(same_as) | {case for _, case, _ in carried_twins}
-    expect("the statement vectors are the same on every run and every digest is distinct where "
-           "the build differs",
-           emit_statement_vectors(decl) == emit_statement_vectors(decl)
-           and len({v["digest"] for v in vectors if v["case"] not in twin_cases})
+    outside = [(v["case"], k, x) for v in vectors for k, x in v["env"].items()
+               if k in parameter_ranges and not parameter_ranges[k][0] <= int(x) <= parameter_ranges[k][1]]
+    expect("every statement vector states a parameter inside its range, as a build can", outside == [])
+    expect("every digest of a statement vector is distinct where the build differs",
+           len({v["digest"] for v in vectors if v["case"] not in twin_cases})
            == len(vectors) - len(twins) - len(carried_twins))
     expect("each vector that states a build another states has that build's digest",
            len(twins) == 2 * len(ABIS)
@@ -13095,10 +12936,10 @@ def cmd_selftest() -> int:
     other_reading = read_decl_toml(SAMPLE)
     other_reading["limit"][0]["help"] = "changed"
     other_reading["limit"].append({})
-    read_before = _toml_read.cache_info().misses
+    read_before = decl_toml._toml_read.cache_info().misses
     expect("a text asked for again is not read again, and each caller's reading is its own to change",
            read_decl_toml(SAMPLE) == sample != other_reading
-           and _toml_read.cache_info().misses == read_before)
+           and decl_toml._toml_read.cache_info().misses == read_before)
     expect("a text the reader refuses is refused each time it is asked for",
            _refuses_toml("a = 1\na = 2") and _refuses_toml("a = 1\na = 2"))
     sdecl = {"limits": sample["limit"]}
@@ -13793,6 +13634,39 @@ Close early.
            and all(limit_pico_problems("L", {"pico": stated}) != [] for stated in (
                "none", {"bound": "none"}, {**none_said, "value": 1}, {**none_said, "bound": "most"},
                {**none_said, "reason": " "}, {**none_said, "bound": "same"})))
+    # A defect of zenoh-pico's: the four cases of a cell named or not and a default of either value.
+    def defect_of(pid: str, default: str, own: str, cell: object = None) -> list[str]:
+        raw = with_own(with_policy, pid, {"zenoh-pico": own})
+        pol = next(p for p in raw["policy"] if p["id"] == pid)
+        pol.update({"default": default}, **({} if cell is None else {DEFECT_KEY: cell}))
+        return original_default_problems(pid, pol, {})
+
+    judged = "z_close 0 scene-told"
+    flawed_pol = {"id": "k", "kind": "bool", "default": "on", "binding": "open", "kconfig": "WZ_POLICY_K",
+                  ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}, DEFECT_KEY: judged}
+    expect("a default is zenoh-pico's own value where no cell judges that a defect, and is not where one does",
+           defect_of("eager-flush", "off", "off") == []
+           and any("the default is zenoh-pico's own value" in p for p in defect_of("eager-flush", "on", "off"))
+           and defect_of("eager-flush", "on", "off", judged) == []
+           and any("the default is what upstream runs" in p for p in defect_of("eager-flush", "off", "off", judged)))
+    with_carrier = {**flawed_pol, "capability": "a"}
+    expect("a policy with a defect is carried by no capability whose absence leaves the defect alone",
+           any("has its first value 'off' alone" in p for p in original_default_problems("k", with_carrier, {"a": ["pico"]}))
+           and original_default_problems("k", {**with_carrier, "kind": "choice", "choices": ["told", "silent"],
+                                                "default": "told", ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "silent"}},
+                                         {"a": ["pico"]}) == [])
+    expect("a defect is named by the key of a cell",
+           all(any("not the key of a cell" in p for p in defect_of("eager-flush", "on", "off", cell))
+               for cell in ("z_close", "", 3)))
+    expect("a stand-in for zenoh-pico runs the default where its own value is a defect, and the Kconfig with it",
+           original_own_value(flawed_pol, "zenoh-pico") == "off"
+           and original_policy_default(flawed_pol, "zenoh-pico") == "on"
+           and own_build_policy_value(flawed_pol, "zenoh-pico", set()) == "on"
+           and own_defaults(flawed_pol) == {}
+           and kconfig_policy_default(flawed_pol, set()) == "on")
+    expect("a note says zenoh-pico runs its own value of a policy, a defect too",
+           note_original_value_problems("k", {**flawed_pol, "upstream": "zenoh-pico says nothing: `off`."}) == []
+           and note_original_value_problems("k", {**flawed_pol, "upstream": "zenoh-pico says so: `on`."}) != [])
     expect("an original's own value that is no value of the policy is refused",
            own_refused("wire-mode", {"zenoh-pico": "loud"},
                        "zenoh-pico's value 'loud' is not one of its values"))
@@ -13834,6 +13708,10 @@ Close early.
     with tempfile.TemporaryDirectory(prefix="wz-config-selftest-") as tmp:
         noted_path = pathlib.Path(tmp) / "wz-config.toml"
         noted_path.write_text(picooff, encoding="utf-8")
+        # Red if what one caller changes in the declaration it loaded is there for the next.
+        loaded = load_decl(noted_path, validate=False)
+        loaded["policies"].clear()
+        loaded_again = load_decl(noted_path, validate=False)["policies"]
         try:
             load_decl(noted_path)
             judged_by_default = "held"
@@ -13851,6 +13729,7 @@ Close early.
             del os.environ[UNJUDGED_ENV]
             if held_unjudged is not None:
                 os.environ[UNJUDGED_ENV] = held_unjudged
+    expect("a declaration loaded again is what the file says, whatever its last caller did to it", loaded_again != [])
     expect("a process another reader judges the declaration for reads it as it stands, unless asked",
            (judged_by_default, judged_when_asked) == ("refused", "refused") and "wire-mode" in read_there)
     expect("a note whose original runs the value its `original_default` states validates",
@@ -15357,10 +15236,6 @@ Close early.
            and "const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_A);"
            in emit_rust_limit_snapshots(decl_of(read_decl_toml(limit_text(binding_fixed='"open"')))))
     shipped = load_decl()
-    ranges = {lim["kconfig"]: lim["range"] for lim in shipped["limits"] if lim["kind"] == "parameter"}
-    outside = [(v["case"], k, x) for v in statement_vectors(shipped) for k, x in v["env"].items()
-               if k in ranges and not ranges[k][0] <= int(x) <= ranges[k][1]]
-    expect("every statement vector states a parameter inside its range, as a build can", outside == [])
     shipped_snap = emit_rust_limit_snapshots(shipped)
     shipped_by_type = {camel_limit(lim["id"]): lim for lim in shipped["limits"]}
     shipped_words = re.findall(r"(#\[cfg\([^\n]*\)\]\n)?unsafe impl LimitField<SessionLimits> for (\w+) \{\n"
@@ -16619,6 +16494,23 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             expect("a preset of another catalogue is refused",
                    refused([preset(d, "old.conf", "", head.replace(
                        f"catalog: {decl['catalog_version']}", "catalog: 0"))], "catalogue"))
+            # Red if a fragment is answered by its name, an answer is made twice, or a caller's own is another's.
+            named = preset(d, "named.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=4\n")
+            four = resolve([named])
+            shared, its_own = resolve([named]) is four, resolve([named], own=True)
+            its_own.syms["WZ_LIMIT_MAX_TASKS"].set_value("9")
+            shared &= resolve([named]) is four and four.syms["WZ_LIMIT_MAX_TASKS"].str_value == "4"
+            preset(d, "named.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=5\n")
+            expect("a configuration is resolved once a content of its fragments, and a caller's own is its alone",
+                   shared and resolve([named]).syms["WZ_LIMIT_MAX_TASKS"].str_value == "5")
+            resolve([named]).syms["WZ_LIMIT_MAX_TASKS"].set_value("7")
+            try:
+                resolve([named])
+                changed = "given"
+            except AssertionError:
+                changed = "refused"
+            _RESOLVED.clear()
+            expect("one a caller changed without asking for its own is given to no other", changed == "refused")
             first = preset(d, "first.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=4\n")
             later = preset(d, "later.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=6\n")
             # A limit with a pico preset is stated at its default too: the pico ABI's build
@@ -16719,11 +16611,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                                                      ["app-link"]))))
             # The mode as Layer C1nh runs it prints what the function gives: a mode the count of modes
             # left out answered with the usage text and failed the lane.
-            linked_run = subprocess.run(
-                [sys.executable, __file__, "--resolve-linked-env", "pico", "wz-runtime-coop", "app-link",
-                 str(release)], capture_output=True, text=True, check=False)
             expect("the linked environment's mode prints what its function gives",
-                   (linked_run.returncode, linked_run.stdout)
+                   _run_here("--resolve-linked-env", "pico", "wz-runtime-coop", "app-link", str(release))
                    == (0, "".join(f"{line}\n" for line in linked_build_env(
                        decl, release_kconf, "wz-runtime-coop", ["app-link"]))))
             expect("a linked crate carries what its features reach of the session core, and one that "
@@ -16767,11 +16656,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                 not_standing_in = "original-zenoh" in str(exc)
             expect("a crate that does not turn on the original's feature of the session core stands in "
                    "for no original and is refused", not_standing_in)
-            stand_in_run = subprocess.run(
-                [sys.executable, __file__, "--resolve-stand-in-env", "core", "wz-zenoh", "engine-coop"],
-                capture_output=True, text=True, check=False)
             expect("the stand-in environment's mode prints what its function gives",
-                   (stand_in_run.returncode, stand_in_run.stdout)
+                   _run_here("--resolve-stand-in-env", "core", "wz-zenoh", "engine-coop")
                    == (0, "".join(f"{line}\n" for line in stand_in_build_env(
                        decl, zenoh_kconf, "core", "wz-zenoh", ["engine-coop"]))))
             # The cooperative arm of pico-compare's Rust examples builds the family's zenoh with its
@@ -17258,39 +17144,37 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    and resolved_policy_env(owndecl, owned_tree(), "core", []) == [])
     # Red if a mode prints other than its function gives, an engine between a mode and its words is
     # not read, or a run of no mode, two modes, an engine alone or the wrong words is not refused.
-    def mode(*words: str) -> tuple[int, str]:
-        done = subprocess.run([sys.executable, __file__, *words], capture_output=True, text=True, check=False)
-        return done.returncode, done.stdout
-
     expect("a mode prints what its function gives",
-           mode("--build-cargo-args", "coop", "app-transport")
+           _run_here("--build-cargo-args", "coop", "app-transport")
            == (0, build_cargo_args("coop", ["app-transport"], pico_table) + "\n"))
-    # Red if a run ends its lines as the host's python does: the run is given a stdout that writes
-    # CRLF, as a Windows one does, before this file is its program.
-    on_crlf_host = ("import pathlib, runpy, sys; sys.stdout.reconfigure(newline='\\r\\n'); "
-                    "sys.argv = sys.argv[1:]; sys.path[0] = str(pathlib.Path(sys.argv[0]).parent); "
-                    "runpy.run_path(sys.argv[0], run_name='__main__')")
-    done = subprocess.run([sys.executable, "-c", on_crlf_host, __file__, "--build-cargo-args", "coop", "app-transport"],
-                          capture_output=True, check=False)
-    expect("a mode ends its lines with LF where the host's python writes CRLF",
-           (done.returncode, done.stdout)
-           == (0, (build_cargo_args("coop", ["app-transport"], pico_table) + "\n").encode("utf-8")))
     try:
         coop_header = (0, pico_config_header(decl, pico_build_features("coop", ["query", "queryable"], pico_table),
                                              dict(os.environ)))
     except (OSError, ValueError):
         coop_header = (1, "")
     expect("an engine between a mode and its words is read",
-           mode("--pico-config-h", "--engine", "coop", "query,queryable") == coop_header)
+           _run_here("--pico-config-h", "--engine", "coop", "query,queryable") == coop_header)
     expect("a run of no mode, two modes, an engine alone or the wrong words is refused",
-           [mode()[0], mode("--check", "--write")[0], mode("--engine", "coop")[0], mode("--check", "x")[0],
-            mode("--emit", "no-such-file")[0], mode("--build-cargo-args")[0],
-            mode("--resolve-build", "no-such-abi")[0]] == [2] * 7)
-    # Red if an output only printed is written into the tree again, or `--emit` no longer prints it.
-    expect("an output `--emit` prints for its reader is written by no `--write`, and is printed",
-           not set(EMITTED) & set(generated_files(decl))
-           and mode("--emit", "statement-vectors") == (0, emit_statement_vectors(decl))
-           and mode("--emit", "statement-vectors", "x")[0] == 2)
+           [_run_here(*words)[0] for words in (
+               (), ("--check", "--write"), ("--engine", "coop"), ("--check", "x"), ("--emit", "no-such-file"),
+               ("--emit", "statement-vectors", "x"), ("--build-cargo-args",), ("--resolve-build", "no-such-abi"))]
+           == [2] * 8)
+    # The file as a program, the one run of it here that is a process: on a host whose python writes
+    # CRLF, as a Windows one does, and with a seed of its own for the hashes of its strings, by which a
+    # set's order moves. Red if a run ends its lines as the host does, or prints the vectors in another
+    # order than this process, or `--emit` prints other than its function gives.
+    on_crlf_host = ("import pathlib, runpy, sys; sys.stdout.reconfigure(newline='\\r\\n'); "
+                    "sys.argv = sys.argv[1:]; sys.path[0] = str(pathlib.Path(sys.argv[0]).parent); "
+                    "runpy.run_path(sys.argv[0], run_name='__main__')")
+    done = subprocess.run([sys.executable, "-c", on_crlf_host, __file__, "--emit", "statement-vectors"],
+                          capture_output=True, check=False)
+    expect("a mode ends its lines with LF where the host's python writes CRLF",
+           done.returncode == 0 and done.stdout.endswith(b"\n") and b"\r" not in done.stdout)
+    expect("another process prints the same statement vectors, line for line",
+           done.stdout.replace(b"\r\n", b"\n").decode("utf-8") == emitted_vectors)
+    # Red if an output only printed is written into the tree again.
+    expect("an output `--emit` prints for its reader is written by no `--write`",
+           not set(EMITTED) & set(generated_files(decl)))
     # Red if a form is written otherwise than declared, or a profile's form is derived without its
     # profile's features, or from features the file stands with under another profile.
     declared = {form.name: form for form in image_forms_declared()}
@@ -17417,7 +17301,7 @@ MODE_FLAGS = (
 )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     # Each mode is a flag of its own and its operands are words, so that a run given one mode
     # reaches that mode's branch of the one chain below alone, and is keyed by what it reads.
     ap = argparse.ArgumentParser(add_help=False)
@@ -17427,7 +17311,7 @@ def main() -> int:
         ap.add_argument(flag, action="store_true")
     ap.add_argument("--engine", action="store_true")
     ap.add_argument("words", nargs="*")
-    args = ap.parse_intermixed_args()
+    args = ap.parse_intermixed_args(argv)
     w = args.words
     modes = [getattr(args, flag[2:].replace("-", "_")) for flag in MODE_FLAGS]
     # `--engine` names the engine of a pico build and is no mode of its own.

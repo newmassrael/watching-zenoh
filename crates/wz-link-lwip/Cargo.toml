@@ -93,6 +93,7 @@ wz-link-lwip = { path = ".", features = ["tx-pool", "mac-rx-pool", "rx-hold"] }
 # The port's tests link the cooperative engine, whose lock is critical-section's: the std
 # implementation stands in for the one a firmware supplies.
 critical-section = { version = "1", features = ["std"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [features]
 # Selects the SLIM / constrained session-rx buffer-pool profile

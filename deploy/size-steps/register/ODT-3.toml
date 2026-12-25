@@ -1,0 +1,11 @@
+title = "an entity's row and its columns seated in one walk, a key's number made without one"
+design = "docs/size/steps/one-declaration-take.md"
+section = "3"
+status = "not-started"
+families = ["declare", "keyexpr"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-declaration-1225"
+# Step 3 of 4 of the replacement ODT. No whole body goes, so none is named.
+estimate = [-200, 100]
+deletes = []
+after = ["ODT-2"]

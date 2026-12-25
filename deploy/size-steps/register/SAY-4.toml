@@ -1,0 +1,13 @@
+title = "a row's slot is kept past it as the row goes, by what the told set says then"
+design = "docs/size/steps/decl-say.md"
+section = "2"
+status = "branch"
+branch = "drx-say2-1225"
+change = "I5ca609924c75f1a8c21c951da3b5d1ae7757ee12"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["SAY-3"]
+estimate = [-240, 0]
+deletes = ["the mark beside a row's slot written at each telling", "the second walk that dropped each debt and let go of its slot"]
+# Measured with SAY-5 over 6cae90aec39: nostd -192, pdef -128, api -176, ship -240, RAM +0.

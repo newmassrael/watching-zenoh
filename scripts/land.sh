@@ -39,7 +39,8 @@
 #      (`scripts/lib/land_preflight.py --check`; its words name the paths, the other side's
 #      commits on them and how to land the item). The program is the one of main's tip, taken out of
 #      the commit fetched, and never the folder's: a branch that left main before a repair of it would be
-#      judged by the program without the repair. What is judged is the merge, so an item that changes the
+#      judged by the program without the repair. It is kept in the clone's git directory (`wz-land-doors`)
+#      by the tree of main's scripts, for the calls that meet the same ones. What is judged is the merge, so an item that changes the
 #      program is asked its selftest there (gate `arms`). One that cannot be taken out or run is said, and
 #      nothing is submitted. It refuses too an item that changes nothing,
 #      beside round descriptors, that `origin/main` and the open items do not hold already, and
@@ -49,8 +50,10 @@
 #      integrator would make, in a checkout of it: every gate of the hook but one that says there why
 #      it cannot be asked here (gate 0m makes the item's own merges again, some seconds for each whose
 #      generated files are derived, once in this clone),
-#      and one that changes what the generator of out/** reads where no run of the generator took
-#      it: the integrator derives out/**, so an item carries its sources alone;
+#      and one that changes what the generator of out/** reads and the generator refuses: the integrator
+#      derives out/**, so an item carries its sources alone, and the generator is run on that merge
+#      here, once nothing else refuses the item. bx keeps the result and the integrator takes it. Kept,
+#      it is an answer of seconds; not kept, this waits for the run, minutes;
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
 #      (`docs/rounds/pending/`, `round_descriptor.py write`, before step 2, which refuses what the
 #      descriptor alone decides: its keys, empty prose, an impact id holding a comma or
@@ -85,11 +88,12 @@
 # apart from this call (`scripts/lib/queue_forms.py`): items that merge without a conflict may not
 # compile together, and the integrator would say so only when the item's turn comes. A red takes no
 # item out of the queue. A wait for the item it is charged to ends with it, once, in 5; `--status` shows
-# what is known of every item.
+# what is known of every open item. Most items land before their verdict: `queue_forms.py --watch` waits for
+# a red of any of them, landed or not, for who hands it to the lane it is of.
 #
-# The forms of main itself are compiled by the same call in the fleet's lowest band, also apart from it
-# (`scripts/lib/postsubmit_forms.py`). What it knows is printed here and in `--status`, and a main whose
-# forms got no answer is printed there as red.
+# The forms of main itself are compiled by bx after each landing (`[land] after` of bx.toml). What is red
+# there is printed here and in `--status`, as one table with a line for each cause, and a main that got no
+# answer is printed as red (`scripts/lib/postsubmit_forms.py --show`).
 #
 # It never pushes `main`, and it passes nothing that turns a hook off.
 #
@@ -101,7 +105,8 @@
 # and the queue and judge a tree the queue has not merged yet
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
-# the hook's gates on the first of them, and builds and tests nothing. It answers or nothing is submitted: a
+# the hook's gates on the first of them, and builds and tests nothing but what the generator of 2 is made
+# of. It answers or nothing is submitted: a
 # gate that could not judge the item, or has not ended in `ENDS_SECS`, ends it in 2. The round's check reads the store and the
 # upstream checkout of the author's tree and is the one judgment made twice; the integrator's, on
 # the candidate, decides (docs/design/land-submit-side.md, 3). It builds nothing here: a gate binary
@@ -216,21 +221,22 @@ if [[ -z "$bx_bin" ]]; then
     echo "land: no bx on PATH or at ~/.local/bin/bx; the landing queue is reached through it" >&2
     exit 2
 fi
-# judges_own <copy> <program>: the program in the worktree its judge runs in (`queue_forms.COPIES`), which wrote
-# what is known and which no session moves to another commit; this tree's before a judge made that worktree.
-judges_own() {
+# queue_judge: queue_forms.py in the worktree the judge of the queue's tip runs in (`queue_forms.COPY`), which wrote
+# what a wait reads and which no session moves to another commit; this tree's before it made that worktree.
+queue_judge() {
     local copy
-    copy="$(git rev-parse --path-format=absolute --git-common-dir)/../.claude/worktrees/$1"
-    [[ -f "$copy/scripts/lib/$2" ]] || copy="$repo_root"
-    printf '%s\n' "$copy/scripts/lib/$2"
+    copy="$(git rev-parse --path-format=absolute --git-common-dir)/../.claude/worktrees/queue-forms"
+    [[ -f "$copy/scripts/lib/queue_forms.py" ]] || copy="$repo_root"
+    printf '%s\n' "$copy/scripts/lib/queue_forms.py"
 }
 say_main_forms() {
-    python3 -I -B "$(judges_own postsubmit-forms postsubmit_forms.py)" --show
+    python3 -I -B scripts/lib/postsubmit_forms.py --show
 }
 if [[ $status -eq 1 ]]; then
-    "$bx_bin" --land-queue
+    # bx says each red unit of main in a line of its own and names every unit and item of a turn; the table after it
+    # holds the reds by cause.
+    "$bx_bin" --land-queue | sed -E -e '/^  red after a landing: /d' -e 's/^(.{300}).+$/\1 .../'
     status_rc=0
-    python3 -I -B "$(judges_own queue-forms queue_forms.py)" --show || status_rc=$?
     say_main_forms || status_rc=$?
     exit "$status_rc"
 fi
@@ -239,8 +245,8 @@ if [[ -n "$wait_item" && ( ${#ledger_args[@]} -gt 0 || ${#after_args[@]} -gt 0 |
     exit 2
 fi
 
-# The items this worktree submitted, one line each: id, number, commit. Waiting moves the branch
-# only for one of them (the header).
+# The items this worktree submitted, one line each: id, number (`-` where bx gave none), commit.
+# Waiting moves the branch only for one of them (the header).
 submitted_file="$(git rev-parse --absolute-git-dir)/wz-land-submitted"
 
 # The record of this run's steps (the header). Microseconds are read as integers: EPOCHREALTIME
@@ -271,7 +277,7 @@ steps_took() {
 # settle <commit> <tip>: move this branch onto main's tip <tip> once the item of <commit> landed
 # (the header); the status is waiting's: 0 moved or not this branch's to move, 4 not moved.
 settle() {
-    local commit="$1" tip="$2" seq other
+    local commit="$1" tip="$2" id seq other
     if [[ -z "$commit" ]]; then
         echo "land: this worktree did not submit the item, so its branch was not moved"
         return 0
@@ -280,7 +286,8 @@ settle() {
         echo "land: this branch no longer carries the item's commit, so it was not moved"
         return 0
     fi
-    while read -r _ seq other; do
+    while read -r id seq other; do
+        [[ "$seq" != - ]] || seq="$id"
         [[ -n "$other" && "$other" != "$commit" ]] || continue
         if git merge-base --is-ancestor "$other" HEAD 2>/dev/null \
             && ! git merge-base --is-ancestor "$other" "$tip" 2>/dev/null; then
@@ -321,12 +328,20 @@ forget() {
 }
 
 if [[ -n "$wait_item" ]]; then
+    # An item is called by its id: bx ends a submission before the queue gives its number, so neither this
+    # worktree's line nor a verdict of the queue's tip need know it.
+    if [[ "$wait_item" =~ ^[0-9]{1,9}$ ]]; then
+        its_id=""
+        [[ ! -f "$submitted_file" ]] || its_id="$(awk -v it="$wait_item" '$2 == it { print $1; exit }' "$submitted_file")"
+        [[ -n "$its_id" ]] || its_id="$(python3 -I -B scripts/lib/land_preflight.py --id-of "$wait_item" --bx "$bx_bin")" || its_id=""
+        wait_item="${its_id:-$wait_item}"
+    fi
     rc=0
     ended=""
     step_begin
     "$bx_bin" --land-wait "$wait_item" &
     waited=$!
-    python3 -I -B "$(judges_own queue-forms queue_forms.py)" --watch "$wait_item" &
+    python3 -I -B "$(queue_judge)" --watch "$wait_item" &
     watched=$!
     # Neither is in the foreground, so an interrupt of this call would leave them.
     trap 'kill "$waited" "$watched" 2>/dev/null || true' EXIT
@@ -423,6 +438,7 @@ main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 # it, read from a copy, so a call that ends early leaves nothing staged. A validation that fails
 # records nothing, and the hook runs its own and says why.
 door=""
+door_made=""
 descriptor=""
 validating=""
 validated_index=""
@@ -432,7 +448,7 @@ left=()
 ahead=()
 # shellcheck disable=SC2317,SC2329 # called by the trap
 descriptor_undone() {
-    [[ -z "$door" ]] || rm -rf -- "$door"
+    [[ -z "$door_made" ]] || rm -rf -- "$door_made"
     # The validator reads the file, and a pass it records has to be of a tree that held it.
     [[ -z "$validating" ]] || wait "$validating" || true
     [[ -z "$validated_index" ]] || rm -f -- "$validated_index"
@@ -450,21 +466,51 @@ descriptor_undone() {
 }
 trap descriptor_undone EXIT
 
-# main's preflight, with the scripts it imports beside it (step 2 of the header). Called with nothing it says
-# its usage and ends in 2, which it cannot where a module of it is missing or does not parse; and python keeps
-# what it compiled for the calls after, which read it from here.
+# main's preflight, with the scripts it imports beside it (step 2 of the header), kept in the clone under the
+# name of the tree it was taken of: most submissions meet a main whose scripts an earlier one took out. Called with
+# nothing it says its usage and ends in 2, which it cannot where a module of it is missing or does not parse, and one
+# that did not is not kept; and python keeps what it compiled for the calls after, which read it from here.
+#
+# A call holds the lock of the door it reads for as long as it does, and one nobody took for DOOR_KEPT_MIN is
+# removed under the same lock: never from under a reader. The name is taken again where it went between the two.
+DOOR_KEPT_MIN=60
+door_held=""
+hold_door() {
+    [[ -d "$door" ]] || return 1
+    exec {door_held}<"$door" || return 1
+    flock -s "$door_held" || return 2
+    if [[ "$door" -ef "/dev/fd/$door_held" ]]; then
+        touch -c -- "$door"
+        return 0
+    fi
+    exec {door_held}<&-
+    return 1
+}
+make_door() {
+    local rc=0
+    mkdir -p -- "$doors" && door_made="$(mktemp -d "$doors/making.XXXXXX")" || return 1
+    git archive --format=tar "$main_tip" -- scripts | tar -x -C "$door_made" || return 1
+    said="$(python3 -I "$door_made/scripts/lib/land_preflight.py" 2>&1)" || rc=$?
+    [[ $rc -eq 2 && "$said" == "usage: "* ]] || return $((rc == 0 ? 1 : rc))
+    # Another call may have made it meanwhile, of the same tree: that one is as good.
+    mv -T -- "$door_made" "$door" 2>/dev/null || { [[ -d "$door" ]] && rm -rf -- "$door_made"; }
+}
+doors="$(git rev-parse --path-format=absolute --git-common-dir)/wz-land-doors"
+said=""
 step_rc=0
 step_begin
-door="$(mktemp -d "$(git rev-parse --absolute-git-dir)/wz-land-door.XXXXXX")" \
-    && git archive --format=tar "$main_tip" -- scripts | tar -x -C "$door" || step_rc=$?
-if [[ $step_rc -eq 0 ]]; then
-    said="$(python3 -I "$door/scripts/lib/land_preflight.py" 2>&1)" || step_rc=$?
-    if [[ $step_rc -eq 2 && "$said" == "usage: "* ]]; then
-        step_rc=0
-    elif [[ $step_rc -eq 0 ]]; then
-        step_rc=1
-    fi
-fi
+door="$doors/$(git rev-parse --verify -q "$main_tip:scripts")" || step_rc=$?
+while [[ $step_rc -eq 0 ]]; do
+    held_rc=0
+    hold_door || held_rc=$?
+    case "$held_rc" in
+    0) break ;;
+    1) make_door || step_rc=$? ;;
+    *) step_rc=$held_rc ;;
+    esac
+done
+# Another call's sweep may take one of them first.
+find "$doors" -mindepth 1 -maxdepth 1 -mmin "+$DOOR_KEPT_MIN" -exec flock -n {} rm -rf -- {} \; 2>/dev/null || true
 step_end door "$step_rc"
 if [[ $step_rc -ne 0 ]]; then
     steps_took
@@ -561,6 +607,7 @@ for round in ${left[@]+"${left[@]}"}; do
 done
 [[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
 python3 -I "$door/scripts/lib/land_preflight.py" --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
+exec {door_held}<&-
 step_end preflight "$preflight_rc"
 [[ $preflight_rc -eq 0 ]] || steps_took
 case "$preflight_rc" in
@@ -641,12 +688,12 @@ if [[ -f "$submitted_file" ]]; then
     fi
 fi
 printf '%s %s %s\n' "$id" "$seq" "$submitted" >>"$submitted_file" \
-    || echo "land: item $seq could not be kept in $submitted_file; --wait will not move this branch" >&2
+    || echo "land: item $id could not be kept in $submitted_file; --wait will not move this branch" >&2
 echo "LAND_ITEM=$id"
-echo "land: submitted as item $seq; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
+numbered="item $seq"
+[[ "$seq" != - ]] || numbered="item $id, which the queue numbers when it takes it in"
+echo "land: submitted as $numbered; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
 python3 -I -B scripts/lib/queue_forms.py --start \
     || echo "land: the compile of the queue's tip was not started (above); the item is submitted all the same" >&2
 say_main_forms \
     || echo "land: what is known of main's forms could not be read (above); the item is submitted all the same" >&2
-python3 -I -B scripts/lib/postsubmit_forms.py --start \
-    || echo "land: the compile of main's forms was not started (above); the item is submitted all the same" >&2

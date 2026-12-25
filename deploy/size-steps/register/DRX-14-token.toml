@@ -1,0 +1,13 @@
+title = "a peer's token is taken in an arm of its own, asked of no table that keeps none"
+design = "docs/size/steps/decl-receive.md"
+section = "15"
+status = "branch"
+branch = "drx-tokens-1225"
+change = "I5fe4139d017af7dafebaebf1ec0449a34875097c"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-14-run"]
+estimate = [-200, 100]
+deletes = ["the dispatch of a token's record through the tables of subscribers and queryables", "the dispatch of a token's record to a registry no listener is in"]
+# Measured past DRX-14-run: nostd +0, pdef +32, api +32, ship +64, RAM +0.

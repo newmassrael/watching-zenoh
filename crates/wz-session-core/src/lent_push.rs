@@ -362,7 +362,6 @@ struct BodyParts<'m> {
     timestamp: Option<&'m crate::sample::TimestampHint>,
     /// A Put's alone: a Del has no encoding.
     encoding: Option<crate::sample::EncodingRef<'m>>,
-    /// Absent where the info names no source, which the owned builder leaves out too.
     source_info: Option<&'m crate::sample::SourceInfo>,
     /// The extension's id, which a Put and a Del number apart, and the bytes.
     attachment: Option<(u8, &'m [u8])>,
@@ -417,7 +416,7 @@ impl<'m> BodyParts<'m> {
             #[cfg(not(feature = "pubsub-encoding"))]
             encoding: None,
             #[cfg(feature = "pubsub-source-info")]
-            source_info: source_info.filter(|info| !info.zid_prefix().is_empty()),
+            source_info,
             #[cfg(not(feature = "pubsub-source-info"))]
             source_info: None,
             #[cfg(feature = "pubsub-attachment")]
@@ -445,7 +444,7 @@ impl<'m> BodyParts<'m> {
                 put,
                 meta.timestamp,
                 meta.encoding,
-                meta.source_info.as_ref(),
+                meta.source_info,
                 meta.attachment,
             )
         }
@@ -653,7 +652,7 @@ fn lay_fields(out: &mut Layout<'_>, put: bool, body: &BodyParts<'_>) {
     if let Some(info) = source_info {
         left = left.saturating_sub(1);
         out.byte(chained(crate::ext_header::body_eid::SOURCE_INFO, left));
-        out.identity(info.zid_prefix(), info.eid, Some(info.sn));
+        out.zbuf(info.view().bytes());
     }
     // The attachment is last, under the id of the arm it rides.
     if let Some((id, bytes)) = body.attachment {
@@ -822,6 +821,15 @@ impl PutHead {
         (mapping_id != 0).then(|| Self::laid(mapping_id, qos))
     }
 
+    /// The head of a plain Put on `key` with `qos`: `None` for a key an id does not name whole,
+    /// whose text, or the rest of it after the id, a head does not hold.
+    pub fn on(key: crate::wire_key::WireKey<'_>, qos: crate::sample::QosLevel) -> Option<Self> {
+        match key {
+            crate::wire_key::WireKey::Id(id) => Self::new(id.get(), qos),
+            _ => None,
+        }
+    }
+
     /// [`Self::new`] for a declaration's id: the bytes `lay_push` lays before the length of a Put
     /// with no field in its body, joined in one word, as each write that states levels of its own
     /// makes its head anew. The word is the longest head's, eight bytes.
@@ -887,11 +895,6 @@ impl PutHead {
     /// The QoS byte of the Put, the default one when it carries none.
     pub fn qos(&self) -> crate::sample::QosLevel {
         self.qos
-    }
-
-    /// Whether this is the head of a Put on `key`: the head's declaration with nothing after it.
-    pub fn names(&self, key: crate::wire_key::WireKey<'_>) -> bool {
-        matches!(key, crate::wire_key::WireKey::Id(id) if id.get() == self.id)
     }
 
     /// The bytes [`Self::write`] writes for `value`.
@@ -1035,7 +1038,7 @@ mod tests {
             kind,
             timestamp: meta.timestamp.cloned(),
             encoding: meta.encoding,
-            source_info: meta.source_info.clone(),
+            source_info: meta.source_info.cloned(),
             attachment: meta.attachment,
         }
     }
@@ -1363,11 +1366,11 @@ mod tests {
         assert_eq!(direct(&split), 1, "a payload of pieces");
     }
 
-    /// The literal key has no head, and a head names its own declaration alone: not that
-    /// declaration with a suffix after it, not another declaration, not the literal. Turned red by
-    /// a head that would be written for a key it does not name.
+    /// A key has a head where an id names it whole, and that id's: neither the literal nor a key
+    /// with a rest after its id has one. Turned red by a head made for a key it does not say whole
+    /// (`PutHead::on`).
     #[test]
-    fn a_head_names_its_own_declaration_alone() {
+    fn a_key_an_id_names_whole_alone_has_a_head() {
         fn under(
             text: &'static str,
             id: u16,
@@ -1380,19 +1383,15 @@ mod tests {
         }
         let qos = crate::sample::QosLevel::DEFAULT;
         assert_eq!(PutHead::new(0, qos), None, "the literal key has no head");
-        let head = PutHead::new(7, qos).expect("a declared id");
-        assert_eq!(head.id(), 7);
-        assert!(head.names(under("demo/x", 7, "demo/x")));
-        assert!(
-            !head.names(under("demo/x/y", 7, "demo/x")),
+        let head = PutHead::on(under("demo/x", 7, "demo/x"), qos);
+        assert_eq!(head, PutHead::new(7, qos), "by its declaration");
+        assert_eq!(
+            PutHead::on(under("demo/x/y", 7, "demo/x"), qos),
+            None,
             "a suffix after it"
         );
-        assert!(
-            !head.names(under("demo/x", 8, "demo/x")),
-            "another declaration"
-        );
         let literal = crate::named_key::NamedKey::literal("demo/x").expect("a key");
-        assert!(!head.names(literal.wire()), "the literal");
+        assert_eq!(PutHead::on(literal.wire(), qos), None, "the literal");
     }
 
     /// A kept head laid for a Put's own QoS writes what the direct writer writes for the head's
@@ -2147,11 +2146,11 @@ mod tests {
                 packed_id: 42 << 1,
                 schema: (fields & 4 != 0).then(|| b"text/plain;x".to_vec()),
             };
+            let source = SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001);
             let meta = PushMetadata {
                 timestamp: (fields & 1 != 0).then_some(&stamp),
                 encoding: (fields & 2 != 0).then(|| encoded.view()),
-                source_info: (fields & 8 != 0)
-                    .then(|| SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001)),
+                source_info: (fields & 8 != 0).then_some(&source),
                 attachment: (fields & 16 != 0).then_some(&[3u8; 200] as &[u8]),
                 qos: (fields & 32 != 0).then(|| QosLevel::from_raw(0x1a)),
                 // A publication starts no timestamp stack; a build with the slot states it empty.
@@ -2275,12 +2274,12 @@ mod tests {
                 packed_id: 42 << 1,
                 schema: (fields & 4 != 0).then(|| b"text/plain;x".to_vec()),
             };
+            let source = SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001);
             for qos in [QosLevel::DEFAULT, QosLevel::from_raw(0x1a)] {
                 let meta = PushMetadata {
                     timestamp: (fields & 1 != 0).then_some(&stamp),
                     encoding: (fields & 2 != 0).then(|| encoded.view()),
-                    source_info: (fields & 8 != 0)
-                        .then(|| SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001)),
+                    source_info: (fields & 8 != 0).then_some(&source),
                     attachment: (fields & 16 != 0).then_some(&[3u8; 200] as &[u8]),
                     qos: Some(qos),
                     #[cfg(feature = "pubsub-ts-stack")]

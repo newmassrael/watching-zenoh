@@ -303,6 +303,8 @@ fn own_key(
         retracts: true,
         announced: true,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 
@@ -317,6 +319,8 @@ fn filter_key(
         retracts: false,
         announced: false,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 
@@ -470,6 +474,11 @@ enum Command {
     /// where [`Command::PushAttached`] is.
     #[cfg(wz_push_runs)]
     PushEach(&'static str, Vec<Said>),
+    /// Push on each key of `.0` in one batch window, so that one frame carries them all, the place
+    /// of each its payload: a key whole where its id is 0, and else the router's id with what follows
+    /// it. Sent where [`Command::PushAttached`] is.
+    #[cfg(wz_push_runs)]
+    PushNamed(Vec<(wz_session_core::wire_id::ExprId, Option<&'static str>)>),
     /// Push `.1` naming id `.0` in the RECEIVER's space, as a zenoh router does for a subscriber it
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
@@ -495,6 +504,18 @@ enum Command {
         all(feature = "listen", feature = "interest-answer", feature = "queryable")
     ))]
     DeclareKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
+    /// Declare subscriber `.1` on the key id `.0` of the sender's space names, with no suffix.
+    /// Sent only by the tests of a filter's scope (`tests::filter_scope`), and compiled where they
+    /// are, as the next.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    DeclareSubscriberById(
+        wz_session_core::wire_id::ExprId,
+        wz_session_core::wire_id::EntityId,
+    ),
+    /// In one batch window: undeclare id `.0` of the sender's space, then declare the key `.1`
+    /// under it.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    RebindKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
     /// Push `.1` naming id `.0` of the router's space with no suffix, as a peer that declared the
     /// key by alias does. Sent only by the tests of the receive key plans (`tests::in_place`), and
     /// compiled where they are.
@@ -540,6 +561,7 @@ enum Command {
     /// Send the final of the initial declarations, as a peer does once it has declared what it
     /// held when the link came up.
     #[cfg(any(
+        all(feature = "push", feature = "listen"),
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
         feature = "declaration-sync-lose-link"
@@ -2290,6 +2312,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 use wz_session_core::sample::{EncodingRef, SourceInfo, TimestampHint};
                 let _ = self.actions.batch_start();
                 for said in each {
+                    let source = said.source.map(|(zid, sn)| SourceInfo::new(zid, 7, sn));
                     let stamp = said
                         .time
                         .map(|time| TimestampHint::new(time, &[self.zid; 4]).unwrap());
@@ -2298,7 +2321,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         encoding: said
                             .encoding
                             .map(|(packed_id, schema)| EncodingRef { packed_id, schema }),
-                        source_info: said.source.map(|(zid, sn)| SourceInfo::new(zid, 7, sn)),
+                        source_info: source.as_ref(),
                         attachment: said.attachment,
                         ..Default::default()
                     };
@@ -2310,6 +2333,24 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .actions
                             .send_push_del_with_meta_literal(key, true, &meta),
                     };
+                }
+                let _ = self.actions.batch_stop();
+            }
+            #[cfg(wz_push_runs)]
+            Command::PushNamed(keys) => {
+                use wz_session_core::push_build::{build_push_aliased, build_push_literal};
+                let _ = self.actions.batch_start();
+                for ((id, text), place) in keys.into_iter().zip(0u8..) {
+                    let push = match (id, text) {
+                        (0, Some(key)) => build_push_literal(key, &[place]),
+                        _ => build_push_aliased(id, text, &[place]),
+                    }
+                    .expect("a publication");
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Push(Box::new(push)),
+                        true,
+                        false,
+                    );
                 }
                 let _ = self.actions.batch_stop();
             }
@@ -2401,6 +2442,32 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
             }
+            #[cfg(all(feature = "push", feature = "listen"))]
+            Command::DeclareSubscriberById(key, id) => {
+                use wz_session_core_test_support as fx;
+                let declare = fx::stamped(fx::declare(fx::decl_subscriber(id.into(), key, None)));
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Declare(Box::new(declare)),
+                    true,
+                    false,
+                );
+            }
+            #[cfg(all(feature = "push", feature = "listen"))]
+            Command::RebindKeyexpr(id, key) => {
+                use wz_session_core_test_support as fx;
+                let _ = self.actions.batch_start();
+                for declare in [
+                    fx::stamped(fx::declare(fx::undecl_kexpr(id.into()))),
+                    fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key))),
+                ] {
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Declare(Box::new(declare)),
+                        true,
+                        false,
+                    );
+                }
+                let _ = self.actions.batch_stop();
+            }
             #[cfg(feature = "push")]
             Command::PushAliasThenUndeclare(id, value) => {
                 use wz_session_core_test_support as fx;
@@ -2440,6 +2507,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 return false;
             }
             #[cfg(any(
+                all(feature = "push", feature = "listen"),
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event",
                 feature = "declaration-sync-lose-link"
@@ -2675,12 +2743,13 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 feature = "liveliness"
             ))]
             Command::PushSequenced(key, value, sn) => {
+                let source = wz_session_core::sample::SourceInfo::new(
+                    &ADVANCED_PUBLISHER_ZID,
+                    ADVANCED_PUBLISHER_EID,
+                    sn,
+                );
                 let meta = wz_session_core::metadata::PushMetadata {
-                    source_info: Some(wz_session_core::sample::SourceInfo::new(
-                        &ADVANCED_PUBLISHER_ZID,
-                        ADVANCED_PUBLISHER_EID,
-                        sn,
-                    )),
+                    source_info: Some(&source),
                     ..Default::default()
                 };
                 let _ = self
@@ -3124,6 +3193,7 @@ pub(crate) fn client_config() -> Stated {
         namespace: None,
         gossip: None,
         node: None,
+        node_at_south: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,
@@ -7750,6 +7820,8 @@ mod redial_step;
 mod open_answer;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
+// A session whose open returned before its links, which its steps open.
+mod returning_open;
 // What a session's open writes beside its state, and how the words of its life move.
 mod session_holders;
 // Two closes that wait for their session's threads, asked at once on two threads of the model
@@ -8192,6 +8264,10 @@ mod close_ports;
 // What a session's close tells the peer of each of its links.
 mod close_tells;
 // What a session's close writes of what its links hold, and how long it waits for their room.
+// Two sessions of one thread, each a peer of the other: what the close of the first leaves to the
+// reads of the second.
+#[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+mod close_beside;
 #[cfg(feature = "push")]
 mod close_drain;
 // The locators a listening session's ports are reached at.

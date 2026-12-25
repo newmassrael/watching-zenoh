@@ -16,7 +16,7 @@ use wz_session_core::sample::EncodingRef;
 
 use crate::encoding::{encoding_view, z_loaned_encoding_t};
 use crate::publisher_record::{MetadataAt, MetadataChange, MetadataRoom};
-use crate::pubsub::{publisher_on, source_info_hint_of, z_loaned_publisher_t, z_source_info_t};
+use crate::pubsub::{publisher_on, z_loaned_publisher_t, z_source_info_t};
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -183,7 +183,11 @@ unsafe fn change_of<'a>(
         attachment,
         // SAFETY: the caller's: a readable source or null.
         source_info: stated(ZEXT_METADATA_SOURCE_INFO).then(|| unsafe {
-            source_info_hint_of(metadata.source_info).map(|_| *metadata.source_info)
+            metadata
+                .source_info
+                .as_ref()
+                .and_then(z_source_info_t::checked)
+                .copied()
         }),
     })
 }
@@ -524,7 +528,9 @@ mod sessions {
             attachment: crate::bytes::bytes_ref(z_sample_attachment(sample))
                 .map(|bytes| bytes.as_slice().to_vec())
                 .filter(|bytes| !bytes.is_empty()),
-            source: source_info_hint_of(source).map(|info| (info.eid, info.sn)),
+            source: source
+                .as_ref()
+                .map(|info| (info._source_id.eid, info._source_sn)),
         };
         (*context.cast::<List>())
             .lock()

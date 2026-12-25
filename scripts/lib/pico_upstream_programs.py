@@ -9642,6 +9642,24 @@ def selftest() -> int:
                                           encoding="utf-8", errors="replace")
                     if done.returncode != 0:
                         unread.append(f"{path}: {done.stdout[:1500]}")
+                macros = pwp.PICO_TREE / "include" / pwp.GENERIC_MACROS_HEADER
+                uses = pathlib.Path(tmp) / "uses.c"
+                uses.write_text(pwp.generic_uses_program(macros.read_text(encoding="utf-8")), encoding="utf-8")
+                as_they_are = pathlib.Path(tmp) / "unchanged"
+                shutil.copytree(real, as_they_are)
+                shutil.copyfile(macros, as_they_are / pwp.GENERIC_MACROS_HEADER)
+
+                def refuses(compiler: list[str], include: pathlib.Path) -> str:
+                    done = subprocess.run([*compiler, "-D_GNU_SOURCE", "-DZENOH_LINUX", "-Wall", "-Werror", "-fsyntax-only",
+                                           "-I", str(include), str(uses)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                          encoding="utf-8", errors="replace")
+                    return done.stdout[:1500] if done.returncode != 0 else ""
+
+                in_c, in_cpp = ["cc", "-std=c11"], ["c++", "-std=c++17", "-x", "c++"]
+                # Red when the headers are staged without the arms zenoh-pico's C macros lack.
+                expect("a program of the staged headers hands every generic macro in C each type it takes in C++",
+                       refuses(in_c, real) == "" and refuses(in_cpp, real) == "", refuses(in_c, real))
+                expect("CONTROL: zenoh-pico's own header refuses that program in C", refuses(in_c, as_they_are) != "")
                 # Red when a pin's header declares the two calls otherwise than the unit that stands at them.
                 expect("zenoh-pico's own headers declare the calls the units stand at as the units do, in C and C++",
                        not unread, unread)

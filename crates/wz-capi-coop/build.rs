@@ -88,6 +88,10 @@
 //! `DEP_WZ_CAPI_COOP_ENGINE_ROWS`. A feature of the dependent cannot say it, since Cargo unifies
 //! this crate's features across the graph and any crate in it can turn the table on.
 //!
+//! And, for the same reason, of whether a session is stepped by a read task (`threads`) or by the
+//! program, as the key `threads` (`DEP_WZ_CAPI_COOP_THREADS`): a library that is the drop-in for
+//! one of the two arms builds over an engine of that arm alone.
+//!
 //! It also states whether the session core answers a peer's Interest, as the cfg
 //! `wz_interest_answer` the engine's half of that answer reads. This crate's `interest-answer`
 //! asks the core for it, but Cargo unifies the core's features across the graph, so another crate
@@ -260,6 +264,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_in_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
@@ -331,8 +336,8 @@ fn main() {
     if set("CARGO_FEATURE_HOST_PAGES") && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS")) {
         println!("cargo:rustc-cfg=wz_open_ahead");
     }
-    // Whether a session keeps the rows its open reserved its arena by, for its report of its memory
-    // (`memory-rows`).
+    // Whether a session keeps what the plan of its arena is read again from, for its report of its
+    // memory (`memory-rows`).
     println!("cargo:rustc-check-cfg=cfg(wz_rows_held)");
     if set("CARGO_FEATURE_MEMORY_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_held");
@@ -457,7 +462,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed={WALK_REPEATS}");
     let steps_free = !threads || face_places || send_lock;
     let walk_repeats = std::env::var(WALK_REPEATS).is_ok_and(|hands| hands == "1");
-    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && steps_free && walk_repeats {
+    let push_runs = pushes && set("CARGO_FEATURE_PUSH_RUNS") && steps_free && walk_repeats;
+    if push_runs {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the last take of its filter's kept it, with nothing of the session taken but
@@ -527,6 +533,13 @@ fn main() {
     let one_link = !threads && !takes_faces;
     if one_link {
         println!("cargo:rustc-cfg=wz_one_link");
+    }
+    // The peer of a link a session closes may be a session of the same thread, which reads and ends
+    // its stream only as the program steps it: the close leaves its links to the other sessions'
+    // reads (`wz_runtime_coop::reading_out`). Only a session that listens takes another of its
+    // program's as a peer over a stream.
+    if !threads && set("CARGO_FEATURE_LISTEN") {
+        println!("cargo:rustc-cfg=wz_reads_out_beside");
     }
     // Every send ends in the call that makes it, the read's own among them: one that may not be
     // dropped waits there for its link's room, as zenoh-pico's send waits in its socket's write
@@ -821,12 +834,11 @@ fn main() {
             println!("cargo:rustc-cfg=wz_owners");
             owners = true;
         }
-        // A read team's threads hand a link's Pushes with nothing of the session held, over the
-        // subscribers' rows the tables publish (`src/engine/push/published.rs`): the team steps faces
-        // side by side on every message, where a lock taken for each Push makes a convoy. A
-        // program's read beside one read task meets the session's lock seldom, and its build
-        // keeps the one hand of a Push under the lock and no second copy of the lend.
-        if set("CARGO_FEATURE_READ_TEAM") && set("CARGO_FEATURE_PUSH") {
+        // A read team's threads hand the Pushes they know by their bytes with nothing of the session
+        // held, over the subscribers' rows the tables publish (`src/engine/push/published.rs`): the
+        // team steps faces side by side on every message, where a lock taken for each Push makes a
+        // convoy. A program's read beside one read task meets the session's lock seldom.
+        if set("CARGO_FEATURE_READ_TEAM") && push_runs {
             println!("cargo:rustc-cfg=wz_pushes_apart");
             pushes_apart = true;
         }
@@ -854,6 +866,7 @@ fn main() {
         "cargo:engine_rows={}",
         u8::from(set("CARGO_FEATURE_ENGINE_ROWS"))
     );
+    println!("cargo:threads={}", u8::from(set("CARGO_FEATURE_THREADS")));
     println!("cargo:rustc-check-cfg=cfg(wz_interest_answer)");
     println!("cargo:rerun-if-env-changed={INTEREST_ANSWER}");
     let interest_answer = std::env::var(INTEREST_ANSWER).is_ok_and(|answers| answers == "1");

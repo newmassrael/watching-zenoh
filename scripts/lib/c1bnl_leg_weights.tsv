@@ -84,7 +84,7 @@ wz-capi-c:session::coop_engine::tests::roles:::998a50ec 0  # wz-capi-c --feature
 wz-capi-c:session::coop_engine::tests::shared_memory:::5d69fc88 0  # wz-capi-c --features <7> session::coop_engine::tests::shared_memory::
 wz-capi-c:session::coop_engine::tests::stated_links:::3ed11361 1  # carried from wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:a62e343c (the leg before it was renamed)
 wz-capi-c:session::coop_engine::tests::stated_links:::b6fd1cf8 1  # carried from wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3 (the leg before it was renamed)
-wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 1  # carried from wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff (the leg before it was renamed)
+wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target:455fe3e1 1  # carried from wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff (the leg before it was renamed)
 wz-capi-c:session::coop_engine::tests::tokens::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy:bc14d86a 1  # wz-capi-c --features <8> session::coop_engine::tests::tokens::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy
 wz-capi-c:session_step::tests:::46149011 0  # wz-capi-c --features <5> session_step::tests::
 wz-capi-c:sim_world:::8c5de7a0 0  # wz-capi-c --features <6> sim_world::
@@ -1115,6 +1115,7 @@ zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 0
 zenoh:api::loader:::8fa37c02 1  # zenoh --features <3> api::loader::
 zenoh:api::plugins:::5b69e0e8 0  # zenoh --features <6> api::plugins::
 zenoh:api::plugins:::93a970d0 0  # zenoh --features <4> api::plugins::
+zenoh:api::receive_watch:::d3b899f3 0  # zenoh --features <3> api::receive_watch::
 zenoh:api::session::advanced_host:::949961f5 1  # zenoh --features <1> api::session::advanced_host::
 zenoh:api::session::coop_engine:::72f83dc3 9  # zenoh --features <11> api::session::coop_engine::
 zenoh:api::session::coop_engine:::c7d90385 7  # WZ_POLICY_ENTITY_LINK_RESTRICTION=on WZ_POLICY_MULTI_ROUTE_ATOMIC_TX=on WZ_POLICY_PUBLISHER_ADMISSION_RETRY=on WZ_POLICY_TARGETED_QUERY=on zenoh --features <12> api::session::coop_engine::

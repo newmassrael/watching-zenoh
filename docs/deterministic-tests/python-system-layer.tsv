@@ -20,7 +20,7 @@ scripts/lib/build_normalization.py	pending	process	census 2026-11-28: reached be
 scripts/lib/build_tools.py	system	process	its subject is the tools this machine builds with, as they name themselves: the selftest reads this machine's identity (rustc -vV, each linker's and the C driver's --version, the C library's) and holds that every tool of it is named; the key is read off lines it hands
 scripts/lib/bump_sweep.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capability_cost_gate.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/capi_abi_baseline_gate.py	system	process	its subject is the pinned compiler's reading of a C header: the selftest has zig read fixture headers it writes, and skips without that compiler
+scripts/lib/capi_abi_baseline_gate.py	system	thread,process	its subject is the pinned compiler's reading of a C header: the selftest has zig read fixture headers it writes, and skips without that compiler
 scripts/lib/capi_library_build.py	system	process	its subject is a manifest as git holds it: the selftest commits a fixture repository it makes and reads the manifest of its index and of its commit back through git
 scripts/lib/capi_unknown_value_policy.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/cargo_locks.py	system	process	its subject is a lock as cargo resolves it: the selftest has cargo resolve the lock of a fixture workspace it makes from crates it writes into a download cache of its own
@@ -39,6 +39,7 @@ scripts/lib/facility_trace.py	pending	clock,process	census 2026-11-28: reached b
 scripts/lib/feature_public_surface_census.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/gate_ledger.py	pending	clock,random,process	census 2026-11-28: reached before the gate
 scripts/lib/gate_reason_claims.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/gate_turn.py	system	clock,thread,process	its subject is a run as the host holds it: the selftest starts two of its own, reads what one prints to its end and has the other, which sleeps, ended for standing still on the host clock and told by the command its process waits in
 scripts/lib/git_tree.py	system	clock,process	its subject is a repository as git reads it: the selftest commits fixture repositories it makes and reads them back through git, and holds a fork of its own open on the host clock while the reader of the process that made it ends
 scripts/lib/gitlinks.py	system	process	its subject is a submodule pin as git holds it: the selftest makes fixture repositories, pins one inside another and reads the gitlink and the pinned commit back through git
 scripts/lib/held_counts.py	system	process	its subject is the landing's derive as bx runs it: the selftest runs the filing of the raised counts as a process in a copy that holds only the derive's declared inputs, by hand and as the action, and judges what it filed

@@ -1,6 +1,7 @@
 # A session becomes a node at its first client
 
-Status: design, not built. Replacement `node-on-first-client`. Figures marked "in a face" and "in a
+Status: steps 1 to 3, 4a and the first part of 4b of section 10 are built. Replacement `node-on-first-client`.
+Figures marked "in a face" and "in a
 declaration" were not read apart: section 3 gives the whole they are part of. Figures marked
 "target" are of rows not written yet.
 
@@ -325,6 +326,56 @@ Proofs, each through every order of the world (`every_schedule`), not a sample o
 A third test counts the heap across the transition: 0 blocks, for 0, 1, 2 and 8 faces, with
 declarations on each.
 
+### 7.1 What step 4a builds of it
+
+The rows are the growing ones still, and there are no pools to pass, so what the session holds of its
+peers is copied, in steps 2 to 4. The copy takes the router's tables and the heap for as long as the
+peers declared, and is made outside the session's lock, between two holds of it:
+
+1. The link that comes up to a remote south of the session is held unread by the look that brings it
+   up (`Session::hold_first_south`), and the session's own entry is due at once. Nothing the client
+   sent is read before the session is a node, so the program waits for the router and not for a lock.
+2. The session's entry takes the read slot of every face, so no message a peer sent is under way
+   (`Session::become_node`). A slot a callback of the program's holds is asked for again a millisecond
+   later, with nothing held.
+3. First hold: the session tells its peers nothing more, and what each was told, asked and declared
+   is read. What the program declares from here is owed.
+4. No lock of the session's held: a router no other thread knows takes the faces, each with what its
+   peer holds of the session, and goes on from the numbers the session gave out (its declarations',
+   its interests', its queries', its gossip lists'). A gateway the session told nothing yet, as an
+   older one has not handled the list that names it, is told nothing by the router until it has
+   (`docs/design/gossip-fixed-rows.md` 4.8).
+5. Second hold, the critical section of this section: the gets the session has out go to the router,
+   and its cell is set. Before it every send is the session's whole, and after it the router's whole.
+6. The session's entities are hosted: one its peers hold is not told again, one declared since the
+   first hold is told once, and one that went since is undeclared.
+
+The paths of data pay no atom and no lock. A put reads the router's cell where it read it before, and
+a read turn the count of the faces held unread, which a router's session had; a put that names a key
+by its declared id reads one flag more, under the hold it has: whether its peers are told nothing for
+now. A get that found no room
+for its one leg on the router ends by its deadline.
+
+**What stays a plain session**, as its links do for themselves what a node leaves to its router, or
+as its peers were told by then what a router cannot take back: one under a namespace, under a traffic
+policy, one that joined a group, and one whose entities name the links they are told on. A client of
+such a peer reaches that peer alone, as before.
+
+**What is not passed on.** The nodes the session heard of by its peers' gossip: the router hears them
+as the peers tell their lists again. A key expression the session declared stays declared to the peer
+that was told it, under an id no message names from here.
+
+**The router is made at the open** (4b, part 1): a session that listens and states what node it
+becomes makes it once its ports are bound (`Session::ports_bound`), with no face, and nothing speaks
+through it until the first client. Its node's ports are told it there and again only where they
+changed, as upstream reads the host's addresses where it binds a port. Becoming the node with no face
+then takes nothing of the heap. A session with no port makes none, as no client comes to it; one no
+client comes to holds a router it never uses until its rows lie in pages it does not touch.
+
+**Until step 4b is whole the faces still take heap at the first client** (section 10).
+
+Its proofs are `tests::router_role::becomes` of `wz-capi-coop`, the two of this section among them.
+
 ## 8. After the last client leaves
 
 | Cell | Plain peer | Node, client gone | Verdict |
@@ -345,8 +396,8 @@ declarations on each.
 ## 10. Steps
 
 Each lands alone, its tests green, its bytes recorded in the register row. The rows come first: a
-session that is a node from its open gains by each, and no step makes a session take heap at its
-first client, as memory is taken at the open alone.
+session that is a node from its open gains by each. Memory is taken at the open alone once step 4b
+is built: between the two a session takes heap at its first client, less of it by each part of 4b.
 
 1. Faces: the face row in place of `RouterFaceState` and `FaceRuntime`; the four holders
    outside a guard answered as section 5 says. In parts, each read by
@@ -454,7 +505,23 @@ first client, as memory is taken at the open alone.
    held lets the face before go first, as any face goes. What outlives a read (a chain, a link's
    waker, a source at its gate) holds the seat's marks, not the seat, with the count of the faces it
    had held (`face_marks.rs`).
-4. Together: the rows and the key texts over the reservation in the plan (the peers' pools and a key
-   arena of the router's own) with the resident-page test, and the rule with its one
-   critical section, its two proofs, and the heap test of section 7 at 0. Then the cells of
-   section 8.
+4. In two parts, as the rule mends what a client behind a peer is owed today and reads none of the
+   reservation:
+   - 4a, the first south face: the rule of section 1 over the growing rows, its transition as section
+     7.1 says and its two proofs.
+   - 4b, the rows at the open: the rows and the key texts over the reservation in the plan (the
+     peers' pools and a key arena of the router's own) with the resident-page test, the copy of 4a
+     deleted, and the heap test of section 7 at 0. Then the cells of section 8. In parts, each read by
+     `what_a_first_client_takes_of_the_heap_by_the_peers_beside_it` (`router` and `host-pages`):
+
+     | What the first client takes, over a session that becomes no node | Blocks | Bytes held |
+     |---|---:|---:|
+     | 1. the router made at the open, beside 0 peers | 19 | 3,828 |
+     | beside 1 | 85 | 4,568 |
+     | beside 2 | 137 | 4,672 |
+     | beside 8 | 590 | 15,972 |
+
+     Before part 1 the router's own came on top: 124 blocks and 12,988 bytes, which are taken at the
+     open now. What is left held is the first run of seats and the first leaves of the face
+     tables; what is left and not held is the peer mesh's lists, built and copied for each face, and
+     the route memos a write of the tables makes again.

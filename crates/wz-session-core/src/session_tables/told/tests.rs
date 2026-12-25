@@ -6,7 +6,7 @@ use crate::built_tables::{of_build, Built};
 use crate::locality::Locality;
 use crate::session_tables::{
     kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, KeyexprStage, Plane, Present, TableRows,
-    Unpublished, Watching,
+    Unpublished, Watching, RETIRES,
 };
 
 /// Callbacks of tables that keep what each face was told: one word of faces.
@@ -485,6 +485,44 @@ fn a_told_keys_retraction_is_owed_to_its_faces_and_it_goes_once_they_took_it() {
             .is_none(),
         "every face took it"
     );
+}
+
+/// A told key's slot is kept as its row goes whichever way it goes: let go of by its last hold,
+/// retracted whatever holds it, and taken out as a retired one. The CONTROL is the same key told to
+/// no face, whose slot is free as the row goes. Turned red by a way that asks the told set of
+/// nothing (`keep_if_told`), whose slot the next key takes with the retraction owed.
+#[test]
+fn a_told_keys_slot_is_kept_whichever_way_its_row_goes() {
+    type Ends = fn(&mut Tables, &KeyexprDeclared);
+    let let_go: Ends = |tables, key| {
+        let _ = tables.let_go_of_keyexpr(key.handle, KeyGoes::WithRow);
+    };
+    let retract: Ends = |tables, key| {
+        assert_eq!(tables.retract_keyexpr(key.handle), Some(key.id));
+        let _ = tables.let_go_of_keyexpr(key.handle, KeyGoes::WithRow);
+    };
+    let evict: Ends = |tables, key| {
+        let row = tables.keyexpr(key.handle).expect("the row");
+        row.row().stage.set(KeyexprStage::Retired);
+        assert!(tables.evict_retired_keyexpr().is_some());
+    };
+    let ways = [let_go, retract, evict];
+    for ends in ways.into_iter().take(if RETIRES { 3 } else { 2 }) {
+        let slots = |tables: &Tables| tables.slots_of(DeclaredTable::Keyexprs).len();
+        let mut tables = faces_up();
+        let untold = declare_key(&mut tables, "demo/untold");
+        ends(&mut tables, &untold);
+        assert_eq!(slots(&tables), 0, "CONTROL");
+        let told = declare_key(&mut tables, "demo/told");
+        tell_all(&mut tables, 0);
+        ends(&mut tables, &told);
+        assert!(tables.keyexpr(told.handle).is_none(), "the row went");
+        assert_eq!(slots(&tables), 1, "its slot is kept");
+        let owed = Owed::Retraction(DeclaredRow::of(told.handle));
+        assert_eq!(owed_to(&tables, 0), Some(owed));
+        tables.settle_owed(0, owed);
+        assert_eq!(slots(&tables), 0, "let go of once told");
+    }
 }
 
 /// A face whose link came up again holds nothing: it is owed every declaration that stands and
@@ -1024,7 +1062,7 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         #[cfg(feature = "publish-statements")]
         node: None,
         #[cfg(feature = "alloc")]
-        plain: None,
+        plain: false,
     };
     let quiet = tables
         .put_entity_filter(
@@ -1239,6 +1277,63 @@ fn a_declaration_held_told_is_owed_once_it_is_told_again() {
     owe(&mut tables, row);
     assert!(tables.owes_face(0));
     assert!(owed_to(&tables, 0).is_some());
+}
+
+/// What a face's peer holds is read whole, by the row it was told: the retraction it is owed still,
+/// and each row that stands. The CONTROLS are the row declared since, which no peer holds yet, and
+/// the face that was told nothing. Turned red by `each_told_to` reading the rows of every face, by
+/// one that hands a row the face was not told, or by one that passes over the rows that went.
+#[cfg(feature = "declare-subscriber")]
+#[test]
+fn what_a_peer_holds_is_read_with_what_it_is_owed_still() {
+    let mut tables = faces_up();
+    let key = declare_key(&mut tables, "demo/held");
+    let stands = subscribe(&mut tables, "demo/held/a");
+    let goes = subscribe(&mut tables, "demo/held/b");
+    let filter = declare_filter(&mut tables, "demo/held/c");
+    let asked = tables
+        .write_filter(filter.interest.expect("an Interest"))
+        .and_then(|row| tables.filter_interest(row))
+        .expect("the filter holds its Interest")
+        .id;
+    tell_all(&mut tables, 0);
+    retract(&mut tables, &goes);
+    subscribe(&mut tables, "demo/held/d");
+    let held = |tables: &Tables, at: usize| {
+        let mut rows = std::vec::Vec::new();
+        tables.each_told_to::<Said<'_>>(at, &mut |row, said| {
+            rows.push((row, std::format!("{said:?}")));
+        });
+        rows
+    };
+    let said = |said: Said<'_>| std::format!("{said:?}");
+    assert_eq!(
+        held(&tables, 0),
+        [
+            (
+                sub_row(&goes),
+                said(Said::EntityGone(DeclaredKind::Subscriber, goes.id))
+            ),
+            (
+                DeclaredRow::of(key.handle),
+                said(Said::Keyexpr(key.id, "demo/held"))
+            ),
+            (
+                sub_row(&stands),
+                said(Said::Entity(
+                    DeclaredKind::Subscriber,
+                    stands.id,
+                    Some("demo/held/a"),
+                    false
+                ))
+            ),
+            (
+                DeclaredRow::of(filter.handle),
+                said(Said::Interest(asked, "demo/held/c"))
+            ),
+        ]
+    );
+    assert_eq!(held(&tables, 1), [], "CONTROL: a face told nothing");
 }
 
 /// An operation's rows are kept in the order it declares them, as many as it has places for and one
@@ -1478,6 +1573,45 @@ fn a_told_sets_write_answers_whether_the_row_is_told_to_a_face() {
     assert!(told.told(table, place, generation).is_empty());
     told.untell_all(table, place, next);
     assert!(!named(told.named()));
+}
+
+/// A told set written for the next row of its slot while the retraction of the row before it is
+/// still owed lets go of that retraction, once, in each table; and so do the tables as they end, of
+/// what is owed then. The CONTROL is the key an entity's retraction holds. Turned red by a set
+/// that keeps the mark of a retraction it no longer holds, or a debt dropped twice or never.
+#[test]
+fn a_set_written_for_a_slots_next_row_lets_go_of_the_retraction_before() {
+    use std::rc::Rc;
+    let key = Rc::new(());
+    let mut told = ToldRows::<Rc<()>, 1>::default();
+    let went = |told: &mut ToldRows<Rc<()>, 1>, table, generation| {
+        assert!(told.tell(table, 1, generation, 0));
+        let debt = Debt {
+            table: DeclaredTable::Subscribers,
+            id: 7,
+            facts: Some(Retracting {
+                origin: Locality::Any,
+                wire: crate::declare_form::RetractionKey::literal(),
+                names: None,
+                key: key.clone(),
+            }),
+        };
+        assert!(told.went(table, 1, generation, debt, Quota::Table).is_ok());
+        assert!(told.retracts());
+    };
+    for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
+        went(&mut told, table, 1);
+        let held = if table == ToldTable::Entities { 2 } else { 1 };
+        assert_eq!(Rc::strong_count(&key), held, "CONTROL: {table:?}");
+        assert!(told.tell(table, 1, 2, 3));
+        assert_eq!(Rc::strong_count(&key), 1, "{table:?}: let go of");
+        assert!(told.gone(table, 1, 1).is_none() && told.gone(table, 1, 2).is_none());
+        assert!(!told.retracts(), "{table:?}: no mark is left");
+        assert!(told.told(table, 1, 2).has(3) && !told.told(table, 1, 2).has(0));
+    }
+    went(&mut told, ToldTable::Entities, 2);
+    drop(told);
+    assert_eq!(Rc::strong_count(&key), 1, "the tables end");
 }
 
 /// A row whose retraction is owed already keeps that one and its slot when it is said to go

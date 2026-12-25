@@ -408,8 +408,10 @@ same seconds, so that what the session does by the clock (its keep-alives, its l
 runs whose difference is the cell; an operation that starts a slot or more late stretches its run and breaks
 that. `opprofile` reports such a run and keeps its figure, `opcount` runs it again and takes no late run
 (NOT-MEASURED after `PICO_CMP_OPPROF_TRIES`). The windows, the get's relay and the declarations are judged by
-events already. What is left to the clock is the time before each run's instant, which a busy machine lengthens
-and the session's clock work fills; that is what the tolerance below leaves room for.
+events already, and so is how far the session's own read task came: an open is closed once that task waits, and
+the declarations `declare-recv` is told reach it in one write while it does (`pico-compare.sh`, THE READER AT
+REST). What is left to the clock is the time before each run's instant, which a busy machine lengthens and the
+session's clock work fills; that is what the tolerance below leaves room for.
 
 With `PICO_CMP_TRANSPORT=multicast` the pair joins a group, and the operations are the put, the get and
 `declare-recv`: what a member pays for one query it answers and for one declaration it is told with its
@@ -529,7 +531,9 @@ time, so how often it waited is how long its process lived and how the host sche
 thirds of the tolerance: one arm's 200-get run had waited 300 times and the other's 274. So the figure held is the
 instructions of an operation outside the wait, which `scripts/lib/opcount_waits.py` reads from the same callgrind
 files (`waits.tsv`), and what is taken out is kept beside it: `none/wait`, the instructions of one wait, is a cell like
-the others, and each row's `waits`, how many an operation made, is read and judged by nothing. Read again so, the
+the others, and each row's `waits`, how many an operation made, is read and judged by nothing. The functions the
+figure is made of, by their own instructions, are left beside it (`functions.tsv`), and what is judged after a landing
+prints the largest moves of a cell that rose. Read again so, the
 files of that pair and of a third run of the same source on another machine are
 
 | cell | line, B and W, and the other machine | outside the waits | apart |
@@ -882,7 +886,9 @@ refused against the other width's table, since every kernel entry of a 32-bit pr
 
 **A run.** On Linux, in a checkout of the commit the package was built from: `windows-plan` derives arm P's
 switches from this tree's declaration, feature table and pinned pico, and refuses a package whose commit differs
-from the tree in any of them. Arm W is zenoh-pico's preset, as on Linux, so the package is the
+from the tree in any of them. Each package's DLL is laid out by the plan of its own build, as arm W is on Linux
+(docs/design/rss-parity.md section 7.7): `--build` is given it (`--plan`), and a run on the fleet takes the two that
+`bx --command pico-windows-plans` made of the same tree. Arm W is zenoh-pico's preset, as on Linux, so the package is the
 `package-windows-preset` artifact of that commit's Platform run (`pico_windows_package.py --build OUT --preset
 zenoh-pico --arch x64`: x64, the single library without `std`, the library's one form,
 `docs/c-abi-engine-and-memory.md` E7, of configs/zenoh-pico_defconfig alone). Its manifest states `preset`

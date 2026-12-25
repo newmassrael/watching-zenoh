@@ -891,7 +891,7 @@ impl<'a> PublishOptions<'a> {
         PushMetadata {
             timestamp: gated_timestamp(self.timestamp.as_ref()),
             encoding: gated_encoding(self.encoding.as_ref().map(PublishEncoding::view)),
-            source_info: gated_source_info(self.source_info.clone()),
+            source_info: gated_source_info(self.source_info.as_ref()),
             attachment: gated_attachment(self.attachment),
             qos: gated_qos(self.qos),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1102,7 +1102,7 @@ impl<'a> WriteBody<'a> {
         PushMetadata {
             timestamp: gated_timestamp(self.timestamp.as_ref()),
             encoding: gated_encoding(self.encoding),
-            source_info: gated_source_info(self.source_info.clone()),
+            source_info: gated_source_info(self.source_info.as_ref()),
             attachment: gated_attachment(self.attachment),
             qos,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1197,7 +1197,7 @@ impl<Body> WriteOwn<'_, Body> {
     /// Whether the write is a put of its payload alone that rides by its entity's levels and asks
     /// nothing of the faces it goes to.
     pub fn is_none(&self) -> bool {
-        self.body.is_none() && self.levels.get().is_none() && self.asks.is_none()
+        self.body.is_none() && self.levels.bits().is_none() && self.asks.is_none()
     }
 }
 
@@ -1396,15 +1396,11 @@ impl QosLevels {
     // it, and each copy inlined built the facts from the levels again.
     #[inline(never)]
     pub fn plain_params_in(bits: u32) -> Option<PlainPutParams> {
-        let levels = Self::of_bits(bits);
         PlainPutParams::of_qos(
-            levels.destination,
-            levels.reliability == Reliability::Reliable,
-            Some(QosLevel::from_parts(
-                levels.priority,
-                levels.congestion_control,
-                levels.is_express,
-            )),
+            Self::destination_in(bits),
+            bits & Self::RELIABLE != 0,
+            // The byte lies in the word as it is sent.
+            Some(QosLevel::from_raw((bits & Self::BYTE) as u8)),
         )
     }
 
@@ -1421,6 +1417,20 @@ impl QosLevels {
         }
         opts.reliability = self.reliability;
         opts.allowed_destination = self.destination;
+    }
+}
+
+impl crate::qos::StatedLevels {
+    /// Lay the stated levels over `opts`, where they lie, the others left as they are.
+    pub fn apply(self, opts: &mut PublishOptions<'_>) {
+        #[cfg(feature = "pubsub-qos")]
+        if self.says_qos() {
+            let word = self.over(u32::from(opts.qos_base().raw));
+            opts.qos = Some(QosLevel::from_raw((word & QosLevels::BYTE) as u8));
+        }
+        if let Some(reliable) = self.reliable() {
+            opts.reliability = Reliability::from_reliable_bool(reliable);
+        }
     }
 }
 
@@ -1650,7 +1660,7 @@ macro_rules! metadata_gated {
 
 metadata_gated!(gated_timestamp, "pubsub-timestamp", &TimestampHint);
 metadata_gated!(gated_encoding, "pubsub-encoding", EncodingRef<'_>);
-metadata_gated!(gated_source_info, "pubsub-source-info", SourceInfo);
+metadata_gated!(gated_source_info, "pubsub-source-info", &SourceInfo);
 metadata_gated!(gated_source_info_lent, "pubsub-source-info", SourceRef<'_>);
 metadata_gated!(gated_attachment, "pubsub-attachment", &[u8]);
 metadata_gated!(gated_qos, "pubsub-qos", QosLevel);

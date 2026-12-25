@@ -94,12 +94,13 @@ static LEGS: [Leg; 4] = [
     },
 ];
 
+/// The checkout this is run in, at any depth, which is not the one it was compiled in: a build of it
+/// serves every checkout of a machine, and bx lays one in a copy of its own
+/// (`scripts/build-xtask.sh`).
 fn repo_root() -> PathBuf {
-    // CARGO_MANIFEST_DIR = <repo>/xtask; the repo root is its parent.
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("xtask manifest has a parent (the repo root)")
-        .to_path_buf()
+    let here = std::env::current_dir().unwrap_or_else(|e| panic!("the working directory: {e}"));
+    wz_codegen_build::checkout_above(&here)
+        .unwrap_or_else(|| panic!("xtask: {} is in no checkout of wz", here.display()))
 }
 
 /// The documents of the codecs, every one of which is generated: the feature a codec is compiled

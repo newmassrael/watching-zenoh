@@ -14,6 +14,9 @@
 //!
 //! Nothing here names a runtime, an executor or a socket type of one.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod link_interfaces;
 pub mod multicast;
 

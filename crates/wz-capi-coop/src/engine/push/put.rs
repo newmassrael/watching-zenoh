@@ -43,11 +43,6 @@ pub(in crate::engine) struct PutBody<'a> {
     /// record borrows nothing of the frame that decided it.
     pub(in crate::engine) meta: PushMetadata<'a>,
     pub(in crate::engine) send: wz_session_core::session_actions::SendAs,
-    /// The Put's head the plain way of the publisher's write filter wrote at its declare, read with
-    /// the filter's answer (`Session::decide_put`): the plan the take keeps is made of it
-    /// (`Session::keep_plan`). `None` for a publish no publisher made, or a way that keeps no head.
-    #[cfg(wz_prepared_puts)]
-    pub(in crate::engine) head: Option<lent_push::PutHead>,
     /// The buffer the payload lies in ([`PutOn::shm`]).
     pub(in crate::engine) shm: InShm<'a>,
     /// The faces and groups the publish is sent to (`filter_scope`): those of its set of links,
@@ -169,9 +164,8 @@ pub(in crate::engine) enum PutNamed<'a> {
 pub(in crate::engine) struct PutKey<'p> {
     pub(in crate::engine) keyexpr: &'p str,
     pub(in crate::engine) wire: PutWire<'p>,
-    /// What the put's write filter counts on the key, under `write-filter-scope = link`
-    /// (`filter_scope`): the faces and groups it is sent to are those whose peers declared it.
-    /// `None` for a put no filter names, and under the other scopes.
+    /// What the faces' peers are asked on the key (`FilterMatch::under`), a put no filter names
+    /// among them; `None` where the put goes to every face and every group.
     pub(in crate::engine) matching: Option<FilterMatch<'p>>,
     /// The links its publisher is limited to, as the filter's row keeps them
     /// (`wz_capi_port::SessionApi::limit_write_filter_links`), which a put that states no set of its own goes
@@ -310,16 +304,14 @@ impl<'a> PutOn<'a> {
         }
     }
 
-    /// The record of this put, which its take decided to send on `key` from `facts`: `head` the
-    /// Put's head its plain way wrote, where a take keeps a put (`HeldPuts`), `planned` the plan
-    /// that names its key while it stands, where none does, and `plans` whether it plans its way
+    /// The record of this put, which its take decided to send on `key` from `facts`: `planned` the
+    /// plan that names its key while it stands, and `plans` whether it plans its way
     /// (`Session::decide_put`).
     #[inline(always)]
     pub(in crate::engine) fn decided(
         &self,
         key: PutKey<'a>,
         facts: PutFacts<'a>,
-        #[cfg(wz_prepared_puts)] head: Option<lent_push::PutHead>,
         planned: Option<wz_session_core::session_tables::PlannedPut<'a>>,
         plans: bool,
     ) -> Decided<'a> {
@@ -360,8 +352,6 @@ impl<'a> PutOn<'a> {
                     kind,
                     meta,
                     send,
-                    #[cfg(wz_prepared_puts)]
-                    head,
                     shm: self.shm,
                     #[cfg(not(wz_face_places))]
                     reach,
@@ -403,6 +393,11 @@ pub(in crate::engine) enum Answer<'p> {
     /// subscribers, as zenoh-pico delivers locally only a put its transport took, and answered
     /// as the link lost (`FanoutError::LinkLost`).
     Unlinked,
+    /// Begun while the session's own links carried its puts, and decided once a router speaks for
+    /// it on its faces (`Session::become_node`): nothing is sent, and the put is made again, by
+    /// the router.
+    #[cfg(feature = "router")]
+    Turned,
 }
 
 /// What a put's first leg that held the session answered (`Session::decide_put`): the key it
@@ -1257,8 +1252,6 @@ impl LinkLeg<'_> {
             kind: _,
             meta: _,
             send,
-            #[cfg(wz_prepared_puts)]
-                head: _,
             shm,
             #[cfg(not(wz_face_places))]
                 reach: _,
@@ -1356,7 +1349,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn rides_anew(&self, put: &PutOn<'_>, droppable: bool) -> bool {
         match put.by {
             PutBy::Bare(facts, own)
-                if own.levels.get().is_none() && <CoopForm as ThreadForm>::OTHER_THREADS =>
+                if own.levels.bits().is_none() && <CoopForm as ThreadForm>::OTHER_THREADS =>
             {
                 let (reliable, congestion) = PutBy::bare_rides(facts, own.levels);
                 self.drops(reliable, congestion) != droppable
@@ -1372,8 +1365,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
     fn own_way(levels: wz_session_core::qos::OwnLevels) -> Option<Option<PlainPutParams>> {
-        match levels.get() {
-            Some(levels) => levels.plain_params().map(Some),
+        match levels.bits() {
+            Some(bits) => QosLevels::plain_params_in(bits).map(Some),
             None => Some(None),
         }
     }
@@ -1451,7 +1444,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Bare(_, own) => self
                 .ways
                 .plain_way(row_of(put.filter()?)?)
-                .and_then(|way| own.levels.get().map_or(Some(way), QosLevels::plain_params))
+                .and_then(|way| {
+                    own.levels
+                        .bits()
+                        .map_or(Some(way), QosLevels::plain_params_in)
+                })
                 .filter(|way| {
                     let (reliable, congestion) = PutBy::plain_rides(way);
                     self.drops(reliable, congestion)
@@ -1478,8 +1475,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The router sends the session's puts to its faces from the options it is handed
         // (`Self::route_own_put`), so a plain put is sent the general way, as the router node of
         // the tokio engine answers one.
+        // Read once for the whole put: a session may become a node beside it, and a put that asked
+        // again after its take would go by the links and by the router, or by neither. The take
+        // that decides the put asks whether it still holds (`Answer::Turned`).
         #[cfg(feature = "router")]
-        if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(..)) && self.router().is_some() {
+        let router = self.router();
+        #[cfg(feature = "router")]
+        if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(..)) && router.is_some() {
             return FilteredPut::NotPlain;
         }
         // What a bare put asks of its faces and this build's bare way does not carry out is stated in
@@ -1507,7 +1509,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A router speaks for the session on its faces by routes to one node, and sends a set
             // of nodes nowhere.
             #[cfg(all(feature = "publish-targets", feature = "router"))]
-            if opts.target_nodes().is_some() && self.router().is_some() {
+            if opts.target_nodes().is_some() && router.is_some() {
                 return FilteredPut::Sent(Err(
                     wz_capi_port::StatementNotHonoured::TargetNodes.into()
                 ));
@@ -1515,7 +1517,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Its router sends the session's publishes to the faces by its own routes, noting no
             // face a report could name.
             #[cfg(all(feature = "link-report", feature = "router"))]
-            if opts.states_link_report() && self.router().is_some() {
+            if opts.states_link_report() && router.is_some() {
                 return FilteredPut::Sent(Err(
                     wz_capi_port::StatementNotHonoured::LinkReport.into()
                 ));
@@ -1524,7 +1526,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // beside the router's would hand the node the publish twice.
             #[cfg(all(feature = "publish-fallback", feature = "router"))]
             if opts.node_fallback() != wz_session_core::peer_target::NodeFallback::Nothing
-                && self.router().is_some()
+                && router.is_some()
             {
                 return FilteredPut::Sent(Err(
                     wz_capi_port::StatementNotHonoured::TargetPeer.into()
@@ -1570,12 +1572,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_face_places)]
         let (answer, sent) = {
             let (decided, sent) = if remote {
-                self.put_on_faces(put, droppable)
+                self.put_on_faces(
+                    put,
+                    droppable,
+                    #[cfg(feature = "router")]
+                    router.is_some(),
+                )
             } else {
                 (None, Ok(0))
             };
+            // The faces of a session a router speaks for ask it for no transport: the router sends
+            // the put by its routes.
+            #[cfg(feature = "router")]
+            let to_links = remote && router.is_none();
+            #[cfg(not(feature = "router"))]
+            let to_links = remote;
             (
-                decided.unwrap_or_else(|| self.decide_alone(put, remote)),
+                decided.unwrap_or_else(|| self.decide_alone(put, to_links)),
                 sent,
             )
         };
@@ -1620,6 +1633,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "publish-targets")]
             Answer::NodesUnreached => return Self::nodes_unreached(),
             Answer::Unlinked => return self.unlinked(),
+            // A session turns into a node once, so the put made again is not turned back.
+            #[cfg(feature = "router")]
+            Answer::Turned => return self.put_on_links(put),
             Answer::Through(keyexpr) => keyexpr,
         };
         #[cfg(not(feature = "local-subscriber"))]
@@ -1631,6 +1647,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "publish-targets")]
             Answer::NodesUnreached => return Self::nodes_unreached(),
             Answer::Unlinked => return self.unlinked(),
+            #[cfg(feature = "router")]
+            Answer::Turned => return self.put_on_links(put),
             Answer::Through(_) => {}
         }
         // A put no link took that goes on to the session's own subscribers (`Self::hands_on`) is
@@ -1650,7 +1668,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // sent (`Self::put_on_faces`).
         #[cfg(feature = "router")]
         if let (true, Answer::Through(keyexpr), PutBy::Options(opts), Some(router)) =
-            (remote, answer, put.by, self.router())
+            (remote, answer, put.by, router)
         {
             // A node the put's options name is the one it goes to; otherwise its publisher's, read
             // by a take of its own, which a session that routes nothing is not asked.
@@ -1712,7 +1730,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if error == FanoutError::RetrySpent {
             return true;
         }
-        crate::engine::room_wait::of_a_link(&Err(error)) && !self.refuses_unlinked.contains(&true)
+        crate::engine::room_wait::of_a_link(&Err(error)) && self.accepts_unlinked()
+    }
+
+    /// Whether the session's own subscribers are handed a put no link took
+    /// (`send-without-link = accept`): never in a build whose domain leaves `accept` out.
+    #[cfg(feature = "local-subscriber")]
+    #[inline(always)]
+    fn accepts_unlinked(&self) -> bool {
+        wz_session_core::policy::SendWithoutLink::MAY_ACCEPT_UNLINKED
+            && !self.refuses_unlinked.contains(&true)
     }
 
     /// The answer to a publish to a set of nodes one of which its take found no face to reach, or
@@ -1731,21 +1758,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         FilteredPut::Sent(Err(FanoutError::LinkLost))
     }
 
-    /// Whether the session's own links carry its puts, so a session with none is asked for its
-    /// transport (`Self::decide_put`): not once a router speaks for it on its faces
-    /// (`Self::route_own_put`), which sends a put by its routes.
-    #[inline(always)]
-    fn own_links_carry(&self) -> bool {
-        #[cfg(feature = "router")]
-        {
-            self.router().is_none()
-        }
-        #[cfg(not(feature = "router"))]
-        {
-            true
-        }
-    }
-
     /// The answer to `put`, dropped before any take (`ToPublish::DroppedOn`), its filter's word
     /// letting it through (`Self::way_of`): a take now would wait behind the very send
     /// it was dropped for, as zenoh-pico's put that its held transmit lock drops is answered by
@@ -1753,12 +1765,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// on that key, as a take answers it; one its write filter names is answered dropped and handed
     /// to none of the session's own subscribers, as zenoh-pico delivers locally only a put its
     /// transport took (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`).
+    /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`). Where the
+    /// session hands them a put no link took (`Self::accepts_unlinked`), a take of its own reads the
+    /// key they are handed it on, as their delivery takes the session after; a plain put asks none,
+    /// being plain only where none of them wants it.
     #[cfg(not(wz_one_link))]
-    pub(in crate::engine) fn dropped_answer<'p>(put: &PutOn<'p>) -> Answer<'p> {
-        match put.named {
-            PutNamed::Given { keyexpr, .. } => Answer::Through(keyexpr),
-            PutNamed::Row(_) => Answer::Dropped,
+    pub(in crate::engine) fn dropped_answer<'p>(&self, put: &PutOn<'p>) -> Answer<'p> {
+        match (put.named, put.by) {
+            (PutNamed::Given { keyexpr, .. }, _) => Answer::Through(keyexpr),
+            #[cfg(feature = "local-subscriber")]
+            (PutNamed::Row(_), PutBy::Options(_)) if self.accepts_unlinked() => {
+                self.decide_alone(put, false)
+            }
+            (PutNamed::Row(_), _) => Answer::Dropped,
         }
     }
 
@@ -1784,15 +1803,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The answer to `put` where no take that sends it decided it (no link took it, its
     /// destination admits no peer, or it was dropped before) or a leg waits for its link's room
     /// before it takes the session: read now by a take of its own, nothing sent
-    /// (`Self::decide_put`), a closed session's as [`Self::closed_answer`] says. One whose
-    /// destination is `remote` is refused there where the session holds no transport. Where one
+    /// (`Self::decide_put`), a closed session's as [`Self::closed_answer`] says. One that goes
+    /// `to_links`, the session's own, is refused there where it holds no transport. Where one
     /// thread sends on the dial role's one face, the put's one leg decides every put
     /// (`Self::put_legs`).
     // Out of line: a put whose take decided it takes none of this.
-    #[cfg(not(any(wz_one_link, wz_send_lock)))]
+    #[cfg(all(not(wz_one_link), any(not(wz_send_lock), feature = "local-subscriber")))]
     #[inline(never)]
-    pub(in crate::engine) fn decide_alone<'p>(&self, put: &PutOn<'p>, remote: bool) -> Answer<'p> {
-        let to_links = remote && self.own_links_carry();
+    pub(in crate::engine) fn decide_alone<'p>(
+        &self,
+        put: &PutOn<'p>,
+        to_links: bool,
+    ) -> Answer<'p> {
         let given = match put.named {
             PutNamed::Given { keyexpr, .. } => Some(keyexpr),
             PutNamed::Row(_) => None,
@@ -1815,6 +1837,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Held until the answer is returned, as the take it was decided under.
         let (_core, goes) = fresh.decide(|state| {
+            #[cfg(feature = "router")]
+            if to_links && self.router().is_some() {
+                return PutGoes::Unsent(Answer::Turned);
+            }
             Self::decide_put(
                 state,
                 put,
@@ -1852,7 +1878,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(wire) => PutWire::Given(wire),
                     None => PutWire::Row(WireKey::literal()),
                 },
-                matching: None,
+                matching: Self::match_on(core, Plane::Subscribers, keyexpr, false),
                 links: RowLinks::ANY,
                 node: None,
                 #[cfg(feature = "link-history-gate")]
@@ -1975,7 +2001,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Self::decide_put(
                     state,
                     put,
-                    remote && self.own_links_carry(),
+                    remote,
                     #[cfg(feature = "publish-targets")]
                     self.own_node(),
                 )
@@ -2132,7 +2158,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
         let kept = false;
         self.count_unsent_drop();
-        asked.answer_first(Self::dropped_answer(put));
+        asked.answer_first(self.dropped_answer(put));
         if told && !kept {
             Err(FanoutError::HeldConduit)
         } else {
@@ -2247,7 +2273,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
-                self.own_links_carry(),
+                true,
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )
@@ -2471,8 +2497,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() || self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let kept = self.prepared.read(filter, own.body.is_some())?;
-        let reached = kept.reached();
+        let (kept, reached) = self.prepared.read(filter, own.body.is_some())?;
+        let reached = &reached;
         #[cfg(wz_kept_asks)]
         let mut narrowed = None;
         let way = Self::own_way(own.levels)?;
@@ -2615,8 +2641,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "a prepared put is read on a thread that holds its session"
         );
         // One forgotten since the mark was read lets the lock go, and a take sends the put.
-        let kept = self.prepared.read(row, own.body.is_some())?;
-        let reached = kept.reached();
+        let (kept, reached) = self.prepared.read(row, own.body.is_some())?;
+        let reached = &reached;
         #[cfg(wz_kept_asks)]
         let mut narrowed = None;
         // Kept since the lock was waited for or tried, by a put of other levels: a take sends this
@@ -2683,7 +2709,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() || self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let kept = self.prepared.read(filter, own.body.is_some())?;
+        let (kept, _) = self.prepared.read(filter, own.body.is_some())?;
         let (mapping_id, qos) = kept.of_groups()?;
         let way = Self::own_way(own.levels)?;
         let (qos, send) = match way {
@@ -2799,7 +2825,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn entity_way(put: &PutOn<'_>) -> Option<PlainPutParams> {
         match put.by {
-            PutBy::Bare(facts, own) => own.levels.get().and_then(|_| facts.levels().plain_params()),
+            PutBy::Bare(facts, own) => own
+                .levels
+                .bits()
+                .and_then(|_| facts.levels().plain_params()),
             PutBy::Options(_) | PutBy::Plain(_) => None,
         }
     }
@@ -2822,6 +2851,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         put: &PutOn<'p>,
         droppable: bool,
+        #[cfg(feature = "router")] routed: bool,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         // The caller's report of the put's sends, which the take notes each face it reaches in and
         // each leg settles, a group's leg noting its group.
@@ -2837,11 +2867,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The router sends the put to the faces once it speaks for the session on them
         // (`Self::route_own_put`): no face's leg is built here.
         #[cfg(feature = "router")]
-        let faces_awake = faces_awake && self.router().is_none();
+        let faces_awake = faces_awake && !routed;
         // Nor does a node's put reach its groups' rows once its router holds the groups
         // (`Self::route_groups`): the router sends them the put as it sends the faces theirs.
         #[cfg(all(feature = "group", feature = "router"))]
-        let joins_groups = self.joins_groups && !self.routes_groups();
+        let joins_groups = self.joins_groups && !(routed && self.routes_groups());
         #[cfg(all(feature = "group", not(feature = "router")))]
         let joins_groups = self.joins_groups;
         #[cfg(feature = "group")]
@@ -2862,7 +2892,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ToPublish::Closed => return (None, Ok(0)),
             ToPublish::DroppedOn { told, .. } => {
                 self.count_unsent_drop();
-                let answer = Some(Self::dropped_answer(put));
+                let answer = Some(self.dropped_answer(put));
                 return if told {
                     (answer, Err(FanoutError::HeldConduit))
                 } else {
@@ -2875,10 +2905,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
             }
+            #[cfg(feature = "router")]
+            if !routed && self.router().is_some() {
+                return PutGoes::Unsent(Answer::Turned);
+            }
+            #[cfg(feature = "router")]
+            let to_links = !routed;
+            #[cfg(not(feature = "router"))]
+            let to_links = true;
             Self::decide_put(
                 state,
                 put,
-                self.own_links_carry(),
+                to_links,
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )
@@ -3109,7 +3147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ToPublish::Closed => return (None, Ok(0)),
                 ToPublish::DroppedOn { told, .. } => {
                     self.count_unsent_drop();
-                    let answer = Some(Self::dropped_answer(put));
+                    let answer = Some(self.dropped_answer(put));
                     return if told {
                         (answer, Err(FanoutError::HeldConduit))
                     } else {
@@ -3133,7 +3171,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
-                remote && self.own_links_carry(),
+                remote,
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )
@@ -4682,15 +4720,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Plan the plain way of `put`'s write filter, its put sent with its key named `named`, as its
     /// leg named it (`Self::leg_of`), under the take that decided it: kept when that is the
-    /// filter's key and every link names it as the session does, by the head's declaration alone
-    /// (`WriteFilterRow::keep_plan`), so a plan is never made of a key the put was not sent on.
-    /// `tx` is the deciding
+    /// filter's key and every link names it whole by one id its peer knows, whatever the form that
+    /// gave the key that id (`WriteFilterRow::keep_plan`), so a plan is never made of a key the put
+    /// was not sent on. `tx` is the deciding
     /// take's, which holds no face's place: a link whose place another sender holds is not asked,
     /// nor waited for under the lock, so no plan is kept and the next bare put plans again. Where a
     /// put is sent as a take kept it (`Self::put_prepared`) the plan is that put (`HeldPuts::keep`),
-    /// kept for the faces `reached` this take found, and no row keeps one beside it: its key and its
-    /// head are `record`'s, which the take that decided the put read off the row, and it rides as
-    /// the record says, or as the entity's puts do (`Self::entity_way`) where `put` states levels
+    /// kept for the faces `reached` this take found, and no row keeps one beside it: its key is
+    /// `record`'s, which the take that decided the put read off the row, and it rides as the
+    /// record says, or as the entity's puts do (`Self::entity_way`) where `put` states levels
     /// of its own, which are that put's alone.
     pub(in crate::engine) fn keep_plan(
         &self,
@@ -4701,39 +4739,84 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_prepared_puts)] reached: &DroppedOn,
         tx: LinkTxOf<'_, C, L>,
     ) {
-        // Where a link names a key its own way, each link up is asked how it names this one, and
-        // the way is planned only when every one names it as the plan does: as the session does,
-        // or, for a key the session names whole and the build's key table lists, by its id there,
-        // as every link whose peer holds the same table names it (`put_key_on_link`). Without the
-        // key-wire forms every link names a key the table does not list as the session does, and
-        // without them or the table every key, so what is left to check is the row's own: no
-        // link is asked. A link whose face's place another put's leg holds goes unasked
-        // (`ask_through`), and the way is left for a later put to plan.
-        #[cfg(feature = "static-key-ids")]
-        let planned = match named.wire().id() {
-            0 => NamedKey::by_key_table(named.text()).unwrap_or(named),
-            _ => named,
+        // What refuses the way whatever the links answer is read before any is asked: a put of no
+        // filter, a key the links name by no one id (`HeldPuts::name_apart`), and a session that
+        // rewrites the keys it originates, which writes its Puts from the owned message and keeps
+        // none (`SessionLinkActions::rewrites_originated_keys`).
+        #[cfg(wz_prepared_puts)]
+        let Some(filter) = put
+            .filter()
+            .and_then(row_of)
+            .filter(|filter| !self.prepared.named_apart(*filter))
+        else {
+            return;
         };
-        #[cfg(not(feature = "static-key-ids"))]
-        let planned = named;
-        #[cfg(any(feature = "key-wire-forms", feature = "static-key-ids"))]
-        if (cfg!(feature = "key-wire-forms") || planned.wire() != named.wire())
-            && !core.up_wires_at().all(|(_, wire)| {
-                #[cfg(all(test, feature = "std"))]
-                core.engine.plan_links.set(core.engine.plan_links.get() + 1);
-                ask_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                    // A link under `on-use` may owe a declaration before a key, which only a send
-                    // made then can pay, so no way is planned past it.
-                    #[cfg(feature = "keyexpr-declare-on-use")]
-                    if actions.declares_on_use() {
-                        return false;
-                    }
-                    put_key_on_link(actions, named).wire() == planned.wire()
-                }) == Some(true)
-            })
+        #[cfg(all(wz_prepared_puts, feature = "routing-namespace"))]
+        if core
+            .engine
+            .config
+            .link_namespace(&core.engine.namespace)
+            .is_some()
         {
             return;
         }
+        // Where a link names a key its own way, each link the put goes to is asked how it names this
+        // one, and the way is planned only when every one names it alike and owes its peer nothing first
+        // (`put_key_known_on_link`): by the session's declaration its peer was told, by an id of
+        // the dictionary or by one of the build's key table. Without the key-wire forms every link
+        // names a key the table does not list as the session does, and without them or the table
+        // every key, so what is left to check is the row's own: no link is asked. A link whose
+        // face's place another put's leg holds goes unasked (`ask_through`), and the way is left
+        // for a later put to plan.
+        #[cfg(feature = "key-wire-forms")]
+        let asks = true;
+        #[cfg(all(feature = "static-key-ids", not(feature = "key-wire-forms")))]
+        let asks = named.wire().id() == 0 && NamedKey::by_key_table(named.text()).is_some();
+        #[cfg(any(feature = "key-wire-forms", feature = "static-key-ids"))]
+        let planned = if asks {
+            let alike = core::cell::Cell::new(None);
+            // Whether two links name the key apart, or the one asked names it by no id alone: an
+            // answer that stands as long as the links do.
+            #[cfg(wz_prepared_puts)]
+            let apart = core::cell::Cell::new(false);
+            let wires = core.up_wires_at();
+            // A kept put goes to the faces it was kept for, and a hold that moves which those are
+            // forgets it, so a link it does not reach, which may never be told its key, has no say.
+            #[cfg(wz_prepared_puts)]
+            let mut wires = wires.filter(|(at, _)| reached.contains(*at));
+            #[cfg(not(wz_prepared_puts))]
+            let mut wires = wires;
+            let known = wires.all(|(_, wire)| {
+                #[cfg(all(test, feature = "std"))]
+                core.engine.plan_links.set(core.engine.plan_links.get() + 1);
+                ask_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                    let Some(known) = put_key_known_on_link(actions, named) else {
+                        return false;
+                    };
+                    let first: NamedKey<'_> = alike.get().unwrap_or(known);
+                    alike.set(Some(first));
+                    let one = first.wire() == known.wire();
+                    #[cfg(wz_prepared_puts)]
+                    let one =
+                        one && matches!(known.wire(), wz_session_core::wire_key::WireKey::Id(_));
+                    #[cfg(wz_prepared_puts)]
+                    apart.set(!one);
+                    one
+                }) == Some(true)
+            });
+            if !known {
+                #[cfg(wz_prepared_puts)]
+                if apart.get() {
+                    self.prepared.name_apart(filter);
+                }
+                return;
+            }
+            alike.get().unwrap_or(named)
+        } else {
+            named
+        };
+        #[cfg(not(any(feature = "key-wire-forms", feature = "static-key-ids")))]
+        let planned = named;
         #[cfg(not(any(feature = "key-wire-forms", feature = "static-key-ids")))]
         let _ = (core, tx);
         #[cfg(not(wz_prepared_puts))]
@@ -4741,20 +4824,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             row.keep_plan(planned);
         }
         #[cfg(wz_prepared_puts)]
-        if let Some(filter) = put.filter().and_then(row_of) {
+        {
             // Every link of the session writes a plain Put alike, so the head is judged once, by
-            // the Push's form; a session that rewrites the keys it originates writes its Puts from
-            // the owned message and keeps none (`SessionLinkActions::rewrites_originated_keys`).
-            #[cfg(feature = "routing-namespace")]
-            if core
-                .engine
-                .config
-                .link_namespace(&core.engine.namespace)
-                .is_some()
-            {
-                return;
-            }
-            // The row's head states its entity's QoS, so it is judged by the entity's metadata.
+            // the Push's form. The kept head states the entity's QoS, so it is judged by the entity's metadata.
             let entitys;
             let mut meta = &record.body.meta;
             let mut send = record.body.send;
@@ -4771,11 +4843,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 value: wz_session_core::byte_run::RunRef::of(record.body.payload),
                 meta,
             };
-            let kept = record
-                .body
-                .head
-                .and_then(|head| parts.kept_head(planned, head));
-            let Some(head) = kept else {
+            let Some(head) = parts.kept_head(planned) else {
                 return;
             };
             let bodied = Self::carries_body(core, put);
@@ -5456,7 +5524,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => Some(PutKey {
                     keyexpr: leg.keyexpr(),
                     wire: PutWire::Given(&whole),
-                    matching: None,
+                    matching: Self::match_on(core, Plane::Subscribers, leg.keyexpr(), false),
                     links: RowLinks::ANY,
                     node: None,
                     #[cfg(feature = "link-history-gate")]
@@ -5493,8 +5561,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             kind: opts.kind,
                             meta,
                             send,
-                            #[cfg(wz_prepared_puts)]
-                            head: None,
                             shm: InShm::default(),
                             reach,
                         },
@@ -5992,11 +6058,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether this session refuses an admission retry: a build that cannot carry one out
-    /// ([`crate::CARRIES_ADMISSION_RETRY`]) always, and a session opened with its
-    /// `publisher-admission-retry` off. A closed session refuses none here, as
-    /// `Self::refuses_links` says.
+    /// ([`crate::CARRIES_ADMISSION_RETRY`]) always, a session its router speaks for
+    /// (`Self::routes_its_own`), and a session opened with its `publisher-admission-retry` off. A
+    /// closed session refuses none here, as `Self::refuses_links` says.
     fn refuses_retry(&self) -> bool {
         !crate::CARRIES_ADMISSION_RETRY
+            || self.routes_its_own()
             || self
                 .live()
                 .is_some_and(|core| !core.0.engine.policy.publisher_admission_retry())
@@ -6004,14 +6071,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether this session refuses the all-or-none form of a publish: a build that cannot carry it
     /// out ([`crate::CARRIES_ATOMIC_TX`]) always, a session that joins a group, whose rows the form
-    /// does not promise room on, and a session opened with its `multi-route-atomic-tx` off. A
-    /// closed session refuses none here, as `Self::refuses_links` says.
+    /// does not promise room on, a session its router speaks for (`Self::routes_its_own`), and a
+    /// session opened with its `multi-route-atomic-tx` off. A closed session refuses none here, as
+    /// `Self::refuses_links` says.
     fn refuses_atomic(&self) -> bool {
         #[cfg(feature = "group")]
         if self.joins_groups {
             return true;
         }
         !crate::CARRIES_ATOMIC_TX
+            || self.routes_its_own()
             || self
                 .live()
                 .is_some_and(|core| !core.0.engine.policy.multi_route_atomic_tx())
@@ -6117,6 +6186,20 @@ fn put_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions.named_by_key_table(key_on_link(actions, key))
 }
 
+/// [`put_key_on_link`] with nothing sent: `None` where the link owes its peer a declaration first
+/// (`key_known_on_link`), as what a plan of the puts asks of each link.
+#[cfg(any(feature = "key-wire-forms", feature = "static-key-ids"))]
+#[inline(always)]
+fn put_key_known_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    key: NamedKey<'k>,
+) -> Option<NamedKey<'k>> {
+    let known = key_known_on_link(actions, key)?;
+    #[cfg(feature = "static-key-ids")]
+    let known = actions.named_by_key_table(known);
+    Some(known)
+}
+
 /// A build without a key table names a put's key as any key (`key_on_link`).
 #[cfg(not(feature = "static-key-ids"))]
 #[inline(always)]
@@ -6202,14 +6285,7 @@ mod put_record_tests {
         opts.attachment = Some(b"at");
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Options(&opts));
-        let decided = put.decided(
-            key(),
-            PutFacts::Options(&opts),
-            #[cfg(wz_prepared_puts)]
-            None,
-            None,
-            false,
-        );
+        let decided = put.decided(key(), PutFacts::Options(&opts), None, false);
         let body = &decided.put.body;
         let meta = opts.push_metadata();
         assert_eq!(body.kind, SampleKind::Del);
@@ -6224,8 +6300,6 @@ mod put_record_tests {
             }
         );
         assert_eq!(decided.put.keyexpr, "a/b");
-        #[cfg(wz_prepared_puts)]
-        assert!(body.head.is_none());
         #[cfg(not(wz_prepared_puts))]
         assert!(decided.planned.is_none());
         assert!(!decided.plans);
@@ -6246,14 +6320,7 @@ mod put_record_tests {
         };
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Plain(params));
-        let decided = put.decided(
-            key(),
-            PutFacts::Plain(params),
-            #[cfg(wz_prepared_puts)]
-            None,
-            None,
-            true,
-        );
+        let decided = put.decided(key(), PutFacts::Plain(params), None, true);
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Put);
         assert_eq!(body.meta.qos, params.qos);
@@ -6291,14 +6358,7 @@ mod put_record_tests {
             ..WriteOwn::NONE
         };
         let put = put_on(&wire, PutBy::Bare(facts, own));
-        let decided = put.decided(
-            key(),
-            PutFacts::Plain(params),
-            #[cfg(wz_prepared_puts)]
-            None,
-            None,
-            true,
-        );
+        let decided = put.decided(key(), PutFacts::Plain(params), None, true);
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Del);
         assert_eq!(body.meta.qos, params.qos);

@@ -192,7 +192,11 @@ macro_rules! tried {
     ($result:expr) => {
         match $result {
             Ok(value) => value,
-            Err(refused) => return Err(refused),
+            Err(refused) => {
+                // Behind the body: an open that is admitted takes no branch past a refusal.
+                core::hint::cold_path();
+                return Err(refused);
+            }
         }
     };
 }
@@ -1257,7 +1261,39 @@ pub(crate) struct LaidOpen<'p> {
     pub(crate) handles: usize,
     /// What the session's limits count of its own declarations.
     pub(crate) counts: LentCounts<'p>,
+    /// What the plan is read again from.
+    #[cfg(wz_rows_held)]
+    pub(crate) from: PlanAgain<&'p LaidConfig>,
 }
+
+/// What the plan of an open session is read again from: the report of its memory asks the rows its
+/// open reserved by (`Session::memory_rows`), which the session keeps no copy of.
+#[cfg(wz_rows_held)]
+#[derive(Clone, Copy)]
+pub(crate) enum PlanAgain<F> {
+    /// The plan of a region of the build's, where the region keeps it.
+    Region(&'static OpenRows),
+    /// What the open laid its rows out from, which lays out the same ones again.
+    Config(F),
+}
+
+#[cfg(wz_rows_held)]
+impl<F: Copy> PlanAgain<&F> {
+    /// This, as the session keeps it past the open.
+    pub(crate) fn kept(self) -> PlanAgain<F> {
+        match self {
+            Self::Region(plan) => PlanAgain::Region(plan),
+            Self::Config(from) => PlanAgain::Config(*from),
+        }
+    }
+}
+
+/// What an open that walks its config lays its rows out from; nothing in a build whose every open is
+/// by a region.
+#[cfg(all(wz_rows_held, any(feature = "runtime-plan", test)))]
+pub(crate) type LaidConfig = LaidFrom;
+#[cfg(all(wz_rows_held, not(any(feature = "runtime-plan", test))))]
+pub(crate) type LaidConfig = core::convert::Infallible;
 
 impl ShapeRegion {
     /// The region of a session of `shape` under `limits`, the places `holds` names laid out before and
@@ -1302,6 +1338,8 @@ impl ShapeRegion {
             plan: self.plan(),
             handles: self.handles(),
             counts: LentCounts::BUILD,
+            #[cfg(wz_rows_held)]
+            from: PlanAgain::Region(self.plan()),
         }
     }
 
@@ -2839,12 +2877,6 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
     #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
     pub fn rows(&self) -> impl Iterator<Item = ArenaRow> + '_ {
         self.rows.in_place(self.len as usize)
-    }
-
-    /// The list the plan keeps of its rows, and how many of them it laid out.
-    #[cfg(wz_rows_held)]
-    pub(crate) const fn listed(&self) -> (&ListedRows<ROWS>, usize) {
-        (&self.rows, self.len as usize)
     }
 
     /// The bytes the arena reserves: the head's and the body's, each the sum of its rows' spans,
@@ -5542,12 +5574,40 @@ pub trait ArenaMemory: Sync {
         None
     }
 
+    /// Whether a program uses its session's block again as the session's last holder lets go of it,
+    /// told of the release by nothing else or promised it then: such a holder waits for the peers
+    /// of a closed session's links, where any other leaves the session to the reads of the program's
+    /// other sessions (`wz_runtime_coop::reading_out`). `false` unless the memory says so, by
+    /// [`goes_back_at_the_drop!`](crate::goes_back_at_the_drop).
+    #[cfg(wz_reads_out_beside)]
+    fn goes_back_at_the_drop(&self) -> bool {
+        false
+    }
+
     /// Give back what [`Self::reserve`] gave.
     ///
     /// # Safety
     /// `base` is what [`Self::reserve`] gave for `layout`, it is given back once, and nothing
     /// uses it after.
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout);
+}
+
+/// The method `ArenaMemory::goes_back_at_the_drop` of a memory outside this crate, which a build
+/// whose sessions never outlast their last holder has not: the trait's, or nothing.
+#[cfg(wz_reads_out_beside)]
+#[macro_export]
+macro_rules! goes_back_at_the_drop {
+    ($method:item) => {
+        $method
+    };
+}
+
+/// The method `ArenaMemory::goes_back_at_the_drop` of a memory outside this crate, which a build
+/// whose sessions never outlast their last holder has not: the trait's, or nothing.
+#[cfg(not(wz_reads_out_beside))]
+#[macro_export]
+macro_rules! goes_back_at_the_drop {
+    ($method:item) => {};
 }
 
 /// The allocator, asked once for the whole arena and given it back when the session is let go:

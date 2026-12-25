@@ -96,7 +96,7 @@ use wz_session_core::face::{member_link_kind, EndpointId, FaceLinkRow};
 #[cfg(feature = "connectivity")]
 use wz_session_core::face_plane::FaceReports;
 use wz_session_core::placed::{ValuePlace, ValueWritten};
-use wz_session_core::session_init_params::{CookieKey, SessionInitParams, TxQueueConf};
+use wz_session_core::session_init_params::{CookieKey, LentInitParams, TxQueueConf};
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_mcu::group_drive::ReplyOffer;
 #[cfg(feature = "query")]
@@ -1700,8 +1700,8 @@ impl JoinParams {
     pub(super) fn write<'p, L, C, Abi>(
         self,
         engine: &super::EngineHalf<L, C, Abi>,
-        place: ValuePlace<'p, SessionInitParams>,
-    ) -> ValueWritten<'p, SessionInitParams>
+        place: ValuePlace<'p, LentInitParams>,
+    ) -> ValueWritten<'p, LentInitParams>
     where
         L: super::CoopLinks + 'static,
         C: ClockSource + Clone + 'static,
@@ -2069,8 +2069,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             self.engine.transport.wire_zid,
             self.engine.config.tx_queue,
             self.engine.config.link_rx,
-            self.engine.policy,
-            self.engine.limits,
+            *self.engine.policy,
+            *self.engine.limits,
         ));
         // The width, batch, lease and beacon interval the group's Join states and the members the
         // session holds on it, where its endpoint states them apart from the group's profile

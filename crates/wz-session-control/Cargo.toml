@@ -42,5 +42,8 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "declare-subscriber",
 ] }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

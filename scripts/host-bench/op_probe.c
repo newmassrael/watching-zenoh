@@ -6,7 +6,7 @@
 // once against zenoh-pico and once against libwz_capi_pico, so the two counts are of the libraries.
 //
 //   op_probe -o OP -m peer (-e ENDPOINT | -l ENDPOINT) [-n COUNT] [-t SECONDS] [-w SECONDS] [-s SIZE]
-//            [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS]
+//            [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS] [-u PORT]
 //
 // OP is one of
 //   put          a publisher's put of SIZE bytes (the publisher declared once, before the count);
@@ -21,7 +21,8 @@
 //   declare-sub  a subscriber declared and undeclared;
 //   declare-pub  a publisher declared and undeclared;
 //   declare-qbl  a queryable declared and undeclared;
-//   open         a configuration made, a session opened to ENDPOINT and closed;
+//   open         a configuration made, a session opened to ENDPOINT and, once its read task came to its first wait,
+//                closed (THE READER AT REST, below);
 //   none         nothing: the loop alone, whose cost the others carry too;
 //   declare-recv no loop: the declarations the session is told, COUNT of them (see below);
 //   queryable    no count: a queryable on KEY that answers each query with SIZE bytes, for -d SECONDS.
@@ -50,11 +51,23 @@
 // listener's call, which comes once the session has read the last declaration and so every one before it on the
 // link, and then sleeps to the end of SECONDS as the paced operations do, so that two runs of different counts
 // take the same time. done= is COUNT once the call came (0 and failed=COUNT when it did not), and read_ms= how
-// long after START it came. It needs -a. On a multicast group the peer spreads the declarations over SECONDS and
+// long after START it came. It needs -a, and over TCP -u PORT, the port of the relay it is connected through
+// (get_relay.c, which holds the declarations until they are all there and writes them at once): from START the program
+// waits until the relay says it holds them and until the session's read task is at rest, opens the window the
+// harness counts (bench_window.h), has the relay write them, and closes it once the read task, the listener called,
+// is at rest again. On a multicast group the peer spreads the declarations over SECONDS and
 // ends them with a put on KEY/done (count_sub.c): the program is ready once it declared a subscriber on that key
 // beside the publisher and heard a member, the peer, and the call it waits for is the subscriber's. A group promises
 // no delivery, so that call says the peer is done and not that every declaration came, which the one who counts
 // them says (pico-compare.sh, THE DECLARATIONS).
+//
+// THE READER AT REST. A session's read task is a thread of the library's own, and how far it came by the time the
+// program goes on is how the host ran the two: an open's session was closed before that task's first turn in some opens
+// and after it in others, which is thousands of instructions. A wait between them would be the clock's, so the program
+// goes on by an event: poll(2) and select(2), which the libraries wait for their links in, are this file's own, and one
+// that a thread of the library enters while the program expects it is told to the program before it waits. A link that
+// is read by recv(2) alone, a group's or a client's in zenoh-pico, has no such event, and an open there closes at
+// once. An open whose read task came to no wait in REST_S seconds is a failed one (first_error=-1000).
 //
 // The count is spread over -t SECONDS (10): operation i starts at i * SECONDS / COUNT (for put-batched every
 // put of a window at its first put's start, the puts of a window following one another as a program that
@@ -96,7 +109,11 @@
 // The wait of a get and the counters use POSIX threads and C11 atomics, not the library's own mutex and
 // condition variable, so the library under test pays for neither. It needs a library of more than one
 // thread (Z_FEATURE_MULTI_THREAD 1): a single-threaded one has no task that would read the reply.
+#define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -104,6 +121,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -259,9 +279,54 @@ static void on_reply_final(void *context) {
     pthread_mutex_unlock(&lock);
 }
 
+// The read task at rest (see the header): where it is told, whether the program expects it, and the program's thread,
+// whose own waits are not the read task's.
+#define REST_S 10
+#define NO_REST (-1000)
+static int rests = -1;
+static _Atomic int expected;
+static _Atomic int told_in_window;
+static pthread_t program;
+
+static void comes_to_rest(void) {
+    if (!atomic_load_explicit(&expected, memory_order_acquire) || pthread_equal(pthread_self(), program)) return;
+    atomic_store_explicit(&expected, 0, memory_order_relaxed);
+    const uint64_t one = 1;
+    (void)!write(rests, &one, sizeof one);
+}
+
+int poll(struct pollfd *fds, nfds_t count, int timeout_ms) {
+    comes_to_rest();
+    const struct timespec most = {timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000L};
+    return ppoll(fds, count, timeout_ms < 0 ? NULL : &most, NULL);
+}
+
+int select(int count, fd_set *restrict reads, fd_set *restrict writes, fd_set *restrict fails,
+           struct timeval *restrict timeout) {
+    comes_to_rest();
+    struct timespec most = {0, 0};
+    if (timeout != NULL) {
+        most.tv_sec = timeout->tv_sec;
+        most.tv_nsec = timeout->tv_usec * 1000L;
+    }
+    return pselect(count, reads, writes, fails, timeout != NULL ? &most : NULL, NULL);
+}
+
+static void expect_rest(void) { atomic_store_explicit(&expected, 1, memory_order_release); }
+
+// The rest that was expected: 0, or NO_REST when it did not come in bound_s. One wait and one read whether it came
+// before this or not, so that the program executes the same either way.
+static int await_rest(unsigned bound_s) {
+    struct pollfd told = {rests, POLLIN, 0};
+    const struct timespec most = {(time_t)bound_s, 0};
+    uint64_t times;
+    return ppoll(&told, 1, &most, NULL) == 1 && read(rests, &times, sizeof times) == sizeof times ? 0 : NO_REST;
+}
+
 static void on_matching(const z_matching_status_t *status, void *context) {
     (void)context;
     if (!status->matching) return;
+    if (atomic_load_explicit(&told_in_window, memory_order_relaxed)) expect_rest();
     pthread_mutex_lock(&lock);
     matched = 1;
     pthread_cond_signal(&match_seen);
@@ -379,14 +444,19 @@ static int op_declare_qbl(void) {
     return z_undeclare_queryable(z_move(queryable));
 }
 
+// Whether the session's read task waits in poll or select (see the header).
+static int tells_rest;
+
 static int op_open(void) {
     z_owned_config_t config;
     if (make_config(&config) < 0) return -1;
     z_owned_session_t opened;
+    if (tells_rest) expect_rest();
     const z_result_t rc = z_open(&opened, z_move(config), NULL);
     if (rc < 0) return rc;
+    const int rested = tells_rest ? await_rest(REST_S) : 0;
     z_drop(z_move(opened));
-    return 0;
+    return rested;
 }
 
 static const struct {
@@ -407,7 +477,7 @@ static const struct {
 static int usage(void) {
     fprintf(stderr,
             "usage: op_probe -o OP -m peer (-e ENDPOINT | -l ENDPOINT) [-n COUNT] [-t SECONDS] [-w SECONDS] "
-            "[-s SIZE] [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS]\n");
+            "[-s SIZE] [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS] [-u PORT]\n");
     return 2;
 }
 
@@ -560,11 +630,42 @@ static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsig
     return 0;
 }
 
+// The declarations the relay on port holds, taken inside the window: 0 once the last of them was told and the read task
+// is at rest again, or -1 with the reason printed.
+static int take_told(uint16_t port, unsigned seconds) {
+    const struct sockaddr_in relay = {
+        .sin_family = AF_INET, .sin_port = htons(port), .sin_addr = {htonl(INADDR_LOOPBACK)}};
+    const struct timeval bound = {(time_t)seconds, 0};
+    char byte;
+    const int link = socket(AF_INET, SOCK_STREAM, 0);
+    int rc = -1;
+    if (link < 0 || setsockopt(link, SOL_SOCKET, SO_RCVTIMEO, &bound, sizeof bound) < 0 ||
+        connect(link, (const struct sockaddr *)&relay, sizeof relay) < 0 || read(link, &byte, 1) != 1) {
+        printf("op_probe: the relay on port %u did not say it holds the declarations: %s\n", (unsigned)port,
+               strerror(errno));
+        if (link >= 0) close(link);
+        return -1;
+    }
+    expect_rest();
+    if (await_rest(REST_S) != 0) {
+        printf("op_probe: the session's read task came to no wait in %d s\n", REST_S);
+    } else {
+        atomic_store_explicit(&told_in_window, 1, memory_order_relaxed);
+        bench_window_open();
+        const ssize_t asked = write(link, &byte, 1);
+        rc = asked == 1 ? await_rest(seconds) : -1;
+        bench_window_close();
+        if (rc != 0) printf("op_probe: the declarations the relay wrote did not end\n");
+    }
+    close(link);
+    return rc == 0 ? 0 : -1;
+}
+
 // declare-recv (see the header): ready once the publisher on KEY/done and its matching listener are declared and
 // nothing matches it, on a group with the subscriber beside it declared and the peer heard too, then the wait from
 // START for what ends the peer's declarations.
 static int receive(unsigned long count, uint64_t start_ns, int start_on_input, unsigned seconds, unsigned margin_ms,
-                   unsigned ready_s, int on_group, uint64_t begin_ns) {
+                   unsigned ready_s, int on_group, uint16_t relay, uint64_t begin_ns) {
     char last[256];
     z_view_keyexpr_t last_key;
     if (snprintf(last, sizeof last, "%s/done", keyexpr) >= (int)sizeof last ||
@@ -627,13 +728,16 @@ static int receive(unsigned long count, uint64_t start_ns, int start_on_input, u
     phase = PHASE_RECEIVING;
     const uint64_t end_ns = start_ns + (uint64_t)seconds * 1000000000ULL;
     const struct timespec deadline = {(time_t)(end_ns / 1000000000ULL), (long)(end_ns % 1000000000ULL)};
-    // Read apart from the matching status, which the program's own subscriber on the key may answer.
-    const int *const end = on_group ? &ended : &matched;
-    pthread_mutex_lock(&lock);
-    int waited = 0;
-    while (!*end && waited != ETIMEDOUT) waited = pthread_cond_timedwait(&match_seen, &lock, &deadline);
-    const int seen = *end;
-    pthread_mutex_unlock(&lock);
+    int seen;
+    if (on_group) {
+        pthread_mutex_lock(&lock);
+        int waited = 0;
+        while (!ended && waited != ETIMEDOUT) waited = pthread_cond_timedwait(&match_seen, &lock, &deadline);
+        seen = ended;
+        pthread_mutex_unlock(&lock);
+    } else {
+        seen = take_told(relay, seconds) == 0;
+    }
     const uint64_t seen_ns = bench_now_ns();
     bench_sleep_until_ns(end_ns);
     phase = PHASE_HOLDING;
@@ -659,8 +763,9 @@ int main(int argc, char **argv) {
     int start_on_input = 0;
     unsigned margin_ms = 0;
     unsigned long window = 0;
+    unsigned long relay = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "o:m:e:l:n:t:w:s:k:d:a:g:r:b:")) != -1) {
+    while ((opt = getopt(argc, argv, "o:m:e:l:n:t:w:s:k:d:a:g:r:b:u:")) != -1) {
         switch (opt) {
             case 'o':
                 op = optarg;
@@ -709,6 +814,9 @@ int main(int argc, char **argv) {
             case 'b':
                 window = strtoul(optarg, NULL, 10);
                 break;
+            case 'u':
+                relay = strtoul(optarg, NULL, 10);
+                break;
             default:
                 return usage();
         }
@@ -722,6 +830,8 @@ int main(int argc, char **argv) {
     const int receives = strcmp(op, "declare-recv") == 0;
     if (run == NULL && !serves && !receives) return usage();
     if (receives && start_ns == 0 && !start_on_input) return usage();
+    const int on_group = bench_endpoint_is_group(connect_to) || bench_endpoint_is_group(listen_on);
+    if (relay > 65535 || (relay != 0) != (receives && !on_group)) return usage();
     const int batched = strcmp(op, "put-batched") == 0;
     if (batched != (window != 0)) return usage();
 #if Z_FEATURE_BATCHING != 1
@@ -746,6 +856,13 @@ int main(int argc, char **argv) {
         return 1;
     }
     pthread_condattr_destroy(&monotonic);
+    program = pthread_self();
+    tells_rest = !on_group && strcmp(mode, "peer") == 0;
+    rests = eventfd(0, EFD_CLOEXEC);
+    if (rests < 0) {
+        printf("op_probe: no event to be told the read task's rest by: %s\n", strerror(errno));
+        return 1;
+    }
 
     const int opens = run == op_open;
     uint64_t opened_ns = 0;
@@ -763,11 +880,11 @@ int main(int argc, char **argv) {
         }
         opened_ns = bench_now_ns();
     }
-    const int on_group = bench_endpoint_is_group(connect_to) || bench_endpoint_is_group(listen_on);
     if (serves) return serve(listen_s, start_ns, start_on_input, seconds, margin_ms, on_group, begin_ns);
     if (receives) {
         phase = PHASE_DECLARING;
-        return receive(count, start_ns, start_on_input, seconds, margin_ms, ready_s, on_group, begin_ns);
+        return receive(count, start_ns, start_on_input, seconds, margin_ms, ready_s, on_group, (uint16_t)relay,
+                       begin_ns);
     }
     // Without an instant the peer's declarations get -w SECONDS; with one, the time until START.
     if (!opens && start_ns == 0 && !start_on_input) sleep(settle);
@@ -833,6 +950,8 @@ int main(int argc, char **argv) {
     // A window's later puts start after its earlier ones and not at a slot of their own, so one is late only
     // past the window's slots.
     const uint64_t late_after = batched ? slot * window : slot;
+    // The opens' window: with no session but theirs, what the program did before the first is not theirs.
+    if (opens) bench_window_open();
     for (unsigned long i = 0; i < count; i++) {
         const uint64_t target = t0 + span * (batched ? i - i % window : i) / count;
         const uint64_t now = bench_now_ns();
@@ -850,6 +969,7 @@ int main(int argc, char **argv) {
             failed++;
         }
     }
+    if (opens) bench_window_close();
     const uint64_t ended = bench_now_ns();
     const uint64_t overrun_us = ended >= t0 + span + slot ? (ended - t0 - span) / 1000ULL : 0;
     bench_sleep_until_ns(t0 + span);

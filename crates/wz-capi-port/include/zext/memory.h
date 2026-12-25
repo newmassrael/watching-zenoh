@@ -308,8 +308,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * microsecond); a NULL deadline waits with no bound. An element held when the
  * call begins is taken even past the deadline. A closed channel with nothing
  * held answers Z_CHANNEL_DISCONNECTED. ZEXT_ERR_NULL for a NULL channel or out,
- * or a channel in its null state. recv is in the multi-threaded arm only: in
- * the single-threaded one nothing puts an element in while the program waits.
+ * or a channel in its null state. recv is declared under
+ * Z_FEATURE_MULTI_THREAD only.
+ * @arm(single-threaded)
+ * In the single-threaded arm, which has no recv, nothing puts an element in
+ * while the program waits.
+ * @arm-end
  * A wait on the thread that would deliver (a session's drive thread, a
  * callback) is answered only by its deadline or another thread's put.
  *
@@ -618,6 +622,13 @@ ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
  * in transport.h), asked for anew by the next open; a session whose config names a region of its own
  * (zext_config_set_session_region) asks for none. zext_config_get_plan, in a
  * build with that capability, answers the block's bytes and alignment.
+ * The drop of a session gives its block back as it returns, so it reads the
+ * peer of each of its stream links to the end of its stream first: the sockets
+ * lie in the block, and one let go of with input unread is reset, which takes
+ * from the peer what it had not read. A peer that does not end its stream is
+ * waited for as the limit LINK_CLOSE_LINGER_US says (10 seconds by default);
+ * one that is another session of the thread that drops this one cannot end it
+ * meanwhile, so the drop takes that long.
  *
  * THE MEMORY is one of two. A region, the len bytes at base, on
  * ZEXT_MEMORY_ALIGN: one block lies in it at a time, and a block it has no
@@ -1041,10 +1052,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_get_losses(
  * its record of the region in the region's first
  * ZEXT_SESSION_REGION_HEAD_BYTES (zero when the program first hands it) and
  * lays the arena after them. The region is the session's from the open until
- * the session and every entity of it are dropped; one open at a time holds
- * it. An open whose arena does not fit is refused with
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY before anything is bound or dialled, what it
- * asked recorded: a program sizes its region by an open that asks. */
+ * the session and every entity of it are dropped, and that drop waits for the
+ * peers of its links as one of a provided block does (ZEXT_MEMORY_SESSION
+ * above); one open at a time holds it. An open whose arena does not fit is
+ * refused with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY before anything is bound or
+ * dialled, what it asked recorded: a program sizes its region by an open that
+ * asks. */
 #define ZEXT_SESSION_REGION_ALIGN ((size_t)16)
 #define ZEXT_SESSION_REGION_HEAD_BYTES ((size_t)64)
 

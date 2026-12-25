@@ -24,6 +24,9 @@
 //! allocates nothing for the entities declared after it.
 
 #![cfg(feature = "link-tcp")]
+
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};

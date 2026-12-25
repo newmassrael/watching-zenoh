@@ -14,8 +14,8 @@ use std::time::Duration;
 use sce_rust_runtime::test::Trace;
 use wz_conformance_lt::pixit::{IUT_LOCATORS, LT_LOCATORS};
 use wz_conformance_run::{
-    cases, prepare, At, Cancel, Direction, Outcome, Over, Pixit, Record, Selected, Tap, TappedLink,
-    Verdict,
+    cases, prepare, At, Cancel, ComponentEnd, Direction, Outcome, Over, Pixit, Record, Selected,
+    Tap, TappedLink, Verdict,
 };
 use wz_conformance_suite::{answer, AnswerFile, Catalogue, Statement, Suite};
 use wz_host_test_support::refusing_port;
@@ -42,10 +42,14 @@ impl Run {
         tap: Option<Arc<dyn Tap>>,
         cancel: &Cancel,
     ) -> Self {
+        let over = Over::Live { upper, tap };
+        Self::over(ComponentEnd::Dials, implementation, over, cancel)
+    }
+
+    /// The case started `over` what is given, its lower tester at `end` of the test link.
+    fn over(end: ComponentEnd, address: SocketAddr, over: Over<'static>, cancel: &Cancel) -> Self {
         let cancel = cancel.clone();
-        Self(thread::spawn(move || {
-            run(implementation, Over::Live { upper, tap }, &cancel)
-        }))
+        Self(thread::spawn(move || run(end, address, over, &cancel)))
     }
 
     /// The connection the run dials `listener` for.
@@ -129,7 +133,12 @@ fn a_live_run_is_judged_and_its_record_replays_the_verdict_and_the_log() {
         assert_eq!(*error, None);
 
         let read = Record::parse(&record.text()).expect("the record's text");
-        let (again, again_log) = run(upper, Over::Recorded(&read), &Cancel::default());
+        let (again, again_log) = run(
+            ComponentEnd::Dials,
+            upper,
+            Over::Recorded(&read),
+            &Cancel::default(),
+        );
         assert_eq!(again, outcome, "the record gives the same end");
         let lines = |log: &Log| -> Vec<String> {
             let lines = log[1..].iter();
@@ -205,6 +214,29 @@ fn a_test_link_that_cannot_be_opened_ends_the_run_as_the_test_system_s_failure()
     assert_eq!(*failed(&outcome).0, At::Link("link".to_string()));
     assert_eq!(crossed(&outcome), (1, 2));
     assert!(log.last().unwrap().0.contains("message-sent"), "{log:?}");
+}
+
+/// The case sends on a link the implementation never dialled: nothing left, so the run says
+/// nothing of the implementation. Turned red by a send that is lost and judged as one that was
+/// answered by nothing.
+#[test]
+fn a_send_on_a_link_nobody_dialled_is_the_test_system_s_failure() {
+    let (upper, at_upper) = listening();
+    let anywhere = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let over = Over::Live {
+        upper: at_upper,
+        tap: None,
+    };
+    let run = Run::over(ComponentEnd::Accepts, anywhere, over, &Cancel::default());
+    let mut channel = run.greeted(&upper);
+    channel.write_all(&ANSWER).expect("the answer");
+    let (outcome, _) = run.ended();
+    let (at, why) = failed(&outcome);
+    assert_eq!(*at, At::Suite);
+    assert!(
+        why.contains("a send before the implementation dialled"),
+        "{why}"
+    );
 }
 
 #[test]
