@@ -796,11 +796,7 @@ fn a_list_told_beside_a_paced_replay_takes_no_turn_of_it() {
     use super::declaration_pace::{snapshots, INTERVAL_MS};
     use super::CatchAll;
     use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing};
-    let paced = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
-    let Some((policy, limits)) = paced else {
-        // A build whose domain is one value paces nothing.
-        return;
-    };
+    let (policy, limits) = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let config = client_config().with(|config| CoopConfig {
