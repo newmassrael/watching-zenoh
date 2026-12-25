@@ -297,16 +297,15 @@ impl QueryPeer {
                 .unwrap_or(&[])
                 .iter(),
         );
-        let projection = project_owned_query(
+        let mut shown = AskedQuery::of_owned(
             query,
-            unswapped,
             #[cfg(feature = "pubsub-ts-stack")]
-            None,
+            ts_stack,
         );
         let (max_parameters, max_attachment) = self.query_size_bounds();
         if request_past_bounds(
-            projection.lent.parameters,
-            projection.lent.attachment,
+            shown.parameters,
+            shown.attachment,
             max_parameters,
             max_attachment,
         ) {
@@ -314,26 +313,20 @@ impl QueryPeer {
             arrival.owe_final(qos);
             return None;
         }
+        let projection = project_owned_query(&shown, query, unswapped);
         *value = projection.shared_value;
         *attachment = projection.attachment_shared;
         let value: &'q Option<_> = value;
         let attachment: &'q Option<_> = attachment;
         // The value's bytes and encoding as the fan-out reads them (`fire_query`): the shareable
         // value's where there is one, the plain one's where the Request holds it.
-        #[cfg(feature = "query-value")]
-        let plain_value = match value {
-            Some((hint, bytes)) => Some(crate::encoding::ValueParts {
+        if let Some((hint, bytes)) = value {
+            shown.plain_value = Some(crate::encoding::ValueParts {
                 packed_id: hint.packed_id,
                 schema: hint.schema.as_deref(),
                 payload: bytes.as_slice(),
-            }),
-            None => projection.lent.plain_value,
-        };
-        #[cfg(not(feature = "query-value"))]
-        let plain_value = {
-            let _ = projection.lent.plain_value;
-            None
-        };
+            });
+        }
         // The walk of the query owes its Final once it is over.
         arrival.hand_on();
         Some(PinnedQuery {
@@ -343,15 +336,7 @@ impl QueryPeer {
             requester: self.requester(),
             keyexpr,
             facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
-            asked: asked.insert(AskedQuery {
-                lent: LentQueryParts {
-                    plain_value,
-                    ..projection.lent
-                },
-                sliced: false,
-                #[cfg(feature = "pubsub-ts-stack")]
-                ts_stack,
-            }),
+            asked: asked.insert(shown),
             value: value.as_ref().map(|(_, bytes)| bytes),
             attachment_shared: attachment.as_ref(),
             face: self.face,

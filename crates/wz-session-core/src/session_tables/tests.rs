@@ -14480,12 +14480,6 @@ fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
         assert_eq!(qos.is_some(), cfg!(feature = "pubsub-qos"), "{levels:?}");
         let qos = qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
         assert_eq!(
-            qos.is_some(),
-            cfg!(feature = "pubsub-qos"),
-            "a build that sends no QoS byte states none"
-        );
-        let qos = qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
-        assert_eq!(
             head(),
             crate::lent_push::PutHead::new(own.id, qos),
             "{levels:?}"
