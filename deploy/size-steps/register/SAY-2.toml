@@ -10,3 +10,4 @@ owner = "decl-rx-1223"
 after = ["SAY-1"]
 estimate = [0, 120]
 deletes = ["the walk of the session's keys for the key of an entity whose declaration holds it"]
+# Measured with SAY-1 (its row has the sum): `SessionTables::admit` +183, past the estimate.

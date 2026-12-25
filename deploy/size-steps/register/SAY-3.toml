@@ -10,3 +10,4 @@ owner = "decl-rx-1223"
 after = ["SAY-1"]
 estimate = [-60, 60]
 deletes = ["the drop of a former row's debt beside the one the table drops its entries by"]
+# Measured with SAY-1 (its row has the sum): no symbol of the told table moves.
