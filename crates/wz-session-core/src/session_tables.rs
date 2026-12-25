@@ -6322,8 +6322,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok((vacant, key))
     }
 
-    /// Declare the entity of the kind `callback` is of on `key`, whose text's facts the caller read,
-    /// in the one table of entities, its key kept and named as `form` asks, its row calling `callback`: the one admission, under the
+    /// Declare the entity of the kind `facts` names on `key` in the one table of entities, its key
+    /// kept and named as `form` asks, its row calling `callback`: the one admission, under the
     /// kind's own bound, and the one write of every kind's row. Its slot is taken first, then its
     /// key, its id and its hold ([`admit_key`]), past which nothing refuses it; refused, nothing is
     /// kept, held or numbered, and what the caller lets go of where it holds no lock is written to
@@ -6333,7 +6333,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[inline(never)]
     fn write_listener(
         &mut self,
-        (key, facts): (&str, KeyFacts),
+        key: &str,
         form: KeyForm,
         (stated, links): (RowFacts, RowLinks),
         mut callback: ListenerCallback<F>,
@@ -6359,7 +6359,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let vacant = unsafe { vacant.retyped::<kind::Subscriber, Subscriber<F, P>>() };
         callback.numbered(id);
         let (handle, row) = vacant.insert(SubscriberRow {
-            facts,
+            facts: KeyFacts::of(key.as_str()),
             id,
             key,
             stated,
@@ -6394,7 +6394,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         callback: ListenerCallback<F>,
     ) -> Result<Declared<kind::Subscriber>, Refused<TakenRow<F>>> {
         let mut left = None;
-        self.write_listener((key, KeyFacts::of(key)), form, stated, callback, &mut left)
+        self.write_listener(key, form, stated, callback, &mut left)
             .map_err(|why| Refused::new(why, left.unwrap_or(TakenRow::Token)))
     }
 
@@ -7309,7 +7309,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         let facts = RowFacts::of_origin(Locality::Any);
         let declared = self.write_listener(
-            ("", KeyFacts::of("")),
+            "",
             KeyForm::default(),
             (facts, RowLinks::ANY),
             Listener::Matching(row),

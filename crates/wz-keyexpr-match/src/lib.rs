@@ -249,11 +249,6 @@ impl KeyFacts {
     pub const fn is_key(self) -> bool {
         self.key
     }
-
-    /// Whether the text holds a wildcard: [`is_wild`]'s answer, read with the rest.
-    pub const fn holds_wildcard(self) -> bool {
-        self.wild
-    }
 }
 
 /// A key asked against one pattern after another, its [`KeyFacts`] read the first time an answer
@@ -581,7 +576,7 @@ mod tests {
     fn the_facts_of_a_key_are_what_the_separate_scans_say() {
         for key in FACT_KEYS {
             let facts = KeyFacts::of(key);
-            assert_eq!(facts.holds_wildcard(), is_wild(key), "wild of {key:?}");
+            assert_eq!(facts.wild, is_wild(key), "wild of {key:?}");
             assert_eq!(
                 facts.key,
                 text_is_a_key_by_the_old_scan(key),

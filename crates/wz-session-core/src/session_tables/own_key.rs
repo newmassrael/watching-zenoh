@@ -14,7 +14,6 @@
 //! what the take made afterwards, in the order it was made.
 
 use crate::key_gate::{EntityKind, CLOSED_BUILT};
-use crate::keyexpr_match::KeyFacts;
 use crate::limit_binding::Quota;
 use crate::link_restriction::RowLinks;
 use crate::locality::Locality;
@@ -197,8 +196,6 @@ impl EntityKeyDeclaration {
 }
 
 /// How many bytes of `key` its non-wild prefix ([`non_wild_prefix`]) covers.
-// Out of line: a key that holds a wildcard and a refused one alone are searched.
-#[inline(never)]
 fn non_wild_len(key: &str) -> usize {
     let bytes = key.as_bytes();
     match bytes.iter().position(|&b| b == b'*') {
@@ -299,17 +296,7 @@ impl KeyStated {
         if !longest.admits(key.len()) {
             return Err(RegisterError::KeyexprTooLong);
         }
-        Ok(self.cut_read(key, KeyFacts::of(key)))
-    }
-
-    /// [`Self::cut`] of a key within the session's bound, whose text's facts the caller read for an
-    /// entity that declares its non-wild prefix: a key with no wildcard is not searched for its
-    /// first.
-    pub(super) fn cut_read<'k>(&self, key: &'k str, facts: KeyFacts) -> OwnCut<'k> {
-        let (prefix, _) = match self.cut {
-            OwnPrefix::NonWild if !facts.holds_wildcard() => (key, ""),
-            cut => cut.split(key),
-        };
+        let (prefix, _) = self.cut.split(key);
         // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing. Its
         // `_z_declared_keyexpr_is_fully_optimized` and `_is_non_wild_prefix_optimized` arms: the
         // caller's key is the declaration already.
@@ -320,7 +307,7 @@ impl KeyStated {
                 .filter(|held| held.prefix_len == prefix.len())
                 .map(|held| held.declaration)
         };
-        OwnCut { prefix, named }
+        Ok(OwnCut { prefix, named })
     }
 
     /// `why`, a refusal of an entity on `key` before its key is declared, at the step the one
@@ -542,19 +529,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let refused = |why| stated.refused(key, longest, why);
         let table = |why| RefusedAt::Entity(Unnamed::Table(why));
         let retract = entity.retract().map_err(refused)?;
-        if !longest.admits(key.len()) {
-            return Err(RefusedAt::Key(Unnamed::Table(
-                RegisterError::KeyexprTooLong,
-            )));
-        }
-        // A listener's row keeps the facts of its key, and a non-wild prefix is cut by them.
-        let facts = match (&*entity, stated.cut) {
-            (RowAsk::WriteFilter { .. }, OwnPrefix::Whole | OwnPrefix::Nothing) => {
-                KeyFacts::default()
-            }
-            _ => KeyFacts::of(key),
-        };
-        let cut = stated.cut_read(key, facts);
+        let cut = stated
+            .cut(key, longest)
+            .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
         if links.is_some() && !self.declare_rules.honours() {
             return Err(refused(Unnamed::SetNotHonoured));
         }
@@ -627,15 +604,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         ask.make_untold();
                     }
                     let into = DeclaredTable::of_listener(ask.kind);
-                    self.write_listener(
-                        (key, facts),
-                        form,
-                        (ask.facts, links),
-                        make(ask.callback),
-                        left,
-                    )
-                    .map(|declared| declared.entity_in(into))
-                    .map_err(table)
+                    self.write_listener(key, form, (ask.facts, links), make(ask.callback), left)
+                        .map(|declared| declared.entity_in(into))
+                        .map_err(table)
                 }
             },
             // A write filter counts the session's own entities only where the session delivers

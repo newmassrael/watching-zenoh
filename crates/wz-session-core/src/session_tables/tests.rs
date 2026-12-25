@@ -16513,27 +16513,6 @@ fn an_entity_that_declares_nothing_names_its_whole_key_past_an_empty_cut() {
     }
 }
 
-/// A key cut by the facts its caller read is cut where the search of its text cuts it, whatever part
-/// the entity declares. The keys hold a wildcard past, at and before their first `/`, and none.
-/// Turned red by `KeyStated::cut_read` taking a key with a wildcard whole, or a key without one whole
-/// for an entity that declares nothing of it.
-#[test]
-fn a_key_is_cut_by_its_facts_where_its_text_cuts_it() {
-    use crate::keyexpr_match::KeyFacts;
-    use crate::limit_binding::Quota;
-    use crate::session_tables::own_key::OwnPrefix;
-    for cut in [OwnPrefix::Whole, OwnPrefix::NonWild, OwnPrefix::Nothing] {
-        let stated = own_stated(cut, None, false);
-        for key in ["demo/a", "demo/a/**", "demo/a$*/b", "*/a", "a", ""] {
-            assert_eq!(
-                Ok(stated.cut_read(key, KeyFacts::of(key))),
-                stated.cut(key, Quota::UNBOUNDED),
-                "{cut:?} of {key:?}"
-            );
-        }
-    }
-}
-
 /// Each value of `entity-key-declaration` gives each kind the rule its library declares that
 /// kind's key by: upstream's announces a subscriber and a queryable on their own non-wild prefix
 /// and a token and a liveliness subscriber's Interest on the caller's key with no declaration of
