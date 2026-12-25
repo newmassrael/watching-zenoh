@@ -519,6 +519,13 @@ fn a_token_told_on_one_link_is_owed_as_a_second_comes_up() {
         );
         let one = state();
         assert_eq!(state(), one, "seed {seed:#x}: asked again");
+        // Kept where the faces' set is one word, which is all the room of a row holds.
+        #[cfg(all(not(wz_told_at_once), target_pointer_width = "64"))]
+        assert_eq!(
+            engine.token_note(rows[1]),
+            (crate::arena::FACE_SLOT_WORDS == 1).then_some(one.told),
+            "seed {seed:#x}: CONTROL: the row keeps the answer"
+        );
 
         engine
             .attach_face(&format!("udp/{SECOND_AT}"))
