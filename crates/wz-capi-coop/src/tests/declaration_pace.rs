@@ -41,24 +41,32 @@ pub(super) const INTERVAL_MS: u64 = 10;
 
 /// The two snapshots that state `declaration-sync-pacing` at `value` and
 /// `declaration-sync-final-in-burst` at `final_in_burst`, with a burst of one and [`INTERVAL_MS`]
-/// where pacing is on: `None` where the build's domains hold no such values.
+/// where pacing is on.
+///
+/// The crate's test build keeps every value of a policy and of a limit a session may be opened
+/// under (`policy-selection`, `limit-selection`); `WZ_POLICY_DOMAINS=defaults` narrows it, and
+/// that build fails here by name rather than pass a test it did not run.
 pub(super) fn snapshots(
     value: DeclarationSyncPacing,
     final_in_burst: DeclarationSyncFinalInBurst,
-) -> Option<(SessionPolicy, SessionLimits)> {
+) -> (SessionPolicy, SessionLimits) {
     let mut policy = SessionPolicy::defaults();
-    policy.select_declaration_sync_pacing(value).ok()?;
+    policy
+        .select_declaration_sync_pacing(value)
+        .expect("a test build keeps each value of the pacing");
     policy
         .select_declaration_sync_final_in_burst(final_in_burst)
-        .ok()?;
+        .expect("a test build keeps each value of the Final's place");
     let mut limits = SessionLimits::defaults();
     if value == DeclarationSyncPacing::On {
-        limits.select_declaration_sync_burst_messages(1).ok()?;
+        limits
+            .select_declaration_sync_burst_messages(1)
+            .expect("a test build takes a burst of one");
         limits
             .select_declaration_sync_interval_ms(INTERVAL_MS as usize)
-            .ok()?;
+            .expect("a test build takes the interval");
     }
-    Some((policy, limits))
+    (policy, limits)
 }
 
 /// What `peer` read of the session's declarations: the ids of the subscribers in the order they
@@ -150,11 +158,7 @@ fn relinked(
 /// Final sent before the last declaration or not at all.
 #[test]
 fn an_unpaced_link_is_told_every_declaration_then_the_final_at_once() {
-    let Some((policy, limits)) =
-        snapshots(DeclarationSyncPacing::Off, DeclarationSyncFinalInBurst::Off)
-    else {
-        return;
-    };
+    let (policy, limits) = snapshots(DeclarationSyncPacing::Off, DeclarationSyncFinalInBurst::Off);
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (peer, engine, live, _) = relinked(&sim, policy, limits);
@@ -172,9 +176,7 @@ fn an_unpaced_link_is_told_every_declaration_then_the_final_at_once() {
 /// declaration's turn where `final_in_burst` is off, and alone in the turn after it where it is on.
 /// What the peer has read is asserted just before and at each turn's due time.
 fn paced(final_in_burst: DeclarationSyncFinalInBurst) {
-    let Some((policy, limits)) = snapshots(DeclarationSyncPacing::On, final_in_burst) else {
-        return;
-    };
+    let (policy, limits) = snapshots(DeclarationSyncPacing::On, final_in_burst);
     // The turn that sends the Final: the last declaration's, or the one after it.
     let final_turn = match final_in_burst {
         DeclarationSyncFinalInBurst::Off => KEYS.len(),
@@ -244,11 +246,7 @@ fn a_paced_link_counting_the_final_in_a_burst_is_told_it_alone_a_turn_later() {
 #[cfg(feature = "replay-cache")]
 #[test]
 fn an_entity_told_ahead_of_its_turn_is_told_at_once_and_the_rest_in_theirs() {
-    let Some((policy, limits)) =
-        snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off)
-    else {
-        return;
-    };
+    let (policy, limits) = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (peer, engine, live, rows) = relinked(&sim, policy, limits);
@@ -292,11 +290,7 @@ fn an_entity_told_ahead_of_its_turn_is_told_at_once_and_the_rest_in_theirs() {
 #[cfg(feature = "replay-cache")]
 #[test]
 fn the_turn_after_one_taken_by_a_declaration_told_ahead_still_comes() {
-    let Some((policy, limits)) =
-        snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off)
-    else {
-        return;
-    };
+    let (policy, limits) = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (peer, engine, live, rows) = relinked(&sim, policy, limits);
@@ -341,11 +335,7 @@ fn the_turn_after_one_taken_by_a_declaration_told_ahead_still_comes() {
 #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
 #[test]
 fn the_final_waits_a_turn_after_a_declaration_told_ahead_took_the_last_burst() {
-    let Some((policy, limits)) =
-        snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::On)
-    else {
-        return;
-    };
+    let (policy, limits) = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::On);
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (peer, engine, live, rows) = relinked(&sim, policy, limits);
@@ -395,9 +385,7 @@ fn an_entity_told_ahead_at_any_instant_leaves_every_subscriber_told_and_the_fina
         DeclarationSyncFinalInBurst::Off,
         DeclarationSyncFinalInBurst::On,
     ] {
-        let Some((policy, limits)) = snapshots(DeclarationSyncPacing::On, final_in_burst) else {
-            continue;
-        };
+        let (policy, limits) = snapshots(DeclarationSyncPacing::On, final_in_burst);
         each_seed(|seed| {
             for case in 0..(last + 1) * KEYS.len() as u64 * 4 {
                 let (at, rest) = (
@@ -460,11 +448,8 @@ mod searches {
     /// session's lock, or one of the two that leaves the replay with no turn armed.
     #[test]
     fn a_declaration_told_ahead_beside_a_due_turn_leaves_every_subscriber_told() {
-        let Some((policy, limits)) =
-            snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::On)
-        else {
-            return;
-        };
+        let (policy, limits) =
+            snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::On);
         let orders: Arc<Mutex<BTreeSet<bool>>> = Arc::default();
         let into = orders.clone();
         every_schedule(move |sim| {
@@ -502,11 +487,7 @@ mod searches {
 #[cfg(feature = "replay-cache")]
 #[test]
 fn an_entity_that_went_is_not_told_ahead() {
-    let Some((policy, limits)) =
-        snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off)
-    else {
-        return;
-    };
+    let (policy, limits) = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
     use wz_capi_port::RedeclareRefusal;
     each_seed(|seed| {
         let sim = Sim::new(seed);

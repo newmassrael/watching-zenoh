@@ -220,7 +220,7 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 
 | leg(s) | test (crate) | network |
 |---|---|---|
-| scouting-multicast-loopback, responder-multicast | scouting_multicast_loopback, scouting_responder_multicast (wz-runtime-tokio) | multicast-loopback |
+| responder-multicast | scouting_responder_multicast (wz-runtime-tokio) | multicast-loopback |
 | moved-scouting-socket-both-ends | scouting_socket_move_loopback (wz-runtime-tokio), `IP_MULTICAST_ALL` arm | multicast-loopback |
 | multicast-pubsub-loopback(.qos), compressing-group, router-group-face(-stats, -meter), multicast-iface, v6-multicast-membership | multicast_pubsub_loopback (wz-runtime-tokio) | multicast-loopback; IPv6 group; one case reads its device with `ip route get` and one builds a namespace (`+pairs`) |
 | host-multicast-roundtrip, demo.scouting-active | multicast_host_roundtrip (wz-runtime-tokio) | multicast-loopback |

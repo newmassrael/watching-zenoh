@@ -752,34 +752,36 @@ fn a_blocking_put_to_a_list_reaches_the_node_whose_link_has_room() {
     });
 }
 
-/// What became of each send of a put, by the node at its link's far end.
+/// One send of a put as its report was told it: its link's slot, the node at the link's far end and
+/// what became of it.
+#[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+type NotedSend = (
+    Option<wz_session_core::link_restriction::LinkSlot>,
+    Option<SessionZid>,
+    wz_session_core::link_report::LinkOutcome,
+);
+
+/// What became of each send of a put.
 #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
 #[derive(Debug, Default)]
-struct Noted(
-    Mutex<
-        Vec<(
-            Option<SessionZid>,
-            wz_session_core::link_report::LinkOutcome,
-        )>,
-    >,
-);
+struct Noted(Mutex<Vec<NotedSend>>);
 
 #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
 impl wz_session_core::link_report::LinkReport for Noted {
     fn note(
         &self,
-        _: Option<wz_session_core::link_restriction::LinkSlot>,
+        slot: Option<wz_session_core::link_restriction::LinkSlot>,
         node: Option<&SessionZid>,
         outcome: wz_session_core::link_report::LinkOutcome,
     ) -> Option<usize> {
         let mut entries = self.0.lock().unwrap();
-        entries.push((node.copied(), outcome));
+        entries.push((slot, node.copied(), outcome));
         Some(entries.len() - 1)
     }
 
     fn settle(&self, entry: usize, outcome: wz_session_core::link_report::LinkOutcome) {
         if let Some(noted) = self.0.lock().unwrap().get_mut(entry) {
-            noted.1 = outcome;
+            noted.2 = outcome;
         }
     }
 }
@@ -793,10 +795,312 @@ impl Noted {
         assert_eq!(entries.len(), 2, "one entry for each node: {entries:?}");
         entries
             .iter()
-            .find(|(node, _)| *node == Some(zid))
+            .find(|(_, node, _)| *node == Some(zid))
             .expect("an entry for the client")
-            .1
+            .2
     }
+
+    /// Every send noted, in the order it was.
+    #[cfg(wz_kept_asks)]
+    fn sends(&self) -> Vec<NotedSend> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// A publisher of the listener's on `KEY` whose bare puts ride by a put's default levels, blocking,
+/// and what its writes ask of the listener's faces.
+#[cfg(all(wz_kept_lists, wz_kept_reports))]
+struct Publisher<'w> {
+    listener: &'w IpEngine,
+    _hold: wz_capi_port::KeyHold,
+    filter: wz_capi_port::FilterId,
+    facts: &'static wz_session_core::session_tables::FilterFacts,
+}
+
+#[cfg(all(wz_kept_lists, wz_kept_reports))]
+impl<'w> Publisher<'w> {
+    const KEY: &'static str = "demo/set/planned";
+
+    fn of(sim: &Sim, listener: &'w IpEngine) -> Self {
+        let params = PublishOptions::put()
+            .with_congestion_control(CongestionControl::Block)
+            .with_locality(Locality::Remote)
+            .plain_put_params()
+            .expect("a plain put");
+        let facts = super::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+            &params,
+        ));
+        let (hold, filter) = super::plain_put::way_with(listener, Self::KEY, params, |filter| {
+            sim.turns_until("the filter to open", || {
+                !listener.write_filter_active(filter)
+            });
+        });
+        sim.turns_to_rest();
+        Self {
+            listener,
+            _hold: hold,
+            filter,
+            facts,
+        }
+    }
+
+    /// A write of `body` that asks `nodes` and `report` of the faces, made as a door makes one,
+    /// and how many of its kind were sent from a plan by it.
+    fn put(
+        &self,
+        nodes: Option<TargetNodes<'_>>,
+        report: Option<&Noted>,
+        body: Option<&wz_session_core::publish_options::WriteBody<'_>>,
+    ) -> (wz_capi_port::FilteredPut, usize) {
+        use super::DoorPut;
+        use wz_session_core::link_report::ReportRef;
+        use wz_session_core::publish_options::{WriteAsks, WriteOwn};
+        let asks = WriteAsks::NONE
+            .with_nodes(nodes)
+            .with_link_report(report.map(ReportRef::of));
+        let own = WriteOwn {
+            body,
+            asks: (nodes.is_some() || report.is_some()).then_some(&asks),
+            ..WriteOwn::NONE
+        };
+        let planned = || self.listener.takes.prepared.load(Ordering::SeqCst);
+        let before = planned();
+        let answer = self.listener.put_as_door(
+            self.filter,
+            b"v",
+            wz_capi_port::FilteredWrite::Bare(self.facts, own),
+        );
+        (answer, planned() - before)
+    }
+}
+
+/// A publisher that names nodes and asks a report of each send writes by its plan as one that asks
+/// nothing does: its first write, to a list of one client and a node no face reaches, takes the
+/// session, reaches that client alone and keeps the plan for every face, which the bare put after
+/// it is sent by to both. A list of the other client, a delete that brings its body and a report of
+/// every face are each sent from that plan, to the faces they name, noted by the slot, the node and
+/// the outcome the options' way notes them by. Turned red by a plan kept for the faces of the list
+/// that made it (`Reach::to_every_node`), by a list sent to every face of the plan
+/// (`Session::narrow_kept`), by a report left empty or noted under no slot, or by asks that keep a
+/// publisher from its plan.
+#[cfg(all(wz_kept_lists, wz_kept_reports))]
+#[test]
+fn a_publishers_list_and_its_report_go_by_its_plan() {
+    use wz_capi_port::FilteredPut;
+    use wz_session_core::link_report::LinkOutcome;
+    use wz_session_core::sample::SampleKind;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let world = TwoClients::up(&sim);
+        let publisher = Publisher::of(&sim, &world.listener);
+        let zid = |byte| config_zid(byte).expect("the config's id");
+        let (x, y) = (padded(zid(0xc1)), padded(zid(0xc2)));
+        let heard = |what: &str, count: [usize; 2]| {
+            sim.turns_until(what, || world.heard() == count);
+            sim.turns_to_rest();
+            assert_eq!(world.heard(), count, "{what}");
+        };
+        let sent = || FilteredPut::Sent(Ok(0));
+        let whole = Noted::default();
+        let _ = world.put_to_list_of_both(
+            "demo/set/options",
+            PublishOptions::put().with_link_report(&whole),
+        );
+        heard("CONTROL: both clients the options' put", [1, 1]);
+        let whole = whole.sends();
+        let of = |byte| -> Vec<NotedSend> {
+            let mut sends = whole.clone();
+            sends.retain(|(_, node, _)| *node == Some(zid(byte)));
+            assert_eq!(sends.len(), 1, "CONTROL: one send to each client");
+            sends
+        };
+
+        let list = [x, [0xee; MAX_PEER_ID_BYTES]];
+        let first = TargetNodes::reached(&list).expect("a list of nodes");
+        let noted = Noted::default();
+        assert_eq!(publisher.put(Some(first), Some(&noted), None), (sent(), 0));
+        assert_eq!(noted.sends(), of(0xc1), "the one node reached");
+        heard("the client of the list", [2, 1]);
+        assert_eq!(publisher.put(None, None, None), (sent(), 1));
+        heard("both clients the bare put", [3, 2]);
+
+        let list = [y];
+        let other = TargetNodes::reached(&list).expect("a list of nodes");
+        let noted = Noted::default();
+        assert_eq!(publisher.put(Some(other), Some(&noted), None), (sent(), 1));
+        assert_eq!(noted.sends(), of(0xc2), "the plan's face the list names");
+        heard("the other client", [3, 3]);
+        assert_eq!(publisher.put(Some(first), None, None), (sent(), 1));
+        heard("the first client, with no report", [4, 3]);
+
+        let del = wz_session_core::publish_options::WriteBody {
+            kind: SampleKind::Del,
+            timestamp: None,
+            encoding: None,
+            source_info: None,
+            attachment: None,
+        };
+        let noted = Noted::default();
+        assert_eq!(publisher.put(None, Some(&noted), Some(&del)), (sent(), 1));
+        assert_eq!(noted.sends(), whole, "a delete, on every face");
+        assert!(whole.iter().all(|(_, _, came)| *came == LinkOutcome::Sent));
+        heard("both clients the delete", [5, 4]);
+    });
+}
+
+/// What the plan's way does not carry out is answered where it is judged: a list no node of which is
+/// reached, and an empty one, `NodesUnreached` with nothing noted and nothing heard, plan or none; a
+/// set sent to all of its nodes or none `NotPlain`, for its options. CONTROL: a bare put between
+/// them is sent from the plan. Turned red by a list of no face sent to every one
+/// (`Session::narrow_kept` answering an empty set), by one noted before it is refused, or by a set
+/// sent as a list.
+#[cfg(all(wz_kept_lists, wz_kept_reports))]
+#[test]
+fn a_publishers_list_that_reaches_none_and_a_set_are_not_sent_by_its_plan() {
+    use wz_capi_port::FilteredPut;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let world = TwoClients::up(&sim);
+        let publisher = Publisher::of(&sim, &world.listener);
+        let nobody = [[0xee; MAX_PEER_ID_BYTES]];
+        let lists = [&nobody[..], &[][..]];
+        let both = [0xc1, 0xc2].map(|byte| padded(config_zid(byte).expect("the config's id")));
+        for plans in 0..2 {
+            for list in lists {
+                let noted = Noted::default();
+                let nodes = TargetNodes::reached(list).expect("a list of nodes");
+                assert_eq!(
+                    publisher.put(Some(nodes), Some(&noted), None),
+                    (FilteredPut::Sent(unreached()), 0)
+                );
+                assert_eq!(noted.sends(), []);
+            }
+            let set = TargetNodes::new(&both).expect("a set of nodes");
+            assert_eq!(
+                publisher.put(Some(set), None, None),
+                (FilteredPut::NotPlain, 0)
+            );
+            assert_eq!(
+                publisher.put(None, None, None),
+                (FilteredPut::Sent(Ok(0)), plans),
+                "CONTROL: a bare put"
+            );
+        }
+        sim.turns_until("CONTROL: both clients the bare puts", || {
+            world.heard() == [2, 2]
+        });
+        sim.turns_to_rest();
+        assert_eq!(world.heard(), [2, 2], "and nothing else");
+    });
+}
+
+/// A list sent from the plan whose first client's link takes nothing more leaves that client's send
+/// noted dropped once its wait is spent, and the other's sent, as the options' way does
+/// ([`a_put_to_a_list_reports_each_nodes_send`]). Turned red by an entry settled by a link that had
+/// no room (`ReportedLegs::settle_fate`).
+#[cfg(all(wz_kept_lists, wz_kept_reports))]
+#[test]
+fn a_list_sent_by_a_plan_reports_the_link_that_had_no_room() {
+    use wz_session_core::link_report::LinkOutcome;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let world = TwoClients::up(&sim);
+        let publisher = Publisher::of(&sim, &world.listener);
+        let both = [0xc1, 0xc2].map(|byte| padded(config_zid(byte).expect("the config's id")));
+        let nodes = TargetNodes::reached(&both).expect("a list of nodes");
+        let _ = publisher.put(None, None, None);
+        let put = || {
+            let noted = Noted::default();
+            let (_, planned) = publisher.put(Some(nodes), Some(&noted), None);
+            assert_eq!(planned, 1, "sent from the plan");
+            (noted.of(0xc1), noted.of(0xc2))
+        };
+        assert_eq!(put(), (LinkOutcome::Sent, LinkOutcome::Sent), "CONTROL");
+        sim.withhold_room(world.reads_at[0]);
+        let mut last = (LinkOutcome::Sent, LinkOutcome::Sent);
+        for _ in 0..PUT_AT_MOST {
+            last = put();
+            if last.0 != LinkOutcome::Sent {
+                break;
+            }
+        }
+        assert_eq!(last, (LinkOutcome::Dropped, LinkOutcome::Sent));
+        sim.give_room(world.reads_at[0]);
+    });
+}
+
+/// The node and the slot a plan's faces are named by are their link's now: once a client left and
+/// another took its place, a list of the one that left reaches none and a list of the new one
+/// reaches it alone, from the plan kept since. Turned red by a face that keeps the node of the link
+/// it lost.
+#[cfg(all(wz_kept_lists, wz_kept_reports))]
+#[test]
+fn a_list_sent_by_a_plan_follows_the_link_that_took_a_place() {
+    use wz_capi_port::FilteredPut;
+    use wz_session_core::link_report::LinkOutcome;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (engine, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 2,
+            listener_policy,
+        );
+        let listener = sim.hand(engine);
+        let stays = world_client(&sim, &endpoint, 3, 0xc1);
+        let leaves = world_client(&sim, &endpoint, 4, 0xc2);
+        let heard = counting(&stays, "demo/set/**");
+        let _left = counting(&leaves, "demo/set/**");
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        let publisher = Publisher::of(&sim, &listener);
+        let _ = publisher.put(None, None, None);
+        let id = |byte| [padded(config_zid(byte).expect("the config's id"))];
+        let (gone, came) = (id(0xc2), id(0xc3));
+        let list = |ids| TargetNodes::reached(ids).expect("a list of nodes");
+        assert_eq!(
+            publisher.put(Some(list(&gone)), None, None),
+            (FilteredPut::Sent(Ok(0)), 1),
+            "CONTROL: the plan's face"
+        );
+
+        drop(leaves);
+        sim.turns_until("its face to go", || listener.faces_up() == 1);
+        let new = world_client(&sim, &endpoint, 5, 0xc3);
+        let new_heard = counting(&new, "demo/set/**");
+        sim.turns_until("the new client's face", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        let before = heard.load(Ordering::SeqCst);
+        assert!(matches!(
+            publisher.put(None, None, None).0,
+            FilteredPut::Sent(Ok(0))
+        ));
+        assert_eq!(
+            publisher.put(Some(list(&gone)), None, None),
+            (FilteredPut::Sent(unreached()), 0),
+            "the node that left"
+        );
+        let noted = Noted::default();
+        assert_eq!(
+            publisher.put(Some(list(&came)), Some(&noted), None),
+            (FilteredPut::Sent(Ok(0)), 1)
+        );
+        let sends = noted.sends();
+        assert_eq!(sends.len(), 1);
+        assert_eq!(
+            (sends[0].1, sends[0].2),
+            (config_zid(0xc3), LinkOutcome::Sent)
+        );
+        sim.turns_until("the new client to hear both", || {
+            new_heard.load(Ordering::SeqCst) == 2
+        });
+        sim.turns_to_rest();
+        assert_eq!(new_heard.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            before + 1,
+            "the bare put alone"
+        );
+    });
 }
 
 /// A put to the list of both clients reports each of its sends by its node: both sent while both

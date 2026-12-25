@@ -3078,15 +3078,43 @@ impl PushWire<'_> {
 
 /// A Put a take kept, as every link it goes to is sent it ([`SessionLinkActions::send_kept`]): the
 /// message its link's dispatch reads, made once of the head the take kept and the payload the put
-/// brings ([`Self::lend`]) and handed down by address, so no leg writes a fact of it again.
+/// brings ([`Self::of`]) and handed down by address, so no leg writes a fact of it again.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
-pub struct KeptPut<'a> {
+pub struct KeptPut<'a, B = ()> {
+    /// What its sender reads beside it at each leg, and no link does.
+    pub beside: B,
     message: crate::transport_tx::OutboundMessage<'a>,
     /// Sent at once, past the batching window.
     express: bool,
     /// What a link that judges the Put or counts it reads beside the message.
     #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
     parts: KeptParts<'a>,
+}
+
+/// The key a kept Put is on, for a link that reads it: one that judges the Put by its egress gate or
+/// counts it by its key. Nothing where the build has no such link, and then nothing names it.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[derive(Clone, Copy)]
+pub struct KeptKey<'a> {
+    #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+    key: crate::named_key::NamedKey<'a>,
+    _lent: core::marker::PhantomData<&'a str>,
+}
+
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+impl<'a> KeptKey<'a> {
+    /// The key `named` answers, asked only in a build whose links read it; `None` where it then
+    /// answers none.
+    #[inline(always)]
+    pub fn of(named: impl FnOnce() -> Option<crate::named_key::NamedKey<'a>>) -> Option<Self> {
+        #[cfg(not(any(wz_egress_gate, feature = "transport-stats")))]
+        let _ = named;
+        Some(Self {
+            #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
+            key: named()?,
+            _lent: core::marker::PhantomData,
+        })
+    }
 }
 
 /// What a kept Put is made of ([`KeptPut::parts`]).
@@ -3099,15 +3127,32 @@ struct KeptParts<'a> {
     body: Option<&'a crate::publish_options::WriteBody<'a>>,
 }
 
-/// A Put of `value` after `head`, with nothing else in its body: what writes a bare kept Put.
+/// A Put of its payload after its publisher's kept head, with nothing else in its body: what writes
+/// a bare kept Put ([`KeptPut`]).
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
-struct HeadPut<'a> {
+pub struct HeadPut<'a> {
     head: crate::lent_push::PutHead,
     value: crate::byte_run::RunRef<'a>,
 }
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
-impl HeadPut<'_> {
+impl<'a> HeadPut<'a> {
+    /// The Put of `value` from the head [`PushParts::kept_head`] kept.
+    #[inline(always)]
+    pub fn of(head: crate::lent_push::KeptHead, value: crate::byte_run::RunRef<'a>) -> Self {
+        let crate::lent_push::KeptHead(head) = head;
+        Self { head, value }
+    }
+
+    /// The write `body` says of this Put, for one that brings more than its payload.
+    #[inline(always)]
+    pub fn saying<'b>(
+        &'b self,
+        body: Option<&'b crate::publish_options::WriteBody<'b>>,
+    ) -> Option<HeadWrite<'b>> {
+        body.map(|body| HeadWrite { put: self, body })
+    }
+
     fn write_wire(
         &self,
         out: &mut crate::tx_buf::Layout<'_>,
@@ -3116,10 +3161,10 @@ impl HeadPut<'_> {
     }
 }
 
-/// The write `body` says of the head and the payload of `put`: what writes a kept write that
-/// brings more than its payload.
+/// The write a body says of the head and the payload of a [`HeadPut`]: what writes a kept write
+/// that brings more than its payload.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
-struct HeadWrite<'a> {
+pub struct HeadWrite<'a> {
     put: &'a HeadPut<'a>,
     body: &'a crate::publish_options::WriteBody<'a>,
 }
@@ -3157,40 +3202,39 @@ impl<'a> KeptParts<'a> {
 }
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
-impl KeptPut<'_> {
-    /// Lend `f` the Put of `value` on `key` from the head [`PushParts::kept_head`] kept, or the
-    /// write `body` says where there is one, sent as `send` says.
+impl<'a, B> KeptPut<'a, B> {
+    /// The Put `put` on `key`, or the write `whole` says of it where there is one, sent as `send`
+    /// says, with `beside` kept beside it.
     ///
     /// Which of the two writers lays it out is chosen here, where a caller whose puts bring no body
     /// says so as a constant and keeps nothing of the other.
+    // What it is laid from stays in its caller's frame, which sends it: a call back to the caller
+    // would be a body of its own beside each of them.
     #[inline(always)]
-    pub fn lend<R>(
-        key: crate::named_key::NamedKey<'_>,
-        head: crate::lent_push::KeptHead,
-        value: crate::byte_run::RunRef<'_>,
-        body: Option<&crate::publish_options::WriteBody<'_>>,
+    pub fn of(
+        key: KeptKey<'a>,
+        put: &'a HeadPut<'a>,
+        whole: &'a Option<HeadWrite<'a>>,
         send: SendAs,
-        f: impl FnOnce(&KeptPut<'_>) -> R,
-    ) -> R {
-        let crate::lent_push::KeptHead(head) = head;
-        let put = HeadPut { head, value };
-        let whole = body.map(|body| HeadWrite { put: &put, body });
-        let encode = match &whole {
-            None => crate::tx_buf::WireWriter::of(&put, HeadPut::write_wire),
+        beside: B,
+    ) -> Self {
+        let encode = match whole {
+            None => crate::tx_buf::WireWriter::of(put, HeadPut::write_wire),
             Some(whole) => crate::tx_buf::WireWriter::of(whole, HeadWrite::write_wire),
         };
         // The link lends a slot of this size, which the writer fills in its one pass.
-        let size = crate::transport_tx::size_hint(|| match body {
-            None => head.len_with(&value),
+        let size = crate::transport_tx::size_hint(|| match whole {
+            None => put.head.len_with(&put.value),
             Some(_) => crate::tx_buf::encoded_len(encode),
         });
         #[cfg(not(any(wz_egress_gate, feature = "transport-stats")))]
         let _ = key;
-        f(&KeptPut {
+        Self {
+            beside,
             message: crate::transport_tx::OutboundMessage::publication(
                 send.priority,
                 send.reliable,
-                head.qos(),
+                put.head.qos(),
                 size,
                 // Each link counts the Put by its own keys (`SessionLinkActions::send_kept`).
                 crate::stats::NetworkStatsClass::unread(),
@@ -3199,11 +3243,11 @@ impl KeptPut<'_> {
             express: send.express,
             #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
             parts: KeptParts {
-                key,
-                put: &put,
-                body,
+                key: key.key,
+                put,
+                body: whole.as_ref().map(|whole| whole.body),
             },
-        })
+        }
     }
 }
 
@@ -11668,9 +11712,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
         let _ = own;
-        // Nothing of a lend-only build reads it: every frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let crate::transport_tx::SizeHint = worst_case_payload;
         let Conduit {
             priority, reliable, ..
         } = conduit;
@@ -12092,10 +12133,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             ..route
         };
         let push = || {
+            let mut deadline = deadline;
             route.push(
                 take,
                 crate::transport_tx::PushOn {
                     priority,
+                    class: crate::transport_tx::FrameClass::of(wire_reliability),
                     held,
                     reserved,
                     #[cfg(not(feature = "transport-qos"))]
@@ -12107,12 +12150,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     #[cfg(feature = "transport-lowlatency")]
                     lean,
                 },
-                &mut crate::transport_tx::FrameEmit {
-                    class: crate::transport_tx::FrameClass::of(wire_reliability),
-                    deadline,
-                    #[cfg(not(feature = "tx-lend-only"))]
-                    worst_case_payload,
-                },
+                worst_case_payload,
+                &mut deadline,
                 encode_body,
             )
         };
@@ -15394,9 +15433,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// give it another QoS, the Put is handed to [`Self::send_put`] whole, the gate's to judge.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     #[inline(always)]
-    pub fn send_kept(
+    pub fn send_kept<B>(
         &self,
-        put: &KeptPut<'_>,
+        put: &KeptPut<'_, B>,
         how: PushAsk,
     ) -> Option<Result<Probed, SendWireError>> {
         #[cfg(wz_egress_gate)]
