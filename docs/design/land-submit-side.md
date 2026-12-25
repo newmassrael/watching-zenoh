@@ -117,6 +117,10 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
   the key of the one before, and every tip of those sources was judged by it;
 - a binary says the digest of the sources it was built from, and one that does not say the key's is
   neither kept nor run;
+- the copy is built in a directory of its own (`target/of-sources`), never in the checkout's. Cargo names a
+  package by its place under its workspace and judges a library by the times of the files it was built from,
+  so in one directory a `cargo test --release` of the checkout took the copy's library for its own, and from
+  2026-12-24 06:35 tested the sources of another commit, red or passed;
 - one key is made once at a time: a lock of the key, and a second caller waits for the first. An
   entry is written under a name of its writer's own and renamed in, so no caller reads half of one;
 - the slots of a build machine share the store (`[view] shared` in bx.toml), so a run in a fresh

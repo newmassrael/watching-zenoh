@@ -427,7 +427,59 @@ passes_as_of() {
     return 1
 }
 
-# The store's key, its writers and its pruning, on a repository made for it: no build, no gate.
+# Each package is spelled at its cargo call: scripts/lib/lane_digest.py reads what a call builds off
+# its words, and a package named through a variable leaves every lane that runs a gate reading the
+# whole tree (opaque), which a presubmit lane may not.
+build_here() { # <root> <target directory>
+    local root="$1" target="$2"
+    case "$package" in
+    wz-verify)
+        cargo build --release --locked -q -p wz-verify --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
+        ;;
+    wz-home-path)
+        cargo build --release --locked -q -p wz-home-path --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
+        ;;
+    *)
+        echo "wz-verify.sh: no package $package to build" >&2
+        return 2
+        ;;
+    esac
+}
+# Where $from is built, apart from the checkout's own builds. Cargo names a package by its place under
+# its workspace, so a copy's library has the name of the checkout's, and judges a library built by the
+# times of the files it was built from. In one directory, a `cargo test --release` of the checkout found
+# the copy's library, whose files had not moved since, and tested the sources of another commit.
+made_in() {
+    printf '%s\n' "$target/of-sources"
+}
+# A copy built in the checkout's own directory, as this script did, is taken away: cargo then builds again
+# what was built from it.
+drop_shared() {
+    [[ ! -e "$target/sources" ]] || rm -rf -- "$target/sources"
+}
+# Build $from. It is copied to one place of the directory it is built in, so cargo builds again only what
+# differs from the build before it, and copied under that directory's lock: cargo judges a source
+# by its time, and one written before another caller's build ended would read as built.
+build_sources() {
+    local into at
+    into="$(made_in)"
+    at="$into/sources"
+    mkdir -p -- "$into"
+    if command -v flock >/dev/null 2>&1; then
+        exec 7>"$into/sources.lock"
+        flock 7
+    fi
+    rm -rf -- "$at" && cp -R -- "$from" "$at" || return 1
+    (cd "$at" && WZ_VERIFY_SOURCES="$sources" build_here "$at" "$into" 7>&-)
+}
+# The same, with the binary left at <to> while the lock is held: another caller's build may take its
+# place in the target directory once it is not.
+build_to() {
+    build_sources && cp -- "$(made_in)/release/$package" "$1"
+}
+
+# The store's key, its writers and its pruning, and where cargo is told to build, on a repository made for
+# it: no build, no gate.
 # shellcheck disable=SC2329  # `expect` and `alone` call the function whose name they are given
 store_selftest() {
     local fixture failed=0 a b c d e p q names whole other
@@ -690,6 +742,33 @@ store_selftest() {
     # Red when pruning takes an entry a call has just found, or the count keeps one it has not.
     expect "past the count only what was used within the hour stays: $names" \
         test "$names" = "5 8.lock another-file "
+    # Where cargo is told to build, by a cargo that says it and leaves a binary there.
+    local target="$fixture/target" package=wz-verify sources=made of
+    cargo() {
+        local words="$*" into
+        into="${words##*--target-dir }"
+        printf '%s\n' "$into" >>"$fixture/built-in"
+        mkdir -p -- "$into/release" && printf 'of %s\n' "$PWD" >"$into/release/$package"
+    }
+    mkdir -p "$target/sources"
+    from="$tree"
+    for package in wz-verify wz-home-path; do
+        : >"$fixture/built-in"
+        (cd "$tree" && build_here "$tree" "$target")
+        build_to "$fixture/copied"
+        of="$(paste -sd' ' "$fixture/built-in")"
+        # Red when a copy is built where a `cargo test --release` of the checkout builds.
+        expect "a copy's $package is built apart from the checkout's" \
+            test "$of" = "$target $target/of-sources"
+        # Red when what is taken is not what the copy's build left.
+        expect "and is the copy's" test "$(cat "$fixture/copied")" = "of $target/of-sources/sources"
+        expect "beside a checkout's that stays its own" test "$(cat "$target/release/$package")" = "of $tree"
+    done
+    drop_shared
+    # Red when what an earlier copy left in the checkout's directory still passes for the checkout's.
+    expect "a copy built in the checkout's directory is taken away" test ! -e "$target/sources"
+    expect "and nothing beside it" test -e "$target/release/wz-verify"
+    unset -f cargo
     rm -rf -- "$fixture"
     drop_made
     echo "wz-verify.sh selftest: $failed failure(s)"
@@ -715,6 +794,7 @@ if [[ -n "$top" && "$(cd "$top" && pwd -P)" == "$tree" ]]; then
         target+="/$package"
         shift
     fi
+    drop_shared
     # The action's run reads nothing outside its copy: bx keeps what it makes by its own key.
     from="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-sources.XXXXXX")"
     made+=("$from")
@@ -764,37 +844,6 @@ fi
 
 cd "$root"
 binary="$target/release/$package"
-# Each package is spelled at its cargo call: scripts/lib/lane_digest.py reads what a call builds off
-# its words, and a package named through a variable leaves every lane that runs a gate reading the
-# whole tree (opaque), which a presubmit lane may not.
-build_here() {
-    local root="$1"
-    case "$package" in
-    wz-verify)
-        cargo build --release --locked -q -p wz-verify --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
-        ;;
-    wz-home-path)
-        cargo build --release --locked -q -p wz-home-path --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
-        ;;
-    *)
-        echo "wz-verify.sh: no package $package to build" >&2
-        return 2
-        ;;
-    esac
-}
-# Build $from. It is copied to one place beside the target directory, so cargo builds again only what
-# differs from the build before it, and copied under the target directory's lock: cargo judges a source
-# by its time, and one written before another caller's build ended would read as built.
-build_sources() {
-    local at="$target/sources"
-    mkdir -p -- "$target"
-    if command -v flock >/dev/null 2>&1; then
-        exec 7>"$target/sources.lock"
-        flock 7
-    fi
-    rm -rf -- "$at" && cp -R -- "$from" "$at" || return 1
-    (cd "$at" && WZ_VERIFY_SOURCES="$sources" build_here "$at" 7>&-)
-}
 bx_bin() {
     command -v bx || { [[ -x "${HOME:-}/.local/bin/bx" ]] && printf '%s\n' "$HOME/.local/bin/bx"; }
 }
@@ -814,11 +863,6 @@ tool_build() {
         return 2
         ;;
     esac
-}
-# The same, with the binary left at <to> while the lock is held: another caller's build may take its
-# place in the target directory once it is not.
-build_to() {
-    build_sources && cp -- "$target/release/$package" "$1"
 }
 ask_bx() {
     local bx="$1" at="$2"
@@ -849,9 +893,8 @@ place_by_bx() {
     return 1
 }
 if [[ "$mode" == product ]]; then
-    build_sources
     mkdir -p -- "$(dirname -- "$product_out")"
-    cp -- "$binary" "$product_out"
+    build_to "$product_out"
     exit 0
 fi
 # Marked as used before it is looked for, so no pruning takes it between the look and the start.
@@ -861,7 +904,7 @@ if [[ -n "${WZ_VERIFY_AS_OF:-}" && "$mode $package" == "gate wz-verify" && -n "$
     exit 0
 fi
 if [[ -z "$entry" ]]; then
-    laid_binary || build_here "$root"
+    laid_binary || build_here "$root" "$target"
 elif ! of_sources "$entry"; then
     how=local
     # The push hook's binary is built in seconds, sooner than bx could place it.
