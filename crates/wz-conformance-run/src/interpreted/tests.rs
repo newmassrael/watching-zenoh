@@ -409,12 +409,16 @@ impl Implementation {
 
     fn confirms(&mut self, now: Instant, number: u8, result: u8) {
         let (of, to) = (text("result"), text("sequence_number"));
-        self.answers(now, "confirm", &[&[0xa2], &of, &[result], &to, &[number]]);
+        self.answers(
+            now,
+            "confirm",
+            &[&[0xa2], &of, &[result], &to, &uint(number)],
+        );
     }
 
     fn confirms_made(&mut self, now: Instant, number: u8, handle: u8) {
         let (made, of, to) = (text("handle"), text("result"), text("sequence_number"));
-        let record: [&[u8]; 7] = [&[0xa3], &made, &[handle], &of, &[0], &to, &[number]];
+        let record: [&[u8]; 7] = [&[0xa3], &made, &[handle], &of, &[0], &to, &uint(number)];
         self.answers(now, "confirm", &record);
     }
 
@@ -826,7 +830,10 @@ impl Implementation {
             Some(&octets[at + of.len()..])
         };
         let holds = |of: &str| after(of).is_some();
-        let number = after("sequence_number").map_or(0, |rest| rest[0]);
+        let number = after("sequence_number").map_or(0, |rest| match rest[0] {
+            0x18 => rest[1],
+            short => short,
+        });
         if self.fault == Fault::NoUpperTester {
             return;
         }
@@ -936,7 +943,7 @@ impl Implementation {
                 &[0x1b],
                 &made,
                 &to,
-                &[number],
+                &uint(number),
             ];
             self.answers(now, "confirm", &record);
         } else if holds("QUERY_REPLY") {
@@ -1578,6 +1585,14 @@ fn read_number(octets: &[u8]) -> (u64, &[u8]) {
         .rev()
         .fold(0, |value, octet| value << 7 | u64::from(octet & 0x7f));
     (value, rest)
+}
+
+/// `number` as an unsigned integer in CBOR.
+fn uint(number: u8) -> Vec<u8> {
+    match number {
+        0..24 => vec![number],
+        _ => vec![0x18, number],
+    }
 }
 
 /// What follows the chain of extensions that begins `octets`.
