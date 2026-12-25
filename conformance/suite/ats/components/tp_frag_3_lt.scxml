@@ -55,9 +55,9 @@
     <data id="reliable" sce:type="bool" expr="true"/>
     <data id="more" sce:type="bool" expr="true"/>
     <data id="last" sce:type="bool" expr="false"/>
-    <data id="given_up" sce:type="bytes[4096]" expr="'abcdef'"/>
-    <data id="second" sce:type="bytes[4096]" expr="'ABCDEFGH'"/>
-    <data id="third" sce:type="bytes[4096]" expr="'IJKLMNOP'"/>
+    <data id="given_up" sce:type="bytes[65535]" expr="'abcdef'"/>
+    <data id="second" sce:type="bytes[65535]" expr="'ABCDEFGH'"/>
+    <data id="third" sce:type="bytes[65535]" expr="'IJKLMNOP'"/>
     <data id="message" sce:type="bytes[4096]" expr="'ABCDEFGHIJKLMNOP'"/>
     <data id="next" sce:type="bytes[4096]" expr="'next'"/>
   </datamodel>

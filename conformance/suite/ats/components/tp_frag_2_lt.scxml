@@ -54,8 +54,8 @@
     <data id="reliable" sce:type="bool" expr="true"/>
     <data id="more" sce:type="bool" expr="true"/>
     <data id="last" sce:type="bool" expr="false"/>
-    <data id="third" sce:type="bytes[4096]" expr="'ghijkl'"/>
-    <data id="fourth" sce:type="bytes[4096]" expr="'mnop'"/>
+    <data id="third" sce:type="bytes[65535]" expr="'ghijkl'"/>
+    <data id="fourth" sce:type="bytes[65535]" expr="'mnop'"/>
     <data id="next" sce:type="bytes[4096]" expr="'next'"/>
   </datamodel>
   <state id="greeting">

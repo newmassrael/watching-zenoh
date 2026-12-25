@@ -52,11 +52,11 @@
     <data id="best_effort" sce:type="bool" expr="false"/>
     <data id="more" sce:type="bool" expr="true"/>
     <data id="last" sce:type="bool" expr="false"/>
-    <data id="small_1" sce:type="bytes[4096]" expr="'abcdefgh'"/>
-    <data id="small_2" sce:type="bytes[4096]" expr="'ijklmnop'"/>
+    <data id="small_1" sce:type="bytes[65535]" expr="'abcdefgh'"/>
+    <data id="small_2" sce:type="bytes[65535]" expr="'ijklmnop'"/>
     <data id="small" sce:type="bytes[4096]" expr="'abcdefghijklmnop'"/>
-    <data id="capital_1" sce:type="bytes[4096]" expr="'ABCDEFGH'"/>
-    <data id="capital_2" sce:type="bytes[4096]" expr="'IJKLMNOP'"/>
+    <data id="capital_1" sce:type="bytes[65535]" expr="'ABCDEFGH'"/>
+    <data id="capital_2" sce:type="bytes[65535]" expr="'IJKLMNOP'"/>
     <data id="capital" sce:type="bytes[4096]" expr="'ABCDEFGHIJKLMNOP'"/>
   </datamodel>
   <state id="greeting">

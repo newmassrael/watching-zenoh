@@ -864,7 +864,7 @@ A receiver that misses a Fragment of a message drops the message, the Fragments 
 come included, and the session goes on.
 '''
 sources = [
-    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `// Defrag errors don't close transport`',
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if let Err(e) = guard.defrag.push(sn, payload) {`',
     '`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`',
 ]
 issue = '''
