@@ -76,14 +76,7 @@ judge_unmeasured() {
     return 0
 }
 
-# An `nm` listing on stdin with its Rust names as a reader writes them. LTO ends the name of a
-# function another unit calls with `.llvm.<n>`, and a binutils older than 2.39 reads no v0 name
-# that ends so: `nm -C` leaves it mangled, where no witness finds it.
-demangled() {
-    sed -E 's/ (_R[0-9A-Za-z_]+)\.[^ ]*$/ \1/' | c++filt --no-verbose
-}
-
-# What the selftest holds the judgement of a lane and the reading of a name to.
+# What the selftest holds the judgement of a lane to.
 selftest() {
     local failures=0
     local unmeasured_ran=()
@@ -104,18 +97,6 @@ selftest() {
     # A lane that measured is judged by what it measured, not here.
     expect 0 handshake-only 4096
     expect 0 minus-codec-push 4096
-    # A name reads the same with a suffix as without, and a C name keeps its own.
-    reads() {
-        local want="$1" name="$2" got
-        got="$(printf '0000000000001000 t %s\n' "$name" | demangled)" || got="(unread)"
-        if [[ "$got" != "0000000000001000 t $want" ]]; then
-            echo "  measure-codec-footprint selftest: FAIL -- $name reads '$got', want $want" >&2
-            failures=1
-        fi
-    }
-    reads wz_a::b::send _RNvNtCs1234_4wz_a1b4send
-    reads wz_a::b::send _RNvNtCs1234_4wz_a1b4send.llvm.1234567
-    reads main.cold main.cold
     if [[ "$failures" -ne 0 ]]; then
         return 1
     fi
@@ -253,7 +234,7 @@ measure() {
     # a reader can find with grep, rather than in a v0 mangling that changes
     # with the crate disambiguator.
     local stripped="$subdir/release/$BIN_NAME.stripped"
-    nm --defined-only "$bin" 2>/dev/null | demangled > "$TARGET_DIR_BASE/.${label}.syms" || :
+    python3 "$WS/scripts/lib/symbol_listing.py" "$bin" > "$TARGET_DIR_BASE/.${label}.syms" || :
     cp -f "$bin" "$stripped"
     strip --strip-all "$stripped"
     local size

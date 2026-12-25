@@ -2094,7 +2094,7 @@ fn repay_tallies(corpus: &Corpus) -> Result<Tallies, String> {
     let tally = Tally {
         held: waiting(&repay).into_iter().map(|key| (key, 1)).collect(),
         repair: "move the holder to the layer that owns its fact, and list it nowhere".to_string(),
-        summed: false,
+        ..Tally::default()
     };
     Ok(Tallies::from([("waiting in repay".to_string(), tally)]))
 }
