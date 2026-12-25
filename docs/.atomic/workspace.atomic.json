@@ -14059,6 +14059,49 @@
         "That the declaration hands its history the number of the next face is held by no test of the tip: a second thread is needed to change a face within a callback, and a test module of the simulated world starts none",
         "A token a face that stood already declares while the history is handed is told as news and may be read by the walk as well, as before"
       ]
+    },
+    "Round 7405": {
+      "decision_summary": "The forms a change has to compile in are asked by the cfgs each form sets, and a build script with build dependencies says its cfgs again. The session core's script took one on 2026-12-17, was unread from then on, and every condition on a cfg it sets was answered by no form for eight days: a landing that broke a leg of the table was asked for eight forms and not for that one.",
+      "changes_bullets": [
+        "Such a script is compiled by rustc without its build dependencies, with the cfg wz_script_alone, under whose absence it holds what needs them; the scripts of the session core, the pico C ABI and its additional library, the tokio runtime and lwip-sys do.",
+        "A script that states a cfg only there is refused, and one that states nothing of a form is not compiled.",
+        "Every form that may answer a condition still unknown is asked for, after the others.",
+        "The selftest of leg_forms.py holds every script of the tree that states a cfg, or a word another script reads, to being read."
+      ],
+      "verification_bullets": [
+        "leg_forms.py --selftest passes, with arms for a script that keeps its dependency apart, one that hides a cfg there, one that states nothing, one that reads its manifest or a dependency's word, and the forms asked for what is unknown.",
+        "The landing that broke a leg asks for 14 forms where it asked for 8, 0 conditions are unknown where 196 were, and the leg it broke is the seventh; three other landings of the day leave 0 unknown where 7, 44 and 109 were.",
+        "Clippy of wz-session-core, wz-capi-pico, wz-capi-pico-ext and lwip-sys passes in the default form. That of wz-runtime-tokio ends at an unused argument of the session core that stands on main.",
+        "Static gates pass: 14 under scripts/lib and four checks of tools/wz-verify; the door's own check of the commit on main ends 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The build script of the demo refuses the features a form is read with, so its cfgs are unread; no condition asked of the landings measured stood on one."
+      ]
+    },
+    "Round 7406": {
+      "decision_summary": "Twelve tests of the session core stand only in a build that leaves something out: no shared half, no answer to an Interest, no Request read, no Err written, no allocator. No leg made such a build, so none of them had ever run. Four legs now make them, since what the tests leave out differs too much for one: an Interest answered or not, a Query built or crossed, a Push read or not, an allocator or none. Three of the four run a form of the crate no run had made, and their first runs found eight tests that asked for a feature they did not name and, once main was merged, one function of the product that did not compile there. All twelve pass.",
+      "changes_bullets": [
+        "scripts/lib/nondefault_test_legs.toml: four legs of wz-session-core, two of them the whole crate",
+        "wz-session-core: eight tests name the feature they read with, a wildcard of the key or the reader of a Request; the arm no variant reaches is left out where only a Query is crossed",
+        "wz-session-core, src/session_actions.rs: promise_push compiles in a build with neither the egress gate nor the fragmentation",
+        "scripts/verify-codegen.sh: a row that failed prints the generator's refusal whole, or the first 40 lines of the difference, a word a line"
+      ],
+      "verification_bullets": [
+        "The four legs, on the final session core but for the last commit in three of them: 3732, 2945, 18 and 6 passed, 0 failed; the twelve tests are among them by name",
+        "Before the repairs: 7 of 3736 failed in the first form, all tests that named no feature, and the second did not compile",
+        "clippy of wz-session-core, all targets, 0: the first leg's form and the default on the final tree; every feature one commit earlier; the second leg's form one merge of main earlier",
+        "The function that prints the difference was run by itself on two files that differ in one line",
+        "Not run: verify-codegen.sh itself, and the gate that takes the legs"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None"
+      ]
     }
   },
   "inventory_entries": {
