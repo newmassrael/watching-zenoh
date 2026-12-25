@@ -1140,7 +1140,7 @@ zenoh-config:*:3f76efba 16 zenoh-config:dac40cc8
 zenoh-config:dac40cc8 8
 zenoh-ext:*:2aa40a21 50 zenoh-ext:51336d79
 zenoh-ext:*:3f76efba 52 zenoh-ext:61c650bf
-zenoh-ext:advanced_publisher::tests::link_gates:::140143c2 74 zenoh-ext:a5690a34
+zenoh-ext:link_gates:::140143c2 74 zenoh-ext:a5690a34
 zenoh-ext:serialization::tests:::7a87c73a 68 zenoh-ext:c1102adb
 zenoh-keyexpr:*:43253f51 3 zenoh-keyexpr:f24022ae
 zenoh-keyexpr:*:9baf38c1 7 zenoh-keyexpr:81d405e4

@@ -18,7 +18,7 @@
 // and of the behaviour it documents; none of them is upstream's.
 
 //! The tests of this crate whose subject is the host itself, as one executable: the runtime its
-//! tasks run on. Each waits for what the entity tells, through `wz_host_test_support::stall::until`
+//! tasks run on, and a session of the engine no simulated world holds. Each waits for what the entity tells, through `wz_host_test_support::stall::until`
 //! alone, and judges no time. A test of a file is `files::<name>::<test>`.
 
 #![cfg(feature = "unstable")]

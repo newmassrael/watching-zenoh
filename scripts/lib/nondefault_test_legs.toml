@@ -10990,10 +10990,10 @@
 "zenoh-ext:*:3f76efba unstable" = ""
 
 # The Rust API's gate of each link an advanced publisher's puts go on (`link-history-gate`): the
-# wait's reading, the words of its refusals, and the declaration on a session of the tokio engine,
-# which keeps no gate.
-"zenoh-ext:advanced_publisher::tests::link_gates:::140143c2" = "zenoh-ext|hook|advanced_publisher::tests::link_gates::|"
-"zenoh-ext:advanced_publisher::tests::link_gates:::140143c2 link-history-gate" = ""
+# wait's reading and the words of its refusals, and, in the system layer, the declaration on a session
+# of the tokio engine, which keeps no gate.
+"zenoh-ext:link_gates:::140143c2" = "zenoh-ext|hook|link_gates::|"
+"zenoh-ext:link_gates:::140143c2 link-history-gate" = ""
 
 # zenoh-ext's serializer held to the process's quota (`serialize-quota`, wz's own door beside
 # upstream's `serialize`): a value past it refused whole by `try_serialize`, and `serialize`
