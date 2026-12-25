@@ -6,16 +6,15 @@ ONE definition for the gates that ask what a build pulls.
 
 ## Why this exists
 
-This repository has two cargo workspaces, not one: `crates/` (the wz stack) and
-`xtask/` (the codegen driver, kept out of the first on purpose so that a plain
-build of the wz stack needs no libxml2). Every gate that read `cargo metadata`
-read `crates/` alone, and that was exact for as long as the codegen toolchain
-sat inside `crates/`'s own closure, because the forge runtime's build script
-pulled it there.
+This repository builds packages of three cargo workspaces, not one: `crates/`
+(the wz stack), `xtask/` (the codegen driver) and SCE's own, of which
+`scripts/build-sce.sh` builds the generator `sce-build` and nothing else. Every
+gate that read `cargo metadata` read `crates/` alone, and that was exact for as
+long as the codegen toolchain sat inside `crates/`'s own closure, because the
+forge runtime's build script pulled it there.
 
 The SCE pin of R3009 took the toolchain out of that build script. `libxml` and
-`sce-build` then left the `crates/` graph and live only in the `xtask/` graph,
-and three gates changed behaviour without a line of theirs changing:
+`sce-build` then left the `crates/` graph and live only in SCE's, and three gates changed behaviour without a line of theirs changing:
 
 * `apt_package_census.py`'s shortfall arm found no build script probing
   pkg-config and reported an EMPTY population;
@@ -51,12 +50,28 @@ import cargo_activation  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# name -> manifest. The ONE place the list is written.
+# name -> manifest. The ONE place the list is written, `cargo_workspaces.rs` its port.
 MANIFESTS: dict[str, Path] = {
     # The wz stack: its packages are under `crates/`, its manifest is the root's.
     "crates": ROOT / "Cargo.toml",
     "xtask": ROOT / "xtask" / "Cargo.toml",
+    "sce": ROOT / "vendor" / "sce" / "Cargo.toml",
 }
+
+# A workspace this repository builds ONE package of: its other members, and what only they reach,
+# are no build of this repository.
+BUILT_PACKAGE: dict[str, str] = {
+    "sce": "sce-build",  # scripts/build-sce.sh
+}
+
+
+def built_part(meta: dict, package: str) -> dict:
+    """`meta` with `package` as its one member, which is where `cargo_activation` starts."""
+    members = set(meta["workspace_members"])
+    kept = [p["id"] for p in meta["packages"] if p["id"] in members and p["name"] == package]
+    if not kept:
+        raise RuntimeError(f"no member of the workspace is `{package}`, the package built from it")
+    return {**meta, "workspace_members": kept}
 
 
 @functools.lru_cache(maxsize=None)
@@ -78,7 +93,8 @@ def metadata(name: str) -> dict:
             f"`cargo metadata` failed for the `{name}` workspace "
             f"(rc={proc.returncode}): {proc.stderr[:400]}"
         )
-    return json.loads(proc.stdout)
+    meta = json.loads(proc.stdout)
+    return built_part(meta, BUILT_PACKAGE[name]) if name in BUILT_PACKAGE else meta
 
 
 def merged_active() -> dict:
@@ -103,34 +119,48 @@ def merged_active() -> dict:
 
 def selftest() -> int:
     """Every declared workspace resolves, and the merge sees what only one of
-    them carries: `xtask` as a member, and a package present in `xtask` and
-    absent from `crates`."""
+    them carries: `xtask` as a member, and a package present in SCE's graph and
+    absent from `crates`. Of SCE's workspace it sees the generator's part alone."""
     names = {n: {p["name"] for p in metadata(n)["packages"]} for n in MANIFESTS}
     merged = merged_active()
     merged_names = {p["name"] for p in merged["packages"]}
     member_names = {
         p["name"] for p in merged["packages"] if p["id"] in set(merged["workspace_members"])
     }
-    only_xtask = names["xtask"] - names["crates"]
-    if not only_xtask:
-        print(
-            "cargo-workspaces: SELFTEST FAIL -- the `xtask` workspace carries no "
-            "package `crates` lacks, so the merge would be indistinguishable from "
-            "reading `crates` alone and this module would prove nothing"
+    only_sce = (names["sce"] - names["crates"]) & merged_names
+    failures: list[str] = []
+    if not only_sce:
+        failures.append(
+            "no package only the `sce` workspace carries survived the merge's activation cut, so "
+            "the merge would be indistinguishable from reading `crates` alone"
         )
-        return 1
     if "xtask" not in member_names:
-        print("cargo-workspaces: SELFTEST FAIL -- the merge lost `xtask` as a member")
-        return 1
-    if not (only_xtask & merged_names):
-        print(
-            "cargo-workspaces: SELFTEST FAIL -- no package only `xtask` carries "
-            "survived the merge's activation cut"
-        )
+        failures.append("the merge lost `xtask` as a member")
+    # Hand-written: which package of SCE's workspace a build of this repository makes.
+    of_sce = {n for n in member_names if n.startswith("sce-")}
+    if of_sce != {"sce-build"}:
+        failures.append(f"the members taken from SCE's workspace are {sorted(of_sce)}")
+
+    whole = {
+        "packages": [{"id": i, "name": i.split(" ")[0]} for i in ("gen 1", "other 1", "dep 1")],
+        "workspace_members": ["gen 1", "other 1"],
+    }
+    if built_part(whole, "gen")["workspace_members"] != ["gen 1"]:
+        failures.append("a workspace cut to one package kept another member")
+    for absent in ("gone", "dep"):
+        try:
+            built_part(whole, absent)
+            failures.append(f"`{absent}`, no member, was taken as the package built")
+        except RuntimeError as refusal:
+            if f"`{absent}`" not in str(refusal):
+                failures.append(f"the refusal does not name `{absent}`: {refusal}")
+    for what in failures:
+        print(f"cargo-workspaces: SELFTEST FAIL -- {what}")
+    if failures:
         return 1
     print(
         f"cargo-workspaces: selftest OK -- {len(MANIFESTS)} workspace(s), "
-        f"{len(only_xtask)} package(s) only `xtask` carries, all reachable "
+        f"{len(only_sce)} package(s) only the generator's build carries, all reachable "
         f"through the merged document"
     )
     return 0

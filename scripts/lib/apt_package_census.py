@@ -91,12 +91,12 @@ demand. Today that derivation yields exactly one, `libxml-2.0`, wanted by the
 R3009 — the graph is TWO graphs. The SCE pin that added the chain-membership
 predicate also took `sce-build` out of `sce-forge-runtime`'s build
 dependencies, so `libxml` left the `crates` workspace entirely and survives
-only in `xtask`, the codegen driver, which is a separate cargo workspace. An
+only in the generator `sce-build`, a package of SCE's own workspace. An
 arm that read `Cargo.toml` alone would have found no build script that
 probes anything and reported an EMPTY population, which is how it first read
 the pin; the derivation now reads every workspace this repository builds
-(`GRAPHS`), and a job reaches the probing crate by running `xtask`, not by
-`--workspace`.
+(`GRAPHS`), and a job reaches the probing crate by building the generator
+(`scripts/build-sce.sh`), not by `--workspace`.
 
 THE EXCESS HALF OF THE SAME DERIVATION. `libxml2-dev` used to be on every job
 because every job compiled `libxml`. It is now needed exactly where a job
@@ -243,9 +243,9 @@ _add("valgrind", "Layers C1st and C1sp build the GNU/Linux C library a package h
 # HANDOFF). SCE has since dropped the build script's toolchain, and the
 # handoff is paid. What still consumes bindgen:
 # `librocksdb-sys` (the storage engine under `wz-runtime-tokio`), `lwip-sys`,
-# and, in the `xtask` workspace only, `libxml`. Measured with
+# and, in SCE's workspace only, `libxml`. Measured with
 # `cargo tree -e normal,build -i bindgen@<version> --workspace --all-features`
-# on each of the two `crates` versions and on `xtask`.
+# on each of the two `crates` versions and on SCE's.
 #
 # Item 861 -- WHO NEEDS IT, measured. The consumers are four crates in the
 # `crates` workspace (`librocksdb-sys`, `lwip-sys`, `zenoh-pico-sys`,
@@ -807,23 +807,17 @@ _add("pkg-config", "kept on every job per R311y865 (see the row above); pico's M
 # R3009 -- this row used to list every job in the file, because every job
 # compiled that crate through the forge runtime's build script. The SCE pin of
 # that round dropped the XML toolchain from that build script, so `libxml` is in
-# the `xtask` workspace only, and the row names the one job that RUNS `xtask`
-# (Layer B2 builds it for the regen-diff gate). It is one job because that is
-# what the derivation finds, not because the list was cut: the SHORTFALL arm
+# the generator `sce-build` only, and the row names the jobs that build it. They
+# are what the derivation finds: the SHORTFALL arm
 # demands the package wherever a job reaches the probe and the EXCESS arm reds
 # wherever a job installs it without reaching it, so this row is checked from
-# both sides and a second job joins it the day it starts running `xtask`.
+# both sides and a job joins it the day it starts building the generator.
 _add(
     "libxml2-dev",
     "libxml's build script probes pkg-config for `libxml-2.0`, and `libxml` is "
-    "reached only through `sce-build`, which only the `xtask` codegen driver "
-    "depends on. DERIVED by the SHORTFALL and EXCESS arms.",
-    # R3016 -- Layer B2 moved to `codegen-verify`, and with it the `xtask` build
-    # this row exists for: the one job is now that one.
-    # 2026-11-14 -- `gate-provenance` builds a member of the `xtask` workspace
-    # too (the SHORTFALL arm found it once that job's packages moved into their
-    # own list), so it joins the row by the rule above.
-    ["codegen-verify", "gate-provenance"],
+    "reached only through `sce-build`, the generator that "
+    "`scripts/build-sce.sh` builds. DERIVED by the SHORTFALL and EXCESS arms.",
+    ["codegen-verify", "cross-mcu", "formal-models", "gate-provenance"],
 )
 _add(
     "protobuf-compiler",
@@ -1417,9 +1411,9 @@ PKG_CONFIG_TOOL = "pkg-config"
 
 #
 # R3009 -- EVERY workspace this repository builds, not only `crates`. The
-# codegen driver `xtask` is a workspace of its own (its `sce-build` dependency
-# links libxml2, and keeping it out of `crates` is what lets a plain build of
-# the wz stack need no libxml2), so a derivation that read `Cargo.toml`
+# generator `sce-build` is a package of SCE's workspace (it links libxml2, and
+# keeping it out of `crates` is what lets a plain build of the wz stack need no
+# libxml2), so a derivation that read `Cargo.toml`
 # alone saw the SCE pin remove the one probing crate from its graph and then
 # saw nothing at all. `cargo_workspaces` is where the list is written.
 GRAPHS = cargo_workspaces.MANIFESTS
@@ -1724,7 +1718,7 @@ DERIVED_NATIVE: frozenset[str] = frozenset(MODULE_APT.values())
 
 
 # How a job reaches a workspace that is not `crates`: by cargo-building it by
-# manifest path. A bare mention is NOT reach -- the gates this census runs
+# manifest path, or through the one script that builds it. A bare mention is NOT reach -- the gates this census runs
 # quote `xtask` in their own docstrings, so a substring test made the job that
 # hosts them look like it ran the codegen driver, which is a false "needed" and
 # would have hidden the excess it exists to find. The `crates` workspace keeps
@@ -1735,6 +1729,13 @@ GRAPH_INVOCATION: dict[str, re.Pattern[str]] = {
         r"cargo\s+(?:run|build|test|check|clippy)\b[^\n]*"
         r"--manifest-path\s+xtask/Cargo\.toml"
     ),
+    # Only `scripts/build-sce.sh` builds a package of SCE's workspace, and
+    # `sce_codegen_ensure` is the door that runs it. A CALL begins its line: the
+    # library that defines the door is sourced by lanes that never ask for the
+    # generator, and its definition and its own call of the script do not.
+    "sce": re.compile(
+        r"^\s*(?:(?:-\s+)?run:\s*)?"
+        r"(?:sce_codegen_ensure\s+\"|bash\s+scripts/build-sce\.sh\b)", re.M),
 }
 
 
@@ -1893,7 +1894,7 @@ def excess() -> list[str]:
 # what can be checked statically: the SET of layers it runs (a lane added to the
 # job re-opens the question by name, not by count), no compiling `cargo` line in
 # the job's own steps, in those layers' shell bodies or in the shell scripts they
-# call, and no `build-sce.sh` / `xtask` reach. What the static half cannot see is
+# call, and no `build-sce.sh` reach. What the static half cannot see is
 # a PYTHON gate that spawns a compile; that is the limit, and the measure mode is
 # what a reader re-runs when a layer's gates change.
 #
@@ -1911,9 +1912,7 @@ COMPILE_VERB = re.compile(
 )
 
 # What reaches a bindgen consumer without naming a crate.
-SCE_OR_XTASK_REACH = re.compile(
-    r"build-sce\.sh|sce_codegen_ensure|--manifest-path\s+xtask/Cargo\.toml"
-)
+SCE_REACH = re.compile(r"build-sce\.sh|sce_codegen_ensure")
 
 
 class BindgenFree(NamedTuple):
@@ -2034,10 +2033,10 @@ def bindgen_free_findings(
                         f"measured to compile nothing; re-measure, then drop the "
                         f"row or exempt the script with a reason."
                     )
-                if SCE_OR_XTASK_REACH.search(line):
+                if SCE_REACH.search(line):
                     findings.append(
                         f"{origin} of BINDGEN_FREE job `{job}` reaches the SCE "
-                        f"codegen build or `xtask`, whose `libxml` is a bindgen "
+                        f"codegen build, whose `libxml` is a bindgen "
                         f"consumer: `{line.strip()[:110]}`."
                     )
     return findings
@@ -2309,6 +2308,16 @@ def selftest() -> int:
     )
     if GRAPH_INVOCATION["xtask"].search(ran):
         failures.append(f"a selftest's fixture read as an xtask build: {ran!r}")
+    # A lane that sources the library defining the door is not one that asks for the generator.
+    for text, builds in [
+        ('    sce_codegen_ensure "Layer B"\n', True),
+        ("        run: bash scripts/build-sce.sh\n", True),
+        ("sce_codegen_ensure() {\n", False),
+        ("    if ! (set -o pipefail; bash scripts/build-sce.sh 2>&1); then\n", False),
+        ('    echo "  run: bash scripts/build-sce.sh" >&2\n', False),
+    ]:
+        if _builds_member(text, "sce", {"sce-build"}) is not builds:
+            failures.append(f"a build of the generator is read as {not builds} from {text!r}")
     if any(m in ran for m in ("wz-said", "wz-noted", "wz-echo")) or not all(
             m in ran for m in ("wz-argv", "wz-cmd")):
         failures.append(f"a Python file's members read as {ran!r}")
