@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every write on a link that joined another row's face is made under that face's send place.
+
+The rows of a face's links share the face's kernel, so a put on the face writes the joined links holding the face's place alone. Two other writers held the joined row's own place and nothing of the face's: the leg of a plan, which is how a KeepAlive the program asks for reaches each link, and the step of the program's batch window. Beside a put of another thread the two reached one batch under no lock they shared.
+
+Both now ask the door the close asks, PeerSite::face_site, and hold the place it names before the row's own. The KeepAlive a read sends by itself needed nothing: it already took the place of the face its records name. A test keeps that so.
+
+The moment of the join itself is left: a writer that took the row's own place just before the link joined goes on under it while the kernel is swapped.
+'''
+changes = '''
+- wz-capi-coop: DirectRow gains hold_face, which holds the place PeerSite::face_site names, waited for or tried; Session::write_leg and Session::step_face_windows take it before the row's own place, in the forms where a joined row and its face keep places apart (wz_joins_apart) alone
+- tests: an_asked_keep_alive_on_a_joined_link_is_written_under_the_faces_place and a_window_over_a_face_of_two_links_steps_under_the_faces_place, both red before; a_joined_links_keep_alive_waits_for_the_place_of_its_face, green before, which holds the read's own path
+- the scouted test of two bands runs by read tasks alone, whose close hung before the close was fixed
+- the tap the close test reads is built only where that test is
+'''
+verification = '''
+- red before the fix, with face-send-places and threads: the window and the asked KeepAlive failed at the lockset check on BatchTx, 21 passed and 2 failed
+- on e86f9b7a729, tests::multilink_join:: with face-send-places: 33 passed; in the send-lock form without default features: 21 passed; tests::scout_autoconnect::: 3 passed
+- on e86f9b7a729, two forms the change's list prints, clippy with all targets: the scout_autoconnect leg and the send-lock leg 490f18f0, exit 0 each
+- wz-capi-coop clippy with every feature: exit 0 before the last merge of main; exit 101 on e86f9b7a729 at engine/owners.rs:445 and 472, which main brought (b5972196534) and another item repairs
+- sizes against d142c04542: nostd, api and pdef +0 flash and +0 RAM
+- 18 static and ported gates: exit 0; the door's preflight onto main 77fe51915eae: exit 0
+- not run: whole suites; anything on Windows; the size of the shipped library
+'''
+carry = '''
+- the join of a link swaps its row's kernel without holding the row's own place, so a writer inside that place then goes on over the swap (DirectIo::join_held_face); found by reading, not shown by a test
+- the program's hold of every link's transmit (Session::keep_transmit) tries a joined row's place before the face's where that row comes first, against the order the writers take them in; it is bounded by its own wait and can answer busy, found by reading
+'''

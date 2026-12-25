@@ -5912,6 +5912,9 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     #[cfg(wz_face_joins)]
     fn kernel_row(&self) -> &Self;
 
+    #[cfg(all(wz_joins_apart, any(wz_plans, wz_face_places, wz_send_lock)))]
+    fn hold_face(&self, waits: bool) -> Lend<DirectPlacing<'_, L, C, Abi>>;
+
     #[cfg(wz_face_joins)]
     fn joined(&self) -> bool;
 
@@ -6205,6 +6208,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         // SAFETY: a row named here lies in the table for the engine's life
         // (`DirectFace::init_at`).
         unsafe { joined.as_ref() }.unwrap_or(self)
+    }
+
+    /// The send place of the face this row's link joined (`PeerSite::face_site`), held for a write
+    /// on the link the caller then makes through the row's own place, the one order the two are
+    /// taken in: waited for where `waits`, else tried, [`Lend::Held`] while another holder has it.
+    /// [`Lend::Empty`] for a link its own place alone keeps.
+    #[cfg(all(wz_joins_apart, any(wz_plans, wz_face_places, wz_send_lock)))]
+    fn hold_face(&self, waits: bool) -> Lend<DirectPlacing<'_, L, C, Abi>> {
+        match <super::FaceRec<C, L, Abi> as PeerSite>::face_site(self) {
+            None => Lend::Empty,
+            Some(face) if waits => Lend::Lent(face.hold_for_placing()),
+            Some(face) => face.try_hold_for_placing().map_or(Lend::Held, Lend::Lent),
+        }
     }
 
     /// Whether this row's link joined the face of another row.
@@ -18076,8 +18092,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Write the leg `legs` hold for `face`, the face at place `at`, under its send place, by the
     /// pass `pass` (`Self::write_leg_on`): the place tried, or waited for only that face's sender
-    /// where `wait`. What it came to: a leg its link had no room for steps aside and is written by
-    /// the next pass.
+    /// where `wait`. A row whose link joined another row's face is written with that face's place
+    /// held as well (`DirectFace::hold_face`). What it came to: a leg its link had no room for steps
+    /// aside and is written by the next pass.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_leg(
@@ -18089,6 +18106,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass: PlanPass<'_>,
         wait: bool,
     ) -> LegWrite {
+        #[cfg(wz_joins_apart)]
+        let joined_to = face.hold_face(wait);
+        #[cfg(wz_joins_apart)]
+        if matches!(joined_to, Lend::Held) {
+            return LegWrite::Held;
+        }
         let held = if wait {
             #[cfg(test)]
             self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
@@ -18104,6 +18127,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let tx = send.as_mut().and_then(|send| send.tx());
         let stopped = self.write_leg_on(face, at, legs, tx.as_deref(), own, pass);
         drop(send);
+        #[cfg(wz_joins_apart)]
+        drop(joined_to);
         // A plan's leg written, or one that stepped aside for want of room, passed the face's turn
         // on; an answer's holds no turn.
         if legs.slot().is_some() {
@@ -18544,7 +18569,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Step the batch window of each face's link (`batch_link`) under a hold of that face's send
     /// place alone, with nothing of the session's lock taken, as zenoh-pico's batch steps each
     /// peer's transport under its transmit lock alone: the rows a read walks
-    /// (`PumpRows::walked_at`), each face's link whose session is established now. A group's row
+    /// (`PumpRows::walked_at`), each face's link whose session is established now, a link that joined
+    /// another row's face with that face's place held as well (`DirectFace::hold_face`). A group's row
     /// is the groups' step's (`Self::on_group_rows`). Where `owes` is asked, the same hold has
     /// the link write what it owes its stack (`LentLink::write_owed_now`), and `owes` keeps
     /// whether a stack failed that write and which link, the first, still owes once its hold told it.
@@ -18563,6 +18589,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+            #[cfg(wz_joins_apart)]
+            let _joined_to = face.hold_face(true);
             let site = &face.site;
             let stepped = site.lend(|parts| {
                 #[cfg(wz_runtime_link_owes)]
