@@ -37,7 +37,7 @@
 //! a C header or a document states (no Rust item), a pair of copies in one file (a `cfg` that
 //! chooses between them), and every constant a function body declares under another name.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use wz_corpus::argparse::Cli;
 use wz_corpus::shapes::{Container, Value};
@@ -145,10 +145,27 @@ pub(crate) fn groups(data: &[Datum], codes: &[Codes], keep: &dyn Fn(&[bool]) -> 
     // 2. Table mirrors: enums, and the constants of a module, that state one list of codes; each
     // set of lists joined by agreement is one item, so a list stated n times is one item of n
     // places and not n * (n - 1) / 2 pairs.
-    let mut scopes: BTreeMap<&str, Vec<&Datum>> = BTreeMap::new();
+    // Every constant by its value and each end of its name a variant could be, the whole name left
+    // out: the constants of a module name what they count before the code.
+    let mut ends: HashMap<(String, i128), Vec<&Datum>> = HashMap::new();
     for datum in data {
-        if matches!(datum.value, Value::Int(_)) {
-            scopes.entry(datum.scope.as_str()).or_default().push(datum);
+        if let Value::Int(value) = datum.value {
+            let words = ssot::words(&datum.place.name);
+            for from in 1..words.len() {
+                let end = (words[from..].join("_"), value);
+                ends.entry(end).or_default().push(datum);
+            }
+        }
+    }
+    // Every enum by each code it states.
+    let mut stating: HashMap<(&str, i128), Vec<usize>> = HashMap::new();
+    for (index, table) in codes.iter().enumerate() {
+        if table.entries.len() < 3 {
+            continue;
+        }
+        for (name, value) in &table.entries {
+            let of = stating.entry((name.as_str(), *value)).or_default();
+            of.push(index);
         }
     }
     // Each list: its key, its place, its bytes, whether it is generated; enums first, by index.
@@ -169,40 +186,32 @@ pub(crate) fn groups(data: &[Datum], codes: &[Codes], keep: &dyn Fn(&[bool]) -> 
         if table.entries.len() < 3 {
             continue;
         }
-        for (other_index, other) in codes.iter().enumerate().skip(index + 1) {
-            if other.place.path == table.place.path || other.entries.len() < 3 {
-                continue;
+        let mut agreeing: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut scopes: BTreeMap<&str, Vec<&Datum>> = BTreeMap::new();
+        for (name, value) in &table.entries {
+            for &other in &stating[&(name.as_str(), *value)] {
+                if other > index && codes[other].place.path != table.place.path {
+                    *agreeing.entry(other).or_default() += 1;
+                }
             }
-            let agree = table
-                .entries
-                .iter()
-                .filter(|(name, value)| other.entries.get(*name) == Some(value))
-                .count();
-            let smaller = table.entries.len().min(other.entries.len());
-            if agree >= 3 && agree * 5 >= smaller * 4 {
-                edges.push((index, other_index, agree));
+            // The first constant of each scope that names the variant.
+            let mut named: BTreeMap<&str, &Datum> = BTreeMap::new();
+            for datum in ends.get(&(name.clone(), *value)).into_iter().flatten() {
+                if datum.place.path != table.place.path {
+                    named.entry(&datum.scope).or_insert(datum);
+                }
+            }
+            for (scope, datum) in named {
+                scopes.entry(scope).or_default().push(datum);
             }
         }
-        for (scope, consts) in &scopes {
-            if consts.iter().any(|d| d.place.path == table.place.path) {
-                continue;
+        for (other, agree) in agreeing {
+            let smaller = table.entries.len().min(codes[other].entries.len());
+            if agree >= 3 && agree * 5 >= smaller * 4 {
+                edges.push((index, other, agree));
             }
-            let matched: Vec<&Datum> = table
-                .entries
-                .iter()
-                .filter_map(|(name, value)| {
-                    let variant: Vec<&str> = name.split('_').collect();
-                    consts.iter().copied().find(|datum| {
-                        let words = ssot::words(&datum.place.name);
-                        words.len() > variant.len()
-                            && words[words.len() - variant.len()..]
-                                .iter()
-                                .zip(&variant)
-                                .all(|(a, b)| a == b)
-                            && datum.value == Value::Int(*value)
-                    })
-                })
-                .collect();
+        }
+        for (scope, matched) in scopes {
             if matched.len() >= 3 && matched.len() * 5 >= table.entries.len() * 4 {
                 let prefix = common_prefix(matched.iter().map(|d| d.place.name.as_str()));
                 let key = format!("{}#{prefix}", scope_path(scope));
