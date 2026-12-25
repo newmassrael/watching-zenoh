@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The push of the pico string array is one body, called and not copied into each caller. Four images shrink by 120 to 140 bytes and no RAM moves.
+'''
+changes = '''
+- wz-capi-pico string_array.rs: the push is kept out of line
+'''
+verification = '''
+- size verdict against the merge base: nostd -120, pdef -120, api -120, ship -140, RAM +0 in all four
+- clippy of wz-capi-pico, all targets, warnings denied: exit 0
+- the string array's tests, 15 of 15
+- the door's judgement of the tip: exit 0
+- not run: the whole suite of wz-capi-pico
+'''
+carry = '''
+- none
+'''
