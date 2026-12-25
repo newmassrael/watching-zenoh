@@ -1107,7 +1107,7 @@ fn counted(session: &Driven, steps: usize) -> ([usize; 3], u32) {
 /// row, whether the session dialled or listens, and reports the due a report read off every row
 /// reports. The one that reads what was brought between two such steps gathers none either, and
 /// hands it out. The CONTROLs are the rows that step walks and a due that is neither now nor never.
-/// Turned red by a step that gathers its wait to find nothing (`Session::step_asks` left out, or
+/// Turned red by a step that gathers its wait to find nothing (`Session::links_tell` left out, or
 /// answering `Asked::Untold`), by one that reads no mark of its links, whose sample never comes, and
 /// by one that leaves a due of the rows out of what it reports.
 #[test]
@@ -1324,9 +1324,12 @@ fn a_short_step_finds_what_came_since_the_last() {
             Some(&sample),
             "CONTROL: the step hands it out"
         );
+        // A link whose stack may keep a timer rests by no word of its row, so the step after its
+        // turn looks.
+        let looks = usize::from(cfg!(wz_runtime_link_steps));
         assert_eq!(
             short(&world.subject, STEPS),
-            [STEPS, 0],
+            [STEPS - looks, looks],
             "the steps after sample {sample}"
         );
     }
@@ -1491,7 +1494,7 @@ fn sessions_read(session: &Driven) -> usize {
 /// before or after, and with nothing read of its session, until a link comes: the next look names
 /// it too, and its samples are handed out the same. The CONTROLs are the samples, and the sessions
 /// the later link's handshake had read. Turned red by a step that looks again before its turn or
-/// after it (`Session::turn_marked`), by bits kept past a wait gathered anew
+/// after it (`Session::pump_wait`), by bits kept past a wait gathered anew
 /// (`SessionWaits::MARKED` in `Session::seat_wait`), by a look that names no later link, and by a
 /// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`). A build
 /// whose stacks keep a timer of their own asks each link at every look, as no row tells of one that
@@ -1550,10 +1553,42 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     }
 }
 
+/// A step whose own look finds a link holding input hands it out and leaves its look to the steps
+/// after it: one wait gathered in all, the steps after it end at their door, and the next sample is
+/// handed out by its link's mark, the other link's row not reached. The CONTROLs are the look and
+/// the samples. Turned red by a step that looks again once its rows were turned, by one that leaves
+/// nothing (`Session::leaves_look`), and by a turn by the marks that walks every row
+/// (`Session::pump`).
+#[cfg(all(feature = "push", not(wz_runtime_link_steps)))]
+#[test]
+fn a_step_that_looked_leaves_its_look_past_its_turn() {
+    let world = World::new(2, client_config().limits, SessionPolicy::defaults(), true);
+    let heard = world.subscribed();
+    let _ = short(&world.subject, 2);
+    world.subject.engine.tell_input_held(false);
+    let before = turned_or_asked(&world.subject);
+    world.peers[0].put(&[1]);
+    let (came, next_ms) = counted(&world.subject, 1);
+    assert_eq!(heard.lock().unwrap().last(), Some(&1), "CONTROL: the look");
+    assert_eq!(came[0], 1, "one wait gathered");
+    assert_ne!(next_ms, 0, "nothing is left due at once");
+    assert_eq!(
+        turned_or_asked(&world.subject),
+        [before[0], before[1] + 1],
+        "CONTROL: the step looked"
+    );
+    assert_eq!(short(&world.subject, 5), [5, 0], "after the look");
+    world.peers[1].put(&[2]);
+    let (came, _) = counted(&world.subject, 1);
+    assert_eq!(heard.lock().unwrap().last(), Some(&2), "CONTROL: the mark");
+    assert_eq!((came[0], came[2]), (0, 1), "no wait, and the one row");
+    assert_eq!(turned_or_asked(&world.subject)[0], before[0] + 1);
+}
+
 /// A step whose door found a link marked and a connection waiting on its port beside it looks for
 /// itself, hands the sample out, and the connection is taken after it. The CONTROL is the step
 /// with the link alone marked. Turned red by a read that turns the marked rows and leaves a port's
-/// mark to nobody (`ReaderOwn::others` in `Session::turn_marked`).
+/// mark to nobody (`Session::links_tell`).
 #[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
@@ -1591,7 +1626,7 @@ fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
 /// A step whose door found a link marked, and which sits only once another step read that link's
 /// end, looks for itself: no row is turned by the old marks, and the steps after it end at the door.
 /// The CONTROL is the same step with nothing between. Turned red by a read that turns rows by what
-/// its door read before another sat (`Session::turn_marked`).
+/// its door read before another sat (`Session::pump_wait`).
 #[cfg(all(
     feature = "query",
     feature = "queryable",
@@ -1705,7 +1740,7 @@ fn a_short_step_ends_at_a_life_made_due_beside_the_seat() {
 /// A due that came is served by the step that finds it come, and no step before it walks a row:
 /// steps made a millisecond short of the reported due do nothing, and the one past it turns the
 /// rows. The CONTROL is the due the next report gives, which is later again. Turned red by a step
-/// that asks its links' marks alone (`Session::step_asks` without the rows' dues).
+/// that asks its links' marks alone (`Session::links_tell` without the rows' dues).
 #[test]
 fn a_step_serves_a_due_once_it_came_and_walks_no_row_before() {
     let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
@@ -1906,7 +1941,7 @@ mod two_stacks {
     /// not ask again what the stack cannot tell, whether it dialled or listens, with one link and
     /// with several. The CONTROL is the put each peer sends after, which the listener's steps read
     /// off its socket and hand out. Turned red by a stack that cannot tell read as one that holds
-    /// input (`LinkHolds::Untold` read as `LinkHolds::Something` in `Session::step_asks`), whose
+    /// input (`LinkHolds::Untold` read as `LinkHolds::Something` in `Session::links_tell`), whose
     /// every step reads every socket, by a session that asks at each step (`ReaderOwn::untold`),
     /// and by a look that leaves the report to read the rows' dues again (`StepRead::left_us`).
     #[test]
@@ -1985,7 +2020,7 @@ mod two_stacks {
     /// Every session that dials a listener at the same time becomes a face of it, up to as many as
     /// it holds, whether it takes one handshake at once, some or all of them, with the clock
     /// standing still and with time passing between the steps. Turned red by a step that answers
-    /// it has nothing to do while a connection waits on its port (`Session::step_asks`).
+    /// it has nothing to do while a connection waits on its port (`Session::links_tell`).
     #[test]
     fn as_many_as_a_listener_holds_attach_when_they_dial_at_once() {
         for faces in [2_u8, 9, 10] {

@@ -4182,11 +4182,12 @@ pub(crate) struct Takes {
     /// The waits a pass of the pump gathered under the session's lock (`direct`,
     /// `Session::seat_wait`).
     pub(crate) pass_gathers: core::sync::atomic::AtomicUsize,
-    /// The steps that asked their links' stack what it holds (`direct`, `Session::step_asks`).
+    /// The steps that asked their links' stack what it holds once they gathered a wait
+    /// (`direct`, `Session::links_tell`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) links_asked: core::sync::atomic::AtomicUsize,
     /// The steps that turned the rows their door found marked, with no look of their own
-    /// (`direct`, `Session::turn_marked`).
+    /// (`direct`, `Session::pump_wait`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) marked_turns: core::sync::atomic::AtomicUsize,
     /// How many steps ended with nothing asked of the rows, the last look still standing
@@ -4483,7 +4484,7 @@ pub(crate) type AfterBringUp = crate::engine::once_call::OnceCall<Box<dyn FnOnce
 impl Takes {
     /// Whether a test has the next read's gather of its wait do something of the test's
     /// (`Self::input_held`, `Self::moves_at_waits`): a step then gathers it
-    /// (`direct::Session::step_asks`).
+    /// (`direct::Session::links_tell`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) fn hooks_a_wait(&self) -> bool {
         use core::sync::atomic::Ordering;

@@ -2090,7 +2090,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the router's wake rang since its last turn: what the session's own entry is read
-    /// as owed by besides its due (`direct::Session::session_came`), since a ring from another
+    /// as owed by besides its due (`direct::Session::session_due_us`), since a ring from another
     /// thread writes no due of the session's.
     pub(super) fn router_rang(&self) -> bool {
         self.router
