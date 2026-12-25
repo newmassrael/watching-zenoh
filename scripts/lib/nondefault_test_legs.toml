@@ -1534,6 +1534,13 @@
 "wz-capi-coop:link_sets:::232a6708 listen" = ""
 "wz-capi-coop:link_sets:::232a6708 query" = ""
 "wz-capi-coop:link_sets:::232a6708 queryable" = ""
+
+# An entity's set of links where a link is told a key at its first use (`keyexpr-declare-on-use`):
+# a put kept for the faces of a set, past a link outside it that was told nothing.
+"wz-capi-coop:link_sets:::303635ab" = "wz-capi-coop|hook|link_sets::|"
+"wz-capi-coop:link_sets:::303635ab keyexpr-declare-on-use" = ""
+"wz-capi-coop:link_sets:::303635ab link-sets" = ""
+"wz-capi-coop:link_sets:::303635ab listen" = ""
 "wz-capi-coop:link_sets:::81d94584" = "wz-capi-coop|hook|link_sets::|"
 "wz-capi-coop:link_sets:::81d94584 get-to-peer" = ""
 "wz-capi-coop:link_sets:::81d94584 listen" = ""
@@ -3849,6 +3856,15 @@
 "wz-capi-coop:tests::router_role::spans:::2e70d597 queryable" = ""
 "wz-capi-coop:tests::router_role::spans:::2e70d597 tracing-spans" = ""
 
+# A peer linked to two gateways of its region (`gossip`), a session and a node (`router`), whose
+# older gateway reads late of the newer: each put is heard once, and the peer's declarations wait
+# for the older one's answer (`tests::router_role::two_gateways::`).
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf" = "wz-capi-coop|hook|tests::router_role::two_gateways::|"
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf gossip" = ""
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf query" = ""
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf queryable" = ""
+"wz-capi-coop:tests::router_role::two_gateways:::5c22dbbf router" = ""
+
 # Links that run the RSA identity (`auth-pubkey`), alone and beside a password (`auth-usrpwd`).
 "wz-capi-coop:tests::rsa_identity:::adb02dca" = "wz-capi-coop|hook|tests::rsa_identity::|"
 "wz-capi-coop:tests::rsa_identity:::adb02dca auth-pubkey" = ""
@@ -3919,6 +3935,16 @@
 "wz-capi-coop:tests::session_counts:::21c3a5c7" = "wz-capi-coop|hook|tests::session_counts::|"
 "wz-capi-coop:tests::session_counts:::21c3a5c7 listen" = ""
 "wz-capi-coop:tests::session_counts:::21c3a5c7 session-counts" = ""
+
+# A shared dictionary's keys where a link is told any other key at its first use
+# (`keyexpr-declare-on-use`): a face that comes up after a put was kept is told the key before the
+# next names it.
+"wz-capi-coop:tests::shared_key_ids:::85046853" = "wz-capi-coop|hook|tests::shared_key_ids::|"
+"wz-capi-coop:tests::shared_key_ids:::85046853 keyexpr-declare-on-use" = ""
+"wz-capi-coop:tests::shared_key_ids:::85046853 listen" = ""
+"wz-capi-coop:tests::shared_key_ids:::85046853 query" = ""
+"wz-capi-coop:tests::shared_key_ids:::85046853 queryable" = ""
+"wz-capi-coop:tests::shared_key_ids:::85046853 shared-key-ids" = ""
 
 # The keys a session names by a dictionary it shares with its peers (`tests::shared_key_ids::`,
 # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the

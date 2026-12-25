@@ -340,9 +340,9 @@
             "tokio": 24,
             "coop": 24
           },
-          "run": "host-20261225T084506-27 (pc5, tree 4a2f91890e, alternating boots)",
+          "run": "host-20261225T173658-27 (pc5, tree 567794be61, alternating boots)",
           "loses": {
-            "why": "every sample arrived in the median round of both engines, so the cell ties; one of 600 did not in two of the tokio engine's 24 rounds, and in none of the cooperative one's",
+            "why": "every sample arrived in the median round of both engines, so the cell ties; seven of 14400 did not over five of the tokio engine's 24 rounds, and none was missing in the cooperative one's",
             "paid_by": "debt-engine-swap-cells-not-won"
           }
         },
@@ -354,18 +354,18 @@
             "family": "fanin-engines",
             "metric": "fanin_lat_us_p50"
           },
-          "tokio": 34941.5,
-          "coop": 5306.0,
-          "ratio": 0.1519,
+          "tokio": 22695.5,
+          "coop": 2784.5,
+          "ratio": 0.1227,
           "interval": [
-            0.1465,
-            0.1682
+            0.1146,
+            0.1494
           ],
           "boots": {
             "tokio": 24,
             "coop": 24
           },
-          "run": "host-20261225T084506-27 (pc5, tree 4a2f91890e, alternating boots)"
+          "run": "host-20261225T173658-27 (pc5, tree 567794be61, alternating boots)"
         },
         "fan-in-put-time": {
           "unit": "us",
@@ -375,19 +375,18 @@
             "family": "fanin-engines",
             "metric": "fanin_put_us_p99"
           },
-          "tokio": null,
-          "coop": null,
-          "ratio": null,
-          "interval": null,
-          "boots": null,
-          "run": null,
-          "loses": {
-            "why": "the run of the other three cells (host-20261225T084506-27, tree 4a2f91890e) read 34308.5 us against 28755, ratio 1.1931 [1.0307, 1.3426]",
-            "paid_by": "debt-engine-swap-cells-not-won"
+          "tokio": 13452.0,
+          "coop": 3712.5,
+          "ratio": 0.276,
+          "interval": [
+            0.2609,
+            0.2921
+          ],
+          "boots": {
+            "tokio": 24,
+            "coop": 24
           },
-          "unmeasured": {
-            "why": "that run's tree has no peer-told write filter (0daa67342f4), and the reading of a tree with it is not in yet"
-          }
+          "run": "host-20261225T173658-27 (pc5, tree 567794be61, alternating boots)"
         },
         "fan-in-subscriber-peak-rss": {
           "unit": "KiB",
@@ -397,18 +396,18 @@
             "family": "fanin-engines",
             "metric": "fanin_rss_kib_sub"
           },
-          "tokio": 71578.0,
-          "coop": 32928.0,
-          "ratio": 0.46,
+          "tokio": 66982.0,
+          "coop": 35336.0,
+          "ratio": 0.5275,
           "interval": [
-            0.4316,
-            0.4922
+            0.4958,
+            0.5748
           ],
           "boots": {
             "tokio": 24,
             "coop": 24
           },
-          "run": "host-20261225T084506-27 (pc5, tree 4a2f91890e, alternating boots)"
+          "run": "host-20261225T173658-27 (pc5, tree 567794be61, alternating boots)"
         }
       }
     }
