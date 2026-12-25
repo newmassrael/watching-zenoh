@@ -21,15 +21,22 @@
 # `path=<entry>` and `name=<its directory's name>` (the form a workflow step's output file
 # takes), and build nothing; append nothing when no entry would keep it. A hosted job restores
 # that entry from an earlier run's cache before it builds (.github/actions/sce-codegen).
+#
+# `--product <dir>`: make <dir>, a path from the checkout's root or an absolute one, a store that
+# holds this tree's build and nothing else: the run of bx.toml's action `sce-codegen` ("The
+# products" in that file). The machine's store is neither read nor written, and a build that cannot
+# be put there fails.
 
 set -euo pipefail
 
 ENTRY_OUT=""
+PRODUCT=""
 case "$#:${1:-}" in
     0:) ;;
     2:--entry) ENTRY_OUT="$2" ;;
+    2:--product) PRODUCT="$2" ;;
     *)
-        echo "usage: build-sce.sh [--entry <file>]" >&2
+        echo "usage: build-sce.sh [--entry <file> | --product <dir>]" >&2
         exit 2
         ;;
 esac
@@ -54,6 +61,10 @@ source "$ROOT/scripts/lib/sce-codegen-oracle.sh"
 # The library states where the checkout's binary and its stamp are, and where the store keeps a
 # copy; this script writes both and every reader asks the library which one to run, so each place
 # is written once.
+if [[ -n "$PRODUCT" ]]; then
+    [[ "$PRODUCT" == /* ]] || PRODUCT="$ROOT/$PRODUCT"
+    export WZ_ORACLE_STORE="$PRODUCT"
+fi
 BIN="$WZ_SCE_CODEGEN_BIN"
 STAMP="$WZ_SCE_CODEGEN_STAMP"
 
@@ -125,6 +136,10 @@ if [[ -n "$ENTRY" ]] && ! sce_codegen_token_is_clean "$WANT"; then
     echo "build-sce: vendor/sce has changes of its own; built for this checkout only"
     ENTRY=""
 fi
+if [[ -n "$PRODUCT" && -z "$ENTRY" ]]; then
+    echo "build-sce: no store entry names this tree's build, so there is no product to make" >&2
+    exit 1
+fi
 if [[ -n "$ENTRY_OUT" ]]; then
     if [[ -n "$ENTRY" ]]; then
         printf 'path=%s\nname=%s\n' "$ENTRY" "${ENTRY##*/}" >>"$ENTRY_OUT"
@@ -194,5 +209,12 @@ if [[ -n "$ENTRY" ]]; then
     else
         echo "build-sce: the oracle store could not be written ($ENTRY); the build is this checkout's only" >&2
     fi
+fi
+if [[ -n "$PRODUCT" ]]; then
+    if [[ "$USE" != "$ENTRY/sce-codegen" ]]; then
+        echo "build-sce: the build was not put in $PRODUCT" >&2
+        exit 1
+    fi
+    rm -f -- "$ENTRY.lock"
 fi
 report "$USE"
