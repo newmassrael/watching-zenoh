@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every door of the pico C ABI consumes what is moved to it, on each refusal. The rule was set by an earlier change; every door that takes a moved value was read against it, and these still left one with the caller: a publisher's and a querier's declaration with no handle to write (the encoding in the options), an advanced publisher's on any refusal before its session was read, and the lending door's own (the same encoding), an open for a start it does not name (each declaration's closure) and any refused open (the encoding in a publisher's options), the finish of a writer and of a serializer with no output (the value itself), and the link listeners' and the links query's with no closure or handle (the transport, which owns no memory).
+'''
+changes = '''
+- crates/wz-capi-pico door.rs: the one refusal before a kind is asked takes the encoding the row's facts place in the options
+- advanced.rs, history_storage.rs: the encoding is taken first, by one function both doors call
+- open_declared.rs: a start is judged beside the array, so its refusal lets go of the elements as every other does; a publisher let go of gives its encoding back
+- serde.rs, connectivity.rs: the value is taken before the refusal
+- zext/links.h, zext/session.h: the two contracts that said otherwise
+'''
+verification = '''
+- Five tests, one for each group, failed before the change and pass after it, with advanced-lent-storage, open-declared and link-event-cause: 132 passed, 0 failed in the seven modules touched
+- clippy, all targets, warnings denied: exit 0 for wz-capi-pico by default and with those three and link-history-gate
+- land_preflight.py --tip: rc 0
+- Not run: Layer E, the shipped forms of each platform
+'''
+carry = '''
+- An options struct whose stated size the library cannot read is not read, so what is moved inside it stays the program's; the contracts say so.
+- The zenoh-c ABI crate was not read against the rule.
+'''

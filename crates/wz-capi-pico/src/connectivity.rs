@@ -2162,6 +2162,12 @@ pub unsafe extern "C" fn z_info_links(
     options: *mut z_info_links_options_t,
 ) -> ZResult {
     guarded(|| {
+        let transport = if options.is_null() {
+            core::ptr::null_mut()
+        } else {
+            (*options).transport
+        };
+        let filter = take_filter(transport);
         if callback.is_null() {
             return Z_ERR_NULL;
         }
@@ -2170,12 +2176,7 @@ pub unsafe extern "C" fn z_info_links(
             |c| (c._this.context, c._this.call, c._this.drop),
             |c| c._this = z_owned_closure_link_t::null_value(),
         );
-        let transport = if options.is_null() {
-            core::ptr::null_mut()
-        } else {
-            (*options).transport
-        };
-        let filter = match take_filter(transport) {
+        let filter = match filter {
             Ok(filter) => filter,
             Err(()) => return Z_EINVAL,
         };
@@ -2259,6 +2260,56 @@ pub unsafe extern "C" fn z_link_events_listener_options_default(
 mod option_default_tests {
     use super::*;
     use crate::option_defaults::defaulted;
+
+    /// A transport moved in the options is consumed where the door has no closure to take or no
+    /// handle to write. Turned red by either refusal answered with the filter never read.
+    #[test]
+    fn a_door_with_no_closure_or_handle_consumes_the_transport_moved_to_it() {
+        let consumed = |door: &dyn Fn(*mut z_moved_transport_t) -> ZResult| {
+            let mut transport = z_moved_transport_t {
+                _this: z_owned_transport_t {
+                    _val: z_loaned_transport_t::null(),
+                },
+            };
+            transport._this._val.zid.id[0] = 1;
+            assert!(transport._this._val.is_set(), "CONTROL: it names a node");
+            assert_eq!(door(&mut transport), Z_ERR_NULL);
+            assert!(!transport._this._val.is_set());
+        };
+        // SAFETY: null sessions, closures and handles, and live options, in each of the four.
+        consumed(&|transport| unsafe {
+            let mut options = z_info_links_options_t { transport };
+            z_info_links(core::ptr::null(), core::ptr::null_mut(), &mut options)
+        });
+        let listening = |transport| z_link_events_listener_options_t {
+            history: false,
+            transport,
+        };
+        consumed(&|transport| unsafe {
+            z_declare_link_events_listener(
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                &mut listening(transport),
+            )
+        });
+        consumed(&|transport| unsafe {
+            z_declare_background_link_events_listener(
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                &mut listening(transport),
+            )
+        });
+        #[cfg(feature = "link-event-cause")]
+        consumed(&|transport| unsafe {
+            zext_declare_link_events_listener(
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                &mut listening(transport),
+            )
+        });
+    }
 
     /// Each connectivity door's default is written by its own row through the one writer: no
     /// history and no transport, every byte zero. Turned red by a default door that writes its
@@ -2441,6 +2492,32 @@ pub unsafe extern "C" fn z_declare_background_transport_events_listener(
     )
 }
 
+/// What every link listener door answers: its row's declaration, after which the transport moved in
+/// the options is let go of where a refusal returned before the row read it.
+///
+/// # Safety
+/// As [`crate::door::declare`]'s, for the closure of `kind` and link listener options.
+unsafe fn declare_link_door(
+    row: &crate::door::DeclareRow,
+    kind: crate::door::DeclareInto,
+    zs: *const z_loaned_session_t,
+    out: *mut c_void,
+    callback: *mut c_void,
+    options: *mut z_link_events_listener_options_t,
+) -> ZResult {
+    let answer = crate::door::declare(
+        row,
+        crate::door::Moves::Written(kind),
+        zs,
+        out,
+        core::ptr::null(),
+        callback,
+        options.cast_const().cast(),
+    );
+    let _ = take_filter(link_listener_asks(options).1);
+    answer
+}
+
 /// Declare a link listener (pico `z_declare_link_events_listener`): a row of the one declaration
 /// body (`crate::door::declare`).
 ///
@@ -2456,14 +2533,13 @@ pub unsafe extern "C" fn z_declare_link_events_listener(
     callback: *mut z_moved_closure_link_event_t,
     options: *mut z_link_events_listener_options_t,
 ) -> ZResult {
-    crate::door::declare(
+    declare_link_door(
         &LINK_LISTENER,
-        crate::door::Moves::Written(declare_link_listener_row),
+        declare_link_listener_row,
         zs,
         listener.cast(),
-        core::ptr::null(),
         callback.cast(),
-        options.cast_const().cast(),
+        options,
     )
 }
 
@@ -2476,14 +2552,13 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
     callback: *mut z_moved_closure_link_event_t,
     options: *mut z_link_events_listener_options_t,
 ) -> ZResult {
-    crate::door::declare(
+    declare_link_door(
         &BACKGROUND_LINK_LISTENER,
-        crate::door::Moves::Written(declare_link_listener_row),
+        declare_link_listener_row,
         zs,
         core::ptr::null_mut(),
-        core::ptr::null(),
         callback.cast(),
-        options.cast_const().cast(),
+        options,
     )
 }
 
@@ -2518,10 +2593,9 @@ static ZEXT_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
 /// (`z_undeclare_link_events_listener`) are pico's link listener's; pico's listener keeps pico's
 /// event as it is.
 ///
-/// Z_OK; Z_ERR_NULL for a NULL `listener` or `callback`, the closure left the program's. Past
-/// those the closure is moved in, the library's on every path: Z_EINVAL for an options transport
-/// that holds nothing; `_Z_ERR_SESSION_CLOSED` for a NULL or closed session;
-/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when every row of the plane is held; on each the listener is
+/// The closure and the options' transport are the library's on every path. Z_OK; Z_ERR_NULL for a
+/// NULL `listener` or `callback`; Z_EINVAL for an options transport that holds nothing;
+/// `_Z_ERR_SESSION_CLOSED` for a NULL or closed session; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when every row of the plane is held; on each the listener is
 /// left null and the closure's `drop` runs once.
 ///
 /// # Safety
@@ -2535,14 +2609,13 @@ pub unsafe extern "C" fn zext_declare_link_events_listener(
     callback: *mut crate::closures::zext_moved_closure_link_event_with_cause_t,
     options: *mut z_link_events_listener_options_t,
 ) -> ZResult {
-    crate::door::declare(
+    declare_link_door(
         &ZEXT_LINK_LISTENER,
-        crate::door::Moves::Written(declare_zext_link_listener_row),
+        declare_zext_link_listener_row,
         zs,
         listener.cast(),
-        core::ptr::null(),
         callback.cast(),
-        options.cast_const().cast(),
+        options,
     )
 }
 
