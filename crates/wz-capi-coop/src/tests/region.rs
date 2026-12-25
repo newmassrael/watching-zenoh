@@ -99,6 +99,77 @@ fn opened_in(sim: &Sim, memory: &'static dyn ArenaMemory) -> EngineHold<IpEngine
     .expect("the session opens in its region")
 }
 
+/// A session of `sim`'s config prepared in a block of `memory`, its links held back and none of its
+/// tables made: by the rows of a region of its shape, or by those a walk of its config lays out.
+fn prepared_in(
+    sim: &Sim,
+    memory: &'static dyn ArenaMemory,
+    walked: bool,
+) -> crate::Prepared<super::sim::SimIpLinks, super::sim::SetClock> {
+    use crate::open_source::OpenSource;
+
+    let config = sim.config();
+    let plan = if walked {
+        PlanFrom::Config
+    } else {
+        PlanFrom::Regions {
+            regions: region_of(&config),
+            at: 0,
+        }
+    };
+    config
+        .open_with(|input| {
+            IpEngine::prepare_at(
+                crate::MadeLinks(sim.ip_links(SESSION_HOST)),
+                sim.clock(),
+                sim.entropy(),
+                input.written_at(&mut core::mem::MaybeUninit::uninit()),
+                &wz_session_core::policy::SessionPolicy::defaults(),
+                crate::OpenKeyIds::none(),
+                OpenStorage { memory, plan },
+            )
+        })
+        .expect("the session is prepared")
+}
+
+/// A prepared session let go of before it is built gives its one block back, once, whichever way its
+/// rows were laid out. Turned red by a prepared session whose drop lets go of what it took and not
+/// of what it wrote at the engine's place (its links, its config and its keys hold the block), or
+/// by one that builds in a block of another size.
+#[test]
+fn a_prepared_session_let_go_of_unbuilt_gives_its_block_back() {
+    for walked in [false, true] {
+        let memory: &'static Counted = Box::leak(Box::new(Counted::new()));
+        let sim = Sim::new(0x5eed_9e70);
+        let prepared = prepared_in(&sim, memory, walked);
+        assert_eq!(memory.counts(), (1, 0), "walked {walked}: one block taken");
+        drop(prepared);
+        assert_eq!(memory.counts(), (1, 1), "walked {walked}: given back once");
+    }
+}
+
+/// Where the prepare accepts a session, its build asks nothing of the memory and nothing of the heap,
+/// so there is no place a build could be refused at; the session it makes opens its links and closes
+/// as any other. Turned red by a table or a value the build takes for itself in place of the prepare.
+#[test]
+fn the_build_of_a_prepared_session_takes_no_memory() {
+    use super::{redial_heap::counted, CatchAll};
+
+    for walked in [false, true] {
+        let memory: &'static Counted = Box::leak(Box::new(Counted::new()));
+        let sim = Sim::new(0x5eed_9e71);
+        let _router = sim.stand_in(CatchAll::None);
+        let prepared = prepared_in(&sim, memory, walked);
+        let mut built = None;
+        let allocations = counted(|| built = Some(prepared.build().engine));
+        assert_eq!(allocations, 0, "walked {walked}: the heap");
+        assert_eq!(memory.counts(), (1, 0), "walked {walked}: the memory");
+        let engine = built.expect("CONTROL: the session was built");
+        drop(IpEngine::open_assembled(engine).expect("the session opens"));
+        assert_eq!(memory.counts(), (1, 1), "walked {walked}: given back once");
+    }
+}
+
 /// The allocator as a memory of pages, which gives its blocks zero and is asked for one ahead of an
 /// open's config, with room for one block at a time.
 #[cfg(wz_open_ahead)]

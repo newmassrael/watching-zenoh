@@ -5174,8 +5174,9 @@ impl Laid {
         }
     }
 
-    /// The first byte of the table at `at`, `bytes` long.
-    fn at(&self, at: At, bytes: usize) -> NonNull<u8> {
+    /// The first byte of the table at `at`, `bytes` long, or of a place the plan laid out there
+    /// with no table over it, whose bytes are its reader's to make of what it keeps there.
+    pub fn at(&self, at: At, bytes: usize) -> NonNull<u8> {
         #[cfg(debug_assertions)]
         {
             let room = if at.is_body() {

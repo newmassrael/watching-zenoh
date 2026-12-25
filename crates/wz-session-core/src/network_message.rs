@@ -1899,6 +1899,13 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
             }
             #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
             Self::Del(del) => {
+                // A build that keeps none of a DEL's parts reads nothing of it.
+                #[cfg(not(any(
+                    feature = "pubsub-timestamp",
+                    feature = "pubsub-attachment",
+                    wz_lent_source_info
+                )))]
+                let _ = del;
                 #[cfg(feature = "pubsub-timestamp")]
                 let timestamp = del.timestamp.as_option().map(timestamp_parts);
                 #[cfg(not(feature = "pubsub-timestamp"))]

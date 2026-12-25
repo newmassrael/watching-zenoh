@@ -2603,6 +2603,32 @@ enum DispatchStage {
     /// ([`PushDeadline::to_the_end`]).
     #[cfg(wz_chain_to_end)]
     ToEnd(HeldRoom),
+    /// A message of the group this link sends to, sent under promised room
+    /// ([`FramesRoom::on_group`]): [`Self::ToEnd`] for a sender that comes back, holding the room
+    /// it states, and [`Self::ReservedChain`] for one that does not, but for what finds no room,
+    /// which is told its sender and closes nothing, as of [`Self::OfGroup`].
+    #[cfg(wz_group_promises)]
+    OfGroupUnder(#[cfg(wz_chain_to_end)] Option<HeldRoom>),
+    /// The last send of a message of [`Self::OfGroupUnder`], its sender's wait spent: what the
+    /// link takes now of the chain it keeps leaves, and the rest is cut and counted a congestion
+    /// drop, as the message of an [`Self::OfGroup`] send is.
+    #[cfg(wz_group_promises)]
+    OfGroupOver,
+}
+
+#[cfg(wz_group_promises)]
+impl DispatchStage {
+    /// The stage a group's message sent under promised room is dispatched at, once its group's
+    /// mark is read; any other stage as it is.
+    fn past_group(self) -> Self {
+        match self {
+            #[cfg(wz_chain_to_end)]
+            Self::OfGroupUnder(Some(held)) => Self::ToEnd(held),
+            Self::OfGroupUnder(..) => Self::ReservedChain,
+            Self::OfGroupOver => Self::OfGroup { waits: false },
+            stage => stage,
+        }
+    }
 }
 
 /// The room a [`DispatchStage::ToEnd`] send holds.
@@ -3036,6 +3062,43 @@ pub struct FramesRoom {
     permit: Option<crate::link::RoomPermit>,
     #[cfg(wz_chain_to_end)]
     whole: bool,
+    #[cfg(wz_group_promises)]
+    to: PromisedTo,
+}
+
+/// Whose message is sent under a [`FramesRoom`].
+#[cfg(wz_group_promises)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromisedTo {
+    /// The peer's of a link.
+    Peer,
+    /// A group's ([`FramesRoom::on_group`]).
+    Group,
+    /// A group's whose sender's wait is spent.
+    GroupOver,
+}
+
+#[cfg(wz_group_promises)]
+impl FramesRoom {
+    /// The message is sent to the group its link sends to: a frame the link lets go of for want of
+    /// room is the message's to send again and not a lost link, and nothing of it closes the group.
+    /// With `over` the sender comes back no more: its next send takes the message as far as the link
+    /// has room for it now, and cuts the rest of a chain its link keeps.
+    pub fn on_group(&mut self, over: bool) {
+        self.to = if over {
+            PromisedTo::GroupOver
+        } else {
+            PromisedTo::Group
+        };
+    }
+}
+
+#[cfg(wz_group_promises)]
+impl PushRoom {
+    /// [`FramesRoom::on_group`] of the room of the Push's frames.
+    pub fn on_group(&mut self, over: bool) {
+        self.frames.on_group(over);
+    }
 }
 
 /// Room a link promised for a Push its sender writes from its parts
@@ -11786,8 +11849,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let group = match stage {
             DispatchStage::OfGroup { waits } => Some(waits),
+            // Counted on the link where it finds no room, as one that waits.
+            #[cfg(wz_group_promises)]
+            DispatchStage::OfGroupUnder(..) | DispatchStage::OfGroupOver => Some(true),
             _ => None,
         };
+        // Observed with the first send of its message.
+        #[cfg(all(feature = "transport-stats", wz_group_promises))]
+        let observed = stage == DispatchStage::OfGroupOver;
+        #[cfg(all(feature = "transport-stats", not(wz_group_promises)))]
+        let observed = false;
+        #[cfg(wz_group_promises)]
+        let stage = stage.past_group();
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let of_group = group.is_some();
         // A send that ends in its call waits for its room there, so it asks one way, a group's
@@ -11910,7 +11983,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // A send whose wait was spent is the caller's own; a probe is observed once it is pushed
         // (`count_pushed`), since one that finds no room is the caller's to send again.
         #[cfg(feature = "transport-stats")]
-        if stage == DispatchStage::Fresh || reserved || Self::spent_stage(stage) {
+        if !observed && (stage == DispatchStage::Fresh || reserved || Self::spent_stage(stage)) {
             self.observe_payload(
                 crate::stats_registry::StatsDirection::Tx,
                 priority,
@@ -14050,18 +14123,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The stage a message is sent at under `room`: to its end, the room of its first send with it,
     /// for a sender that comes back, and as [`Self::send_network_message_reserved_chain`] for one
-    /// that does not, which is promised no less than every frame.
+    /// that does not, which is promised no less than every frame; a group's as the room says
+    /// ([`FramesRoom::on_group`]).
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     fn promised_stage(&self, room: &FramesRoom) -> DispatchStage {
         #[cfg(wz_chain_to_end)]
-        if self.chain_sender() != 0 {
-            return DispatchStage::ToEnd(match (&room.permit, room.whole) {
-                (None, _) => HeldRoom::Spent,
-                (Some(_), false) => HeldRoom::First,
-                (Some(_), true) => HeldRoom::Whole,
-            });
+        let held = (self.chain_sender() != 0).then_some(match (&room.permit, room.whole) {
+            (None, _) => HeldRoom::Spent,
+            (Some(_), false) => HeldRoom::First,
+            (Some(_), true) => HeldRoom::Whole,
+        });
+        #[cfg(wz_group_promises)]
+        match room.to {
+            PromisedTo::Peer => {}
+            #[cfg(wz_chain_to_end)]
+            PromisedTo::Group => return DispatchStage::OfGroupUnder(held),
+            #[cfg(not(wz_chain_to_end))]
+            PromisedTo::Group => return DispatchStage::OfGroupUnder(),
+            PromisedTo::GroupOver => return DispatchStage::OfGroupOver,
         }
-        #[cfg(not(wz_chain_to_end))]
+        #[cfg(wz_chain_to_end)]
+        if let Some(held) = held {
+            return DispatchStage::ToEnd(held);
+        }
+        #[cfg(not(any(wz_chain_to_end, wz_group_promises)))]
         let _ = room;
         DispatchStage::ReservedChain
     }
@@ -14101,6 +14186,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             Ok(permit.map(|permit| FramesRoom {
                 permit: Some(permit),
                 whole,
+                #[cfg(wz_group_promises)]
+                to: PromisedTo::Peer,
             }))
         }
         #[cfg(not(wz_chain_to_end))]
@@ -14108,6 +14195,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .try_reserve_wire_frames(reliable, priority, frames)?
             .map(|permit| FramesRoom {
                 permit: Some(permit),
+                #[cfg(wz_group_promises)]
+                to: PromisedTo::Peer,
             }))
     }
 

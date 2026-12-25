@@ -95,7 +95,8 @@ pub struct wz_capi_c_publish_ext_t {
     /// How long to wait before each further pass, in milliseconds; at least 1 beside a non-zero
     /// `attempts`, at most 65535.
     pub delay_ms: u32,
-    /// Non-zero states that the publish reaches every link it may use or none of them.
+    /// Non-zero states that the publish reaches every link it may use, a multicast group among
+    /// them, or none of them.
     pub all_or_none: u8,
 }
 

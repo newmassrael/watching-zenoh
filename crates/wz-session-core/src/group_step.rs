@@ -1328,8 +1328,6 @@ where
     G: TableGrowth,
     W2: MemberRow,
 {
-    // A member's Query is handed by the walk of its datagram (`AskPlace::under_walk`).
-    const LEAVES_RECORDS: bool = false;
     // Bounded by the step's own reads (`input.most`), not by the walk's run.
     const RUN: usize = usize::MAX;
 
