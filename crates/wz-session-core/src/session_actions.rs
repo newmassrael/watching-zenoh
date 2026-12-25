@@ -3770,6 +3770,65 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     }
 }
 
+/// Who closes a link of a session with a Close ([`SessionLinkActions::close_here`]).
+#[cfg(feature = "codec-close")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClosedBy {
+    /// The session machine, on entering Closing.
+    Machine,
+    /// The session's own ask ([`SessionLinkActions::send_close_with_reason`]).
+    Ask,
+    /// Whoever ends the link from outside the machine ([`SessionLinkActions::tell_link_end`]).
+    Told,
+    /// The node, of a session it does not hold (`SessionLinkActions::close_and_take_down`).
+    #[cfg(feature = "transport-keepalive")]
+    TakeDown,
+    /// The peer, whose own Close this one answers (`SessionLinkActions::answer_peer_close`).
+    #[cfg(feature = "codec-frame")]
+    Answer,
+}
+
+#[cfg(feature = "codec-close")]
+impl ClosedBy {
+    /// As the log tells it.
+    fn said(self) -> &'static str {
+        match self {
+            Self::Machine => "the machine's Closing",
+            Self::Ask => "the session's own ask",
+            Self::Told => "the link's end told from outside the machine",
+            #[cfg(feature = "transport-keepalive")]
+            Self::TakeDown => "the take-down of a session its node does not hold",
+            #[cfg(feature = "codec-frame")]
+            Self::Answer => "the answer to its peer's Close",
+        }
+    }
+
+    /// Whether this end closes first.
+    fn first(self) -> bool {
+        match self {
+            #[cfg(feature = "codec-frame")]
+            Self::Answer => false,
+            _ => true,
+        }
+    }
+
+    /// Whether the close waits for a conduit a sender holds, which may itself wait for room on
+    /// the link: not on a step of the session's machine, which reads the link.
+    #[cfg(feature = "transport-batching")]
+    fn waits(self) -> bool {
+        self.first() && self != Self::Machine
+    }
+
+    /// As what the Close leaves: a link taken down at once has it overtake what the link holds.
+    fn message(self) -> crate::transport_tx::Unframed {
+        match self {
+            #[cfg(feature = "transport-keepalive")]
+            Self::TakeDown => crate::transport_tx::Unframed::CloseAtOnce,
+            _ => crate::transport_tx::Unframed::Close,
+        }
+    }
+}
+
 /// A reply whose own bytes the session could not write: past what the codec or the wire carries,
 /// or refused by the writer of its parts.
 #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
@@ -6300,12 +6359,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // Under the condition of its one caller, the read of a unit that is not a Frame.
     #[cfg(all(feature = "codec-close", feature = "codec-frame"))]
     pub(crate) fn answer_peer_close(&self) {
-        self.note_close_sent("the answer to its peer's Close", CloseReason::Expired as u8);
-        self.write_close_on_this_link(
-            CloseReason::Expired as u8,
-            crate::transport_tx::Unframed::Close,
-            false,
-        );
+        self.close_here(ClosedBy::Answer, CloseReason::Expired as u8);
     }
 
     /// Tell at debug that this end hands its link a Close of `reason` from `at`, and to which
@@ -6320,34 +6374,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
     }
 
-    /// This end closes its link first, with a Close of `reason` from `at`
-    /// ([`Self::note_close_sent`]): a link that reached its session keeps it as why the link ended,
-    /// unless a cause was told before, so the peer's answer or the link's end that follows is not
-    /// read as the peer's close. A handshake's end keeps its own reading ([`Self::handshake_loss`]).
-    #[cfg(feature = "codec-close")]
-    // Out of line: the machine's close, the session's own ask, a link's end told from outside and
-    // the take-down at once share one body of the note and the write.
-    #[inline(never)]
-    fn close_here(
-        &self,
-        at: &str,
-        reason: u8,
-        message: crate::transport_tx::Unframed,
-        waits: bool,
-    ) {
-        self.note_close_sent(at, reason);
-        if self.link.reached_session() {
-            self.note_end_cause(crate::link::LinkCause::new(
-                crate::link::LinkCauseKind::ClosedHere,
-                0,
-            ));
-        }
-        self.write_close_on_this_link(reason, message, waits);
-    }
-
-    /// The one write of a Close of `reason` on this link as `message` says, counted as the close it
-    /// is: the application's ([`Self::send_close_with_reason`]) and the session machine's
-    /// (`send_close_frame_with_reason`) alike, as zenoh-pico has one (`_z_unicast_send_close`).
+    /// Hand this link its Close of `reason`, its last write, as `by` closes it: the one write of a
+    /// link's Close, as zenoh-pico has one (`_z_unicast_send_close`). Where this end closes first, a
+    /// link that reached its session keeps it as why the link ended, unless a cause was told
+    /// before, so the peer's answer or the link's end that follows is not read as the peer's close.
+    /// A handshake's end keeps its own reading ([`Self::handshake_loss`]).
     ///
     /// R311y839 — the S flag is derived, not literal: the close tears down ONE link, so it
     /// announces a whole-session close only when no other link survives it
@@ -6356,15 +6387,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// already handed to the writer, as the link's last write
     /// ([`BoxedLinkDriver::tx_last`](crate::link::BoxedLinkDriver::tx_last)).
     #[cfg(feature = "codec-close")]
-    // Out of line: a peer's Close answered and this end's own each inlined the drain and the
-    // hand-over whole.
+    // Out of line: each of the ways a link is closed would hold the drain and the hand-over whole.
     #[inline(never)]
-    fn write_close_on_this_link(
-        &self,
-        reason: u8,
-        message: crate::transport_tx::Unframed,
-        waits: bool,
-    ) {
+    fn close_here(&self, by: ClosedBy, reason: u8) {
+        self.note_close_sent(by.said(), reason);
+        if by.first() && self.link.reached_session() {
+            self.note_end_cause(crate::link::LinkCause::new(
+                crate::link::LinkCauseKind::ClosedHere,
+                0,
+            ));
+        }
         self.note_action(|t| {
             t.send_close_frame_with_reason = t.send_close_frame_with_reason.saturating_add(1)
         });
@@ -6374,14 +6406,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // the batches still open leave, so the one walk finds every frame a sender opened.
         self.link.tx.transport_available.close();
         // Handed to the link as its last write: behind what the link holds and what the send places
-        // keep for it, as upstream's Close waits behind every batch staged before it. The session
-        // machine's close and the answer to a peer's take no conduit a sender holds (`waits`):
-        // that sender may wait for room.
+        // keep for it, as upstream's Close waits behind every batch staged before it.
         #[cfg(feature = "transport-batching")]
-        let _ = self.settle_drained(self.route().drain_conduits(&|_| true, waits).lost);
-        #[cfg(not(feature = "transport-batching"))]
-        let _ = waits;
-        self.send_close_bytes(reason, self.close_scope_is_session(), message);
+        let _ = self.settle_drained(self.route().drain_conduits(&|_| true, by.waits()).lost);
+        self.send_close_bytes(reason, self.close_scope_is_session(), by.message());
     }
 
     /// Write the Close of `reason` and scope `session` on the stack and hand it to this link as
@@ -11095,12 +11123,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // for a batch without end, which this one never does.
         #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
         {
-            self.close_here(
-                "the take-down of a session its node does not hold",
-                reason as u8,
-                crate::transport_tx::Unframed::CloseAtOnce,
-                true,
-            );
+            self.close_here(ClosedBy::TakeDown, reason as u8);
         }
         #[cfg(not(all(feature = "codec-close", feature = "transport-keepalive")))]
         let _ = reason;
@@ -19298,12 +19321,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // CLOSE never overtakes already-batched data frames on the
             // wire. Any future unicast t_msg sender (e.g. a KeepAlive
             // worker emit) must take the same pre-drain.
-            self.close_here(
-                "the session's own ask",
-                reason as u8,
-                crate::transport_tx::Unframed::Close,
-                true,
-            );
+            self.close_here(ClosedBy::Ask, reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
@@ -19325,12 +19343,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(feature = "codec-close")]
         if self.params.tx_queue.tells_its_end {
-            return self.close_here(
-                "the link's end told from outside the machine",
-                reason as u8,
-                crate::transport_tx::Unframed::Close,
-                true,
-            );
+            return self.close_here(ClosedBy::Told, reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
@@ -21458,12 +21471,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             }
             // The close rides the link whose drive loop reached Closing, and its scope follows
             // that: the sibling `release_link` action removes only this link.
-            self.inner.close_here(
-                "the machine's Closing",
-                staged.unwrap_or_default() as u8,
-                crate::transport_tx::Unframed::Close,
-                false,
-            );
+            self.inner
+                .close_here(ClosedBy::Machine, staged.unwrap_or_default() as u8);
         }
     }
 
@@ -21489,7 +21498,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
         #[cfg(not(all(feature = "transport-multilink", not(feature = "session-slot"))))]
         let alone = true;
         // What a batch window holds when the session's last link goes leaves with that link, as
-        // the Close a failing link owes drains it (`Self::write_close_on_this_link`): a frame the
+        // the Close a failing link owes drains it (`Self::close_here`): a frame the
         // link no longer writes is counted lost in its life (`SendPlace::settle`), not forgotten
         // uncounted with the session, nor carried to the next life's peer. Only conduits no
         // sender holds: one may be waiting for room under its lock, and its own push settles

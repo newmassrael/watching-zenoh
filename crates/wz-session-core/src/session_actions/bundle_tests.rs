@@ -5025,7 +5025,7 @@ mod lent_handshake {
         for width in [512, 1] {
             let link = LendingLink::of_width(width);
             let (actions, _binding) = opener(&link);
-            actions.write_close_on_this_link(0x02, crate::transport_tx::Unframed::Close, false);
+            actions.close_here(super::super::ClosedBy::Machine, 0x02);
             assert_eq!(
                 *link.asked.lock().expect("the asks"),
                 asks_of_a_close(),
@@ -6742,7 +6742,7 @@ mod lent_control_order {
     /// whether a Close follows, so no sender opens a frame between the one walk that sends them
     /// and the link's last write. The CONTROL is the flush a program asks for, which leaves the
     /// gate open. Turned red by a close that sends the open batches before it shuts the gate
-    /// (`SessionLinkActions::write_close_on_this_link`, `SessionLinkActions::tell_link_end`).
+    /// (`SessionLinkActions::close_here`, `SessionLinkActions::tell_link_end`).
     #[test]
     fn the_gate_is_shut_before_the_open_batches_leave_at_a_links_end() {
         use crate::close_reason::CloseReason::Generic;
@@ -6757,7 +6757,7 @@ mod lent_control_order {
             ("a told end", true, |a| a.tell_link_end(Generic)),
             ("an untold end", false, |a| a.tell_link_end(Generic)),
             ("the machine's close", true, |a| {
-                a.write_close_on_this_link(0, crate::transport_tx::Unframed::Close, false)
+                a.close_here(super::super::ClosedBy::Machine, 0)
             }),
         ];
         for (at, (end, tells, ends)) in ends.into_iter().enumerate() {
@@ -6825,7 +6825,7 @@ mod lent_control_order {
             "CONTROL: which is the link's one slot, out"
         );
 
-        actions.write_close_on_this_link(0x02, crate::transport_tx::Unframed::Close, false);
+        actions.close_here(super::super::ClosedBy::Machine, 0x02);
         let sent = link.sent.lock().expect("the sends");
         assert_eq!(sent.len(), 2, "the batch, then the Close");
         assert_eq!(
@@ -17334,11 +17334,7 @@ mod unframed_door {
             SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
                 .expect("the heap has room");
         let _ = actions.send_keep_alive_apart(Reliability::BestEffort);
-        actions.write_close_on_this_link(
-            CloseReason::Generic as u8,
-            crate::transport_tx::Unframed::Close,
-            false,
-        );
+        actions.close_here(super::super::ClosedBy::Machine, CloseReason::Generic as u8);
         actions.close_and_take_down(CloseReason::Expired);
         let writes = link.writes.lock().expect("no write panicked").clone();
         assert_eq!(

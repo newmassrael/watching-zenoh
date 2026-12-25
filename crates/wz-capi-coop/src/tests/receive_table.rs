@@ -546,8 +546,8 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
 /// behind its batch is not handed over. The face is down with no time passed, the clock standing
 /// still, and the link's stream ends within the time its Close is given. The CONTROL is the session
 /// up before the batch, whose Put is handed over. Turned red by a send gate that stays open from
-/// the Close to the link's end (`SessionLinkActions::write_close_on_this_link`), by a `Frame` read
-/// off a link that is closing, or by a face that stands until its link's end (`stands_of`).
+/// the Close to the link's end (`SessionLinkActions::close_here`), by a `Frame` read off a link
+/// that is closing, or by a face that stands until its link's end (`stands_of`).
 #[test]
 fn a_link_its_session_closed_sends_and_takes_nothing() {
     each_seed(|seed| {
