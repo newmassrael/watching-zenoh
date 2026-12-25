@@ -82,7 +82,7 @@ fn run(corpus: &Corpus) -> Result<Report, String> {
     for file in corpus.rust_sources(CRATES) {
         sources.push((file.path(), file.text().map_err(|e| e.to_string())?));
     }
-    if sources.is_empty() && !corpus.entries().keys().any(|p| p.starts_with("crates/")) {
+    if sources.is_empty() && !corpus.holds_under("crates") {
         return Err(format!("deny-diagnostic: FAIL -- {CRATES} is missing"));
     }
     sources.sort_by(|(a, _), (b, _)| a.split('/').cmp(b.split('/')));

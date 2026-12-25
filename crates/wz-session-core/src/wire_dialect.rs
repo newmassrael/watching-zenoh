@@ -56,18 +56,6 @@ impl WireDialect {
         }
     }
 
-    /// Whether a session's close tells the peer of each of its links that it ends, with a Close.
-    /// zenoh's tells each link (`io/zenoh-transport/src/unicast/universal/transport.rs` @
-    /// `let msg: TransportMessage = Close {`). zenoh-pico's close writes nothing on its transport
-    /// (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`),
-    /// its one unicast Close being a lease's expiry (`vendor/zenoh-pico/src/transport/unicast/lease.c`
-    /// @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), and its peer reads the end of the
-    /// link alone, as the session is let go of (`vendor/zenoh-pico/src/transport/common/transport.c`
-    /// @ `_z_link_free(&ztc->_link);`).
-    pub const fn tells_peers_of_a_close(self) -> bool {
-        matches!(self, Self::Zenoh)
-    }
-
     /// Whether the time an open of an endpoint is given counts from its dial, the handshake having
     /// what the dial left of it. zenoh bounds the link and its handshake by the one timeout
     /// (`io/zenoh-transport/src/unicast/manager.rs` @
@@ -105,17 +93,6 @@ mod tests {
         assert_eq!(WireDialect::Zenoh.final_qos(block), block);
         assert_eq!(WireDialect::Pico.final_qos(block), QosLevel::DEFAULT);
         assert_eq!(WireDialect::default(), WireDialect::Zenoh);
-    }
-
-    /// A close tells the peers of the session's links in zenoh's dialect alone. The CONTROL is
-    /// zenoh's. Turned red by the two answers swapped, or one dialect's answer given for both.
-    #[test]
-    fn only_zenohs_close_tells_the_peers_of_its_links() {
-        assert!(
-            WireDialect::Zenoh.tells_peers_of_a_close(),
-            "CONTROL: zenoh's tells"
-        );
-        assert!(!WireDialect::Pico.tells_peers_of_a_close());
     }
 
     /// zenoh asks every new link again for what its liveliness subscribers hear, and zenoh-pico

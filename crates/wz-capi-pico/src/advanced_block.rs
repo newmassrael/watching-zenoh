@@ -794,7 +794,7 @@ impl Block {
         place: *mut AdvPubState,
     ) -> Result<(), ZResult> {
         if let Some(store) = cache.made.as_ref().map(|made| made.store) {
-            let key = publisher.key(session.engine());
+            let key = publisher.key();
             // A cached sample holds the publisher's own declaration, as pico's cached sample
             // copies it; a declaration whose count has no room is held by none. The answer names
             // the samples with the key's text alone, so the declaration goes where the block's
@@ -1001,7 +1001,7 @@ pub(crate) unsafe fn send_on_advanced(
     let mut sent = Z_OK;
     let published = publish_sample(
         &OnePut {
-            keyexpr: publisher.keyexpr(engine),
+            keyexpr: publisher.keyexpr(),
             payload: SamplePayload::Bytes(payload),
             options,
             kind,
@@ -1585,7 +1585,7 @@ mod tests {
                 || Ok(1),
                 &mut PublishOptions::put(),
                 |options| {
-                    *number = options.source_info.as_ref().map(|source| source.sn);
+                    *number = options.source_info.as_ref().map(|source| source.sn());
                     Ok(1)
                 },
             );

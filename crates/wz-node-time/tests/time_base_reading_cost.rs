@@ -7,6 +7,8 @@
 
 #![cfg(feature = "time-base")]
 
+use wz_test_panics as _;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 

@@ -356,6 +356,7 @@ use wz_routing_graph::{
     AutoConnect, Changes, LinkId, LinkWeights, LinksInfo, LinkstateNetwork, WhatAmI, Zid,
 };
 use wz_session_core::declare_ext_keyexpr::resolve_ext_keyexpr;
+use wz_session_core::declare_form::EntityKind;
 use wz_session_core::declare_routing_context::{read_declare_source, set_declare_source};
 use wz_session_core::driver_loop::{EventSink, InPlaceRecord};
 #[cfg(feature = "router-multicast-faces")]
@@ -535,6 +536,9 @@ mod table_sharing_pair_tests;
 mod table_sharing_tests;
 mod tables;
 mod tables_cell;
+mod taken_over;
+#[cfg(test)]
+mod taken_over_tests;
 use crate::counter::Counter;
 use crate::linkstate_routes::{ClientQueryRoutes, ClientRoutes, DataRoutes, QueryRoutes};
 use crate::router_engine::RouterEngine;
@@ -543,6 +547,7 @@ use crate::tables_hold::{Publish, TablesHold};
 pub use egress::{EgressBudget, EgressView};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
+pub use taken_over::{AskedBefore, HandedFace, HeldByPeer, ToldBefore};
 /// The `routing-table-sharing` policy [`FaceRouter::with_table_sharing`] takes; its
 /// `Default` is the build's value.
 pub use wz_session_core::policy::RoutingTableSharing;
@@ -8106,12 +8111,29 @@ impl<
     ) -> bool {
         // A declaration for a face that keeps declarations by id is numbered first: the gate then
         // reads the message that goes out.
-        let msg = self.number_declaration(state, msg);
+        let mut others = Vec::new();
+        let Some(msg) = self.number_declaration(state, msg, &mut others) else {
+            // The face holds it: nothing leaves, and nothing was refused.
+            return true;
+        };
         let context = RouterFaceContext {
             face: state,
             known,
             clock: &*self.clock,
         };
+        for other in others {
+            if let Some(other) = taken_over::withdrawal_under(&msg, other) {
+                self.egress_through(
+                    id,
+                    state.runtime,
+                    &context,
+                    other,
+                    reliable,
+                    express,
+                    priority,
+                );
+            }
+        }
         self.egress_through(
             id,
             state.runtime,
@@ -16741,7 +16763,11 @@ impl<
     /// inter-region filter a face's coming can move
     /// ([`reconcile_token_advertisements`](Self::reconcile_token_advertisements)). A client's
     /// face, or any face without a routing identity, adds no link.
-    fn register(&mut self, id: FaceId, actions: &F) -> bool
+    ///
+    /// A face taken over from the node's session (`taken_over`) is not told the end of its initial
+    /// declarations, which its peer may hold already: [`settle`](Self::settle) tells it where it
+    /// is owed.
+    fn register(&mut self, id: FaceId, actions: &F, coming: taken_over::Coming) -> bool
     where
         T: std::ops::DerefMut,
     {
@@ -16819,7 +16845,9 @@ impl<
         }
         let flood_done = self.now_us();
         self.replay_declarations_to_new_face(id, tier);
-        self.end_initial_declarations(id, tier);
+        if coming == taken_over::Coming::New {
+            self.end_initial_declarations(id, tier);
+        }
         // The publishers, queriers and liveliness subscribers the node already has ask the router
         // that comes up now, as they asked the ones that were there.
         if self.router_faces().contains(&id) {
@@ -17906,6 +17934,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.leaves_request()
     }
 
+    fn leaves_long_request(&mut self, wire: usize) -> bool {
+        self.host.leaves_long_request(wire)
+    }
+
     fn reads_on(&self) -> bool {
         self.host.reads_on()
     }
@@ -17934,26 +17966,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
     type Engine = L;
 
     fn register(&self, id: FaceId, face: &F) {
-        let mut on = self.on_tables_mut();
-        // The accept loop mints every id once (`FaceId::mint`), so a face still held under this one
-        // is gone, and leaves as any face does: its seat is no other's while a route names it.
-        while on.tables.faces.contains_key(&id) {
-            drop(on);
-            self.deregister(id);
-            on = self.on_tables_mut();
-        }
-        let moved_graph = on.register(id, face);
-        // A face that joined may be a gateway of a region, which moves what is advertised. It can
-        // be one only through the link it adds to a mesh's graph, the filter's one input a face
-        // moves (`GatewayView` reads the graphs, and every holder's change of what it holds is
-        // propagated where it is made): a face that added none, a client's, is not reconciled
-        // for, so its coming costs no walk of every token held.
-        #[cfg(feature = "routing-token-tables")]
-        if moved_graph {
-            on.reconcile_token_advertisements();
-        }
-        #[cfg(not(feature = "routing-token-tables"))]
-        let _ = moved_graph;
+        self.enrol(id, face, taken_over::Coming::New);
     }
 
     /// The face leaves, and nothing is sent to it once this has returned
@@ -28651,7 +28664,7 @@ mod tests {
                 "{who}: the source info is sent once: {chain:?}"
             );
             assert_eq!(
-                wz_session_core::sample::extract_source_info(chain).map(|s| s.sn),
+                wz_session_core::sample::extract_source_info(chain).map(|s| s.sn()),
                 Some(2),
                 "{who}: the entry sent is the last one received"
             );

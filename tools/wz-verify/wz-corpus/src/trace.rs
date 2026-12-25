@@ -49,6 +49,10 @@ pub enum Read {
     Path(String),
     /// The names of every path under a directory of the tree, `""` being the whole tree.
     Listing(String),
+    /// The names of the paths of the tree a glob matches.
+    Matching(String),
+    /// Whether the tree holds a path under a directory.
+    Below(String),
     /// What cargo answers about the workspace in a directory of the tree.
     Graph(String),
     /// A variable of the process's environment.
@@ -57,12 +61,58 @@ pub enum Read {
     Outside(String),
 }
 
+impl Read {
+    /// Its kind's word and what it names, by which [`Read::of`] gives it back.
+    pub fn named(&self) -> (&'static str, &str) {
+        match self {
+            Read::Path(path) => ("path", path),
+            Read::Listing(dir) => ("listing", dir),
+            Read::Matching(glob) => ("matching", glob),
+            Read::Below(dir) => ("below", dir),
+            Read::Graph(dir) => ("graph", dir),
+            Read::Env(name) => ("env", name),
+            Read::Outside(what) => ("outside", what),
+        }
+    }
+
+    /// The file or the directory of the tree it is of, from the root; None for one that names none.
+    pub fn place(&self) -> Option<&str> {
+        match self {
+            Read::Path(place) | Read::Listing(place) | Read::Below(place) => Some(place),
+            Read::Matching(glob) => {
+                // The components before the first that holds a wildcard, all of them where none does.
+                let Some(wild) = glob.find(['*', '?']) else {
+                    return Some(glob);
+                };
+                Some(glob[..wild].rsplit_once('/').map_or("", |(dir, _)| dir))
+            }
+            Read::Graph(_) | Read::Env(_) | Read::Outside(_) => None,
+        }
+    }
+
+    /// The read of the kind `kind` of what `name` names; None where there is no such kind.
+    pub fn of(kind: &str, name: String) -> Option<Read> {
+        Some(match kind {
+            "path" => Read::Path(name),
+            "listing" => Read::Listing(name),
+            "matching" => Read::Matching(name),
+            "below" => Read::Below(name),
+            "graph" => Read::Graph(name),
+            "env" => Read::Env(name),
+            "outside" => Read::Outside(name),
+            _ => return None,
+        })
+    }
+}
+
 impl fmt::Display for Read {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Read::Path(path) => f.write_str(path),
             Read::Listing(dir) if dir.is_empty() => f.write_str("the names of the whole tree"),
             Read::Listing(dir) => write!(f, "the names under {dir}"),
+            Read::Matching(glob) => write!(f, "the names {glob} matches"),
+            Read::Below(dir) => write!(f, "whether a path is under {dir}"),
             Read::Graph(dir) if dir.is_empty() => f.write_str("the cargo graph of the root"),
             Read::Graph(dir) => write!(f, "the cargo graph of {dir}"),
             Read::Env(name) => write!(f, "${name}"),
@@ -168,7 +218,7 @@ impl Tracer {
     /// Record `read` in the run this thread reads for, if it has one.
     pub fn record(&self, read: Read) {
         let read = match (&self.beyond, read) {
-            (Some(what), Read::Path(_) | Read::Listing(_) | Read::Graph(_)) => {
+            (Some(what), read) if matches!(read, Read::Graph(_)) || read.place().is_some() => {
                 Read::Outside(what.to_string())
             }
             (Some(what), Read::Outside(name)) if name == LOCATION => {
@@ -366,6 +416,38 @@ mod tests {
         tracer.begin();
         assert_eq!(tracer.run(), 2);
         assert!(tracer.end().is_empty());
+    }
+
+    #[test]
+    fn a_read_is_given_back_by_its_name() {
+        let of: [fn(String) -> Read; 7] = [
+            Read::Path,
+            Read::Listing,
+            Read::Matching,
+            Read::Below,
+            Read::Graph,
+            Read::Env,
+            Read::Outside,
+        ];
+        for read in of.map(|of| of("a".into())) {
+            let (kind, name) = read.named();
+            assert_eq!(Read::of(kind, name.to_string()).as_ref(), Some(&read));
+        }
+        assert_eq!(Read::of("no kind", "a".into()), None);
+    }
+
+    #[test]
+    fn a_glob_is_of_the_directory_before_its_first_wildcard() {
+        for (glob, place) in [
+            ("**/*.rs", ""),
+            ("crates/**/*.rs", "crates"),
+            ("a/b/**", "a/b"),
+            ("a/b?/c", "a"),
+            ("a/b.toml", "a/b.toml"),
+        ] {
+            assert_eq!(Read::Matching(glob.into()).place(), Some(place), "{glob}");
+        }
+        assert_eq!(Read::Graph("crates".into()).place(), None);
     }
 
     #[test]

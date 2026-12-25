@@ -60,7 +60,7 @@ pub struct Reads {
 }
 
 impl Reads {
-    /// Whether the declaration covers `read`: a path, or a directory's listing, at or under a
+    /// Whether the declaration covers `read`: a path, or a listing of a directory's names, at or under a
     /// declared path; the graph where it is declared; a variable or an outside thing it names.
     pub fn covers(&self, read: &Read) -> bool {
         let under = |path: &str| {
@@ -73,10 +73,10 @@ impl Reads {
             })
         };
         match read {
-            Read::Path(path) | Read::Listing(path) => under(path),
             Read::Graph(_) => self.graph,
             Read::Env(name) => self.env.contains(&name.as_str()),
             Read::Outside(what) => self.outside.contains(&what.as_str()),
+            of_the_tree => of_the_tree.place().is_some_and(under),
         }
     }
 }
@@ -549,6 +549,15 @@ fn selftest_alone(argv: &[String]) -> bool {
 /// over that argv reads ([`declared_reads`]), held to the declaration: each read it does not
 /// cover is a line `gate <name> read <what> outside its READS` on stderr, and fails the run.
 pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> Report {
+    held_run(gate, cx, argv).0
+}
+
+/// [`held_main`], and what the run read.
+pub fn held_run<G: Gate + ?Sized>(
+    gate: &G,
+    cx: &Context,
+    argv: &[String],
+) -> (Report, BTreeSet<Read>) {
     let (mut report, reads) = traced_main(gate, cx, argv);
     let which = if selftest_alone(argv) && gate.selftest_reads() != gate.reads() {
         "SELFTEST_READS"
@@ -564,7 +573,7 @@ pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> R
             report.code = report.code.max(1);
         }
     }
-    report
+    (report, reads)
 }
 
 /// The arguments a lane runs `gate` with ([`Gate::check_args`]), as a command line gives them.
@@ -601,13 +610,7 @@ pub fn this_repository() -> PathBuf {
 /// no other of them; every variable and everything outside.
 #[cfg(test)]
 pub fn covering(reads: &BTreeSet<Read>) -> String {
-    let places: BTreeSet<&str> = reads
-        .iter()
-        .filter_map(|read| match read {
-            Read::Path(path) | Read::Listing(path) => Some(path.as_str()),
-            _ => None,
-        })
-        .collect();
+    let places: BTreeSet<&str> = reads.iter().filter_map(Read::place).collect();
     let under = |path: &str, dir: &str| {
         dir.is_empty()
             || path
@@ -1231,6 +1234,10 @@ mod tests {
             outside: &[],
         };
         assert!(whole.covers(&Read::Listing(String::new())));
+        assert!(whole.covers(&Read::Matching("**/*.rs".into())));
+        assert!(covered(Read::Matching("crates/a/src/**/*.rs".into())));
+        assert!(!covered(Read::Matching("crates/*/src/*.rs".into())));
+        assert!(!covered(Read::Below("crates".into())));
         assert!(whole.covers(&Read::Path("any/where".into())));
         assert!(whole.covers(&Read::Graph(String::new())));
     }

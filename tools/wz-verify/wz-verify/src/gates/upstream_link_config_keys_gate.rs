@@ -240,16 +240,14 @@ fn pjoin(a: &str, b: &str) -> String {
 fn rs_under<'c>(corpus: &'c Corpus, dir: &str) -> Vec<&'c SourceFile> {
     let prefix = format!("{dir}/");
     corpus
-        .files()
-        .iter()
+        .files_in(&[format!("{prefix}**/*.rs")])
         .filter(|f| f.path().starts_with(&prefix) && f.path().ends_with(".rs"))
         .collect()
 }
 
 /// Whether `dir` is a directory of the corpus: some file is below it.
 fn is_dir(corpus: &Corpus, dir: &str) -> bool {
-    let prefix = format!("{dir}/");
-    corpus.files().iter().any(|f| f.path().starts_with(&prefix))
+    corpus.holds_under(dir)
 }
 
 /// `path.exists()` in the corpus.
@@ -261,8 +259,7 @@ fn exists(corpus: &Corpus, path: &str) -> bool {
 fn child_dirs(corpus: &Corpus, dir: &str) -> BTreeSet<String> {
     let prefix = format!("{dir}/");
     corpus
-        .files()
-        .iter()
+        .files_in(&[format!("{prefix}**")])
         .filter_map(|f| f.path().strip_prefix(&prefix))
         .filter_map(|rest| rest.split_once('/').map(|(head, _)| head.to_string()))
         .collect()
@@ -1168,7 +1165,7 @@ fn in_span(at: usize, (lo, hi): (usize, Option<usize>)) -> bool {
 
 pub fn seam_population(corpus: &Corpus) -> Result<Population, String> {
     let mut seam_file = None;
-    for file in corpus.files() {
+    for file in corpus.files_in(&["crates/*/src/**/*.rs"]) {
         let parts: Vec<&str> = file.path().split('/').collect();
         if parts.len() < 4
             || parts[0] != "crates"

@@ -37,6 +37,8 @@
 //! samples it once per `KeyLogFile`; a sibling test in the same process would
 //! either race it or silently inherit it.
 
+use wz_test_panics as _;
+
 use std::io::Write;
 
 use wz_runtime_tokio::tls_config::{client_config_from_pem, server_config_from_pem};

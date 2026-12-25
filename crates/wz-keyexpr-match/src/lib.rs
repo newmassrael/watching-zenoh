@@ -69,6 +69,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The tests and the walk count read `std`; the library never does.
 #[cfg(any(test, feature = "walk-count"))]
 extern crate std;

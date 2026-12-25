@@ -60,6 +60,7 @@ dunce = "1.0.3"
 [dev-dependencies]
 # Each test's directory.
 tempfile = "3"
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

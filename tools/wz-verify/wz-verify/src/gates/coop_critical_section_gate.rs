@@ -166,8 +166,7 @@ fn sections(
         let rel_src = src.strip_prefix(&prefix).map(|r| format!("{r}/"));
         let files: Vec<&str> = match &rel_src {
             Some(rel_src) => corpus
-                .files()
-                .iter()
+                .files_in(&[format!("{rel_src}**")])
                 .map(|f| f.path())
                 .filter(|p| p.starts_with(rel_src.as_str()))
                 .collect(),

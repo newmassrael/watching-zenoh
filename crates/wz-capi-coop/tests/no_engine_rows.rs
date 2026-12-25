@@ -8,6 +8,8 @@
 //! first frame (`Session::assemble`), so nothing is dialled.
 #![cfg(not(feature = "engine-rows"))]
 
+use wz_test_panics as _;
+
 use std::alloc::Layout;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -96,6 +98,7 @@ fn config() -> CoopConfig {
         namespace: None,
         gossip: None,
         node: None,
+        node_at_south: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,

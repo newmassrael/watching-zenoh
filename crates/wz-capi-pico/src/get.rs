@@ -1287,21 +1287,20 @@ unsafe fn adopted(callback: *mut z_moved_closure_reply_t) -> Result<CReplyClosur
 /// What a query's options moved in of its value, taken once, first, so it is let go of on every
 /// path: the payload and its encoding, the attachment and the source info. The cancellation token
 /// is taken beside it ([`taken_token`]), the engine's to keep past the query it lends.
-struct Moved<'o> {
+struct Moved {
     payload: MovedBytes,
     attachment: MovedBytes,
     encoding: Option<crate::encoding::OwnedEncoding>,
-    /// Read where the options hold it.
-    source_info: Option<wz_session_core::sample::SourceRef<'o>>,
+    source_info: Option<wz_session_core::sample::SourceInfo>,
 }
 
-impl Moved<'_> {
+impl Moved {
     /// Take what `at` holds: `None` where the options move no part of a value in, as zenoh-pico's
     /// door drops nothing of a null field, so a get that carries no value makes no record of one.
     ///
     /// # Safety
     /// Each pointer of `at` is null or a moved value of its kind this crate produced, its source
-    /// info null or a valid one that is not written while what is taken stands.
+    /// info null or a valid one.
     #[inline(always)]
     unsafe fn take(at: MovedAt) -> Option<Self> {
         if at.holds_no_value() {
@@ -1384,7 +1383,9 @@ impl Moved<'_> {
             &self.attachment,
             &self.encoding,
             fallback,
-            self.source_info,
+            self.source_info
+                .as_ref()
+                .map(wz_session_core::sample::SourceInfo::view),
         );
     }
 }
@@ -3157,11 +3158,14 @@ mod tests {
         );
     }
 
-    /// A get lends the source its options name from where the options hold it, and a source of the
-    /// null zid is none. Turned red by a source copied, or by the null one sent.
+    /// A get lends the source its options name, all sixteen bytes of its zid, and a source of the
+    /// null zid is none. Turned red by a zid cut at its last byte that is no zero, or by the null
+    /// one sent.
     #[cfg(feature = "unstable-api")]
     #[test]
     fn a_get_lends_the_source_its_options_name() {
+        use wz_session_core::sample::{SourceInfo, SourceRef};
+
         let mut source = crate::pubsub::z_source_info_t::empty();
         let asked = |source: &crate::pubsub::z_source_info_t| {
             let at = MovedAt {
@@ -3172,17 +3176,15 @@ mod tests {
             let moved = unsafe { Moved::take(at) };
             let mut query = QueryAsk::PLAIN;
             Moved::lend(&moved, &mut query, None);
-            query
-                .parts
-                .source_info
-                .map(|source| (source.zid.as_ptr(), source.zid.len(), source.eid, source.sn))
+            query.parts.source_info.map(SourceRef::to_info)
         };
         assert_eq!(asked(&source), None, "the null source names none");
         source._source_id.zid.id[0] = 0x21;
         source._source_id.eid = 7;
         source._source_sn = 9;
-        let at = source._source_id.zid.id.as_ptr();
-        assert_eq!(asked(&source), Some((at, 16, 7, 9)));
+        let mut zid = [0; 16];
+        zid[0] = 0x21;
+        assert_eq!(asked(&source), Some(SourceInfo::of_padded(&zid, 7, 9)));
     }
 
     /// The parameters a get with `parameters` and `accept_replies` sends, in one piece.

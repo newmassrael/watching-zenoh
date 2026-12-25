@@ -426,7 +426,7 @@ def render(plan: Plan, sce: Path, base: str, worktrees: Path) -> str:
     say(f"  git -C {SUBMODULE} fetch origin && git -C {SUBMODULE} checkout {plan.landing.sha}")
     say(f"  git add {SUBMODULE}    # bx refuses a submodule checked out and not staged")
     say(f"  git -C {SUBMODULE} diff {plan.pin[:10]} {plan.short} -- {GUIDE}")
-    say("  bx --action regen-codegen    # every codec is validated before one is written")
+    say("  bx --actions -- regen-codegen    # every codec is validated before one is written")
     say("  (apply the guide sections above to the call sites)")
     say("  git add -- out && git status --porcelain -- out")
     say("checklist:")

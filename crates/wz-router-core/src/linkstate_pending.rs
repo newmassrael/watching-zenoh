@@ -336,6 +336,35 @@ impl PendingQueries {
         Some(qid)
     }
 
+    /// Hold a query `out_faces` were sent before this table was made, each under the number `to`
+    /// knows it by, as one whose routing call has sent its branches: the next query sent on each of
+    /// them is numbered after it. Held whatever room is left: it is out already. Nothing for a query
+    /// no face owes.
+    pub fn take_over(&mut self, to: QueryReturn, deadline: Tick, out_faces: &[FaceId]) {
+        if out_faces.is_empty() {
+            return;
+        }
+        let query = self.queries.insert(PendingQueryRow {
+            to,
+            deadline,
+            live: u32::try_from(out_faces.len()).unwrap_or(u32::MAX),
+            room: 0,
+            #[cfg(feature = "shared-key-ids")]
+            asked: None,
+        });
+        for &out_face in out_faces {
+            let last = self.last_qid.entry(out_face).or_default();
+            *last = (*last).max(to.rid);
+            let place = self.branches.insert(BranchRow {
+                query,
+                out_face,
+                qid: to.rid,
+                next: None,
+            });
+            self.by_name.enter(&mut self.branches, place);
+        }
+    }
+
     /// The branch `qid` on `out_face`, and its place.
     fn branch(&self, out_face: FaceId, qid: RequestId) -> Option<(Place, &BranchRow)> {
         self.by_name

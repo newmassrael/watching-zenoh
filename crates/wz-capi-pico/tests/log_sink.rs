@@ -9,6 +9,8 @@
 
 #![cfg(feature = "log-sink")]
 
+use wz_test_panics as _;
+
 // The program's sessions, on its own time and over its own streams.
 #[cfg(all(
     feature = "app-transport",

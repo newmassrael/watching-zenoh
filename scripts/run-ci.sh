@@ -3912,6 +3912,10 @@ layer_c0_test_discipline() {
     # 1n): here the verdict is this tree's alone.
     _runci_leg host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --selftest
     _runci_leg host_test_rule_gate --after host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --check
+    # A panic on a thread that is no test's ends the test process (crates/wz-test-panics), which holds
+    # only of a binary whose root links the hook: each target cargo runs tests of names it.
+    _runci_leg test_panic_hook_gate.selftest -- bash scripts/wz-verify.sh test_panic_hook_gate --selftest
+    _runci_leg test_panic_hook_gate --after test_panic_hook_gate.selftest -- bash scripts/wz-verify.sh test_panic_hook_gate --check
     # The emulator's clock (docs/deterministic-tests.md section 12): QEMU starts only through
     # scripts/qemu-arm.sh, which runs a guest with no host peer on a clock that counts its
     # instructions and keeps a guest with one from running ahead of the host's clock.
@@ -4428,7 +4432,7 @@ layer_c0_test_discipline() {
     _runci_leg leg_forms.selftest -- python3 scripts/lib/leg_forms.py --selftest
     # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md): the
     # module's fixtures, then every tool has its table and holds itself to it, and every selftest,
-    # its representative input, holds within its budget.
+    # its representative input, holds within its budget: here those that are no leg of this lane.
     _runci_leg tool_memory_gate.selftest -- python3 scripts/lib/tool_memory_gate.py --selftest
     _runci_leg tool_memory_gate --after tool_memory_gate.selftest -- python3 scripts/lib/tool_memory_gate.py --check --all
     # The test records (scripts/lib/test_sets.py): the judge's fixtures, then no script or workflow
@@ -4852,6 +4856,10 @@ layer_c0_test_discipline() {
     # order, what a kept verdict answers, whom a red is charged to and what it says of a hole, over a
     # fixture repository with a fleet that stands in for the machines.
     _runci_leg postsubmit_forms.selftest -- python3 scripts/lib/postsubmit_forms.py --selftest
+    # How this lane's own legs are judged on main in a few units: that they divide into them, each leg in one, and
+    # that the line bx keeps of a unit names every red gate and reads back.
+    _runci_leg gate_turn.selftest -- python3 scripts/lib/gate_turn.py --selftest
+    _runci_leg gate_turn --after gate_turn.selftest -- python3 scripts/lib/gate_turn.py --check
     # What the postsubmit tier keeps of each tip's images (scripts/lib/measure_tier.py), which
     # measures in the fleet and so is run by no lane: its readings of the reports and the gates'
     # outputs, and its keys and inheritance over a fixture repository with a run it hands in. Its
@@ -30052,10 +30060,10 @@ layer_e19_zenoh_on_the_cooperative_engine() {
     # (`conformance/ut-zenoh`): every service primitive asked of the program over the test management
     # protocol, each answer held to its row and to what an upstream node saw.
     _runci_leg upper-tester-upstream -- _runci_guarded_test "Layer E19 (the upper tester above upstream's zenoh)" \
-        cargo test --locked --manifest-path ../conformance/ut-zenoh/Cargo.toml
+        cargo test --locked --manifest-path ../conformance/ut-zenoh/Cargo.toml --no-fail-fast
     # The same program above wz's crate of that API (`conformance/ut-zenoh/ut-zenoh-wz`), held to the same rows.
     _runci_leg upper-tester-wz -- _runci_guarded_test "Layer E19 (the upper tester above wz's zenoh)" \
-        cargo test --locked --manifest-path ../conformance/ut-zenoh/ut-zenoh-wz/Cargo.toml
+        cargo test --locked --manifest-path ../conformance/ut-zenoh/ut-zenoh-wz/Cargo.toml --no-fail-fast
     _runci_legs_close
 }
 
