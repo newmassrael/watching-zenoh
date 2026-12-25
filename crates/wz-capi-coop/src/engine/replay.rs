@@ -54,6 +54,7 @@
 
 use wz_capi_port::EngineCallbacks;
 
+#[cfg(feature = "group")]
 use super::link_sets;
 use super::CoopLinks;
 use super::LinkActions;
@@ -87,6 +88,7 @@ use wz_session_core::lent_control::LentDeclaration;
 use wz_session_core::link_life::LinkPhase;
 #[cfg(feature = "interest-answer")]
 use wz_session_core::link_restriction::FaceLink;
+#[cfg(any(feature = "interest-answer", feature = "group"))]
 use wz_session_core::link_restriction::RowLinks;
 #[cfg(feature = "group")]
 use wz_session_core::locality::Locality;
