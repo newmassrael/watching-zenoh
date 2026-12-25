@@ -2196,7 +2196,7 @@ fn a_run_noted_at_a_chains_row_goes_with_the_row() {
     };
     let (first, second) = (chain.take(ROW).unwrap(), chain.take(ROW).unwrap());
     chain.set_next(first, Some(second));
-    chain.set_run(first, 7);
+    chain.rerun(first, |run| run + 7);
     assert_eq!((chain.run(first), chain.run(second)), (7, 0));
     assert_eq!(
         (chain.next(first), chain.next(second)),

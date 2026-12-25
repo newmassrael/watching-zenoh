@@ -305,26 +305,29 @@ impl RawRows {
             return None;
         }
         let at = pool.take(shape.slot_bytes)?;
-        match self.last_row() {
-            None => pool.set_next(at, Some(at)),
-            Some(last) => {
-                let first = next_of(pool, last);
-                pool.set_next(at, Some(first));
-                pool.set_next(last, Some(at));
-                // Below `MAX_TABLE_ROWS`.
-                let held = self.len() as u16;
-                let follows = |id: u64| {
-                    // SAFETY: the caller's contract: the rows are keyed, and the first holds an
-                    // item.
-                    let from = unsafe { id_of(pool, shape, first) };
-                    id == from.wrapping_add(u64::from(held))
-                };
-                if pool.run(first).wrapping_add(1) == held
-                    && at == first.wrapping_add(held)
-                    && id.is_some_and(follows)
-                {
-                    pool.set_run(first, held);
-                }
+        // The row of a table that held none is its own last and first.
+        let last = self.last_row().unwrap_or(at);
+        let first = next_of(pool, last);
+        pool.set_next(at, Some(first));
+        pool.set_next(last, Some(at));
+        if let Some(id) = id {
+            // Below `MAX_TABLE_ROWS`.
+            let held = self.len() as u16;
+            // A row as far past the first as the rows held, by its slot and by its id, makes a run
+            // of all of them one longer.
+            let follows = held != 0
+                && at == first.wrapping_add(held)
+                // SAFETY: the caller's contract: the rows are keyed, and the first holds an item,
+                // as the table held it.
+                && id == unsafe { id_of(pool, shape, first) }.wrapping_add(u64::from(held));
+            if follows {
+                pool.rerun(first, |run| {
+                    if run.wrapping_add(1) == held {
+                        held
+                    } else {
+                        run
+                    }
+                });
             }
         }
         // Below `MAX_CHAIN_SLOTS`, and the count below `MAX_TABLE_ROWS`.
@@ -389,18 +392,16 @@ impl RawRows {
         })
     }
 
-    /// Keep the run true of the table without its row at `at`, not its only one, which is to leave
-    /// it: the run ends before that row, and one that starts with it starts with the next.
-    fn cut_run(&self, pool: Pool, at: u16) {
-        let Some(first) = self.last_row().map(|last| next_of(pool, last)) else {
-            return;
-        };
+    /// Keep the run of the rows from `first` on true without the row at `at`, not the only one,
+    /// which is to leave the table with `next` after it: the run ends before that row, and one that
+    /// starts with it starts with the next.
+    fn cut_run(pool: Pool, first: u16, at: u16, next: u16) {
         let run = pool.run(first);
         let past = at.wrapping_sub(first);
         if past == 0 {
-            pool.set_run(next_of(pool, at), run.saturating_sub(1));
+            pool.rerun(next, |_| run.saturating_sub(1));
         } else if past <= run {
-            pool.set_run(first, past.wrapping_sub(1));
+            pool.rerun(first, |_| past.wrapping_sub(1));
         }
     }
 
@@ -634,18 +635,21 @@ impl RawRows {
         drop: Option<DropRow>,
     ) -> Option<Place> {
         let pool = space.0?;
-        let after = self.after(pool, place).map(|next| Place {
+        // The place is one of this table's, which holds a row then.
+        let last = self.last_row()?;
+        let next = next_of(pool, place.at);
+        let after = (last != place.at).then_some(Place {
+            at: next,
             prev: place.prev,
-            ..next
         });
         if place.prev == place.at {
             // The one row the table held: the head is a new one's, whose ids ascend.
             *self = Self::new();
         } else {
             if shape.keyed {
-                self.cut_run(pool, place.at);
+                Self::cut_run(pool, next_of(pool, last), place.at, next);
             }
-            pool.set_next(place.prev, Some(next_of(pool, place.at)));
+            pool.set_next(place.prev, Some(next));
             if after.is_none() {
                 // Below `MAX_CHAIN_SLOTS`.
                 self.last = place.prev.wrapping_add(1);
