@@ -13,6 +13,7 @@ pub mod formal_units;
 pub mod image_lock;
 pub mod lane_decl;
 pub mod lane_graph;
+pub mod lane_units;
 pub mod ledger;
 pub mod outside;
 pub mod parity;

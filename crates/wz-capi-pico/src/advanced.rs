@@ -1577,7 +1577,7 @@ pub(crate) unsafe fn declare_advanced_subscriber(
 ///
 /// # Safety
 /// `callback` is a valid moved closure.
-pub(crate) unsafe fn take_sample_closure(callback: *mut z_moved_closure_sample_t) -> CClosure {
+unsafe fn take_sample_closure(callback: *mut z_moved_closure_sample_t) -> CClosure {
     let owned = &mut (*callback)._this;
     let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
     *owned = z_owned_closure_sample_t::null_value();
@@ -5843,10 +5843,10 @@ mod tests {
 
     /// Lent bytes a subscriber's declaration refuses are released before the door answers, and
     /// its closure is dropped: an unknown overflow, bytes too short for a hold-back of one sample, a
-    /// session with every place held; a null handle releases the bytes and leaves the closure the
-    /// caller's; options the size rule refuses, and a storage of null bytes with a release named,
-    /// are not released. Turned red by a refusal that returns with the program's bytes still the
-    /// library's, a release called for bytes never lent, or a closure not consumed.
+    /// session with every place held, a null handle; options the size rule refuses, under a null
+    /// handle too, and a storage of null bytes with a release named, are not released. Turned red by
+    /// a refusal that returns with the program's bytes still the library's, a release called for
+    /// bytes never lent, or a closure not consumed.
     #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
@@ -5946,11 +5946,7 @@ mod tests {
             Z_ERR_NULL
         );
         assert_eq!(released.load(Ordering::SeqCst), 3, "no handle to write");
-        assert_eq!(
-            drops.load(Ordering::SeqCst),
-            2,
-            "the closure stays the caller's"
-        );
+        assert_eq!(drops.load(Ordering::SeqCst), 3);
 
         let held: alloc::vec::Vec<Slot<u64>> =
             core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::AdvancedSubscriber))
@@ -5960,7 +5956,7 @@ mod tests {
             Z_ERR_SYSTEM_OUT_OF_MEMORY
         );
         assert_eq!(released.load(Ordering::SeqCst), 4, "no place for it");
-        assert_eq!(drops.load(Ordering::SeqCst), 3);
+        assert_eq!(drops.load(Ordering::SeqCst), 4);
         assert!(subscriber.handle.is_null());
         drop(held);
 
@@ -5972,7 +5968,14 @@ mod tests {
             4,
             "options not read are not released"
         );
-        assert_eq!(drops.load(Ordering::SeqCst), 4);
+        assert_eq!(drops.load(Ordering::SeqCst), 5);
+        assert_eq!(declare(core::ptr::null_mut(), &unsized_), Z_EINVAL);
+        assert_eq!(released.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            6,
+            "consumed with no handle to write"
+        );
         let unlent = zext_history_storage_t {
             bytes: core::ptr::null_mut(),
             ..whole
@@ -5986,7 +5989,7 @@ mod tests {
             4,
             "null bytes lend nothing to release"
         );
-        assert_eq!(drops.load(Ordering::SeqCst), 5);
+        assert_eq!(drops.load(Ordering::SeqCst), 7);
         assert!(subscriber.handle.is_null());
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.

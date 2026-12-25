@@ -574,6 +574,8 @@ impl PlannedOpen {
             scout_answer: None,
             // A document states no judge of received samples: the ABI that judges names one.
             sample_judge: None,
+            // Nor a table of peers: the ABI whose program names them hands it.
+            peer_slots: None,
             #[cfg(feature = "transport-stats")]
             stats,
             // A plan read for a build without it that stated filters was refused by the key.
