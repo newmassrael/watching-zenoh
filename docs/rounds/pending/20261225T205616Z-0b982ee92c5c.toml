@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A unit that left its set stayed in the account of what a turn after a landing answered: its red is kept until the unit is asked again, and a leg moved to another set never is. The plan of a turn now says, beside its units, which of the units it was told of the set has no more, to a queue that says it reads that line. A unit that is merely not asked for is not named, and a plan that could not read the whole of its set fails instead of saying less.
+'''
+changes = '''
+- scripts/lib/postsubmit_forms.py: a turn's plan of each set prints one line more, the units gone from the set, where the environment names the field; a plan that would ask for one of them is refused; a question of one unit prints none
+- scripts/lib/perf_landings.py: the counts' plan states every unit of its set
+'''
+verification = '''
+- postsubmit_forms.py --selftest: 245 cases, exit 0; perf_landings.py --selftest: 155 arms, exit 0
+- the static gates and the four gates of tools/wz-verify a lane runs: exit 0
+- the preflight of the tip onto main: exit 0
+'''
+carry = '''
+- no queue has read the line yet: until it names the field in BX_PLAN_FIELDS the plans are as before
+'''
