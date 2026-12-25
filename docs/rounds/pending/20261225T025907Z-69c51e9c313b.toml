@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The Query a walk leaves for its host lies at the end of its face's row and not in the frame every callback of the walk stands on. A query's arrival takes its row and writes it in one hold, and an arrival that ended has no drop. The step pays most of the bytes S2 still owed the images.
+'''
+changes = '''
+- wz-session-core: AskRoom, the memory an AskPlace leaves its Request in; FinalHolds::arrive_answering; an Arrival is consumed as it ends
+- wz-capi-coop: RowBody holds the room at the end of a face's row; answer_refused is gone, a refused Final is left as it is refused; call_pinned borrows its walk
+- size steps: the row S2Q-14, and the design note's sections 9.10 and 9.11, the second what S2Q-15 is to prove
+'''
+verification = '''
+- the tip is 89dfe61b691 on S2Q-13's tip bca445561ff; the product code is 9e57efe8434, b683c81d723 and bf8018b52b6
+- wz-session-core by name (query, pinned, in_place, driver_loop, walk, bundle_tests, reply_stage): 741 passed with every feature; 606 in the lend-only form
+- wz-capi-coop by name: 313 passed with app-transport, push and listen
+- clippy, warnings denied, rc 0: wz-session-core with every feature; wz-capi-coop by default and with app-transport, push and listen
+- images of the whole branch against main 80bf85885ad: nostd +56, pdef +64, api +144, static RAM 0; ship not read
+- the static gates rc 0
+'''
+carry = '''
+- The stacks, the instructions and the pages after an open are not read at this tip. S2Q-15 is designed and not built. S2 is judged when it is complete.
+'''
