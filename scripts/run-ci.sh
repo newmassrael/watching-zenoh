@@ -6958,6 +6958,8 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- round_trip --test-threads=1
     _runci_leg close-refuses-writes -- _runci_guarded_test "C1mc close-refuses-writes" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session --test-threads=1
+    _runci_leg teardown -- _runci_guarded_test "C1mc teardown" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_session_whose_dial models::puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends --test-threads=1
     _runci_leg get-timeout-listening -- _runci_guarded_test "C1mc get-timeout-listening" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers --test-threads=1
     _runci_leg get-timeout-dialling -- _runci_guarded_test "C1mc get-timeout-dialling" \

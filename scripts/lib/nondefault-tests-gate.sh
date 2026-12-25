@@ -395,6 +395,12 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_session_whose_dials_are_refused_tears_down_without_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_session_whose_dial_is_never_answered_tears_down_without_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::an_open_its_peer_never_answers_fails_as_its_time_passes|\
 Layer C1mc's, in its part quick; a run of the model this table would run again"
     "wz-capi-pico|models::a_session_opened_without_its_read_task_is_stepped_by_the_program|\

@@ -1643,20 +1643,19 @@ mod models {
     const STOP: &CStr = c"rtt/stop";
     const STOPS: usize = 3;
 
-    /// The teardown a program makes of a dialling session, by its peer: a few last puts, the
+    /// The teardown a program makes of a dialling session whose peer closed: a few last puts, the
     /// close, the drop of each publisher and the drop of the session, each a call that returns with
-    /// the model's clock where it stood. A round trip came back before it, answered from inside the
-    /// listening session's callback, and one more ping is on its way as it begins.
-    ///
-    /// `gone` is the way the network answers the dialling session once its peer closed, `None`
-    /// where the peer is open: the teardown then finds the session's read task with its link lost
-    /// and dialling its endpoint again.
-    fn tears_down(gone: Option<Answers>) {
+    /// the model's clock where it stood. A round trip came back before the peer closed, answered
+    /// from inside its callback; the network then answers the session's dials as `answers` says,
+    /// and the teardown finds its read task dialling the lost endpoint again. A teardown whose peer
+    /// is open is an idle close, one behind a burst of puts and one beside a callback that writes,
+    /// each a scenario of its own here.
+    fn tears_down(answers: Answers) {
         let streams = Streams::new();
         // SAFETY: every object is the test's own, alive while it is used; the contexts are leaked,
         // and the answerer's session outlives the subscriber that reads it.
         unsafe {
-            let mut listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+            let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
             let answerer: &'static Answerer = Box::leak(Box::new(Answerer {
                 session: &listener,
                 publisher: publisher_on(&listener, PONG),
@@ -1688,17 +1687,13 @@ mod models {
                 }),
                 "CONTROL: no ping came back, so the sessions never spoke"
             );
-            if let Some(answers) = gone {
-                streams.answer_dials(from, Streams::LOCATOR, answers);
-                let _ = z_undeclare_subscriber(z_subscriber_move(&mut pinged));
-                z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-                assert!(
-                    until(|| streams.dials(from, Streams::LOCATOR).len() > 1),
-                    "CONTROL: the session whose peer closed never dialled it again"
-                );
-            } else {
-                ping(&dialler, &publishers[0], PAUSED_PING, false, false);
-            }
+            streams.answer_dials(from, Streams::LOCATOR, answers);
+            let _ = z_undeclare_subscriber(z_subscriber_move(&mut pinged));
+            close(listener);
+            assert!(
+                until(|| streams.dials(from, Streams::LOCATOR).len() > 1),
+                "CONTROL: the session whose peer closed never dialled it again"
+            );
 
             let began = model::now_ns();
             for _ in 0..STOPS {
@@ -1719,29 +1714,16 @@ mod models {
             let took = model::now_ns() - began;
             assert_eq!(
                 took, 0,
-                "the teardown waited {took} ns of the model's clock, its peer's dials answered \
-                 {gone:?}"
+                "the teardown waited {took} ns of the model's clock, its dials answered {answers:?}"
             );
-            if gone.is_none() {
-                let _ = z_undeclare_subscriber(z_subscriber_move(&mut pinged));
-                z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-            }
-            z_session_drop(z_session_move(&mut listener));
         }
-    }
-
-    /// A session tears down with its peer open and an answer on its way to it: no call waits for
-    /// another thread's callback that waits for it, in any schedule searched.
-    #[test]
-    fn a_session_whose_peer_is_open_tears_down_without_the_clock() {
-        model::check_with(SEARCH, || tears_down(None));
     }
 
     /// A session whose peer closed tears down while its read task dials the lost endpoint over
     /// and over, each dial refused at once.
     #[test]
     fn a_session_whose_dials_are_refused_tears_down_without_the_clock() {
-        model::check_with(SEARCH, || tears_down(Some(Answers::Refused)));
+        model::check_with(SEARCH, || tears_down(Answers::Refused));
     }
 
     /// As above, the dial under way and never answered, as a host's that refuses a connection only
@@ -1749,7 +1731,7 @@ mod models {
     /// which the teardown then waits for without end.
     #[test]
     fn a_session_whose_dial_is_never_answered_tears_down_without_the_clock() {
-        model::check_with(SEARCH, || tears_down(Some(Answers::Late)));
+        model::check_with(SEARCH, || tears_down(Answers::Late));
     }
 
     /// A close with nothing to send returns without the model's clock moving: a drain that ended

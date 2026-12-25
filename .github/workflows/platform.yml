@@ -1293,17 +1293,16 @@ jobs:
         timeout-minutes: 30
         shell: bash
         run: |
-          # Two peers over tcp/ on the loopback exchange round trips, the listening one answering
-          # from inside its subscriber's callback; then each teardown call of the dialling one
-          # returns in time, with its peer open and with its peer gone
-          # (crates/wz-capi-pico/tests/it/files/coop_tcp_teardown.rs). A filter that selects
-          # nothing passes, so the leg is judged by the tests its listing names
+          # A session over tcp/ whose peer ended the link and let its port go is torn down while it
+          # dials that port again, which each host refuses in its own way: at once, or after tries
+          # of its own (crates/wz-capi-pico/tests/system/files/teardown_after_the_peer.rs). A filter
+          # that selects nothing passes, so the leg is judged by the tests its listing names
           # (scripts/lib/guarded-test.sh).
           source scripts/lib/guarded-test.sh
           verdict=FAIL
           if _runci_guarded_test "capi-coop teardown over tcp on $RUNNER_OS" \
             cargo test -p wz-capi-pico --no-default-features \
-            --features os-host,link-tcp,peer,multi-thread,object-pool --test wz_capi_pico_it files::coop_tcp_teardown::; then
+            --features os-host,link-tcp,peer,multi-thread --test wz_capi_pico_system files::teardown_after_the_peer::; then
             verdict=PASS
           fi
           echo "capi-coop on ${RUNNER_OS}: the teardown over tcp: $verdict"
