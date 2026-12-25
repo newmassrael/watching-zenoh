@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The door asks the selftest of each gate whose inputs an item moves, and waits for the longest. In 10 of the 16 doors of 2026-12-25 whose arms took more than 50 seconds, that was the selftest of pico_windows_package.py: any manifest of the workspace, bx.toml and the profiles call it.
+
+It resolves many builds from one tree, and each resolve read the same declaration and registers again: one profiled run asked for 718 TOML readings of 16 different texts. It also judged the same headers once an arm and once a naming, and numbered each header it copied from a fresh reading of the registers.
+
+Each is now read once a run. What a caller gets is a copy of its own, so none can change what another reads, and the file is still opened each time, so the record of what a build read still names it. No check was dropped or shortened.
+'''
+changes = '''
+- wz_config.read_decl_toml keeps the reading of a text and hands each caller a copy; workspace_dependencies answers a crate once a process
+- shipped_names keeps the words found in a text, and looks for the package's own words only where a core name was found
+- pico_windows_package.stage_headers numbers all the headers of one staging from one reading of the registers
+'''
+verification = '''
+- pico_windows_package.py --selftest, whole run: 75.4 s before with 49.7 s of its own CPU; 41.4 s after at a load of 64, and 37.5 s in this item's door
+- CPU was read once more before the change to shipped_names was made: 23.8 s
+- Profiled: 177.0 s before, 56.5 s after; 718 TOML readings asked, 16 made
+- wz_config.py --selftest is not faster by it: 55.8 s, a third of it reading the Kconfig files
+- pico_windows_package.py, shipped_names.py and wz_config.py --selftest exit 0, with new cases for the one reading, each caller's own copy, a refusal said twice and the one numbering
+- land_preflight.py --tip exits 0 in 51.9 s with every gate judged
+- Not run: Layer C0
+'''
+carry = '''
+- The selftest still reads the Kconfig files once a resolve, 78 times; wz_config's own reads them 215 times
+- gate scopes took 23.2 s in this item's door; what it asks is not narrowed here
+'''
