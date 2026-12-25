@@ -93,7 +93,7 @@ pub struct WzutIdentity {
 /// The address that names the listening socket the program was started with as its standard input:
 /// whoever starts the program binds it, so no port is chosen twice and a connection made before the
 /// program accepts waits in the socket.
-const GIVEN: &str = "-";
+pub const GIVEN: &str = "-";
 
 /// The socket the lower tester connects to: [`GIVEN`]'s, or one bound to `address`.
 fn listener(address: &str) -> Result<TcpListener, String> {
@@ -120,6 +120,26 @@ fn socket_of(descriptor: impl std::os::fd::AsFd) -> io::Result<TcpListener> {
     // Answers an error for a descriptor that is no socket.
     listener.local_addr()?;
     Ok(listener)
+}
+
+/// Listens on `address` ([`GIVEN`] or a host and a port), takes one connection of the lower tester
+/// and answers it with `adapter`, whose callbacks report to `observer`, until the lower tester
+/// closes it. A failure says what was refused, or which connection failed and why.
+pub fn listen_and_serve<A: Adapter>(
+    address: &str,
+    adapter: A,
+    observer: &Observer<A::Entity>,
+) -> Result<(), String> {
+    let listener = listener(address)?;
+    let (mut stream, peer) = listener
+        .accept()
+        .map_err(|e| format!("accept on {address}: {e}"))?;
+    stream
+        .set_read_timeout(Some(POLL))
+        .and_then(|()| stream.set_nodelay(true))
+        .map_err(|e| format!("the connection of {peer}: {e}"))?;
+    serve(&mut Executor::new(adapter), observer, &mut stream)
+        .map_err(|e| format!("the connection of {peer}: {e}"))
 }
 
 /// `wzut_serve`: listens on `listen_address` (or, for `-`, on the listening socket that is the
@@ -184,17 +204,7 @@ unsafe fn serve_c(
     let observer = Arc::new(Observer::new(queue_capacity));
     let adapter = CAdapter::new(functions, identity, Arc::clone(&observer))
         .map_err(|refused| format!("the adapter is refused: {refused:?}"))?;
-    let listener = listener(&address)?;
-    let (mut stream, peer) = listener
-        .accept()
-        .map_err(|e| format!("accept on {address}: {e}"))?;
-    stream
-        .set_read_timeout(Some(POLL))
-        .and_then(|()| stream.set_nodelay(true))
-        .map_err(|e| format!("the connection of {peer}: {e}"))?;
-    let mut executor = Executor::new(adapter);
-    serve(&mut executor, &observer, &mut stream)
-        .map_err(|e| format!("the connection of {peer}: {e}"))
+    listen_and_serve(&address, adapter, &observer)
 }
 
 #[cfg(test)]
@@ -372,7 +382,13 @@ mod tests {
 
     #[test]
     fn an_address_that_is_none_is_refused_by_its_name() {
-        let refused = listener("no address").expect_err("refused");
+        let observer = Arc::new(Observer::new(1));
+        let adapter = Sessions {
+            released: Vec::new(),
+            observer: Arc::clone(&observer),
+            get_fails: false,
+        };
+        let refused = listen_and_serve("no address", adapter, &observer).expect_err("refused");
         assert!(refused.starts_with("listen on no address: "), "{refused}");
     }
 
