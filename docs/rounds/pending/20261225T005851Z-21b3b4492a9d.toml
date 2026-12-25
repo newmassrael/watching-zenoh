@@ -1,0 +1,32 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a publisher sends each of its writes with, its encoding, its metadata and its session's time, is laid under what the call brings and sent from the publisher's kept head. It is the third tip of LC-9's step after O-0. Such a write made options and took the session before. A write that names a list of nodes or asks a link report goes from the same plan by LC-K's legs, which this branch holds, and an attachment beside them no longer turns it away. One body makes the plain write for the plan and for a take, and one question says whether a write goes that way. A write the filter holds back is made no body: the filter's word and the plan's mark are asked first. The values are still laid at each put, so a publisher's own source and encoding cost less than before and still lose.
+'''
+changes = '''
+- crates/wz-capi-pico/src/pubsub.rs: WriteFilter::bare_write makes every plain write of a publisher, with its own values laid by filled and fill
+- crates/wz-capi-pico/src/publication.rs: WriteStatements::goes_by_plan is the one question, and it takes an attachment, a link report and a list of nodes
+- crates/wz-capi-port/src/engine.rs: SessionApi::may_be_kept and SessionApi::holds_back, two questions of one word each asked before a body is made; both answer false where an engine keeps none
+- crates/wz-capi-coop/src/engine/push/put.rs: their answers, a held-back write counted as one of the family's is
+- crates/wz-session-core: a send's deadline is held in few writes, and a bare put of several pieces is sent from the plan
+- Deleted: WriteStatements::states_no_reach, the two copies of WriteOwn's making in kept_write and publish_stated, the asked reading of write_family, FilterFacts::lay_word
+- deploy/size-steps/register/LC-9P1c.toml: the step, its images, the bodies that go with their bytes, and what still loses
+- docs/size/steps/put-locks.md: the one judgement of a send named where it stands now
+'''
+verification = '''
+- On 2152643c969, main 4eaeb3c1b3b merged, named tests, all passed: wz-capi-pico 127 by default and 113 with its list-of-nodes form; wz-capi-coop with a place per face 70, with the send lock 44, with one link 27
+- Clippy, all targets, warnings denied, exit 0 on 2152643c969: wz-capi-pico in those two forms, wz-capi-coop by default and with all features, wz-session-core by default. wz-capi-port on f988c92f94f
+- a_publishers_put_reads_no_row_beside_its_send was red on a282b7a5300, a schema read four times where a held-back put reads none; f988c92f94f fixes it, and a_declared_schema_is_read_once_for_each_put holds the put that is sent
+- Mutations, each on a branch of its own: the plan's mark not asked, 1 test of 2 red; the drop's extension spent, 1 of 26; a head that never carries a body, 1 of 96; pieces left to the family, 1 of 29
+- Correction of LC-9P1b's round, which says no mutation of that tip was run: two were run after it was written, 1 test of 96 red and 1 of 181
+- Size of 2152643c969 against main 4eaeb3c1b3b, LC-9P1b and LC-K among it, flash: pico-client-coop-nostd +4256, pico-default +7280, pico-api-coop-nostd +6800, the DLL +7104; RAM +0 in each; the size verdict exits 1 as they grow
+- Instructions of the sending end, sixteen writes in a batch, over the compared stack, at 2152643c969: a publisher's own source 56,623 to 51,180 with threads and 55,604 to 47,165 with one; its own encoding 53,635 to 47,685 and 52,616 to 40,819. All four lose
+- Main c1f7a59a090 merged with no conflict and did not compile: a send that ends in its call read the deadline by the name this branch replaced. a5b43d48e82 names it; there wz-capi-coop passed 70, 46 and 28 named tests in the three forms and wz-capi-pico 127, clippy exits 0 for wz-session-core, wz-capi-coop and wz-capi-pico by default. With the lock steps of LC-K merged, 21b3b4492a9, the same tests passed again in the same numbers and the same clippy exits 0
+- The static gates and those of tools/wz-verify exit 0 at a5b43d48e82; the entity-holders verdict was not read, as fact_owner_gate refuses the option in this tree
+- Not run: the whole suites; clippy in the other forms; a measurement of a write that names nodes on this branch
+'''
+carry = '''
+- The four images grow by 4256, 7280, 6800 and 7104 bytes over LC-9P1b, LC-K and this step. The bodies named to go return at most 3354 in pico-default; the next branch sends every write of a publisher by one door and one body, and where the rest comes from is in the register row
+- A publisher's own source and encoding lose in a batch of sixteen, by 5443 and 5950 instructions with threads and by 8439 and 11797 with one: the values are written once in the next step
+- Of one thread's scenes in a batch of sixteen, a priority loses by 2732 instructions, pieces by 11962, pieces with a time by 12197 and express by 12565
+- PushForm::Head and HeadBody, the general way's writer of a plain Put after a head, are still to be deleted
+'''
