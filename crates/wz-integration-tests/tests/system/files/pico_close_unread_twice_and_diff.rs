@@ -12,10 +12,11 @@
 //! The scene stands on events. The program starts no read task, and closes once this test says so:
 //! after its puts, and after a KeepAlive of the peer's, which the program's host has acknowledged and
 //! the program has not read. The puts are more than the peer's window takes, so the last of them is
-//! still the program's host's to deliver at the close. When the peer begins to read is the one difference between the two runs:
-//! zenoh-pico's `z_close` waits for no peer, so its peer reads once it returned, past any race with
-//! the reset; wz's waits for its peer, so its peer reads as soon as the program says it closes. The one
-//! clock is wz's own: its close waits for its peer no longer than its linger, ten seconds.
+//! still the program's host's to deliver at the close. When the peer begins to read is the one
+//! difference between the two runs: zenoh-pico's `z_close` waits for no peer, so its peer reads once
+//! it returned, past any race with the reset; wz's waits for its peer, so its peer reads as soon as
+//! the program says it closes. The one clock is wz's own: its close waits for its peer no longer than
+//! its linger, ten seconds.
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
@@ -30,9 +31,10 @@ use wz_integration_tests::common::{
     ChildGuard,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
-use wz_session_wire_fixtures::{FLAG_T_OPEN_A, T_MID_KEEP_ALIVE, T_MID_OPEN};
+use wz_session_wire_fixtures::T_MID_KEEP_ALIVE;
 
-use super::pico_scripted_peer::{compiled, send, session_of};
+use super::one_dialled_peer::{send, session_of};
+use super::pico_node_lists_twice_and_diff::compiled;
 
 /// The payload of the program's last put, which no other byte of its stream spells.
 const LAST: &str = "the last put before the close";
@@ -108,9 +110,6 @@ enum Heard {
     AStreamCutShort,
 }
 
-/// An OpenAck whose lease is ten seconds, in milliseconds, and whose first number is 0.
-const OPEN_ACK: [u8; 4] = [FLAG_T_OPEN_A | T_MID_OPEN, 0x90, 0x4e, 0x00];
-
 /// How many bytes written to `link` the program's host has not acknowledged.
 fn unacknowledged(link: &TcpStream) -> libc::c_int {
     let mut queued: libc::c_int = 0;
@@ -176,7 +175,7 @@ fn heard(program: &Path, from: &str) -> Heard {
         .unwrap_or_else(|why| panic!("{} did not run: {why}", program.display()));
     let mut program = ChildGuard::wrap("the closing program", child);
 
-    let opened = session_of(program.child_mut(), &listener, &OPEN_ACK);
+    let opened = session_of(program.child_mut(), &listener);
     let mut link = opened.unwrap_or_else(|status| {
         panic!(
             "the program ended ({status}) and never dialled:\n{}",
@@ -238,9 +237,8 @@ fn a_close_with_the_peers_bytes_unread_loses_the_last_put_on_zenoh_pico_alone() 
     let cdylib = wz_capi_pico_cdylib();
     let wz_libdir = cdylib.parent().expect("cdylib has a parent");
     let pico_libdir = zenoh_pico_library_dir();
-    let name = "wz_pico_close_unread";
-    let on_wz = compiled(dir.path(), name, PROGRAM, wz_libdir, "wz_capi_pico");
-    let on_pico = compiled(dir.path(), name, PROGRAM, &pico_libdir, "zenohpico");
+    let on_wz = compiled(dir.path(), wz_libdir, "wz_capi_pico", PROGRAM);
+    let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico", PROGRAM);
 
     each_its_own(
         &[JudgedCell::named("z_close 0 scene-peer-unread")],

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A test as the one peer a program dials: the program is run to its end, and what the test waits
-//! for is the program's own, its dial and its end.
+//! A test as the one peer a program dials: it answers the handshake, so the session is up when the
+//! program's open returns and nothing is on the link but what the test put there. What it waits for
+//! is the program's own, its dial and its end.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -18,15 +19,20 @@ const BATCH: u16 = 1024;
 /// The lease the peer states: longer than any run here is, so no session ends for its silence.
 const LEASE_MS: u32 = 600_000;
 
-/// Read one message of a stream link and answer it with `reply`, each behind its two bytes of length.
+/// Write `message` to a stream link behind its two bytes of length.
+pub fn send(link: &mut TcpStream, message: &[u8]) {
+    let len = u16::try_from(message.len()).expect("a message of two bytes of length");
+    let framed = [&len.to_le_bytes()[..], message].concat();
+    link.write_all(&framed).expect("the message is written");
+}
+
+/// Read one message of a stream link and answer it with `reply`.
 fn answer(link: &mut TcpStream, reply: &[u8]) {
     let mut len = [0; 2];
     link.read_exact(&mut len).expect("the length of a message");
     let mut message = vec![0; usize::from(u16::from_le_bytes(len))];
     link.read_exact(&mut message).expect("the message");
-    let len = u16::try_from(reply.len()).expect("a handshake reply of two bytes of length");
-    let framed = [&len.to_le_bytes()[..], reply].concat();
-    link.write_all(&framed).expect("the reply is written");
+    send(link, reply);
 }
 
 /// The dial that has reached `listener`, blocking as the test reads and writes it, or none yet.
@@ -42,6 +48,25 @@ fn dialled(listener: &TcpListener) -> Option<TcpStream> {
         Err(why) if why.kind() == ErrorKind::WouldBlock => None,
         Err(why) => panic!("the listener takes no dial: {why}"),
     }
+}
+
+/// The link of the session `program` opens to `listener`: its dial, and its handshake answered. The
+/// end of a program that never dialled is the error.
+pub fn session_of(program: &mut Child, listener: &TcpListener) -> Result<TcpStream, ExitStatus> {
+    let mut link = until("the program's dial, or its end", || {
+        dialled(listener).map(Ok).or_else(|| {
+            let ended = program
+                .try_wait()
+                .expect("the program is this test's child");
+            ended.map(Err)
+        })
+    })?;
+    answer(
+        &mut link,
+        &craft_initack_wire_with_caps(&[0xC0, 0x01], SN_RES, BATCH),
+    );
+    answer(&mut link, &craft_openack_wire_with_lease(0, LEASE_MS));
+    Ok(link)
 }
 
 /// What the ended `program` printed.
@@ -69,25 +94,12 @@ pub fn run_dialling(dialling: impl FnOnce(&str) -> Command) -> (ExitStatus, Stri
         .stdout(Stdio::piped())
         .spawn()
         .unwrap_or_else(|why| panic!("{command:?} did not run: {why}"));
-    let first = until("the program's dial, or its end", || {
-        dialled(&listener).map(Ok).or_else(|| {
-            let ended = program
-                .try_wait()
-                .expect("the program is this test's child");
-            ended.map(Err)
-        })
-    });
-    let mut link = first.unwrap_or_else(|status| {
+    let mut link = session_of(&mut program, &listener).unwrap_or_else(|status| {
         panic!(
             "{command:?} ended ({status}) and never dialled, and said:\n{}",
             printed(&mut program)
         )
     });
-    answer(
-        &mut link,
-        &craft_initack_wire_with_caps(&[0xC0, 0x01], SN_RES, BATCH),
-    );
-    answer(&mut link, &craft_openack_wire_with_lease(0, LEASE_MS));
     // The link is held to the program's end: one that closed first would leave the session no node.
     // The end is asked for before the link is read, so the last read has all the program said.
     link.set_nonblocking(true).expect("a link that is asked");

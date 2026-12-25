@@ -12,10 +12,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use wz_integration_tests::common::{compile_pico_source, zenoh_pico_include_dirs};
 
 use wz_integration_tests::common::{
-    wz_capi_pico_cdylib, zenoh_pico_library_dir, zenoh_pico_shared_library,
+    compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
+    zenoh_pico_shared_library,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
