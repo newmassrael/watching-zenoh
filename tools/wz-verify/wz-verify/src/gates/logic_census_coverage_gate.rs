@@ -417,7 +417,7 @@ pub fn coverage(corpus: &Corpus) -> Result<(Vec<String>, Counts), String> {
     }
     let mut slice_text = BTreeMap::new();
     let prefix = format!("{CENSUS_DIR}/");
-    for path in corpus.entries().keys() {
+    for (path, _) in corpus.entries_in(&[format!("{prefix}S*.md")]) {
         let Some(name) = path.strip_prefix(&prefix) else {
             continue;
         };
@@ -444,8 +444,8 @@ pub fn coverage(corpus: &Corpus) -> Result<(Vec<String>, Counts), String> {
                 .map(|(c, _, _)| c.as_str())
                 .collect();
             let mut listed: Vec<String> = corpus
-                .entries()
-                .keys()
+                .entries_in(&["crates/*/src/**/*.rs"])
+                .map(|(path, _)| path)
                 .filter(|p| {
                     p.ends_with(".rs")
                         && read_crates

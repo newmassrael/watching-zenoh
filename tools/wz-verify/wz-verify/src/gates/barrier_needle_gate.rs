@@ -2029,8 +2029,7 @@ fn load_producers(
         .map_err(|e| format!("{PICO_ROOT}: {e}"))?
     {
         let files: Vec<&SourceFile> = pico
-            .files()
-            .iter()
+            .files_in(&["**/*.c", "**/*.h"])
             .filter(|f| f.path().ends_with(".c") || f.path().ends_with(".h"))
             .collect();
         let stripped = pico.par_map(&files, |f| f.text().map(|t| strip_comments(t, false)));
@@ -2059,10 +2058,9 @@ struct Loaded<'c> {
 }
 
 fn load_tree(corpus: &Corpus) -> Result<Loaded<'_>, String> {
-    let files = corpus.files();
     let outside_target = |p: &str| !p.contains("/target/");
-    let rust_files: Vec<&SourceFile> = files
-        .iter()
+    let rust_files: Vec<&SourceFile> = corpus
+        .files_in(&["crates/**/*.rs"])
         .filter(|f| {
             let p = f.path();
             p.starts_with("crates/") && p.ends_with(".rs") && outside_target(p)

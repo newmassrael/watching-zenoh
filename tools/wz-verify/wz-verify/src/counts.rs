@@ -208,7 +208,7 @@ fn counted(
             report.err(format!("gate {name} read {read} outside its READS"));
             report.code = 1;
         }
-        whole &= matches!(read, Read::Path(_) | Read::Listing(_));
+        whole &= read.place().is_some();
     }
     let tallies = match tallies {
         Ok(tallies) => tallies,

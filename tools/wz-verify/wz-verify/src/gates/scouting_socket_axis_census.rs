@@ -199,7 +199,7 @@ fn read_strict(corpus: &Corpus, path: &str) -> Result<Option<String>, String> {
 /// Every `fn` name declared anywhere an anchor may live.
 fn anchors_present(corpus: &Corpus) -> Result<BTreeSet<String>, String> {
     let mut names = BTreeSet::new();
-    for path in corpus.entries().keys() {
+    for (path, _) in corpus.entries_in(&ANCHOR_ROOTS.map(|root| format!("{root}/**/*.rs"))) {
         let under = ANCHOR_ROOTS
             .iter()
             .any(|root| path.starts_with(&format!("{root}/")));

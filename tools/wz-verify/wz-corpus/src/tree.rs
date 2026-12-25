@@ -938,7 +938,7 @@ impl Corpus {
     /// The sorted paths `pattern` matches ([`glob_regex`]).
     pub fn glob(&self, pattern: &str) -> std::result::Result<Vec<String>, String> {
         let rx = glob_regex(pattern)?;
-        self.tracer.record(Read::Listing(glob_directory(pattern)));
+        self.tracer.record(Read::Matching(pattern.to_string()));
         let mut out: Vec<String> = self
             .entries
             .keys()
@@ -947,6 +947,54 @@ impl Corpus {
             .collect();
         out.sort();
         Ok(out)
+    }
+
+    /// The globs `patterns` ([`glob_regex`]), each a listing of the names it matches: a name no one of
+    /// them matches is not read. Where one is no glob the whole tree is listed, and None is given.
+    fn matching(&self, patterns: &[impl AsRef<str>]) -> Option<Vec<Re>> {
+        let globs: Option<Vec<Re>> = patterns
+            .iter()
+            .map(|p| glob_regex(p.as_ref()).ok())
+            .collect();
+        if globs.is_none() {
+            self.tracer.record(Read::Listing(String::new()));
+        } else {
+            for pattern in patterns {
+                let pattern = pattern.as_ref().to_string();
+                self.tracer.record(Read::Matching(pattern));
+            }
+        }
+        globs
+    }
+
+    /// Those of [`Corpus::files`] whose path one of the globs `patterns` matches. A reader that names
+    /// what it is about so is not asked again for a file of another kind that comes or goes.
+    pub fn files_in(&self, patterns: &[impl AsRef<str>]) -> impl Iterator<Item = &SourceFile> {
+        let globs = self.matching(patterns);
+        self.files
+            .iter()
+            .filter(move |file| matches_any(globs.as_deref(), &file.path))
+    }
+
+    /// Those of [`Corpus::entries`] whose path one of the globs `patterns` matches.
+    pub fn entries_in(
+        &self,
+        patterns: &[impl AsRef<str>],
+    ) -> impl Iterator<Item = (&String, &Entry)> {
+        let globs = self.matching(patterns);
+        self.entries
+            .iter()
+            .filter(move |(path, _)| matches_any(globs.as_deref(), path))
+    }
+
+    /// Whether the tree holds a path under the directory `dir`.
+    pub fn holds_under(&self, dir: &str) -> bool {
+        let dir = dir.trim_end_matches('/');
+        self.tracer.record(Read::Below(dir.to_string()));
+        let prefix = format!("{dir}/");
+        let first = self.entries.partition_point(|p, _| *p < prefix);
+        let next = self.entries.get_index(first);
+        next.is_some_and(|(path, _)| path.starts_with(&prefix))
     }
 
     /// Every path below `directory` ("" is the root), sorted.
@@ -1242,7 +1290,7 @@ impl Corpus {
     /// Every `.rs` file under the directory `dir`, in the corpus's order.
     pub fn rust_sources(&self, dir: &str) -> Vec<&SourceFile> {
         let dir = dir.trim_end_matches('/');
-        self.tracer.record(Read::Listing(dir.to_string()));
+        self.tracer.record(Read::Matching(format!("{dir}/**/*.rs")));
         let prefix = format!("{dir}/");
         self.files
             .iter()
@@ -1320,6 +1368,11 @@ pub(crate) fn is_checkout_top(dir: &Path) -> bool {
     }
 }
 
+/// Whether one of `globs` matches `path`; each path is, where there are none to ask.
+fn matches_any(globs: Option<&[Re]>, path: &str) -> bool {
+    globs.is_none_or(|globs| globs.iter().any(|glob| glob.fullmatch(path).is_some()))
+}
+
 /// Paths ordered component by component, as Python orders `pathlib.Path`s: `a/b/c` before
 /// `a/b-c`, which a plain string order reverses.
 fn path_order(a: &str, b: &str) -> Ordering {
@@ -1361,16 +1414,6 @@ pub fn glob_regex(pattern: &str) -> std::result::Result<Re, String> {
         }
     }
     Ok(Re::new(&out, pyre::NONE))
-}
-
-/// The directory whose listing a glob reads: its components before the first that holds a
-/// wildcard, all of them for a pattern that holds none (whose match is that one path).
-fn glob_directory(pattern: &str) -> String {
-    pattern
-        .split('/')
-        .take_while(|part| !part.contains(['*', '?']))
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 /// The NUL-separated entries of a `-z` listing.
@@ -1420,9 +1463,9 @@ mod tests {
                 "a/x.rs",
                 "absent",
                 "c/d.rs",
+                "the names b/*.toml matches",
+                "the names c/**/*.rs matches",
                 "the names under a",
-                "the names under b",
-                "the names under c",
             ]
         );
         // Red when a file read from a listing is not recorded, or a listing of the whole tree is
@@ -1432,6 +1475,37 @@ mod tests {
             let _ = c.entries();
         });
         assert_eq!(got, ["b/c.toml", "the names of the whole tree"]);
+    }
+
+    #[test]
+    fn a_reader_that_names_its_files_by_globs_lists_what_they_match() {
+        let corpus = Corpus::in_memory([
+            ("a/x.rs", ""),
+            ("a/b/y.rs", ""),
+            ("a/z.py", ""),
+            ("ab/x", ""),
+        ]);
+        let got = traced(&corpus, |c| {
+            let files = c.files_in(&["a/**/*.rs", "ab/*"]).map(|file| file.path());
+            assert_eq!(files.collect::<Vec<_>>(), ["a/b/y.rs", "a/x.rs", "ab/x"]);
+            let entries = c.entries_in(&["**/*.py"]).map(|(path, _)| path.as_str());
+            assert_eq!(entries.collect::<Vec<_>>(), ["a/z.py"]);
+            assert!(c.holds_under("a/") && !c.holds_under("a/z.py") && !c.holds_under("b"));
+        });
+        assert_eq!(
+            got,
+            [
+                "the names **/*.py matches",
+                "the names a/**/*.rs matches",
+                "the names ab/* matches",
+                "whether a path is under a",
+                "whether a path is under a/z.py",
+                "whether a path is under b",
+            ]
+        );
+        // Red when what is no glob reads fewer names than it says.
+        let got = traced(&corpus, |c| assert_eq!(c.files_in(&["/a"]).count(), 4));
+        assert_eq!(got, ["the names of the whole tree"]);
     }
 
     #[test]
@@ -1517,15 +1591,6 @@ mod tests {
         assert_eq!(file.text().unwrap(), "a");
         let got: Vec<String> = tracer.end().iter().map(ToString::to_string).collect();
         assert_eq!(got, ["a.rs"]);
-    }
-
-    #[test]
-    fn a_glob_reads_the_directory_before_its_first_wildcard() {
-        assert_eq!(super::glob_directory("crates/*/Cargo.toml"), "crates");
-        assert_eq!(super::glob_directory("a/b/**"), "a/b");
-        assert_eq!(super::glob_directory("**/x.rs"), "");
-        assert_eq!(super::glob_directory("a/b?/c"), "a");
-        assert_eq!(super::glob_directory("a/b.rs"), "a/b.rs");
     }
 
     #[test]
