@@ -1340,13 +1340,10 @@ def build(run: pathlib.Path, arms: dict[str, pathlib.Path] | None = None) -> tup
     bins.mkdir(parents=True, exist_ok=True)
     logs.mkdir(parents=True, exist_ok=True)
     capture(["bash", "scripts/provision-kconfiglib.sh"], logs / "kconfiglib.log")
-    preset = capture(["python3", "-I", "scripts/lib/wz_config.py", "--original-features", "zenoh"], logs / "preset.log")
-    m = re.search(r"--features (\S+)", preset)
-    core = m.group(1) if m else ""
     for arm, side in (("stock", "U"),) if engines else (("stock", "U"), ("wz", "W")):
         pkg = artifact(f"target/ap-matrix/examples-{arm}")
-        capture(["python3", "-I", "scripts/lib/z8_upstream_suite.py", "examples", "--arm", arm,
-                 "--core-features", core], logs / f"generate-{arm}.log",
+        capture(["python3", "-I", "scripts/lib/z8_upstream_suite.py", "examples", "--arm", arm],
+                logs / f"generate-{arm}.log",
                 {"Z8_UPSTREAM_SRC": str(root), "Z8_OUT": str(pkg)})
         report = capture(["cargo", "build", "--release", "--target-dir", str(pkg / "target"),
                           *[w for p in (*PROGRAMS, LOAD) for w in ("--example", p)],
@@ -1356,7 +1353,7 @@ def build(run: pathlib.Path, arms: dict[str, pathlib.Path] | None = None) -> tup
             if exe is None:
                 raise Refusal(f"the {arm} examples built no {program} (see {logs / f'build-{arm}.log'})")
             shutil.copy2(exe, bins / f"{program}_{side}")
-    record: dict = {"upstream_version": version, "upstream_root": str(root), "api_core_features": core}
+    record: dict = {"upstream_version": version, "upstream_root": str(root)}
     if arms is not None:
         record.update(engine_routers(bins, logs, arms))
     else:

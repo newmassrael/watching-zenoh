@@ -3625,7 +3625,6 @@ parity_preset_build() {
     case "$original" in
         zenoh-pico) abi=pico ;;
         zenoh-c) abi=c ;;
-        zenoh) abi=core ;;
         *) echo "pico-compare: no ABI builds the original $original" >&2; return 2 ;;
     esac
     python3 -I scripts/lib/wz_config.py --resolve-build "$abi" "$@" \
@@ -3828,22 +3827,21 @@ image_C=wz-host-c-peer, the preset with $PARITY_C_PEER_PROFILE merged onto it"
 }
 
 # zenoh: upstream's examples package of the pinned tree, generated twice (z8_upstream_suite.py examples): `stock`
-# over upstream's zenoh from the registry, `wz` with the family patched in and wz-capi-core given the preset's
-# features. One manifest but for that, upstream's release profile, one starting lock (upstream's, raised to the
+# over upstream's zenoh from the registry, `wz` with the family patched in on its default features.
+# One manifest but for that, upstream's release profile, one starting lock (upstream's, raised to the
 # repository's Cargo.lock wherever that locks a crate: z8_upstream_suite.py start_lock), the repository's
 # compiler.
 # parity_build_rust <dir> [program...]: the programs built for arms P and W (parity_build_rust_arm), PARITY_PROGRAMS
 # when none is named.
 parity_build_rust() {
-    local dir="$1" args env_lines feats arm wanted=() build_env=()
+    local dir="$1" env_lines feats arm wanted=() build_env=()
     shift
     wanted=("$@")
     [ "${#wanted[@]}" -gt 0 ] || wanted=("${PARITY_PROGRAMS[@]}")
     # Read here for the record of the build; each arm reads what it is built with itself.
-    args="$(parity_preset_args zenoh)" || exit 2
-    env_lines="$(parity_preset_env zenoh)" || exit 2
+    feats="$(python3 -I scripts/lib/z8_upstream_suite.py examples-features --arm wz --engine coop)" || exit 2
+    env_lines="$(parity_stand_in_env coop)" || exit 2
     [ -z "$env_lines" ] || mapfile -t build_env <<<"$env_lines"
-    feats="$(sed -n 's/.*--features \([^ ]*\).*/\1/p' <<<"$args")"
     for arm in P W; do
         parity_build_rust_arm "$dir" "$arm" "${wanted[@]}"
     done
@@ -3852,18 +3850,17 @@ parity_build_rust() {
     PARITY_SIZE_P="$dir/bin/z_put_P"
     PARITY_SIZE_W="$dir/bin/z_put_W"
     PARITY_NOTES="original=upstream's examples package over zenoh from the registry; size cells read z_put
-wz_cargo_args=wz-capi-core features $feats (from: $args), unified with what the family's crates select
+wz_cargo_args=zenoh features $feats, unified with what the family's crates select
 wz_build_env=${build_env[*]}"
 }
 
 # parity_build_rust_arm <dir> <arm> <program...>: one arm of the examples package built and its programs copied to
-# <dir>/bin/<program>_<arm>. P is `stock`, upstream's zenoh; W is `wz`, the family patched in on its default engine,
-# with wz-capi-core given the preset's features; C is the family on the cooperative engine (`--engine coop`: the
-# family's default with `engine-coop` in place of `engine-tokio`), which names no crate of the tokio engine. W and C
-# are built under the preset's limits alike; each is told the preset's policies its own build carries (C by
-# parity_stand_in_env), so the two differ by the engine and by what the cooperative engine does not carry yet.
+# <dir>/bin/<program>_<arm>. P is `stock`, upstream's zenoh; W is `wz`, the family patched in on its default features;
+# C names those features one by one (`--engine coop`), the arm the engine pair read before the default was the
+# cooperative engine. W and C are built under the preset's limits and the policies that build carries
+# (parity_stand_in_env).
 parity_build_rust_arm() {
-    local dir="$1" variant="$2" args env_lines feats name pkg example programs=() build_env=() generate=()
+    local dir="$1" variant="$2" env_lines name pkg example programs=() build_env=() generate=()
     shift 2
     case "$variant" in
         P) name=stock; generate=(--arm stock) ;;
@@ -3872,16 +3869,10 @@ parity_build_rust_arm() {
         *) parity_fail "no examples arm $variant (P, W or C)" ;;
     esac
     case "$variant" in
-        W) env_lines="$(parity_preset_env zenoh)" || exit 2 ;;
-        C) env_lines="$(parity_stand_in_env coop)" || exit 2 ;;
+        W | C) env_lines="$(parity_stand_in_env coop)" || exit 2 ;;
         *) env_lines="" ;;
     esac
     [ -z "$env_lines" ] || mapfile -t build_env <<<"$env_lines"
-    if [ "$variant" = W ]; then
-        args="$(parity_preset_args zenoh)" || exit 2
-        feats="$(sed -n 's/.*--features \([^ ]*\).*/\1/p' <<<"$args")"
-        generate+=(--core-features "$feats")
-    fi
     for example in "$@"; do
         programs+=(--example "$example")
     done

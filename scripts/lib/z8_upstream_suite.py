@@ -803,18 +803,17 @@ def section(text: str, header: str) -> str:
 
 
 def examples_manifest(examples_text: str, deps: dict[str, str], profile: str, arm: str,
-                      core_features: list[str], coop_features: list[str] | None = None) -> str:
+                      coop_features: list[str] | None = None) -> str:
     """The manifest of the examples package generated for one arm of the host parity matrix.
 
-    Both arms get the same manifest but for two things: the `wz` arm patches the family in
-    (`[patch.crates-io]`, as Z8 does) and states the preset's features of the engine crate. Each
+    Both arms get the same manifest but for one thing: the `wz` arm patches the family in
+    (`[patch.crates-io]`, as Z8 does), on its default features. Each
     dependency of upstream's examples package is taken at the version upstream's workspace names,
     with the features the package adds; the release profile is upstream's workspace's, so both arms
     are compiled the same way.
 
     With `coop_features` the `wz` arm is the family on the cooperative engine: `zenoh` is built
-    with those features in place of its default (`coop_default`), and the engine crate of the tokio
-    engine is not named, so nothing of the tokio engine's selection reaches the graph."""
+    with those features in place of its default (`coop_default`)."""
     if coop_features is not None and arm != "wz":
         raise SystemExit("z8 examples: the cooperative engine is an arm of the family (--arm wz)")
     default = (toml_list([f"zenoh/{f}" for f in coop_features]) if coop_features is not None
@@ -847,10 +846,6 @@ def examples_manifest(examples_text: str, deps: dict[str, str], profile: str, ar
         extra = [f for f in (re.findall(r'"([^"]+)"', feats.group(1)) if feats else [])
                  if f'"{f}"' not in deps[name]]
         lines.append(f"{name} = {with_features(deps[name], extra) if extra else deps[name]}")
-    if arm == "wz" and coop_features is None:
-        feats = ", ".join(f'"{f}"' for f in core_features)
-        lines.append(f'wz-capi-core = {{ path = "{ROOT.as_posix()}/crates/wz-capi-core", '
-                     f"default-features = false, features = [{feats}] }}")
     lines += ["", "[build-dependencies]"]
     lines += [f"{name} = {rhs}" for name, rhs in table_entries(examples_text, "build-dependencies")]
     for name in (*PARITY_EXAMPLES, *WZ_PARITY_PROGRAMS):
@@ -907,7 +902,7 @@ def examples_zenoh_features(engine: str) -> list[str]:
     return ["default"]
 
 
-def generate_examples(src: pathlib.Path, out: pathlib.Path, arm: str, core_features: list[str],
+def generate_examples(src: pathlib.Path, out: pathlib.Path, arm: str,
                       coop_features: list[str] | None = None) -> None:
     """The examples package of one arm under `out`: upstream's example sources of PARITY_EXAMPLES, its
     `src/lib.rs` and build script copied byte for byte, this repository's WZ_PARITY_PROGRAMS beside
@@ -930,8 +925,7 @@ def generate_examples(src: pathlib.Path, out: pathlib.Path, arm: str, core_featu
     for name in WZ_PARITY_PROGRAMS:
         shutil.copyfile(WZ_PARITY_SOURCES / f"{name}.rs", out / "examples" / f"{name}.rs")
     (out / "Cargo.toml").write_text(
-        examples_manifest((pkg / "Cargo.toml").read_text(encoding="utf-8"), deps, profile, arm, core_features,
-                          coop_features),
+        examples_manifest((pkg / "Cargo.toml").read_text(encoding="utf-8"), deps, profile, arm, coop_features),
         encoding="utf-8",
     )
     start_lock(src, out)
@@ -2229,24 +2223,24 @@ def selftest() -> int:
         '[build-dependencies]\nwhich = "7.0.2"\n',
         {"clap": '{ version = "4.5", features = ["derive"] }',
          "tokio": '{ version = "1.47", default-features = false }'},
-        '[profile.release]\nlto = "fat"\n', "wz", ["engine-tokio", "link-tcp"])
+        '[profile.release]\nlto = "fat"\n', "wz")
     assert 'clap = { version = "4.5", features = ["derive"] }' in examples, examples
     assert 'tokio = { version = "1.47", default-features = false, features = ["io-std", "time"] }' in examples, examples
     assert f'zenoh = {{ version = "={TAG}", default-features = false }}' in examples, examples
     assert "zenoh-ext" not in examples.split("[dependencies]")[1].split("[build-dependencies]")[0], examples
-    assert 'features = ["engine-tokio", "link-tcp"]' in examples and "[patch.crates-io]" in examples, examples
+    assert "wz-capi-core" not in examples and "[patch.crates-io]" in examples, examples
     assert 'which = "7.0.2"' in examples and 'lto = "fat"' in examples, examples
     assert examples.count("[[example]]") == len(PARITY_EXAMPLES) + len(WZ_PARITY_PROGRAMS), examples
     assert all((WZ_PARITY_SOURCES / f"{n}.rs").is_file() for n in WZ_PARITY_PROGRAMS), WZ_PARITY_SOURCES
     stock_examples = examples_manifest("[dependencies]\nzenoh = { workspace = true }\n", {}, "[profile.release]\n",
-                                       "stock", [])
-    assert "[patch.crates-io]" not in stock_examples and "wz-capi-core" not in stock_examples, stock_examples
+                                       "stock")
+    assert "[patch.crates-io]" not in stock_examples, stock_examples
     coop = examples_manifest("[dependencies]\nzenoh = { workspace = true }\n", {}, "[profile.release]\n", "wz",
-                             [], ["engine-coop", "transport_tcp"])
+                             ["engine-coop", "transport_tcp"])
     assert 'default = ["zenoh/engine-coop", "zenoh/transport_tcp"]' in coop, coop
-    assert "wz-capi-core" not in coop and "[patch.crates-io]" in coop, coop
+    assert "[patch.crates-io]" in coop, coop
     try:
-        examples_manifest("[dependencies]\n", {}, "[profile.release]\n", "stock", [], ["engine-coop"])
+        examples_manifest("[dependencies]\n", {}, "[profile.release]\n", "stock", ["engine-coop"])
     except SystemExit:
         pass
     else:
@@ -2676,8 +2670,6 @@ def read_argv(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser, a
     ap.add_argument("--arm", choices=("stock", "wz"), help="examples: upstream's zenoh, or the family patched in")
     ap.add_argument("--part", help="part-rows: the part, as `parts` lists it")
     ap.add_argument("--examples", action="store_true", help="part-rows: the names are scenarios")
-    ap.add_argument("--core-features", default="",
-                    help="examples, arm wz: the features of wz-capi-core, comma separated (the preset's)")
     ap.add_argument("--engine", choices=("tokio", "coop"), default="tokio",
                     help="the family on its default engine, or on the cooperative one: the arm of generate, "
                          "measure, parts and part-rows, and of examples and examples-features with --arm wz")
@@ -2740,9 +2732,8 @@ def main() -> int:
     if args.command == "examples-features":
         # What the wz arm builds of the family's zenoh, comma separated: the build its environment is
         # resolved for, which differs from the preset's where the engine differs.
-        if args.arm != "wz" or args.core_features:
-            ap.error("examples-features takes --arm wz and no --core-features: the stock arm builds no "
-                     "crate of the family")
+        if args.arm != "wz":
+            ap.error("examples-features takes --arm wz: the stock arm builds no crate of the family")
         print(",".join(examples_zenoh_features(args.engine)))
         return 0
     src = pathlib.Path(os.environ.get("Z8_UPSTREAM_SRC", artifact("target/z8-upstream")))
@@ -2752,13 +2743,12 @@ def main() -> int:
             ap.error("examples takes --arm stock or --arm wz")
         coop_features = None
         if args.engine == "coop":
-            if args.arm != "wz" or args.core_features:
-                ap.error("examples --engine coop is an arm of the family (--arm wz), which names no "
-                         "engine crate of the tokio engine (no --core-features)")
+            if args.arm != "wz":
+                ap.error("examples --engine coop is an arm of the family (--arm wz)")
             coop_features = examples_zenoh_features(args.engine)
         name = args.arm if coop_features is None else f"{args.arm}-coop"
         out = pathlib.Path(os.environ.get("Z8_OUT", artifact(f"target/parity-rust/{name}")))
-        generate_examples(src, out, args.arm, [f for f in args.core_features.split(",") if f], coop_features)
+        generate_examples(src, out, args.arm, coop_features)
         print(out)
         return 0
     if args.command == "examples-run":
