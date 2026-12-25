@@ -182,7 +182,50 @@ pub enum GetOf<'a> {
         /// How a get its timeout ended is told: by zenoh's timeout reply before its end, or by
         /// its end alone.
         told: DeadlineTold,
+        /// The one node whose link the tokens are asked on, as a query's
+        /// (`QueryAsk::target_peer`); `None` for every link.
+        #[cfg(feature = "addressed-tokens")]
+        target_peer: Option<SessionZid>,
     },
+}
+
+impl GetOf<'_> {
+    /// Whether an order of this build may name the node its tokens are asked of, so an engine keeps
+    /// no reading of one where none can.
+    pub const TOKENS_NAME_A_NODE: bool = cfg!(feature = "addressed-tokens");
+
+    /// The tokens alive on the key, asked on every link the order names.
+    pub const fn tokens(timeout_ms: u32, told: DeadlineTold) -> Self {
+        Self::Tokens {
+            timeout_ms,
+            told,
+            #[cfg(feature = "addressed-tokens")]
+            target_peer: None,
+        }
+    }
+
+    /// This get of the tokens asked on the link to `node` alone, or on every link for `None`. A
+    /// query keeps the node its own record names.
+    #[cfg(feature = "addressed-tokens")]
+    #[inline(always)]
+    #[must_use]
+    pub const fn tokens_asked_of(mut self, node: Option<SessionZid>) -> Self {
+        if let Self::Tokens { target_peer, .. } = &mut self {
+            *target_peer = node;
+        }
+        self
+    }
+
+    /// The one node whose link a get of the tokens is asked on; `None` for one asked on every
+    /// link, for a query, whose own record names its node, and in a build whose orders name none.
+    #[inline(always)]
+    pub const fn tokens_node(&self) -> Option<&SessionZid> {
+        #[cfg(feature = "addressed-tokens")]
+        if let Self::Tokens { target_peer, .. } = self {
+            return target_peer.as_ref();
+        }
+        None
+    }
 }
 
 /// One get as the door the program called writes it, on its own frame, from what the program
@@ -823,15 +866,18 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// stands for everything a bare put's door would judge (the session open and started, the
     /// entity's word saying nothing more than its row's `facts`), so a door asks for it before it
     /// judges the write, and sends one that finds none through [`Self::publish_filtered`]. The
-    /// provided answer is `None`: an engine that keeps no plan.
+    /// provided answer is `None`: an engine that keeps no plan. `own` is what the put rides by
+    /// where it states levels of its own ([`crate::FilteredWrite::Bare`]): it goes from the same
+    /// plan, which stays as the entity's levels made it.
     #[cfg(feature = "push")]
     fn publish_kept(
         &self,
         filter: FilterId,
         payload: &[u8],
         facts: &wz_session_core::session_tables::FilterFacts,
+        own: wz_session_core::qos::OwnLevels,
     ) -> Option<Result<usize, crate::FanoutError>> {
-        let _ = (filter, payload, facts);
+        let _ = (filter, payload, facts, own);
         None
     }
 

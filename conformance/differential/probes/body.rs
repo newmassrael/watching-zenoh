@@ -141,9 +141,9 @@ mod attrs {
         pub trait Setters: Sized {
             fn set_a(self, a: u8) -> Self;
             fn get_a(&self) -> u8;
-            fn scaled<T: Into<u8>>(&self, by: T) -> u8
+            fn scaled<T: Into<u8>, U>(&self, by: T, times: U) -> u8
             where
-                T: Copy;
+                U: Into<u8>;
         }
     }
     pub struct Builder(u8);
@@ -156,16 +156,16 @@ mod attrs {
         fn get_a(&self) -> u8 {
             self.0
         }
-        fn scaled<T: Into<u8>>(&self, by: T) -> u8
+        fn scaled<T: Into<u8>, U>(&self, by: T, times: U) -> u8
         where
-            T: Copy,
+            U: Into<u8>,
         {
-            self.0.wrapping_mul(by.into())
+            self.0.wrapping_mul(by.into()).wrapping_mul(times.into())
         }
     }
     pub fn builder_values() -> (u8, u8) {
         let b = Builder(1).set_a(5);
-        (b.get_a(), b.scaled(3u8))
+        (b.get_a(), b.scaled(3u8, 1u8))
     }
     pub fn all() -> Vec<u8> {
         vec![
@@ -178,6 +178,8 @@ mod attrs {
     }
 }
 
+// `RegisterParam` ends each literal it writes with `..Default::default()`, one whose variant sets every field too.
+#[allow(clippy::needless_update)]
 mod runtime {
     use std::{borrow::Borrow, env};
 

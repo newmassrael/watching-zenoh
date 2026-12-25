@@ -29,15 +29,13 @@ mod waits;
 mod ws;
 
 /// The codes the system refuses with, each by one name on every host.
-#[cfg(unix)]
 mod codes {
+    #[cfg(unix)]
     pub use libc::{
         EADDRINUSE as IN_USE, EAFNOSUPPORT as NO_FAMILY, ECONNREFUSED as REFUSED,
         EMFILE as NO_MORE_SOCKETS,
     };
-}
-#[cfg(windows)]
-mod codes {
+    #[cfg(windows)]
     pub use windows_sys::Win32::Networking::WinSock::{
         WSAEADDRINUSE as IN_USE, WSAEAFNOSUPPORT as NO_FAMILY, WSAECONNREFUSED as REFUSED,
         WSAEMFILE as NO_MORE_SOCKETS,

@@ -17,30 +17,37 @@ use wz_capi_port::{AfterAnswer, AfterRefused, EngineCallbacks, QueryRow};
 use wz_platform::os::{self, Mutex};
 use wz_session_core::after_answer::AnswerWaits;
 
+use super::table_rows::{RowsHeld, TableRows};
+
+/// The rows of the queries waited for, which the engine's open hands the table's maker.
+pub(super) type WaitedRows = TableRows<
+    wz_session_core::after_answer::WaitedQuery,
+    { wz_session_core::after_answer::MOST_QUERIES },
+>;
+
 /// The nodes that wait for the Final of their queries.
 pub(super) struct Answered<Abi: EngineCallbacks> {
     /// Whether a node may wait, so an answer of a session with none costs one atomic read.
     waits: AtomicBool,
-    nodes: Mutex<AnswerWaits>,
+    nodes: Mutex<AnswerWaits<RowsHeld>>,
     /// How the ABI runs its program's callbacks.
     _abi: PhantomData<fn() -> Abi>,
 }
 
 impl<Abi: EngineCallbacks> Answered<Abi> {
-    /// A table no node waits in, made at `at`, its lock where it stays.
+    /// A table no node waits in over `rows`, made at `at`, its lock where it stays.
     ///
     /// # Safety
     /// `at` is valid for writes of a table and aligned for it, and what it held is overwritten
     /// without being dropped. The table is not moved from `at` until it is dropped there.
-    pub(super) unsafe fn init_at(at: NonNull<Self>) {
+    pub(super) unsafe fn init_at(at: NonNull<Self>, rows: WaitedRows) {
         let at = at.as_ptr();
         // SAFETY: the caller's contract; each field is written once, the lock where it stays.
         unsafe {
             addr_of_mut!((*at).waits).write(AtomicBool::new(false));
-            os::mutex_in(
-                NonNull::new_unchecked(addr_of_mut!((*at).nodes)),
-                AnswerWaits::init,
-            );
+            os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).nodes)), |nodes| {
+                nodes.write(AnswerWaits::over(rows.table()))
+            });
         }
     }
 
@@ -129,7 +136,7 @@ mod tests {
         let place = place.cast::<Answered<PortCallbacks>>();
         // SAFETY: the box's memory is a table's, and stays where it is until the box is dropped.
         let table = unsafe {
-            Answered::init_at(NonNull::new_unchecked(place));
+            Answered::init_at(NonNull::new_unchecked(place), TableRows::for_a_test(0xa5));
             Box::from_raw(place)
         };
         let keep = |rid, answers| {

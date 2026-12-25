@@ -33,7 +33,9 @@ The router left on tokio is the Rust API's, and the demo's (T9).
   (`crates/wz-runtime-tokio-test-support/Cargo.toml:59`) and `wz-runtime-tokio-multicast-tests`
   (`crates/wz-runtime-tokio-multicast-tests/Cargo.toml:46`).
 - Outside the manifests, `wz_config.py` reads the capability model from `wz-capi-core`'s
-  (`scripts/lib/wz_config.py:387`), so the crate cannot go before the model moves.
+  (`scripts/lib/wz_config.py:387`), so the crate cannot go before the model moves. Until it does, a
+  build that picks `wz-capi-coop`'s features directly is held by no implication of
+  `deploy/wz-config.toml`. Step 8 closes that hole.
 
 **Acceptance.**
 
@@ -41,7 +43,7 @@ The router left on tokio is the Rust API's, and the demo's (T9).
 |---|---|---|
 | A1 | no | `zenoh` depends on `wz-capi-core` |
 | A2 | no | five members; the driver crate stands (`crates/wz-driver-tokio`) |
-| A3 | not for the Rust API | on the cooperative engine the nightly of `34c7acac1c` (run 50800927446) read liveliness 39 of 46 and regions 121 of 126, authentication and session whole; `docs/z8-expected-coop.tsv:10-33` is behind that reading. E18's `zenoh_api_session` runs on tokio alone (`scripts/run-ci.sh:30009`, `conformance/differential/Cargo.toml:142`). C1cc builds the cooperative library, and its unit leg failed one test in that nightly, which `bf5bd6da44f` changes; no later run of it is read |
+| A3 | not for the Rust API | on the cooperative engine the nightly of `34c7acac1c` (run 50800927446) read liveliness 39 of 46 and regions 121 of 126, authentication and session whole; `docs/z8-expected-coop.tsv:10-33` is behind that reading. E18 runs its four files that open a session on each engine (`scripts/run-ci.sh` @ `_runci_leg zenoh-api-session.coop`), and the cooperative engine answers all of them as upstream does. C1cc builds the cooperative library, and its unit leg failed one test in that nightly, which `bf5bd6da44f` changes; no later run of it is read |
 | A4 | the pattern, yes | `TOKIO_ENGINE` is forbidden and required by no case (`scripts/lib/capability_cost_gate.py:762`, `:793`); the budgets are not judged here |
 | A5 | no | the router's five cells and the Rust API's four are unread; zenoh-c's client and peer cells are won |
 | A6 | for the C ABIs | `zenoh` still has 2 features that activate the tokio crates and 13 that forward to them (`deploy/tokio_exit_ratchet.json:37`) |
@@ -80,7 +82,6 @@ The five read are of run 20261212T151641Z, five repetitions, on the tree `af6018
 | 2 | read the router's ten cells on the tip, by the run above | the table alone | `engine_swap_perf_gate.py --check` names no router cell |
 | 3 | for each cell lost, a T8 design of its cause; none is known | per cell | the cell is won in a reading |
 | 4 | the seven liveliness and five regions tests on the cooperative engine: a client behind a peer hears no token beyond it (`docs/z8-expected-coop.tsv:22`); the regions' cause is not known | two defects at least | Z8c's rows equal those of `docs/z8-expected.tsv` |
-| 5 | E18's session legs on `engine-coop` | `scripts/run-ci.sh`, and what the legs find | `zenoh_api_session` passes its 25 tests on it |
 | 6 | the Rust API's four cells (`deploy/engine_swap_perf.json:297`), read before its default moves, since the pair compares a build with itself after. The delivered fraction under `block` (`bx.toml:1251`) ties when neither engine loses, and a tie is not won: the cell needs a load that drops | the bench's command and the table | the gate reports the Rust API's swap won |
 | 7 | T7: `zenoh`'s default onto `engine-coop`, its tokio arm and its forwards deleted | about 50 files, 16,000 lines out | Z8 and E18 hold their tables; the ratchet reads 0 for `zenoh` |
 | 8 | the capability model moved from `wz-capi-core` to `wz-capi-coop` | about 10 files | `wz_config.py --check` |
@@ -1535,7 +1536,7 @@ that name two files are refused.
 | U5-1, left (`docs/design/advanced-group-kinds.md:465`) | the tokio engine's member snapshot (`wz-capi-core/src/faces/multicast.rs`) | T6 |
 | U5-2, left (`:465`) | `GroupKeyexprAnswers`, kept for the tokio engine alone | T6 |
 | U5-3, left (`:466`) | `retraction_key` in `wz-capi-core/src/faces/multicast.rs` | T6 |
-| U5-4, left (`:467`) | `wz-host-net`'s `multicast` and `link_interfaces::unicast_addresses_of_multicast_interfaces`, read by the tokio runtime's group sockets (`wz-runtime-tokio/src/lib.rs:3835`, `:3918`) and by wz-capi-c's scouting stand-in (`wz-capi-c/tests/it/scout_stand_in.rs:20`) | T9: the stand-in moves first to the socket the cooperative host joins a group with (`wz-runtime-posix/src/multicast.rs` @ `pub fn lay_link<S: MulticastSocket>(`), then the module goes with the tokio runtime |
+| U5-4, left (`:467`) | `wz-host-net`'s `multicast` and `link_interfaces::unicast_addresses_of_multicast_interfaces`, read by the tokio runtime's group sockets (`wz-runtime-tokio/src/lib.rs:3835`, `:3918`) | T9: the module goes with the tokio runtime |
 | U5-5, left (`:468`) | the tokio beacon's own `encode_join` | T6, and T9 for `multicast_glue` |
 | U4-21 (`:454`) | the Rust door's `periodic_list` in `wz-runtime-tokio/src/advanced_subscriber.rs` | T7 |
 | D3 G1 and K7 (`docs/design/one-call-path.md:421`, `:474`), D3-9 (`:496`) | a second engine behind the doors | T2 for pico, T6 for zenoh-c; `SessionApi` then has one instantiation |
