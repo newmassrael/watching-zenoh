@@ -87,7 +87,7 @@ pub struct Declarations<'a> {
     /// The row being written now, when the walker says which row it is: the
     /// other half of that key, and where a transfer a piece of it begins
     /// begins. See [`Self::at_row`].
-    row: core::cell::Cell<Option<RowAt>>,
+    row: core::cell::Cell<Option<WalkedRow>>,
     /// Whether a row of the list entered went by whose pieces no walk read,
     /// for a list that has no number to keep that under.
     row_unread: core::cell::Cell<bool>,
@@ -141,7 +141,7 @@ pub struct Declarations<'a> {
 
 /// The row a walker is at.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RowAt {
+pub(crate) struct WalkedRow {
     /// Its produced-index in its list.
     pub(crate) produced: u64,
     /// The packet that completed it, where the walk knows it.
@@ -311,7 +311,7 @@ impl<'a> Declarations<'a> {
     /// a transfer one of its pieces begins begins there, and a row the ledger
     /// has joined the pieces of before, behind the list's frontier, is read back
     /// from what it kept and joins nothing a second time.
-    pub(crate) fn at_row(&self, row: RowAt) {
+    pub(crate) fn at_row(&self, row: WalkedRow) {
         self.row.set(Some(row));
         self.segment_row.set(Some((row.produced, 0)));
     }

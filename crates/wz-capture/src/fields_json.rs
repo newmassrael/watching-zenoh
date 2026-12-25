@@ -9001,7 +9001,7 @@ impl<D> RowTags<'_, D> {
         seq: Option<u64>,
     ) {
         if let Some(d) = declarations.filter(|d| d.has_stateful_rules()) {
-            d.at_row(crate::payload_decode::RowAt {
+            d.at_row(crate::payload_decode::WalkedRow {
                 produced,
                 packet: Some(packet),
                 order_packet,
