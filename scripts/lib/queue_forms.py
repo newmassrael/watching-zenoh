@@ -721,9 +721,9 @@ def selftest() -> int:
         numbered = judged([gone, calls, beside], unnumbered)
         expect("a verdict made before the queue gave the item its number is that item's after, and is not asked again",
                states(unnumbered) == states(numbered) == {"id1": PASSED, "id2": RED, "id3": PASSED} and asked == []
-               and "item id2 (received" in "\n".join(show(unnumbered))
+               and "item id3 (received" in "\n".join(show(unnumbered))
                and row_of(unnumbered, "2") is None and (row_of(numbered, "2") or ("",))[0] == "id2"
-               and numbered["items"]["id2"]["name"] == calls.name(), (unnumbered, numbered))
+               and [numbered["items"]["id2"][k] for k in ("name", "branch")] == [calls.name(), "b2"], (unnumbered, numbered))
         # Red if a new commit under an item's id keeps the old one's verdict.
         moved = queued(2, on(main, {"w/app/src/lib.rs": app + "\npub fn first() {}\n"}))
         expect("an item given another commit is judged again", states(judged([gone, moved], both))["id2"] == PASSED)
