@@ -5,9 +5,15 @@
 //! on wz's pico ABI and on the real `libzenohpico.so`.
 //!
 //! One C program per library opens a client to this test, which holds the link until the program
-//! says it is open and then lets go of the link and of its listener. The program declares until a
-//! declaration that states nothing is refused, which is the lost link's own answer, and then states
-//! a congestion control the enum does not name.
+//! says it is open and then lets go of the link and of its listener. Each library refuses a
+//! declaration on a lost link with two codes, one after the other. Until the session has seen the
+//! loss, its write is what fails, `_Z_ERR_TRANSPORT_TX_FAILED`
+//! (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`): zenoh-pico sees it in
+//! its lease or keep-alive task, wz when its write or its read fails. From then on there is no
+//! transport to write to, `_Z_ERR_TRANSPORT_NOT_AVAILABLE`
+//! (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`). The
+//! program declares until that second code comes, which stands until a dial succeeds and none does,
+//! and only then states a congestion control the enum does not name.
 
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::net::TcpListener;
@@ -29,6 +35,8 @@ const PROGRAM: &str = r#"
 
 /* A congestion control the enum does not name. */
 #define UNNAMED ((z_congestion_control_t)7)
+/* _Z_ERR_TRANSPORT_NOT_AVAILABLE. */
+#define GONE (-103)
 
 static z_result_t publisher(const z_loaned_session_t *s, const z_loaned_keyexpr_t *ke, bool wrong) {
     z_publisher_options_t options;
@@ -65,8 +73,13 @@ int main(int argc, char **argv) {
     z_view_keyexpr_t key;
     z_view_keyexpr_from_str(&key, "demo/lost");
     const z_loaned_keyexpr_t *ke = z_view_keyexpr_loan(&key);
-    for (int i = 0; i < 200 && (rc = publisher(s, ke, false)) == Z_OK; i++) z_sleep_ms(50);
-    printf("lost=%d\n", (int)(rc != Z_OK));
+    /* zenoh-pico's tasks look at the link within its lease of ten seconds. */
+    for (int i = 0; i < 600 && rc != GONE; i++) {
+        z_result_t now = publisher(s, ke, false);
+        if (i == 0 || now != rc) printf("came=%d\n", (int)now);
+        rc = now;
+        z_sleep_ms(50);
+    }
     printf("publisher.wrong=%d\n", (int)publisher(s, ke, true));
     printf("publisher.plain=%d\n", (int)publisher(s, ke, false));
     printf("querier.wrong=%d\n", (int)querier(s, ke, true));
@@ -116,10 +129,19 @@ fn answer(text: &str, of: &str) -> i32 {
         .unwrap_or_else(|why| panic!("{of} answers no number ({why}):\n{text}"))
 }
 
+/// The code of a declaration whose write failed, before the session has seen its link go.
+const UNSENT: i32 = -100;
+/// The code of a declaration on a session that has seen its link go.
+const GONE: i32 = -103;
+/// The code of an option's value no member of its enum names.
+const UNNAMED: i32 = -75;
+
 /// A publisher and a querier that state a congestion control the enum does not name are told of
 /// it on wz whether the link is up or not, and are told of the lost link on zenoh-pico. The CONTROL
-/// is the same declaration with its options as they are, which both libraries refuse alike. Turned
-/// red by a door of wz that asks its link before its options, and by a zenoh-pico that reads them.
+/// is the same declaration with its options as they are, which both libraries refuse with one code
+/// once the session has seen its link go, and before it with the failed write's or not at all.
+/// Turned red by a door of wz that asks its link before its options, by one whose lost link answers
+/// another code than zenoh-pico's, and by a zenoh-pico that reads its options.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
@@ -140,7 +162,18 @@ fn an_unnamed_option_on_a_lost_link_is_the_options_refusal_on_wz_alone() {
     eprintln!("--- zenoh-pico ---\n{pico}--- wz ---\n{wz}");
     for text in [&pico, &wz] {
         assert_eq!(answer(text, "open="), 0, "{text}");
-        assert_eq!(answer(text, "lost="), 1, "the link was not lost:\n{text}");
+        let came: Vec<i32> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("came="))
+            .map(|code| code.parse().expect("a code"))
+            .collect();
+        let (last, before) = came.split_last().expect("the program declared");
+        assert_eq!(*last, GONE, "the session never saw its link go:\n{text}");
+        assert!(
+            before.iter().all(|code| [0, UNSENT].contains(code))
+                && before.is_sorted_by(|a, b| a > b),
+            "a declaration is sent, then fails to be, then has no link:\n{text}"
+        );
     }
     for (kind, cell) in [
         (
@@ -153,20 +186,22 @@ fn an_unnamed_option_on_a_lost_link_is_the_options_refusal_on_wz_alone() {
         ),
     ] {
         let (wrong, plain) = (format!("{kind}.wrong="), format!("{kind}.plain="));
-        assert_eq!(
-            answer(&wz, &plain),
-            answer(&pico, &plain),
-            "a {kind} on a lost link"
-        );
+        for text in [&pico, &wz] {
+            assert_eq!(
+                answer(text, &plain),
+                GONE,
+                "a {kind} on a lost link:\n{text}"
+            );
+        }
         each_its_own(
             &[cell],
             Answer {
                 said: answer(&pico, &wrong),
-                own: answer(&pico, &plain),
+                own: GONE,
             },
             Answer {
                 said: answer(&wz, &wrong),
-                own: -75,
+                own: UNNAMED,
             },
         );
     }
