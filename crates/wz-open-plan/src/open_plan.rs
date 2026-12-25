@@ -4444,7 +4444,7 @@ mod tests {
         .expect("a readable file");
         let connect = vec![
             "tcp/127.0.0.1:7447#root_ca_certificate_file=/nonexistent/wz-tls.pem".to_owned(),
-            format!("tls/127.0.0.1:7447#root_ca_certificate_file={own_path};verify_name_on_connect=false"),
+            format!("tls/127.0.0.1:7447#root_ca_certificate_file={own_path};verify_name_on_connect=false;connect_certificate_base64=RElBTA==;connect_private_key_raw=DIALKEY"),
             "tls/127.0.0.1:7448#retry_period_init_ms=10".to_owned(),
         ];
         let listen = vec![
@@ -4460,6 +4460,8 @@ mod tests {
         };
         assert_eq!((dial.role, dial.row), (TlsRole::Dial, 1));
         assert_eq!(dial.tls.root_ca_pem.as_deref(), Some(&b"OWN"[..]));
+        assert_eq!(dial.tls.connect_cert_pem.as_deref(), Some(&b"DIAL"[..]));
+        assert_eq!(dial.tls.connect_key_pem.as_deref(), Some(&b"DIALKEY"[..]));
         assert!(!dial.tls.verify_name_on_connect);
         assert!(!dial.tls.require_client_auth);
         assert_eq!(dial.handshake_timeout_ms, None);
