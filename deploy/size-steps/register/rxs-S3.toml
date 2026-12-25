@@ -1,0 +1,15 @@
+title = "a source is one value wherever a query, a reply or an answer names it"
+design = "docs/size/steps/rx-session.md"
+section = "2.23"
+status = "branch"
+branch = "ml-rx-source-end-1225"
+change = "I23dd0546fd6518208cb772ab68248972e0a4c318"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "multi-listen-1224"
+# The last step of rxs-S1: it repays the images. Sizes against 70001b58307: nostd -176, pdef -400, api -528,
+# ship -732, RAM 0. rxs-S1 and rxs-S2 had added nostd +64, pdef +400, api +1,344 and ship +1,184, so nostd and pdef
+# are repaid and api +816 and ship +452 are left, part of it rxs-B4-1's (shared_head, try_clone, share_of_cell).
+# Not measured: a receive's instructions and first-level misses, which this step does not aim at.
+deletes = ["the SourceInfo copied into AskedQuery and into ReplyRoom, and answer_from_ring's copy of each record's", "the source a C sample kept in a build with no door to read it", "the second and third laying of a kept C sample's four views"]
+after = ["rxs-S2"]

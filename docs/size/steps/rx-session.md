@@ -1471,6 +1471,39 @@ deletions with one 62, in `read_body`; why is not read yet.
 more by 8 to 11: one of an encoding, of a publisher's encoding and with a time in one thread, sixteen of an encoding of either
 with threads. They are code, and of the functions every receive runs: a turn's code ends about where the first level does.
 
+**S3, a source is one value wherever it is read** (`rxs-S3`). S1 names a sample's source where its bytes lie
+(`SourceRef`: the zid as a slice, the entity and the number). A query, a reply and an answer still read it into the
+24 bytes of a `SourceInfo` and lent that, so each of them kept room for one and copied a zid of any length into it:
+
+| who | before | now |
+|---|---|---|
+| a query a link brings (`AskedQuery`, `QueryRef`) | the copy in its record, lent by reference | the value, its zid in the frame |
+| a reply a link brings (`LentBody`, `ReplyRoom`, `ReplyRef`) | a copy laid in the caller's room | the value; the room holds the composed key alone |
+| an answer of a queryable or of a cache (`AnswerParts`, `PartsKind`) | `answer_from_ring` copied each record's | the value, its zid in the ring |
+| a record of a cache or of a held sample | the 24 bytes | three words and the bytes the zid has |
+| a sample or a query kept past its callback | `SourceRef::to_info` where it is kept | the same: the one place left that copies |
+| a C sample in a build with no `z_sample_source_info` | the source copied with a clone and never read | none kept (`SampleMarshal::source_parts`) |
+
+The four views of a kept C sample are written by one body (`SampleMarshal::write_over`), which a kept sample and a kept
+reply had each laid in.
+
+The end of a stretch that hands and moves nothing now fails its build's assertion, and a build with none ends the read:
+the engine asked again without end (`hand_repeats`).
+
+**Measured**, bytes of the images against `70001b58307`, RAM 0 in each; beside it what S1 and S2 had added:
+
+| image | S1 and S2 | S3 | left |
+|---|---:|---:|---:|
+| nostd | +64 | -176 | -112 |
+| pdef | +400 | -400 | 0 |
+| api | +1,344 | -528 | +816 |
+| ship | +1,184 | -732 | +452 |
+
+**Left in api and ship**: `QueryMarshal::write_at`, `SampleParts::write_kept`, `send_on_advanced`,
+`lend_view` of a Request and `Record::write`, 85 to 153 bytes each, where the parts of a source are written one by one;
+and the receive buffer's own bodies of `rxs-B4-1` (`shared_head`, `try_clone`, `share_of_cell`). No instruction of a
+receive was counted on this step.
+
 ## 3. Axis 1: the read of the link
 
 ### 3.1 What the simulator's wz reads through
