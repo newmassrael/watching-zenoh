@@ -396,8 +396,8 @@ the counts do not hold is said in the row.
 | the chain hook put on the cursor and taken off, the view's default made and written over | `lend_view` | in DRX-4's 67 | not counted | DRX-4 |
 
 - **DRX-5 is the one deletion this reading found**, 37 a record, so 74 in an item of two (M). It does not wait
-  for SCE. DRX-4 writes the same read again: whether its 67 held a part of these 37 was not counted when
-  it was estimated, so its rows in 5.3 may hold up to 37 a record too much.
+  for SCE. DRX-4, withdrawn since (section 6), writes the same read again: whether its 67 held a part of
+  these 37 was not counted when it was estimated, so its rows in 5.3 may hold up to 37 a record too much.
 - Not a deletion: the face looked up again for each record (`split_mut` 20, and about 13 around it), since
   the lock is let go of between two of them; the row taken out of the sorted column of aliases
   (`place_of_id`, a block move); the release of the alias's text.
@@ -614,7 +614,13 @@ belief that the relation walks both keys whole. It does not (section 3), and `Ke
 declared key, which is more. At most 151 was there to take, in decl/sub alone. `rxs-T3` falls with it on
 this side.
 
-**DRX-4. The Declare read straight.** `declare` joins `HOT_DECODE_CODECS`. It waits for SCE's
+**DRX-4 is withdrawn (2026-12-25).** Three things were to come of it, and none is left to it. The five items a session
+receives, which it was a part of winning, are won without it (section 12, M). The body it named for deletion,
+`SubscriberPeer::take_declare`'s match, went with DRX-2b. And no cell still lost is won by it: its estimate was 67 to 358 an
+item (E), and the received cells still lost are over by 371 and more (M, 13.4). SCE's straight read comes, if it comes,
+with the move of SCE's pin and is judged there. What it was, for that day:
+
+**The Declare read straight.** `declare` joins `HOT_DECODE_CODECS`. It waits for SCE's
 straight read (`dec.md` 8.0), without which the read stands beside the walker and grows the images.
 SCE's answer (2026-12-23), not on its main yet:
 
@@ -1203,3 +1209,37 @@ Each new test of section 12 was run once against the change it guards undone, in
 |---|---|---|
 | `a_history_with_no_token_on_its_key_is_walked_once_and_asks` | the look meets each known token with the key | "the tokens' keys are met by one walk", 0 against 1 |
 | `a_declaration_writes_no_leg_of_its_plan` | the plan is written where no face owes | "and none has a leg to write", 2 against 0 |
+
+The two of this step and the one it changed, the change undone, in the declaring lent-send form of the core and the
+many-thread one of the engine:
+
+| test | the change undone | what it said |
+|---|---|---|
+| `a_write_steps_between_the_two_rows_a_declaration_marks` | the write walks from the first marked row | row 1 where 897 is the next |
+| `a_taken_tokens_key_is_composed_in_the_callers_room` | the key is composed in a room of the read's own | the caller's room is empty at token 2 |
+| `every_lent_kind_is_read_under_one_take_of_the_session` | the hold is given back and taken again before the hand | two takes where one is |
+
+### 13.4 Measured
+
+`9a82d3506fd` beside `4c1a0cfcb05` (M), two messages, instructions of one operation. That tip still held the send's own
+change, which the merge took back.
+
+| cell | reference | before | after | |
+|---|---:|---:|---:|---|
+| a token declared, the session that declares, many threads | 8,439 | 9,141 | 8,479 | 40 over |
+| the same with a watcher standing | 8,439 | 9,252 | 8,590 | 151 over |
+| a token declared, the session that declares, one thread | 7,127 | 8,611 | 7,947 | 820 over |
+| the same with a watcher standing | 7,127 | 8,722 | 8,058 | 931 over |
+| a token declared, the session told, many threads | 6,486 | 6,551 | 6,446 | won |
+| a token undeclared, the session told, many threads | 5,741 | 6,010 | 5,908 | 167 over |
+| a watch begun on two chosen links, the session that asks, one thread | 18,203 | 20,441 | 18,181 | won |
+| a token declared on two chosen links, the session told, one thread | 5,728 | 6,199 | 6,099 | 371 over |
+| a watch begun, the session that asks, many threads | 11,332 | 13,331 | 13,056 | 1,724 over |
+
+- **The step between the two rows took 662 of the 1,010** that 13.2 gave as the most (M): the walk's first row and its last
+  are still read. The two cells 13.2 called won at best are not won.
+- **The one thread's deepest calls rose 16 B**, eight of them (4,904 to 4,920, 4,728 to 4,744, 4,424 to 4,440). Where their
+  chains were read (M, main `57d5640d7da`) each ends in a send: a put, or a reply. Of this step only the send's own change
+  lay on those chains, and it is taken back, so the 16 are to go with it (D). They are not measured since.
+- The same change is the 34 to 36 more an operation that sends once cost, and the 140 of a key declared for each
+  neighbour (D).
