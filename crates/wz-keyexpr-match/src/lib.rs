@@ -31,7 +31,7 @@
 //! greedy walk with one backtrack frame (`keyexpr_walk.scxml`) answers first, in one pass, every
 //! pair with `**` on one side at most, and on the fixed buffer it is not built. The side the bits
 //! stand for has at most 63 chunks, and two keys of more than 63 chunks each that both hold `**`
-//! are refused. Until 2026-11-19 this module held the matcher by hand, a descent that remembered
+//! are refused, unless they are one text, which relates to itself. Until 2026-11-19 this module held the matcher by hand, a descent that remembered
 //! the suffix pairs it had refuted, over keys split into a chunk view.
 //!
 //! ## What every relation refuses
@@ -165,8 +165,14 @@ const INCLUDES: u8 = 2;
 /// The generated relation of `a` and `b` named by `relation`, under the build's switches. Kept
 /// out of line, so the one body of the three relations is linked once, and the backing (a
 /// constant here) folds the arms of the other one away inside it.
+///
+/// Two texts that are the same relate every way: each chunk covers itself, a verbatim one its equal
+/// alone, so what is left to ask is whether the one text is a key.
 #[inline(never)]
 fn relate(a: &str, b: &str, relation: u8) -> bool {
+    if a == b {
+        return KeyFacts::of(a).is_key();
+    }
     generated::keyexpr_relation::keyexpr_relation(
         a.as_bytes(),
         b.as_bytes(),
@@ -294,6 +300,17 @@ pub fn keyexpr_intersects_asked(
         return candidate_facts.key;
     }
     target.facts().wild && keyexpr_intersects(candidate, target.text)
+}
+
+/// [`keyexpr_intersects`] for a pattern whose facts are known and a key asked of it alone: a key equal
+/// to the pattern has the pattern's facts as its own, as [`keyexpr_intersects_asked`] reads it, and any
+/// other pair is walked, which ends at the first byte that parts two keys without a wildcard. A key asked
+/// of many patterns is [`AskedKey`]'s, whose facts are read once for all of them.
+pub fn keyexpr_intersects_known(candidate: &str, candidate_facts: KeyFacts, target: &str) -> bool {
+    if candidate == target {
+        return candidate_facts.key;
+    }
+    keyexpr_intersects(candidate, target)
 }
 
 #[cfg(any(test, feature = "walk-count"))]
@@ -1929,7 +1946,8 @@ mod tests {
     /// The inclusion programme with its bits over the covering side: a covered key of more than
     /// 63 chunks against a covering one of at most 63, both holding `**`, puts the covered key on
     /// the rows, where its `**` does not stretch and the covering one's does. Each answer is the
-    /// reference descent's, and two such keys of more than 63 chunks each are refused.
+    /// reference descent's, and two such keys of more than 63 chunks each are refused where they are two
+    /// texts, one of them covering itself.
     #[cfg(all(
         feature = "alloc",
         not(feature = "bounded-heapless"),
@@ -1971,7 +1989,39 @@ mod tests {
                 "the reference on {superset:?} and {subset:?}"
             );
         }
-        assert!(!keyexpr_includes(&deep, &deep));
+        assert!(keyexpr_includes(&deep, &deep));
+        assert!(!keyexpr_includes(&deep, &deep.replace("a/a/", "a/*/")));
+    }
+
+    /// A text relates to itself every way where it is a key, whatever it holds, and in nothing where it
+    /// is none; and a pattern whose facts are known answers a key as the pair read whole does, one equal
+    /// to it with nothing walked. Turned red by an equal pair answered with no look at its text
+    /// (`relate`), or a known pattern that answers an equal key otherwise
+    /// (`keyexpr_intersects_known`).
+    #[test]
+    fn a_key_relates_to_itself_and_a_known_pattern_answers_as_the_pair_does() {
+        let texts = [
+            "a", "a/b", "a/*", "**", "a/**/b", "a/$*x", "@v/a", "", "/", "a/", "/a", "a//b",
+        ];
+        for one in texts {
+            let key = !one.is_empty() && one.split('/').all(|chunk| !chunk.is_empty());
+            assert_eq!(keyexpr_intersects(one, one), key, "{one:?} and itself");
+            assert_eq!(keyexpr_matches(one, one), key, "{one:?} read as a key");
+            #[cfg(feature = "keyexpr-includes")]
+            assert_eq!(keyexpr_includes(one, one), key, "{one:?} covers itself");
+            let facts = KeyFacts::of(one);
+            for other in texts {
+                let walks = INTERSECT_WALKS.with(core::cell::Cell::get);
+                let known = keyexpr_intersects_known(one, facts, other);
+                let walked = INTERSECT_WALKS.with(core::cell::Cell::get) - walks;
+                assert_eq!(walked, usize::from(one != other), "{one:?} and {other:?}");
+                assert_eq!(
+                    known,
+                    keyexpr_intersects(one, other),
+                    "{one:?} and {other:?}"
+                );
+            }
+        }
     }
 
     #[test]

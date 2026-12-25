@@ -534,8 +534,8 @@ fn a_closed_sessions_doors_answer_as_zenoh_pico_does() {
 /// zenoh-pico's program-driven reads answer for a peer that nobody dialled (its join; not its
 /// read, which upstream does not define: [`ST_DRIVER_SRC`]; and its KeepAlive, which zenoh-pico
 /// writes on its listening socket and fails to, is each library's own, the cell
-/// `zp_send_keep_alive 0 scene-listener`), for a client whose link, a stream or one of datagrams, holds
-/// nothing more, and for a closed session without its link, what zenoh-pico answers.
+/// `z_open 0 scene-listener-keep-alive`), for a client whose link, a stream or one of datagrams,
+/// holds nothing more, and for a closed session without its link, what zenoh-pico answers.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries (wz's single-threaded build) and runs \
@@ -572,7 +572,7 @@ fn the_program_driven_reads_answer_as_zenoh_pico_does() {
     let (wz_kept, wz) = apart(&wz, "keep-alive-listener ");
     let kept = |code: i32| vec![format!("keep-alive-listener rc={code}")];
     each_its_own(
-        &[JudgedCell::named("zp_send_keep_alive 0 scene-listener")],
+        &[JudgedCell::named("z_open 0 scene-listener-keep-alive")],
         Answer {
             said: reference_kept,
             own: kept(-100),

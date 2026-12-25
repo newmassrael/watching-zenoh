@@ -116,7 +116,7 @@ use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
     kind, DeclaredEntity, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, Going,
     InterestKind, KeyGoes, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle,
-    MatchingOn, Plane, Retracting, RowCallbacks, SessionTables, StaleWord, Undone,
+    MatchingOn, OwnIds, Plane, Retracting, RowCallbacks, SessionTables, StaleWord, Undone,
     WriteFilterHandle, RETIRES, WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
@@ -4288,6 +4288,15 @@ pub(crate) struct Takes {
     /// `Session::pay_joined`).
     #[cfg(all(feature = "std", wz_joins_apart, wz_face_places))]
     pub(crate) before_joined_payment: AfterBringUp,
+    /// What a test runs once, handed the row, on the read's thread, before the look that joins the
+    /// row's link to another row's face takes any lock: a send on another thread may take either
+    /// row's place there (`direct`, `Session::look`).
+    #[cfg(all(feature = "std", wz_joins_apart, wz_face_places))]
+    pub(crate) before_join: crate::engine::once_call::OnceCall<Box<dyn FnOnce(usize) + Send>>,
+    /// How often a look that joins a link came to wait for a send place the join is made under
+    /// (`Session::hold_parting`).
+    #[cfg(wz_joins_apart)]
+    pub(crate) join_waits: core::sync::atomic::AtomicUsize,
     /// What a test runs on the read's thread at the end of each Declare a take of units handed,
     /// the session still held: where another thread comes to wait for it (`direct`,
     /// `DirectSink::end_declare`).
@@ -6872,27 +6881,6 @@ fn hosted_as<C>(ask: &ListenerAsk<C>) -> Option<(Locality, router_role::HostAs)>
     }
 }
 
-/// The ids a key expression declaration of the session's own may take: none a dictionary of shared
-/// key ids names, whose id names its key in this session's space too. One type for every door that
-/// declares, so the tables' key step is one body whichever asks it.
-#[derive(Clone, Copy)]
-struct OwnIds<'a> {
-    #[cfg(feature = "shared-key-ids")]
-    shared: Option<&'a SharedKeyIds>,
-    #[cfg(not(feature = "shared-key-ids"))]
-    shared: core::marker::PhantomData<&'a ()>,
-}
-
-impl wz_session_core::session_tables::KeyIdRule for OwnIds<'_> {
-    fn next_from(&self, from: ExprId) -> Option<ExprId> {
-        #[cfg(feature = "shared-key-ids")]
-        if let Some(ids) = self.shared {
-            return ids.next_free_id(from);
-        }
-        Some(from)
-    }
-}
-
 /// Run `decide`, a declaration's decision, in a frame of its own, which has returned before any
 /// face is told what it decided: the telling, the deepest of a declaration's calls, then stands on
 /// the few words the decision answers and not on what it was worked out in. Where each change is
@@ -6915,12 +6903,10 @@ fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     core: &mut EngineState<L, C, Abi>,
     step: impl FnOnce(&mut CoopTables<Abi>, OwnIds<'_>, TakeSide<'_, C, L, Abi>) -> R,
 ) -> R {
-    let ids = OwnIds {
-        #[cfg(feature = "shared-key-ids")]
-        shared: core.key_ids.as_ref(),
-        #[cfg(not(feature = "shared-key-ids"))]
-        shared: core::marker::PhantomData,
-    };
+    #[cfg(feature = "shared-key-ids")]
+    let ids = OwnIds::beside(core.key_ids.as_deref());
+    #[cfg(not(feature = "shared-key-ids"))]
+    let ids = OwnIds::any();
     let side = TakeSide {
         faces: &core.faces,
         #[cfg(feature = "open-plan")]
@@ -8116,6 +8102,20 @@ struct VerdictInputs {
     unasked: bool,
     #[cfg(feature = "router")]
     speaks: bool,
+}
+
+impl VerdictInputs {
+    /// These at the faces' writes of `now`: equal to `now` where the peers' declarations alone moved
+    /// between the two, so what the session's own rows answered at the one they answer at the other.
+    fn with_written_of(self, now: Self) -> Self {
+        Self {
+            plans: PlanInputs {
+                written: now.plans.written,
+                ..self.plans
+            },
+            ..self
+        }
+    }
 }
 
 /// What a write filter's plan stands on (`WriteFilterRow::keep_plan`), as one hold leaves it: the
@@ -13476,7 +13476,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             .verdict_writes
             .set(self.engine.verdict_writes.get() + 1);
         // Under a hold the let-go after this may read them otherwise, and writes them again there.
-        self.engine.verdicts_at.set(Some(inputs));
+        let before = self.engine.verdicts_at.replace(Some(inputs));
+        let own_stands = wz_session_core::session_tables::OWN_COUNTED
+            && before.is_some_and(|before| before.with_written_of(inputs) == inputs);
         let tables = tables(&self.app);
         // A prepared put stands on what a plan and a verdict do, and on its row's way and node,
         // which a hold that moved one of them writes through here too: every one is forgotten, and
@@ -13538,7 +13540,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 }
                 match before {
                     Some(before) if stands => before,
-                    _ => tables.judge_filter(row, judging, &peers),
+                    _ => {
+                        let stood = before.filter(|_| own_stands);
+                        tables.judge_filter(row, judging, stood, &peers)
+                    }
                 }
             });
     }

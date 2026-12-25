@@ -3268,7 +3268,8 @@
 # the link whose settled band holds it, both ways, and each link's row says what it lost
 # (`link-facts`), and a buffer of shared memory (`transport-shm`) is acknowledged to the peer of
 # the link it came in on, read off the links' handoffs (`router`, whose build lends a link's
-# session by its row).
+# session by its row). The program's hold of every link's transmit admission (`transmit-hold`)
+# holds a face of two links by the face's own place.
 "wz-capi-coop:tests::multilink_join:::e962b14e" = "wz-capi-coop|hook|tests::multilink_join::|"
 "wz-capi-coop:tests::multilink_join:::e962b14e connectivity" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e gossip" = ""
@@ -3276,6 +3277,7 @@
 "wz-capi-coop:tests::multilink_join:::e962b14e listen" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e router" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e session-extqos" = ""
+"wz-capi-coop:tests::multilink_join:::e962b14e transmit-hold" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-multilink" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-shm" = ""
 
@@ -5775,6 +5777,7 @@
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489" = "wz-capi-pico|hook|files::dtls_coop_roundtrip::|"
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 link-dtls" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 object-pool" = ""
+"wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 time-base" = ""
 
 # A reply and a sample with no encoding after one with an encoding, between two sessions of
 # the simulated world of `it` (`files::encoding_absent_reads_as_default::`): the program's
@@ -6174,6 +6177,7 @@
 # which names no tty of a host, refused at the dial. Nothing leaves the host.
 "wz-capi-pico:files::serial_link_roundtrip:::44b748a3" = "wz-capi-pico|hook|files::serial_link_roundtrip::|"
 "wz-capi-pico:files::serial_link_roundtrip:::44b748a3 object-pool" = ""
+"wz-capi-pico:files::serial_link_roundtrip:::44b748a3 time-base" = ""
 "wz-capi-pico:files::serial_link_roundtrip:::44b748a3 transport-link-serial" = ""
 
 # The cooperative engine without a read task (no `multi-thread`), as the row above builds it:
@@ -6253,6 +6257,7 @@
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d multi-thread" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d object-pool" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d peer" = ""
+"wz-capi-pico:files::tls_link_auth_identifier:::6780813d time-base" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d tls-mbedtls" = ""
 
 # The `unixpipe/` link on the cooperative engine, the default one: the host's named FIFOs
@@ -6260,6 +6265,7 @@
 # dial reserved and the listener confirmed. Nothing leaves the host.
 "wz-capi-pico:files::unixpipe_link_roundtrip:::82baee3d" = "wz-capi-pico|hook|files::unixpipe_link_roundtrip::|"
 "wz-capi-pico:files::unixpipe_link_roundtrip:::82baee3d object-pool" = ""
+"wz-capi-pico:files::unixpipe_link_roundtrip:::82baee3d time-base" = ""
 "wz-capi-pico:files::unixpipe_link_roundtrip:::82baee3d transport-link-unixpipe" = ""
 "wz-capi-pico:files::unixpipe_listen_multiclient:::82baee3d" = "wz-capi-pico|hook|files::unixpipe_listen_multiclient::|"
 "wz-capi-pico:files::unixpipe_listen_multiclient:::82baee3d object-pool" = ""
@@ -6270,6 +6276,7 @@
 "wz-capi-pico:files::ws_link_roundtrip:::4914b4f3" = "wz-capi-pico|hook|files::ws_link_roundtrip::|"
 "wz-capi-pico:files::ws_link_roundtrip:::4914b4f3 object-pool" = ""
 "wz-capi-pico:files::ws_link_roundtrip:::4914b4f3 peer" = ""
+"wz-capi-pico:files::ws_link_roundtrip:::4914b4f3 time-base" = ""
 "wz-capi-pico:files::ws_link_roundtrip:::4914b4f3 transport-link-ws" = ""
 
 # A sample, a query and a reply, and each kept copy, name the link's peer (`link-peer`).

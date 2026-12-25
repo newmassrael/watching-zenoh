@@ -2337,6 +2337,12 @@ fn a_token_on_a_set_is_told_replayed_and_retracted_on_the_faces_of_its_set() {
             || router.seen(|s| s.tokens == [dialled.clone()]),
         );
         assert_eq!(state(every_row), None, "a retracted token stands nowhere");
+        let own_gone: &[&str] = if cfg!(feature = "liveliness-to-self") {
+            &["demo/sets/away", "demo/sets/every"]
+        } else {
+            &[]
+        };
+        assert_eq!(own.lock()[own_told.len()..], *own_gone, "and its going");
         #[cfg(all(feature = "listen", feature = "interest-answer"))]
         assert_eq!(
             router.seen(|s| s.undeclared_tokens.clone()),
