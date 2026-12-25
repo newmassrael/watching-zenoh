@@ -3171,6 +3171,11 @@
 "wz-capi-coop:tests::namespace:::85532859 queryable" = ""
 "wz-capi-coop:tests::namespace:::85532859 routing-namespace" = ""
 
+# What a listening peer takes of the heap as it becomes a node after its open, by its faces.
+"wz-capi-coop:tests::node_heap:::3feac5e3" = "wz-capi-coop|hook|tests::node_heap::|"
+"wz-capi-coop:tests::node_heap:::3feac5e3 host-pages" = ""
+"wz-capi-coop:tests::node_heap:::3feac5e3 router" = ""
+
 # The pipeline's source where the tables take their memory on use: sized to the session's batch.
 "wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef" = "wz-capi-coop|hook|tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap|"
 "wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef link-pipeline" = ""
