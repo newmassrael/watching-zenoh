@@ -1122,6 +1122,7 @@
 # Where the session's ports are reached, read off the host (`host-locators`).
 "wz-capi-coop:advertised:::7142bed0" = "wz-capi-coop|hook|advertised::|"
 "wz-capi-coop:advertised:::7142bed0 host-locators" = ""
+"wz-capi-coop:advertised:::7142bed0 router" = ""
 
 # A session's declaration aggregation in a node's build (`router`): the aggregation's tests
 # with what a routing node's router hosts of an aggregate and hands the subscribers on it.
@@ -3782,6 +3783,12 @@
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f" = "wz-capi-coop|hook|tests::router_role::node_autoconnect::|"
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f gossip" = ""
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f router" = ""
+
+# A node's port bound after its open (`listen-in-background`), named in the lists it sends since.
+"wz-capi-coop:tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open:284b3db7" = "wz-capi-coop|hook|tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open|"
+"wz-capi-coop:tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open:284b3db7 gossip" = ""
+"wz-capi-coop:tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open:284b3db7 listen-in-background" = ""
+"wz-capi-coop:tests::router_role::node_autoconnect::a_peer_dials_the_node_at_a_port_bound_after_its_open:284b3db7 router" = ""
 
 # A node that holds the dictionary (`shared-key-ids`) reads a peer's put named by its ids, on a
 # face it took and on one it dialled, and one without the dictionary routes none of them; a node

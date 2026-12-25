@@ -978,7 +978,9 @@ pub struct CoopConfig {
     pub node: Option<NodeAsk>,
     /// The node the session becomes as the first link to a remote south of it comes up (a peer's
     /// first client, `docs/design/node-on-first-client.md`), and is from then on: until then it
-    /// routes between none of its faces and holds nothing of a router. `None` for a session
+    /// routes between none of its faces and has its router tell none of them anything: a session
+    /// that listens makes it as it opens, so that becoming a node takes none of the heap for it, and
+    /// one that only dials, which no client reaches, makes none. `None` for a session
     /// that is what [`Self::node`] says for its life, and always in a build without `router`.
     pub node_at_south: Option<NodeAsk>,
     /// The unicast transport every link of the session offers in its handshake, `None` for the
@@ -8420,6 +8422,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// told stands still from the hold that reads it to the one that sets the router.
     #[cfg(feature = "router")]
     hushed: bool,
+    /// The router of the node the session becomes at its first link to a remote south of it, made
+    /// as the session opens (`Session::ports_bound`) and holding no face until then: `None`
+    /// for a session that becomes none, and once the router is the session's.
+    #[cfg(feature = "router")]
+    role_ahead: Option<router_role::RouterRole<L, C, Abi>>,
     /// What the router answered for the keys of the session's write filters, which they read in
     /// place of the faces' peers once the router speaks for the session (`Declarations::peers`): `None`
     /// until a router is made.
@@ -16085,6 +16092,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             addr_of_mut!((*at).engine.hushed).write(false);
             #[cfg(feature = "router")]
+            addr_of_mut!((*at).engine.role_ahead).write(None);
+            #[cfg(feature = "router")]
             addr_of_mut!((*at).engine.routed_matches).write(None);
             #[cfg(feature = "scout-answer")]
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
@@ -16332,6 +16341,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             router_tick_us: _,
                         #[cfg(feature = "router")]
                             hushed: _,
+                        #[cfg(feature = "router")]
+                            role_ahead: _,
                         #[cfg(feature = "router")]
                             routed_matches: _,
                         #[cfg(feature = "scout-answer")]
@@ -28068,7 +28079,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What holds handles of the state goes before it, which the fields' own drop reaches
         // first: the router, whose faces are handles on the rows; the rows; the reader's waker.
         #[cfg(feature = "router")]
-        drop(self.router.take());
+        drop((self.router.take(), self.dropping().engine.role_ahead.take()));
         // Each face's place is its row's locked part, so the faces go before the rows they lie in.
         self.dropping().faces.let_go_all();
         // A group's session writes its due in a word of its row, which must outlive it

@@ -449,6 +449,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(feature = "router")]
     half.push(("hushed", offset_of!(Half, hushed)));
     #[cfg(feature = "router")]
+    half.push(("role_ahead", offset_of!(Half, role_ahead)));
+    #[cfg(feature = "router")]
     half.push(("routed_matches", offset_of!(Half, routed_matches)));
     #[cfg(feature = "scout-answer")]
     half.push(("scout_answer", offset_of!(Half, scout_answer)));
