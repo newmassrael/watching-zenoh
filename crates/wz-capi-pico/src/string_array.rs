@@ -28,54 +28,48 @@ use crate::abi::z_loaned_string_t;
 use crate::bytes::{Block, NoRoom};
 use crate::result::ZResult;
 
-/// One string-array entry over a copy of `bytes` as the program gave them, UTF-8 or not, as pico
-/// copies a string's: its view followed by the bytes the view reads, in one block of the payload
-/// pools of its own, or `NoRoom` when they have none for it. An entry is the block itself, so the
-/// view's address survives a push that widens the row of entries (the row moves the entry's
-/// pointer, never the block) and the bytes lie beside the view that reads them. The pools hold
+/// One string-array entry of `bytes` as the program gave them, UTF-8 or not, in one block of the
+/// payload pools of its own, or `NoRoom` when they have none for it. A copy's block holds its view
+/// followed by the bytes the view reads, as pico copies a string's. An alias's holds the view alone,
+/// which reads the caller's bytes where they lie, so a change the caller makes there is read
+/// through the array. An entry is the block itself, so the view's address survives a push that
+/// widens the row of entries (the row moves the entry's pointer, never the block). The pools hold
 /// every part of an owned array, as they hold a string's bytes, so an array made while sessions run
 /// takes nothing from the heap.
-///
-/// R311y570 — the previous shape kept `items: Vec<String>` beside a parallel
-/// `views: Vec<z_loaned_string_t>`, and a push rebuilt BOTH into a fresh state
-/// and freed the old one, so every pointer `z_string_array_get` had handed out
-/// dangled from the next push onward. One indirection per entry replaces that:
-/// a push moves the entries' pointers and never the views or bytes they hold.
-///
-/// # Every entry OWNS its bytes, in BOTH push spellings
-///
-/// That is not a shortcut — it is what the real library does, MEASURED at
-/// R311y570 by `pico_string_array_alias_twice_and_diff`. Upstream's
-/// `z_string_array_push_by_alias` builds an alias `_z_string_t` and then hands
-/// it to `_z_string_svec_append(a, &str, true)`, which deep-copies; the probe
-/// sees the array's entry pointing at storage that is NOT the caller's buffer,
-/// on the real `libzenohpico.so`. So a wz that aliased here would be the one
-/// diverging, and it would diverge in the dangerous direction — holding a
-/// pointer into caller memory where upstream holds its own copy.
-///
-/// The SIBLING ABI genuinely differs: real `libzenohc.so` aliases in
-/// `_by_alias` and copies in `_by_copy`, also measured, which is why
-/// `wz-capi-c` implements the two spellings differently. A third dialect
-/// split, alongside the keyexpr and encoding ones.
-fn entry_of(bytes: &[u8]) -> Result<Block, NoRoom> {
+fn entry_of(bytes: &[u8], kept: Kept) -> Result<Block, NoRoom> {
     let view = size_of::<z_loaned_string_t>();
-    let room = view.checked_add(bytes.len()).ok_or(NoRoom)?;
+    let copied = match kept {
+        Kept::Copy => bytes.len(),
+        Kept::Alias => 0,
+    };
+    let room = view.checked_add(copied).ok_or(NoRoom)?;
     let block = Block::with_room(room, 0).ok_or(NoRoom)?;
     let at = block.contents();
     // SAFETY: a new block of `room` bytes, of one holder and apart from `bytes`, its contents
-    // aligned to 16: the bytes are written past the view, and the view at the start.
+    // aligned to 16: the bytes copied are written past the view, and the view at the start.
     unsafe {
-        let start = at.add(view);
-        core::ptr::copy_nonoverlapping(bytes.as_ptr(), start, bytes.len());
+        let past = at.add(view);
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), past, copied);
         at.cast::<z_loaned_string_t>().write(z_loaned_string_t {
-            _start: start,
+            _start: match kept {
+                Kept::Copy => past,
+                Kept::Alias => bytes.as_ptr(),
+            },
             _len: bytes.len(),
         });
     }
     Ok(block)
 }
 
-/// The view of `entry`, which reads the bytes after it.
+/// What an entry keeps of the string it is pushed: a copy of its bytes, or the place they lie in,
+/// which the program keeps standing while the array reads them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    Copy,
+    Alias,
+}
+
+/// The view of `entry`, which reads the bytes after it, or its caller's.
 ///
 /// # Safety
 /// `entry` is a block [`entry_of`] made.
@@ -152,7 +146,7 @@ impl HeldArray {
     ) -> Result<Self, NoRoom> {
         let mut array = Self::with_room(count)?;
         for bytes in items {
-            array.push(bytes)?;
+            array.push(bytes, Kept::Copy)?;
         }
         Ok(array)
     }
@@ -188,12 +182,12 @@ impl HeldArray {
         end <= block.room()
     }
 
-    /// Put a copy of `bytes` after the last string, or `NoRoom` with the array as it was when the
-    /// pools have no block for the copy or for a wider array. Never inlined: the push doors and a
-    /// deep copy add their entries through this one body.
+    /// Put `bytes` after the last string, `kept` as it says, or `NoRoom` with the array as it was
+    /// when the pools have no block for the entry or for a wider array. Never inlined: the push
+    /// doors and a deep copy add their entries through this one body.
     #[inline(never)]
-    fn push(&mut self, bytes: &[u8]) -> Result<(), NoRoom> {
-        let entry = entry_of(bytes)?;
+    fn push(&mut self, bytes: &[u8], kept: Kept) -> Result<(), NoRoom> {
+        let entry = entry_of(bytes, kept)?;
         let len = self.len();
         let block = match &self.0 {
             Some(block) if Self::has_room_past(block, len) => block,
@@ -274,12 +268,11 @@ impl StringArrayState {
         },
     };
 
-    /// A deep copy: every entry's bytes copied as they are, a lent entry's included.
+    /// A deep copy: every entry's bytes copied as they are, an alias's and a lent entry's included.
     ///
-    /// An alias is COPIED here on purpose: the callers are the deep-copy paths
-    /// (`z_string_array_clone`, the hello clone), and a copy that kept
-    /// borrowing would silently extend the caller's lifetime obligation to an
-    /// array it never pushed to.
+    /// The callers are the deep-copy paths (`z_string_array_clone`, the hello clone), and a copy
+    /// that kept borrowing would silently extend the caller's lifetime obligation to an array it
+    /// never pushed to.
     pub(crate) fn copied(&self) -> Result<HeldArray, NoRoom> {
         // Sized once and filled by a plain loop: a collect of the filtered views reads the first
         // apart from the rest, and carries the copy of an entry twice.
@@ -288,10 +281,10 @@ impl StringArrayState {
             let Some(view) = self.view(k) else {
                 continue;
             };
-            // SAFETY: an entry's view reads its own bytes, and a lent view a live string
-            // (`Self::lent`).
+            // SAFETY: an entry's view reads its own bytes, or the ones its pusher keeps standing,
+            // and a lent view a live string (`Self::lent`).
             let bytes = unsafe { crate::abi::view_bytes(view._start, view._len) };
-            copy.push(bytes.unwrap_or(&[]))?;
+            copy.push(bytes.unwrap_or(&[]), Kept::Copy)?;
         }
         Ok(copy)
     }
@@ -560,42 +553,30 @@ pub unsafe extern "C" fn z_string_array_push_by_copy(
     array: *mut z_loaned_string_array_t,
     value: *const z_loaned_string_t,
 ) -> usize {
-    string_array_push(array, value)
+    string_array_push(array, value, Kept::Copy)
 }
 
-/// Append `value` (pico `z_string_array_push_by_alias`), returning the array's
-/// new length.
+/// Append `value` by alias (pico `z_string_array_push_by_alias`), returning the array's new
+/// length: the array reads `value`'s bytes where they lie, for as long as it holds the entry, so
+/// the program keeps them standing until it drops the array, and a change it makes to them is read
+/// through the array.
 ///
-/// COPIES, and so does the real library — which is the opposite of what this
-/// tree believed until R311y570. The doc here used to record a NAMED DIVERGENCE
-/// ("upstream ALIASES the caller's storage here and wz copies in both"), and
-/// the debt ledger carried it for rounds as a gap to close. It was read off the
-/// function's NAME and never measured.
-///
-/// `pico_string_array_alias_twice_and_diff` measures it: on the real
-/// `libzenohpico.so`, a view that provably aliases the caller's buffer
-/// (`view.is_caller_buffer=1`) becomes an array entry that provably does not
-/// (`alias.is_caller_buffer=0`). Upstream builds the alias and then hands it to
-/// `_z_string_svec_append(a, &str, true)`, whose last argument deep-copies. So
-/// the two spellings are the same operation on this ABI, and wz aliasing here
-/// would be the divergence — in the dangerous direction.
-///
-/// The sibling zenoh-c ABI is genuinely different (its `_by_alias` really does
-/// alias, also measured), which is why `wz-capi-c` implements the pair with two
-/// bodies and this crate with one.
+/// zenoh-pico's array reads them so until a push finds it full: widening it moves each string, and
+/// its move of an aliased one copies the bytes (`vendor/zenoh-pico/src/collections/slice.c` @
+/// `z_result_t _z_slice_move(_z_slice_t *dst, _z_slice_t *src) {`). An entry here stays an alias
+/// whatever is pushed after it.
 ///
 /// # Safety
-/// As [`z_string_array_push_by_copy`].
+/// As [`z_string_array_push_by_copy`], and `value`'s bytes outlive the array's entry.
 #[no_mangle]
 pub unsafe extern "C" fn z_string_array_push_by_alias(
     array: *mut z_loaned_string_array_t,
     value: *const z_loaned_string_t,
 ) -> usize {
-    string_array_push(array, value)
+    string_array_push(array, value, Kept::Alias)
 }
 
-/// The shared body of the two push exports — see
-/// [`z_string_array_push_by_alias`] for why one body serves both.
+/// The shared body of the two push exports, which differ in what the entry keeps (`kept`).
 ///
 /// The null array holds no string and takes its block with its first.
 ///
@@ -610,6 +591,7 @@ pub unsafe extern "C" fn z_string_array_push_by_alias(
 unsafe fn string_array_push(
     array: *mut z_loaned_string_array_t,
     value: *const z_loaned_string_t,
+    kept: Kept,
 ) -> usize {
     if array.is_null() {
         return 0;
@@ -623,8 +605,8 @@ unsafe fn string_array_push(
     };
     // SAFETY: an array that lends no strings is a `HeldArray`, whose share its handle keeps.
     let mut held = ManuallyDrop::new(HeldArray::of_handle((*array).handle));
-    // Pools with no block for the copy add nothing, and the count is answered as it was.
-    let _ = held.push(bytes);
+    // Pools with no block for the entry add nothing, and the count is answered as it was.
+    let _ = held.push(bytes, kept);
     (*array).handle = held.handle();
     held.len()
 }
@@ -665,19 +647,10 @@ pub unsafe extern "C" fn z_string_array_take_from_loaned(
     dst: *mut z_owned_string_array_t,
     src: *mut z_loaned_string_array_t,
 ) -> ZResult {
-    if dst.is_null() || src.is_null() {
-        return crate::result::Z_ERR_NULL;
-    }
     if string_array_state(src).is_some_and(StringArrayState::is_lent) {
         return z_string_array_clone(dst, src);
     }
-    let slot = src as *mut z_owned_string_array_t;
-    *dst = z_owned_string_array_t {
-        handle: (*slot).handle,
-        _pad: [core::ptr::null_mut(); 3],
-    };
-    *slot = z_owned_string_array_t::null_value();
-    crate::result::Z_OK
+    crate::abi::take_loaned(dst.cast(), src.cast(), size_of::<z_owned_string_array_t>())
 }
 
 #[cfg(test)]
@@ -690,7 +663,7 @@ mod tests {
     #[test]
     fn an_entry_copied_from_bytes_views_its_own_copy() {
         let bytes = *b"udp/10.0.0.1:7447";
-        let entry = entry_of(&bytes).expect("room");
+        let entry = entry_of(&bytes, Kept::Copy).expect("room");
         // SAFETY: a block `entry_of` made.
         let view = unsafe { entry_view(&entry) };
         assert_ne!(view._start, bytes.as_ptr());
@@ -698,7 +671,7 @@ mod tests {
         // SAFETY: the view reads the entry's own bytes, live while `entry` is.
         let read = unsafe { core::slice::from_raw_parts(view._start, view._len) };
         assert_eq!(read, &bytes);
-        let empty = entry_of(&[]).expect("no bytes to take");
+        let empty = entry_of(&[], Kept::Copy).expect("no bytes to take");
         // SAFETY: as above.
         assert_eq!(unsafe { entry_view(&empty) }._len, 0);
     }
@@ -709,7 +682,7 @@ mod tests {
     #[test]
     fn an_entrys_bytes_lie_right_after_its_view() {
         for bytes in [&b"tcp/10.0.0.1:7447"[..], b"", b"x"] {
-            let entry = entry_of(bytes).expect("room");
+            let entry = entry_of(bytes, Kept::Copy).expect("room");
             // SAFETY: a block `entry_of` made.
             let view = unsafe { entry_view(&entry) };
             let after = core::ptr::from_ref(view)
@@ -826,6 +799,53 @@ mod tests {
             z_string_array_drop(&mut moved);
         }
     }
+    /// An array reads a string pushed by alias where the program holds it, so the program's change of
+    /// it is read through the array, whatever is pushed after; a string pushed by copy is read as it
+    /// was pushed; a clone holds a copy of either; and a drop of the array leaves the program's
+    /// bytes to it. Turned red by an alias's entry that keeps a copy of the bytes (`Kept::Alias`
+    /// read as `Kept::Copy` in `entry_of`), or by a clone that keeps reading the program's.
+    #[test]
+    fn a_string_pushed_by_alias_is_read_where_the_program_holds_it() {
+        let mut held = *b"hello";
+        let at = held.as_mut_ptr();
+        let value = z_loaned_string_t {
+            _start: at,
+            _len: held.len(),
+        };
+        // SAFETY: every pointer is a live value of its type this test owns, the bytes aliased
+        // outlive the arrays and are changed through the pointer the arrays read them by, and each
+        // array is dropped once.
+        unsafe {
+            let mut arr = z_owned_string_array_t::null_value();
+            z_string_array_new(&mut arr);
+            let loaned = z_string_array_loan_mut(&mut arr);
+            assert_eq!(z_string_array_push_by_alias(loaned, &value), 1);
+            for pushed in 2..=9 {
+                assert_eq!(z_string_array_push_by_copy(loaned, &value), pushed);
+            }
+            let first = &*z_string_array_get(loaned, 0);
+            assert_eq!(first._start, at.cast_const(), "a widened row keeps it");
+            let mut clone = z_owned_string_array_t::null_value();
+            assert_eq!(
+                z_string_array_clone(&mut clone, loaned),
+                crate::result::Z_OK
+            );
+            at.write(b'j');
+            let read = entries(string_array_state(loaned).expect("an array"));
+            assert_eq!(read[0], b"jello");
+            assert_eq!(
+                read[1..],
+                [const { *b"hello" }; 8].map(|text| text.to_vec())
+            );
+            let cloned =
+                entries(string_array_state(z_string_array_loan(&clone)).expect("an array"));
+            assert_eq!(cloned[0], b"hello", "a clone is of the bytes as they were");
+            z_string_array_drop(z_string_array_move(&mut arr));
+            z_string_array_drop(z_string_array_move(&mut clone));
+            assert_eq!(at.read(), b'j');
+        }
+    }
+
     /// The views of a lent array, in the order lent, read the lender's strings in place.
     fn lent_views(strings: &[&str]) -> Vec<z_loaned_string_t> {
         strings

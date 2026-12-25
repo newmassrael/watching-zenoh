@@ -21,6 +21,8 @@ mod pico_open_answers_twice_and_diff;
 mod pico_option_defaults_twice_and_diff;
 mod pico_owned_gravestone_twice_and_diff;
 mod pico_query_target_twice_and_diff;
+mod pico_refused_makers_leave_null;
+mod pico_refused_values_twice_and_diff;
 mod pico_string_array_alias_twice_and_diff;
 mod r300_outbound_keyexpr_gate;
 mod raweth_framing_pico_layout;

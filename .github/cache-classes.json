@@ -28,6 +28,7 @@
         "nightly.yml:e2e-demo",
         "nightly.yml:e2e-demo-pico",
         "nightly.yml:e2e-router-scale",
+        "nightly.yml:upper-testers",
         "nightly.yml:each-feature"
       ],
       "budget_mb": 20,
@@ -184,6 +185,7 @@
         "nightly.yml:e2e-demo",
         "nightly.yml:e2e-demo-pico",
         "nightly.yml:e2e-router-scale",
+        "nightly.yml:upper-testers",
         "ci.yml:pico-i686",
         "release.yml:release",
         "nightly.yml:each-feature"

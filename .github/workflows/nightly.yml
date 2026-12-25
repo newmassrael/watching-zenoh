@@ -4118,6 +4118,82 @@ jobs:
         with:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
+  # Layer C1ut, in a job of its own: it needs the real zenoh-c, which its lane fetches as a test
+  # fixture, and neither the source builds `capi-c-arms` provisions nor a place in the measured
+  # budget of `e2e-demo-pico`. No budget gate yet, for the reason `e2e-router-scale` gives.
+  upper-testers:
+    name: the conformance suite's upper testers (Layer C1ut)
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'upper-testers')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        # See the `e2e-demo` copy for why this cache exists and why its RESTORE
+        # and SAVE are split. Keyed per JOB, so this job's first run is cold.
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        # The package list `e2e-demo-pico` carries, for its reasons: the integration tests link the
+        # RocksDB engine and build `zenoh-pico-sys`, and the upper testers above zenoh-pico are
+        # linked to its CMake build.
+        run: |
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        # See the `feature-gates` copy for why `always()` and why the dirty gate.
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Reuse the RocksDB native engine across feature sets
+        uses: ./.github/actions/rocksdb-engine
+
+      # The build options of zenoh-pico's arms are the build configuration reader's
+      # (`wz_config.py --pico-arm-options`), which needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer C1ut — the conformance suite's upper testers, zenoh-c's among them
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'upper-testers/C1ut') }}
+        run: bash scripts/run-ci.sh --layer C1ut
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   # Layer E7s, in a job of its own. It builds the demo in the RELEASE profile (a
   # measurement of a debug build is a number about something else) and runs about
   # three minutes of loopback load, so folding it into `e2e-demo`, whose budget was

@@ -34,6 +34,7 @@ use core::ops::DerefMut;
 use sce_forge_runtime::codec::{
     Bounded, FrameBytes, FrameRun, FrameSlice, FrameText, FrameTextRun, SliceSink,
 };
+use wz_codecs::declare::{DeclareView, DeclareViewVariant};
 use wz_codecs::linkstate::{LinkstateOptionsH, LinkstateParts, LinkstateView};
 use wz_codecs::linkstate_link::LinkstateLinkParts;
 use wz_codecs::linkstate_list::LinkstateListView;
@@ -51,6 +52,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{role_of_wire, takes_face_of, FaceIdentity, GossipPolicy, WhatAmIMatcher};
+use crate::handled_lists::{Asked, HandledLists};
 
 /// The bits of an entry's options byte, as the graph writes them: the zid is carried (P), the role
 /// (W), the locators (L), and the node is a gateway (G).
@@ -241,8 +243,11 @@ pub struct GossipFaceRow<M, D> {
     south: bool,
     numbers: M,
     debt: D,
-    /// Whether `debt` owes anything: what `GossipTable::owing` counts.
+    /// Whether `debt` owes anything, or a question behind it: what `GossipTable::owing` counts.
     owes: bool,
+    /// What this far end has handled of the lists, and whether its link waits for the others', where
+    /// it is a gateway.
+    lists: HandledLists,
 }
 
 /// Where a table's rows are held: its node rows (the first the session's own) and its face rows.
@@ -1182,6 +1187,17 @@ impl<S: GossipStore, R: OwedRoom> OwingTable<S, R> {
         }
     }
 
+    /// A Declare arrived on `face`: the Final of a question the face was asked behind its list says
+    /// that its far end has handled the list ([`GossipTable::answered`]), and any other is not
+    /// gossip's.
+    pub fn declared(&mut self, face: u64, declare: &DeclareView<'_>) {
+        if let (DeclareViewVariant::CodecZenohDeclFinal(_), Some(&id)) =
+            (&declare.body, declare.interest_id.as_option())
+        {
+            self.table.answered(face, id);
+        }
+    }
+
     /// A list arrived on `face` ([`GossipTable::received`]). None is read while the caller begins
     /// the dials, which it does under the hold that keeps the table.
     pub fn received(&mut self, face: u64, list: &LinkstateListView<'_>) {
@@ -1619,6 +1635,7 @@ impl<S: GossipStore> GossipTable<S> {
             numbers: S::Numbers::default(),
             debt: S::Debt::default(),
             owes: false,
+            lists: HandledLists::default(),
         };
         let Some(neighbour) = neighbour else {
             self.put_face(slot, row);
@@ -1652,6 +1669,11 @@ impl<S: GossipStore> GossipTable<S> {
         };
         row.linked = true;
         row.south = gateway;
+        let faces = self.store.faces().iter().flatten();
+        let link = HandledLists::next_link(faces.map(|row| row.lists));
+        if gateway {
+            row.lists = HandledLists::of_new(link);
+        }
         self.put_face(slot, row);
         if let Some(own) = self.node_mut(SELF_ROW) {
             own.links.insert(at);
@@ -1696,8 +1718,88 @@ impl<S: GossipStore> GossipTable<S> {
                 } else {
                     self.owe_list(index, |_, each| each(SELF_ROW, Details::LinksOnly));
                 }
+                if gateway && south {
+                    if let Some(Some(row)) = self.store.faces_mut().get_mut(index) {
+                        row.lists.tell(link);
+                    }
+                }
             }
         }
+        // A link no older gateway was told of waits for none.
+        if gateway && !self.waits(face) {
+            if let Some(Some(row)) = self.store.faces_mut().get_mut(slot) {
+                row.lists.go_on();
+            }
+        }
+    }
+
+    /// Ask the face `face` whether it has handled the lists it was told, where it was told of a new
+    /// link since it was last asked: `send` sends the question and answers how it went ([`Asked`]).
+    /// Whether it is owed still. Called once the face was told its list ([`Self::tell`]).
+    pub fn ask_handled(&mut self, face: u64, send: impl FnOnce() -> Asked) -> bool {
+        let Some(at) = self.face_at(face) else {
+            return false;
+        };
+        // A question goes behind the list, so it waits while any of that is owed.
+        let list = |row: &GossipFaceRow<S::Numbers, S::Debt>| {
+            self.held_rows().any(|node| row.debt.owed(node) != 0)
+        };
+        if self
+            .face_row(at)
+            .is_none_or(|row| !row.lists.owes_question() || list(row))
+        {
+            return self.owes_list(face);
+        }
+        let Some(Some(row)) = self.store.faces_mut().get_mut(at) else {
+            return false;
+        };
+        match send() {
+            Asked::Under(id) => row.lists.ask(id),
+            Asked::Never => row.lists.give_up(),
+            Asked::NoRoom => return true,
+        }
+        self.settle_face(at);
+        false
+    }
+
+    /// The Final of the Interest `id` came from the face `face`: whether it answers the question the
+    /// face was last asked ([`Self::ask_handled`]).
+    pub fn answered(&mut self, face: u64, id: u64) -> bool {
+        self.face_at(face)
+            .and_then(|at| self.store.faces_mut().get_mut(at)?.as_mut())
+            .is_some_and(|row| row.lists.answer(id))
+    }
+
+    /// The Interest id of the question the face `face` was last asked, 0 where it was asked none.
+    pub fn question(&self, face: u64) -> u64 {
+        self.face_at(face)
+            .and_then(|at| self.face_row(at))
+            .map_or(0, |row| row.lists.question())
+    }
+
+    /// Whether the declarations of the link of the face `face` wait for an older gateway to handle the
+    /// list that names it.
+    pub fn waits(&self, face: u64) -> bool {
+        self.face_at(face)
+            .and_then(|at| self.face_row(at))
+            .is_some_and(|row| {
+                let mut others = self.store.faces().iter().flatten();
+                others.any(|other| row.lists.waits_for(&other.lists))
+            })
+    }
+
+    /// A face whose declarations waited and wait no more, each named once.
+    pub fn take_waited(&mut self) -> Option<u64> {
+        let face = self
+            .store
+            .faces()
+            .iter()
+            .flatten()
+            .find(|row| row.lists.waits() && !self.waits(row.face))?
+            .face;
+        let at = self.face_at(face)?;
+        self.store.faces_mut().get_mut(at)?.as_mut()?.lists.go_on();
+        Some(face)
     }
 
     /// A face went down: it is forgotten, and with it the node at its far end and every node no
@@ -2233,6 +2335,14 @@ impl<S: GossipStore> GossipTable<S> {
             None => bump(&mut self.counts.lists_unsent),
         }
         self.settle_face(at);
+        // The question behind the list is owed still ([`Self::ask_handled`]).
+        if let Some(Some(row)) = self.store.faces_mut().get_mut(at) {
+            if row.lists.owes_question() {
+                row.owes = true;
+                self.owing += 1;
+                return true;
+            }
+        }
         false
     }
 
@@ -2412,7 +2522,7 @@ mod tests {
             let left = table.tell(face, &mut Owed::growing(&mut bytes), |list| {
                 lists.push((face, list.to_vec()));
                 true
-            });
+            }) && table.ask_handled(face, || Asked::Never);
             assert!(!left, "a list a face took is owed no more");
         }
         assert!(!table.owes_lists(), "every face took its list");
@@ -3378,6 +3488,54 @@ mod tests {
             1,
             "a new face is owed its own"
         );
+    }
+
+    /// A new gateway's link waits until each older gateway answers the question behind the list that
+    /// names it, or goes; the question is owed until the link takes it, behind the list alone. A
+    /// peer is asked nothing and waits for none. Turned red by a question sent before its list, one
+    /// forgotten where the link had no room, or a face named again once it went on.
+    #[test]
+    fn a_new_gateways_link_waits_for_the_older_ones_to_handle_the_list_that_names_it() {
+        fn check<S: GossipStore>(store: S) {
+            let mut table = GossipTable::new(store, &zid(9), WhatAmI::Peer).expect("a zid");
+            let up = |table: &mut GossipTable<S>, n: u8, wire| {
+                table.face_up(u64::from(n), identity(n, wire, None).seen());
+            };
+            let tell = |table: &mut GossipTable<S>, face| {
+                table.tell(face, &mut Owed::growing(&mut Vec::new()), |_| true)
+            };
+            let unasked = || panic!("nothing is asked here");
+            up(&mut table, 4, WIRE_PEER);
+            up(&mut table, 1, WIRE_ROUTER);
+            for face in [4, 1] {
+                assert!(!tell(&mut table, face) && !table.ask_handled(face, unasked));
+            }
+            assert!(!table.waits(1), "the first gateway waits for none");
+
+            up(&mut table, 2, WIRE_ROUTER);
+            up(&mut table, 5, WIRE_PEER);
+            assert!(table.waits(2) && !table.waits(1) && !table.waits(5));
+            assert!(table.ask_handled(1, unasked), "not before the list");
+            assert!(tell(&mut table, 1), "the question is owed behind it");
+            assert!(table.ask_handled(1, || Asked::NoRoom) && table.owes_list(1));
+            assert!(!table.ask_handled(1, || Asked::Under(7)) && !table.owes_list(1));
+            assert_eq!((table.question(1), table.question(2)), (7, 0));
+            assert!(!tell(&mut table, 2) && !table.ask_handled(2, unasked));
+            assert!(!table.answered(1, 6) && !table.answered(2, 7));
+            assert_eq!(table.take_waited(), None);
+            assert!(table.answered(1, 7) && !table.waits(2));
+            assert_eq!(table.take_waited(), Some(2));
+            assert_eq!(table.take_waited(), None, "each once");
+
+            up(&mut table, 3, WIRE_ROUTER);
+            assert!(table.waits(3));
+            table.face_down(1);
+            assert!(table.waits(3), "the second is waited for still");
+            table.face_down(2);
+            assert_eq!(table.take_waited(), Some(3));
+        }
+        check(Ample::new());
+        check(GrowingGossipStore::new());
     }
 
     /// What a face is owed of a node let go of is not told of the node that takes its row: the
