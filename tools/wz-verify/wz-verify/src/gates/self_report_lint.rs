@@ -402,7 +402,8 @@ impl Gate for SelfReport {
 
 #[cfg(test)]
 mod tests {
-    use super::{blocks, judge, sources, walk};
+    use super::{blocks, changed, judge, sources, walk, GATE, OWN};
+    use crate::gate::Moved;
     use wz_corpus::Corpus;
 
     #[test]
