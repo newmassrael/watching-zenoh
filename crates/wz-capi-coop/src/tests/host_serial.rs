@@ -16,7 +16,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wz_capi_port::{SubscriberSink, WireKey};
 use wz_host_test_support::stall::until;
@@ -39,10 +39,6 @@ type Place = SerialPlace<<HostLinks as ComposedLinks>::Place>;
 type Links = WithSerial<<HostLinks as ComposedLinks>::PlacedIn<Place>>;
 
 type Engine = Session<Links, host::Clock>;
-
-/// How long a wait for an event of the sessions may take before the test calls the run stalled: a
-/// guard against a hang, never a verdict.
-const STALL: Duration = Duration::from_secs(20);
 
 /// The open of a session over the host's links and its ttys, under `config`.
 fn open_on(config: crate::tests::Stated) -> Result<EngineHold<Engine>, OpenError> {
@@ -314,7 +310,11 @@ fn a_pin_pair_names_no_tty_of_the_host() {
 #[test]
 fn a_serial_listener_s_read_waits_past_a_look_between_puts() {
     use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
 
+    /// How long a wait for an event of the sessions may take before the test calls the run
+    /// stalled: a guard against a hang, never a verdict.
+    const STALL: Duration = Duration::from_secs(20);
     const KEY: &str = "demo/serial/kept";
     let (_wire, listened, dialled) = Wire::join(Pty::open(), Pty::open());
     let listener = Driven::open(move || {
