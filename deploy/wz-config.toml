@@ -13124,7 +13124,7 @@ id = "establishment-failure"
 kind = "choice"
 kconfig = "WZ_POLICY_ESTABLISHMENT_FAILURE"
 choices = ["close-with-reason", "fin"]
-default = "fin"
+default = "close-with-reason"
 upstream = "Closes the link of a unicast establishment that fails with a Close that says why, at either end (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `let _ = link_unicast.close(reason).await;`)."
 scope = "session"
 binding = "open"
@@ -13137,22 +13137,28 @@ What a session tells its peer when the establishment of a unicast link fails:
 a message out of its step, sizes or extensions it refuses, or an answer that
 does not come in time. `close-with-reason` is zenoh's: the peer is sent a
 Close with the reason, then the link is closed. `fin`, as zenoh-pico's dial
-and accept do, writes nothing and closes the link, and the peer reads the end
-of the stream. The session's own record of why the link ended is the same
+and accept do, writes nothing and closes the link: the peer reads the end of
+the stream, and the peer of a link over datagrams reads nothing and holds its
+place until its own deadline. The session's own record of why the link ended is the same
 under either value. An established session that closes tells its peer under
 either value, and a peer a full listener has no room for, or a link the link
 admission refuses for another to the same node, is answered by link-refusal.
 '''
 
 [policy.original_default]
-# zenoh-pico's accept task closes the socket of a handshake that failed
-# (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+# What zenoh-pico's header promises of a refused handshake
+# (`vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @
+# `//     1) in response to an OPEN message which is not accepted;`). Its accept task closes the
+# socket of a handshake that failed (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
 # `_Z_INFO("Connection accept handshake failed with error %d", ret);`), and its dial lets the link
 # go (`vendor/zenoh-pico/src/transport/manager.c` @
-# `ret = _z_unicast_open_client(&tp_param, zl, local_zid);`): neither writes a Close.
-zenoh-pico = "fin"
-zenoh-c = "close-with-reason"
-zenoh = "close-with-reason"
+# `ret = _z_unicast_open_client(&tp_param, zl, local_zid);`): neither writes a Close, which breaks
+# that promise and is not followed: the cell `z_open 0 scene-refused-answer` of
+# deploy/capi-pico-differential/cells.toml.
+zenoh-pico = "close-with-reason"
+
+[policy.basis]
+fin = "upstream: zenoh-pico writes no Close on the link of a handshake that failed, at either end (`vendor/zenoh-pico/src/transport/unicast/accept.c` @ `_Z_INFO(\"Connection accept handshake failed with error %d\", ret);`)."
 
 [[policy]]
 id = "link-activation"
@@ -13556,7 +13562,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
 link-refusal = "fin"
-establishment-failure = "fin"
+establishment-failure = "close-with-reason"
 link-activation = "at-open"
 retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"
@@ -13684,7 +13690,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"
 link-refusal = "fin"
-establishment-failure = "fin"
+establishment-failure = "close-with-reason"
 link-activation = "at-open"
 retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"

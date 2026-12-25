@@ -16,14 +16,18 @@
 //! every case's code must be the real library's, but where a cell of the table of differences
 //! (`deploy/capi-pico-differential/cells.toml`) judges otherwise.
 
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
-use wz_integration_tests::bounded::BoundedOutput as _;
+use wz_integration_tests::bounded::{accept_before, BoundedOutput as _, CHILD_RUN_BOUND};
 use wz_integration_tests::common::{
     compile_pico_source, zenoh_pico_include_dirs, zenoh_pico_library_dir, PicoHeaderArm,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
+use wz_session_wire_fixtures::{craft_initack_wire_with_caps, T_MID_KEEP_ALIVE};
 
 /// The probe: `mode`, then `listen`, `connect` or `scout` (the scouting locator an open looks
 /// up its peers by) and the endpoints the key is given, each inserted in turn, then the code
@@ -233,6 +237,72 @@ fn an_unresolved_host_is_a_failed_open_a_later_try_may_change() {
             Answer {
                 said: code(&wz),
                 own: (mode, key, "rc=-102".to_owned()),
+            },
+        );
+    }
+}
+
+/// The code the probe at `exe` opens with as a client of a listener that answers its InitSyn with
+/// `answer`, and what that listener read on the link after its answer, up to the link's end.
+fn answered(exe: &Path, answer: &[u8]) -> (String, Vec<u8>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the answering listener");
+    let endpoint = format!("tcp/{}", listener.local_addr().expect("its address"));
+    let mut told = u16::try_from(answer.len())
+        .expect("one message")
+        .to_le_bytes()
+        .to_vec();
+    told.extend_from_slice(answer);
+    let far = std::thread::spawn(move || {
+        let deadline = Instant::now() + CHILD_RUN_BOUND;
+        let mut link = accept_before(&listener, deadline).expect("the probe dials the listener");
+        link.set_read_timeout(Some(CHILD_RUN_BOUND))
+            .expect("bound the reads of the link");
+        let mut len = [0u8; 2];
+        link.read_exact(&mut len).expect("the InitSyn's length");
+        let mut init_syn = vec![0u8; usize::from(u16::from_le_bytes(len))];
+        link.read_exact(&mut init_syn).expect("the InitSyn");
+        link.write_all(&told).expect("answer the InitSyn");
+        let mut after = Vec::new();
+        link.read_to_end(&mut after).expect("read the link's end");
+        after
+    });
+    let code = open_code(exe, "client", "connect", &[endpoint]);
+    (code, far.join().expect("the listener's thread"))
+}
+
+/// A client whose InitSyn is answered with an InitAck of a wider resolution than it offered, or
+/// with a message that is no InitAck, answers on wz the code it answers on the real library, whose
+/// open tells the two apart
+/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`). What the listener then reads is each library's
+/// own: nothing from zenoh-pico, a Close that says INVALID from wz:
+/// cell `z_open 0 scene-refused-answer`. Turned red by a refused answer read as any failed open, or
+/// a session that ends its handshake with nothing told.
+// wz-proves: api-compat-pico pico->wz partial
+#[test]
+#[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
+fn a_refused_answer_names_its_cause_and_tells_the_peer() {
+    let dir = tempfile::tempdir().expect("tempdir for the probe");
+    let (real, wz) = probes(dir.path());
+    // Both libraries offer 2 for the sequence numbers (the low two bits) and for the request ids
+    // (the two above).
+    let init_ack = |resolution| craft_initack_wire_with_caps(&[0xC0, 0x01], resolution, 2048);
+    for (case, answer, code) in [
+        ("sequence numbers", init_ack(0x0b), "rc=-101"),
+        ("request ids", init_ack(0x0e), "rc=-101"),
+        ("a KeepAlive", vec![T_MID_KEEP_ALIVE], "rc=-117"),
+    ] {
+        let said = |exe| (case, answered(exe, &answer));
+        let own = |after: &[u8]| (case, (code.to_owned(), after.to_vec()));
+        each_its_own(
+            &[JudgedCell::named("z_open 0 scene-refused-answer")],
+            Answer {
+                said: said(&real),
+                own: own(&[]),
+            },
+            Answer {
+                said: said(&wz),
+                own: own(&[2, 0, 0x03, 0x02]),
             },
         );
     }

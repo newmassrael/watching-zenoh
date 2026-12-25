@@ -847,7 +847,6 @@ mod tests {
             ("retraction-naming", "none"),
             ("entity-key-declaration", "zenoh"),
             ("link-refusal", "close-with-reason"),
-            ("establishment-failure", "close-with-reason"),
             ("lease-expiry", "after-last-receipt"),
             ("endpoint-pair-rule", "zenoh"),
             ("key-declaration-demand", "south-on-interest"),
