@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A bench could read the clock and reach nothing else of the host, so the three measurements of the router's tables whose subject is what threads cost each other had no place: outside benches/ they are test modules that reach threads, inside it they were refused for them.
+
+A bench may now start threads where it judges nothing: no assertion, no panic of its own, no exit. What threads come to depends on how the host schedules them, and a bench that only prints cannot fail by it. A bench on one thread keeps the assertions that it measured what it names, which hold alike in every run. Sleeps, bounded waits and a verdict on a time stay refused in a bench by host_test_rule_gate, which this does not change.
+'''
+changes = '''
+- deterministic_test_layer_gate: a file under benches/ that starts threads is no longer owed a move for them where its text holds no assert, panic, unreachable, todo or process::exit
+- deterministic_test_layer_gate: one that starts threads and holds such a word is refused as reaching threads beside a verdict of its own
+- docs/deterministic-tests.md: what a bench may reach
+'''
+verification = '''
+- cargo test -p wz-verify deterministic_test_layer_gate:: 13 passed, 0 failed
+- clippy of wz-verify, all targets: clean
+- The static gates run by hand exit 0, the test layer gate among them; no bench on the tree starts threads today, so none changes its verdict
+- Not run: Layer C0wv, and the gate with a named base
+'''
+carry = '''
+- The reading is of the bench's own text: what a helper it calls asserts is not read
+- A step that cannot go on (expect, unwrap) still ends a bench as failed, and is no judgement of what it measured
+- The three measurements of the router's tables are still to be moved into benches/
+'''
