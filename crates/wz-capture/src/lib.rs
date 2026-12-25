@@ -9360,10 +9360,10 @@ impl Dissection {
     /// the lists it took a message of are asked here, where the marks are).
     ///
     /// A front trim is no reason to begin again, for any reader: what is kept is
-    /// the HISTORY of the messages taken. A record whose declaration a ceiling
-    /// took still has the key it was declared under, and a reader that began again
-    /// would call it unresolved for a reason that is the holding limit's and not
-    /// the traffic's, at the cost of the whole holding for every call at the limit.
+    /// the HISTORY of the messages taken. A reply whose request a ceiling took is
+    /// still that request's, and a reader that began again would call it an orphan
+    /// for a reason that is the holding limit's and not the traffic's, at the cost
+    /// of the whole holding for every call at the limit.
     ///
     /// The answer names the lists and the sessions as they stand now, and what
     /// the memory keeps names them as they stood: a memory whose
