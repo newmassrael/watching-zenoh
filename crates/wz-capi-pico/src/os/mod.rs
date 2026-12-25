@@ -21,12 +21,12 @@
 //! Every backend provides: the types `Clock`, `WallTime`, `RawMutex`, `RawCondvar`,
 //! `RawTask` and `TaskAttr`; the constant `TASK_NULL`; and the functions `malloc`, `free`,
 //! `realloc`, `sleep` (here, for the Unix and Windows hosts alike), `clock_now`, `clock_elapsed_between`, `clock_advance`, `wall_now`,
-//! `wall_elapsed`, `wall_render_local`, `random_fill`, `mutex_init`, `mutex_destroy`,
+//! `wall_elapsed`, `wall_render_utc`, `random_fill`, `mutex_init`, `mutex_destroy`,
 //! `mutex_lock`, `mutex_try_lock`, `mutex_unlock`, `condvar_init`, `condvar_destroy`,
 //! `condvar_signal`, `condvar_wait`, `condvar_wait_until`, `task_spawn`, `task_join`
 //! and `task_detach` (the mutex, condvar and task ones, and their types, in the arm of many
 //! threads only). The two image layers share
-//! `wall_elapsed` and `wall_render_local`, over their `wall_now`. The ones that can fail return the code pico's own backend for
+//! `wall_elapsed` and `wall_render_utc`, over their `wall_now`. The ones that can fail return the code pico's own backend for
 //! that host returns, because a C caller reads that code.
 
 /// The unit of a duration or an interval, shared by the clock and wall-time
@@ -107,8 +107,7 @@ pub(crate) use zephyr::*;
 
 // What the two image layers, Zephyr's and FreeRTOS's under lwIP, read of the wall clock alike: a
 // `struct timeval` whose `time_t` is 64-bit and whose microseconds a `long`, its elapsed reading,
-// and its local rendering by the C library's `localtime` and `strftime`, as pico's backends for
-// both do.
+// and its UTC rendering by the C library's `gmtime` and `strftime`.
 #[cfg(any(
     all(feature = "os-zephyr", not(feature = "os-host")),
     all(
@@ -126,7 +125,7 @@ mod image_wall {
     const MICROS_PER_SECOND: i64 = 1_000_000;
 
     extern "C" {
-        fn localtime(time: *const i64) -> *mut c_void;
+        fn gmtime(time: *const i64) -> *mut c_void;
         fn strftime(s: *mut c_char, max: usize, format: *const c_char, tm: *const c_void) -> usize;
     }
 
@@ -156,18 +155,14 @@ mod image_wall {
         c_ulong::try_from(arith::clamped(elapsed)).unwrap_or(c_ulong::MAX)
     }
 
-    /// Render `time` as LOCAL time in `buf` as `%Y-%m-%dT%H:%M:%SZ` with the C library's
-    /// `localtime` and `strftime`, as pico does, and say whether it fit.
+    /// Render `time` in `buf` as `%Y-%m-%dT%H:%M:%SZ`, in UTC, which its `Z` says, with the C
+    /// library's `gmtime` and `strftime`, and say whether it fit.
     ///
     /// # Safety
     /// `buf` must point at `buflen` writable bytes.
-    pub(crate) unsafe fn wall_render_local(
-        time: &WallTime,
-        buf: *mut c_char,
-        buflen: usize,
-    ) -> bool {
+    pub(crate) unsafe fn wall_render_utc(time: &WallTime, buf: *mut c_char, buflen: usize) -> bool {
         let secs = time.tv_sec;
-        let tm = localtime(&secs);
+        let tm = gmtime(&secs);
         if tm.is_null() {
             return false;
         }

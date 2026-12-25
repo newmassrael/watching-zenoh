@@ -32,6 +32,7 @@ use wz_codecs::wire_const::{FLAG_Z_PUT_E, FLAG_Z_PUT_T, FLAG_Z_PUT_Z};
 
 use crate::bounded::{BoundedVec, Static};
 use crate::ext_header::{body_eid, network_eid, EXT_FLAG_Z};
+use crate::link::UnitFrame;
 use crate::qos::Priority;
 use crate::reliability::Reliability;
 use crate::sample::{extract_qos_in, QosLevel, SourceRef};
@@ -155,7 +156,7 @@ impl RepeatedPush {
         let mut sample = SampleRef::new("", &[], SampleKind::Put, Reliability::BestEffort);
         let repeats_itself = u8::try_from(front.len())
             .ok()
-            .and_then(|len| FrameRepeat::of(len, wire, &mut sample))
+            .and_then(|len| FrameRepeat::of(len, wire, UnitFrame::default(), &mut sample))
             .and_then(|frame| frame.behind(wire, &mut sample))
             .is_some_and(<[u8]>::is_empty);
         if !repeats_itself || !self.rename("", front) {
@@ -258,18 +259,21 @@ impl RepeatedPush {
     }
 
     /// Write what the record at the front of `rest`, which [repeats](Self::repeated_by) the Push kept,
-    /// says of its own to `sample`, the Push's ([`Self::sample`]): what the records behind it are read
-    /// by, and the bytes of `rest` after it. `None` where its body is no whole read of what a repeat
+    /// says of its own to `sample`, the Push's ([`Self::sample`]), its payload named as its range of
+    /// `frame` where `rest` lies in one: what the records behind it are read by, and the bytes of
+    /// `rest` after it. `None` where its body is no whole read of what a repeat
     /// says, `sample` then saying nothing to go by.
     #[inline(always)]
     pub fn first<'s, 'f: 's>(
         &self,
         rest: &'f [u8],
+        frame: UnitFrame<'f>,
         sample: &mut SampleRef<'s>,
     ) -> Option<(FrameRepeat<'f>, &'f [u8])> {
-        let frame = FrameRepeat::of(self.front_len, rest, sample)?;
-        let behind = frame.behind(rest, sample)?;
-        Some((frame, behind))
+        let repeat = FrameRepeat::of(self.front_len, rest, frame, sample)?;
+        let behind = repeat.behind(rest, sample)?;
+        sample.lie_in(frame);
+        Some((repeat, behind))
     }
 }
 
@@ -283,6 +287,8 @@ pub struct FrameRepeat<'f> {
     front_len: u8,
     /// The body's header, less the flag of an encoding among them: what is to be read behind them.
     header: u8,
+    /// The frame the records lie in, where a sample's payload is named as a range of it.
+    frame: UnitFrame<'f>,
 }
 
 impl<'f> FrameRepeat<'f> {
@@ -290,7 +296,12 @@ impl<'f> FrameRepeat<'f> {
     /// an encoding right behind its header are written to `sample`. `None` where no repeat is read
     /// after its header, or where it is cut.
     #[inline(always)]
-    fn of<'s>(front_len: u8, rest: &'f [u8], sample: &mut SampleRef<'s>) -> Option<Self>
+    fn of<'s>(
+        front_len: u8,
+        rest: &'f [u8],
+        frame: UnitFrame<'f>,
+        sample: &mut SampleRef<'s>,
+    ) -> Option<Self>
     where
         'f: 's,
     {
@@ -313,6 +324,7 @@ impl<'f> FrameRepeat<'f> {
             known: rest.get(..rest.len().checked_sub(behind.len())?)?,
             front_len,
             header: left,
+            frame,
         })
     }
 
@@ -346,9 +358,11 @@ impl<'f> FrameRepeat<'f> {
                 return None;
             }
             // By its value: a frame named by its address lies in memory, read again for each record.
-            *self = Self::turned(self.known, self.front_len, rest, sample)?;
+            *self = Self::turned(self.known, self.front_len, rest, self.frame, sample)?;
         }
-        self.behind(rest, sample)
+        let behind = self.behind(rest, sample)?;
+        sample.lie_in(self.frame);
+        Some(behind)
     }
 
     /// The record at the front of `rest`, where it repeats the Push kept but says another header or
@@ -359,6 +373,7 @@ impl<'f> FrameRepeat<'f> {
         known: &'f [u8],
         front_len: u8,
         rest: &'f [u8],
+        frame: UnitFrame<'f>,
         sample: &mut SampleRef<'s>,
     ) -> Option<Self>
     where
@@ -373,7 +388,7 @@ impl<'f> FrameRepeat<'f> {
         sample.encoding = None;
         sample.source_info = None;
         sample.attachment = None;
-        Self::of(front_len, rest, sample)
+        Self::of(front_len, rest, frame, sample)
     }
 }
 
@@ -691,7 +706,7 @@ mod tests {
             return None;
         }
         let mut sample = kept.sample();
-        let (_, behind) = kept.first(rest, &mut sample)?;
+        let (_, behind) = kept.first(rest, UnitFrame::default(), &mut sample)?;
         Some((sample, behind))
     }
 
@@ -1328,7 +1343,9 @@ mod tests {
         for first in &records {
             let kept = kept_of(first).expect("kept");
             let mut sample = kept.sample();
-            let (mut frame, mut rest) = kept.first(&bytes, &mut sample).expect("a repeat");
+            let (mut frame, mut rest) = kept
+                .first(&bytes, UnitFrame::default(), &mut sample)
+                .expect("a repeat");
             assert_says(&sample, turns[0]);
             for wire in &turns[1..] {
                 rest = frame.next(rest, &mut sample).expect("a repeat");
@@ -1337,6 +1354,39 @@ mod tests {
             }
             assert!(rest.is_empty());
             assert!(frame.next(rest, &mut sample).is_none(), "the records end");
+        }
+    }
+
+    /// Each sample of a stretch whose records lie in a shared frame names its own payload as its range of
+    /// it, so a keeper takes a reference to that range and copies nothing, whatever the header its record
+    /// says; one of no payload names none. CONTROL: records in no frame name none. Red on a sample that
+    /// keeps the range of the one before it, and on one named by its first record alone.
+    #[cfg(feature = "rx-shared-bytes")]
+    #[test]
+    fn each_payload_of_a_stretch_is_its_own_range_of_the_frame() {
+        let encoded = put_saying(FLAG_Z_PUT_E, &[0x0D, 2, b'x', b'y'], b"encoded");
+        let records = [put(b"one"), put(b"longer"), put(b""), encoded, put(b"last")];
+        let bodies: [&[u8]; 5] = [b"one", b"longer", b"", b"encoded", b"last"];
+        let kept = kept_of(&records[0]).expect("kept");
+        let bytes = crate::link::RxBytes::lend(records.concat());
+        for frame in [Some(&bytes), None] {
+            let mut sample = kept.sample();
+            let (mut repeat, mut rest) = kept
+                .first(bytes.as_slice(), frame, &mut sample)
+                .expect("a repeat");
+            for (at, body) in bodies.iter().enumerate() {
+                if at != 0 {
+                    rest = repeat.next(rest, &mut sample).expect("a repeat");
+                }
+                assert_eq!(sample.payload, *body);
+                let held = sample.payload_shared_owned();
+                assert_eq!(held.is_some(), frame.is_some() && !body.is_empty());
+                if let Some(held) = held {
+                    assert_eq!(held.as_slice(), *body);
+                    assert_eq!(held.as_slice().as_ptr(), sample.payload.as_ptr());
+                }
+            }
+            assert!(rest.is_empty());
         }
     }
 
@@ -1367,7 +1417,9 @@ mod tests {
             ] {
                 let bytes = [before, after].concat();
                 let mut sample = kept.sample();
-                let (mut frame, rest) = kept.first(&bytes, &mut sample).expect("a repeat");
+                let (mut frame, rest) = kept
+                    .first(&bytes, UnitFrame::default(), &mut sample)
+                    .expect("a repeat");
                 assert_eq!(rest, after);
                 let next = frame.next(rest, &mut sample);
                 assert_eq!(next.map(<[u8]>::len), repeats.then_some(0), "{after:x?}");
