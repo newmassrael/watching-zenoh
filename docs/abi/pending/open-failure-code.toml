@@ -1,7 +1,0 @@
-summary = '''
-zext_session_state_t names a byte it held reserved open_failure: why the links of a session whose open
-returned before them (link-activation at-first-run) did not come up, the code z_open would have
-answered; 0 where none failed, and for a session whose open or start answered itself. No size and no
-other member moves (session-state).
-'''
-change = "addition"
