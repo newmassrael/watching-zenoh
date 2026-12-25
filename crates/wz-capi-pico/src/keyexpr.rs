@@ -72,9 +72,10 @@ const _: () = assert!(
 );
 
 /// The owner an entity's declaration states of the loan of its key, which its session writes into
-/// its row's own words: the engine of
-/// `engine`'s session, named by its address and holding no count of it, since the loan is lent
-/// while the row stands, which its session does. The session writes the rest as it puts the row
+/// its row's own words: the engine of `engine`'s session, named by its address and holding no
+/// count of it: a publisher and a querier lend their key past the engine, whose memory they keep,
+/// so what takes a hold of the engine by the loan asks whether it stands
+/// ([`DeclaredKeyexpr::standing_engine`]). The session writes the rest as it puts the row
 /// ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), in the one form of a key this crate keeps
 /// ([`DeclaredKeyexpr`]): the key's text where the row keeps it and the declaration the row holds
 /// that the key begins with, so a key made of the loan reads all of it where it lies, as it reads
@@ -332,12 +333,23 @@ impl DeclaredKeyexpr {
         let Some(from) = from else {
             return Self::keeping(None, KeyHold::NONE, literal);
         };
-        let held = if from.begins(literal) {
+        // A loan of an entity's key kept past its session names an engine that went, whose rows
+        // are read no more: it is its text alone.
+        let engine = from.standing_engine();
+        let held = if engine.is_some() && from.begins(literal) {
             from.take()?
         } else {
             KeyHold::NONE
         };
-        Self::keeping(from.engine.as_ref(), held, literal)
+        Self::keeping(engine.as_ref(), held, literal)
+    }
+
+    /// The engine this key names, held, while it stands: a key the program owns counts it, and the
+    /// loan of an entity's key names it past its last holder ([`write_row_owner`]).
+    fn standing_engine(&self) -> Option<crate::session::EngineHold> {
+        self.engine
+            .as_ref()
+            .and_then(crate::session::EngineHold::standing)
     }
 
     /// Whether `literal` begins with the bytes of this key its declaration covers, as a key made
@@ -414,6 +426,7 @@ impl DeclaredKeyexpr {
     /// (`link-sets`). Read by the door of `keyexpr-on-links` alone.
     #[cfg(feature = "keyexpr-on-links")]
     pub(crate) fn link_set(&self) -> Option<LinkRestriction> {
+        let _engine = self.standing_engine()?;
         self.facts().map(|facts| facts.links().restriction())
     }
 
@@ -475,10 +488,11 @@ impl DeclaredKeyexpr {
     /// the remainder is named by its length, read against the key's text that goes with it
     /// ([`WireKey::names_in`]).
     fn wire_on(&self, len: usize, shared: &Engine, links: RowLinks) -> WireKey {
-        match self
+        // What the key covers is read at the row only of a key this session, which stands, declared.
+        let named = self
             .declared_for(shared, links)
-            .zip(len.checked_sub(self.covers()))
-        {
+            .and_then(|facts| Some((facts, len.checked_sub(self.covers())?)));
+        match named {
             Some((facts, rest)) => WireKey::aliased_tail(facts.id(), rest).at_row(self.row),
             None => WireKey::literal(),
         }

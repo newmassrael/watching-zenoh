@@ -208,6 +208,10 @@ COUNTS_LAST = "target/pico-compare/opcount-last"
 COUNTS_NEEDS = ("valgrind", "callgrind_annotate", "cmake", "cc")
 #: The most bytes of a unit's last line, which bx keeps with a verdict and the queue's table shows.
 SAID_MOST = 300
+#: How many functions that sentence names of a cell, and what of a function's path is not its own name.
+MOST_SAID = 4
+_GENERICS = re.compile(r"<[^<>]*>")
+_OWN_NAME = re.compile(r"(?!h[0-9a-f]{16}$)[A-Za-z_]\w*")
 #: How many functions of a cell that rose a unit names.
 FUNCTIONS_NAMED = 20
 OWED_KEYS = {"board": str, "row": str, "landing": str, "subject": str, "date": str}
@@ -316,7 +320,8 @@ class Board:
     set, what bx cannot yet do that the run needs. `platform` is the bx platform its command runs on, and
     `built_from` the files beyond BUILT_FROM the measured build is made from. `goals` is the committed file that holds each row's baseline
     and target (deploy/perf_goals.json, or the table a board's own gate judges by). A paired board reads its runs with `pair` and has no `read`:
-    `command` is then the check set whose one unit measures a commit beside the one before it (module doc, The
+    `first` is the command of bx.toml whose products `command`'s run is sent, made of the same tree before it, in a
+    tree that declares it. `command` is then the check set whose one unit measures a commit beside the one before it (module doc, The
     paired boards), and that unit's plan line says what comes back. A board `judged_after` is its check set's, which bx
     runs after each landing, and is not read here (module doc, The counts)."""
 
@@ -334,6 +339,7 @@ class Board:
     platform: str = "linux"
     built_from: tuple[str, ...] = ()
     judged_after: bool = False
+    first: str = ""
 
 
 def digest(fields: dict[str, object]) -> str:
@@ -659,6 +665,8 @@ WINDOWS_RUNS = "build/pico-perf-windows-{arch}/work/runs"
 WINDOWS_PERF_INSTRUMENT = (*PERF_MATRIX_INSTRUMENT, "scripts/lib/pico_upstream_windows_run.py")
 #: What the package a run on Windows measures is made by, beyond what every measured build is made from.
 WINDOWS_BUILT_FROM = ("scripts/lib/pico_windows_package.py",)
+#: The command that makes the plans the two packages of such a run are laid out by, on a Linux machine.
+WINDOWS_PLANS = "pico-windows-plans"
 
 #: The table the engine swaps' gate judges each swap's cells by, which holds their targets.
 ENGINE_SWAP_GOALS = "deploy/engine_swap_perf.json"
@@ -668,10 +676,12 @@ BOARDS: dict[str, Board] = {board.name: board for board in (
           pair=read_perf_pair("linux"), goals="deploy/pico_perf_ceiling.json"),
     Board("pico-windows-x64", RATIO, "pico-perf-windows-x64",
           read_perf_run("windows-x64", WINDOWS_RUNS.format(arch="x64")), WINDOWS_PERF_INSTRUMENT, sampled=True, artifacts=(WINDOWS_RUNS.format(arch="x64"),), timeout="8h",
-          goals="deploy/pico_perf_ceiling_windows.json", platform="windows", built_from=WINDOWS_BUILT_FROM),
+          goals="deploy/pico_perf_ceiling_windows.json", platform="windows", built_from=WINDOWS_BUILT_FROM,
+          first=WINDOWS_PLANS),
     Board("pico-windows-x86", RATIO, "pico-perf-windows-x86",
           read_perf_run("windows-x86", WINDOWS_RUNS.format(arch="x86")), WINDOWS_PERF_INSTRUMENT, sampled=True, artifacts=(WINDOWS_RUNS.format(arch="x86"),), timeout="8h",
-          goals="deploy/pico_perf_ceiling_windows_x86.json", platform="windows", built_from=WINDOWS_BUILT_FROM),
+          goals="deploy/pico_perf_ceiling_windows_x86.json", platform="windows", built_from=WINDOWS_BUILT_FROM,
+          first=WINDOWS_PLANS),
     Board("mcu", RATIO, "mcu-speed", read_mcu,
           ("scripts/mcu-speed.sh", "scripts/host-bench/mcu_speed.py", "scripts/host-bench/perf_probe.c",
            "deploy/zephyr-mcu-speed/", "deploy/zephyr-patches/", "scripts/lib/kit_compare.py"),
@@ -1230,7 +1240,7 @@ def measure(root: Path, store: Path) -> Measure:
         if kept.is_file():
             return reading_of(json.loads(kept.read_text(encoding="utf-8")))
         log = run_in_base(root, store, commit, bx_argv(board), f"{board.name} at {commit[:12]}",
-                          stated=board.platform != "linux")
+                          stated=board.platform != "linux", first=board.first)
         return kept_run(store, board, commit, tree, log)
 
     return read
@@ -1247,9 +1257,21 @@ def stated_source(wt: Path) -> str:
     return done.stdout.strip()
 
 
-def run_in_base(root: Path, store: Path, commit: str, argv: list[str], what: str, stated: bool = False) -> Path:
+def made_first(wt: Path, first: str, env: dict[str, str], what: str) -> None:
+    """The command `first` run in the worktree `wt`, whose products the run after it is sent; nothing where the tree
+    does not declare it, as one from before the command. A run of it that fails leaves nothing to measure by."""
+    if not first or f"[commands.{first}]\n" not in (wt / "bx.toml").read_text(encoding="utf-8"):
+        return
+    done = subprocess.run(["bx", "--command", first], cwd=wt, check=False, capture_output=True, text=True, env=env)
+    if done.returncode != 0:
+        raise Unread(f"{what}: bx --command {first}, which the run needs first, exited {done.returncode}: "
+                     f"{(done.stdout + done.stderr).strip()[-300:]!r}")
+
+
+def run_in_base(root: Path, store: Path, commit: str, argv: list[str], what: str, stated: bool = False,
+                first: str = "") -> Path:
     """The bx log of `argv` run in the base worktree moved to `commit`, under that worktree's lock; where `stated`, a
-    run on a machine that gets no .git, told the tree (`stated_source`)."""
+    run on a machine that gets no .git, told the tree (`stated_source`), and after `first` (`made_first`)."""
     wt = base_worktree(root)
     if not wt.is_dir():
         raise Unread(f"no base worktree at {wt} (make it once: bx-wt new perf-base)")
@@ -1259,8 +1281,9 @@ def run_in_base(root: Path, store: Path, commit: str, argv: list[str], what: str
         git(wt, "checkout", "-q", "--detach", commit)
         subprocess.run(["bx-wt", "submodules", str(wt)], cwd=root, check=True, capture_output=True)
         told = {"WZ_BUILD_SOURCE": stated_source(wt)} if stated else {}
-        done = subprocess.run(argv, cwd=wt, check=False, capture_output=True, text=True,
-                              env={**os.environ, "BX_CLASS": "background", **told})
+        env = {**os.environ, "BX_CLASS": "background", **told}
+        made_first(wt, first, env, what)
+        done = subprocess.run(argv, cwd=wt, check=False, capture_output=True, text=True, env=env)
     log = log_of_run(done.stdout + done.stderr)
     if log is None:
         raise Unread(f"{what}: bx named no log (exit {done.returncode}): "
@@ -1494,6 +1517,22 @@ def by_function(key: str, moves: dict[str, tuple[float, float]]) -> list[str]:
     return out + ([f"{key} {rest:+10.1f}  in the {len(order) - FUNCTIONS_NAMED} others"] if len(order) > FUNCTIONS_NAMED else [])
 
 
+def moved_most(moves: dict[str, tuple[float, float]]) -> str:
+    """The functions a cell moved most by, for its one sentence: each by its own name, and the others' sum. A cell's rise is no
+    landing's where the functions that wait are all that rose, and the queue keeps of a red unit its last line alone."""
+    sums: dict[str, float] = {}
+    for name, (was, now) in moves.items():
+        parts = [part for part in _GENERICS.sub("", name).split("::") if _OWN_NAME.fullmatch(part)]
+        own = parts[-1] if parts else name
+        sums[own] = sums.get(own, 0.0) + now - was
+    order = sorted((own for own, by in sums.items() if abs(by) >= opcount_waits.LEAST_OWN), key=lambda own: (-abs(sums[own]), own))
+    if not order:
+        return " (no count by function)"
+    named = [f"{own} {sums[own]:+.1f}" for own in order[:MOST_SAID]]
+    rest = order[MOST_SAID:]
+    return f" ({', '.join(named + ([f'{len(rest)} others {sum(sums[own] for own in rest):+.1f}'] if rest else []))})"
+
+
 def landing_said(root: Path, landing: str, paths: tuple[str, ...]) -> str:
     """A landing as whoever owes for it knows it: the commit submitted, and the first sentence of the round it carried;
     of one that carried none, what its own commits say. Its branch is no name of main's history."""
@@ -1571,10 +1610,13 @@ def judge_counts(root: Path, base: str, tip: str, read: CountPair, rows: dict[st
                  if step.worse] if landings else []
         by = [(landing_said(root, step.end, tuple(sorted(paths))) if step.whole
                else f"a landing after {step.start[:12]}, up to {step.end[:12]}") for step in steps]
-        why_rose.append((f"{key} {after.point - before.point:+.1f}", by or [f"no landing after {start[:12]}"]))
-        lines.append(f"{said}: more, by {', '.join(why_rose[-1][1])}")
+        by = by or [f"no landing after {start[:12]}"]
+        why_rose.append((key, f"{after.point - before.point:+.1f}{moved_most(moves.get(key, {}))}", ", ".join(by)))
+        lines.append(f"{said}: more, by {', '.join(by)}")
         functions += by_function(key, moves.get(key, {}))
-    said = "; ".join(f"{cell} by {', '.join(by)}" for cell, by in why_rose)
+    # Every cell with its functions before any landing, whose words are long: the sentence is cut at its end.
+    said = "; ".join(f"{key} {rise}" for key, rise, _ in why_rose)
+    said += "".join(f"; {key} by {by}" for key, _, by in why_rose) if len(why_rose) > 1 else "".join(f" by {by}" for _, _, by in why_rose)
     said = f"{rose} cell(s) worse, {len(better)} better, {unread} not measured" + (f": {said}" if said else "")
     return Counted(EXIT_ROSE if rose else EXIT_UNREAD if unread else EXIT_OK, lines, said, functions)
 
@@ -1980,7 +2022,7 @@ def counts_selftest(expect: Callable[..., None]) -> None:
 
         got = judged(began, slow)
         expect("a cell that rose ends the unit red with the landing it came in by, read by one pair",
-               got.rc == EXIT_ROSE and pairs == [(began, ())] and got.said.startswith("1 cell(s) worse, 0 better, 0 not measured: put/op +100.0 by ")
+               got.rc == EXIT_ROSE and pairs == [(began, ())] and got.said.startswith("1 cell(s) worse, 0 better, 0 not measured: put/op +100.0 (send +100.0) by ")
                and slow[:12] in got.said, (got, pairs))
         expect("and with what the functions of that cell alone moved by, from the pair's first reading",
                got.functions == ["put/op by function, instructions an operation, the largest moves of 1:",
@@ -2012,6 +2054,11 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         expect("a rise over a landing that could not be read is no one landing's",
                got.rc == EXIT_ROSE and f"by a landing after {near[:12]}, up to {after[:12]}" in got.said, got)
 
+        got = judged(after, fx.commit(sources("1400.0", "300.0")))
+        expect("of two cells both are said with their functions before any landing", got.rc == EXIT_ROSE
+               and got.said.partition(" by ")[0].count("(send +") == 2 and got.said.count(" by ") == 2, got)
+        fx.commit(sources("1300.0"))
+
         def unit(read_pair: Callable[[Path, str], CountPair], since: str = first) -> tuple[int, list[str]]:
             pairs.clear()
             with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -2022,6 +2069,11 @@ def counts_selftest(expect: Callable[..., None]) -> None:
         expect("a unit ends with one line of the whole of it, that a verdict can hold", code == EXIT_ROSE and len(said) > 1
                and said[-1].startswith(f"{COUNT_UNITS[0]} since {first[:12]}: 1 cell(s) worse") and len(said[-1].encode()) <= SAID_MOST
                and f"{COUNT_UNITS[0]}: code lines 6 -> 6, generated 1 -> 1" in said and said[-2].endswith("  send"), said)
+        # Red if a cell's sentence names a function by its path, gives two of one name two places, or says nothing of the rest.
+        expect("a cell's sentence names the functions that moved most, by their own names",
+               moved_most({"a::seat_wait": (1.0, 9.0), "<a::B<c::D> as e::F>::pump::h0123456789abcdef": (2.0, 7.0), "g::pump::{closure#0}": (0.0, 1.0),
+                           "x": (9.0, 5.0), "y": (0.0, 3.0), "z": (0.0, 2.0), "w": (3.0, 1.0), "still": (4.0, 4.0)})
+               == " (seat_wait +8.0, pump +6.0, x -4.0, y +3.0, 2 others +0.0)" and moved_most({}) == " (no count by function)")
         many = by_function("put/op", {**{f"f{n:02}": (0.0, float(n)) for n in range(1, 24)}, "gone": (99.0, 0.0), "near": (1.0, 1.01)})
         expect("the largest moves are first, up or down, and what is past them is one line's sum",
                (many[0].endswith("of 24:"), many[1].split()[1:3], many[2].split()[-1], len(many), many[-1])
@@ -2457,6 +2509,30 @@ def selftest() -> int:
             os.environ["WZ_PERF_WINDOWS_HOST"] = stood_windows
         os.environ.pop("WZ_PERF_HOST", None)
 
+        # Red when the command a board's run needs first is not run, its failure is read as a run, or a tree from
+        # before it is refused.
+        asked_first = base / "first"
+        (asked_first / "bin").mkdir(parents=True)
+        fake_bx = asked_first / "bin/bx"
+        fake_bx.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/asked"\nexit "$FAKE_RC"\n', encoding="utf-8")
+        fake_bx.chmod(0o755)
+        first_env = {"PATH": f"{asked_first / 'bin'}:{os.environ.get('PATH', '')}", "FAKE_RC": "0"}
+        stood_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = first_env["PATH"]
+        try:
+            (asked_first / "bx.toml").write_text("[commands.other]\n", encoding="utf-8")
+            made_first(asked_first, WINDOWS_PLANS, first_env, "w")
+            made_first(asked_first, "", first_env, "w")
+            unasked = not (asked_first / "bin/asked").exists()
+            (asked_first / "bx.toml").write_text(f"[commands.{WINDOWS_PLANS}]\n", encoding="utf-8")
+            made_first(asked_first, WINDOWS_PLANS, first_env, "w")
+            expect("the command a run needs first is run in a tree that declares it alone, and its failure leaves the "
+                   "board unread",
+                   unasked and (asked_first / "bin/asked").read_text(encoding="utf-8") == f"--command {WINDOWS_PLANS}\n"
+                   and unread(lambda: made_first(asked_first, WINDOWS_PLANS, {**first_env, "FAKE_RC": "1"}, "w")))
+        finally:
+            os.environ["PATH"] = stood_path
+
         # A reading of a repository whose landings move one count.
         repo, journal = base / "repo", base / "receipts" / JOURNAL
         repo.mkdir()
@@ -2813,6 +2889,10 @@ def selftest() -> int:
            and all(command_findings(board, set()) == [] for board in gapped_windows)
            and all(len(command_findings(board, {board.command})) == 1 for board in gapped_windows)
            and command_findings(BOARDS["pico-linux"], set()) == [])
+    expect("both Windows boards make the plans of their packages first, by a command this tree declares",
+           all(board.first == WINDOWS_PLANS for board in windows_boards)
+           and f"[commands.{WINDOWS_PLANS}]\n" in (ROOT / "bx.toml").read_text(encoding="utf-8")
+           and not any(board.first for board in BOARDS.values() if board not in windows_boards))
     script = (ROOT / "scripts/pico-compare.sh").read_text(encoding="utf-8")
     declared = (ROOT / "bx.toml").read_text(encoding="utf-8")
 

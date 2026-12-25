@@ -1038,6 +1038,13 @@ impl LinkstateNetwork {
         self.graph[self.idx].locators = (!locators.is_empty()).then_some(locators);
     }
 
+    /// Number self's next entry after `last`, the last its node was told under by another speaker
+    /// for it: a neighbour takes no entry numbered before the one it holds.
+    pub fn number_after(&mut self, last: u64) {
+        let own = &mut self.graph[self.idx];
+        own.sn = own.sn.max(last);
+    }
+
     /// The nodes of this net that advertise themselves as region gateways,
     /// self included (`zenoh/src/net/routing/hat/router/mod.rs`
     /// @ `.filter_map(|n| n.is_gateway.then_some(n.zid))`).
@@ -3219,6 +3226,22 @@ mod tests {
         assert_eq!(node.whatami, Some(WhatAmI::Peer));
         // the source link learned psid 10 -> 0xAA.
         assert_eq!(net.get_link(link).unwrap().get_zid(10), Some(&zid(0xAA)));
+    }
+
+    /// Self's next entry is numbered after what another speaker for its node told, and a number the
+    /// graph is past already changes nothing. Turned red by `number_after` writing the number
+    /// whatever self's is.
+    #[test]
+    fn selfs_entries_go_on_after_what_another_speaker_told() {
+        let zid = |b: u8| Zid::from_slice(&[b; 4]);
+        let mut net = LinkstateNetwork::new(zid(1), WhatAmI::Peer);
+        let own = |net: &LinkstateNetwork| net.graph[net.idx].sn;
+        net.number_after(7);
+        assert_eq!(own(&net), 7);
+        net.add_link(zid(2), WhatAmI::Peer);
+        assert_eq!(own(&net), 8, "the next is after it");
+        net.number_after(3);
+        assert_eq!(own(&net), 8, "CONTROL: a lower number changes nothing");
     }
 
     #[test]

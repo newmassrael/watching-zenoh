@@ -3422,17 +3422,10 @@ fn retraction_name<P: wz_package_face::Package>(
     kind: DeclaredKind,
 ) -> wz_package_face::RetractionName {
     use crate::policy::RetractionNaming;
-    use wz_package_face::{RetractedEntity, RetractionName};
+    use wz_package_face::RetractionName;
     match (naming, P::RETRACTION_NAME) {
         (RetractionNaming::None, _) => RetractionName::NoKey,
-        (RetractionNaming::Package, Some(name_of)) => name_of(match kind {
-            #[cfg(feature = "declare-subscriber")]
-            DeclaredKind::Subscriber => RetractedEntity::Subscriber,
-            #[cfg(feature = "declare-queryable")]
-            DeclaredKind::Queryable => RetractedEntity::Queryable,
-            #[cfg(feature = "declare-token")]
-            DeclaredKind::Token => RetractedEntity::Token,
-        }),
+        (RetractionNaming::Package, Some(name_of)) => name_of(kind.entity()),
         (RetractionNaming::Declared | RetractionNaming::Package, _) => RetractionName::AsDeclared,
     }
 }

@@ -388,8 +388,6 @@ use open::{image_block_layout, lend_session, LentBeside, OpenPlaces};
 // The parts of a session's image, printed by a measurement.
 #[cfg(all(test, feature = "std"))]
 pub(crate) mod image_layout;
-#[cfg(all(test, feature = "std", wz_push_runs))]
-pub(crate) use push::repeats::compared_here;
 // Which faces an entity's set of links reaches, and the slot each face is numbered by.
 mod link_sets;
 // Which faces and groups a write or a get goes to, by its set of links and its write filter.
@@ -980,6 +978,11 @@ pub struct CoopConfig {
     /// session that routes between none of its faces, and always in a build without `router`,
     /// whose [`NodeAsk`] has no value.
     pub node: Option<NodeAsk>,
+    /// The node the session becomes as the first link to a remote south of it comes up (a peer's
+    /// first client, `docs/design/node-on-first-client.md`), and is from then on: until then it
+    /// routes between none of its faces and holds nothing of a router. `None` for a session
+    /// that is what [`Self::node`] says for its life, and always in a build without `router`.
+    pub node_at_south: Option<NodeAsk>,
     /// The unicast transport every link of the session offers in its handshake, `None` for the
     /// universal one: the QoS transport (zenoh's `transport/unicast/qos/enabled`, a conduit for
     /// each priority) or the lean one (`transport/unicast/lowlatency`), one choice, as upstream
@@ -3026,6 +3029,10 @@ pub struct Session<
     /// of the reader names (`router_role::RouterRole`).
     #[cfg(feature = "router")]
     router: std::sync::OnceLock<router_role::RouterRole<L, C, Abi>>,
+    /// How many of the session's faces the router does not read now, or no router reads yet
+    /// (`DirectFace::gated`): what a read's wait asks before it looks which.
+    #[cfg(feature = "router")]
+    gated_faces: core::sync::atomic::AtomicUsize,
     /// The session's faces as the read steps them, apart from the session's state, so that a
     /// callback a link's records reach takes the state while the link lends them
     /// (`direct`). Let go of by the session's drop, before `state`, as a link's session holds
@@ -3867,14 +3874,12 @@ pub(crate) struct Takes {
     /// Of the samples handed one row at a time, those read where their frame lies.
     #[cfg(feature = "push")]
     pub(crate) pinned_lent: core::sync::atomic::AtomicUsize,
-    /// The lent Pushes handed with nothing of the session held (`pinned`'s `hand_push_apart`),
-    /// each to the subscribers' plane alone with no lookup of its face.
-    #[cfg(wz_pushes_apart)]
-    pub(crate) pushes_apart: core::sync::atomic::AtomicUsize,
-    /// The Pushes handed as repeats of one their link's read kept (`repeats`), each to its one
-    /// subscriber.
+    /// The Pushes handed as repeats of one their link's read kept (`repeats`).
     #[cfg(wz_push_runs)]
     pub(crate) repeats: core::sync::atomic::AtomicUsize,
+    /// How often the key of such a Push was read with the session held (`Session::name_repeat`).
+    #[cfg(wz_push_runs)]
+    pub(crate) keys_named: core::sync::atomic::AtomicUsize,
     /// The deliveries those repeats were handed in, one for each stretch of them handed with the
     /// thread's delivery entered once (`repeats`).
     #[cfg(wz_push_runs)]
@@ -3936,6 +3941,10 @@ pub(crate) struct Takes {
     pub(crate) read_slot_takes: core::sync::atomic::AtomicUsize,
     /// The turns of a face whose look made a turn of its replay (`direct`).
     pub(crate) replay_holds: core::sync::atomic::AtomicUsize,
+    /// Whether the faces' read slots are lent to no one who does not wait for them, as where a read
+    /// that stood up steps a face still (`Session::with_faces_lent`).
+    #[cfg(feature = "router")]
+    pub(crate) lends_no_slot: core::sync::atomic::AtomicBool,
     /// The walks of the faces for what each is owed of the declarations, before and after what an
     /// operation decides (`Session::tell_faces_owed`).
     #[cfg(not(wz_told_at_once))]
@@ -4508,33 +4517,6 @@ impl Takes {
                     left.checked_sub(1)
                 })
                 .is_ok()
-    }
-
-    /// The lent Pushes handed with nothing of the session read: those a read team read over what
-    /// it kept of the face, and those a link's read knew by their bytes. Built where a test of two
-    /// links that churn, or of two links of one face, counts them.
-    #[cfg(all(
-        test,
-        feature = "std",
-        any(
-            all(wz_pushes_apart, feature = "query", feature = "queryable"),
-            all(
-                wz_face_joins,
-                feature = "connectivity",
-                any(wz_pushes_apart, wz_push_runs)
-            )
-        )
-    ))]
-    pub(crate) fn pushes_without_the_session(&self) -> usize {
-        #[cfg(wz_pushes_apart)]
-        let read_apart = self.pushes_apart.load(Ordering::SeqCst);
-        #[cfg(not(wz_pushes_apart))]
-        let read_apart = 0;
-        #[cfg(wz_push_runs)]
-        let repeated = self.repeats.load(Ordering::SeqCst);
-        #[cfg(not(wz_push_runs))]
-        let repeated = 0;
-        read_apart + repeated
     }
 
     /// Note why a face's link session ended (`link_ends`), the first [`LINK_ENDS_KEPT`] kept.
@@ -6647,7 +6629,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     // rows a run stands on moved (`repeats`).
     #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
     type Published<Row> = push::rows_moved::MovedTo;
-    #[cfg(not(any(wz_pushes_apart, wz_push_runs)))]
+    #[cfg(not(wz_push_runs))]
     type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
 
@@ -8438,11 +8420,16 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     #[cfg(feature = "gossip")]
     gossip: Option<gossip::SessionGossip>,
     /// When the engine's router next ticks, on the session's clock in microseconds: a due of the
-    /// session's own entry (`Timing::own_timers_us`), `u64::MAX` until a router is made, zero once it
-    /// is, and moved a period on by the bookkeeping that takes each tick
-    /// (`Session::router_turn`).
+    /// session's own entry (`Timing::own_timers_us`), zero once a router is made, and moved a period
+    /// on by the bookkeeping that takes each tick (`Session::router_turn`). Until one is made, when
+    /// the session is to become a node (`Session::hold_first_south`), `u64::MAX` for never.
     #[cfg(feature = "router")]
     router_tick_us: u64,
+    /// Whether the session tells its faces' peers nothing it declares, while the router that is
+    /// made takes them over from what each was told by then (`Session::become_node`): what they are
+    /// told stands still from the hold that reads it to the one that sets the router.
+    #[cfg(feature = "router")]
+    hushed: bool,
     /// What the router answered for the keys of the session's write filters, which they read in
     /// place of the faces' peers once the router speaks for the session (`Declarations::peers`): `None`
     /// until a router is made.
@@ -8731,8 +8718,9 @@ struct UpFacts {
     #[cfg(feature = "interest-answer")]
     client_south: bool,
     /// The region bound the link's peer announced on its Open, which places it for the gossip of
-    /// the session (`gossip`) and in the region the admin space reports it in (`admin-space`).
-    #[cfg(any(feature = "gossip", feature = "admin-space"))]
+    /// the session (`gossip`), in the region the admin space reports it in (`admin-space`) and
+    /// north or south of the session (`Self::south_of`, `router`).
+    #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]
     remote_bound: Option<wz_session_core::extbound::Bound>,
     /// Whether the link's peer and this session meet as the peer hat's two north-bound peers
     /// (`SessionLinkActions::meets_remote_as_peer_hat`), `None` for a peer whose role never
@@ -8855,7 +8843,7 @@ impl UpFacts {
             whatami: peer.whatami,
             #[cfg(feature = "interest-answer")]
             client_south: actions.holds_client_south(),
-            #[cfg(any(feature = "gossip", feature = "admin-space"))]
+            #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]
             remote_bound: peer.remote_bound,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
             peer_hat: actions.meets_as_peer_hat(&peer),
@@ -8880,6 +8868,18 @@ impl UpFacts {
             return wz_capi_port::LinkRole::Accepted;
         }
         wz_capi_port::LinkRole::Dialled
+    }
+
+    /// Whether a node of the role `mode` places the link's peer south of it, by the two roles and
+    /// the bound the peer announced, as its router does (`gateway/south`'s preset): never a peer it
+    /// places nowhere.
+    #[cfg(feature = "router")]
+    fn south_of(&self, mode: WhatAmI) -> bool {
+        use wz_session_core::extbound::{region_and_bound_of, Bound};
+        self.whatami
+            .and_then(wz_session_core::WhatAmI::from_wire)
+            .and_then(|remote| region_and_bound_of(mode, remote, self.remote_bound))
+            .is_some_and(|(region, _)| region.bound() == Bound::South)
     }
 
     /// The face's row among the faces that stand: one whose link names its ends.
@@ -9515,12 +9515,7 @@ const _: () = assert!(
 /// the entity's record, its kind the variant, beside the latch its calls are counted on. Named
 /// where a call is begun on one row the caller names (a column's walk, a queryable's call, a Push
 /// handed apart or in a run); the pins of a record begin theirs through the tables.
-#[cfg(any(
-    feature = "advanced",
-    feature = "queryable",
-    wz_pushes_apart,
-    wz_push_runs
-))]
+#[cfg(any(feature = "advanced", feature = "queryable", wz_push_runs))]
 pub(crate) type EntityLatched<Abi> =
     wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>;
 
@@ -11915,7 +11910,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
     #[cfg(feature = "router")]
     #[inline(always)]
     fn speaks_on_faces(&self) -> bool {
-        self.router_tick_us == u64::MAX
+        self.routed_matches.is_none()
+    }
+
+    /// Whether the session tells its faces' peers itself what it declares: not from the hold its
+    /// router goes on from what they were told by (`Self::hushed`), a while before it speaks for the
+    /// session in all else (`Self::speaks_on_faces`).
+    #[cfg(feature = "router")]
+    #[inline(always)]
+    fn tells_faces(&self) -> bool {
+        self.speaks_on_faces() && !self.hushed
     }
 
     /// The node the dial role's lookup found last, whose zid each link dialled to the endpoints it
@@ -15447,7 +15451,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         let hold = Self::assemble_by(links, clock, entropy, input, policy, key_ids, storage)?;
-        #[cfg(any(wz_pushes_apart, wz_push_runs))]
+        #[cfg(wz_push_runs)]
         hold.publish_rows();
         Ok(hold)
     }
@@ -16112,6 +16116,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             addr_of_mut!((*at).engine.router_tick_us).write(u64::MAX);
             #[cfg(feature = "router")]
+            addr_of_mut!((*at).engine.hushed).write(false);
+            #[cfg(feature = "router")]
             addr_of_mut!((*at).engine.routed_matches).write(None);
             #[cfg(feature = "scout-answer")]
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
@@ -16355,6 +16361,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             gossip: _,
                         #[cfg(feature = "router")]
                             router_tick_us: _,
+                        #[cfg(feature = "router")]
+                            hushed: _,
                         #[cfg(feature = "router")]
                             routed_matches: _,
                         #[cfg(feature = "scout-answer")]
@@ -16625,6 +16633,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe {
             #[cfg(feature = "router")]
             addr_of_mut!((*at).router).write(std::sync::OnceLock::new());
+            #[cfg(feature = "router")]
+            addr_of_mut!((*at).gated_faces).write(core::sync::atomic::AtomicUsize::new(0));
             direct::init_face_rows(
                 NonNull::new_unchecked(addr_of_mut!((*at).direct))
                     .cast::<direct::DirectRows<L, C, Abi>>(),
@@ -16839,6 +16849,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Self {
                 #[cfg(feature = "router")]
                     router: _,
+                #[cfg(feature = "router")]
+                    gated_faces: _,
                 direct: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     epoch_us: _,
@@ -17031,9 +17043,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have the session's tables tell their subscribers' rows to the engine's lists, from which a
-    /// Push's read hands it with nothing of the session held (`pinned`'s `hand_push_apart`), or
+    /// Push's read hands it with nothing of the session held (`Session::pin_told`), or
     /// that they moved to the engine's count, which a run of Pushes stands on (`repeats`).
-    #[cfg(any(wz_pushes_apart, wz_push_runs))]
+    #[cfg(wz_push_runs)]
     fn publish_rows(&self) {
         let mut held = self.lock();
         #[cfg(wz_pushes_apart)]
@@ -18266,8 +18278,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "push", all(test, feature = "std")))]
     pub(crate) fn push_dispatches(&self) -> (usize, usize, usize) {
         let (alone, lookups, fanned) = self.lock().0.delivery.counts.push_dispatches();
-        #[cfg(wz_pushes_apart)]
-        let alone = alone + self.takes.pushes_apart.load(Ordering::Relaxed);
         #[cfg(wz_push_runs)]
         let alone = alone + self.takes.repeats.load(Ordering::Relaxed);
         (alone, lookups, fanned)
@@ -19343,7 +19353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        self.pin_and_hand(held, pinned::Walk::Verdict(false), false);
+        self.pin_and_call(held, pinned::Walk::Verdict(false), false);
     }
 
     /// Tell the faces' watchers the changes a hold of this thread made (a link a look brought up
@@ -20686,7 +20696,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // handle, so a word is looked up before it: a session that routes alone is held once more
         // for it.
         #[cfg(feature = "router")]
-        if self.router.get().is_some()
+        let routed = self.router.get().is_some();
+        #[cfg(feature = "router")]
+        if routed
             && word.is_none_or(|word| {
                 !matches!(self.standing(EntityRow::from_bits(word)), Some(Err(_)))
             })
@@ -20772,6 +20784,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 found => break found,
             }
         };
+        // A router made since the look above may host the row as it stood then.
+        #[cfg(feature = "router")]
+        if !routed && taken.is_some() {
+            self.unhost_in_router(row);
+        }
         // The aggregate the row stood on last, which the router hosted for it, is let go of with
         // it.
         #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -28473,7 +28490,7 @@ mod up_facts_tests {
             whatami: None,
             #[cfg(feature = "interest-answer")]
             client_south: false,
-            #[cfg(any(feature = "gossip", feature = "admin-space"))]
+            #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]
             remote_bound: None,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
             peer_hat: None,
