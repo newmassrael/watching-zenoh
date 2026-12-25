@@ -3,7 +3,7 @@
 
 //! What the transport reads of a group beside its faces ([`GroupRecord`]), the session's part in the
 //! making of its links ([`LinkCalls`]), and the runtime's facts read as a session's refusals
-//! (`wz_session_core::transport_refusal`): the endpoint a dial reached, a handshake's end. An
+//! (`wz_session_core::transport_refusal`): a handshake's end. An
 //! engine over the faces of [`crate::faces`] answers its program with those refusals, inside its
 //! own refusal of an open where the open has reasons of its own (an identity, an arena).
 
@@ -11,9 +11,9 @@ use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::response_sink::ResponseSink;
-use wz_session_core::transport_refusal::{EndpointAt, Refusal};
+use wz_session_core::transport_refusal::Refusal;
 
-use crate::faces::{DialEndpoint, FaceId, HandshakeEnd};
+use crate::faces::{FaceId, HandshakeEnd};
 // A group's transport as a stack joined it, its two halves apart (`TransportState::open_group`).
 #[cfg(feature = "group")]
 pub use crate::group_transport::GroupHalves;
@@ -53,20 +53,6 @@ pub unsafe fn bind_kernel<T: TransportFaces>(
 ) {
     // SAFETY: the caller's contract, which is the body's.
     unsafe { state::bind_kernel::<T>(at, face) }
-}
-
-/// The endpoint a dial reached or a link was taken on: one of the session's own to dial or to
-/// listen on, by its row, which the open wrote in the config's order, or one named apart.
-impl From<&DialEndpoint> for EndpointAt {
-    fn from(endpoint: &DialEndpoint) -> Self {
-        match *endpoint {
-            DialEndpoint::Listed(row) => Self::Dial(row),
-            #[cfg(feature = "listen")]
-            DialEndpoint::Port(row) => Self::Listen(row),
-            #[cfg(feature = "listen")]
-            DialEndpoint::Named(..) => Self::Named,
-        }
-    }
 }
 
 impl From<HandshakeEnd> for Refusal {
@@ -165,33 +151,15 @@ mod tests {
     use wz_session_core::caps;
     use wz_session_core::close_reason::CloseReason;
     use wz_session_core::transport_refusal::{
-        EndpointRefusal, HandshakeLoss, LinkOpenError, TransportRefusal,
+        EndpointAt, EndpointRefusal, HandshakeLoss, LinkOpenError, TransportRefusal,
     };
 
     use crate::faces::EndpointRole;
 
-    /// An endpoint a dial reached or a link was taken on is named by its row of the config's lists:
-    /// a dial's row as one to dial, a port's as one to listen on, one named apart as such. Turned
-    /// red by a row named in the other role's list.
+    /// An endpoint of the config's lists is named by its row, in the list of its role. Turned red by
+    /// a row named in the other role's list.
     #[test]
     fn an_endpoint_is_named_by_its_row_of_the_configs_lists() {
-        assert_eq!(
-            EndpointAt::from(&DialEndpoint::Listed(1)),
-            EndpointAt::Dial(1)
-        );
-        #[cfg(feature = "listen")]
-        {
-            assert_eq!(
-                EndpointAt::from(&DialEndpoint::Port(2)),
-                EndpointAt::Listen(2)
-            );
-            let named = wz_session_core::locator_directory::LocatorText::try_from("tcp/1.2.3.4:1")
-                .expect("a row");
-            assert_eq!(
-                EndpointAt::from(&DialEndpoint::Named(named, None)),
-                EndpointAt::Named
-            );
-        }
         assert_eq!(EndpointRole::Dial.at(3), EndpointAt::Dial(3));
         assert_eq!(EndpointRole::Listen.at(3), EndpointAt::Listen(3));
     }
@@ -203,7 +171,7 @@ mod tests {
     fn a_walks_refusal_is_the_unreachable_endpoint_by_its_row() {
         let why = Refusal::Link(LinkOpenError::Refused);
         assert_eq!(
-            TransportRefusal::unreachable(EndpointAt::from(&DialEndpoint::Listed(1)), why),
+            TransportRefusal::unreachable(EndpointAt::Dial(1), why),
             TransportRefusal::Unreachable(EndpointRefusal::new(EndpointAt::Dial(1), why))
         );
         assert!(core::mem::size_of::<TransportRefusal>() < caps::MAX_LOCATOR_LEN);
