@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Drop the stale leg weight of a feature set the listen set tests no longer build
+'''
+changes = '''
+- scripts/lib/c1bnl_leg_weights.tsv loses the row of wz-capi-pico files::listen_set_sockets under the feature set 091e8a33, which no test names any more
+'''
+verification = '''
+- nondefault_legs named this row as a red of main on every tip checked at the door, and the merge with main has no conflict in the file
+- The gate was not run on the tip itself before submission
+'''
+carry = '''
+- Nothing is left open by this row
+'''
