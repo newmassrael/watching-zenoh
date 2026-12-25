@@ -63,7 +63,9 @@ before submission: nothing of them has to wait for the integrator.
      ask of a module of scripts/lib is there and takes what it is given (`sibling_call_gate.py --range`,
      gate `calls`); whether each test it adds behind a feature has a
      leg that builds it, and each leg it adds a test (`leg_filter_gate.py --range`, gate `legs`); whether
-     each leg it adds is named by its rows (`row_table.py --new-legs`, gate `rows`); whether
+     each leg it adds is named by its rows (`row_table.py --new-legs`, gate `rows`); whether the versions
+     of the reference export and the facts published to a selector that main records are still there
+     (`capi_manual.py --versions-kept`, gate `manual`; `publish_selector_paths --check`, gate `facts`); whether
      the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
      declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether each job whose entry
      of job_reads.toml it changes is read as the entry says, or without one (`lane_digest.py --range`,
@@ -333,6 +335,13 @@ TIP_GATES = (
     # (row_table.py, `new_leg_findings`). Layer C0 reads one tree and cannot tell which legs are new.
     TipGate("rows", "scripts/lib/row_table.py", ("python3", "-I", "-B", "scripts/lib/row_table.py", "--new-legs", "{base}..{head}"),
             reads=("scripts/lib/nondefault_test_legs.toml",)),
+    # each version of the reference export main records keeps its digest (capi_manual.py), and each fact main
+    # published to a selector stays in the ledger (publish_selector_paths). Layer C0's checks of both read one
+    # tree, in which what the item took away is not.
+    TipGate("manual", "scripts/lib/capi_manual.py", ("python3", "-I", "-B", "scripts/lib/capi_manual.py", "--versions-kept", "{base}"),
+            reads=("deploy/capi-reference.schema.json", "deploy/capi-reference-versions.json", "scripts/lib/capi_manual.py")),
+    TipGate("facts", WZ_VERIFY, ("bash", WZ_VERIFY, "publish_selector_paths", "--check", "{base}"),
+            reads=("crates/wz-session-core/src/published_selector_paths.txt",)),
     # what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
@@ -2676,6 +2685,32 @@ def selftest() -> int:
         retold = fx.commit({row_table.LEGS_TABLE: row_table.legs_text(["app|hook||m::"], "# the legs")})
         got, said, unknown = gates_say(one_leg, retold, names_gate)
         expect("CONTROL: an item that adds no leg passes, whatever main's are named", got == [] and said == [] and unknown == [], (got, said, unknown))
+        # Gate `manual`: the real check, over the export's schema and versions as this tree records them.
+        import capi_manual
+
+        of_manual = ("import sys\nfrom pathlib import Path\n"
+                     f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport capi_manual\n"
+                     "sys.exit(capi_manual.run(sys.argv[1:], Path.cwd(), show=capi_manual.git_show))\n")
+        schema, digests = capi_manual.REFERENCE_SCHEMA.as_posix(), capi_manual.REFERENCE_VERSIONS.as_posix()
+        recorded = (REPO_ROOT / digests).read_text(encoding="utf-8")
+        first = {"versions": {"0": "a" * 64, **json.loads(recorded)["versions"]}}
+        at(judged)
+        with_first = fx.commit({"scripts/lib/capi_manual.py": of_manual, digests: json.dumps(first),
+                                schema: (REPO_ROOT / schema).read_text(encoding="utf-8")})
+        manual_gate = tuple(g for g in TIP_GATES if g.name == "manual")
+        rewritten = fx.commit({digests: recorded})
+        got, said, unknown = gates_say(with_first, rewritten, manual_gate)
+        # Red when an item may take back a version main records, or the gate is not among TIP_GATES.
+        expect("an item that takes back a recorded version of the export is refused",
+               [g.name for g, _ in got] == ["manual"] and "version 0 was recorded" in got[0][1] and unknown == [], (got, said, unknown))
+        at(with_first)
+        respaced = fx.commit({digests: json.dumps(first, indent=1)})
+        got, said, unknown = gates_say(with_first, respaced, manual_gate)
+        expect("CONTROL: one that keeps them all passes", got == [] and unknown == [], (got, said, unknown))
+        facts = next(g for g in TIP_GATES if g.name == "facts")
+        # Red when the ledger is held to a main the clone last fetched.
+        expect("the published facts are held to the main the landing names",
+               facts.argv("b", "h") == ["bash", WZ_VERIFY, "publish_selector_paths", "--check", "b"], facts.argv("b", "h"))
         # Gate `job-reads`: the real check, over a job whose build only its entry says.
         of_rows = ("import sys\nfrom pathlib import Path\n"
                    f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport lane_digest\n"
