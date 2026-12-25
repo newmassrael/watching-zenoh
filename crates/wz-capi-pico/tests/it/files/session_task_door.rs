@@ -82,17 +82,17 @@ unsafe fn open_without_task(key: u8, locator: &CStr) -> z_owned_session_t {
     session
 }
 
-unsafe fn put_once(session: &z_owned_session_t) {
+unsafe fn put_once(session: &z_owned_session_t) -> i8 {
     let mut ke: z_view_keyexpr_t = std::mem::zeroed();
     assert_eq!(z_view_keyexpr_from_str(&mut ke, c"task/a".as_ptr()), Z_OK);
     let mut payload = std::mem::zeroed();
     assert_eq!(z_bytes_copy_from_str(&mut payload, c"run".as_ptr()), Z_OK);
-    let _ = z_put(
+    z_put(
         z_session_loan(session),
         z_view_keyexpr_loan(&ke),
         wz_capi_pico::z_bytes_move(&mut payload),
         std::ptr::null(),
-    );
+    )
 }
 
 /// A loaned session handed to another thread, as a C program hands its pointer.
@@ -682,6 +682,7 @@ mod link_activation {
                 Z_ERR_SESSION_CLOSED,
                 "the run closed the session"
             );
+            assert_eq!(put_once(&run), Z_ERR_SESSION_CLOSED, "a put on it");
             #[cfg(feature = "session-state")]
             assert_eq!(state_of(z_session_loan(&run)).1, refused);
             z_session_drop(z_session_move(&mut run));

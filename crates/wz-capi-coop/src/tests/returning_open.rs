@@ -8,16 +8,20 @@
 //!
 //! Each test runs in the simulated world (`tests::sim`) under each seed of its list.
 
-use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, StepRefused, SubscriberSink, WireKey};
+#[cfg(any(feature = "session-state", feature = "threads"))]
+use wz_capi_port::StepRefused;
+use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, SimEngine, STAND_IN_AT};
 use super::CatchAll;
+use crate::EngineHold;
+#[cfg(any(feature = "session-state", feature = "threads", feature = "query"))]
+use crate::{CoopConfig, OpenPersistence, OpenRetry};
 #[cfg(any(feature = "session-state", feature = "threads"))]
-use crate::OpenError;
-use crate::{CoopConfig, EngineHold, OpenPersistence, OpenRetry, OpenUntil};
+use crate::{OpenError, OpenUntil};
 
 /// The session `config` makes, its open returned before its links.
 fn returned(sim: &Sim, config: super::Stated) -> EngineHold<SimEngine> {
@@ -150,6 +154,7 @@ fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
 }
 
 /// A client of nobody that is given `within_ms` to connect.
+#[cfg(any(feature = "session-state", feature = "threads", feature = "query"))]
 fn unanswered(sim: &Sim, within_ms: u64) -> super::Stated {
     sim.config().with(|config| CoopConfig {
         open_timeout_ms: 100,
@@ -364,9 +369,8 @@ fn a_close_before_the_links_are_up_sends_no_close() {
 
 /// A put before the session is open sends nothing and keeps nothing, answered as its policy says of
 /// a session with no link (`send-without-link`): refused as its link lost or taken as sent to
-/// nobody; on the session a failed opening ended it is refused either way. The CONTROL is the put
-/// once the link is up, which reaches the router alone. Turned red by a put that begins the links,
-/// or by one kept for a link that comes up later.
+/// nobody. The CONTROL is the put once the link is up, which reaches the router alone. Turned red
+/// by a put that begins the links, or by one kept for a link that comes up later.
 #[cfg(feature = "push")]
 #[test]
 fn a_put_before_the_links_are_up_is_answered_as_with_no_link() {
@@ -414,25 +418,14 @@ fn a_put_before_the_links_are_up_is_answered_as_with_no_link() {
                 "seed {seed:#x}: the put made on the link alone"
             );
             SessionDrive::close(&*engine);
-
-            let sim = Sim::new(seed);
-            let engine = under(&sim, unanswered(&sim, 200));
-            while SessionDrive::step_once(&*engine, 0).is_ok() {
-                sim.advance_ms(10);
-            }
-            assert!(
-                put(&engine).is_err(),
-                "seed {seed:#x}: a put on the session its opening ended"
-            );
-            SessionDrive::close(&*engine);
         });
     }
 }
 
 /// A get before the session is open asks nobody and is over within its call, its callback let go;
 /// on the session a failed opening ended it is refused as closed. The CONTROL is the get once the
-/// link is up, asked of the router. Whoever drives the session. Turned red by a get kept for a link that comes up later, or one
-/// that begins the links.
+/// link is up, asked of the router. Whoever drives the session. Turned red by a get kept for a link
+/// that comes up later, or one that begins the links.
 #[cfg(feature = "query")]
 #[test]
 fn a_get_before_the_links_are_up_asks_nobody() {
