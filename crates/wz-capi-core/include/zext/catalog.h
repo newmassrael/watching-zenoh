@@ -57,8 +57,9 @@ typedef uint8_t zext_message_has_t;
  *
  * A message and a node are named by their index: the place of the message in
  * the catalog's messages and of the node in its nodes. A catalog does not
- * change once read, so several threads may read one at once; a key expression
- * an entry points at lives as long as the catalog. */
+ * change once read, so several threads may read one at once in the
+ * multi-threaded arm; the single-threaded arm takes one call at a time. A key
+ * expression an entry points at lives as long as the catalog. */
 
 typedef struct zext_owned_message_catalog_t {
   void *_handle;

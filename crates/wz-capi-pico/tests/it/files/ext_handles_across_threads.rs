@@ -12,7 +12,9 @@
 //! state would be a report there, and a wrong count here. The profile, the schemas, the
 //! description and the catalog are the synthetic ones of the doors' own tests.
 
+// A build of one thread takes one call at a time, so nothing here is its promise.
 #![cfg(all(
+    not(feature = "single-thread"),
     feature = "e2e-sender",
     feature = "e2e-receiver",
     feature = "instance-key",

@@ -205,8 +205,9 @@ typedef uint8_t zext_transfer_has_t;
  * per message: what the endpoint holds is allocated once, when it is made.
  * A refusal string is the program's to drop.
  *
- * THREADS. One endpoint may be called from several threads, each function
- * under its lock. */
+ * THREADS. In the multi-threaded arm one endpoint may be called from several
+ * threads, each function under its lock; the single-threaded arm takes one
+ * call at a time. */
 
 typedef struct zext_owned_transfer_endpoint_t {
   void *_handle;
