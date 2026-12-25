@@ -19,7 +19,6 @@ where it stands for zenoh-pico, by the `refuse` of the policy `reply-ext-chain`.
 sources = [
     '`commons/zenoh-codec/src/zenoh/reply.rs` @ `let (u, ext) = extension::read(reader, "Reply", ext)?;`',
     '`vendor/zenoh-pico/src/protocol/codec/message.c` @ `ret = _z_msg_ext_unknown_error(extension, 0x0a);`',
-    '`deploy/wz-config.toml` @ `id = "reply-ext-chain"`',
 ]
 
 [faults]
