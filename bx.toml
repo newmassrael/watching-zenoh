@@ -2395,6 +2395,11 @@ priority = "measurement"
 #   digest of a fixture's inputs, built in place under a lock of its key and read only once its
 #   marker holds that key. Unshared, every slot built the zenoh-pico fixture again, and a test run by
 #   name in a slot that had not built it could not run.
+# - .cache/watching-zenoh/oracles/zenohd: the pinned zenoh's routers (scripts/lib/oracle_store.py), a
+#   product per oracle and recipe, made under one lock of the version and renamed in whole. A tree
+#   copies a product out under a shared lock of it, and what replaces or prunes one waits for the
+#   copies. Unshared, a slot that had none built it again, one of them in eleven minutes, or ran its
+#   interop lanes without a router.
 # - .cache/watching-zenoh/plan-store: the planner's records (scripts/lib/plan_store.py), each named
 #   by a digest of what made it and written by rename, trimmed under a lock of its own. Unshared,
 #   every slot planned the whole tree again; in the git directory, bx carried them back (RFC 0029).
@@ -2404,8 +2409,8 @@ priority = "measurement"
 #   a slot without it compiled the gates again inside the landing's filing of a round.
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
           ".cache/watching-zenoh/oracles/codec-gen", ".cache/watching-zenoh/rocksdb-engine",
-          ".cache/watching-zenoh/oracles/fixtures", ".cache/watching-zenoh/plan-store",
-          ".cache/wz-verify-store"]
+          ".cache/watching-zenoh/oracles/fixtures", ".cache/watching-zenoh/oracles/zenohd",
+          ".cache/watching-zenoh/plan-store", ".cache/wz-verify-store"]
 
 [land]
 remote         = "origin"

@@ -50,6 +50,8 @@ toml = "0.9.12"
 # as fancy-regex reads it, dicts in insertion order, PyYAML's safe_load and `\N{...}` names.
 fancy-regex = "0.19"
 indexmap = "2"
+# What the grammar reads of a file, written down and read back (wz-corpus's readings).
+serde = { version = "1.0.229", features = ["derive"] }
 # JSON as json.loads reads it: objects keep their key order and numbers their text, so an
 # integer of any size is exact. Pinned exactly: a parser that moves is a gate whose input moved.
 serde_json = { version = "=1.0.154", features = ["preserve_order", "arbitrary_precision"] }

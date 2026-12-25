@@ -378,7 +378,13 @@ the Interest's id, then with a Declare of the final declaration carrying the sam
 sources = [
     '`commons/zenoh-protocol/src/network/interest.rs` @ `///     |<------------------| -- With interest_id field set`',
     '`commons/zenoh-protocol/src/network/interest.rs` @ `///     |     DECL FINAL    |`',
+    '`zenoh/src/net/routing/dispatcher/interests.rs` @ `Current interests may only refer to tokens (illegal)`',
 ]
+issue = '''
+The definition gives mode current for every kind of declaration; the pinned implementation takes
+an Interest of that mode for tokens only, and answers one in the other kinds of mode current and
+future, from a client.
+'''
 
 [[requirement]]
 id = "B-INT-3"
