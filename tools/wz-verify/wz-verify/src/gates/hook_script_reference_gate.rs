@@ -96,7 +96,7 @@ fn references(corpus: &Corpus, files: &[String]) -> Vec<(String, Vec<String>)> {
 /// Whether the tree holds `path`, as a file or as a directory above one.
 fn exists(corpus: &Corpus, path: &str) -> bool {
     let path = py::normpath(path);
-    corpus.entries().contains_key(&path) || corpus.holds_under(&path)
+    corpus.holds(&path) || corpus.holds_under(&path)
 }
 
 fn check(corpus: &Corpus) -> Report {

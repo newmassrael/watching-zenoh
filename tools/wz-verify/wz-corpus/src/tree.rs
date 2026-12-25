@@ -987,6 +987,12 @@ impl Corpus {
             .filter(move |(path, _)| matches_any(globs.as_deref(), path))
     }
 
+    /// Whether the tree holds `path`, a file or a submodule.
+    pub fn holds(&self, path: &str) -> bool {
+        self.tracer.record(Read::Path(path.to_string()));
+        self.entries.contains_key(path)
+    }
+
     /// Whether the tree holds a path under the directory `dir`.
     pub fn holds_under(&self, dir: &str) -> bool {
         let dir = dir.trim_end_matches('/');
@@ -1490,11 +1496,14 @@ mod tests {
             assert_eq!(files.collect::<Vec<_>>(), ["a/b/y.rs", "a/x.rs", "ab/x"]);
             let entries = c.entries_in(&["**/*.py"]).map(|(path, _)| path.as_str());
             assert_eq!(entries.collect::<Vec<_>>(), ["a/z.py"]);
+            assert!(c.holds("ab/x") && !c.holds("ab"));
             assert!(c.holds_under("a/") && !c.holds_under("a/z.py") && !c.holds_under("b"));
         });
         assert_eq!(
             got,
             [
+                "ab",
+                "ab/x",
                 "the names **/*.py matches",
                 "the names a/**/*.rs matches",
                 "the names ab/* matches",

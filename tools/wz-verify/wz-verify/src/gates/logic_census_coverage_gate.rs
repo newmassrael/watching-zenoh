@@ -407,7 +407,8 @@ pub fn coverage(corpus: &Corpus) -> Result<(Vec<String>, Counts), String> {
         return Err(format!("{TABLE} is missing"));
     };
     let (rows, bad) = parse_table(&table);
-    let crates = crate_dirs(corpus.entries().keys().map(String::as_str));
+    let manifests = corpus.entries_in(&["crates/*/Cargo.toml"]);
+    let crates = crate_dirs(manifests.map(|(path, _)| path.as_str()));
     if rows.is_empty() || crates.is_empty() {
         return Err(format!(
             "read {} row(s) and {} tracked crate(s); the gate lost its subject and must not pass over an empty population",
