@@ -11,7 +11,7 @@ says whether the profile `host-peer-ext-admin` (`configs/profiles/host-peer-ext-
 build `scripts/lib/ship_image.py` links) carries the capability today; a door that exists in wz but
 not in that profile reads to a program as absent.
 
-Read for it: `crates/wz-capi-core/include/zext/*.h`, `deploy/Kconfig.capabilities`,
+Read for it: `crates/wz-capi-port/include/zext/*.h`, `deploy/Kconfig.capabilities`,
 `deploy/Kconfig.policies`, `deploy/Kconfig.limits`, the host profile, and the engine code each
 row cites. Design documents searched by keyword (task attributes, poll period, deadlines, crossing,
 path, readiness, dispatch, history gate, locality, metadata, targets, link report, prepared session,

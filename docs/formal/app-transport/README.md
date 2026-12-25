@@ -5,7 +5,7 @@ Status: reference, 2026-12-22.
 A promise, a protocol that refines it, and their configurations, in the form of
 `docs/formal/README.md` (SCE ADR 0115: a promise module at level 1, a protocol at level 2, a
 configuration per part that must fail without it, progress with the fairness it stands on). The
-model is of the contract of `zext_transport_t` (`crates/wz-capi-core/include/zext/transport.h`,
+model is of the contract of `zext_transport_t` (`crates/wz-capi-port/include/zext/transport.h`,
 "the program's transport") as the table of a transport's links keeps it
 (`crates/wz-session-core/src/app_link_table.rs`, the machine `sources/session/app_link.scxml`, the
 host `crates/wz-session-core/src/app_transport.rs`), for every engine: both engines drive the same

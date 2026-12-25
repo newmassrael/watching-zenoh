@@ -151,6 +151,8 @@ EXIT_OK, EXIT_USAGE, EXIT_WRITTEN = 0, 2, 10
 HOME = ("postsubmit", "forms")
 KNOWN, LOG = "known.json", "log"
 MAIN_REF = "refs/wz/postsubmit-forms/main"
+#: The set perf_landings.py plans, as bx.toml names it.
+COUNTS_SET = "postsubmit-counts"
 #: The lanes each turn judges beside the forms ("The lanes of a turn").
 LANES = ("E19", "C0", "C0s", "C0wv")
 #: The lanes a unit of which is a leg of a table, by the table: a landing asks for the legs of the forms it asks for.
@@ -266,7 +268,7 @@ def choose(doc: dict, every: dict[str, leg_forms.Form], tip: str, now: float,
 class Last(NamedTuple):
     """What bx knows of a unit: the stamp its last answer holds for ("" for none, or one of the whole tree) and when
     that was; whether it is red; whether it was asked for and is `running` or `unanswered`, and at which stamp; the
-    commits it answered and was asked for at."""
+    commits it answered and was asked for at; and the last it passed at."""
     stamp: str = ""
     at: float = 0.0
     red: bool = False
@@ -274,6 +276,7 @@ class Last(NamedTuple):
     asked_stamp: str = ""
     commit: str = ""
     asked_commit: str = ""
+    green: str = ""
 
 
 def _moment(at: object) -> float:
@@ -298,7 +301,7 @@ def known_units(text: str) -> dict[str, Last]:
             out[str(row["unit"])] = Last("" if last.get("whole_tree") else str(last.get("stamp") or ""),
                                          _moment(last["at"]) if last else 0.0, bool(row.get("red_since")),
                                          state, str(asked.get("stamp") or ""), str(last.get("commit") or ""),
-                                         str(asked.get("commit") or ""))
+                                         str(asked.get("commit") or ""), str(row.get("green") or ""))
         except (AttributeError, KeyError, TypeError, ValueError) as err:
             raise ValueError(f"line {number} of what is known is not a unit's: {err!r}") from err
     return out

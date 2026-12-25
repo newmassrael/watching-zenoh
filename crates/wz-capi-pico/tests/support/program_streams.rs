@@ -157,6 +157,8 @@ struct Carried {
     streams: Vec<[End; 2]>,
     /// Each member of each group, by the group's address, with the address it sends from.
     members: Vec<(Vec<u8>, End, CString)>,
+    /// Whether the program refuses each group a session asks it for ([`Streams::refuse_groups`]).
+    groups_refused: bool,
     /// The session's end of each stream whose other end the test holds: one it dialled itself
     /// ([`Streams::dial_bare`]), or a dial it took ([`Answers::Bare`]).
     bare: Vec<End>,
@@ -346,6 +348,12 @@ impl Streams {
     /// ([`Self::handed`]).
     pub(crate) fn record_next(&self) {
         self.carried().record_next = true;
+    }
+
+    /// Have the program refuse each group a session asks it for from now on, which it joins
+    /// otherwise.
+    pub(crate) fn refuse_groups(&self) {
+        self.carried().groups_refused = true;
     }
 
     /// Run `act` inside each send of a recorded transport ([`Self::record_next`]), before its
@@ -978,6 +986,9 @@ unsafe extern "C" fn opened(
         }
         ZEXT_LINK_GROUP => {
             let mut carried = streams.carried();
+            if carried.groups_refused {
+                return ZEXT_LINK_CLOSED;
+            }
             carried.accepted += 1;
             let from = format!("udp/192.0.2.{}:7447", 10 + u16::from(carried.accepted));
             let from = CString::new(from).expect("a locator");

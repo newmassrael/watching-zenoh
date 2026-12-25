@@ -12,14 +12,14 @@
        xmlns:sce="http://sce.dev/ext"
        version="1.0"
        sce:kind="union"
-       name="tmp_upper_message">
-  <sce:import kind="enum" src="tmp_upper_message_kind.scxml" as="TmpUpperMessageKind"/>
+       name="tmp_upper_pdu">
+  <sce:import kind="enum" src="tmp_upper_pdu_kind.scxml" as="TmpUpperPduKind"/>
   <sce:import kind="event-schema" src="tmp_msg_hello_reply.scxml" as="TmpMsgHelloReply"/>
   <sce:import kind="event-schema" src="tmp_msg_confirm.scxml" as="TmpMsgConfirm"/>
   <sce:import kind="event-schema" src="tmp_msg_indication.scxml" as="TmpMsgIndication"/>
   <sce:import kind="event-schema" src="tmp_msg_observations_lost.scxml" as="TmpMsgObservationsLost"/>
   <datamodel>
-    <data id="kind" sce:type="enum:TmpUpperMessageKind">
+    <data id="kind" sce:type="enum:TmpUpperPduKind">
       <sce:case variant="hello_reply" record="TmpMsgHelloReply"/>
       <sce:case variant="confirm" record="TmpMsgConfirm"/>
       <sce:case variant="indication" record="TmpMsgIndication"/>
