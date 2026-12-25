@@ -735,7 +735,7 @@ impl Default for InitialFinal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OpenPersistence {
     /// How long the endpoints to dial are dialled again while one has not answered, counted from
-    /// the open (pico's `Z_CONFIG_CONNECT_TIMEOUT_KEY`).
+    /// the open, a dial under way given up then (pico's `Z_CONFIG_CONNECT_TIMEOUT_KEY`).
     pub connect: OpenRetry,
     /// Whether the open fails when an endpoint to dial is not reached by then: the session
     /// that listens fails with [`OpenError::PartialConnectivity`], as does one whose endpoints
