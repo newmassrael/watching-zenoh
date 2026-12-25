@@ -511,7 +511,7 @@ impl Implementation {
 
     /// Takes a message of the establishment its peer began, or of the session after it.
     fn accepts(&mut self, message: &[u8], now: Instant) {
-        const INIT_SYN: u8 = 0x41;
+        const INIT_SYN: u8 = 0xc1;
         const OPEN_SYN: u8 = 0x42;
         const FRAME: u8 = 0x25;
         let cookie = match self.fault {
@@ -522,8 +522,9 @@ impl Implementation {
             INIT_SYN if self.fault == Fault::Silent => {}
             INIT_SYN => {
                 assert_eq!(message[1..3], [9, 0x72], "a client's");
-                let sizes = &message[11..];
+                let (sizes, extensions) = message[11..].split_at(SIZES.len());
                 assert_eq!(sizes, SIZES);
+                assert_eq!(extensions, [0x27, 1], "the patch 1");
                 self.peer_takes = usize::from(u16::from_le_bytes([sizes[1], sizes[2]]));
                 let ack: [&[u8]; 5] = [&[0x61, 9, 0x31], &ZID, &SIZES, &[COOKIE as u8], cookie];
                 self.puts(now, &ack.concat());

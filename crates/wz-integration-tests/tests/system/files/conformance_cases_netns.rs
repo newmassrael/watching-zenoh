@@ -170,6 +170,12 @@ fn hold(ids: &[&str], table: &[&str]) {
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), and wz's library does as it does under the
 /// `fin` of the policy `establishment-failure`.
+///
+/// TP-OPEN-2 and TP-INT-1 fail on both. A listening zenoh-pico states an empty cookie and reads none
+/// back (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `_z_slice_t cookie = _z_slice_null();`), and it takes an Interest over a unicast link without an
+/// answer (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`). wz's library
+/// does both as it does.
 // wz-proves: none -- the suite judges wz's library here and the table states each verdict; no claim of the store names it yet
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so and wz's pico C library; run by run-ci Layer C1cc"]
@@ -186,7 +192,7 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
             "TP-INIT-2 pass pass",
             "TP-INIT-3 fail fail",
             "TP-OPEN-1 pass pass",
-            "TP-OPEN-2 fail pass",
+            "TP-OPEN-2 fail fail",
             "TP-EXT-1 pass pass",
             "TP-EXT-2 pass pass",
             "TP-BATCH-2 pass pass",
@@ -198,7 +204,7 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
             "TP-DECL-2 pass pass",
             "TP-REQ-1 pass pass",
             "TP-REQ-2 pass pass",
-            "TP-INT-1 fail pass",
+            "TP-INT-1 fail fail",
             "TP-KE-1 pass pass",
         ],
     );
