@@ -14447,11 +14447,12 @@ layer_c1co_pico_client_dials_a_listener() {
     # (`crates/wz-capi-pico/tests/mutual_dial.rs`, step L5 of `docs/capi-pico-on-coop-engine.md`),
     # read by the cooperative engine's admission rule: with the rule shut off the test fails on a
     # doubled transport.
-    # The rule is the `link-admission` capability since b3c7412c87, so the build names it.
+    # The rule is the `link-admission` capability since b3c7412c87, so the build names it, beside
+    # the policies its rounds state and the doors of the world its sessions run in.
     wz_test_args wz-capi-pico mutual_dial
     _runci_leg os-host-mutual-dial -- _runci_guarded_test "C1co os-host mutual dial" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission" \
+        --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission,config-policy,reconnect-pace,app-transport,time-base,session-step,config-drive" \
         "${WZ_TEST_ARGS[@]}"
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step T4
     # of L6, `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs`, every test of the file as
@@ -14603,7 +14604,7 @@ layer_c1p32_pico_i686() {
     wz_test_args wz-capi-pico mutual_dial
     _runci_leg coop-mutual-dial -- _runci_guarded_test "C1p32 os-host mutual dial" \
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission" \
+        --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission,config-policy,reconnect-pace,app-transport,time-base,session-step,config-drive" \
         "${WZ_TEST_ARGS[@]}"
     # The one build that holds the program's transport, the answering capability and the config
     # door that turns its policy on, which the living test of `it` needs together; no leg above

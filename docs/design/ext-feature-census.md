@@ -162,7 +162,7 @@ capability (`capability =` of a `[[policy]]` row).
 | `multicast-beside-unicast` | — | form ×1: `crates/wz-capi-pico/src/session.rs:5010` | 0 · no door | engine-not wz-capi-coop `multicast-beside-unicast` ×6: `crates/wz-capi-coop/src/tests/arena.rs:900` | — | 102 |
 | `group-shared-port` | — | engine wz-capi-coop `group-shared-port` ×3: `crates/wz-capi-coop/src/host_group.rs:299` | 0 · no door | engine-not wz-capi-coop `group-shared-port` ×2: `crates/wz-capi-coop/src/host_group.rs:171` | — | 113 |
 | `udp-listen` | — | form ×1: `crates/wz-capi-pico/tests/it/files/udp_batches_fit_a_datagram.rs:151` | 0 · no door | engine-not wz-capi-coop `udp-listen` ×1: `crates/wz-capi-coop/src/tests.rs:5253` | both | 92 |
-| `link-admission` | yes | form ×1: `crates/wz-capi-pico/tests/it/files/mutual_dial.rs:255` | 0 · no door | policy: `crates/wz-session-core/src/policy.rs:579` | — | 93 |
+| `link-admission` | yes | form ×1: `crates/wz-capi-pico/tests/it/files/mutual_dial.rs:99` | 0 · no door | policy: `crates/wz-session-core/src/policy.rs:579` | — | 93 |
 | `accept-cookie` | — | engine wz-capi-coop `accept-cookie` ×12: `crates/wz-capi-coop/src/tests.rs:4787` | 0 · no door | engine-not wz-capi-coop `accept-cookie` ×2: `crates/wz-capi-coop/src/tests.rs:4817` | — | 94 |
 | `face-send-places` | — | engine wz-capi-coop `cfg wz_face_places` ×14: `crates/wz-capi-coop/src/engine.rs:22097` | 0 · no door | engine-not wz-capi-coop `cfg wz_face_places` ×2: `crates/wz-capi-coop/src/engine.rs:22378` | — | 95 |
 | `concurrent-reads` | — | engine wz-capi-coop `cfg wz_leaders` ×15: `crates/wz-capi-coop/src/engine/leader_seat.rs:185` | 0 · no door | engine-not wz-capi-coop `cfg wz_leaders` ×2: `crates/wz-capi-coop/src/tests/listen_host.rs:1606` | — | 107 |
