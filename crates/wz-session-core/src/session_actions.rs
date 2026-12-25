@@ -6408,11 +6408,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Handed to the link as its last write: behind what the link holds and what the send places
         // keep for it, as upstream's Close waits behind every batch staged before it.
         #[cfg(feature = "transport-batching")]
-        let _ = if by.waits() {
-            self.flush_open_batch()
-        } else {
-            self.try_flush_open_batch()
-        };
+        let _ = self.flush_open(by.waits());
         self.send_close_bytes(reason, self.close_scope_is_session(), by.message());
     }
 
@@ -12434,15 +12430,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// Whether the link failed a frame so drained, which loses what it held.
     #[cfg(feature = "transport-batching")]
-    // Out of line: the writer's batch, a link told its end and a KeepAlive each inlined the
-    // route and the drain whole.
-    #[inline(never)]
     fn flush_open_batch(&self) -> bool {
+        self.flush_open(true).lost
+    }
+
+    /// The one walk of [`Self::flush_open_batch`], which waits for a conduit a sender holds and
+    /// settles what its link lost, and of [`Self::try_flush_open_batch`], which does neither.
+    #[cfg(feature = "transport-batching")]
+    // Out of line: the writer's batch, a link's close and a KeepAlive each inlined the route and
+    // the drain whole.
+    #[inline(never)]
+    fn flush_open(&self, wait: bool) -> crate::transport_tx::Drained {
         // R2920 — each conduit under its OWN lock, one after the other in
         // ascending band: a conduit is still emitted whole under one hold, so
         // its frames keep their SN order, and the order across conduits is the
         // walk's.
-        self.settle_drained(self.route().drain_conduits(&|_| true, true).lost)
+        let drained = self.route().drain_conduits(&|_| true, wait);
+        if wait {
+            self.settle_drained(drained.lost);
+        }
+        drained
     }
 
     /// The drain an express message asks for, once it is staged on `priority`'s conduit: that
@@ -12513,7 +12520,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `DispatchStage::Probe`).
     #[cfg(feature = "transport-batching")]
     fn try_flush_open_batch(&self) -> bool {
-        self.route().drain_conduits(&|_| true, false).every
+        self.flush_open(false).every
     }
 
     /// zenoh-pico `zp_batch_start` parity — open a batching window: every
@@ -21509,7 +21516,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
         // what it holds. A link that leaves an aggregate leaves the window to the links that stay.
         #[cfg(feature = "transport-batching")]
         if alone {
-            let _ = a.route().drain_conduits(&|_| true, false);
+            let _ = a.flush_open(false);
         }
         #[cfg(not(feature = "transport-batching"))]
         let _ = alone;
