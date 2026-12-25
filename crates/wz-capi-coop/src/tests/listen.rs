@@ -5517,8 +5517,9 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
 }
 
 /// A write filter of `listener`'s on `demo/late/**` with a matching listener on it, and what that
-/// listener was told: what its own declaration owes the session served, and its faces quiet.
-fn watched_filter(listener: &IpEngine) -> Arc<Mutex<Vec<bool>>> {
+/// listener was told, each with the world's clock then: what its own declaration owes the session
+/// served, and its faces quiet.
+fn watched_filter(sim: &Sim, listener: &IpEngine) -> Arc<Mutex<Vec<(bool, u64)>>> {
     let filter = listener
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -5531,11 +5532,13 @@ fn watched_filter(listener: &IpEngine) -> Arc<Mutex<Vec<bool>>> {
         .expect("a session with ids left declares")
         .id;
     let told = Arc::new(Mutex::new(Vec::new()));
-    let into = told.clone();
+    let (into, clock) = (told.clone(), sim.clock());
     listener
         .declare_filter_matching_listener(
             filter,
-            wz_capi_port::MatchingSink::shared(move |matching| into.lock().unwrap().push(matching)),
+            wz_capi_port::MatchingSink::shared(move |matching| {
+                into.lock().unwrap().push((matching, clock.now_us()));
+            }),
         )
         .expect("a session with rows left declares");
     listener.read_as_task().expect("the session is open");
@@ -5547,7 +5550,7 @@ fn watched_filter(listener: &IpEngine) -> Arc<Mutex<Vec<bool>>> {
 /// read it, by the hold that judged the filters, and owes the session's own entry nothing: neither
 /// that entry nor a look at the face runs for it. The client declares a subscriber while the
 /// listener is quiet, which lands in the listener's link at once. CONTROL: the read's quiet pass
-/// waited and its wait came back at the declaration, and no time passed. Turned red by a write of
+/// waited and its wait came back at the declaration. Turned red by a write of
 /// the faces' tables that owes the bookkeeping (`Timing::quiet_due_us`), by a verdict judged with
 /// no listener's status read beside it (`Declarations::write_verdicts_at`), or by a step that lets
 /// go of the declaration's hold without telling (`DirectSink::let_go`), whose listener the
@@ -5557,8 +5560,8 @@ fn a_declaration_a_step_reads_tells_its_listener_and_owes_the_sessions_entry_not
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, client, _handed, _heard) = beside_a_keeping_client(&sim);
-        let told = watched_filter(&listener);
-        assert_eq!(*told.lock().unwrap(), [false; 0], "CONTROL: no match yet");
+        let told = watched_filter(&sim, &listener);
+        assert!(told.lock().unwrap().is_empty(), "CONTROL: no match yet");
         let ready = listener.takes.quiet_ends_ready.load(Ordering::Acquire);
         let services = listener.services();
         let turns = listener.takes.session_turns.load(Ordering::Relaxed);
@@ -5570,8 +5573,11 @@ fn a_declaration_a_step_reads_tells_its_listener_and_owes_the_sessions_entry_not
             listener.takes.quiet_ends_ready.load(Ordering::Acquire) > ready,
             "CONTROL: the quiet pass's wait came back at the declaration"
         );
-        assert_eq!(sim.clock().now_us(), before, "CONTROL: no time passed");
-        assert_eq!(*told.lock().unwrap(), [true], "the listener was told");
+        assert_eq!(
+            *told.lock().unwrap(),
+            [(true, before)],
+            "the listener was told with no wait"
+        );
         assert_eq!(listener.services(), services, "the bookkeeping ran");
         assert_eq!(
             listener.takes.session_turns.load(Ordering::Relaxed),
@@ -5592,19 +5598,26 @@ fn a_lost_link_tells_the_listener_its_match_ended() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, client, _handed, _heard) = beside_a_keeping_client(&sim);
-        let told = watched_filter(&listener);
+        let told = watched_filter(&sim, &listener);
         let _late = counting(&client, "demo/late/**");
         listener.read_as_task().expect("the session is open");
-        assert_eq!(*told.lock().unwrap(), [true], "CONTROL: told the match");
+        let told = || {
+            told.lock()
+                .unwrap()
+                .iter()
+                .map(|told| told.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(told(), [true], "CONTROL: told the match");
         SessionDrive::close(&*client);
         const READS: usize = 64;
         let mut reads = 0;
-        while told.lock().unwrap().len() < 2 {
+        while told().len() < 2 {
             assert!(reads < READS, "told the match's end");
             listener.read_as_task().expect("the session is open");
             reads += 1;
         }
-        assert_eq!(*told.lock().unwrap(), [true, false]);
+        assert_eq!(told(), [true, false]);
     });
 }
 

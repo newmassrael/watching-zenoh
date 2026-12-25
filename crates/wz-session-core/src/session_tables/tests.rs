@@ -3893,12 +3893,14 @@ fn a_listeners_own_filter_is_read_by_its_handle() {
     let peers = Peers::default();
     assert!(!tables.read_listened(listener, &peers), "nothing declared");
     peers.declares.set(true);
+    peers.written.set(1);
     assert!(tables.read_listened(listener, &peers));
     assert!(!tables.read_listened(listener, &peers), "read once");
     let matching = |filter| tables.write_filters().get(filter).unwrap().matching();
     assert_eq!((matching(one), matching(other)), (true, false));
     let _ = tables.undeclare_matching_listener(listener);
     peers.declares.set(false);
+    peers.written.set(2);
     assert!(!tables.read_listened(listener, &peers), "undeclared");
 }
 
