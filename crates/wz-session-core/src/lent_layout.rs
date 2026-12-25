@@ -222,20 +222,28 @@ impl<'w> Layout<'w> {
         }));
     }
 
-    /// The body of an identity extension, a reply's responder, after its length: the nibble of the
-    /// zid's length, the zid and the entity's id (`[(zid_len - 1) << 4 | zid | VLE(eid)]`). The
-    /// length is counted from the parts first, so the body is laid out where it goes. The caller
-    /// has checked that `zid` is 1 to 16 bytes.
-    pub fn identity(&mut self, zid: &[u8], eid: u32) {
-        let eid = u64::from(eid);
-        self.vle(
-            len_of(zid.len())
-                .saturating_add(1)
-                .saturating_add(len_of(wz_codecs::vle::zint_len(eid))),
-        );
+    /// The body of an extension that names an entity, after its length: the nibble of the zid's
+    /// length, the zid and the numbers, a responder's entity id (`[eid]`) or a source's entity id
+    /// and its message's number ([`Self::source`]): `[(zid_len - 1) << 4 | zid | VLE(number)...]`.
+    /// The length is counted from the parts first, so the body is laid out where it goes. The
+    /// caller has checked that `zid` is 1 to 16 bytes.
+    pub fn identity(&mut self, zid: &[u8], numbers: &[u32]) {
+        let mut len = len_of(zid.len()).saturating_add(1);
+        for number in numbers {
+            len = len.saturating_add(len_of(wz_codecs::vle::zint_len(u64::from(*number))));
+        }
+        self.vle(len);
         self.byte((zid.len() as u8).wrapping_sub(1).wrapping_shl(4));
         self.bytes(zid);
-        self.vle(eid);
+        for number in numbers {
+            self.vle(u64::from(*number));
+        }
+    }
+
+    /// The body of a source-info extension, after its length: the one writer of it.
+    #[cfg(feature = "storage-profile")]
+    pub fn source(&mut self, source: crate::source_info::SourceRef<'_>) {
+        self.identity(source.zid(), &[source.eid(), source.sn()]);
     }
 
     /// One extension entry ([`Entry::put`]): the one body a handshake's chain is written by.
@@ -721,17 +729,17 @@ mod tests {
     /// one, or a length counted short of the number's VLE.
     #[test]
     fn an_identity_body_is_its_length_its_nibble_its_zid_and_its_numbers() {
-        let (responder, len) = each_way(|out| out.identity(&[0xa1, 0xa2, 0xa3], 0x5150));
+        let (responder, len) = each_way(|out| out.identity(&[0xa1, 0xa2, 0xa3], &[0x5150]));
         assert_eq!(
             responder[..len],
             [7, 0x20, 0xa1, 0xa2, 0xa3, 0xd0, 0xa2, 0x01]
         );
-        let (responder, len) = each_way(|out| out.identity(&[7u8; 16], u32::MAX));
+        let (responder, len) = each_way(|out| out.identity(&[7u8; 16], &[u32::MAX]));
         assert_eq!(len, 1 + 1 + 16 + 5);
         assert_eq!(responder[..2], [22, 0xf0]);
         assert_eq!(responder[18..len], [0xff, 0xff, 0xff, 0xff, 0x0f]);
         for eid in [0, 0x7f, 0x80, 0x3fff, 0x4000, u32::MAX] {
-            let (body, len) = each_way(|out| out.identity(&[7], eid));
+            let (body, len) = each_way(|out| out.identity(&[7], &[eid]));
             assert_eq!(usize::from(body[0]), len - 1, "{eid:#x}");
         }
     }

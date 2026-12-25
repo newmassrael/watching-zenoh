@@ -374,7 +374,7 @@ mod tests {
         assert_eq!(record.encoding, Some((5, Some(&b"schema"[..]))));
         assert_eq!(record.timestamp, Some((0x1234_5678_9ABC_DEF0, &zid[..])));
         let source = record.source_info.expect("the record keeps its source");
-        assert_eq!(source.eid_and_sn(), (9, 41));
+        assert_eq!((source.eid(), source.sn()), (9, 41));
         assert_eq!(record.qos.map(|qos| qos.raw), Some(3));
         assert!(matches!(record.reliability, Reliability::BestEffort));
         assert!(matches!(record.kind, SampleKind::Put));

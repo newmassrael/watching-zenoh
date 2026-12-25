@@ -1171,7 +1171,7 @@ pub fn extract_source_info_in<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
 ) -> Option<SourceRef<'c>> {
     let ext =
         crate::ext_view::last_by_eid_in(extensions, crate::ext_header::body_eid::SOURCE_INFO)?;
-    SourceRef::read(ext.plain_zbuf_in()?)
+    SourceRef::read(ext.plain_zbuf_in()?).map(|(source, _)| source)
 }
 
 /// The source of the source-info extension a record's view kept as its read judged it (`ext`): what
@@ -1180,12 +1180,7 @@ pub fn extract_source_info_in<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
 pub fn kept_source_info<'c>(
     ext: Option<&wz_codecs::source_info_ext::SourceInfoExtView<'c>>,
 ) -> Option<SourceRef<'c>> {
-    let said = &ext?.info;
-    Some(SourceRef {
-        zid: said.source.zid.into_inner().as_slice(),
-        eid: u32::try_from(said.source.eid).ok()?,
-        sn: u32::try_from(said.sn).ok()?,
-    })
+    SourceRef::judged(&ext?.info)
 }
 
 #[cfg(test)]

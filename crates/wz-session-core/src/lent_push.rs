@@ -652,7 +652,7 @@ fn lay_fields(out: &mut Layout<'_>, put: bool, body: &BodyParts<'_>) {
     if let Some(info) = source_info {
         left = left.saturating_sub(1);
         out.byte(chained(crate::ext_header::body_eid::SOURCE_INFO, left));
-        out.zbuf(info.view().bytes());
+        out.source(info.view());
     }
     // The attachment is last, under the id of the arm it rides.
     if let Some((id, bytes)) = body.attachment {

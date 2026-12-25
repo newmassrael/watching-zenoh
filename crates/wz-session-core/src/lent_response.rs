@@ -304,7 +304,7 @@ impl ResponseWriter<'_> {
         if let Some((zid, eid)) = parts.responder {
             left = left.saturating_sub(1);
             out.byte(chained(RESPONDER_EXT_HEADER, left));
-            out.identity(zid, eid);
+            out.identity(zid, &[eid]);
         }
         #[cfg(feature = "pubsub-ts-stack")]
         if let Some(stack) = stack {
@@ -392,7 +392,7 @@ impl ReplyBody<'_> {
         if let Some(info) = self.source_info {
             left = left.saturating_sub(1);
             out.byte(chained(crate::ext_header::body_eid::SOURCE_INFO, left));
-            out.zbuf(info.bytes());
+            out.source(info);
         }
         if let Some(attachment) = &self.attachment {
             // The attachment is under the id of the arm it rides.

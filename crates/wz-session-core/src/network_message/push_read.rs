@@ -457,11 +457,7 @@ mod tests {
         );
         assert_eq!(
             kept.source_info,
-            Some(crate::sample::SourceRef {
-                zid: &[0xa0, 2],
-                eid: 2,
-                sn: 2
-            }),
+            Some(crate::sample::SourceRef::of_parts(&[0xa0, 2], 2, 2)),
             "the Put's last source info"
         );
         let del = repeated_del_exts();
@@ -473,11 +469,7 @@ mod tests {
         );
         assert_eq!(
             kept.source_info,
-            Some(crate::sample::SourceRef {
-                zid: &[0xa0, 1],
-                eid: 1,
-                sn: 1
-            }),
+            Some(crate::sample::SourceRef::of_parts(&[0xa0, 1], 1, 1)),
             "the Del's source info"
         );
         assert!(!kept.ts_stack, "no record here carries a timestamp stack");

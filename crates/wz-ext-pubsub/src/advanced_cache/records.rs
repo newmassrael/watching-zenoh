@@ -38,7 +38,7 @@ use wz_session_core::cache_arena::{table_over, ALIGN};
 use wz_session_core::extshm::ShmSendHandle;
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::reliability::Reliability;
-use wz_session_core::sample::{QosLevel, SampleKind, SourceInfo, SourceRef, TimestampHint};
+use wz_session_core::sample::{QosLevel, SampleKind, SourceRef, TimestampHint};
 use wz_session_core::sink::SampleRef;
 
 use super::{Overflow, SampleBody};
@@ -97,15 +97,22 @@ const SHARED_TAIL: usize = SHARED_AT + size_of::<ShmSendHandle>();
 #[cfg(not(feature = "transport-shm"))]
 const SHARED_TAIL: usize = TAIL;
 
-/// What a record lays of a source before its bytes: how many those are, 35 at most.
-type SourceLen = u8;
+/// What a record lays of a source before the bytes of its zid: how many those are, and the entity
+/// and the number, which a walk of the records reads with no byte of the zid.
+#[derive(Clone, Copy)]
+#[repr(C, packed)]
+struct SourceHead {
+    eid: u32,
+    sn: u32,
+    len: u8,
+}
 
 /// The bytes of an identity.
 const ZID_BYTES: usize = 16;
 
 /// The bytes of the stamps a publisher puts on a sample once it is admitted, at most: who sent it
 /// and when, the time's id the sender's own.
-const OWN_STAMPS: usize = size_of::<SourceLen>() + SourceInfo::MAX_BYTES + size_of::<u64>();
+const OWN_STAMPS: usize = size_of::<SourceHead>() + ZID_BYTES + size_of::<u64>();
 
 /// The bytes of a record before its sample's bytes, every field there.
 const FULL_HEAD: usize = SHARED_TAIL + OWN_STAMPS + ZID_BYTES + 4 * size_of::<u32>();
@@ -196,7 +203,7 @@ impl Record {
         let words: usize = words.into_iter().map(usize::from).sum();
         let mut bytes = tail(shared) + words * size_of::<u32>();
         if let Some(source) = sample.source_info {
-            bytes += size_of::<SourceLen>() + source.bytes().len();
+            bytes += size_of::<SourceHead>() + source.zid().len();
         }
         if sample.timestamp.is_some() {
             bytes += size_of::<u64>() + stamp_id(sample).map_or(0, <[u8]>::len);
@@ -265,8 +272,12 @@ impl Record {
         }
         if let Some(source) = sample.source_info {
             shape |= SOURCE;
-            room.lay(source.bytes().len() as SourceLen)?;
-            room.lay_bytes(source.bytes())?;
+            room.lay(SourceHead {
+                eid: source.eid(),
+                sn: source.sn(),
+                len: source.zid().len() as u8,
+            })?;
+            room.lay_bytes(source.zid())?;
         }
         if let Some((time, _)) = sample.timestamp {
             shape |= STAMPED;
@@ -324,9 +335,10 @@ impl Record {
                 here
             };
             let source_info: Option<SourceRef<'t>> = has(SOURCE).then(|| {
-                let len = field(size_of::<SourceLen>()).cast::<SourceLen>().read();
+                let SourceHead { eid, sn, len } =
+                    field(size_of::<SourceHead>()).cast::<SourceHead>().read();
                 let len = usize::from(len);
-                SourceRef::kept(core::slice::from_raw_parts(field(len), len))
+                SourceRef::of_parts(core::slice::from_raw_parts(field(len), len), eid, sn)
             });
             let timestamp = has(STAMPED).then(|| {
                 let time = field(size_of::<u64>()).cast::<u64>().read_unaligned();
@@ -392,10 +404,9 @@ impl Record {
             let mut from = record.cast::<u8>().add(tail(shape));
             let mut sn = 0;
             if shape & SOURCE != 0 {
-                let len = usize::from(from.cast::<SourceLen>().read());
-                from = from.add(size_of::<SourceLen>());
-                sn = SourceRef::kept(core::slice::from_raw_parts(from, len)).sn();
-                from = from.add(len);
+                let head = from.cast::<SourceHead>().read();
+                sn = head.sn;
+                from = from.add(size_of::<SourceHead>() + usize::from(head.len));
             }
             let time = if shape & STAMPED != 0 {
                 from.cast::<u64>().read_unaligned()

@@ -499,9 +499,8 @@ fn read_body<'s, 'f: 's>(
 /// any other written so, a zid's zeros at its end being left out.
 #[inline(always)]
 fn source_at(said: &[u8]) -> Option<SourceRef<'_>> {
-    let source = SourceRef::read(said)?;
-    (source.bytes().len() == said.len() && source.zid().last().is_some_and(|last| *last != 0))
-        .then_some(source)
+    let (source, behind) = SourceRef::read(said)?;
+    (behind.is_empty() && source.zid().last().is_some_and(|last| *last != 0)).then_some(source)
 }
 
 /// Write the time and the encoding the body's header `header` says follow it to `sample`, the time read
