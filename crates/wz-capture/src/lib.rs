@@ -2044,7 +2044,7 @@ fn oldest_unread_unit(
 fn let_go_oldest(
     list: &mut messages::MessageList,
     source: &dyn messages::UnitBytes,
-) -> (usize, messages::LetGo, usize) {
+) -> (usize, messages::LetGoBodies, usize) {
     let before = list.body_bytes();
     let went = list.let_go_oldest_body(source);
     (before, went, list.body_bytes())
@@ -6993,7 +6993,7 @@ pub struct DissectionDrops {
 
 impl DissectionDrops {
     /// Count what a list let go of.
-    fn let_go(&mut self, went: messages::LetGo) {
+    fn let_go(&mut self, went: messages::LetGoBodies) {
         self.bodies += usize::try_from(went.bodies).unwrap_or(usize::MAX);
         self.body_bytes += usize::try_from(went.bytes).unwrap_or(usize::MAX);
     }

@@ -307,7 +307,9 @@ zext_internal_instance_keyer_check(const zext_owned_instance_keyer_t *this_);
  * OWNERSHIP AND THREADS. A schema does not change once read and each payload
  * holds the schema it was made from, so a schema may be dropped while its
  * payloads live. A payload may be called from several threads, one call at a
- * time: each call holds its lock. */
+ * time: each call holds its lock. In the single-threaded arm a call of a
+ * session's functions on another thread meanwhile is a second call at once
+ * (session.h). */
 
 typedef struct zext_owned_payload_schema_t {
   void *_handle;

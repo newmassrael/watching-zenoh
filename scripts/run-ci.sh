@@ -6954,6 +6954,10 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop --test-threads=1
     _runci_leg close-burst -- _runci_guarded_test "C1mc close-burst" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_burst_of_small_puts_before_a_close_is_not_left_in_the_open_frame --test-threads=1
+    _runci_leg round-trips -- _runci_guarded_test "C1mc round-trips" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- round_trip --test-threads=1
+    _runci_leg close-refuses-writes -- _runci_guarded_test "C1mc close-refuses-writes" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session --test-threads=1
     _runci_leg get-timeout-listening -- _runci_guarded_test "C1mc get-timeout-listening" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers --test-threads=1
     _runci_leg get-timeout-dialling -- _runci_guarded_test "C1mc get-timeout-dialling" \
@@ -9290,21 +9294,16 @@ layer_c1c_cargo_test_codec_declare() {
 # R311nv: the lane now ALSO covers the host tty BACKEND
 # (`wz-runtime-tokio::serial_pipeline`, the 2nd layer of the SERIAL split):
 # the `serial_pipeline` lib unit tests (PTY-pair handshake + data-frame
-# round-trip), the `serial_pty_e2e` integration test (wz<->wz over an
-# openpty serial pair: link handshake -> zenoh transport Established ->
-# Push byte-exact), and a clippy gate on the `transport-link-serial` cfg
+# round-trip), the `serial_link_e2e` integration test (wz<->wz over an
+# in-memory pair and an openpty pair: link handshake -> zenoh transport
+# Established -> Push byte-exact), and a clippy gate on the `transport-link-serial` cfg
 # (NOT in default features, so the global clippy lane does not reach it).
 # Both serial test files gate `#![cfg(feature = "transport-link-serial")]`,
 # so Layer C1's `cargo test --workspace` skips them — this lane is where
 # the runtime serial backend is exercised.
 #
-# R311nw: the lane gains a SECOND `serial_pty_e2e` invocation adding
-# `transport-fragmentation`, which unlocks the `#[cfg(transport-fragmentation)]`
-# oversize-Put test (a > SERIAL_MTU payload fragments at the transport
-# layer to chunks the serial frame can carry, then reassembles byte-exact).
-# The frag-OFF invocation stays — it proves the serial backend composes in
-# a minimal build with no reassembly subsystem. A matching frag-ON clippy
-# gate lints the otherwise cfg'd-out fragmentation test.
+# A put longer than one serial frame is the cooperative engine's test
+# (`wz-capi-coop` `tests::host_serial`), in the serial-host leg.
 #
 # R311y413 — HOSTED on ci.yml's feature-gates job (completes the link-kind
 # e2e family: all 10 transport-link-* kinds now gate hosted). openpty PTY
@@ -9321,14 +9320,10 @@ layer_c1t_cargo_test_serial() {
     _runci_leg serial-pipeline -- _runci_guarded_test "C1t serial_pipeline" cargo test -p wz-runtime-tokio --features transport-link-serial --lib serial_pipeline --quiet
     wz_test_args wz-runtime-tokio serial_link_e2e
     _runci_leg serial-link-e2e -- _runci_guarded_test "C1t serial_link_e2e" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio serial_link_e2e
-    _runci_leg serial-link-e2e-transport-fragmentation -- _runci_guarded_test "C1t serial_link_e2e +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-link-serial,transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio link_endpoints_pairing
     _runci_leg link-endpoints-pairing -- _runci_guarded_test "C1t link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-link-serial -- \
         _c1t_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-serial --quiet -- -D warnings
-    _runci_leg clippy-runtime-tokio-alltargets.transport-link-serial.transport-fragmentation -- \
-        _c1t_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-serial,transport-fragmentation --quiet -- -D warnings
     _runci_legs_close
 }
 
@@ -14413,11 +14408,12 @@ layer_c1co_pico_client_dials_a_listener() {
     # (`crates/wz-capi-pico/tests/mutual_dial.rs`, step L5 of `docs/capi-pico-on-coop-engine.md`),
     # read by the cooperative engine's admission rule: with the rule shut off the test fails on a
     # doubled transport.
-    # The rule is the `link-admission` capability since b3c7412c87, so the build names it.
+    # The rule is the `link-admission` capability since b3c7412c87, so the build names it, beside
+    # the policies its rounds state and the doors of the world its sessions run in.
     wz_test_args wz-capi-pico mutual_dial
     _runci_leg os-host-mutual-dial -- _runci_guarded_test "C1co os-host mutual dial" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission" \
+        --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission,config-policy,reconnect-pace,app-transport,time-base,session-step,config-drive" \
         "${WZ_TEST_ARGS[@]}"
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step T4
     # of L6, `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs`, every test of the file as
@@ -14572,7 +14568,7 @@ layer_c1p32_pico_i686() {
     wz_test_args wz-capi-pico mutual_dial
     _runci_leg coop-mutual-dial -- _runci_guarded_test "C1p32 os-host mutual dial" \
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission" \
+        --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission,config-policy,reconnect-pace,app-transport,time-base,session-step,config-drive" \
         "${WZ_TEST_ARGS[@]}"
     # The one build that holds the program's transport, the answering capability and the config
     # door that turns its policy on, which the living test of `it` needs together; no leg above
@@ -20324,6 +20320,12 @@ layer_epico_library_oracles() {
         # Layer A4 reads "this lane is in ci.yml" as evidence its proofs executed.
         # The library is the default build, in the directory the legs below read.
         _runci_leg default-library -- pico_build_default
+        # The size and the field offsets of each struct a pico C program allocates or reads, in
+        # wz's build and in the reference headers as the host's C compiler lays them out.
+        wz_test_args wz-capi-pico pico_abi_option_layout
+        _runci_leg option-layout -- _runci_guarded_test "Epico option struct layout" \
+            cargo test -p wz-capi-pico --features unstable-api,connectivity \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
         wz_test_args wz-integration-tests pico_transport_decode_differential
         _runci_leg decode-differential --after default-library -- _runci_guarded_test "Epico transport-decode differential" \
             cargo test -p wz-integration-tests \
@@ -23770,7 +23772,7 @@ PY
     # exported symbols. Serial, for the group space.
     wz_test_args wz-capi-pico connect_group_roundtrip
     _runci_leg a-pico-c-abi-session-joins-the-group-its-connect-names -- _runci_guarded_test "M a pico C ABI session joins the group its connect names" \
-        cargo test -p wz-capi-pico --features object-pool "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connect-joins-group,config-policy "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     _runci_legs_close
 }
@@ -23870,14 +23872,17 @@ layer_z_zenohd_interop() {
     # `upstream_feature_census.py`'s upstream arm is here: it needs a zenoh
     # SOURCE tree, and this is the lane that provisions one. C0 grades the FORM
     # (buckets and budgets, which measure identically with or without a
-    # checkout) and prints that it deferred this half.
+    # checkout) and prints that it deferred this half. The anchors that cite
+    # zenoh-c resolve in the source tree of the `zenoh-c` fixture, which a leg
+    # makes first; the declared commander's witness below compiles against it.
+    _runci_leg zenoh-c.fixture -- _runci_zenoh_c_fixture
     _z_upstream_citation_anchor() {
         if ! bash scripts/wz-verify.sh upstream_citation_anchor_gate --check --resolve; then
             echo "  Layer Z FAIL: an upstream citation no longer resolves at the pin" >&2
             return 1
         fi
     }
-    _runci_leg upstream-citation-anchor -- _z_upstream_citation_anchor
+    _runci_leg upstream-citation-anchor --after zenoh-c.fixture -- _z_upstream_citation_anchor
     # R3553 -- the RESOLUTION arm of the family notice gate: each `Derived from` statement of a
     # family file names a file that is at the pin, and keeps that file's copyright line.
     _z_family_notice() {
@@ -25485,10 +25490,9 @@ layer_z_zenohd_interop() {
     # session from deploy/clients/commander.json5, makes the verbs' keys and reads the replies with
     # the library. The library is built with the two doors it calls, both off by default: the
     # `wz-capi-c-lifecycle` test fixture, the one the test asks for itself. The witness compiles
-    # against zenoh-c's headers, the `zenoh-c` fixture, whose recipe fetches: it is made by a leg
-    # before the tests, which run in a stack that reaches nothing past it.
+    # against zenoh-c's headers, the `zenoh-c` fixture, whose recipe fetches: the lane's leg above
+    # makes it before the tests, which run in a stack that reaches nothing past it.
     _runci_leg capi-c.lifecycle -- _runci_fixture wz-capi-c-lifecycle
-    _runci_leg zenoh-c.fixture -- _runci_zenoh_c_fixture
     wz_test_args wz-integration-tests wz_declared_commander_zenohd_interop
     _runci_leg zcmd --after capi-c.lifecycle,zenoh-c.fixture -- _runci_guarded_test Zcmd env WZ_ZENOHD_BIN="$zenohd" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
@@ -30071,6 +30075,14 @@ layer_e19_zenoh_on_the_cooperative_engine() {
     _runci_leg zenoh-relinked -- _runci_guarded_test "Layer E19 (the cooperative engine's relinked dialler)" \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
         --test zenoh_relinked
+    # The conformance suite's upper tester of zenoh's Rust API above upstream's crate
+    # (`conformance/ut-zenoh`): every service primitive asked of the program over the test management
+    # protocol, each answer held to its row and to what an upstream node saw.
+    _runci_leg upper-tester-upstream -- _runci_guarded_test "Layer E19 (the upper tester above upstream's zenoh)" \
+        cargo test --locked --manifest-path ../conformance/ut-zenoh/Cargo.toml
+    # The same program above wz's crate of that API (`conformance/ut-zenoh-wz`), held to the same rows.
+    _runci_leg upper-tester-wz -- _runci_guarded_test "Layer E19 (the upper tester above wz's zenoh)" \
+        cargo test --locked --manifest-path ../conformance/ut-zenoh-wz/Cargo.toml
     _runci_legs_close
 }
 

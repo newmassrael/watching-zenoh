@@ -17,7 +17,8 @@ use sce_forge_runtime::codec::SceReader;
 /// and not past it, and whether `each` ended it with a record still unread. A transport message
 /// begins where the last record ends and is the batch's to read. `each` is asked whether it takes a
 /// record that follows one it was handed, and a Request, before it is read ([`EachRecord::takes`]),
-/// and what it knows of a Push by its bytes ([`EachRecord::take_known`]), which it hands itself.
+/// what it knows of a Push by its bytes ([`EachRecord::take_known`]), which it hands itself, and,
+/// once the read of a Request has returned, whether it reads on ([`EachRecord::request_read`]).
 ///
 /// Every consumer reads every body it is handed, and a record's end is known only once its body is
 /// read, so the body is read in the step that reads its kind: one cursor goes through the payload
@@ -57,43 +58,17 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
             alone = asks;
         }
         asked = false;
-        lend_next(rules, mid, &mut cursor, each)?;
+        let lent = lend_next(rules, mid, &mut cursor, each);
+        let left = request && each.request_read(lent.is_ok());
+        lent?;
+        if left {
+            return Ok((read(&cursor), true));
+        }
         if alone {
             each.read_alone(payload.get(at..read(&cursor)).unwrap_or_default());
         }
     }
     Ok((read(&cursor), false))
-}
-
-/// The Request at the front of `payload`, read and handed to `each` by the one read of its kind
-/// ([`lend_view`]): a record a receive lends apart from the walk of its frame
-/// (`crate::driver_loop::lend_request`). What of `payload` follows it.
-#[cfg(all(
-    feature = "codec-request",
-    feature = "rx-request",
-    any(
-        all(feature = "session-unicast", feature = "storage-profile"),
-        all(
-            feature = "session-multicast",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile",
-            any(
-                all(feature = "session-slot", not(feature = "alloc")),
-                feature = "alloc"
-            )
-        )
-    )
-))]
-#[inline(always)]
-pub(super) fn lend_request<'f, E: EachRecord<'f>>(
-    rules: crate::ext_admit::ChainRules,
-    payload: &'f [u8],
-    each: &mut E,
-) -> Result<&'f [u8], crate::parse_error::InboundParseError> {
-    let mut cursor = SceCursor::new(payload);
-    lend_view::<super::RequestRead<'f>, E>(rules, &mut cursor, each)?;
-    Ok(cursor.peek_slice(cursor.remaining()).unwrap_or_default())
 }
 
 /// The id of the record at `cursor`; `None` at the end of the payload, and where a transport
@@ -156,12 +131,8 @@ fn lend_next<'f, E: EachRecord<'f>>(
         // did not ask for is a MID with no decoder here, and ends the pull of its frame.
         #[cfg(all(feature = "codec-push", feature = "rx-push"))]
         wire_const::N_MID_PUSH => lend_view::<PushRead<'f>, E>(rules, cursor, each),
-        // A consumer that has each Request lent by the one lend of a Request stops its walk before
-        // each ([`EachRecord::READS_REQUESTS`]), and its walk is built with no read of one.
         #[cfg(all(feature = "codec-request", feature = "rx-request"))]
-        wire_const::N_MID_REQUEST if E::READS_REQUESTS => {
-            lend_view::<super::RequestRead<'f>, E>(rules, cursor, each)
-        }
+        wire_const::N_MID_REQUEST => lend_view::<super::RequestRead<'f>, E>(rules, cursor, each),
         // A build that answers no query and hands no publication reads no Request: one that
         // arrives is refused by name and ends the walk of its frame, as a Put or a Del body is
         // refused where the build names neither (`CodecError::VariantArmNotBuilt`).

@@ -2559,6 +2559,7 @@ paths  = [
     "conformance/differential/Cargo.lock",
     "conformance/patch-control/Cargo.lock",
     "conformance/patch-scenario/Cargo.lock",
+    "conformance/ut-zenoh/Cargo.lock",
     "crates/wz-conformance-build/src/items_generated.rs",
     "crates/wz-fuzz/Cargo.lock",
     "crates/wz-msvc-asan-probe/Cargo.lock",

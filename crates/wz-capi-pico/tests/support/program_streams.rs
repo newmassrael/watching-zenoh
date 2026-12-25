@@ -186,6 +186,17 @@ struct Carried {
     before_send: Option<BeforeSend>,
     /// How many sends the sessions made.
     sends: usize,
+    /// What is on its way to each end, in the order it was sent, where the test holds the network
+    /// ([`Streams::hold`]); `None` where each send arrives in its call.
+    under_way: Option<Vec<(End, Arrival)>>,
+}
+
+/// What reaches an end of a stream.
+enum Arrival {
+    /// Bytes, and the address they come from on a datagram pair.
+    Bytes(Vec<u8>, Option<CString>),
+    /// The other end closed.
+    Closed,
 }
 
 /// What a test runs inside a send of a transport, handed the send's bytes.
@@ -693,23 +704,27 @@ impl Streams {
                 return ZEXT_LINK_OK;
             }
         }
-        let Some((to, source)) = self.carried().toward(from) else {
+        let toward = self.carried().toward(from);
+        if let Some(under_way) = &mut self.carried().under_way {
+            return match toward {
+                Some((to, source)) => {
+                    under_way.push((to, Arrival::Bytes(bytes.to_vec(), source)));
+                    ZEXT_LINK_OK
+                }
+                // The other end closed and this one has not heard of it: the bytes go to nobody.
+                None if under_way
+                    .iter()
+                    .any(|(to, what)| *to == from && matches!(what, Arrival::Closed)) =>
+                {
+                    ZEXT_LINK_OK
+                }
+                None => ZEXT_LINK_CLOSED,
+            };
+        }
+        let Some((to, source)) = toward else {
             return ZEXT_LINK_CLOSED;
         };
-        let loan = self.loan(to.transport);
-        DELIVERING.with(|delivering| delivering.set(true));
-        // SAFETY: a loan of a transport of the streams, and bytes and an address valid for the call.
-        let taken = unsafe {
-            zext_transport_received(
-                loan,
-                to.link,
-                bytes.as_ptr(),
-                bytes.len(),
-                source.as_ref().map_or(core::ptr::null(), |at| at.as_ptr()),
-            )
-        };
-        DELIVERING.with(|delivering| delivering.set(false));
-        match taken {
+        match self.hand(to, bytes, source.as_deref()) {
             Z_OK => {
                 let ended = {
                     let mut carried = self.carried();
@@ -737,6 +752,54 @@ impl Streams {
         }
     }
 
+    /// Hand the session of `to` `bytes` on that link, from `source` on a datagram pair: what
+    /// `zext_transport_received` answers.
+    fn hand(&self, to: End, bytes: &[u8], source: Option<&CStr>) -> wz_capi_pico::ZResult {
+        let loan = self.loan(to.transport);
+        DELIVERING.with(|delivering| delivering.set(true));
+        // SAFETY: a loan of a transport of the streams, and bytes and an address valid for the call.
+        let taken = unsafe {
+            zext_transport_received(
+                loan,
+                to.link,
+                bytes.as_ptr(),
+                bytes.len(),
+                source.map_or(core::ptr::null(), CStr::as_ptr),
+            )
+        };
+        DELIVERING.with(|delivering| delivering.set(false));
+        taken
+    }
+
+    /// Hold what the sessions send and close from here on until it is told to arrive
+    /// ([`Self::arrive`]), as a network a message takes time to cross does: each session goes on
+    /// while what the other said is still under way.
+    pub(crate) fn hold(&self) {
+        self.carried().under_way.get_or_insert_default();
+    }
+
+    /// What is under way arrives, in the order it was sent; what the sessions answer it with goes
+    /// under way in its turn.
+    pub(crate) fn arrive(&self) {
+        let under_way = self.carried().under_way.as_mut().map(core::mem::take);
+        for (to, what) in under_way.into_iter().flatten() {
+            // A link its session closed meanwhile takes nothing more.
+            match what {
+                Arrival::Bytes(bytes, source) => {
+                    let taken = self.hand(to, &bytes, source.as_deref());
+                    assert_ne!(taken, ZEXT_ERR_LINK_FULL, "room for what is under way");
+                }
+                Arrival::Closed => self.tell(to, ZEXT_LINK_EVENT_CLOSED),
+            }
+        }
+    }
+
+    /// What is under way arrives, and each send from here on arrives in its call again.
+    pub(crate) fn let_go(&self) {
+        self.arrive();
+        self.carried().under_way = None;
+    }
+
     /// The link `end` is closed: its stream ends, and the other end is told.
     fn close_end(&self, end: End) {
         let peer = {
@@ -753,6 +816,10 @@ impl Streams {
             peer
         };
         if let Some(peer) = peer {
+            if let Some(under_way) = &mut self.carried().under_way {
+                under_way.push((peer, Arrival::Closed));
+                return;
+            }
             // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
             let _ = unsafe {
                 zext_transport_event(self.loan(peer.transport), peer.link, ZEXT_LINK_EVENT_CLOSED)

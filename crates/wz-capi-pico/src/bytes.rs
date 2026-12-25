@@ -2266,7 +2266,7 @@ pub(crate) unsafe fn bytes_ref<'a>(ptr: *const z_loaned_bytes_t) -> Option<&'a B
 }
 
 /// The payload a null bytes value reads as.
-static NULL_PAYLOAD: ByteBuf = ByteBuf::new();
+pub(crate) static NULL_PAYLOAD: ByteBuf = ByteBuf::new();
 
 /// Read the payload a loaned bytes value holds for a door that only reads it: a null value reads
 /// as the empty payload, as zenoh-pico's null payload is one of no slice

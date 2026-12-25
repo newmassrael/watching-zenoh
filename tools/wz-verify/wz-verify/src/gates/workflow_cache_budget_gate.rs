@@ -48,7 +48,7 @@ use crate::text::{py_str, py_str_list, py_tuple};
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &[""],
+    paths: &[".github"],
     env: &["GITHUB_ACTIONS"],
     outside: &["the clock"],
 };
@@ -1350,10 +1350,7 @@ pub fn check(docs: &Docs, reg: &Y, prune: Option<&Y>) -> (Vec<String>, usize) {
 /// What the gate reads: the documents, the registry, the prune workflow; or why it cannot.
 fn load_tree(corpus: &Corpus) -> Result<(Docs, Y), String> {
     let mut docs = Docs::new();
-    for (path, entry) in corpus.entries() {
-        if !entry.is_blob() {
-            continue;
-        }
+    for path in corpus.under(".github") {
         let workflow = path
             .strip_prefix(".github/workflows/")
             .is_some_and(|name| !name.contains('/') && name.ends_with(".yml"));
@@ -1361,13 +1358,12 @@ fn load_tree(corpus: &Corpus) -> Result<(Docs, Y), String> {
         if !workflow && !action {
             continue;
         }
-        let text = corpus
-            .text(path)
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
+        let Some(text) = corpus.text(&path).map_err(|e| e.to_string())? else {
+            continue;
+        };
         let doc = yaml::safe_load(text).map_err(|e| format!("{path}: {e}"))?;
         docs.insert(
-            path.clone(),
+            path,
             if doc.truthy() {
                 doc
             } else {

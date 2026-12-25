@@ -59,7 +59,7 @@ use crate::tmp::tmp_upper::TmpUpper;
 use crate::tmp::tmp_upper_message::TmpUpperMessage;
 
 /// The version of the protocol this upper tester speaks (`tmp.toml`, `version`).
-pub const TMP_VERSION: u64 = 2;
+pub const TMP_VERSION: u64 = 3;
 
 /// A message of the lower tester.
 pub type Lower = TmpLowerMessage<Heap>;
@@ -153,6 +153,44 @@ pub fn text(value: &str) -> Text {
         end -= 1;
     }
     Text::from_text(&value[..end]).unwrap_or_default()
+}
+
+/// The bytes of a timestamp's id: at most those of a zenoh id.
+const TIMESTAMP_ID_LIMIT: usize = 16;
+
+/// `id`, the id of the node that stamped a sample as an implementation gives it, as a
+/// `timestamp-id`: an API that gives an id at its full width fills it with zeros at the end, which
+/// the wire leaves off. None when it is no id: nothing but zeros, or past an id's bytes.
+pub fn timestamp_id(id: &[u8]) -> Option<Bytes> {
+    let end = id.iter().rposition(|byte| *byte != 0)? + 1;
+    (end <= TIMESTAMP_ID_LIMIT)
+        .then(|| Bytes::from_slice(&id[..end]).ok())
+        .flatten()
+}
+
+/// Holds the timestamp a request carries to its form (`asp.toml`): both fields or neither, and the
+/// id as [`timestamp_id`] makes one.
+fn timestamp_holds(time: Option<u64>, id: Option<&Bytes>) -> Result<(), Failure> {
+    let why = match (time, id) {
+        (None, None) => return Ok(()),
+        (Some(_), None) => "timestamp-time without a timestamp-id",
+        (None, Some(_)) => "timestamp-id without a timestamp-time",
+        (Some(_), Some(id)) if timestamp_id(id.as_slice()).as_ref() == Some(id) => return Ok(()),
+        (Some(_), Some(_)) => "timestamp-id: 1 to 16 bytes, the last not 0",
+    };
+    Err(Failure::with_detail(TmpResult::InvalidArgument, why))
+}
+
+/// Whether `locator` (`<protocol>/<address>[?<metadata>][#<configuration>]`) is of a protocol whose
+/// address ends with a port, and that port is 0.
+fn names_port_0(locator: &str) -> bool {
+    let Some((protocol, address)) = locator.split_once('/') else {
+        return false;
+    };
+    let address = address.split(['?', '#']).next().unwrap_or_default();
+    let port = address.rsplit_once(':').map(|(_, port)| port);
+    matches!(protocol, "tcp" | "udp" | "tls" | "quic" | "ws")
+        && port.is_some_and(|port| !port.is_empty() && port.bytes().all(|digit| digit == b'0'))
 }
 
 /// Why a request to end an entity failed, and the entity, when it is there still.
@@ -613,6 +651,15 @@ impl<A: Adapter> Executor<A> {
         let entities = &mut self.entities;
         match request {
             TmpRequest::SESSIONOPEN(r) => {
+                if r.listen_on
+                    .as_ref()
+                    .is_some_and(|on| names_port_0(on.as_str()))
+                {
+                    return Err(Failure::with_detail(
+                        TmpResult::InvalidArgument,
+                        "listen-on: port 0 is none the lower tester can dial",
+                    ));
+                }
                 let handle = entities.next().map_err(|_| exhausted())?;
                 let session = adapter.session_open(r, handle)?;
                 self.made(K::Session, session)
@@ -649,6 +696,7 @@ impl<A: Adapter> Executor<A> {
                 adapter.publisher_undeclare(made)
             }),
             TmpRequest::PUBLISHERPUT(r) => {
+                timestamp_holds(r.timestamp_time, r.timestamp_id.as_ref())?;
                 adapter.publisher_put(entity(entities, r.publisher, K::Publisher)?, r)?;
                 Ok(Done::default())
             }
@@ -741,7 +789,8 @@ impl<A: Adapter> Executor<A> {
                         payload: periodic_put_payload(procedure, index)?,
                         encoding: None,
                         attachment: None,
-                        sample_timestamp: None,
+                        timestamp_time: None,
+                        timestamp_id: None,
                     };
                     let publisher = entity(
                         &mut self.entities,
@@ -1094,7 +1143,8 @@ mod tests {
             payload: Bytes::from_slice(b"x").unwrap(),
             encoding: None,
             attachment: None,
-            sample_timestamp: None,
+            timestamp_time: None,
+            timestamp_id: None,
             priority: None,
         }
     }
@@ -1105,7 +1155,8 @@ mod tests {
             payload: Bytes::from_slice(b"x").unwrap(),
             encoding: None,
             attachment: None,
-            sample_timestamp: None,
+            timestamp_time: None,
+            timestamp_id: None,
         })
     }
 
@@ -1295,6 +1346,95 @@ mod tests {
         assert_eq!(again.result, TmpResult::UnknownHandle);
         executor.close();
         assert_eq!(executor.adapter().released, [Made::Publisher(2)]);
+    }
+
+    #[test]
+    fn a_session_that_would_listen_on_port_0_is_refused_before_it_is_asked_for() {
+        let mut executor = Executor::new(Fake::default());
+        reply(executor.receive(&hello(TMP_VERSION)));
+        let TmpRequest::SESSIONOPEN(mut asked) = open() else {
+            unreachable!("an open");
+        };
+        asked.listen_on = Some(text("tcp/127.0.0.1:0"));
+        let refused = confirm(executor.receive(&command(1, TmpRequest::SESSIONOPEN(asked))));
+        assert_eq!(refused.result, TmpResult::InvalidArgument);
+        assert!(detail(&refused).starts_with("listen-on: "));
+        assert!(executor.adapter().calls.is_empty());
+    }
+
+    #[test]
+    fn a_port_0_is_read_where_the_protocol_has_a_port() {
+        for locator in [
+            "tcp/127.0.0.1:0",
+            "udp/[::1]:0",
+            "tls/localhost:00#root=a:1",
+            "quic/h:0?rel=1",
+            "ws/h:0",
+        ] {
+            assert!(names_port_0(locator), "{locator}");
+        }
+        for locator in [
+            "tcp/127.0.0.1:7447",
+            "tcp/[::0]:10",
+            "tcp/h",
+            "tcp/h:",
+            "tcp/h:1#a:0",
+            "unixsock-stream//tmp/a:0",
+            "no locator:0",
+        ] {
+            assert!(!names_port_0(locator), "{locator}");
+        }
+    }
+
+    #[test]
+    fn a_put_whose_timestamp_is_not_of_the_form_never_reaches_the_adapter() {
+        let mut executor = Executor::new(Fake::default());
+        reply(executor.receive(&hello(TMP_VERSION)));
+        confirm(executor.receive(&command(1, open())));
+        confirm(executor.receive(&command(2, publisher(1))));
+        let stamped = |time: Option<u64>, id: Option<&[u8]>| {
+            let TmpRequest::PUBLISHERPUT(mut asked) = put(2) else {
+                unreachable!("a put");
+            };
+            asked.timestamp_time = time;
+            asked.timestamp_id = id.map(|id| Bytes::from_slice(id).unwrap());
+            TmpRequest::PUBLISHERPUT(asked)
+        };
+        let refused = [
+            stamped(Some(1), None),
+            stamped(None, Some(&[1])),
+            stamped(Some(1), Some(&[])),
+            stamped(Some(1), Some(&[1, 0])),
+            stamped(Some(1), Some(&[1; 17])),
+        ];
+        let mut number = 2;
+        for request in refused {
+            number += 1;
+            let answer = confirm(executor.receive(&command(number, request)));
+            assert_eq!(
+                answer.result,
+                TmpResult::InvalidArgument,
+                "command {number}"
+            );
+            assert!(detail(&answer).starts_with("timestamp-"));
+        }
+        assert!(executor.adapter().puts.is_empty());
+        for id in [&[1][..], &[0, 1], &[1; 16]] {
+            number += 1;
+            let answer = confirm(executor.receive(&command(number, stamped(Some(0), Some(id)))));
+            assert_eq!(answer.result, TmpResult::Ok, "command {number}");
+        }
+        assert_eq!(executor.adapter().puts.len(), 3);
+    }
+
+    #[test]
+    fn an_id_at_its_full_width_loses_the_zeros_at_its_end_alone() {
+        let id = |bytes: &[u8]| timestamp_id(bytes).map(|id| id.as_slice().to_vec());
+        assert_eq!(id(&[0, 1, 0, 2, 0, 0]), Some(vec![0, 1, 0, 2]));
+        assert_eq!(id(&[3; 16]), Some(vec![3; 16]));
+        assert_eq!(id(&[3; 17]), None);
+        assert_eq!(id(&[0; 16]), None);
+        assert_eq!(id(&[]), None);
     }
 
     #[test]

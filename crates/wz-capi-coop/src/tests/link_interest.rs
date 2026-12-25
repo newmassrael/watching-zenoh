@@ -1038,12 +1038,27 @@ mod searches {
     use wz_runtime_coop::ClockSource;
     use wz_session_core::driver_loop::RecordKind;
 
+    /// More than a tick of the KeepAlives of a listener whose lease is 3 s, within its peer's lease.
+    #[cfg(wz_send_lock)]
+    const TICK_MS: u64 = 1_100;
+
     /// More reads than the listener needs to answer the Interest.
     const READS: usize = 256;
 
     /// A listener that answers its peers' Interests, read by the test, and the client that dialled
     /// it, once the listener holds the client's face and the world rests.
     fn a_listener_and_its_client(sim: &Sim) -> (EngineHold<IpEngine>, StandIn) {
+        a_listener_and(sim, WhatAmI::Client, 10_000, 60_000)
+    }
+
+    /// [`a_listener_and_its_client`] whose dialler is of the role `role`, whose read sleeps
+    /// for at most `idle_wait_ms` and whose lease is `lease_ms`.
+    fn a_listener_and(
+        sim: &Sim,
+        role: WhatAmI,
+        idle_wait_ms: u32,
+        lease_ms: u64,
+    ) -> (EngineHold<IpEngine>, StandIn) {
         let listener = sim
             .open_ip_keyed(
                 SESSION_HOST,
@@ -1052,8 +1067,8 @@ mod searches {
                         whatami: WhatAmI::Peer,
                         zid: config_zid(0xa1),
                         initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-                        idle_wait_ms: 10_000,
-                        lease_ms: 60_000,
+                        idle_wait_ms,
+                        lease_ms,
                         ..config
                     })
                     .listen(vec![format!("tcp/{LISTENER_AT}")]),
@@ -1063,7 +1078,7 @@ mod searches {
             .expect("the listener opens");
         let client = {
             let turned = sim.beside(&listener);
-            let client = sim.tcp_stand_in_dialling(CLIENT_HOST, LISTENER_AT, 0xc1, WhatAmI::Client);
+            let client = sim.tcp_stand_in_dialling(CLIENT_HOST, LISTENER_AT, 0xc1, role);
             sim.turns_until("the listener to hold the client's face", || {
                 listener.faces_up() == 1
             });
@@ -1074,6 +1089,22 @@ mod searches {
         (listener, client)
     }
 
+    /// Read `engine` until `done`, fewer than [`READS`] of the reads awake: one whose wait spent its
+    /// bound of the world's clock sleeps on the checker's too, so the other threads have that time.
+    fn reads_until(sim: &Sim, engine: &IpEngine, what: &str, done: impl Fn() -> bool) {
+        let mut awake = 0;
+        while !done() {
+            let from_us = sim.clock().now_us();
+            let _ = wz_capi_port::SessionDrive::read(engine, false);
+            if sim.clock().now_us() == from_us {
+                awake += 1;
+                assert!(awake < READS, "{what}");
+            } else {
+                wz_host_sync::sleep_us(1);
+            }
+        }
+    }
+
     /// The read takes the Interest, waits on nothing for the place, and is woken to answer by the
     /// let go of the thread that holds it, whenever that comes: before the read looks at the face,
     /// between its step and its wait's look, or while it sleeps in the wait. The world's clock
@@ -1081,7 +1112,7 @@ mod searches {
     /// the wait to spend the listener's bound of 10 s before the read steps the face again.
     /// CONTROL: a schedule in which the read came to rest with the Interest taken and unanswered,
     /// and one in which the place was let go of before it. Turned red by a let go that wakes no
-    /// read (`FaceSite::tell_reader_or_next` not left by `DirectSink::answer_under_place`, or not
+    /// read (`FaceSite::tell_reader_if_held` not asked by `Session::waits_holder`, or its tell not
     /// carried out by the holder), by a wake lost where it comes before the wait looks, or, as a
     /// deadlock, by a read that waits for the place.
     #[test]
@@ -1158,6 +1189,302 @@ mod searches {
         assert!(
             met_free.load(Ordering::SeqCst) > 0,
             "CONTROL: a schedule in which the place was let go of before the read slept"
+        );
+    }
+
+    /// A declaration the program makes while another send holds the place of a peer's face is left
+    /// owed to the face, whose link has room: the read waits for the holder and not for that room,
+    /// sleeps meanwhile, and is woken by the let go with none of its wait's bound spent; the
+    /// declaration reaches the peer. CONTROL: a schedule in which the read came to rest with the
+    /// declaration owed. Turned red by a debt told as a wait for room alone (`Session::waits_holder` answering
+    /// false): each wait then ends at once on the link's room, and the read turns `READS` times
+    /// without the holder running. Not where the faces share the session's send lock, which such a
+    /// declaration waits for, owed to no face.
+    #[cfg(not(wz_send_lock))]
+    #[test]
+    fn a_read_that_owes_a_declaration_sleeps_behind_the_send_that_holds_its_face() {
+        a_declaration_owed_behind(|engine, held, let_go| {
+            engine
+                .holding_the_send_place_of(0, || {
+                    held.unpark();
+                    let_go.park();
+                })
+                .expect("the peer's face holds its link at the first place");
+        });
+    }
+
+    /// The same of a hold the program keeps from one of its calls to the next
+    /// (`SessionDrive::hold_transmit`), whose let go is a call of its own: the declaration another
+    /// thread makes in between reaches the peer. Turned red by a let go that gives the place back
+    /// without paying what it was owed (`TransmitKept::let_go`).
+    #[cfg(wz_transmit_hold)]
+    #[test]
+    fn a_declaration_made_while_the_program_keeps_its_links_held_reaches_the_peer() {
+        a_declaration_owed_behind(|engine, held, let_go| {
+            let hold = |take| wz_capi_port::SessionDrive::hold_transmit(engine, take, 0);
+            assert_eq!(hold(true), Ok(()), "no send holds a link before it");
+            held.unpark();
+            let_go.park();
+            assert_eq!(hold(false), Ok(()));
+        });
+    }
+
+    /// The search of a declaration made while `hold` keeps the place of the peer's face, which it
+    /// says by its first parker and lets go of once its second is told.
+    #[cfg(not(wz_send_lock))]
+    fn a_declaration_owed_behind(
+        hold: impl Fn(&IpEngine, &Parker, &Parker) + Send + Sync + 'static,
+    ) {
+        use std::sync::atomic::AtomicU64;
+
+        let slept = Arc::new(AtomicUsize::new(0));
+        let seen_slept = slept.clone();
+        every_schedule(move |sim| {
+            // A sleep past the peer's lease would take the link the declaration is owed on.
+            let (listener, peer) = a_listener_and(sim, WhatAmI::Peer, 100, 60_000);
+            sim.spend_idle_waits();
+            let before = peer.seen(|s| s.subscribers.len());
+            let (held, let_go, gone) = (Parker::new(), Parker::new(), Arc::new(Parker::new()));
+            let rested = Arc::new(AtomicUsize::new(0));
+            let rested_us = Arc::new(AtomicU64::new(0));
+            let engine: &IpEngine = &listener;
+            scope(|threads| {
+                let holding = threads.spawn(|| hold(engine, &held, &let_go));
+                held.park();
+                let declaring = threads.spawn(|| {
+                    engine
+                        .declare_entity_on_wire(
+                            "demo/owed",
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::subscriber(
+                                Locality::Remote,
+                                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                            ),
+                        )
+                        .expect("the session declares the subscriber");
+                    gone.unpark();
+                });
+                while !engine.told_owes(0) {
+                    wz_host_sync::yield_now();
+                }
+                // The read's first wait at rest once it was told of the holder lets both sends end:
+                // the holder's, and the declaration's own, which takes the place after it.
+                let owing = listener.clone();
+                let (came, resting) = (gone.clone(), rested.clone());
+                let (clock, rests_at) = (sim.clock(), rested_us.clone());
+                sim.beside_idle_wait(
+                    move || owing.face_waits_for_place(0),
+                    move || {
+                        rests_at.store(clock.now_us(), Ordering::SeqCst);
+                        resting.fetch_add(1, Ordering::SeqCst);
+                        came.park();
+                    },
+                );
+                let_go.unpark();
+                reads_until(sim, engine, "a read that owes sleeps", || {
+                    !engine.told_owes(0)
+                });
+                if rested.load(Ordering::SeqCst) > 0 {
+                    assert_eq!(
+                        sim.clock().now_us(),
+                        rested_us.load(Ordering::SeqCst),
+                        "the read that slept behind the hold spent no bound"
+                    );
+                }
+                holding.join();
+                declaring.join();
+            });
+            assert_eq!(listener.faces_up(), 1, "CONTROL: the peer's link stands");
+            let _turned = sim.beside(&listener);
+            sim.turns_until("the peer to hear the declaration", || {
+                peer.seen(|s| s.subscribers.len()) > before
+            });
+            seen_slept.fetch_add(rested.load(Ordering::SeqCst), Ordering::SeqCst);
+        });
+        assert!(
+            slept.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the read slept behind the held place"
+        );
+    }
+
+    /// The Final of a query a read hands out while another send holds the place of the asking
+    /// client's face is left owed to the face, whose link has room: the read's send of it finds
+    /// the place held (`Session::send_owed_at`), the read sleeps, and the let go wakes it with none
+    /// of its wait's bound spent; the Final reaches the client once. CONTROL: a schedule in which
+    /// the read came to rest with the Final owed, having tried to send it. Turned red by an answer
+    /// told as a wait for room alone (`Session::waits_holder` answering false): each wait then ends
+    /// at once on the link's room, and the read turns `READS` times without the holder running.
+    #[cfg(wz_owes_answers)]
+    #[test]
+    fn a_read_that_owes_an_answer_sleeps_behind_the_send_that_holds_its_face() {
+        const ASKED: wz_session_core::wire_id::RequestId = 9;
+        let slept = Arc::new(AtomicUsize::new(0));
+        let seen_slept = slept.clone();
+        every_schedule(move |sim| {
+            let (listener, client) = a_listener_and_its_client(sim);
+            {
+                let _turned = sim.beside(&listener);
+                super::super::queryable::declare(&listener, "demo/asked", |_, _, _| {});
+                sim.turns_to_rest();
+            }
+            sim.spend_idle_waits();
+            let finals = || client.seen(|s| s.answer_ids.iter().filter(|id| **id == ASKED).count());
+            let (held, let_go, gone) = (Parker::new(), Parker::new(), Arc::new(Parker::new()));
+            let rested = Arc::new(AtomicUsize::new(0));
+            let engine: &IpEngine = &listener;
+            scope(|threads| {
+                let holding = threads.spawn(|| {
+                    engine
+                        .holding_the_send_place_of(0, || {
+                            held.unpark();
+                            let_go.park();
+                        })
+                        .expect("the client's face holds its link at the first place");
+                    gone.unpark();
+                });
+                held.park();
+                client.send(Command::Query(ASKED, "demo/asked"));
+                let asked_us = sim.clock().now_us();
+                let tried = engine.takes.owed_place_waits.load(Ordering::SeqCst);
+                let owing = listener.clone();
+                let (came, resting) = (gone.clone(), rested.clone());
+                sim.beside_idle_wait(
+                    move || {
+                        owing.takes.owed_place_waits.load(Ordering::SeqCst) > tried
+                            && owing.face_waits_for_place(0)
+                    },
+                    move || {
+                        resting.fetch_add(1, Ordering::SeqCst);
+                        came.park();
+                    },
+                );
+                let_go.unpark();
+                let mut reads = 0;
+                while finals() == 0 {
+                    assert!(reads < READS, "the Final heard by the client");
+                    let _ = wz_capi_port::SessionDrive::read(engine, false);
+                    reads += 1;
+                }
+                assert_eq!(
+                    sim.clock().now_us(),
+                    asked_us,
+                    "the read sent the Final with no wait's bound spent"
+                );
+                holding.join();
+            });
+            assert_eq!(finals(), 1, "the Final leaves once");
+            seen_slept.fetch_add(rested.load(Ordering::SeqCst), Ordering::SeqCst);
+        });
+        assert!(
+            slept.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the read slept behind the held place"
+        );
+    }
+
+    /// Another thread declares a subscriber on each of `keys`, one after the other, beside `reads`,
+    /// reads of the listener on the search's own thread, and joins it: the peer hears each
+    /// declaration, whatever of the link the read held as it came to write it.
+    fn a_declaration_beside(
+        sim: &Sim,
+        listener: &EngineHold<IpEngine>,
+        peer: &StandIn,
+        keys: &[&str],
+        reads: impl FnOnce(&IpEngine),
+    ) {
+        let engine: &IpEngine = listener;
+        let before = peer.seen(|s| s.subscribers.len());
+        scope(|threads| {
+            let declaring = threads.spawn(|| {
+                for key in keys {
+                    engine
+                        .declare_entity_on_wire(
+                            key,
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::subscriber(
+                                Locality::Remote,
+                                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                            ),
+                        )
+                        .expect("the session declares the subscriber");
+                }
+            });
+            reads(engine);
+            declaring.join();
+        });
+        assert_eq!(listener.faces_up(), 1, "CONTROL: the peer's link stands");
+        let _turned = sim.beside(listener);
+        sim.turns_until("the peer to hear each declaration", || {
+            peer.seen(|s| s.subscribers.len()) >= before + keys.len()
+        });
+    }
+
+    /// The program declares two subscribers while the read answers the peer's Interest: the peer
+    /// hears all three. Turned red, where the faces share the session's send lock, by a read that
+    /// takes the face's place without that lock: a declaration, which holds the lock, finds the
+    /// place held, and is written to the peer by nobody. The first declaration may leave the answer
+    /// owed, so the second comes as the read asks what it waits for (`Session::waits_holder`,
+    /// turned red by a try of the place there); the answer itself is `DirectSink::answer_under_place`'s.
+    #[test]
+    fn a_declaration_made_while_the_read_answers_an_interest_reaches_the_peer() {
+        every_schedule(|sim| {
+            let (listener, peer) = a_listener_and(sim, WhatAmI::Peer, 100, 60_000);
+            sim.spend_idle_waits();
+            the_client_asks(
+                sim,
+                &peer,
+                FILTER_KEY,
+                FILTER_INTEREST,
+                InterestKinds::SUBSCRIBERS,
+            );
+            a_declaration_beside(
+                sim,
+                &listener,
+                &peer,
+                &["demo/first", "demo/second"],
+                |engine| {
+                    reads_until(sim, engine, "the answer heard by the peer", || {
+                        peer.seen(|s| s.interest_finals.contains(&FILTER_INTEREST))
+                    });
+                },
+            );
+        });
+    }
+
+    /// The program declares a subscriber while the read sends the KeepAlive the link is due: the
+    /// peer hears the declaration. Turned red by a read's step that takes the face's place without
+    /// the session's send lock (`DirectSink::sends`), so of the form whose faces share that lock.
+    #[cfg(wz_send_lock)]
+    #[test]
+    fn a_declaration_made_while_the_read_sends_a_keep_alive_reaches_the_peer() {
+        let at_once = Arc::new(AtomicUsize::new(0));
+        let seen_at_once = at_once.clone();
+        every_schedule(move |sim| {
+            let (listener, peer) = a_listener_and(sim, WhatAmI::Peer, 100, 3_000);
+            sim.spend_idle_waits();
+            {
+                // The tick the handshake spoke in ends, so the next ends silent and is sent for.
+                let _turned = sim.beside(&listener);
+                sim.advance_ms(TICK_MS);
+                sim.turns_to_rest();
+            }
+            sim.advance_ms(TICK_MS);
+            let due_us = sim.clock().now_us();
+            a_declaration_beside(sim, &listener, &peer, &["demo/beside"], |engine| {
+                let sent = || engine.takes.keep_alives.load(Ordering::SeqCst);
+                let before = sent();
+                reads_until(sim, engine, "the KeepAlive sent by the read", || {
+                    sent() > before
+                });
+                if sim.clock().now_us() == due_us {
+                    seen_at_once.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+        });
+        assert!(
+            at_once.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the read finds the KeepAlive due and sends it"
         );
     }
 

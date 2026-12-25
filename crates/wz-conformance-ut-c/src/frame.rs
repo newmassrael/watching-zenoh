@@ -8,7 +8,7 @@ use std::io::{self, ErrorKind, Read, Write};
 
 /// The largest encoding of a message (`conformance/suite/tmp.toml`, `[limits] message`): a
 /// length past it is no frame of the protocol, and the stream is not read on.
-pub const MESSAGE_LIMIT: usize = 13731;
+pub const MESSAGE_LIMIT: usize = 13751;
 
 /// The bytes read of a stream that make no whole frame yet.
 #[derive(Debug, Default)]

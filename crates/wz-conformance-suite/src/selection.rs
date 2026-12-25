@@ -174,6 +174,32 @@ impl Selection {
             Selection::Or(a, b) => Some(a.holds(support)? || b.holds(support)?),
         }
     }
+
+    /// The items that keep the expression from holding when `support` answers each: those whose
+    /// answer would have to be another, an unanswered one among them. Empty exactly when the
+    /// expression holds. Of an `or` that does not hold, the items of both sides are named, since
+    /// either would do.
+    pub fn unmet(&self, support: &dyn Fn(&str) -> Option<bool>) -> BTreeSet<&str> {
+        self.against(support, true)
+    }
+
+    /// The items that keep the expression from being `wanted`.
+    fn against(&self, support: &dyn Fn(&str) -> Option<bool>, wanted: bool) -> BTreeSet<&str> {
+        let (a, b, both_needed) = match self {
+            Selection::Item(id) if support(id) == Some(wanted) => return BTreeSet::new(),
+            Selection::Item(id) => return BTreeSet::from([id.as_str()]),
+            Selection::Not(inner) => return inner.against(support, !wanted),
+            Selection::And(a, b) => (a, b, wanted),
+            Selection::Or(a, b) => (a, b, !wanted),
+        };
+        let mut left = a.against(support, wanted);
+        let right = b.against(support, wanted);
+        if !both_needed && (left.is_empty() || right.is_empty()) {
+            return BTreeSet::new();
+        }
+        left.extend(right);
+        left
+    }
 }
 
 #[cfg(test)]
@@ -241,5 +267,31 @@ mod tests {
         assert_eq!(s.holds(&answers), Some(true));
         let s = Selection::parse("T-A and T-C").unwrap();
         assert_eq!(s.holds(&answers), None);
+    }
+
+    #[test]
+    fn the_items_that_keep_an_expression_from_holding_are_named() {
+        let answers = |id: &str| match id {
+            "T-A" => Some(true),
+            "T-B" => Some(false),
+            _ => None,
+        };
+        for (text, unmet) in [
+            ("T-A", &[] as &[&str]),
+            ("T-B", &["T-B"]),
+            ("T-C", &["T-C"]),
+            ("T-A and T-B and T-C", &["T-B", "T-C"]),
+            ("T-A or T-C", &[]),
+            ("T-B or T-C", &["T-B", "T-C"]),
+            ("not T-A", &["T-A"]),
+            ("not T-B", &[]),
+            ("not (T-A and T-B)", &[]),
+            ("not (T-A or T-B)", &["T-A"]),
+            ("not (T-A and T-C)", &["T-A", "T-C"]),
+        ] {
+            let s = Selection::parse(text).unwrap();
+            let found: Vec<&str> = s.unmet(&answers).into_iter().collect();
+            assert_eq!(found, unmet, "{text}");
+        }
     }
 }
