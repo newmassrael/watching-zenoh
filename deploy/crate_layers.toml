@@ -134,13 +134,12 @@ members = [
 
 [[layer]]
 name = "engine"
-about = "The session engines: the MCU shell and its lwIP binding, the cooperative C ABI engine, the tokio engine and its ABI model."
+about = "The session engines: the MCU shell and its lwIP binding, the cooperative C ABI engine, the tokio engine."
 members = [
   "wz-session-mcu",
   "wz-session-lwip",
   "wz-capi-coop",
   "wz-runtime-tokio",
-  "wz-capi-core",
 ]
 
 [[layer]]
@@ -266,10 +265,6 @@ on = ["wz-app-schema"]
 [[peer]]
 crate = "wz-capi-coop"
 on = ["wz-session-mcu"]
-
-[[peer]]
-crate = "wz-capi-core"
-on = ["wz-runtime-tokio"]
 
 [[peer]]
 crate = "wz-capi-replay"

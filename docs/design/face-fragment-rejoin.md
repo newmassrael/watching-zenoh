@@ -89,9 +89,10 @@ is named.
   written so far and the chain buffer it holds while a message is being rejoined. It is the face's
   own: a column of the face's receive (`UnicastTransport`'s stage), so nothing is lent to the
   receive and nothing is asked whether it is lent.
-- It is the `RxReassembly` of the unit's one dispatch (`drive.rs`), as the Router is: its
-  `frame_dropped` clears the channel's buffer where the gate drops a `Frame`; for a fragment, whether
-  its SN is the next one is the verdict of the head's gates (`admit_head_in_place`), judged against
+- It is the `RxReassembly` of the unit's one dispatch (`drive.rs`), as the Router is. A `Frame` or a
+  `Fragment` the gate drops touches no buffer, zenoh's rule: zenoh-pico's clear there is judged a
+  defect (`z_declare_subscriber 0 scene-stale-head-amid-fragments` in
+  `deploy/capi-pico-differential/cells.toml`). For a fragment, whether its SN is the next one is the verdict of the head's gates (`admit_head_in_place`), judged against
   the channel's baseline before they move it, a `Frame`'s SN included, as zenoh-pico reads
   `consecutive` before it stores the SN (`FaceFragment::follows`); then pico's checks in pico's
   order (consecutive, markers, the first fragment's buffer, overflow,
@@ -152,7 +153,7 @@ New tests of the off form, each red on the line named:
 | `a_cut_chain_leaves_its_peer_the_next_chain_whole` (session-core's bundle tests) | a fragment is judged against the last fragment read rather than the channel's last `Frame` or `Fragment` |
 | `a_message_past_the_bound_is_dropped_at_its_last_fragment_and_the_link_stays` | an overflow ends the link, or the message is handed |
 | `the_start_marker_resets_the_buffer_and_the_drop_marker_drops_it` | the markers are read with none negotiated, or not read with them |
-| `a_frame_the_gate_drops_clears_its_channels_buffer` | the gate's drop leaves the partial message |
+| `a_stale_head_leaves_the_message_under_way_on_its_channel` (session-core's bundle tests) | the gate's drop gives the channel's buffer back |
 | `a_first_fragment_that_finds_no_buffer_ends_the_link` (both reliabilities) | the fragment is held unread, or dropped with the link kept |
 | `a_partial_message_waits_for_its_next_fragment_with_no_deadline` | the pump's due names the chain |
 | `a_group_members_fragments_rejoin_in_the_members_own_buffers` | a member's chain lands in another member's buffer |

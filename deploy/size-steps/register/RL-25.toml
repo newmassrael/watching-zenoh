@@ -1,0 +1,13 @@
+title = "the key set of no key names no address"
+design = "docs/size/steps/reloc-free.md"
+section = "3.6.5"
+status = "branch"
+branch = "empty-key-set-1226"
+change = "I2909f433372726d66a859c74bce2865f67ec17b4"
+families = ["rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# 80 B of the shared library's .data.rel.ro at e9f28af64ac7, laid out in .rodata after. Read, not
+# measured: the images hold no closed key set and do not move.
+estimate = [0, 0]
+deletes = ["the row of offsets of the key set of no key"]

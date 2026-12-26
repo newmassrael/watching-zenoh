@@ -78,6 +78,7 @@ const ENGINE_DOORS: &[&str] = &[
     "declaration-watch",
     "link-restriction",
     "open-policies",
+    "session-lifecycle",
     "shared-key-ids",
     "targeted-query",
 ];

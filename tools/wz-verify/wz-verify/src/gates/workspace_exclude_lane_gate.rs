@@ -174,7 +174,7 @@ fn run(inputs: &Inputs, report: &mut Report) -> Result<u8, String> {
     report.out(
         "  workspace-exclude-lane: NOT covered here -- that the isolated lane runs the SAME \
          tests `--workspace` would have. This checks the crate is tested somewhere, not that \
-         the set matches; comparing sets needs a build (nondefault-tests-census.sh --census is \
+         the set matches; comparing sets needs a build (nondefault-tests-census.sh is \
          that shape)",
     );
     if fail.is_empty() {

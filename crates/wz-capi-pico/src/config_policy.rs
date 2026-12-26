@@ -520,11 +520,12 @@ impl PolicyStatements {
     }
 
     /// A statement no door takes, by its policy's id and its value's: a policy only the build
-    /// decides, or a value the build's domain leaves out; `None` in a build that refuses none.
+    /// decides, or a value the build's domain leaves out, and in a build that refuses none of its
+    /// own, a value no policy has.
     #[cfg(test)]
-    pub(crate) fn refused_statement() -> Option<(&'static str, &'static str)> {
+    pub(crate) fn refused_statement() -> (&'static str, &'static str) {
         use wz_session_core::policy_binding::Binding;
-        POLICIES.iter().find_map(|entry| {
+        let of_the_build = POLICIES.iter().find_map(|entry| {
             let value = if entry.binding() == Binding::Build {
                 entry.values().get(0)
             } else {
@@ -534,7 +535,8 @@ impl PolicyStatements {
                     .find(|value| !entry.domain().contains(value))
             }?;
             Some((entry.id(), value))
-        })
+        });
+        of_the_build.unwrap_or((POLICIES[0].id(), "no-such-value"))
     }
 }
 
@@ -2816,10 +2818,7 @@ mod tests {
     /// a door that keeps a statement it did not judge.
     #[test]
     fn a_statement_the_build_refuses_reaches_no_open() {
-        // A build whose every value a door admits refuses no statement.
-        let Some((policy, value)) = PolicyStatements::refused_statement() else {
-            return;
-        };
+        let (policy, value) = PolicyStatements::refused_statement();
         let mut config = Config::new();
         assert_eq!(config.policy(policy, value), Z_ERR_CONFIG_INVALID_VALUE);
         #[cfg(feature = "config-document")]
@@ -2832,10 +2831,10 @@ mod tests {
     }
 
     /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight`,
-    /// `reply-ext-chain` and `consolidation-numbering` are names no policy has: the policy door
-    /// refuses each with the code it gives any unknown policy and records nothing. The CONTROL is
-    /// the same of a name no policy ever had. Turned red by a policy brought back under one of the
-    /// names.
+    /// `reply-ext-chain`, `stale-sn-chain` and `consolidation-numbering` are names no policy has:
+    /// the policy door refuses each with the code it gives any unknown policy and records nothing.
+    /// The CONTROL is the same of a name no policy ever had. Turned red by a policy brought back
+    /// under one of the names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
         let retired = [
@@ -2843,6 +2842,7 @@ mod tests {
             "congestion-control-check",
             "dial-in-flight",
             "reply-ext-chain",
+            "stale-sn-chain",
             "consolidation-numbering",
         ];
         assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
@@ -2851,10 +2851,19 @@ mod tests {
             "congestion-control-check",
             "dial-in-flight",
             "reply-ext-chain",
+            "stale-sn-chain",
             "consolidation-numbering",
             "no-such-policy",
         ] {
-            for value in ["on", "off", "read-past", "refuse", "none-at-zero"] {
+            for value in [
+                "on",
+                "off",
+                "read-past",
+                "refuse",
+                "end",
+                "keep",
+                "none-at-zero",
+            ] {
                 let mut config = Config::new();
                 assert_eq!(
                     config.policy(name, value),

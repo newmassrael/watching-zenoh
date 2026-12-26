@@ -5553,8 +5553,9 @@ fn watched_filter(sim: &Sim, listener: &IpEngine) -> Arc<wz_host_sync::Mutex<Vec
 /// waited and its wait came back at the declaration. Turned red by a write of
 /// the faces' tables that owes the bookkeeping (`Timing::quiet_due_us`), by a verdict judged with
 /// no listener's status read beside it (`Declarations::write_verdicts_at`), or by a step that lets
-/// go of the declaration's hold without telling (`DirectSink::let_go`), whose listener the
-/// session's entry tells. Run under each seed of `SEEDS`.
+/// go of the declaration's hold without telling (`DirectSink::let_go`, and in a build that steps a
+/// link under the session's lock `DirectSink::tell_moved`), whose listener the session's entry
+/// tells. Run under each seed of `SEEDS`.
 #[test]
 fn a_declaration_a_step_reads_tells_its_listener_and_owes_the_sessions_entry_nothing() {
     each_seed(|seed| {

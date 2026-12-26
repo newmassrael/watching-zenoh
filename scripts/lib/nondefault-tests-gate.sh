@@ -892,6 +892,14 @@ if [[ -n "${WZ_LEGS_TIMES_DIR:-}" ]]; then
     [[ "$times_dir" == /* ]] || times_dir="$repo/$times_dir"
     times=(--times "$times_dir/shard-$legs_shard-of-$legs_shards.log")
 fi
+# `WZ_LEGS_NAMES_DIR`, read the same way, names where the run writes the tests each leg lists, which the
+# census of the tests no leg runs joins to what the crates hold (`nondefault-tests-census.sh`).
+names=()
+if [[ -n "${WZ_LEGS_NAMES_DIR:-}" ]]; then
+    names_dir="$WZ_LEGS_NAMES_DIR"
+    [[ "$names_dir" == /* ]] || names_dir="$repo/$names_dir"
+    names=(--names "$names_dir/shard-$legs_shard-of-$legs_shards.names")
+fi
 # The record of times is of the hosted machines alone: their shards are what the weights balance, and
 # a row a machine of the fleet for each leg would hold it to no use.
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
@@ -901,7 +909,7 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
 fi
 python3 "$here/leg_run.py" run "${legs_plan[@]}" --repo "$repo" \
     --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/target}" \
-    --slots "$WZ_ARTIFACTS/target/nondefault-legs" "${times[@]}" || rc=1
+    --slots "$WZ_ARTIFACTS/target/nondefault-legs" "${times[@]}" "${names[@]}" || rc=1
 
 # An omission must never read as coverage. Whatever this invocation did NOT run
 # is named here, with the reader pointed at where it does run -- the "print the
