@@ -441,6 +441,39 @@ impl ChainedMark<'_> {
     fn set_run(&mut self, run: u16) {
         self.0.generation = u32::from(run);
     }
+
+    /// The row hung under this one on `side`, in a table of an indexed pool, whose rows spend on
+    /// two such rows the word a run is noted in: its place plus one in the half of the side, none
+    /// as the slot is taken.
+    fn kid(&self, side: Side) -> Option<u16> {
+        // Half of the word, a `u16`.
+        ((self.0.generation >> side.shift()) as u16).checked_sub(1)
+    }
+
+    /// Hang `kid` under this row on `side`, or nothing.
+    fn set_kid(&mut self, side: Side, kid: Option<u16>) {
+        // A place is below `MAX_CHAIN_SLOTS`.
+        let named = u32::from(kid.map_or(0, |kid| kid.wrapping_add(1)));
+        let kept = self.0.generation & !(u32::from(u16::MAX) << side.shift());
+        self.0.generation = kept | (named << side.shift());
+    }
+}
+
+/// A side of a row that another hangs under ([`ChainSlots::kid`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// The half of the row's word a run is noted in.
+    Low,
+    High,
+}
+
+impl Side {
+    const fn shift(self) -> u32 {
+        match self {
+            Self::Low => 0,
+            Self::High => u16::BITS,
+        }
+    }
 }
 
 /// The bytes of a slot's metadata, which lead the slot's cell where a table's set lends it its
@@ -897,6 +930,8 @@ struct ChainHead {
     /// The most slots made at once, before the table last made its first slot again
     /// ([`Self::start_again`]).
     touched: u16,
+    /// Whether the rows of a keyed table lie in a tree of their ids ([`ChainSlots::index`]).
+    indexed: bool,
 }
 
 impl ChainHead {
@@ -1057,6 +1092,7 @@ impl ChainSlots {
                 peak: 0,
                 refused: 0,
                 touched: 0,
+                indexed: false,
             });
         }
         Self { base: head }
@@ -1148,6 +1184,28 @@ impl ChainSlots {
     /// counting ([`crate::row_pool`]), kept until the row is released.
     pub(crate) fn set_run(self, at: u16, run: u16) {
         let _ = self.with(|head| head.held(at, |mut row| row.set_run(run)));
+    }
+
+    /// Have every keyed table of these rows find an id by a tree of its rows ([`crate::row_pool`]):
+    /// said of a pool that holds no row.
+    pub(crate) fn index(self) {
+        self.with(|head| head.indexed = true);
+    }
+
+    /// Whether [`Self::index`] was said.
+    pub(crate) fn indexed(self) -> bool {
+        self.with(|head| head.indexed)
+    }
+
+    /// The row hung under the held one at `at` on `side` ([`Self::index`]).
+    pub(crate) fn kid(self, at: u16, side: Side) -> Option<u16> {
+        self.with(|head| head.held(at, |row| row.kid(side)))
+            .flatten()
+    }
+
+    /// Hang `kid` under the held row at `at` on `side`, or nothing.
+    pub(crate) fn set_kid(self, at: u16, side: Side, kid: Option<u16>) {
+        let _ = self.with(|head| head.held(at, |mut row| row.set_kid(side, kid)));
     }
 
     /// The place of the row at `at`, the rows `stride` bytes each.
