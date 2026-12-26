@@ -17,7 +17,8 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_capi_coop::arena::{
-    admitted_faces, admitted_handshakes, ArenaMemory, HeldPlaces, OpenStorage, PlanFrom, PlanShape,
+    admitted_faces, admitted_handshakes, AnyMemory, ArenaMemory, HeldPlaces, OpenStorage, PlanFrom,
+    PlanShape,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
 use wz_capi_coop::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
@@ -119,7 +120,7 @@ fn config() -> CoopConfig {
 
 /// An open of [`config`] by the region its config lays out, its arena from [`Counting`].
 fn open() -> Result<EngineHold<Engine>, OpenError> {
-    open_in(&Counting)
+    open_in(AnyMemory::of(&Counting))
 }
 
 /// Memory with no arena to give: an open over it is refused once it has claimed its row, before
@@ -135,7 +136,7 @@ impl ArenaMemory for NoMemory {
 }
 
 /// An open of [`config`] by the region its config lays out, its arena from `memory`.
-fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenError> {
+fn open_in(memory: AnyMemory) -> Result<EngineHold<Engine>, OpenError> {
     let config = config();
     let regions = Engine::open_regions(
         SessionLimits::defaults(),
@@ -230,7 +231,10 @@ fn an_open_past_the_builds_rows_is_refused_only_where_the_storage_policy_is_fixe
 fn a_refused_open_gives_its_row_back_on_either_policy() {
     assert_eq!(RowClaim::hold_to(1), Ok(()), "no row is held or claimed");
     assert!(
-        matches!(open_in(&NoMemory).err(), Some(OpenError::Arena(_))),
+        matches!(
+            open_in(AnyMemory::of(&NoMemory)).err(),
+            Some(OpenError::Arena(_))
+        ),
         "the open is refused before its engine is made"
     );
     for _ in 0..2 {

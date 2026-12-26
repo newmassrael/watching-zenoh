@@ -327,7 +327,7 @@ impl Driven {
         use crate::open_source::OpenSource;
         let transport = net.joined_by();
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
@@ -1873,7 +1873,7 @@ mod two_stacks {
     fn open(sim: &Sim, config: Stated, links: EitherLinks<Sockets, Program>) -> EngineHold<Engine> {
         use crate::open_source::OpenSource;
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         config
