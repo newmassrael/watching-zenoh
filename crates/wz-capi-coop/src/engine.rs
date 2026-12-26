@@ -21263,11 +21263,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The key's declarations the step made or moved to the wire go first, in the order
             // the step made them, then the entity.
             let heard = core.hears_declarations();
-            // One answer of the peers judges the filter and tells its key: its row keeps it for the
-            // verdict this hold writes as it lets go.
+            // The answer that judges the filter tells its key: its row keeps it for the verdict this
+            // hold writes as it lets go.
             if made.waits {
-                let declared = heard && tables(&core.app).peers_declare(row, &core.peers());
-                tables_mut(&mut core.app).tell_waiting(made, declared);
+                let meets = heard && tables(&core.app).peers_meet(row, &core.peers());
+                tables_mut(&mut core.app).tell_waiting(made, meets);
+                #[cfg(not(wz_told_at_once))]
+                legs.met(meets);
             }
             if let Some(again) = made.again.filter(|_| heard) {
                 core.announce_again(DeclaredRow::of(again), legs);

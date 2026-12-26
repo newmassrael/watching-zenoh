@@ -122,7 +122,7 @@ fn a_key_no_peer_declares_on_is_never_told() {
 
 /// A key declared once a peer's subscriber stands is told as it is declared, the program's own, which
 /// begins the subscriber's key, and a publisher's: a put on a key it begins names it by its id.
-/// Turned red by a declaration that reads no peer (`SessionTables::peers_declare`,
+/// Turned red by a declaration that reads no peer (`SessionTables::peers_meet`,
 /// `Declarations::tells_matched`), or by a match that reads the held-back key alone and not those
 /// beneath it (`KeyRule::Beneath`).
 #[test]

@@ -6109,12 +6109,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Move the keys of `made`, a write filter's declaration, that wait for a peer
-    /// ([`own_key::Made::waits`]) to the wire where one `declared` what the filter counts
-    /// ([`Self::peers_declare`]): `made` then names those to tell, or none.
-    pub fn tell_waiting(&mut self, made: &mut own_key::Made, declared: bool) {
+    /// ([`own_key::Made::waits`]) to the wire where one declared what `meets` the filter's key
+    /// ([`Self::peers_meet`]): `made` then names those to tell, or none.
+    pub fn tell_waiting(&mut self, made: &mut own_key::Made, meets: bool) {
         for key in &mut made.told {
             *key = key
-                .filter(|_| declared)
+                .filter(|_| meets)
                 .and_then(|key| self.tell_matched_keyexpr(key));
         }
     }
@@ -7966,24 +7966,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// Whether a peer of `peers` declared what the write filter in `row` counts: the answer the
-    /// filter is judged by ([`Self::judge_filter`]), kept by its row for that. None where the
-    /// filter's entity sends to its own session alone.
-    pub fn peers_declare(&self, row: DeclaredRow, peers: &impl PeerDeclarations) -> bool {
+    /// Whether a peer of `peers` declared what meets the key of the write filter in `row`, for which
+    /// the filter's key is told: where one opens the filter, by the answer the filter is judged by
+    /// ([`Self::judge_filter`]), kept by its row for that; and where one that opens it not yet meets
+    /// the key all the same, as a peer's subscriber around the key does until the peer answers an
+    /// aggregated Interest on it (`KeyRule::Aggregated`). None where the filter's entity sends to
+    /// its own session alone.
+    pub fn peers_meet(&self, row: DeclaredRow, peers: &impl PeerDeclarations) -> bool {
         row.handle()
             .and_then(|filter| self.kept_write_filter(filter))
             .is_some_and(|row| {
+                let (key, node) = (text(&row.key), row.node());
                 row.counts_peers()
-                    && Self::peers_answer(row, text(&row.key), row.node().as_ref(), false, peers)
+                    && (Self::peers_answer(row, key, node.as_ref(), false, peers)
+                        || (node.is_none()
+                            && row.asks_aggregated()
+                            && peers.declares(row.plane, key)))
             })
-    }
-
-    /// Whether the answer the write filter in `row` keeps ([`Self::peers_declare`]) stands at the
-    /// count `written` of the peers' writes and is that one of them declared it.
-    pub fn peers_declared(&self, row: DeclaredRow, written: u64) -> bool {
-        row.handle()
-            .and_then(|filter| self.kept_write_filter(filter))
-            .is_some_and(|row| row.verdict_at.get() == written && row.verdict.get() == Some(true))
     }
 
     /// Whether write filter `row` lets a write through by the reach its row keeps, and by each half

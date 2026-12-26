@@ -15864,6 +15864,52 @@ fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one()
     );
 }
 
+/// A write filter's key is met where a peer's declaration opens the filter, asked once, and where
+/// one meets the key of a filter that asked for an aggregated answer and does not open it, which
+/// stays shut. A filter that asked for answers one by one, one whose key nothing meets and one that
+/// counts no peer are met by none. Turned red by a key met only where its filter opens, or by a
+/// second question where the first answered (`SessionTables::peers_meet`).
+#[test]
+fn a_filters_key_is_met_by_a_declaration_that_does_not_open_it() {
+    let mut tables = of_build::<Calls>();
+    let mut filter = |ask, counts_own| {
+        tables
+            .declare_write_filter_as(Plane::Subscribers, "demo/agg/a", counts_own, ask, None)
+            .unwrap()
+            .handle
+    };
+    let (aggregated, one_by_one) = (filter(Some(true), false), filter(Some(false), false));
+    let met = |tables: &SessionTables<Calls, _>, filter, declares, opens, asks| {
+        let peers = Peers::default();
+        peers.declares.set(declares);
+        peers.aggregated.set(Some(opens));
+        peers
+            .written
+            .set(peers.written.get() + 1 + u64::from(declares) + 2 * u64::from(opens));
+        let met = tables.peers_meet(DeclaredRow::of(filter), &peers);
+        assert_eq!(
+            peers.asked.get(),
+            asks,
+            "declares {declares}, opens {opens}"
+        );
+        (met, tables.write_filter_open(filter, &peers))
+    };
+    assert_eq!(met(&tables, aggregated, true, true, 1), (true, Some(true)));
+    assert_eq!(
+        met(&tables, aggregated, true, false, 2),
+        (true, Some(false))
+    );
+    assert_eq!(
+        met(&tables, aggregated, false, false, 2),
+        (false, Some(false))
+    );
+    assert_eq!(met(&tables, one_by_one, true, false, 1), (true, Some(true)));
+    assert_eq!(
+        met(&tables, one_by_one, false, true, 1),
+        (false, Some(false))
+    );
+}
+
 /// The bounds the tables are sized by, read off their rows' types, are the build's bounds of the
 /// kinds each table lays out: a write filter for each publisher, querier and matching listener, an
 /// entity row for each kind a test build lays out, a pending get for each query (and snapshot where

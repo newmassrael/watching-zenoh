@@ -1482,10 +1482,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
         let tables = super::tables_mut(&mut self.app);
-        // Where one face stands alone, the count of its peer's writes: what the peers answered the
-        // write filter made with a key is then what that face answers for the key.
-        let alone = (tables.tells_by_match() && self.faces.taken().nth(1).is_none())
-            .then(|| self.matching.written());
+        // Where one face stands alone, what the peers answered for the key is what that face does.
+        let answered = made.met && tables.tells_by_match() && self.faces.taken().nth(1).is_none();
         let Some(face) = self.faces.face_mut(at) else {
             return false;
         };
@@ -1493,11 +1491,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let told_face = super::FaceRec::told_face(face);
-        let answered = alone.is_some_and(|written| {
-            (0..)
-                .map_while(|row| made.row(row))
-                .any(|row| tables.peers_declared(row, written))
-        });
         #[cfg(feature = "link-loss-detail")]
         face.facts.declare_to();
         let peer_asks = face.replay.asks();
@@ -4141,6 +4134,14 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     fn fails_whole_at_write(&mut self, row: DeclaredRow) {
         if let Some(made) = self.made.as_deref_mut() {
             made.whole = Some(row);
+        }
+    }
+
+    /// Keep whether a peer declared what `meets` the key of the write filter the operation declares.
+    #[cfg(not(wz_told_at_once))]
+    pub(super) fn met(&mut self, meets: bool) {
+        if let Some(made) = self.made.as_deref_mut() {
+            made.met = meets;
         }
     }
 

@@ -54,7 +54,9 @@ The moves, each at one place:
   before the entity is told; a matching listener tells nothing, since no peer is told of it; a
   refusal from a client's one link puts the row back to `Local` and refuses the entity;
 - `Local` to `OnWire` for a match, under `at-first-match` alone: a write filter leaves its key
-  `Local` unless a peer already declares what it names (`SessionTables::declare`), and the
+  `Local` unless a peer already declares what meets it (`SessionTables::peers_meet`), whether or
+  not that opens the filter: a subscriber around the key of a publisher that asked for an aggregated
+  answer has the key told inside the declaration, before the answer that opens the filter. The
   program's own declaration asks the same as it is made. After that the peer's declaration tells it:
   the read that writes the declaration finds that it reaches a held-back key, the write of the
   verdicts owes the telling (`Declarations::write_verdicts_at`), and the thread that let the

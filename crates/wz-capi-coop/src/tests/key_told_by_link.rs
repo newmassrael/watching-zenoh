@@ -9,7 +9,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use wz_capi_port::{FilteredPut, KeyHold, SessionApi, SessionDrive, WireKey};
+use wz_capi_port::{KeyHold, SessionApi, SessionDrive, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{
     DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy, WriteFilterScope,
@@ -17,7 +17,6 @@ use wz_session_core::policy::{
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::WhatAmI;
 
-use super::plain_put::way_with;
 use super::sim::{each_seed, IpEngine, Sim, StandIn};
 use super::{CatchAll, Command, DoorPut};
 use crate::EngineHold;
@@ -132,6 +131,21 @@ fn puts(sim: &Sim, listener: &EngineHold<IpEngine>, wire: &WireKey) {
     sim.rest(listener);
 }
 
+/// Declare a publisher on `key`, its Interest asking for an aggregated answer as zenoh-pico's does:
+/// its write filter.
+fn publishes(listener: &EngineHold<IpEngine>, key: &str) -> wz_capi_port::FilterId {
+    listener
+        .declare_row(
+            key,
+            super::filter_key(None),
+            wz_session_core::link_restriction::EntityLinks::ANY,
+            super::publisher_ask(super::levels_to(Locality::Remote), true),
+        )
+        .expect("a session with ids left declares")
+        .0
+        .row_id()
+}
+
 fn whole() -> (u16, Option<String>) {
     (0, Some("lab/x".to_owned()))
 }
@@ -236,6 +250,8 @@ fn a_subscriber_of_the_session_tells_the_key_to_the_links_left() {
 #[cfg(all(feature = "shared-key-ids", feature = "query", feature = "queryable"))]
 #[test]
 fn a_publisher_whose_peer_stands_is_declared_as_at_declare_declares_it() {
+    use super::plain_put::way_with;
+    use wz_capi_port::FilteredPut;
     each_seed(|seed| {
         let ran = |announce| {
             let sim = Sim::new(seed);
@@ -289,45 +305,128 @@ fn a_publisher_whose_peer_stands_is_declared_as_at_declare_declares_it() {
 
 /// A publisher declared where its one peer's subscriber stands asks that peer's declarations once,
 /// its filter's verdict and its key told off the one answer, as under `at-declare`, whose verdict
-/// asks them once too; one with no subscriber standing asks them once, and holds its key back. Turned
-/// red by a key that asks for itself (`Offer::passes_over` with no answer handed it), or a verdict
-/// that asks again what the declaration asked (`SessionTables::peers_declare`).
+/// asks them once too. It asks them a second time only where the verdict's answer is no: once the
+/// peer answered an Interest, a subscriber around the key opens no filter yet and has the key told
+/// all the same, and where none meets it the key is held back. Turned red by a key that asks for
+/// itself (`Offer::passes_over` with no answer handed it), or a verdict that asks again what the
+/// declaration asked (`SessionTables::peers_meet`).
 #[cfg(feature = "std")]
 #[test]
 fn a_publishers_declaration_asks_its_peer_once() {
     use crate::engine::FACES_ASKED;
-    use wz_session_core::link_restriction::EntityLinks;
-    let ran = |seed, scope, announce, subscribes| {
+    let ran = |seed, scope, announce, subscribes, answers: bool| {
         let sim = Sim::new(seed);
         let mut policy = policy_of(announce);
         policy.select_write_filter_scope(scope).expect(EVERY);
         let (listener, to) = listening(&sim, policy);
         let peer = dials(&sim, &listener, to, 3, 1);
+        if answers {
+            // The final it answers this filter's Interest with makes the peer one that answers them.
+            publishes(&listener, "lab/first");
+            sim.rest(&listener);
+        }
         declares(&sim, &listener, &peer, 1, subscribes);
-        let before = FACES_ASKED.get();
-        let filter = listener
-            .declare_row(
-                "lab/x",
-                super::filter_key(None),
-                EntityLinks::ANY,
-                super::publisher_ask(super::levels_to(Locality::Remote), true),
-            )
-            .expect("a session with ids left declares")
-            .0
-            .row_id();
+        let (keys, before) = (told(&peer).0.len(), FACES_ASKED.get());
+        let filter = publishes(&listener, "lab/x");
         let asked = FACES_ASKED.get() - before;
         let shut = listener.write_filter_active(filter);
         sim.rest(&listener);
-        (asked, shut, told(&peer).0.len())
+        (asked, shut, told(&peer).0.len() - keys)
     };
     each_seed(|seed| {
         for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
-            for (subscribes, shut) in [("lab/**", false), ("other/**", true)] {
-                let there = ran(seed, scope, DeclaredKeyAnnounce::AtDeclare, subscribes);
-                assert_eq!(there, (1, shut, 1), "at-declare, {scope:?}, {subscribes}");
-                let here = ran(seed, scope, DeclaredKeyAnnounce::AtFirstMatch, subscribes);
-                let keys = usize::from(!shut);
-                assert_eq!(here, (1, shut, keys), "{scope:?}, a peer on {subscribes}");
+            for (subscribes, answers, shut, asks) in [
+                ("lab/**", false, false, 1),
+                ("lab/x", true, false, 1),
+                ("lab/**", true, true, 2),
+                ("other/**", true, true, 2),
+            ] {
+                let there = ran(
+                    seed,
+                    scope,
+                    DeclaredKeyAnnounce::AtDeclare,
+                    subscribes,
+                    answers,
+                );
+                let case = format!("{scope:?}, {subscribes}, answers {answers}");
+                assert_eq!(there, (1, shut, 1), "at-declare, {case}");
+                let here = ran(
+                    seed,
+                    scope,
+                    DeclaredKeyAnnounce::AtFirstMatch,
+                    subscribes,
+                    answers,
+                );
+                let keys = usize::from(subscribes != "other/**");
+                assert_eq!(here, (asks, shut, keys), "{case}");
+            }
+        }
+    });
+}
+
+/// A publisher declared while a subscriber that meets its key stands tells its peer the key inside
+/// the declaration, before the session reads anything more, and its puts name the key by its id
+/// once the peer's answer opens the filter: as `at-declare` does, with the same ids in the same
+/// order, each time the publisher is let go of and declared again, whatever the key's retraction and
+/// its telling again say, on a subscriber of the key itself and one of a key around it. Turned red
+/// by a key that waits for the answer its filter's Interest asks (`SessionTables::peers_meet`), or
+/// one held again that the peer is told nothing of where `at-declare` tells it.
+#[test]
+fn a_key_with_a_match_is_told_inside_each_declaration_as_at_declare_tells_it() {
+    const CYCLES: usize = 3;
+    let ran = |seed, announce, scope, retire, again, subscribes| {
+        let sim = Sim::new(seed);
+        let mut policy = policy_of(announce);
+        policy.select_write_filter_scope(scope).expect(EVERY);
+        policy.select_declared_key_retire(retire).expect(EVERY);
+        policy.select_redeclared_key_announce(again).expect(EVERY);
+        let (listener, to) = listening(&sim, policy);
+        let peer = dials(&sim, &listener, to, 3, 1);
+        declares(&sim, &listener, &peer, 1, subscribes);
+        (0..CYCLES)
+            .map(|_| {
+                let filter = publishes(&listener, "lab/x");
+                for _ in 0..16 {
+                    sim.turn();
+                }
+                let inside = told(&peer).0;
+                sim.rest(&listener);
+                let interest = peer.seen(|s| *s.interest_ids.last().expect("an Interest"));
+                peer.send(Command::AnswerSubscriber(interest, 9, "lab/x"));
+                sim.rest(&listener);
+                for _ in 0..2 {
+                    let _ = listener.put_bare(filter, b"v");
+                }
+                sim.rest(&listener);
+                listener.undeclare_write_filter(filter);
+                peer.send(Command::PushThenUndeclareSubscriber(9, "quiet/x", b"v"));
+                sim.rest(&listener);
+                (inside, named(&peer), told(&peer))
+            })
+            .collect::<Vec<_>>()
+    };
+    each_seed(|seed| {
+        for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
+            for retire in [DeclaredKeyRetire::AtUndeclare, DeclaredKeyRetire::AtClose] {
+                for again in [RedeclaredKeyAnnounce::Once, RedeclaredKeyAnnounce::Again] {
+                    for subscribes in ["lab/x", "lab/**"] {
+                        let under =
+                            |announce| ran(seed, announce, scope, retire, again, subscribes);
+                        let here = under(DeclaredKeyAnnounce::AtFirstMatch);
+                        let case = format!("{scope:?}, {retire:?}, {again:?}, {subscribes}");
+                        assert_eq!(here, under(DeclaredKeyAnnounce::AtDeclare), "{case}");
+                        for (cycle, (inside, puts, _)) in here.iter().enumerate() {
+                            let ids = inside.last().expect("told inside the declaration");
+                            assert_eq!(puts.len(), 2 * (cycle + 1), "{case}");
+                            assert!(
+                                puts[2 * cycle..]
+                                    .iter()
+                                    .all(|(id, rest)| u64::from(*id) == *ids && rest.is_none()),
+                                "{case}: a put named {puts:?}, told {inside:?}"
+                            );
+                        }
+                    }
+                }
             }
         }
     });

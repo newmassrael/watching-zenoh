@@ -356,6 +356,9 @@ pub struct MadeRows<const ROWS: usize> {
     rows: [Option<DeclaredRow>; ROWS],
     /// The declaration the operation fails whole where a link refuses it.
     pub whole: Option<DeclaredRow>,
+    /// Whether a peer declared what meets the key of the write filter the operation declares
+    /// ([`SessionTables::peers_meet`]).
+    pub met: bool,
 }
 
 impl<const ROWS: usize> MadeRows<ROWS> {
@@ -363,6 +366,7 @@ impl<const ROWS: usize> MadeRows<ROWS> {
     pub const NONE: Self = Self {
         rows: [None; ROWS],
         whole: None,
+        met: false,
     };
 
     /// Whether it holds no row.

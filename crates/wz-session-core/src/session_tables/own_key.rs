@@ -493,8 +493,9 @@ pub struct Made {
     /// told: the entity's own, then the one the caller named it by.
     pub told: [Option<KeyexprHandle>; 2],
     /// Whether those of `told` were not moved, as a write filter's key waits for a peer to declare
-    /// what the filter counts ([`SessionTables::holds_for_match`]): the caller asks the peers once,
-    /// for the filter and its key alike ([`SessionTables::tell_waiting`]).
+    /// what meets it ([`SessionTables::holds_for_match`]): the caller asks the peers for the filter
+    /// and its key alike ([`SessionTables::peers_meet`]) and moves them
+    /// ([`SessionTables::tell_waiting`]).
     pub waits: bool,
 }
 
