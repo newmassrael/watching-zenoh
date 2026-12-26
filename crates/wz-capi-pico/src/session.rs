@@ -6127,6 +6127,8 @@ mod config_region_tests {
             &mut beside,
             #[cfg(feature = "session-groups")]
             &mut listed,
+            #[cfg(feature = "config-e2e")]
+            &mut None,
             (ValuePlace::new(&mut config), None),
             ValuePlace::new(&mut input),
         ) {
@@ -6464,17 +6466,13 @@ enum OpenShort {
 }
 
 /// What the open holds beside its engine's input while the engine is assembled: the
-/// joins the input names and does not hold, and what of the config's own tables the session's handle
-/// takes. Filled by the stage that makes the input ([`state_input`]).
+/// joins the input names and does not hold. Filled by the stage that makes the input ([`state_input`]).
 struct OpenBeside<'t> {
     /// The texts are the config's, in a build where no other member names one too.
     _texts: core::marker::PhantomData<&'t str>,
     /// The group the listen key names.
     #[cfg(feature = "multicast-transport")]
     keyed: Option<wz_capi_port::group::GroupJoin<&'t str>>,
-    /// The table of the config's `zext/e2e`.
-    #[cfg(feature = "config-e2e")]
-    e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
 }
 
 impl<'t> OpenBeside<'t> {
@@ -6486,8 +6484,6 @@ impl<'t> OpenBeside<'t> {
             _texts: core::marker::PhantomData,
             #[cfg(feature = "multicast-transport")]
             keyed: None,
-            #[cfg(feature = "config-e2e")]
-            e2e: None,
         }
     }
 
@@ -6526,14 +6522,18 @@ struct InputAsk<'t, 'cfg> {
 }
 
 /// The engine's input of what the open read, written at `place`, its config at `config_at`, in the
-/// block `ahead` where the open took one, the joins it names kept in `beside`: every value the config's numbers are computed from is this stage's. Never
-/// inlined: its frame has returned before the engine is assembled under the open's, which keeps
-/// the input and what it names alone.
+/// block `ahead` where the open took one, the joins it names kept in `beside` and the table of the
+/// config's `zext/e2e` in `e2e`: every value the config's numbers are computed from is this stage's.
+/// Never inlined: its frame has returned before the engine is prepared, which reads the input and
+/// what it names alone.
 #[inline(never)]
 fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     ask: InputAsk<'t, 'cfg>,
     beside: &'a mut OpenBeside<'t>,
     #[cfg(feature = "session-groups")] listed: &'a mut Vec<wz_capi_port::group::GroupJoin<&'t str>>,
+    #[cfg(feature = "config-e2e")] e2e: &mut Option<
+        alloc::sync::Arc<crate::config_e2e::SessionE2e>,
+    >,
     (mut config_at, ahead): (
         ValuePlace<'a, wz_capi_coop::CoopConfig>,
         Option<wz_capi_coop::open_ahead::AheadRef<'a>>,
@@ -6575,7 +6575,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // before anything is dialled or bound.
     #[cfg(feature = "config-e2e")]
     if let Some(statement) = cfg.policies.document_e2e() {
-        beside.e2e = Some(alloc::sync::Arc::new(crate::config_e2e::SessionE2e::make(
+        *e2e = Some(alloc::sync::Arc::new(crate::config_e2e::SessionE2e::make(
             statement,
         )?));
     }
@@ -6783,7 +6783,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             scout_answer: None,
             // The judge of the end-to-end protection the config's document states.
             #[cfg(feature = "config-e2e")]
-            sample_judge: beside.e2e.clone().map(|e2e| {
+            sample_judge: e2e.clone().map(|e2e| {
                 wz_capi_coop::SessionSampleJudge(
                     e2e as alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>,
                 )
@@ -6903,6 +6903,11 @@ struct OpenRoom {
     reading: core::mem::MaybeUninit<OpenReading<'static, 'static>>,
     input: core::mem::MaybeUninit<wz_capi_coop::open_source::OpenInput<'static>>,
     parts: core::mem::MaybeUninit<LinkParts<'static>>,
+    beside: core::mem::MaybeUninit<OpenBeside<'static>>,
+    /// The policies of a session its program's steps read, where they are not the reading's.
+    #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
+    read_by_steps: core::mem::MaybeUninit<SessionPolicy>,
+    stated: core::mem::MaybeUninit<OpenStated<'static, 'static, 'static>>,
 }
 
 /// The first step of the open ([`place_in`]), its config read into the session's block where the
@@ -7078,12 +7083,13 @@ pub(crate) mod open_ahead_tests {
 }
 
 /// The first step of the open: the config `placed` read, every refusal of it answered before
-/// anything is acted on, and then the session assembled of what was read ([`assemble_read`]). The
+/// anything is acted on, then what the session is made of stated ([`state_open`]), and then the
+/// session assembled of it ([`assemble_stated`]). The
 /// config is read once, by the reading `z_open` shares with the door that describes the open
 /// ([`read_open`]). The limits are written at `places`, where the session keeps them or in its
-/// caller's frame, and what the reading answers in the room beside them ([`OpenRoom`]). So this
-/// frame holds little more than their addresses, and the reading's has returned before the
-/// assembly's is made: the step is as deep as the deeper of the two, not as both.
+/// caller's frame, and what the reading and the statement answer in the room beside them
+/// ([`OpenRoom`]). So this frame holds little more than their addresses, and each of the three has
+/// returned before the next is made: the step is as deep as the deepest of them, not as all.
 /// What the steps after it read of the open is the [`Opening`] it answers.
 ///
 /// # Safety
@@ -7105,7 +7111,7 @@ unsafe fn place_in(
         room,
         ahead,
     } = places;
-    // SAFETY: the room is four places, none of which promises a value.
+    // SAFETY: the room is places, none of which promises a value.
     let room = room.assume_init_mut();
     let limits: &mut SessionLimits = limits_at.write(opening_limits());
     #[cfg(feature = "config-limits")]
@@ -7132,8 +7138,12 @@ unsafe fn place_in(
     }
     // SAFETY: written whole by the reading, which refused nothing.
     let mut reading = unsafe { ValuePlace::new(reading_at).write_with(|_| {}) };
-    assemble_read(
-        zs,
+    let mut beside = ValuePlace::new(place_within(&mut room.beside)).write(OpenBeside::none());
+    #[cfg(feature = "session-groups")]
+    let mut listed = Vec::new();
+    #[cfg(feature = "config-e2e")]
+    let mut e2e = None;
+    let stated = state_open(
         options,
         ConfigRead {
             placed,
@@ -7145,44 +7155,100 @@ unsafe fn place_in(
             config,
             input: &mut room.input,
             parts: &mut room.parts,
+            beside: &mut beside,
+            #[cfg(feature = "session-groups")]
+            listed: &mut listed,
+            #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
+            read_by_steps: &mut room.read_by_steps,
             ahead,
         },
+        #[cfg(feature = "config-e2e")]
+        &mut e2e,
+        ValuePlace::new(place_within(&mut room.stated)),
+    )?;
+    assemble_stated(
+        zs,
+        stated,
+        #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+        e2e,
     )
 }
 
-/// What the reading of a config leaves to the assembly of its session ([`assemble_read`]), each
-/// value where the open keeps it, and the places of the values the assembly makes.
-struct ConfigRead<'a, 'r, 'cfg> {
-    placed: &'a OpenOf,
+/// What the reading of a config leaves to the statement of its open ([`state_open`]), each value
+/// where the open keeps it, and the places of the values the statement makes.
+struct ConfigRead<'a, 't, 'r, 'cfg> {
+    placed: &'t OpenOf,
     #[cfg(feature = "open-declared")]
     start_later: bool,
-    reading: &'a mut OpenReading<'r, 'cfg>,
+    reading: &'t mut OpenReading<'r, 'cfg>,
     /// The limits the session runs under.
-    limits: &'a mut SessionLimits,
+    limits: &'t mut SessionLimits,
     /// The values held for the process, as the config states them.
     held: &'a crate::process_pool::Held,
     /// The place of the engine's config.
     config: &'a mut core::mem::MaybeUninit<wz_capi_coop::CoopConfig>,
     input: &'a mut core::mem::MaybeUninit<wz_capi_coop::open_source::OpenInput<'static>>,
     parts: &'a mut core::mem::MaybeUninit<LinkParts<'static>>,
+    /// The groups the engine's input names, held for as long as it does.
+    beside: &'a mut OpenBeside<'t>,
+    #[cfg(feature = "session-groups")]
+    listed: &'a mut Vec<wz_capi_port::group::GroupJoin<&'t str>>,
+    #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
+    read_by_steps: &'t mut core::mem::MaybeUninit<SessionPolicy>,
     ahead: Option<wz_capi_coop::open_ahead::AheadRef<'a>>,
 }
 
-/// The session of the config `read`: a scout for a locator where it names none, the engine
-/// assembled in the session's arena with its links held back, its endpoints' texts read where the
-/// config holds them, and the session's handle made and written in its place there and in `zs`.
-/// Never inlined, or its frame would stand under the config's reading ([`place_in`]). It has
-/// returned, and the config's place has been given back, before any link is opened.
+/// What a session is assembled of ([`assemble_stated`]): its engine's input and its links' parts,
+/// each where the open keeps it, and what the config and the options state of the rest, no step
+/// of whose assembly reads the config for more.
+struct OpenStated<'a, 't: 'a, 'cfg> {
+    #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
+    cfg: &'t ConfigState,
+    reading: &'t OpenReading<'t, 'cfg>,
+    /// The policies and the limits the session runs under, as [`InputAsk`] hands them on.
+    #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
+    snapshots: OpenSnapshots,
+    #[cfg(any(feature = "config-policy", feature = "config-limits"))]
+    snapshots: OpenSnapshots<'t>,
+    #[cfg(wz_limits_told)]
+    limits_told: crate::session_ext::LimitsTold,
+    opening: Opening,
+    /// Whether the application drives the session.
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    app_driven: bool,
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    drive_thread: Option<crate::drive_mode::DriveThread>,
+    clocked: wz_capi_coop::session_time::Clocked<'a, 't, crate::coop_host::Clock, LinkSources<'t>>,
+    #[cfg(feature = "entropy-source")]
+    entropy: crate::entropy::SessionEntropy,
+    #[cfg(not(feature = "entropy-source"))]
+    entropy: crate::coop_host::Entropy,
+    input: ValueWritten<'a, wz_capi_coop::open_source::OpenInput<'a>>,
+    key_ids: wz_capi_coop::OpenKeyIds,
+    storage: wz_capi_coop::arena::OpenStorage<OpenBy>,
+    /// The program's region the session's memory is asked of, taken for this open until it ends.
+    #[cfg(feature = "object-pool-region")]
+    region_claim: Option<crate::session_region::RegionClaim>,
+}
+
+/// What the session of the config `read` is assembled of, written at `place`: a scout for a
+/// locator where the config names none, the engine's input, its endpoints' texts read where the
+/// config holds them, the parts of its links, and the table of its `zext/e2e` in `e2e`. Every
+/// refusal but the engine's own is answered here. Never inlined: its frame has returned before the
+/// engine is prepared, whose own is the open's deepest ([`assemble_stated`]).
 ///
 /// # Safety
-/// As [`z_open`]'s for `zs` and `options`; the config `read.placed` lends is live and unchanged
-/// for the call.
+/// As [`z_open`]'s for `options`; the config `read.placed` lends is live and unchanged for as long
+/// as what is written.
 #[inline(never)]
-unsafe fn assemble_read(
-    zs: *mut z_owned_session_t,
+unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     options: *const z_open_options_t,
-    read: ConfigRead<'_, '_, '_>,
-) -> Result<Opening, ZResult> {
+    read: ConfigRead<'a, 't, 'r, 'cfg>,
+    #[cfg(feature = "config-e2e")] e2e: &mut Option<
+        alloc::sync::Arc<crate::config_e2e::SessionE2e>,
+    >,
+    place: ValuePlace<'a, OpenStated<'a, 't, 'cfg>>,
+) -> Result<ValueWritten<'a, OpenStated<'a, 't, 'cfg>>, ZResult> {
     let ConfigRead {
         placed,
         #[cfg(feature = "open-declared")]
@@ -7193,9 +7259,14 @@ unsafe fn assemble_read(
         config: config_at,
         input: input_at,
         parts: parts_at,
+        beside,
+        #[cfg(feature = "session-groups")]
+        listed,
+        #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
+            read_by_steps: read_by_steps_at,
         ahead,
     } = read;
-    let cfg: &ConfigState = placed;
+    let cfg: &'t ConfigState = placed;
     let purpose = placed.purpose();
     // pico reads the options only when they are given and otherwise takes
     // `z_open_options_default`, whose read task starts.
@@ -7233,14 +7304,11 @@ unsafe fn assemble_read(
     // path that asks a receive task, which nothing would start, is refused at the open.
     let policy = reading.policy;
     #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
-    let read_by_steps;
-    #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
     let policy = if drive == crate::drive_mode::Drive::Application {
         let mut off = *policy;
         off.select_concurrent_reads(wz_session_core::policy::ConcurrentReads::Off)
             .map_err(|_| crate::result::Z_ERR_CONFIG_INVALID_VALUE)?;
-        read_by_steps = off;
-        &read_by_steps
+        &*read_by_steps_at.write(off)
     } else {
         policy
     };
@@ -7285,7 +7353,7 @@ unsafe fn assemble_read(
         #[cfg(feature = "key-wire-forms")]
         reading.take_key_ids(),
     );
-    let reading: &OpenReading<'_, '_> = reading;
+    let reading: &'t OpenReading<'t, 'cfg> = reading;
     // The policies and the limits the session runs under, read where the build or the reading
     // holds them.
     let snapshots = OpenSnapshots::resolved(policy, stated_limits);
@@ -7296,9 +7364,6 @@ unsafe fn assemble_read(
     // Whether the application drives the session, its opening thread its drive thread.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let app_driven = drive == crate::drive_mode::Drive::Application;
-    let mut beside = OpenBeside::none();
-    #[cfg(feature = "session-groups")]
-    let mut listed = Vec::new();
     let input = state_input(
         InputAsk {
             cfg,
@@ -7308,9 +7373,11 @@ unsafe fn assemble_read(
             #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
             app_driven,
         },
-        &mut beside,
+        beside,
         #[cfg(feature = "session-groups")]
-        &mut listed,
+        listed,
+        #[cfg(feature = "config-e2e")]
+        e2e,
         (ValuePlace::new(config_at), ahead),
         ValuePlace::new(place_within(input_at)),
     )?;
@@ -7382,7 +7449,7 @@ unsafe fn assemble_read(
     // one held by another open or a session refuses this one before anything is bound or dialled,
     // as a memory with none to give does.
     #[cfg(feature = "object-pool-region")]
-    let (storage, _region_claim) = match cfg
+    let (storage, region_claim) = match cfg
         .region
         .filter(|_| purpose.opens())
         .map(|region| region.claim())
@@ -7444,19 +7511,6 @@ unsafe fn assemble_read(
         // Material that cannot make a link's channel, refused as its keys' malformed value is.
         Err(code) => return Err(code),
     };
-    let mut prepared =
-        match Engine::prepare_timed(clocked, entropy, input, policy, key_ids, storage) {
-            Ok(prepared) => prepared,
-            // Read where the answer holds it: a refusal is never moved out of it to be read.
-            Err(ref refused) => return Err(purpose.refused(refused)),
-        };
-    // Nothing of the open refuses from here: what follows states on the session what its tables are
-    // made with, once this frame has returned (`make_tables`).
-    // The config's closed key set, held by the engine before its open installs the session's gate.
-    #[cfg(feature = "key-set-closed")]
-    if let Some(catalogue) = cfg.key_set {
-        prepared.hold_key_set(catalogue);
-    }
     // A session the application drives only begins its dial: its steps complete the handshake.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let until = if app_driven {
@@ -7478,6 +7532,77 @@ unsafe fn assemble_read(
         #[cfg(feature = "admin-space")]
         start_admin_space,
     };
+    Ok(place.write(OpenStated {
+        #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
+        cfg,
+        reading,
+        snapshots,
+        #[cfg(wz_limits_told)]
+        limits_told,
+        opening,
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        app_driven,
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        drive_thread,
+        clocked,
+        entropy,
+        input,
+        key_ids,
+        storage,
+        #[cfg(feature = "object-pool-region")]
+        region_claim,
+    }))
+}
+
+/// The session of what the open `stated`: the engine prepared in the session's arena with its links
+/// held back, and the session's handle made and written in its place there and in `zs`. Never
+/// inlined, or its frame would stand under the config's reading and the statement ([`place_in`]).
+/// It has returned, and the config's place has been given back, before any link is opened.
+///
+/// # Safety
+/// As [`z_open`]'s for `zs`; the config `stated` reads is live and unchanged for the call.
+#[inline(never)]
+unsafe fn assemble_stated(
+    zs: *mut z_owned_session_t,
+    stated: ValueWritten<'_, OpenStated<'_, '_, '_>>,
+    #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))] e2e: Option<
+        alloc::sync::Arc<crate::config_e2e::SessionE2e>,
+    >,
+) -> Result<Opening, ZResult> {
+    let OpenStated {
+        #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
+        cfg,
+        reading,
+        snapshots,
+        #[cfg(wz_limits_told)]
+        limits_told,
+        opening,
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        app_driven,
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        drive_thread,
+        clocked,
+        entropy,
+        input,
+        key_ids,
+        storage,
+        #[cfg(feature = "object-pool-region")]
+            region_claim: _region_claim,
+    } = stated.take();
+    let policy = snapshots.policy();
+    let mut prepared =
+        match Engine::prepare_timed(clocked, entropy, input, policy, key_ids, storage) {
+            Ok(prepared) => prepared,
+            // Read where the answer holds it: a refusal is never moved out of it to be read.
+            Err(ref refused) => return Err(opening.purpose.refused(refused)),
+        };
+    // Nothing of the open refuses from here: what follows states on the session what its tables are
+    // made with, once this frame has returned (`make_tables`).
+    // The config's closed key set, held by the engine before its open installs the session's gate.
+    #[cfg(feature = "key-set-closed")]
+    if let Some(catalogue) = cfg.key_set {
+        prepared.hold_key_set(catalogue);
+    }
     // The engine is made with its links held back: the step that opens them runs once the session
     // is in its place, from a frame that holds none of this one's (`open_placed`).
     // An open that returns before its links hands them on to the first step made of the session,
@@ -7496,11 +7621,11 @@ unsafe fn assemble_read(
     // A prepared session's wait for its start, which then opens them as its open would have or
     // hands them on to the session's first step.
     #[cfg(feature = "open-declared")]
-    if start_later {
+    if opening.start_later {
         prepared.hold_links_to_start(if at_first_run {
             wz_capi_coop::AfterStart::FirstStep
         } else {
-            wz_capi_coop::AfterStart::Open(until)
+            wz_capi_coop::AfterStart::Open(opening.until)
         });
     }
     let own = prepared.own();
@@ -7531,7 +7656,7 @@ unsafe fn assemble_read(
                         reading.group,
                     ),
                     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
-                    e2e: beside.e2e,
+                    e2e,
                     // Which endpoint pico's one transport is opened on, which its admin space
                     // reports as the transport's link.
                     #[cfg(feature = "admin-space")]
@@ -7546,7 +7671,7 @@ unsafe fn assemble_read(
                 drive_thread,
                 #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
                 {
-                    start_later && start_read_task
+                    opening.start_later && opening.start_read_task
                 },
                 reading.passed_over,
             )
